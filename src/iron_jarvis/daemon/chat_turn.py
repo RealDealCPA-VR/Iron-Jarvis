@@ -2518,7 +2518,7 @@ def _set_chat_step(first: Any) -> None:
 
 def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *,
                       low_trust: bool, plain_chat: bool, record: Any = None,
-                      tool_ceiling: Any = None) -> "RouteFirst | None":
+                      tool_ceiling: Any = None, harness: Any = None) -> "RouteFirst | None":
     """IRON JARVIS LOOKS THE MESSAGE UP ITSELF (v1.489.0,
     ``capability_search/route``): when the setting is on and this is a plain,
     full-trust chat turn with Auto tools on, the routing call STARTS here,
@@ -2545,7 +2545,16 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
     _set_chat_step(None)
     try:
         from ..capability_search import route as _route
+        from ..harness.local_tuning import is_local_coding_model as _is_local_coding
 
+        asked = provider or str(getattr(d.platform.config, "default_provider", "") or "")
+        # v1.804.0: Local coding harness turns already arm the coding tool set
+        # deterministically; skip the redundant routing LLM round-trip so Turn 1
+        # never pays an extra local GPU queue turn.
+        if harness is not None and _is_local_coding(asked, model):
+            if record is not None:
+                record.off = _route.OFF_NOT_PLAIN
+            return None
         off = _route.why_not(d, body, low_trust=low_trust, plain_chat=plain_chat, tool_ceiling=tool_ceiling)
         if not off:
             off = "error"
@@ -2555,7 +2564,6 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
                 window = _context_window(d, provider, model)
             except Exception:  # noqa: BLE001
                 window = None
-            asked = provider or str(getattr(d.platform.config, "default_provider", "") or "")
             limit = _route.pick_limit(_route_model_limit(d, asked, model))
             why: dict = {}
             # Intent-first release 7: a plain chat's step is shown the tools
@@ -14673,14 +14681,25 @@ async def run_chat_turn(
     # Intent-first release 2: what it understood (or why it did not run) is
     # kept on the reply's usage row (`_understood`, read by `_sent_fields`).
     from ..capability_search.understood import Understood as _Understood
+    from ..harness import local_tuning as _local_tuning_mod
 
     _understood = _Understood()
-    _route = start_route_first(
-        _prep, d, body, provider_choice, model_choice,
-        low_trust=normalize_trust(trust) == TRUST_LOW,
-        plain_chat=_harness is None and not text_only_pick,
-        record=_understood,
-    )
+    _route_prov = provider_choice or str(getattr(d.platform.config, "default_provider", "") or "")
+    _route_mod = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
+    if _harness is not None and _local_tuning_mod.is_local_coding_model(_route_prov, _route_mod):
+        # v1.804.0: skip redundant capability_search.route_request LLM round-trip
+        # on local coding harness turns (lock-step: routes/chat.py).
+        _set_chat_step(None)
+        _understood.off = "not_plain"
+        _route = None
+    else:
+        _route = start_route_first(
+            _prep, d, body, provider_choice, model_choice,
+            low_trust=normalize_trust(trust) == TRUST_LOW,
+            plain_chat=_harness is None and not text_only_pick,
+            record=_understood,
+            harness=_harness,
+        )
 
     images, attach_block = await _prep.take("attachments")
     # Release 7: the files' own text is what was FOUND (inside the fence);
@@ -15445,6 +15464,26 @@ async def run_chat_turn(
             raise
 
     _last_cleaned_text: "str | None" = None
+    # v1.804.0: Interactive local coding priority (`own_work`), family coding
+    # sampling, KV `id_slot=0` pinning, and adaptive per-step thinking effort.
+    # Strictly no-op for cloud, mock, and plain non-coding chat (lock-step: routes/chat.py).
+    from ..harness import local_tuning as _local_tuning
+    from ..providers import own_work as _own_work
+
+    _eff_model_tuning = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
+    _is_local_coding = _harness is not None and _local_tuning.is_local_coding_model(
+        _active_prov, _eff_model_tuning
+    )
+    _round_summaries: list[_local_tuning.StepRoundSummary] = []
+    _interactive_cm = (
+        _own_work.interactive_local_turn(
+            _local_tuning.local_server_url(d.platform, _active_prov, _eff_model_tuning)
+        )
+        if _is_local_coding
+        else None
+    )
+    if _interactive_cm is not None:
+        _interactive_cm.__enter__()
     try:
         for _round in turn_rounds(lambda: _rounds):
             _last_cleaned_text = None
@@ -15485,6 +15524,22 @@ async def run_chat_turn(
             # `_patience.round_frames`.
             from ..harness import patience as _patience
 
+            _step_tuning = _local_tuning.select_local_step_tuning(
+                provider=_active_prov,
+                model=_eff_model_tuning,
+                round_index=_round,
+                harness_active=_harness is not None,
+                plan_mode=bool(getattr(_harness, "plan_mode", False)),
+                explicit_think=getattr(body, "think", None),
+                reasoning_level=str(getattr(body, "reasoning", "") or ""),
+                prev_rounds=_round_summaries,
+                slot_id=0,
+            )
+            _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+            _step_local_kw = _local_tuning.router_kwargs_for_fn(
+                getattr(d.platform.router, "complete", None), _step_tuning
+            )
+
             route = await _patience.patient_call(
                 lambda: _complete_refitting(
                     d.platform.router,
@@ -15505,7 +15560,8 @@ async def run_chat_turn(
                     # it only where the serving model offers one. Passed ONLY
                     # when set (router doubles that predate the knob).
                     # Lock-step: stream lane.
-                    **_reasoning_kw(body),
+                    **_step_r_kw,
+                    **_step_local_kw,
                 ),
                 patient=_harness is not None,
                 # v1.422.0 review: lock-step with the stream lane — a reply
@@ -16308,6 +16364,7 @@ async def run_chat_turn(
                 # MIRROR NOTE (lock-step): the stream lane waits at the same
                 # seam.
                 await _finish.ready()
+            _round_tool_outcomes: list[tuple[str, bool, str, Any, Any]] = []
             async with contextlib.aclosing(
                 # v1.372.0: a harness turn's helpers run together (lock-step
                 # with the stream lane's `together=`).
@@ -16476,6 +16533,14 @@ async def run_chat_turn(
                         content = str(content) + _dv_step
                     if _deliv is not None:
                         _deliv.observe(tc.name, tc.arguments, result)
+                    if _is_local_coding:
+                        _round_tool_outcomes.append((
+                            tc.name,
+                            bool(ran),
+                            str(content or ""),
+                            tc.arguments if isinstance(tc.arguments, dict) else None,
+                            result,
+                        ))
                     msgs.append(LLMMessage(role="tool", tool_call_id=tc.id,
                                            name=(_harness.called_as(tc) if _harness is not None else tc.name),
                                            # Part 3, Phase 3: a harness turn's own cap,
@@ -16491,6 +16556,8 @@ async def run_chat_turn(
                                            images=tool_result_images(result, ran)))
                     if msgs[-1].images:
                         trim_tool_images(msgs)
+            if _is_local_coding and _round_tool_outcomes:
+                _round_summaries.append(_local_tuning.summarize_tool_round(_round_tool_outcomes))
             # A RESULT OVER THE LIMIT IS KEPT WHOLE (release 8 of the
             # intelligence plan). MIRROR NOTE (lock-step): routes/chat.py.
             await settle_kept_results(
@@ -16635,6 +16702,8 @@ async def run_chat_turn(
         _persist_once(AgentState.CANCELLED)
         raise
     finally:
+        if _interactive_cm is not None:
+            _interactive_cm.__exit__(None, None, None)
         # The finish check's turn scope (review): nothing is continued after
         # the tool loop — every session still kept for it stops now.
         if _fin_scope is not None:

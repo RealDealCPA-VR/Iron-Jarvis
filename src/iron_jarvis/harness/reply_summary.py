@@ -83,10 +83,18 @@ class ReplySummary:
     question of a reply carried on after a restart — the ledger window that
     may back the summary."""
 
-    def __init__(self, platform: Any, thread_id: str, *, since: "datetime | None" = None) -> None:
+    def __init__(
+        self,
+        platform: Any,
+        thread_id: str,
+        *,
+        since: "datetime | None" = None,
+        yield_to_interactive: bool = True,
+    ) -> None:
         self.platform = platform
         self.thread_id = str(thread_id or "")
         self.since = since
+        self._yield_to_interactive = bool(yield_to_interactive)
         self.summary = ""
         self.covers = 0
         self.futile = False
@@ -211,12 +219,16 @@ class ReplySummary:
             called.append(True)
             t0 = time.perf_counter()
             from ..providers.local import is_local_provider
+            from .local_tuning import background_slot_kw, yield_if_local_background
 
             extra_kw: dict[str, Any] = {}
             if is_local_provider(provider):
                 from ..providers.router import think_kw_for
 
+                if self._yield_to_interactive:
+                    await yield_if_local_background(platform, provider, model, timeout_s=2.0)
                 extra_kw.update(think_kw_for(platform.router.complete, False))
+                extra_kw.update(background_slot_kw(platform.router.complete, provider, model))
             route = await asyncio.wait_for(platform.router.complete(
                 provider=provider or None, model=model or None,
                 system=system_text, messages=[LLMMessage(role="user", content=user)], tools=[],

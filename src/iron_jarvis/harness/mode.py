@@ -1580,6 +1580,7 @@ class HarnessTurn:
             session_team=getattr(self.team, "team", None) if self.team is not None else None,
             workspace=getattr(self.layer, "root", None),
             home=_home,
+            include_hashline=bool(self.is_local),
         )
 
     def translate_calls(
@@ -1783,6 +1784,11 @@ class HarnessTurn:
             try:
                 out = dataclasses.replace(out, picture_read=serving)
             except Exception:  # noqa: BLE001 — an older context: the description
+                pass
+        if self.is_local and not getattr(out, "local_coding", False):
+            try:
+                out = dataclasses.replace(out, local_coding=True)
+            except Exception:  # noqa: BLE001 — test double without local_coding field
                 pass
         return out
 
@@ -2140,10 +2146,12 @@ def build(
         from ..core.today import today_iso
 
         today = today_iso()
+    from ..fleet.library import is_cloud_name
+
     turn = HarnessTurn(
         requested=requested, plan=plan, layer=layer, tree=tree, rendered=rendered, today=today,
     )
-    turn.is_local = is_local_provider(provider)
+    turn.is_local = is_local_provider(provider) and not is_cloud_name(model)
     turn.plan_mode = bool(plan_mode)
     # v1.403.0: the whole coding set behind a team lead's plan (None: solo).
     turn.full_plan = full_plan

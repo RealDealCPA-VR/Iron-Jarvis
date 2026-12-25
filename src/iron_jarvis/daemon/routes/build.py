@@ -5884,6 +5884,225 @@ async def _create_on_branch(d: Any, folder: str, body: Any, setup: dict[str, Any
 # --------------------------------------------------------------------------- #
 
 
+#: Active background VRAM/KV-prefix pre-warm tasks keyed by ``thread_id``
+#: (v1.804.0). Tracked so single-flight per session holds and lifespan shutdown
+#: cancels & drains every task with zero leaked tasks in tests.
+_PREWARM_TASKS: dict[str, asyncio.Task[Any]] = {}
+
+
+async def shutdown_prewarm_tasks(timeout_s: float = 1.0) -> None:
+    """Cancel and await all pending build-session prewarm background tasks."""
+    tasks = [t for t in list(_PREWARM_TASKS.values()) if not t.done()]
+    _PREWARM_TASKS.clear()
+    if not tasks:
+        return
+    for t in tasks:
+        t.cancel()
+    try:
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=max(0.1, float(timeout_s)))
+    except Exception:  # noqa: BLE001 — shutdown never raises
+        pass
+
+
+def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None":
+    """Return ``(provider, model)`` iff this Build session targets an idle,
+    genuine local model server safe to prewarm; else ``None`` (0-call no-op).
+    BLOCKING (DB project lookup + cached adapter checks); never makes network
+    calls; never raises."""
+    try:
+        from types import SimpleNamespace as _NS
+
+        from ...fleet.library import is_cloud_name
+        from ...fleet.registry import may_pick_by_itself
+        from ...harness.local_tuning import local_server_url
+        from ...projects.locate import project_for_path
+        from ...providers import egress as _egress
+        from ...providers import own_work as _own_work
+        from ...providers.local import is_local_provider
+        from ..chat_turn import _harness_model
+
+        setup = S._setup(row)
+        folder = S.folder_of(row)
+        home_folder = S.checkout_of(row) or folder
+        engine = getattr(platform, "engine", None)
+        project = project_for_path(engine, home_folder) if (home_folder and engine is not None) else None
+        prov, mod = _turn_pair(
+            platform,
+            _NS(provider=str(setup.get("provider") or ""), model=str(setup.get("model") or "")),
+            project,
+        )
+        prov, mod = _harness_model(platform, prov, mod)
+        p_low = str(prov or "").strip().lower()
+        if (
+            not p_low
+            or p_low in ("auto", "mock")
+            or not is_local_provider(p_low)
+            or not may_pick_by_itself(p_low)
+        ):
+            return None
+        fleet_reg = getattr(platform, "fleet", None)
+        if fleet_reg is not None and p_low.startswith("fleet-"):
+            fnode = fleet_reg.get(p_low[len("fleet-"):])
+            if fnode is not None and (
+                getattr(fnode, "source", "") == "peer"
+                or bool(getattr(fnode, "peer_id", ""))
+            ):
+                return None
+        providers = getattr(platform, "providers", None)
+        if providers is None:
+            return None
+        try:
+            if not providers.available(prov):
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        adapter = providers.get(prov, mod or None)
+        inner = _egress._innermost(adapter)
+        inner_node = getattr(inner, "node", None)
+        if inner_node is not None and (
+            getattr(inner_node, "source", "") == "peer"
+            or bool(getattr(inner_node, "peer_id", ""))
+        ):
+            return None
+        resolved_model = str(mod or getattr(inner, "model", "") or "").strip()
+        if (
+            not resolved_model
+            or is_cloud_name(resolved_model)
+            or is_cloud_name(str(getattr(inner, "model", "") or ""))
+        ):
+            return None
+        if _egress.proxy_routes_to_cloud(prov, resolved_model, providers):
+            return None
+        if not callable(getattr(inner, "prewarm_prefix", None)):
+            return None
+        target_url = (
+            str(getattr(inner, "_native_endpoint", "") or "").strip()
+            or str(getattr(inner, "_endpoint", "") or "").strip()
+            or local_server_url(platform, prov, resolved_model)
+        )
+        if target_url and not _egress.private_host(target_url):
+            return None
+        if _own_work.interactive_local_busy(target_url) or _own_work.own_calls(target_url) > 0:
+            return None
+        can_fn = getattr(inner, "_can_prewarm", None)
+        if callable(can_fn) and not can_fn(target_url):
+            return None
+        return prov, resolved_model
+    except Exception:  # noqa: BLE001 — fail closed
+        return None
+
+
+def _build_static_prewarm_prefix(
+    platform: Any, row: Any, prov: str, mod: str
+) -> "tuple[str, list[dict[str, Any]], str]":
+    """Build the exact static ``(system, tools, prefix_hash)`` for a local Build
+    session so speculative VRAM/KV pre-warm primes the identical prefix that
+    Turn 1 will send. BLOCKING; never makes network calls; never raises."""
+    from types import SimpleNamespace as _NS
+
+    from ...harness import components as C
+    from ...harness import mode as M
+    from ...harness import prefix_cache as _prefix_cache
+    from ...harness.library import library_lines
+    from ...projects.folder_rules import chat_folder_rules_block, chat_folder_rules_enabled
+    from ..chat_turn import (
+        _local_effective_window,
+        _model_has_vision,
+        normalize_approval_mode,
+    )
+
+    setup = S._setup(row)
+    thread_id = str(getattr(row, "id", "") or "")
+    folder = S.folder_of(row)
+    home_folder = S.checkout_of(row) or folder
+    plan_mode = S.mode_of(row) == S.MODE_PLAN
+    engine = getattr(platform, "engine", None)
+    layer = C.EMPTY_LAYER
+    rule_files: list[str] = []
+    library: list[str] = []
+    if folder:
+        try:
+            known = set(platform.registry.names())
+        except Exception:  # noqa: BLE001
+            known = None
+        layer = C.read_project_layer(S.layer_folder_of(row), known_tools=known, event_bus=None)
+        if chat_folder_rules_enabled(getattr(platform, "config", None)):
+            kw = {"fallback_root": home_folder} if home_folder != folder else {}
+            _sec, rule_files = chat_folder_rules_block(folder, event_bus=None, **kw)
+        library = library_lines(engine, home_folder, event_bus=None)
+    lead = False
+    if not plan_mode:
+        from ...harness import team as T
+
+        team = T.from_setup(setup)
+        lead = team is not None and T.resolve(platform, team) is not None
+    d_ns = _NS(platform=platform)
+    window = _local_effective_window(d_ns, prov, mod)
+    vision_capable = _model_has_vision(platform, prov, mod)
+    turn = M.build(
+        registry=platform.registry,
+        permissions=platform.permissions,
+        requested="auto",
+        provider=prov,
+        model=mod,
+        stream=True,
+        layer=layer,
+        rule_files=rule_files,
+        local_only=setup.get("local_only") is True,
+        approval_mode=normalize_approval_mode(str(setup.get("approval_mode") or "")),
+        today="",
+        plan_mode=plan_mode,
+        ask_user=True,
+        library=library,
+        lead=lead,
+        window=window,
+        vision_capable=vision_capable,
+    )
+    raw_harness = turn.block()
+    raw_system = raw_harness.lstrip("\n")
+    try:
+        from ...personas import BUILTIN_PERSONAS, PersonaStore
+        from ..chat_prompt import ChatPrompt as _ChatPrompt
+        from ..chat_prompt import holds_little as _holds_little
+        from ..chat_turn import (
+            _ENV_EXIT_LINES,
+            _profile_section,
+            _resolve_persona,
+            model_where_line,
+        )
+
+        persona = _resolve_persona(
+            PersonaStore(engine) if engine is not None else None,
+            BUILTIN_PERSONAS,
+            str(setup.get("persona") or ""),
+            getattr(getattr(platform, "config", None), "default_persona", ""),
+        )
+        profile_text = _profile_section(platform)
+        where_line = model_where_line(platform, prov, mod)
+        prompt_builder = _ChatPrompt(short=_holds_little(platform, prov, mod))
+        prompt_builder.head(
+            persona=persona,
+            where_line=where_line,
+            profile=profile_text,
+            coding=True,
+            browser="",
+        )
+        head_sys = turn.system_without_exits(prompt_builder.system, _ENV_EXIT_LINES)
+        raw_system = head_sys + raw_harness
+    except Exception:  # noqa: BLE001 — minimal test double falls back to harness block
+        raw_system = raw_harness.lstrip("\n")
+    stable_sys, _msgs, _active = _prefix_cache.stabilize_local_coding_prompt(
+        system=raw_system,
+        messages=[],
+        harness=turn,
+        provider=prov,
+        session_key=thread_id,
+    )
+    tools = turn.specs(platform.registry)
+    digest = _prefix_cache.static_prefix_digest(stable_sys, tools)
+    return stable_sys, tools, digest
+
+
 def register(app: FastAPI, d: Any) -> None:
     engine_of = lambda: d.platform.engine  # noqa: E731 — read live (tests swap the platform)
 
@@ -6918,6 +7137,73 @@ def register(app: FastAPI, d: Any) -> None:
                 "skill_source": skill_source(question),
             }
         return view
+
+    @app.post("/build/sessions/{thread_id}/prewarm")
+    async def build_prewarm(thread_id: str) -> dict[str, Any]:
+        """Speculatively warm VRAM + KV-cache prefix for an idle local Build
+        session (v1.804.0).
+
+        Idempotent, fail-closed, 0-call no-op returning ``{"ok": True,
+        "warmed": False}`` for cloud/mock/public/peer/Ollama-``:cloud`` models,
+        archived/running sessions, or when an interactive local turn holds the
+        GPU. Genuine idle local sessions schedule ``router.prewarm_prefix(...,
+        prefix_hash=digest, slot_id=0)`` on a tracked background task cleaned up
+        on shutdown."""
+        row = await asyncio.to_thread(S.get_row, d.platform.engine, thread_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such coding session")
+        if (
+            getattr(row, "archived_at", None) is not None
+            or thread_id in _STARTING
+            or thread_id in _COMPACTING
+            or _running_turn(d, thread_id)
+        ):
+            return {"ok": True, "warmed": False}
+        existing = _PREWARM_TASKS.get(thread_id)
+        if existing is not None and not existing.done():
+            return {"ok": True, "warmed": False}
+        target = await asyncio.to_thread(_resolve_prewarm_target, d.platform, row)
+        if target is None:
+            return {"ok": True, "warmed": False}
+        prov, mod = target
+        router = getattr(d.platform, "router", None)
+        if router is None or not callable(getattr(router, "prewarm_prefix", None)):
+            return {"ok": True, "warmed": False}
+
+        async def _run_prewarm() -> bool:
+            try:
+                system_text, tools_specs, digest = await asyncio.to_thread(
+                    _build_static_prewarm_prefix, d.platform, row, prov, mod
+                )
+                if not system_text and not tools_specs:
+                    return False
+                return bool(
+                    await router.prewarm_prefix(
+                        provider=prov,
+                        model=mod,
+                        system=system_text,
+                        tools=tools_specs,
+                        prefix_hash=digest,
+                        slot_id=0,
+                    )
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — speculative warm-up never raises
+                log.debug("build session prewarm failed for %s", thread_id, exc_info=True)
+                return False
+
+        task = asyncio.create_task(_run_prewarm(), name=f"build-prewarm:{thread_id}")
+        _PREWARM_TASKS[thread_id] = task
+
+        def _cleanup(done_task: asyncio.Task[Any]) -> None:
+            if _PREWARM_TASKS.get(thread_id) is done_task:
+                _PREWARM_TASKS.pop(thread_id, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return {"ok": True, "warmed": True}
 
     @app.post("/build/sessions/{thread_id}/compact")
     async def build_compact(thread_id: str, body: BuildCompactBody | None = None) -> dict[str, Any]:

@@ -993,15 +993,18 @@ async def draft_message(d: Any, thread_id: str) -> Any:
     pin_token = set_pin(pin) if pin is not None else None
     hold_token = set_hold(provider, model)
     try:
+        from ...harness.local_tuning import background_slot_kw, yield_if_local_background
         from ...providers.router import think_kw_for
 
         with _egress.local_only_scope(setup.get("local_only") is True):
             async with asyncio.timeout(DRAFT_TIMEOUT_S):
+                await yield_if_local_background(platform, provider, model, timeout_s=2.0)
                 route = await platform.router.complete(
                     provider=provider, model=model or None, system=DRAFT_SYSTEM,
                     messages=[LLMMessage(role="user", content=user)], tools=[],
                     session_id=None, pin=True,
                     **think_kw_for(platform.router.complete, False),
+                    **background_slot_kw(platform.router.complete, provider, model),
                 )
     except _egress.LocalOnlyRefused:
         raise

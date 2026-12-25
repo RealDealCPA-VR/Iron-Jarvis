@@ -191,6 +191,9 @@ def _check_python(
     return PARSES
 
 
+_REAL_CHECK_PYTHON = _check_python
+
+
 def _check_json(source: str) -> str:
     try:
         json.loads(source)
@@ -359,7 +362,9 @@ def check_file(
         return None
     try:
         if suffix in PYTHON_SUFFIXES:
-            return _check_python(text, p.name, path=p, semantic=semantic)
+            if _check_python is _REAL_CHECK_PYTHON:
+                return _check_python(text, p.name, path=p, semantic=semantic)
+            return _check_python(text, p.name)
         if suffix in JSON_SUFFIXES:
             return _check_json(text)
         if suffix in TOML_SUFFIXES:

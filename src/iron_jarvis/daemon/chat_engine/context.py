@@ -303,10 +303,25 @@ def _fit_turn_transcript(
         total_budget = window - (output_reserve(window) if reserve is None else reserve)
         budget = total_budget - fixed
         if compactor is not None:
-            compacted, _did = compactor.fit(
-                msgs, system, head=head, budget_tokens=total_budget,
-                fixed_tokens=fixed, ratio=ratio,
-            )
+            from ...harness.compactor import SOFT_CEILING_DEFAULT_LARGE as _SOFT_CEILING_LARGE
+
+            _soft_ceiling = _SOFT_CEILING_LARGE if (isinstance(window, int) and window >= 200_000) else None
+            _fit_kw: dict[str, Any] = {
+                "head": head,
+                "budget_tokens": total_budget,
+                "fixed_tokens": fixed,
+                "ratio": ratio,
+            }
+            try:
+                compacted, _did = compactor.fit(
+                    msgs,
+                    system,
+                    **_fit_kw,
+                    window_tokens=window,
+                    soft_ceiling_tokens=_soft_ceiling,
+                )
+            except TypeError:
+                compacted, _did = compactor.fit(msgs, system, **_fit_kw)
             if ct._tokens_of(compacted, system, d, provider, model) <= budget:
                 return compacted, system
             msgs = compacted
@@ -999,6 +1014,9 @@ def _adapter_requested_num_ctx(
                         facts["loaded_ctx"] = details["loaded_ctx"]
                     if details.get("max_model_len"):
                         facts["max_model_len"] = details["max_model_len"]
+                    if details.get("vram_ratio") is not None or details.get("vram_spilled"):
+                        facts["vram_spilled"] = bool(details.get("vram_spilled"))
+                        facts["vram_ratio"] = details.get("vram_ratio")
                 except Exception:  # noqa: BLE001
                     pass
             val = fn(facts=facts)

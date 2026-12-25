@@ -529,10 +529,11 @@ def _hashed_arg(args: dict[str, Any]) -> bool:
     return _bool_arg(args["hashed"], "hashed")
 
 
-def _related_arg(args: dict[str, Any]) -> bool:
-    """Optional ``related`` flag for ``read_file`` (default False)."""
+def _related_arg(args: dict[str, Any], *, default: bool = False) -> bool:
+    """Optional ``related`` flag for ``read_file`` (default False unless
+    caller supplies ``default=True``, e.g. local coding harness context)."""
     if args.get("related") is None:
-        return False
+        return bool(default)
     return _bool_arg(args["related"], "related")
 
 
@@ -1180,7 +1181,7 @@ class ReadFileTool(Tool):
                 return ("done", _as_own_source(ToolResult(ok=False, error=reason)))
             try:
                 hashed = _hashed_arg(args)
-                related = _related_arg(args)
+                related = _related_arg(args, default=bool(getattr(ctx, "local_coding", False)))
                 window = _window_spec(args)
             except ValueError as exc:
                 return ("done", _as_own_source(ToolResult(ok=False, error=str(exc))))

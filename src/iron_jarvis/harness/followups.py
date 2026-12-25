@@ -99,14 +99,17 @@ async def suggest(platform: Any, thread_id: str, *, running: bool = False) -> di
     bound = asyncio.timeout(F.FOLLOWUP_TIMEOUT_S)
     try:
         from ..providers.router import think_kw_for
+        from .local_tuning import background_slot_kw, yield_if_local_background
 
         async with bound:
             with _egress.local_only_scope(local_only):
+                await yield_if_local_background(platform, provider, model, timeout_s=2.0)
                 route = await router.complete(
                     provider=provider, model=model or None, system=F.SYSTEM_PROMPT,
                     messages=[LLMMessage(role="user", content=F.build_prompt(window))],
                     tools=[], task_class="chat", pin=True,
                     **think_kw_for(router.complete, False),
+                    **background_slot_kw(router.complete, provider, model),
                 )
     except asyncio.CancelledError:
         raise

@@ -114,6 +114,13 @@ class ToolContext:
     #: Build session, the sidebar, the POST lane and every agent run, which
     #: draw no such card.
     chat_page: bool = False
+    #: v1.804.0: True ONLY for tool calls made during a local coding harness
+    #: turn (set by ``HarnessTurn.ctx_for`` when ``harness.is_local`` is True,
+    #: never from a model argument). Enables opt-in local coding enhancements
+    #: (``related_files_hint`` default on ``read_file``, structured command
+    #: output distillation on verbose ``shell`` output) without altering plain
+    #: tool unit tests, cloud turns, or non-coding chat.
+    local_coding: bool = False
     #: The intelligence plan, release 7: the tools armed on this chat reply
     #: ONLY because they stayed for the chat (no message of this reply asked
     #: for them). Such a tool does no NEW work beyond reading this PC's data:

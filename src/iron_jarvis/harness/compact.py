@@ -555,14 +555,17 @@ async def compact(platform: Any, thread_id: str, *, focus: str = "") -> dict[str
 
     async def _complete(system: str, user: str) -> tuple[str, str, str]:
         from ..providers.router import think_kw_for
+        from .local_tuning import background_slot_kw, yield_if_local_background
 
         try:
+            await yield_if_local_background(platform, provider, model, timeout_s=2.0)
             route = await router.complete(
                 provider=provider, model=model or None,
                 system=system + length_line(replaced_words) + focus_line(focus),
                 messages=[LLMMessage(role="user", content=user)], tools=[],
                 session_id=None, pin=True,
                 **think_kw_for(router.complete, False),
+                **background_slot_kw(router.complete, provider, model),
             )
         except BaseException as exc:
             got["error"] = exc

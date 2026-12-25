@@ -6561,6 +6561,13 @@ class AgentRuntime:
             self.p, session.id, messages,
             lambda dry=False: self._arm_kept_reader(session, agent_def, tool_specs, dry),
         )
+        # v1.804.0: adaptive per-step thinking & family coding sampling for
+        # local coding agent runs (builder / maintainer / reviewer on local
+        # thinking-capable models). Zero-op on cloud, mock, and non-coding agents.
+        from ..harness import local_tuning as _local_tuning
+
+        _rt_is_coding = agent_def.type.value in _local_tuning.LOCAL_CODING_AGENT_TYPES
+        _rt_round_summaries: list[_local_tuning.StepRoundSummary] = []
         for _ in range(max_steps):
             # STOP ON ONE TEAMMATE (v1.309.0): a delegated run has no task of
             # its own to cancel, so the user's Stop is the row — read at every
@@ -6781,6 +6788,18 @@ class AgentRuntime:
             # Release 6: this run's facts, and the model time before this step.
             _facts = _reply_facts.current()
             _ms_before = float(getattr(_facts, "model_ms", 0.0) or 0.0)
+            _rt_prov = str(session.provider or getattr(self.p.config, "default_provider", "") or "")
+            _rt_mod = str(session.model or getattr(self.p.config, "default_model", "") or "")
+            _rt_tuning = _local_tuning.select_local_step_tuning(
+                provider=_rt_prov,
+                model=_rt_mod,
+                round_index=int(run.steps),
+                harness_active=_rt_is_coding,
+                plan_mode=False,
+                prev_rounds=_rt_round_summaries,
+                slot_id=0,
+            )
+            _rt_tuning_kw = _local_tuning.router_kwargs_for_router(self.p.router, _rt_tuning)
             stream = self._route_stream(
                 provider=session.provider,
                 model=session.model,
@@ -6790,6 +6809,7 @@ class AgentRuntime:
                 session_id=session.id,
                 # Task class for the (opt-in) self-tuning router: the agent type.
                 task_class=agent_def.type.value,
+                **_rt_tuning_kw,
             )
             async for ev in stream:
                 if ev.get("type") == "text":
@@ -7480,6 +7500,7 @@ class AgentRuntime:
                 for _shared in batch_tasks.values():
                     if not _shared.done():
                         _shared.cancel()
+            _step_tool_outcomes: list[tuple[str, bool, str, Any, Any]] = []
             for tc, result in zip(resp.tool_calls, results):
                 if isinstance(result, asyncio.CancelledError):
                     # Cooperative cancellation (user stopped the run) must still
@@ -7634,9 +7655,19 @@ class AgentRuntime:
                         content=content,
                     )
                 )
+                if _rt_tuning.active:
+                    _step_tool_outcomes.append((
+                        tc.name,
+                        bool(call_ok),
+                        str(content or ""),
+                        tc.arguments if isinstance(tc.arguments, dict) else None,
+                        None if isinstance(result, BaseException) else result,
+                    ))
                 if call_ok:
                     _reads = _bstate.setdefault("script_reads", {})
                     _reads[tc.name] = _reads.get(tc.name, 0) + 1
+            if _rt_tuning.active and _step_tool_outcomes:
+                _rt_round_summaries.append(_local_tuning.summarize_tool_round(_step_tool_outcomes))
             # THE SCRIPT TOOL, OFFERED BY WHAT THE MODEL IS DOING (v1.473.0,
             # the chat lanes' rule — `chat_turn.offer_script_tool`): after the
             # fourth successful call of one reading tool it joins the run for

@@ -3171,6 +3171,23 @@ export function HarnessSession({
 
   // ----------------------------------------- "/" and "@" in the box (v1.373.0)
   const offline = !daemon.checking && !daemon.online;
+  // v1.804.0: invisible, debounced VRAM + KV-prefix prewarm on Build session
+  // mount/switch (and silent refresh on first composer keystroke if >60 s since
+  // last warm). Fire-and-forget, zero DOM/CSS/copy/UX changes, errors swallowed.
+  const prewarmAtRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (!onScreen || offline || !threadId) return;
+    const id = threadId;
+    const timer = window.setTimeout(() => {
+      const cur = viewRef.current;
+      if (cur && (cur.archived || cur.running)) return;
+      prewarmAtRef.current[id] = Date.now();
+      void post<unknown>(`/build/sessions/${encodeURIComponent(id)}/prewarm`).catch(() => {});
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [threadId, onScreen, offline]);
   const menuState = { text: input, caret, slashDismissed, atDismissed };
   // A running reply does NOT close them (the chat's composer does): a skill
   // or a file picked now rides the message queued with Ctrl+Enter.
@@ -5110,11 +5127,19 @@ export function HarnessSession({
               rows={2}
               disabled={offline}
               onChange={(e) => {
-                setInput(e.target.value);
-                setCaret(e.target.selectionStart ?? e.target.value.length);
+                const nextVal = e.target.value;
+                setInput(nextVal);
+                setCaret(e.target.selectionStart ?? nextVal.length);
                 // Typing again brings an Escaped menu back (the chat's rule).
                 setSlashDismissed(false);
                 setAtDismissed(false);
+                if (nextVal.length > 0 && !busy && !offline && !view.archived) {
+                  const lastWarm = prewarmAtRef.current[threadId] ?? 0;
+                  if (lastWarm > 0 && Date.now() - lastWarm > 60_000) {
+                    prewarmAtRef.current[threadId] = Date.now();
+                    void post<unknown>(`/build/sessions/${encodeURIComponent(threadId)}/prewarm`).catch(() => {});
+                  }
+                }
               }}
               onKeyUp={trackCaret}
               onClick={trackCaret}

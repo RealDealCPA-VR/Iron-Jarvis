@@ -411,7 +411,67 @@ def diagnostics_snapshot(d_or_platform) -> dict[str, Any]:
         out["mcp_servers"] = []
     out["tracked_worktrees"] = len(getattr(orchestrator, "_git_sessions", None) or ())
     try:
-        out["providers"] = platform.providers.health()
+        rows = [dict(r) for r in (platform.providers.health() or [])]
+        fleet = getattr(platform, "fleet", None)
+        sampler = getattr(platform, "fleet_sampler", None)
+        if rows:
+            from ...fleet.registry import FleetRegistry
+            from ...fleet.windows import probed_entry_details, vram_spill_telemetry
+            from ...harness.local_tuning import local_server_url
+            from ...providers.local import is_local_provider
+            from ...providers.reply_budget import vram_telemetry
+
+            for row in rows:
+                prov = str(row.get("provider") or "")
+                if not prov or not is_local_provider(prov):
+                    continue
+                model_id = ""
+                try:
+                    model_id = str(platform.providers.default_model(prov) or "")
+                except Exception:  # noqa: BLE001
+                    model_id = ""
+                spilled: "bool | None" = None
+                ratio: "float | None" = None
+                if fleet is not None and sampler is not None:
+                    if model_id:
+                        details = probed_entry_details(fleet, sampler, prov, model_id)
+                        if details.get("vram_ratio") is not None or details.get("vram_spilled"):
+                            spilled = bool(details.get("vram_spilled"))
+                            ratio = details.get("vram_ratio")
+                    if spilled is None and ratio is None:
+                        # Fall back to any loaded model entry on this node's latest snapshot.
+                        try:
+                            nid = FleetRegistry._node_id_for(prov)
+                            node = fleet.get(nid) if nid else None
+                            snap = sampler.latest(node.id) if (node is not None and callable(getattr(sampler, "latest", None))) else None
+                            for entry in (getattr(snap, "models", None) or ()):
+                                if not getattr(entry, "loaded", False):
+                                    continue
+                                eratio = getattr(entry, "vram_ratio", None)
+                                espilled = getattr(entry, "vram_spilled", None)
+                                if isinstance(eratio, (int, float)) and not isinstance(eratio, bool):
+                                    ratio = round(float(eratio), 4)
+                                    spilled = bool(espilled) if isinstance(espilled, bool) else float(eratio) < 1.0
+                                    break
+                                s_sp, s_rat = vram_spill_telemetry(
+                                    getattr(entry, "size_bytes", None),
+                                    getattr(entry, "vram_bytes", None),
+                                )
+                                if s_rat is not None:
+                                    spilled, ratio = s_sp, s_rat
+                                    break
+                        except Exception:  # noqa: BLE001
+                            pass
+                if spilled is None and ratio is None and model_id:
+                    ep = local_server_url(platform, prov, model_id)
+                    if ep:
+                        rec = vram_telemetry(ep, model_id)
+                        if rec is not None:
+                            spilled, ratio = bool(rec[0]), rec[1]
+                if spilled is not None or ratio is not None:
+                    row["vram_spilled"] = bool(spilled)
+                    row["vram_ratio"] = ratio
+        out["providers"] = rows
     except Exception:  # noqa: BLE001
         out["providers"] = []
     return out

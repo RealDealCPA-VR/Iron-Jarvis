@@ -1290,12 +1290,16 @@ async def _complete(platform: Any, evidence: Evidence, prompt: str,
 
     token = set_pin(pin) if pin is not None else None
     try:
+        from .local_tuning import background_slot_kw, yield_if_local_background
+
         with _egress.local_only_scope(setup.get("local_only") is True):
             async with asyncio.timeout(REFLECT_TIMEOUT_S):
+                await yield_if_local_background(platform, provider, model, timeout_s=2.0)
                 route = await router.complete(
                     provider=provider, model=model or None, system=REFLECT_SYSTEM,
                     messages=[LLMMessage(role="user", content=prompt)], tools=[],
                     session_id=None, pin=True,
+                    **background_slot_kw(router.complete, provider, model),
                 )
     except Exception:  # noqa: BLE001 — a failed reflection is a reason, never a crash
         log.info("Build library reflection failed", exc_info=True)

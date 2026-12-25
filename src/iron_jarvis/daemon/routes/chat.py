@@ -5357,18 +5357,29 @@ async def chat_stream(
     # Intent-first release 2: what it understood (or why it did not run) is
     # kept on the reply's usage row (`_understood`). MIRROR NOTE (lock-step).
     from ...capability_search.understood import Understood as _Understood
+    from ...harness import local_tuning as _local_tuning_mod
 
     _understood = _Understood()
-    _route = _chat_turn.start_route_first(
-        _prep_group, d, body, provider_choice, model_choice,
-        low_trust=normalize_trust(trust) == TRUST_LOW,
-        plain_chat=_harness is None and not text_only_pick,
-        record=_understood,
-        # Intent-first release 4: a surface whose own tool list leaves the
-        # lookup out (the browser sidebar) is not asked (lock-step: the POST
-        # lane has no such list).
-        tool_ceiling=tool_ceiling,
-    )
+    _route_prov = provider_choice or str(getattr(d.platform.config, "default_provider", "") or "")
+    _route_mod = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
+    if _harness is not None and _local_tuning_mod.is_local_coding_model(_route_prov, _route_mod):
+        # v1.804.0: skip redundant capability_search.route_request LLM round-trip
+        # on local coding harness turns (lock-step: chat_turn.py).
+        _chat_turn._set_chat_step(None)
+        _understood.off = "not_plain"
+        _route = None
+    else:
+        _route = _chat_turn.start_route_first(
+            _prep_group, d, body, provider_choice, model_choice,
+            low_trust=normalize_trust(trust) == TRUST_LOW,
+            plain_chat=_harness is None and not text_only_pick,
+            record=_understood,
+            # Intent-first release 4: a surface whose own tool list leaves the
+            # lookup out (the browser sidebar) is not asked (lock-step: the POST
+            # lane has no such list).
+            tool_ceiling=tool_ceiling,
+            harness=_harness,
+        )
 
     # Attachments: text formats extracted inline (scans via OCR), images to
     # VISION. SHARED IMPLEMENTATION (v1.174.0): this lane and
@@ -6740,6 +6751,15 @@ async def chat_stream(
         # (< 2 compactions) skip ReplySummary completely to preserve KV-cache
         # stability; only marathon turns (>= 2 compactions) hand off to
         # ReplySummary (and once active, bypass _compactor so indices never collide).
+        from ...harness import local_tuning as _local_tuning
+        from ...providers import own_work as _own_work
+
+        _eff_model_tuning = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
+        _is_local_coding = _harness is not None and _local_tuning.is_local_coding_model(
+            _active_prov, _eff_model_tuning
+        )
+        _round_summaries: list[_local_tuning.StepRoundSummary] = []
+
         _reply_summary = None
         if _coding_session and _harness is not None:
             from ...harness.reply_summary import ReplySummary as _ReplySummary
@@ -6751,6 +6771,7 @@ async def chat_stream(
             _reply_summary = _ReplySummary(
                 d.platform, str(getattr(body, "thread_id", "") or ""),
                 since=_naive_utc(getattr(reply_record, "origin_at", None) or turn_started),
+                yield_to_interactive=not _is_local_coding,
             )
         # IN-TURN BUDGET (v1.287.0): everything before round 0 is the planned
         # history; each completion sends `msgs` FITTED to the window (the
@@ -6769,6 +6790,15 @@ async def chat_stream(
             tool_specs=tool_specs, overrides=overrides, armed_grant=armed_grant,
             tool_ceiling=tool_ceiling, ceiling=_arm_ceiling, harness=_harness,
         )
+        _interactive_cm = (
+            _own_work.interactive_local_turn(
+                _local_tuning.local_server_url(d.platform, _active_prov, _eff_model_tuning)
+            )
+            if _is_local_coding
+            else None
+        )
+        if _interactive_cm is not None:
+            _interactive_cm.__enter__()
         try:
             for _round in _chat_turn.turn_rounds(lambda: _rounds):
                 if await _stop():
@@ -6893,6 +6923,21 @@ async def chat_stream(
                 if _active_compactor is not None and _active_compactor.compactions > _comp_before:
                     _loop_guard.on_compaction()
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
+                _step_tuning = _local_tuning.select_local_step_tuning(
+                    provider=_active_prov,
+                    model=_eff_model_tuning,
+                    round_index=_round,
+                    harness_active=_harness is not None,
+                    plan_mode=bool(getattr(_harness, "plan_mode", False)),
+                    explicit_think=getattr(body, "think", None),
+                    reasoning_level=str(getattr(body, "reasoning", "") or ""),
+                    prev_rounds=_round_summaries,
+                    slot_id=0,
+                )
+                _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+                _step_local_kw = _local_tuning.router_kwargs_for_router(
+                    d.platform.router, _step_tuning
+                )
 
                 def _round_call():
                     return _router_frames(
@@ -6918,7 +6963,8 @@ async def chat_stream(
                         # Passed ONLY when set, so every router double that
                         # predates the knob sees the call it always saw.
                         # Lock-step: chat_turn.
-                        **_reasoning_kw(body),
+                        **_step_r_kw,
+                        **_step_local_kw,
                     )
 
                 # v1.287.0: raced against Stop (see `_frames_until_stop`), so a
@@ -9210,6 +9256,7 @@ async def chat_stream(
                     # (lock-step): chat_turn.run_chat_turn waits at the same
                     # seam.
                     await _prep_step(_finish.ready())
+                _round_tool_outcomes: list[tuple[str, bool, str, Any, Any]] = []
                 async with contextlib.aclosing(
                     # v1.324.0: the turn's side queue — a pack's frames are
                     # yielded WHILE its tool runs, drained before it settles.
@@ -9287,6 +9334,14 @@ async def chat_stream(
                             _prior_results.append(prior_tool_result_entry(
                                 tc.name, _plans[_i]["safe_args"], False, content,
                             ))
+                            if _is_local_coding:
+                                _round_tool_outcomes.append((
+                                    tc.name,
+                                    False,
+                                    str(content or ""),
+                                    tc.arguments if isinstance(tc.arguments, dict) else None,
+                                    None,
+                                ))
                             if _finish is not None and _finish.owns(tc):
                                 # The finish check's own call: its result goes
                                 # into the finish note, never a tool message
@@ -9463,6 +9518,14 @@ async def chat_stream(
                             _tool_content = str(_tool_content) + _dv_step
                         if _deliv is not None:
                             _deliv.observe(tc.name, tc.arguments, result)
+                        if _is_local_coding:
+                            _round_tool_outcomes.append((
+                                tc.name,
+                                bool(ran),
+                                str(_tool_content or ""),
+                                tc.arguments if isinstance(tc.arguments, dict) else None,
+                                result,
+                            ))
                         msgs.append(LLMMessage(role="tool", tool_call_id=tc.id,
                                                # v1.366.0: the name the model called.
                                                name=(_harness.called_as(tc) if _harness is not None else tc.name),
@@ -9479,6 +9542,8 @@ async def chat_stream(
                                                images=_chat_turn.tool_result_images(result, ran)))
                         if msgs[-1].images:
                             _chat_turn.trim_tool_images(msgs)
+                if _is_local_coding and _round_tool_outcomes:
+                    _round_summaries.append(_local_tuning.summarize_tool_round(_round_tool_outcomes))
                 # A RESULT OVER THE LIMIT IS KEPT WHOLE (release 8 of the
                 # intelligence plan). MIRROR NOTE (lock-step): chat_turn.
                 await _chat_turn.settle_kept_results(
@@ -9642,6 +9707,9 @@ async def chat_stream(
             # re-raised unchanged, so cancellation still means cancellation.
             _persist_once(AgentState.CANCELLED)
             raise
+        finally:
+            if _interactive_cm is not None:
+                _interactive_cm.__exit__(None, None, None)
 
         # FINAL ANSWER + LANGUAGE GUARD — the lock-step copies of chat_turn's,
         # run BEFORE the ledger so both extra completions are billed.

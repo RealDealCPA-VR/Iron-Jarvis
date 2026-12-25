@@ -726,6 +726,60 @@ class SandboxedShellTool(Tool):
             # v1.386.0 (additive, only when bash ran): which shell ran it.
             data["shell"] = "bash"
         output = result.combined.strip()
+        # v1.804.0: structured command-output distillation for verbose shell
+        # runs during local coding harness turns (`ctx.local_coding=True`).
+        # ALWAYS persist the full raw stdout/stderr to a durable scratch log
+        # under `<home>/shell-logs/` BEFORE returning the distilled summary +
+        # honest `raw_path` pointer. Never hides errors or non-zero exit codes,
+        # never disturbs small outputs, cloud turns, or plain shell tests.
+        if bool(getattr(ctx, "local_coding", False)) and output:
+            from ..harness.distill import (
+                DISTILL_MIN_LINES,
+                _detect_kind,
+                _strip_ansi,
+                distill_command_output,
+            )
+
+            _cmd_str = str(args.get("command") or "")
+            _verbose = len(output) > 4_000 or (output.count("\n") + 1) > DISTILL_MIN_LINES
+            if _verbose and _detect_kind(_cmd_str, _strip_ansi(output)) is not None:
+                def _persist_raw_shell_log(raw_text: str) -> "str | None":
+                    import hashlib
+                    import secrets
+                    import time as _time
+                    from pathlib import Path as _Path
+
+                    from ..tools.base import atomic_write_bytes
+
+                    home = getattr(getattr(ctx, "config", None), "home", None)
+                    if not home:
+                        return None
+                    owner = str(getattr(ctx, "session_id", "") or "local")
+                    owner_hash = hashlib.sha256(owner.encode("utf-8", "replace")).hexdigest()[:16]
+                    log_dir = _Path(home) / "shell-logs" / owner_hash
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    fname = f"{int(_time.time())}-{secrets.token_hex(4)}.log"
+                    target = log_dir / fname
+                    atomic_write_bytes(target, raw_text.encode("utf-8", "replace"))
+                    return str(target)
+
+                raw_log_path: "str | None" = None
+                try:
+                    raw_log_path = await asyncio.to_thread(_persist_raw_shell_log, result.combined)
+                except Exception:  # noqa: BLE001 — never hide output if persistence fails
+                    raw_log_path = None
+                if raw_log_path:
+                    distilled, was_distilled = distill_command_output(
+                        _cmd_str,
+                        output,
+                        exit_code=result.returncode,
+                        max_chars=4_000,
+                        raw_path=raw_log_path,
+                    )
+                    if was_distilled:
+                        output = distilled
+                        data["distilled"] = True
+                        data["raw_path"] = raw_log_path
         # POSIX-guess hint (v1.205.0): a failed native command whose first
         # token is a POSIX tool absent on this platform gets ONE appended line
         # pointing at the built-in tools. Deterministic, failure-only, and the

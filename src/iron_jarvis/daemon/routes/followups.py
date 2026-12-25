@@ -334,10 +334,12 @@ def register(app: FastAPI, d) -> None:
 
         bound = asyncio.timeout(FOLLOWUP_TIMEOUT_S)
         try:
+            from ...harness.local_tuning import background_slot_kw, yield_if_local_background
             from ...providers.router import think_kw_for
 
             async with bound:
                 with _egress.local_only_scope(local_only):
+                    await yield_if_local_background(d.platform, provider, model, timeout_s=2.0)
                     route = await router.complete(
                         provider=provider or None,
                         model=model or None,
@@ -352,6 +354,7 @@ def register(app: FastAPI, d) -> None:
                         # sees the call it always saw).
                         **({"pin": True} if local_only else {}),
                         **think_kw_for(router.complete, False),
+                        **background_slot_kw(router.complete, provider, model),
                     )
         except asyncio.CancelledError:
             raise

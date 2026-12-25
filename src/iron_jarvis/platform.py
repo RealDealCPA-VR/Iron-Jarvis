@@ -2168,7 +2168,7 @@ def build_platform(
         )
         win, win_src = _raw_context_window_source(d, provider, model)
         details = probed_entry_details(fleet_registry, platform.fleet_sampler, provider, model)
-        return {
+        facts = {
             "window": win,
             "window_source": win_src,
             "loaded_ctx": details["loaded_ctx"],
@@ -2177,6 +2177,10 @@ def build_platform(
             "ratio": _history_ratio(d, provider, model),
             "cloud": cloud,
         }
+        if details.get("vram_ratio") is not None or details.get("vram_spilled"):
+            facts["vram_spilled"] = bool(details.get("vram_spilled"))
+            facts["vram_ratio"] = details.get("vram_ratio")
+        return facts
 
     platform.providers.reply_facts = _reply_facts
     # Share my profile with Build (v1.306.0): constructed always (no disk, no

@@ -3442,6 +3442,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         log.debug("claude-cli teardowns at shutdown failed", exc_info=True)
 
             _teardowns.append(_stop_claude_t())
+
+            async def _stop_build_prewarm() -> None:
+                _build_mod = sys.modules.get("iron_jarvis.daemon.routes.build")
+                if _build_mod is not None and callable(getattr(_build_mod, "shutdown_prewarm_tasks", None)):
+                    try:
+                        await _build_mod.shutdown_prewarm_tasks(timeout_s=1.0)
+                    except Exception:  # noqa: BLE001 — shutdown never raises
+                        log.debug("build prewarm shutdown failed", exc_info=True)
+
+            _teardowns.append(_stop_build_prewarm())
             _repl = getattr(platform, "repl", None)
             if _repl is not None and callable(getattr(_repl, "dispose_all", None)):
                 _teardowns.append(_safe_stop(_repl.dispose_all(), 10.0, "repl dispose"))
@@ -4320,6 +4330,9 @@ def create_app(project_root: str | None = None) -> FastAPI:
             router_model = adapter_model or None
             router_pin = bool(strict_on and is_named)
             try:
+                from ..harness.local_tuning import background_slot_kw, yield_if_local_background
+
+                await yield_if_local_background(platform, primary, adapter_model, timeout_s=2.0)
                 with _one_shot_usage_scope():
                     route = await router.complete(
                         provider=router_provider,
@@ -4329,6 +4342,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         tools=[],
                         task_class="one_shot",
                         pin=router_pin,
+                        **background_slot_kw(router.complete, primary, adapter_model),
                     )
                 if not (
                     router_complete_patched

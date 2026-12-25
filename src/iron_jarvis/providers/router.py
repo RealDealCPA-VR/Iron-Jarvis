@@ -1105,6 +1105,15 @@ def sampling_kw_for(fn: Any, sampling: dict[str, Any] | None) -> dict[str, Any]:
     return {}
 
 
+def sampling_kw_for_router(router: Any, sampling: dict[str, Any] | None) -> dict[str, Any]:
+    """Resolve the streaming-or-completion method on ``router`` and return
+    :func:`sampling_kw_for` for it."""
+    if not isinstance(sampling, dict) or not sampling or router is None:
+        return {}
+    target = getattr(router, "stream", None) or getattr(router, "complete", None)
+    return sampling_kw_for(target, sampling)
+
+
 def slot_kw_for(fn: Any, slot_id: int | None) -> dict[str, Any]:
     """Return ``{"slot_id": slot_id}`` only when ``slot_id`` is a non-negative
     int (not bool) AND ``fn`` accepts ``slot_id`` (or ``**kwargs``)."""
@@ -1121,6 +1130,15 @@ def slot_kw_for(fn: Any, slot_id: int | None) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     return {}
+
+
+def slot_kw_for_router(router: Any, slot_id: int | None) -> dict[str, Any]:
+    """Resolve the streaming-or-completion method on ``router`` and return
+    :func:`slot_kw_for` for it."""
+    if not isinstance(slot_id, int) or isinstance(slot_id, bool) or slot_id < 0 or router is None:
+        return {}
+    target = getattr(router, "stream", None) or getattr(router, "complete", None)
+    return slot_kw_for(target, slot_id)
 
 
 def _with_split_thinking(response: Any) -> Any:
