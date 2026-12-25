@@ -634,3 +634,38 @@ def test_the_words_are_iron_jarviss_own():
     assert PC.reply_draft("a1b2c3d4e5f6") == "Changed in a1b2c3d." and PC.reply_draft("") == PC.NO_CHANGE_WORDS
     assert PC.reason_from("I looked.\n\n- **Renamed x, as asked.**\n") == "Renamed x, as asked."
     assert len(PC.reason_from("y" * 2000)) == PC.REASON_CHARS
+
+
+async def test_commit_answer_retries_transient_empty_ref_sha_and_strips_fallback(app, tmp_path, monkeypatch):
+    from iron_jarvis.harness import ci_fix as CI
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    facts = {"worktree": str(wt), "branch": "ij/test"}
+    monkeypatch.setattr(B, "COMMIT_LOCK_RETRY_S", 0.0)
+    monkeypatch.setattr(B, "_live", lambda _f: wt)
+    full_sha = "a" * 40
+
+    # 1. Transient empty / whitespace ref_sha recovers the full 40-char SHA on retry.
+    reads = ["", "   ", full_sha]
+    monkeypatch.setattr(CI, "commit_fix", lambda *a, **k: {"sha": full_sha[:12]})
+    monkeypatch.setattr(CI, "ref_sha", lambda _wt, _ref: reads.pop(0))
+    got = await W._commit_answer(app.state.d, "chat_1", facts, "ij/test", "msg", [], CI.Kill())
+    assert got == full_sha and reads == []
+
+    # 2. All retries empty -> falls back to stripped made["sha"].
+    monkeypatch.setattr(CI, "commit_fix", lambda *a, **k: {"sha": "  deadbeef1234  "})
+    monkeypatch.setattr(CI, "ref_sha", lambda _wt, _ref: "")
+    got2 = await W._commit_answer(app.state.d, "chat_1", facts, "ij/test", "msg", [], CI.Kill())
+    assert got2 == "deadbeef1234"
+
+    # 3. Whitespace-only made["sha"] and non-dict truthy stub never return whitespace.
+    monkeypatch.setattr(CI, "commit_fix", lambda *a, **k: {"sha": "   "})
+    assert await W._commit_answer(app.state.d, "chat_1", facts, "ij/test", "msg", [], CI.Kill()) == ""
+    monkeypatch.setattr(CI, "commit_fix", lambda *a, **k: True)
+    assert await W._commit_answer(app.state.d, "chat_1", facts, "ij/test", "msg", [], CI.Kill()) == ""
+
+    # 4. Nothing committed (None) returns "" without reading HEAD.
+    monkeypatch.setattr(CI, "commit_fix", lambda *a, **k: None)
+    monkeypatch.setattr(CI, "ref_sha", lambda *_a: (_ for _ in ()).throw(AssertionError("should not read HEAD")))
+    assert await W._commit_answer(app.state.d, "chat_1", facts, "ij/test", "msg", [], CI.Kill()) == ""

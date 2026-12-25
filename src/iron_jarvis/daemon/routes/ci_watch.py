@@ -50,6 +50,7 @@ import contextlib
 import logging
 import re
 import secrets
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -1934,10 +1935,19 @@ async def _commit_answer(d: Any, thread_id: str, facts: dict[str, str], branch: 
         made = CI.commit_fix(facts, branch, message, on_spawn=kill.on_spawn, left_out=these)
         if not made:
             return ""
-        # Reuse the retried SHA already captured by branches.commit (v1.802.2)
-        # rather than firing an extra unretried `git rev-parse HEAD` call.
-        sha = str(made.get("sha") or "") if isinstance(made, dict) else ""
-        return sha or CI.ref_sha(B._live(facts), "HEAD")
+        # Keep the full 40-char SHA contract from `ref_sha` (branches.commit
+        # truncates `made["sha"]` to 12 chars), retrying transient Windows lock
+        # empties like `branches.commit` (v1.802.2), and falling back to
+        # `made["sha"]` only if HEAD stays unreadable.
+        wt = B._live(facts)
+        tries = max(1, B.COMMIT_LOCK_TRIES)
+        for attempt in range(tries):
+            sha = str(CI.ref_sha(wt, "HEAD") or "").strip()
+            if sha:
+                return sha
+            if attempt < tries - 1:
+                time.sleep(B.COMMIT_LOCK_RETRY_S)
+        return str(made.get("sha") or "").strip() if isinstance(made, dict) else ""
 
     job = asyncio.ensure_future(asyncio.to_thread(_git_locked, thread_id, commit))
     try:
