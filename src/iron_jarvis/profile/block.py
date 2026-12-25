@@ -42,6 +42,7 @@ MAX_BLOCK_CHARS = 2400
 #: never starve the others.
 _ABOUT_CHARS = 900
 _RULES_CHARS = 700
+_OFFICE_STYLE_CHARS = 700
 _VOICE_CHARS = 900
 
 #: The one guard the brief asked for by name: imitate the voice, but never let
@@ -104,6 +105,15 @@ def render(
         raw = raw.strip().lstrip("-").strip()
         if raw:
             lines.append(f"- {raw}")
+
+    office_raw = str(getattr(profile, "office_style", "") or "").strip()
+    if office_raw:
+        from ..detections.redact import mask
+
+        office_masked = str(mask(office_raw) or "").strip()
+        office_clean = _clip(" ".join(office_masked.split()), _OFFICE_STYLE_CHARS)
+        if office_clean:
+            lines.append(f"- Office & deliverable preferences: {office_clean}")
 
     lang = language_instruction(getattr(profile, "language", ""))
     if lang:

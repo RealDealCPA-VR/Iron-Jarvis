@@ -378,3 +378,200 @@ def forget_answer(engine: Any, thread_id: str, kind: str, record_id: str) -> Non
             _store(engine).set_report_out(thread_id, f"{kind}:{record_id}", "")
     except Exception:  # noqa: BLE001
         pass
+
+
+# --------------------------------------------------------------------------- #
+# Walk-away notification builders & dispatcher (v1.806.0)
+# --------------------------------------------------------------------------- #
+
+_NOTICE_TITLE_MAX = 120
+_NOTICE_SUMMARY_MAX = 300
+_NOTICE_FILES_SHOWN = 5
+_NOTICE_FILE_MAX = 80
+
+#: Map internal run/review outcome tokens to plain VOCABULARY.md words.
+_OUTCOME_WORDS: dict[str, str] = {
+    "completed": "Done",
+    "done": "Done",
+    "passed": "Done",
+    "ok": "Done",
+    "approved": "Done",
+    "needs_you": "Needs you",
+    "needs you": "Needs you",
+    "changes_needed": "Needs you",
+    "completed_with_failures": "Part failed",
+    "part_failed": "Part failed",
+    "part failed": "Part failed",
+    "failed": "Could not finish",
+    "error": "Could not finish",
+    "cancelled": "Stopped",
+    "stopped": "Stopped",
+}
+
+
+def _mask_line(text: Any, limit: int) -> str:
+    """Mask secrets BEFORE clipping, normalize whitespace, and bound length."""
+    from ..detections.redact import mask
+
+    raw = str(mask(str(text or "")) or "")
+    clean = " ".join(raw.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _safe_filename(raw: Any) -> str:
+    """Safe display basename for a phone notice (never a host directory path)."""
+    text = str(raw or "").replace("\\", "/").strip().rstrip("/")
+    base = text.rpartition("/")[2] if "/" in text else text
+    base = _mask_line(base, _NOTICE_FILE_MAX)
+    return base if base and base not in (".", "..") else ""
+
+
+def _safe_file_list(files: Any) -> list[str]:
+    out: list[str] = []
+    for item in files or ():
+        name = _safe_filename(item)
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _join_files(names: list[str]) -> str:
+    shown = names[:_NOTICE_FILES_SHOWN]
+    rest = len(names) - len(shown)
+    joined = ", ".join(shown)
+    return f"{joined}, and {rest} more" if rest > 0 else joined
+
+
+def _ensure_period(text: str) -> str:
+    text = text.strip()
+    if not text:
+        return ""
+    return text if text[-1] in ".!?" else f"{text}."
+
+
+def format_swarm_finish_notice(
+    title: str,
+    *,
+    workers_done: int,
+    workers_total: int,
+    merged_files: list[str],
+    verdict: str = "",
+    thread_id: str = "",
+) -> dict[str, str]:
+    """Build a crisp, secret-masked, ``VOCABULARY.md``-clean walk-away notice
+    for a finished multi-helper team run.
+
+    Returns ``{"kind", "title", "body", "thread_id"}`` (all ``str``). Pure.
+    """
+    clean_title = _mask_line(title, _NOTICE_TITLE_MAX) or "Your team task"
+    done = max(0, int(workers_done or 0))
+    total = max(0, int(workers_total or 0))
+    if total and done > total:
+        done = total
+    clean_files = _safe_file_list(merged_files)
+    raw_outcome = _mask_line(verdict, 120)
+    mapped_outcome = _OUTCOME_WORDS.get(raw_outcome.lower(), raw_outcome)
+
+    if mapped_outcome == "Could not finish":
+        headline = f"Could not finish: {clean_title}"
+    elif mapped_outcome == "Needs you":
+        headline = f"Needs you: {clean_title}"
+    elif mapped_outcome == "Part failed":
+        headline = f"Part failed: {clean_title}"
+    elif mapped_outcome == "Stopped":
+        headline = f"Stopped: {clean_title}"
+    else:
+        headline = f"Finished: {clean_title}"
+
+    parts: list[str] = []
+    if total > 0:
+        parts.append(f"{done} of {total} helper{'s' if total != 1 else ''} finished.")
+    else:
+        parts.append("Your team task ended.")
+    if clean_files:
+        parts.append(
+            f"Merged {len(clean_files)} file{'s' if len(clean_files) != 1 else ''}: "
+            f"{_join_files(clean_files)}."
+        )
+    if mapped_outcome:
+        parts.append(f"Result: {_ensure_period(mapped_outcome)}")
+
+    return {
+        "kind": "swarm_finish",
+        "title": headline,
+        "body": " ".join(parts),
+        "thread_id": _mask_line(thread_id, 120),
+    }
+
+
+def format_office_deliverable_notice(
+    title: str,
+    *,
+    files: list[str],
+    audit_summary: str,
+    formula_errors: int = 0,
+    thread_id: str = "",
+) -> dict[str, str]:
+    """Build a crisp, secret-masked, ``VOCABULARY.md``-clean walk-away notice
+    for an office document / spreadsheet deliverable check.
+
+    Returns ``{"kind", "title", "body", "thread_id"}`` (all ``str``). Pure.
+    """
+    clean_title = _mask_line(title, _NOTICE_TITLE_MAX) or "Your office files"
+    clean_files = _safe_file_list(files)
+    clean_summary = _mask_line(audit_summary, _NOTICE_SUMMARY_MAX)
+    err_count = max(0, int(formula_errors or 0))
+
+    headline = (
+        f"Worth a look: {clean_title}" if err_count > 0 else f"Ready: {clean_title}"
+    )
+
+    parts: list[str] = []
+    if clean_files:
+        parts.append(
+            f"Files ({len(clean_files)}): {_join_files(clean_files)}."
+        )
+    if clean_summary:
+        parts.append(_ensure_period(clean_summary))
+    if err_count > 0:
+        parts.append(
+            f"Found {err_count} formula error{'s' if err_count != 1 else ''} — open Iron Jarvis to review."
+        )
+    elif not clean_summary:
+        parts.append("Checked by Iron Jarvis: no formula errors found.")
+
+    return {
+        "kind": "office_deliverable",
+        "title": headline,
+        "body": " ".join(parts),
+        "thread_id": _mask_line(thread_id, 120),
+    }
+
+
+async def notify_walkaway_event(
+    platform: Any,
+    *,
+    kind: str,
+    title: str,
+    body: str,
+    thread_id: str = "",
+    local_only: bool | None = None,
+    now: Any = None,
+) -> bool:
+    """Safely deliver a walk-away notice through ``platform.notifier``.
+
+    Delegates to :func:`iron_jarvis.comm.notifier.notify_walkaway_event`.
+    """
+    from .notifier import notify_walkaway_event as _dispatch
+
+    return await _dispatch(
+        platform,
+        kind=kind,
+        title=title,
+        body=body,
+        thread_id=thread_id,
+        local_only=local_only,
+        now=now,
+    )

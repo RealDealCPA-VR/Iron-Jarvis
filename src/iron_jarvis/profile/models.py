@@ -57,6 +57,9 @@ class UserProfileRecord(SQLModel, table=True):
     #: This is what makes the accessibility presets CUSTOMIZABLE — applying a
     #: preset fills this field, and the user edits it afterwards.
     formatting_rules: str = ""
+    #: Free text: preferences for spreadsheets, documents, slides and other
+    #: office deliverables ("" = unset, zero prompt change). Additive column.
+    office_style: str = ""
     #: Preset key from ``presets.READING_LEVELS``.
     reading_level: str = ""
     #: Preset key from ``presets.RESPONSE_LENGTHS``.

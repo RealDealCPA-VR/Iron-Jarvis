@@ -1844,3 +1844,189 @@ class Notifier:
 # the non-blocking ``enqueue_event`` worker while keeping direct calls to
 # ``notifier.on_event(event)`` synchronous.
 Notifier.on_event._eventbus_async_method = "enqueue_event"  # type: ignore[attr-defined]
+
+
+# --------------------------------------------------------------------------- #
+# Walk-away notification dispatch (v1.806.0)
+# --------------------------------------------------------------------------- #
+
+def _in_quiet_hours(config: Any, now: Any = None) -> bool:
+    """Return True when quiet hours are explicitly enabled on *config* and *now*
+    (or local wall time) falls inside the configured quiet window. Never raises."""
+    if config is None:
+        return False
+    try:
+        start = ""
+        end = ""
+        enabled = False
+
+        if getattr(config, "quiet_hours_enabled", False) is True:
+            enabled = True
+            start = str(
+                getattr(config, "quiet_hours_start", "")
+                or getattr(config, "night_window_start", "")
+                or "23:00"
+            ).strip()
+            end = str(
+                getattr(config, "quiet_hours_end", "")
+                or getattr(config, "night_window_end", "")
+                or "07:00"
+            ).strip()
+        else:
+            comm_cfg = getattr(config, "comm", None)
+            if isinstance(comm_cfg, dict):
+                qh = comm_cfg.get("quiet_hours")
+                if isinstance(qh, dict):
+                    if qh.get("enabled") is True or (
+                        qh.get("enabled") is not False
+                        and str(qh.get("start") or "").strip()
+                        and str(qh.get("end") or "").strip()
+                    ):
+                        enabled = True
+                        start = str(qh.get("start") or "23:00").strip()
+                        end = str(qh.get("end") or "07:00").strip()
+                elif comm_cfg.get("quiet_hours_enabled") is True:
+                    enabled = True
+                    start = str(comm_cfg.get("quiet_hours_start") or "23:00").strip()
+                    end = str(comm_cfg.get("quiet_hours_end") or "07:00").strip()
+
+        if not enabled or not start or not end:
+            return False
+
+        from ..harness.night import now_local
+        from ..harness.night_window import in_window
+
+        at = now if now is not None else now_local()
+        return bool(in_window(at, start, end))
+    except Exception:  # noqa: BLE001 — fail safe: do not crash caller
+        return False
+
+
+def _walkaway_message(title: str, body: str) -> str:
+    """Secret-mask and join *title* and *body* into one concise outbound text."""
+    from ..detections.redact import mask
+
+    clean_title = " ".join(str(mask(str(title or "")) or "").split())[:200]
+    clean_body = " ".join(str(mask(str(body or "")) or "").split())[:1000]
+    if clean_title and clean_body:
+        return f"{clean_title}\n{clean_body}"
+    return clean_title or clean_body
+
+
+def _deliver_walkaway_sync(
+    notifier: Notifier,
+    message: str,
+    targets: list[str],
+    *,
+    thread_id: str = "",
+) -> bool:
+    """Send a walk-away notice over *targets* (attaching a phone page link only
+    for destinations that reach the owner alone). BLOCKING; never raises."""
+    try:
+        link = ""
+        if thread_id:
+            link = notifier.link_for(
+                {"type": EventType.CHAT_TURN_FINISHED, "payload": {"thread_id": thread_id}},
+                targets,
+            )
+        if link:
+            results = notifier.notify_linked(message, targets, link)
+        else:
+            results = notifier.notify(message, targets)
+        return any(isinstance(r, dict) and bool(r.get("ok")) for r in (results or {}).values())
+    except Exception:  # noqa: BLE001 — never raise into callers
+        log.warning("walk-away notice delivery failed", exc_info=True)
+        return False
+
+
+#: Channels that are NOT external walk-away / phone destinations: the in-app
+#: stand-in ("mock"), the process log ("console"), and "This PC" ("desktop").
+_NOT_A_WALKAWAY_CHANNEL = frozenset({"mock", "console", "desktop"})
+
+
+def _walkaway_targets(notifier: Notifier) -> list[str]:
+    """External / phone destinations registered on *notifier*, excluding the
+    in-app stand-in, console log, and desktop-only channels."""
+    out: list[str] = []
+    for name in notifier.without_desktop(notifier.channels()):
+        ch = notifier.get(name)
+        if ch is None:
+            continue
+        service = str(getattr(ch, "name", "") or "").strip().lower()
+        if service in _NOT_A_WALKAWAY_CHANNEL:
+            continue
+        out.append(name)
+    return out
+
+
+async def notify_walkaway_event(
+    platform: Any,
+    *,
+    kind: str,
+    title: str,
+    body: str,
+    thread_id: str = "",
+    local_only: bool | None = None,
+    now: Any = None,
+) -> bool:
+    """Safely send a walk-away notice through ``platform.notifier`` / paired-phone
+    channels without ever raising.
+
+    Strictly honors ``Local only`` (explicit flag, active egress scope, platform
+    config, or the thread's saved setup — failing closed if unreadable) and
+    configured quiet hours: never sends over external cloud channels when
+    ``local_only=True`` or inside quiet hours. Runs channel I/O off the event
+    loop via :func:`asyncio.to_thread`.
+    """
+    import asyncio
+
+    try:
+        if platform is None:
+            return False
+        cfg = getattr(platform, "config", None)
+        engine = getattr(platform, "engine", None)
+        tid = str(thread_id or "").strip()
+
+        # 1. Local only gate (FAIL CLOSED): zero external channel sends.
+        from ..providers import egress
+
+        scope = egress.current_scope()
+        if local_only is True or scope.on or scope.unread or getattr(cfg, "local_only", False) is True:
+            return False
+        if tid and engine is not None:
+            thread_local = await asyncio.to_thread(egress.thread_local_only_read, engine, tid)
+            if thread_local is not False:
+                return False
+
+        # 2. Quiet hours gate.
+        if _in_quiet_hours(cfg, now=now):
+            return False
+
+        # 3. Notifier & configured external/phone targets (never desktop/mock/console).
+        notifier = getattr(platform, "notifier", None)
+        if notifier is None:
+            return False
+        targets = _walkaway_targets(notifier)
+        if not targets:
+            return False
+
+        # 4. Mask secrets and send off the event loop.
+        message = _walkaway_message(title, body)
+        if not message:
+            return False
+        return await asyncio.to_thread(
+            _deliver_walkaway_sync,
+            notifier,
+            message,
+            targets,
+            thread_id=tid,
+        )
+    except Exception:  # noqa: BLE001 — walk-away notices must never break callers
+        log.warning("notify_walkaway_event failed for kind=%s", str(kind or ""), exc_info=True)
+        return False
+
+
+from .report_phone import (  # noqa: E402, F401 — re-exported for caller convenience
+    format_office_deliverable_notice,
+    format_swarm_finish_notice,
+)

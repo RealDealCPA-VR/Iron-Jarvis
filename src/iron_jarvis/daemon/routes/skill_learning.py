@@ -139,6 +139,16 @@ class TeachBody(BaseModel):
     id: str
 
 
+class CaptureSkillFromTurnBody(BaseModel):
+    """v1.806.0: instant single-turn skill capture request body."""
+
+    thread_id: str
+    turn_id: str = ""
+    title: str = ""
+    save_directly: bool = False
+    overwrite: bool = False
+
+
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
@@ -204,6 +214,28 @@ def register(app: FastAPI, d) -> None:
         try:
             return TT.withdraw(d.platform, body.tool, body.id)
         except TT.TeachRefused as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.words) from exc
+
+    @app.post("/skills/capture-from-turn")
+    async def capture_skill_from_turn_route(
+        body: CaptureSkillFromTurnBody,
+    ) -> dict[str, Any]:
+        """v1.806.0: distill a single chat/build turn into a validated
+        ``agentskills.io`` ``SKILL.md`` draft proposal or saved skill.
+        Refuses ``mock`` honestly, enforces ``Local only``, masks secrets
+        before sending to the model, and runs all DB/disk I/O off-loop."""
+        from ...skills import capture as SC
+
+        try:
+            return await SC.capture_skill_from_turn(
+                d.platform,
+                thread_id=body.thread_id,
+                turn_id=body.turn_id,
+                title=body.title,
+                save_directly=body.save_directly,
+                overwrite=body.overwrite,
+            )
+        except SC.CaptureRefused as exc:
             raise HTTPException(status_code=exc.status, detail=exc.words) from exc
 
     @app.post("/skills/proposals/{proposal_id}/own-model/accept")

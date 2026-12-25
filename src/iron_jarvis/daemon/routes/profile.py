@@ -68,7 +68,9 @@ def register(app: FastAPI, d) -> None:
 
     @app.put("/profile")
     def put_profile(body: ProfileBody) -> dict[str, Any]:
+        from ...core.promptguard import scan_context
         from ...profile.store import _BOOLS as _PROFILE_BOOLS
+        from ...profile.store import _LIMITS as _PROFILE_LIMITS
         from ...settings import schema as _schema
         from ...settings.writer import SettingError
         from .settings import config_writer
@@ -77,9 +79,25 @@ def register(app: FastAPI, d) -> None:
         current = store.get()
         raw = body.values or {}
         schema_vals: dict[str, Any] = {}
+        direct_vals: dict[str, Any] = {}
         for k, v in raw.items():
             full_key = f"profile.{k}"
             if full_key not in _schema.BY_KEY:
+                if k == "office_style":
+                    cand_office = str("" if v is None else v).strip()
+                    cur_office = str(getattr(current, "office_style", "") or "").strip()
+                    if cand_office != cur_office:
+                        cap = _PROFILE_LIMITS["office_style"]
+                        cand_office = cand_office[:cap]
+                        if cand_office and scan_context(cand_office, source="office preferences", cap=None).blocked:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=(
+                                    "Office preferences read like an instruction planted for the assistant, "
+                                    "so they were not saved; write them in your own words."
+                                ),
+                            )
+                        direct_vals["office_style"] = cand_office
                 continue
             if k in _PROFILE_BOOLS:
                 cand: Any = bool(v)
@@ -100,6 +118,8 @@ def register(app: FastAPI, d) -> None:
                 change = config_writer(d).apply(schema_vals, actor="you_page")
             except SettingError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
+        if direct_vals:
+            store.save(direct_vals)
         out = _payload(store.get())
         if change is not None and change.action_id:
             out["action_id"] = change.action_id
