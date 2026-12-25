@@ -37,6 +37,7 @@
     "rest_call",
     "run_code",
     "shell",
+    "symbol_info",
     "view_image",
     "web_fetch",
     "web_search",
@@ -92,6 +93,14 @@
     {
       "name": "file_outline",
       "args": {
+        "path": "src/app.py"
+      },
+      "target": "app.py"
+    },
+    {
+      "name": "symbol_info",
+      "args": {
+        "symbol": "render",
         "path": "src/app.py"
       },
       "target": "app.py"

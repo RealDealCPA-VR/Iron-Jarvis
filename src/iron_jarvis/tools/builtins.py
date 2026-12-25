@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from ..harness.textedit import EditError, TextFileError, apply_request, load_text
+from ..harness.textedit import EditError, TextFileError, apply_request, line_hash, load_text
 from ..harness.verify import (
     JSON_SUFFIXES as _CHECK_JSON_SUFFIXES,
     PYTHON_SUFFIXES as _CHECK_PY_SUFFIXES,
@@ -465,7 +465,7 @@ READ_WINDOW_MAX_CHARS = 100_000
 #: "at least").
 _READ_COUNT_DEADLINE_S = 10.0
 
-_WINDOW_KEYS = ("offset", "limit", "numbered")
+_WINDOW_KEYS = ("offset", "limit", "numbered", "hashed")
 
 #: v1.425.0 (Wave 5, C5): a windowed read may be given ``max_chars`` — the
 #: most characters its WHOLE answer may hold (the numbers in front of the
@@ -522,16 +522,31 @@ def _bool_arg(value: Any, name: str) -> bool:
     raise ValueError(f"`{name}` must be true or false, got {value!r}")
 
 
+def _hashed_arg(args: dict[str, Any]) -> bool:
+    """Optional ``hashed`` flag for ``read_file`` (default False)."""
+    if args.get("hashed") is None:
+        return False
+    return _bool_arg(args["hashed"], "hashed")
+
+
+def _related_arg(args: dict[str, Any]) -> bool:
+    """Optional ``related`` flag for ``read_file`` (default False)."""
+    if args.get("related") is None:
+        return False
+    return _bool_arg(args["related"], "related")
+
+
 def _window_spec(args: dict[str, Any]) -> "tuple[int, int, bool] | None":
     """``(first line, limit, numbered)`` when any window argument was given,
     else ``None`` (the plain read). Raises ValueError for a bad value."""
-    if not any(args.get(k) is not None for k in _WINDOW_KEYS):
+    hashed = _hashed_arg(args)
+    if not hashed and not any(args.get(k) is not None for k in ("offset", "limit", "numbered")):
         return None
     offset = args.get("offset")
     first = 1 if offset is None else max(1, _int_arg(offset, "offset", minimum=0))
     limit_raw = args.get("limit")
     limit = READ_DEFAULT_LIMIT if limit_raw is None else _int_arg(limit_raw, "limit", minimum=1)
-    numbered = False if args.get("numbered") is None else _bool_arg(args["numbered"], "numbered")
+    numbered = hashed if args.get("numbered") is None else _bool_arg(args["numbered"], "numbered")
     return first, min(limit, READ_MAX_LIMIT), numbered
 
 
@@ -550,11 +565,13 @@ def _render_window(
     counted_all: bool,
     cut_by_chars: bool,
     cut_at: int = READ_WINDOW_MAX_CHARS,
+    hashed: bool = False,
 ) -> "tuple[str, dict[str, Any]]":
     """The window's text and its ``data``: the lines (cat -n style when
-    numbered: number right-aligned in 6, then a tab) and ONE note whenever
-    the window is not the whole file. ``cut_at`` (v1.425.0): the size the
-    window was held to, said when it stopped early."""
+    numbered: number right-aligned in 6, then a tab; or ``N:hh\\tbody`` when
+    ``hashed=True``) and ONE note whenever the window is not the whole file.
+    ``cut_at`` (v1.425.0): the size the window was held to, said when it
+    stopped early."""
     if total == 0:
         return "[the file is empty]", {"first_line": 0, "last_line": 0, "total_lines": 0, "truncated": False}
     if not picked:
@@ -563,7 +580,10 @@ def _render_window(
             f"[the file has {of} lines; offset {first:,} is past the end]",
             {"first_line": 0, "last_line": 0, "total_lines": total, "truncated": True},
         )
-    lines = [f"{no:>6}\t{body}" if numbered else body for no, body in picked]
+    if hashed:
+        lines = [f"{no:>6}:{line_hash(body)}\t{body}" for no, body in picked]
+    else:
+        lines = [f"{no:>6}\t{body}" if numbered else body for no, body in picked]
     a, b = picked[0][0], picked[-1][0]
     whole = a == 1 and b == total and counted_all and not cut_by_chars
     out = "\n".join(lines)
@@ -627,29 +647,38 @@ def _window_of_text(
     return picked, len(lines), True, cut_by_chars
 
 
-def _window_budget(numbered: bool, max_chars: "int | None") -> "tuple[int, int, int]":
+def _window_budget(
+    numbered: bool, max_chars: "int | None", *, hashed: bool = False,
+) -> "tuple[int, int, int]":
     """``(cap, line_extra, cut_at)`` for a window (v1.425.0). No
     ``max_chars``: the old bound, line bodies only, exactly as before. With
     one: the whole answer is held to it — each line's number counted, room
     left for the note — and the note says it."""
     if max_chars is None:
         return READ_WINDOW_MAX_CHARS, 0, READ_WINDOW_MAX_CHARS
-    extra = 7 if numbered else 0  # the "{no:>6}" + tab in front of a line
+    extra = 10 if hashed else (7 if numbered else 0)  # "{no:>6}:{hh}\t" or "{no:>6}\t"
     return max(1, max_chars - READ_NOTE_CHARS), extra, max_chars
 
 
 def _windowed(
-    result: ToolResult, first: int, limit: int, numbered: bool, max_chars: "int | None" = None,
+    result: ToolResult,
+    first: int,
+    limit: int,
+    numbered: bool,
+    max_chars: "int | None" = None,
+    *,
+    hashed: bool = False,
 ) -> ToolResult:
     """An extracted document's result, windowed like a text file."""
     if not result.ok:
         return result
-    cap, line_extra, cut_at = _window_budget(numbered, max_chars)
+    cap, line_extra, cut_at = _window_budget(numbered, max_chars, hashed=hashed)
     picked, total, counted_all, cut = _window_of_text(
         result.output or "", first, limit, cap=cap, line_extra=line_extra,
     )
     out, extra = _render_window(
-        picked, total, first, numbered, counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
+        picked, total, first, numbered,
+        counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at, hashed=hashed,
     )
     data = dict(result.data or {})
     data.update(extra)
@@ -698,6 +727,180 @@ READ_MANY_PROPERTY = {
         "instead of path."
     ),
 }
+
+
+def hashline_spec(spec: dict[str, Any]) -> dict[str, Any]:
+    """Enrich ``read_file``, ``edit_file``, or ``multi_edit`` specs with
+    optional ``hashline`` parameters (``hashed``, ``start_ref``, ``end_ref``)
+    for local coding turns without mutating registered specs or cloud goldens."""
+    if not isinstance(spec, dict):
+        return spec
+    name = spec.get("name")
+    schema = spec.get("input_schema")
+    if not isinstance(schema, dict):
+        return spec
+    props = dict(schema.get("properties") or {})
+    if name == "read_file":
+        props["hashed"] = {
+            "type": "boolean",
+            "description": "Prefix each line with line_number:2-hex-hash and a tab for start_ref/end_ref edits.",
+        }
+        return {**spec, "input_schema": {**schema, "properties": props}}
+    if name == "edit_file":
+        props["start_ref"] = {
+            "type": "string",
+            "description": "Instead of `old`: first line anchor 'N:hh' from read_file(hashed=true).",
+        }
+        props["end_ref"] = {
+            "type": "string",
+            "description": "With `start_ref`: last line anchor 'N:hh' (omit to replace start_ref line alone).",
+        }
+        return {**spec, "input_schema": {**schema, "properties": props}}
+    if name == "multi_edit":
+        edits_prop = props.get("edits")
+        if isinstance(edits_prop, dict) and isinstance(edits_prop.get("items"), dict):
+            items = dict(edits_prop["items"])
+            item_props = dict(items.get("properties") or {})
+            item_props["start_ref"] = {"type": "string"}
+            item_props["end_ref"] = {"type": "string"}
+            items["properties"] = item_props
+            props["edits"] = {**edits_prop, "items": items}
+            return {**spec, "input_schema": {**schema, "properties": props}}
+    return spec
+
+
+#: Bounded O(1) related-file hint settings (v1.804.0).
+_RELATED_MAX_ITEMS = 6
+_RELATED_HEAD_BYTES = 4096
+_RELATED_MAX_IMPORTS = 10
+_PY_REL_IMPORT_RE = re.compile(r"^\s*from\s+(\.+)([A-Za-z_][\w.]*)?\s+import\s+(.+)$")
+_PY_ABS_IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import\b|import\s+([A-Za-z_][\w.]*))")
+
+
+def related_files_hint(workspace: Path, target: Path, *, source: "str | None" = None) -> str:
+    """Return a compact 1-line ``Related: ...`` footer using O(1) stat checks only.
+
+    NEVER walks directories (no ``os.walk`` / ``rglob`` / ``iterdir`` / ``scandir``).
+    Checks:
+      * companion test file (``tests/test_<stem>.py``, ``__tests__/<stem>.test.ts(x)``, etc.);
+      * direct local Python imports from the top of ``target`` (relative & local top-level).
+    Every candidate is confined to ``workspace`` (no symlink/junction escapes or ``.git``).
+    Returns ``""`` when no related workspace files exist. BLOCKING (stats only).
+    """
+    try:
+        root = Path(workspace).resolve()
+        tgt = Path(target).resolve()
+        if not tgt.is_relative_to(root):
+            return ""
+        tgt_rel = tgt.relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return ""
+
+    found: list[str] = []
+    seen: set[str] = {tgt_rel}
+
+    def _probe(cand: Path) -> None:
+        if len(found) >= _RELATED_MAX_ITEMS:
+            return
+        try:
+            if cand.is_symlink():
+                return
+            is_j = getattr(cand, "is_junction", None)
+            if callable(is_j) and is_j():
+                return
+            if not cand.is_file():
+                return
+            res = cand.resolve()
+            if not res.is_relative_to(root):
+                return
+            rel = res.relative_to(root).as_posix()
+        except (OSError, ValueError):
+            return
+        if not rel or rel in seen or ".git" in Path(rel).parts:
+            return
+        seen.add(rel)
+        found.append(rel)
+
+    suffix = tgt.suffix.lower()
+    stem = tgt.stem
+    parent = tgt.parent
+
+    # 1. Companion test / implementation file probes (strictly O(1) stat checks).
+    if suffix in (".py", ".pyi", ".pyw"):
+        if stem.startswith("test_") and len(stem) > 5:
+            base_stem = stem[5:]
+            _probe(parent / f"{base_stem}.py")
+            _probe(root / "src" / f"{base_stem}.py")
+        elif not stem.startswith("__"):
+            _probe(root / "tests" / f"test_{stem}.py")
+            _probe(parent / f"test_{stem}.py")
+            _probe(parent / "tests" / f"test_{stem}.py")
+    elif suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+        is_test = stem.endswith((".test", ".spec"))
+        if not is_test:
+            for ext in (".test.ts", ".test.tsx", ".test.js", ".test.jsx"):
+                _probe(parent / "__tests__" / f"{stem}{ext}")
+                _probe(parent / f"{stem}{ext}")
+                if parent != root and parent.parent.is_relative_to(root):
+                    _probe(parent.parent / "__tests__" / f"{stem}{ext}")
+                _probe(root / "__tests__" / f"{stem}{ext}")
+
+    # 2. Direct Python local imports (head-bounded, capped to _RELATED_MAX_IMPORTS).
+    if suffix in (".py", ".pyi", ".pyw") and len(found) < _RELATED_MAX_ITEMS:
+        head_text = source
+        if head_text is None:
+            try:
+                with open(tgt, "rb") as fh:
+                    raw = fh.read(_RELATED_HEAD_BYTES)
+                if b"\x00" not in raw:
+                    head_text = raw.decode("utf-8-sig", errors="ignore")
+            except OSError:
+                head_text = ""
+        if head_text:
+            checked = 0
+            for raw_ln in head_text.splitlines()[:80]:
+                if checked >= _RELATED_MAX_IMPORTS or len(found) >= _RELATED_MAX_ITEMS:
+                    break
+                m_rel = _PY_REL_IMPORT_RE.match(raw_ln)
+                if m_rel:
+                    checked += 1
+                    dots = len(m_rel.group(1))
+                    mod = m_rel.group(2) or ""
+                    base_dir = parent
+                    ok_dir = True
+                    for _ in range(dots - 1):
+                        if base_dir == root or not base_dir.parent.is_relative_to(root):
+                            ok_dir = False
+                            break
+                        base_dir = base_dir.parent
+                    if not ok_dir:
+                        continue
+                    if mod:
+                        rel_parts = Path(*mod.split("."))
+                        _probe(base_dir / rel_parts.with_suffix(".py"))
+                        _probe(base_dir / rel_parts / "__init__.py")
+                    else:
+                        names = [
+                            tok.strip().split(" as ")[0].strip("() ")
+                            for tok in m_rel.group(3).split(",")
+                        ]
+                        for nm in names[:3]:
+                            if nm and re.match(r"^[A-Za-z_]\w*$", nm):
+                                _probe(base_dir / f"{nm}.py")
+                                _probe(base_dir / nm / "__init__.py")
+                    continue
+                m_abs = _PY_ABS_IMPORT_RE.match(raw_ln)
+                if m_abs:
+                    mod = m_abs.group(1) or m_abs.group(2) or ""
+                    if not mod:
+                        continue
+                    checked += 1
+                    rel_parts = Path(*mod.split("."))
+                    for anchor in (root, root / "src", parent):
+                        _probe(anchor / rel_parts.with_suffix(".py"))
+                        _probe(anchor / rel_parts / "__init__.py")
+
+    return f"Related: {', '.join(found)}" if found else ""
 
 
 def multi_read_spec(spec: dict[str, Any]) -> dict[str, Any]:
@@ -943,22 +1146,24 @@ class ReadFileTool(Tool):
             if reason is not None:
                 return ("done", _as_own_source(ToolResult(ok=False, error=reason)))
             try:
+                hashed = _hashed_arg(args)
+                related = _related_arg(args)
                 window = _window_spec(args)
             except ValueError as exc:
                 return ("done", _as_own_source(ToolResult(ok=False, error=str(exc))))
             kind = _DOC_EXTENSIONS.get(path.suffix.lower())
             max_chars = _max_chars_arg(args) if window is not None else None
             if kind:
-                return ("extract", (path, kind, window, max_chars))
+                return ("extract", (path, kind, window, max_chars, hashed))
             if window is not None:
                 first, limit, numbered = window
-                cap, line_extra, cut_at = _window_budget(numbered, max_chars)
+                cap, line_extra, cut_at = _window_budget(numbered, max_chars, hashed=hashed)
                 try:
                     picked, total, counted_all, cut = _window_of_file(
                         path, first, limit, cap=cap, line_extra=line_extra
                     )
                 except UnicodeDecodeError:
-                    return ("extract", (path, "binary", window, max_chars))
+                    return ("extract", (path, "binary", window, max_chars, hashed))
                 except OSError as exc:
                     return (
                         "done",
@@ -966,21 +1171,36 @@ class ReadFileTool(Tool):
                     )
                 out, data = _render_window(
                     picked, total, first, numbered,
-                    counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
+                    counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at, hashed=hashed,
                 )
+                if related:
+                    hint = related_files_hint(
+                        ctx.workspace, path, source="\n".join(b for _n, b in picked[:80])
+                    )
+                    if hint:
+                        out = f"{out}\n\n{hint}" if out else hint
+                        data["related"] = hint
                 data["bytes"] = len(out)
                 res = ToolResult(ok=True, output=out, data=data)
             else:
                 try:
                     text = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
-                    return ("extract", (path, "binary", None, None))
+                    return ("extract", (path, "binary", None, None, False))
                 except OSError as exc:
                     return (
                         "done",
                         _as_own_source(ToolResult(ok=False, error=f"could not read {path.name}: {exc}")),
                     )
-                res = ToolResult(ok=True, output=text, data={"bytes": len(text)})
+                data = {"bytes": len(text)}
+                out_text = text
+                if related:
+                    hint = related_files_hint(ctx.workspace, path, source=text[:_RELATED_HEAD_BYTES])
+                    if hint:
+                        out_text = f"{text}\n\n{hint}" if text else hint
+                        data["related"] = hint
+                        data["bytes"] = len(out_text)
+                res = ToolResult(ok=True, output=out_text, data=data)
             if own_source_path(ctx.workspace, path, coding_ws):
                 res = _as_own_source(res)
             edit_memory.note_seen(ctx, path)
@@ -991,10 +1211,10 @@ class ReadFileTool(Tool):
         tag, payload = await asyncio.to_thread(_read_single)
         if tag == "done":
             return payload
-        path, kind, window, max_chars = payload
+        path, kind, window, max_chars, hashed = payload
         result = await _extract_document(path, kind, ctx, self._router_resolver)
         if window is not None:
-            result = _windowed(result, *window, max_chars)
+            result = _windowed(result, *window, max_chars, hashed=hashed)
         if not result.ok:
             return _as_own_source(result)
         await asyncio.to_thread(edit_memory.note_seen, ctx, path)
@@ -1018,7 +1238,7 @@ class ReadFileTool(Tool):
             return ToolResult(ok=False, error=f"'{raw}' could not be inspected: {exc}")
         if not allowed:
             return ToolResult(ok=False, error=f"'{raw}' cannot be read here: {why}")
-        single = {k: args[k] for k in _WINDOW_KEYS if args.get(k) is not None}
+        single = {k: args[k] for k in (*_WINDOW_KEYS, "related") if args.get(k) is not None}
         single["path"] = raw
         try:
             return await self.execute(single, ctx)
@@ -1203,13 +1423,19 @@ class WriteFileTool(Tool):
                 ok=False, error=unwritable_workspace_error(exc, ctx.workspace)
             )
         from ..harness import edit_memory
+        from ..harness.command_env import is_build_call
 
         # v1.508.0: what this session wrote is what it knows the file holds.
         await asyncio.to_thread(edit_memory.note_seen, ctx, path)
         data: dict[str, Any] = {"path": args["path"], "bytes": len(content)}
         # v1.364.0 (IJ harness): a CODE file gets one syntax-check line; any
         # other file's output and data are exactly what they were.
-        check = await _code_check(path)
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        check = (
+            await _code_check(path, semantic=coding_ws)
+            if _code_check is _DEFAULT_CODE_CHECK
+            else await _code_check(path)
+        )
         if check:
             data["check"] = check
         return ToolResult(
@@ -1256,11 +1482,14 @@ def edit_request(args: dict[str, Any], label: str = "") -> "Any":
     old = "" if args.get("old") is None else str(args.get("old"))
     start = "" if args.get("start") is None else str(args.get("start"))
     end = "" if args.get("end") is None else str(args.get("end"))
-    if args.get("old") is None and not start.strip():
+    start_ref = "" if args.get("start_ref") is None else str(args.get("start_ref"))
+    end_ref = "" if args.get("end_ref") is None else str(args.get("end_ref"))
+    if args.get("old") is None and not start.strip() and not start_ref.strip():
         # (An `old` that was given EMPTY is the engine's own refusal.)
         raise ValueError(NO_EDIT_TARGET)
     return EditRequest(old=old, new="" if args.get("new") is None else str(args.get("new")),
-                       replace_all=replace_all, start=start, end=end, near_line=near)
+                       replace_all=replace_all, start=start, end=end, near_line=near,
+                       start_ref=start_ref, end_ref=end_ref)
 
 
 def edit_output(output: str, note: str) -> str:
@@ -1397,6 +1626,7 @@ class EditFileTool(Tool):
         from ..harness.command_env import is_build_call
 
         use_inline_check = _code_check is _DEFAULT_CODE_CHECK
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
 
         def _edit_all() -> tuple[str, Any]:
             path = safe_path(ctx.workspace, args["path"])
@@ -1446,7 +1676,7 @@ class EditFileTool(Tool):
             inline_check: "str | None" = None
             need_async_check = True
             if use_inline_check and path.suffix.lower() in _IN_MEMORY_CHECK_SUFFIXES:
-                inline_check = _check_line_sync(path, source=done.text)
+                inline_check = _check_line_sync(path, source=done.text, semantic=coding_ws)
                 need_async_check = False
             return ("ok", (path, done, inline_check, need_async_check))
 
@@ -1463,13 +1693,17 @@ class EditFileTool(Tool):
             data["replacements"] = count
             output += f" ({count} replacement{'s' if count != 1 else ''})"
         if done.note:
-            # v1.632.0: how it matched (a span's lines, a spacing-only match).
-            data["matched"] = "span" if req.is_span else "spacing"
+            # v1.632.0 / v1.804.0: how it matched (hashline, span, or spacing).
+            data["matched"] = "hashline" if req.is_hashline else ("span" if req.is_span else "spacing")
             output = edit_output(output, done.note)
-        if getattr(done, "snippet", "") and is_build_call(getattr(ctx, "session_id", "")):
+        if getattr(done, "snippet", "") and coding_ws:
             output = f"{output}\n{done.snippet}"
         if need_async_check:
-            check = await _code_check(path)
+            check = (
+                await _code_check(path, semantic=coding_ws)
+                if use_inline_check
+                else await _code_check(path)
+            )
         if check:
             data["check"] = check
         return ToolResult(ok=True, output=_with_check(output, check), data=data)

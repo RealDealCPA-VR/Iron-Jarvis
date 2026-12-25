@@ -97,7 +97,10 @@ CLAUDE_CODE: dict[str, Parity] = {
     "Monitor": _served("process_start", "process_read", reason="a background program's output is read as it arrives (process_read wait_ms)"),
     "TaskStop": _served("process_stop"),
     "NotebookEdit": _served("notebook_edit"),
-    "LSP": _no("no language servers are bundled; definitions and references come from grep and read_file"),
+    "LSP": _served(
+        "symbol_info", "file_outline", "grep",
+        reason="fast bounded AST and ripgrep symbol definitions, signatures, and references without heavy LSP servers",
+    ),
     "WebFetch": _served("web_fetch"),
     "WebSearch": _served("web_search"),
     "TodoWrite": _served("plan_update"),

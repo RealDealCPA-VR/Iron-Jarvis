@@ -57,6 +57,7 @@ export type WorkKind =
 const KIND_OF: Record<string, WorkKind> = {
   read_file: "read",
   file_outline: "read",
+  symbol_info: "read",
   read_document: "read",
   extract_pdf: "read",
   view_image: "read",

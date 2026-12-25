@@ -444,6 +444,7 @@ LETS_RUN: dict[str, str] = {
         "it is held)"
     ),
     "suggestion_list": _RECORDS,
+    "symbol_info": _FILES,
     "tool_list": _RECORDS,
     "tool_script": (
         "a script that may call only the tools on this list, each through registry.invoke, "

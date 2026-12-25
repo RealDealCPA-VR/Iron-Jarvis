@@ -74,21 +74,31 @@ CODING_TOOLS: tuple[str, ...] = (
     "delegate", "spawn_agent", "list_agents",
     "skill_search", "skill_load",
 )
-#: Slim local-model coding profile (v1.790.0, F3): 10 core tools (including
-#: ``ask_user`` on stream turns and lightweight ``file_outline``) that fit small
-#: context windows without overwhelming local tool selection. ``view_image`` joins
-#: only when the model is vision-capable; ``page_*`` join only when the Browser
-#: preview pane is active; ``delegate``/``spawn_agent`` join only in team mode or
-#: when window >= 32,768. ``multi_edit``, ``apply_patch``, and ``notebook_edit``
-#: are omitted to save schema tokens and avoid redundant edit primitives.
+#: Slim local-model coding profile (v1.790.0, F3; extended v1.804.0 with
+#: ``symbol_info``): compact core tools that fit small context windows
+#: (``< LARGE_LOCAL_WINDOW`` or unknown window) without overwhelming local tool
+#: selection. ``view_image`` joins only when the model is vision-capable;
+#: ``page_*`` join only when the Browser preview pane is active;
+#: ``delegate``/``spawn_agent`` join only in team mode or when window >= 32,768.
+#: ``multi_edit``, ``apply_patch``, and ``notebook_edit`` are omitted on small
+#: windows and unlocked automatically once a local model's window reaches
+#: :data:`LARGE_LOCAL_WINDOW` (64K+).
 LOCAL_CODING_TOOLS: tuple[str, ...] = (
     "read_file", "write_file", "edit_file",
-    "glob", "grep", "list_files", "file_outline",
+    "glob", "grep", "list_files", "file_outline", "symbol_info",
     "shell", "plan_update",
 )
 LOCAL_PLAN_MODE_TOOLS: tuple[str, ...] = (
-    "read_file", "glob", "grep", "list_files", "file_outline", "plan_update",
+    "read_file", "glob", "grep", "list_files", "file_outline", "symbol_info", "plan_update",
 )
+#: Local models whose known context window is at least this many tokens (64K+)
+#: graduate from :data:`LOCAL_CODING_TOOLS` to the full :data:`CODING_TOOLS`
+#: profile plus ``file_outline`` and ``symbol_info``.
+LARGE_LOCAL_WINDOW = 65_536
+#: Window tier thresholds for :func:`window_tier` (handles both decimal 48K/192K
+#: and binary 48 KiB cleanly).
+_SMALL_WINDOW_MAX = 49_152
+_LARGE_WINDOW_MIN = 192_000
 _LOCAL_PREVIEW_ACT_TOOLS: tuple[str, ...] = (
     "page_screenshot", "page_open", "page_click", "page_type", "page_read",
 )
@@ -260,21 +270,47 @@ def _has_app_tools(registry: Any) -> bool:
         return False
 
 
+def window_tier(window: "int | None") -> str:
+    """Classify a context window into ``"small"``, ``"medium"``, ``"large"``,
+    or ``"unknown"`` for reuse across ``harness/``.
+
+    * ``None`` (or non-positive / bool) -> ``"unknown"``
+    * ``<= 48K`` (up to 49,152) -> ``"small"``
+    * ``< 192K`` (up to 191,999) -> ``"medium"``
+    * ``>= 192K`` (192,000+, 256K, 1M) -> ``"large"``
+    """
+    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+        return "unknown"
+    if window <= _SMALL_WINDOW_MAX:
+        return "small"
+    if window < _LARGE_WINDOW_MIN:
+        return "medium"
+    return "large"
+
+
 def _use_local_profile(provider: str, window: "int | None") -> bool:
     """True when this coding turn should arm :data:`LOCAL_CODING_TOOLS` instead
-    of the full 30-tool :data:`CODING_TOOLS` set.
+    of the full :data:`CODING_TOOLS` set.
 
-    Applies to local providers (``ollama``, ``custom``, ``fleet-*``, etc.) or
-    untagged small-window callers (``window <= 32,768``); NEVER to ``mock`` or
-    cloud / subscription-CLI providers."""
+    Applies to local providers (``ollama``, ``custom``, ``fleet-*``, etc.) when
+    their window is unknown (``None``) or below :data:`LARGE_LOCAL_WINDOW`
+    (65,536), or untagged small-window callers (``window <= 32,768``). Local
+    models with a known window ``>= LARGE_LOCAL_WINDOW`` (64K+, 128K, 256K, 1M)
+    graduate to the full coding set plus ``file_outline`` and ``symbol_info``.
+    NEVER applies to ``mock`` or cloud / subscription-CLI providers."""
     prov = str(provider or "").strip().lower()
+    known_window = isinstance(window, int) and not isinstance(window, bool) and window > 0
     if prov:
         if prov == "mock":
             return False
         from ..providers.local import is_local_provider
 
-        return is_local_provider(prov)
-    return isinstance(window, int) and not isinstance(window, bool) and 0 < window <= 32_768
+        if not is_local_provider(prov):
+            return False
+        if known_window and window >= LARGE_LOCAL_WINDOW:
+            return False
+        return True
+    return known_window and window <= 32_768
 
 
 def plan_tools(
@@ -323,8 +359,11 @@ def plan_tools(
     lane cards it; the POST lane drops it). Every other filter applies."""
     from ..core.trust import deny_names
     from ..providers import egress
+    from ..providers.local import is_local_provider
 
     have_apps = _has_app_tools(registry)
+    prov = str(provider or "").strip().lower()
+    is_local_prov = bool(prov) and prov != "mock" and is_local_provider(prov)
     candidates: list[str] = []
     if _use_local_profile(provider, window):
         base: list[str] = list(LOCAL_PLAN_MODE_TOOLS if plan_mode else LOCAL_CODING_TOOLS)
@@ -338,6 +377,10 @@ def plan_tools(
             base.extend(_LOCAL_TEAM_TOOLS)
     else:
         base = list(PLAN_MODE_TOOLS if plan_mode else CODING_TOOLS)
+        if is_local_prov:
+            # Local models with window >= LARGE_LOCAL_WINDOW get the full coding
+            # tool set PLUS lightweight AST/rg navigation tools.
+            base.extend(("file_outline", "symbol_info"))
     if plan_mode and stream:
         base.append(EXIT_PLAN_TOOL)
     if ask_user and stream:
@@ -552,6 +595,7 @@ def model_specs(
     registry: Any, plan: ToolPlan, *, shell_description: str = "", bash_description: str = "",
     team_first: tuple[str, ...] = (), session_team: Any = None, start_note: str = "",
     project_id: str | None = None, workspace: Any = None, home: Any = None,
+    include_hashline: bool = False,
 ) -> list[dict[str, Any]]:
     """What the model is shown: the dialect's tools, then the pass-through
     real tools as the registry describes them. ``shell_description``
@@ -596,7 +640,7 @@ def model_specs(
             spec = _team_first_lead(spec, team_first)
         out.append(spec)
     if plan.passthrough:
-        from ..tools.builtins import multi_read_spec
+        from ..tools.builtins import hashline_spec, multi_read_spec
 
         try:
             registered = list(registry.names())
@@ -624,6 +668,8 @@ def model_specs(
             # Qwen Code's `read_file`) keeps its vendor's one-file shape: none
             # of those vendors has a multi-file read to map.
             s = multi_read_spec(s)
+            if include_hashline:
+                s = hashline_spec(s)
             if session_team is not None and s.get("name") in HELPER_TARGETS:
                 s = _team_lead(s, session_team)
             elif team_first and s.get("name") in HELPER_TARGETS:
@@ -1785,7 +1831,7 @@ class HarnessTurn:
         out_lines: list[str] = []
         in_chevron = False
         in_fence = False
-        _numbered_re = re.compile(r"^[ \t]*\d+(?:\|[ \t]?|\t)")
+        _numbered_re = re.compile(r"^[ \t]*\d+(?::[0-9a-fA-F]{2})?(?:\|[ \t]?|\t)")
         for ln in lines:
             stripped = ln.strip()
             if in_chevron:

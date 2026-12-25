@@ -43,6 +43,10 @@ MAX_PY_CHECK_BYTES = 256 * 1024
 NODE_TIMEOUT_S = 10.0
 #: Fast TypeScript syntax checks are strictly capped at 2.0s.
 TS_TIMEOUT_S = 2.0
+#: Single-file ``ruff check --select F,E9`` semantic lint cap (seconds).
+RUFF_TIMEOUT_S = 0.35
+#: Maximum ruff semantic diagnostics included in one ``Check:`` line.
+RUFF_MAX_ISSUES = 3
 #: The message part of a failing line is cut to this.
 _MSG_MAX = 160
 
@@ -96,10 +100,75 @@ def _check_python_ast(source: str, name: str) -> str | None:
                         where = f" at line {node.lineno}" if getattr(node, "lineno", None) else ""
                         op_word = "is" if isinstance(op, ast.Is) else "is not"
                         return f"Check: '{op_word}' with a literal{where} (use '==' or '!=' instead)"
+        if isinstance(node, ast.Dict) and len(node.keys) >= 2:
+            seen_keys: set[tuple[type, object]] = set()
+            for key in node.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, (str, int, bytes)) and not isinstance(key.value, bool):
+                    sig = (type(key.value), key.value)
+                    if sig in seen_keys:
+                        where = f" at line {key.lineno}" if getattr(key, "lineno", None) else ""
+                        return f"Check: duplicate dict key {key.value!r}{where}"
+                    seen_keys.add(sig)
     return None
 
 
-def _check_python(source: str, name: str) -> str:
+_RUFF_CONCISE_RE = re.compile(r":(\d+)(?::\d+)?:\s+((?:F|E9)\d+)\s+(.+)$")
+
+
+def _check_python_ruff(path: Path) -> str | None:
+    """Optional sub-350ms single-file ``ruff check --select F,E9`` semantic lint.
+
+    Runs only when ``semantic=True`` is requested (coding-session edits) and
+    ``ruff`` is on PATH. Returns ``None`` when clean, unavailable, timed out,
+    or unparseable so callers emit exact :data:`PARSES` and never fail a write.
+    BLOCKING — call from a worker thread.
+    """
+    ruff = shutil.which("ruff")
+    if not ruff:
+        return None
+    from ..core import procs
+
+    try:
+        res = procs.run(
+            [
+                ruff,
+                "check",
+                "--no-cache",
+                "--select",
+                "F,E9",
+                "--output-format",
+                "concise",
+                "--no-fix",
+                str(path),
+            ],
+            timeout=RUFF_TIMEOUT_S,
+        )
+    except OSError:
+        return None
+    if res.timed_out or res.returncode == 0:
+        return None
+    out = procs.text(res.stdout, encoding="utf-8")
+    issues: list[str] = []
+    for raw_ln in out.splitlines():
+        m = _RUFF_CONCISE_RE.search(raw_ln.strip())
+        if not m:
+            continue
+        lineno, code, msg = m.group(1), m.group(2), m.group(3).strip()
+        issues.append(f"line {lineno} {code} {msg}")
+        if len(issues) >= RUFF_MAX_ISSUES:
+            break
+    if not issues:
+        return None
+    return f"Check: {_cut('; '.join(issues))}"
+
+
+def _check_python(
+    source: str,
+    name: str,
+    *,
+    path: "Path | None" = None,
+    semantic: bool = False,
+) -> str:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
@@ -112,6 +181,10 @@ def _check_python(source: str, name: str) -> str:
     ast_err = _check_python_ast(source, name)
     if ast_err:
         return ast_err
+    if semantic and path is not None:
+        ruff_err = _check_python_ruff(path)
+        if ruff_err:
+            return ruff_err
     return PARSES
 
 
@@ -235,11 +308,19 @@ def _check_ts(path: Path) -> str | None:
     return None
 
 
-def check_file(path: str | Path, *, source: "str | None" = None) -> str | None:
+def check_file(
+    path: str | Path,
+    *,
+    source: "str | None" = None,
+    semantic: bool = False,
+) -> str | None:
     """The one check line for ``path``, or ``None`` when its type has no check
     (or node/esbuild is missing for a ``.js``/``.ts`` file). When ``source`` is
     supplied for in-process formats (Python/JSON/TOML), checks it directly
-    without re-reading the file from disk. BLOCKING; never raises."""
+    without re-reading the file from disk. When ``semantic=True`` for Python,
+    runs a bounded sub-350ms ``ruff check --select F,E9`` pass after syntax and
+    AST checks pass (still returning :data:`PARSES` when clean, missing, or
+    timed out). BLOCKING; never raises."""
     p = Path(str(path))
     suffix = p.suffix.lower()
     if suffix not in CODE_SUFFIXES:
@@ -275,7 +356,7 @@ def check_file(path: str | Path, *, source: "str | None" = None) -> str | None:
         return None
     try:
         if suffix in PYTHON_SUFFIXES:
-            return _check_python(text, p.name)
+            return _check_python(text, p.name, path=p, semantic=semantic)
         if suffix in JSON_SUFFIXES:
             return _check_json(text)
         if suffix in TOML_SUFFIXES:
@@ -288,25 +369,34 @@ def check_file(path: str | Path, *, source: "str | None" = None) -> str | None:
 _REAL_CHECK_FILE = check_file
 
 
-def check_line_sync(path: str | Path, *, source: "str | None" = None) -> str | None:
+def check_line_sync(
+    path: str | Path,
+    *,
+    source: "str | None" = None,
+    semantic: bool = False,
+) -> str | None:
     """Synchronous :func:`check_file` wrapper that never raises and stays
     compatible with 1-argument monkeypatches on :func:`check_file`."""
     try:
-        if source is not None and check_file is _REAL_CHECK_FILE:
-            return check_file(path, source=source)
+        if check_file is _REAL_CHECK_FILE:
+            return check_file(path, source=source, semantic=semantic)
         return check_file(path)
     except Exception:  # noqa: BLE001 — a check never fails the write
         return None
 
 
-def check_files(paths: list[tuple[str, str | Path]]) -> str | None:
+def check_files(
+    paths: list[tuple[str, str | Path]],
+    *,
+    semantic: bool = False,
+) -> str | None:
     """ONE line for several written files (``apply_patch``): ``[(label,
     path), ...]``. Every file parses → the plain line (a count when more than
     one); otherwise each failing file named with its own message. ``None``
     when no file had a check. BLOCKING; never raises."""
     results: list[tuple[str, str]] = []
     for label, path in paths:
-        line = check_file(path)
+        line = check_file(path, semantic=semantic) if check_file is _REAL_CHECK_FILE else check_file(path)
         if line is not None:
             results.append((label, line))
     if not results:
@@ -320,12 +410,17 @@ def check_files(paths: list[tuple[str, str | Path]]) -> str | None:
     return "Check: " + "; ".join(parts)
 
 
-async def check_line(path: str | Path, *, source: "str | None" = None) -> str | None:
+async def check_line(
+    path: str | Path,
+    *,
+    source: "str | None" = None,
+    semantic: bool = False,
+) -> str | None:
     """:func:`check_file` off the event loop; ``None`` on any failure."""
     import asyncio
 
     try:
-        return await asyncio.to_thread(check_line_sync, path, source=source)
+        return await asyncio.to_thread(check_line_sync, path, source=source, semantic=semantic)
     except Exception:  # noqa: BLE001 — a check never fails the write
         return None
 

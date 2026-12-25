@@ -400,7 +400,7 @@ _OFF_ROSTER_BY_DESIGN = {
     # autoselect rule yet, so the agent rosters' tool counts and every chat
     # turn are exactly what they were; they are REGISTERED so a caller can
     # arm them by name (tests/test_harness_tools_parity_v1364.py pins that).
-    "multi_edit", "apply_patch", "glob", "file_outline", "plan_update", "notebook_edit",
+    "multi_edit", "apply_patch", "glob", "file_outline", "symbol_info", "plan_update", "notebook_edit",
     "mcp_list_resources", "mcp_read_resource",
     "process_start", "process_read", "process_write", "process_stop",
     # IJ HARNESS SESSIONS (v1.367.0, Phase 4): a question for the user and

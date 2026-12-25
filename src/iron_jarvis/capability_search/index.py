@@ -69,7 +69,7 @@ from typing import Any
 #: (``secret_set``: a key never rides a tool argument in chat, so chat offers
 #: ``config_secret``'s secure card in its place).
 NOT_FOR_CHAT = frozenset({
-    "find_capability", "app_tools_find", "ask_user", "exit_plan_mode", "plan_update", "notebook", "file_outline",
+    "find_capability", "app_tools_find", "ask_user", "exit_plan_mode", "plan_update", "notebook", "file_outline", "symbol_info",
     # Next leaps 41-b: only a task another computer sent asks it a question
     # (armed by the runtime for that run alone, ``agents/remote_ask``).
     "ask_sender",

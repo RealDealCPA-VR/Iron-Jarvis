@@ -37,6 +37,7 @@ from urllib.parse import urlsplit
 KIND_OF: dict[str, str] = {
     "read_file": "read",
     "file_outline": "read",
+    "symbol_info": "read",
     "read_document": "read",
     "extract_pdf": "read",
     "view_image": "read",
