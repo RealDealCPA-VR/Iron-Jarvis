@@ -11,9 +11,23 @@
 
 import type { CodeEvent } from "./buildApp";
 
-export type SwarmSource = "antigravity" | "team" | "";
+export type SwarmSource = "antigravity" | "team" | "native" | "";
 export type SwarmMemberRole = "coordinator" | "worker";
+export type SwarmRoleKind = "lead" | "doer" | "reviewer" | "researcher" | "integrator";
+export type SwarmStreamState = "active" | "queued" | "idle";
+export type SwarmPlaybackPacing = "even" | "realtime";
 export type SwarmMemberState = "working" | "waiting" | "stopped" | "killed" | "done";
+
+export interface SwarmStreamPool {
+  endpointKey: string;
+  provider: string;
+  label: string;
+  model: string;
+  active: number;
+  maxStreams: number;
+  queued: number;
+  cachePct: number | null;
+}
 
 export interface SwarmGoal {
   title: string;
@@ -39,6 +53,17 @@ export interface SwarmMember {
   lastReadSeq: number;
   lastPostSeq: number;
   lastPostTime: string;
+  /** Additive Native Swarm telemetry & role metadata (v1.805.0). */
+  swarmRole?: SwarmRoleKind;
+  provider?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+  cachePct?: number | null;
+  steps?: number;
+  worktreeBranch?: string;
+  streamState?: SwarmStreamState;
+  streamNote?: string;
+  childSessionId?: string;
 }
 
 export interface SwarmMessage {
@@ -62,6 +87,8 @@ export interface SwarmSnapshot {
   head: number;
   truncated: boolean;
   updatedAt: number;
+  /** Additive per-model stream pool telemetry (defaults to `[]` when decoded). */
+  streams?: SwarmStreamPool[];
 }
 
 export interface SwarmEdge {
@@ -129,10 +156,47 @@ export interface MentionNodePosition {
   isCenter: boolean;
 }
 
+export interface MentionTreeNode extends MentionNodePosition {
+  row: number;
+  col: number;
+  radius: number;
+}
+
+export interface MentionsTreeLayoutResult {
+  nodes: MentionTreeNode[];
+  viewBox: { x: number; y: number; width: number; height: number };
+  rows: number;
+}
+
+export interface SwarmMentionEdgeStat {
+  from: string;
+  to: string;
+  count: number;
+  lastSeq: number;
+  viaAll: boolean;
+}
+
+export interface SwarmMentionStats {
+  /** Directed explicit mention edges (from -> to), excluding `@all` expansion. */
+  directEdges: SwarmMentionEdgeStat[];
+  /** Directed edges produced by `@all` broadcasts (from -> active recipients). */
+  allEdges: SwarmMentionEdgeStat[];
+  /** Count of `@all` broadcast messages up to the current cursor. */
+  allBroadcastCount: number;
+  /** Members that posted at least one message with zero mentions. */
+  noMentionMembers: Set<string>;
+  /** Number of no-mention posts per member name. */
+  noMentionCounts: Record<string, number>;
+  /** Sum of direct explicit mention edge counts. */
+  totalDirectMentions: number;
+}
+
 export const SWARM_MAX_MERGED_MESSAGES = 1_000;
 
-const VALID_SOURCES = new Set<string>(["antigravity", "team", ""]);
+const VALID_SOURCES = new Set<string>(["antigravity", "team", "native", ""]);
 const VALID_STATES = new Set<string>(["working", "waiting", "stopped", "killed", "done"]);
+const VALID_SWARM_ROLES = new Set<string>(["lead", "doer", "reviewer", "researcher", "integrator"]);
+const VALID_STREAM_STATES = new Set<string>(["active", "queued", "idle"]);
 
 function obj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -193,6 +257,46 @@ function decodeThreads(raw: unknown): SwarmThread[] {
   return out;
 }
 
+function optNonNegInt(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+}
+
+function optPct(v: unknown): number | null | undefined {
+  if (v === null) return null;
+  if (typeof v === "number" && Number.isFinite(v)) {
+    return Math.max(0, Math.min(100, Math.round(v)));
+  }
+  return undefined;
+}
+
+function decodeStreams(raw: unknown): SwarmStreamPool[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SwarmStreamPool[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 64)) {
+    const p = obj(item);
+    if (!p) continue;
+    const provider = str(p.provider, 120).trim();
+    const model = str(p.model, 160).trim();
+    const endpointKey = str(p.endpoint_key ?? p.endpointKey, 160).trim() || `${provider}:${model}` || `pool-${out.length + 1}`;
+    if (seen.has(endpointKey)) continue;
+    seen.add(endpointKey);
+    const label = str(p.label, 160).trim() || model || provider || endpointKey;
+    const cacheRaw = optPct(p.cache_pct ?? p.cachePct);
+    out.push({
+      endpointKey,
+      provider,
+      label,
+      model,
+      active: nonNegInt(p.active),
+      maxStreams: nonNegInt(p.max_streams ?? p.maxStreams),
+      queued: nonNegInt(p.queued),
+      cachePct: cacheRaw === undefined ? null : cacheRaw,
+    });
+  }
+  return out;
+}
+
 function decodeMembers(raw: unknown): SwarmMember[] {
   if (!Array.isArray(raw)) return [];
   const out: SwarmMember[] = [];
@@ -206,7 +310,7 @@ function decodeMembers(raw: unknown): SwarmMember[] {
     const killed = m.killed === true || m.state === "killed";
     const roleRaw = str(m.role, 32).trim().toLowerCase();
     const role: SwarmMemberRole = roleRaw === "coordinator" || name === "coordinator" ? "coordinator" : "worker";
-    out.push({
+    const member: SwarmMember = {
       name,
       role,
       harness: str(m.harness, 64).trim(),
@@ -217,7 +321,28 @@ function decodeMembers(raw: unknown): SwarmMember[] {
       lastReadSeq: nonNegInt(m.last_read_seq ?? m.lastReadSeq),
       lastPostSeq: nonNegInt(m.last_post_seq ?? m.lastPostSeq),
       lastPostTime: str(m.last_post_time ?? m.lastPostTime, 64).trim(),
-    });
+    };
+    const swarmRoleRaw = str(m.swarm_role ?? m.swarmRole, 32).trim().toLowerCase();
+    if (VALID_SWARM_ROLES.has(swarmRoleRaw)) member.swarmRole = swarmRoleRaw as SwarmRoleKind;
+    const provider = str(m.provider, 120).trim();
+    if (provider) member.provider = provider;
+    const tokensIn = optNonNegInt(m.tokens_in ?? m.tokensIn);
+    if (tokensIn !== undefined) member.tokensIn = tokensIn;
+    const tokensOut = optNonNegInt(m.tokens_out ?? m.tokensOut);
+    if (tokensOut !== undefined) member.tokensOut = tokensOut;
+    const cachePct = optPct(m.cache_pct ?? m.cachePct);
+    if (cachePct !== undefined) member.cachePct = cachePct;
+    const steps = optNonNegInt(m.steps);
+    if (steps !== undefined) member.steps = steps;
+    const worktreeBranch = str(m.worktree_branch ?? m.worktreeBranch, 200).trim();
+    if (worktreeBranch) member.worktreeBranch = worktreeBranch;
+    const streamStateRaw = str(m.stream_state ?? m.streamState, 32).trim().toLowerCase();
+    if (VALID_STREAM_STATES.has(streamStateRaw)) member.streamState = streamStateRaw as SwarmStreamState;
+    const streamNote = str(m.stream_note ?? m.streamNote, 200).trim();
+    if (streamNote) member.streamNote = streamNote;
+    const childSessionId = str(m.child_session_id ?? m.childSessionId, 160).trim();
+    if (childSessionId) member.childSessionId = childSessionId;
+    out.push(member);
   }
   return out;
 }
@@ -271,13 +396,14 @@ export function decodeSwarmSnapshot(raw: unknown): SwarmSnapshot | null {
     head,
     truncated: r.truncated === true,
     updatedAt: finiteNum(r.updated_at ?? r.updatedAt),
+    streams: decodeStreams(r.streams),
   };
 }
 
 /**
  * Merge an incremental `?after=<head>` snapshot into the previous snapshot.
  * Deduplicates messages by `seq`, keeps sorted ascending order, and updates
- * live roster, threads, goal, title, live flag, and head.
+ * live roster, threads, goal, title, live flag, streams, and head.
  */
 export function mergeSwarmIncrement(prev: SwarmSnapshot | null, next: SwarmSnapshot): SwarmSnapshot {
   if (!prev || !next.active) return next;
@@ -295,6 +421,8 @@ export function mergeSwarmIncrement(prev: SwarmSnapshot | null, next: SwarmSnaps
     truncated = true;
   }
   const lastSeq = merged.length ? merged[merged.length - 1].seq : 0;
+  const nextStreams = next.streams ?? [];
+  const prevStreams = prev.streams ?? [];
   return {
     active: next.active,
     source: next.source || prev.source,
@@ -307,6 +435,7 @@ export function mergeSwarmIncrement(prev: SwarmSnapshot | null, next: SwarmSnaps
     head: Math.max(prev.head, next.head, lastSeq),
     truncated,
     updatedAt: next.updatedAt || prev.updatedAt,
+    streams: nextStreams.length || !prevStreams.length ? nextStreams : prevStreams,
   };
 }
 
@@ -859,6 +988,261 @@ export function mentionsLayout(
     nodes,
     viewBox: { x: -extent, y: -extent, width: extent * 2, height: extent * 2 },
   };
+}
+
+/** Infer one of the 5 Swarm visual role kinds from explicit `swarmRole`, `role`, or member name. */
+export function inferSwarmRole(member: Pick<SwarmMember, "name" | "role" | "swarmRole">): SwarmRoleKind {
+  if (member.swarmRole && VALID_SWARM_ROLES.has(member.swarmRole)) {
+    return member.swarmRole;
+  }
+  const lower = member.name.trim().toLowerCase();
+  if (member.role === "coordinator" || lower === "coordinator" || lower === "lead" || /^(?:coord|lead)(?:[-_.\s]|$)/.test(lower)) {
+    return "lead";
+  }
+  const parts = lower.split(/[^a-z0-9]+/).filter(Boolean);
+  const matchesAny = (re: RegExp) => re.test(lower) || parts.some((p) => re.test(p));
+  if (matchesAny(/^(?:rev|review|verif)/)) return "reviewer";
+  if (matchesAny(/^(?:research|audit|explor|scout)/)) return "researcher";
+  if (matchesAny(/^(?:integrat|merge|ship|release)/)) return "integrator";
+  return "doer";
+}
+
+/**
+ * Pure top-down hierarchical layout for the Mentions graph:
+ * places Coordinator centered on row 0 and workers in balanced, tidy rows
+ * underneath with mathematically guaranteed zero overlap and generous room
+ * for directed arrows, edge count badges, `@all` dashed links, and
+ * no-mention rings.
+ */
+export function mentionsTreeLayout(
+  members: readonly Pick<SwarmMember, "name" | "role">[],
+  opts: {
+    nodeRadius?: number;
+    coordRadius?: number;
+    colGap?: number;
+    rowGap?: number;
+    maxPerRow?: number;
+    padding?: number;
+  } = {},
+): MentionsTreeLayoutResult {
+  const coordRadius = opts.coordRadius ?? 26;
+  const nodeRadius = opts.nodeRadius ?? 22;
+  const colGap = Math.max(opts.colGap ?? 136, nodeRadius * 2 + 54);
+  const rowGap = Math.max(opts.rowGap ?? 124, coordRadius + nodeRadius + 56);
+  const padding = opts.padding ?? 68;
+
+  const coord = members.find((m) => m.role === "coordinator" || m.name === "coordinator");
+  const workers = members.filter((m) => m !== coord);
+
+  const nodes: MentionTreeNode[] = [];
+  if (coord) {
+    nodes.push({
+      name: coord.name,
+      cx: 0,
+      cy: 0,
+      isCenter: true,
+      row: 0,
+      col: 0,
+      radius: coordRadius,
+    });
+  }
+
+  const workerCount = workers.length;
+  let workerRows = 0;
+  if (workerCount > 0) {
+    const defaultMaxPerRow =
+      workerCount <= 4 ? workerCount : workerCount <= 8 ? Math.ceil(workerCount / 2) : 5;
+    const perRow = Math.max(1, opts.maxPerRow ?? defaultMaxPerRow);
+    const numRows = Math.ceil(workerCount / perRow);
+    workerRows = numRows;
+    // Distribute workers evenly across numRows so rows stay visually balanced.
+    const baseSize = Math.floor(workerCount / numRows);
+    const extra = workerCount % numRows;
+    let cursor = 0;
+    for (let r = 0; r < numRows; r += 1) {
+      const countInRow = baseSize + (r < extra ? 1 : 0);
+      const y = round2((coord ? r + 1 : r) * rowGap);
+      for (let c = 0; c < countInRow; c += 1) {
+        const x = round2((c - (countInRow - 1) / 2) * colGap);
+        nodes.push({
+          name: workers[cursor].name,
+          cx: x,
+          cy: y,
+          isCenter: false,
+          row: coord ? r + 1 : r,
+          col: c,
+          radius: nodeRadius,
+        });
+        cursor += 1;
+      }
+    }
+  }
+
+  if (nodes.length === 0) {
+    return {
+      nodes: [],
+      viewBox: { x: -padding, y: -padding, width: padding * 2, height: padding * 2 },
+      rows: 0,
+    };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    minX = Math.min(minX, n.cx - n.radius);
+    maxX = Math.max(maxX, n.cx + n.radius);
+    minY = Math.min(minY, n.cy - n.radius);
+    maxY = Math.max(maxY, n.cy + n.radius);
+  }
+
+  const contentW = maxX - minX + padding * 2;
+  const width = round2(Math.max(240, contentW));
+  const x = round2((minX + maxX) / 2 - width / 2);
+
+  const topPad = padding * 0.72;
+  const botPad = padding * 0.93;
+  const contentH = maxY - minY + topPad + botPad;
+  const height = round2(Math.max(180, contentH));
+  const extraH = Math.max(0, height - contentH);
+  const y = round2(minY - topPad - extraH / 2);
+
+  const viewBox = { x, y, width, height };
+
+  return {
+    nodes,
+    viewBox,
+    rows: (coord ? 1 : 0) + workerRows,
+  };
+}
+
+const VALID_MENTION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+/**
+ * Aggregate directed explicit `(from -> to)` mention counts, `@all` broadcast
+ * edge counts, and the set of members that posted at least one message with no
+ * valid outgoing mentions up to the current cursor.
+ */
+export function buildSwarmMentionStats(
+  messagesUpTo: readonly SwarmMessage[],
+  members: readonly Pick<SwarmMember, "name" | "killed">[],
+): SwarmMentionStats {
+  const memberMap = new Map<string, { name: string; killed: boolean }>();
+  for (const m of members) memberMap.set(m.name, { name: m.name, killed: m.killed });
+  for (const msg of messagesUpTo) {
+    if (!memberMap.has(msg.agent)) memberMap.set(msg.agent, { name: msg.agent, killed: false });
+  }
+  const allNames = [...memberMap.keys()];
+
+  const directMap = new Map<string, SwarmMentionEdgeStat>();
+  const allMap = new Map<string, SwarmMentionEdgeStat>();
+  const noMentionMembers = new Set<string>();
+  const noMentionCounts: Record<string, number> = {};
+  let allBroadcastCount = 0;
+  let totalDirectMentions = 0;
+
+  const bump = (map: Map<string, SwarmMentionEdgeStat>, from: string, to: string, seq: number, viaAll: boolean) => {
+    const key = `${from}->${to}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.lastSeq = Math.max(existing.lastSeq, seq);
+    } else {
+      map.set(key, { from, to, count: 1, lastSeq: seq, viaAll });
+    }
+  };
+
+  for (const msg of messagesUpTo) {
+    let hasAll = false;
+    const seenDirect = new Set<string>();
+    for (const rawTarget of msg.mentions) {
+      const trimmed = rawTarget.trim();
+      if (!trimmed) continue;
+      const target = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+      if (!target) continue;
+      if (target.toLowerCase() === "all") {
+        hasAll = true;
+        continue;
+      }
+      if (!memberMap.has(target) && !VALID_MENTION_NAME_RE.test(target)) continue;
+      if (target === msg.agent || seenDirect.has(target)) continue;
+      seenDirect.add(target);
+      bump(directMap, msg.agent, target, msg.seq, false);
+      totalDirectMentions += 1;
+    }
+    if (hasAll) {
+      allBroadcastCount += 1;
+      for (const name of allNames) {
+        if (name === msg.agent) continue;
+        if (memberMap.get(name)?.killed) continue;
+        bump(allMap, msg.agent, name, msg.seq, true);
+      }
+    }
+    if (seenDirect.size === 0 && !hasAll) {
+      noMentionMembers.add(msg.agent);
+      noMentionCounts[msg.agent] = (noMentionCounts[msg.agent] ?? 0) + 1;
+    }
+  }
+
+  return {
+    directEdges: [...directMap.values()],
+    allEdges: [...allMap.values()],
+    allBroadcastCount,
+    noMentionMembers,
+    noMentionCounts,
+    totalDirectMentions,
+  };
+}
+
+function parseClockSeconds(raw: string): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const isoMs = Date.parse(s.includes("T") ? s : s.replace(" ", "T"));
+  if (Number.isFinite(isoMs)) return isoMs / 1000;
+  const m = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  const ss = m[3] ? Number(m[3]) : 0;
+  return hh * 3600 + mm * 60 + ss;
+}
+
+/** Step delay in ms for Graph timeline playback and GIF export under `even` vs `realtime` pacing. */
+export function swarmPlaybackDelayMs(
+  prevMsg: Pick<SwarmMessage, "time"> | null | undefined,
+  nextMsg: Pick<SwarmMessage, "time"> | null | undefined,
+  pacing: SwarmPlaybackPacing,
+  speed: 1 | 2,
+): number {
+  const baseEven = speed === 2 ? 600 : 1_200;
+  if (pacing !== "realtime" || !prevMsg || !nextMsg) return baseEven;
+  const t0 = parseClockSeconds(prevMsg.time);
+  const t1 = parseClockSeconds(nextMsg.time);
+  if (t0 === null || t1 === null) return baseEven;
+  let diffSec = t1 - t0;
+  if (diffSec < 0) diffSec += 86_400;
+  if (diffSec <= 0) return Math.round(baseEven * 0.45);
+  // Map real seconds smoothly into a watchable range [350ms, 3400ms] scaled by speed.
+  const scaledMs = Math.round((diffSec * 1000) / (speed === 2 ? 20 : 10));
+  return Math.max(350, Math.min(3_400, scaledMs));
+}
+
+/** Compact short model display name for tight SVG slots. */
+export function shortModelLabel(model: string, max = 14): string {
+  const trimmed = model.trim();
+  if (!trimmed) return "";
+  const slash = trimmed.lastIndexOf("/");
+  const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  return clipLabel(base, max);
+}
+
+/** Format token count cleanly (`14200` -> `14.2k`, `1250000` -> `1.3M`). */
+export function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}k`;
+  return String(Math.floor(n));
 }
 
 /** Format a board timestamp ("2026-12-23 16:09:15" or ISO) into a crisp HH:MM:SS clock label. */
