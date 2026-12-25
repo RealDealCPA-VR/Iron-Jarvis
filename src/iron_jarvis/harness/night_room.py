@@ -285,7 +285,7 @@ def _git(args: list[str], cwd: Any, timeout: float = 120.0) -> Any:
 
     guard_host_git(cwd)
     return run_git([*host_git_args(), *args], Path(str(cwd)), timeout=timeout,
-                   env=git_env(), identity=False, encoding="utf-8")
+                   env=git_env({"GIT_OPTIONAL_LOCKS": "0"}), identity=False, encoding="utf-8")
 
 
 def prepare(recipe: dict[str, Any], *, folder: str, git: dict[str, Any], home: Any,

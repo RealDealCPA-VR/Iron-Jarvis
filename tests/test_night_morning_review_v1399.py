@@ -431,7 +431,16 @@ async def test_a_crash_between_the_commit_and_its_record_keeps_the_commit_as_the
     await night_routes.night_pass(d)
     ended = await _ended(app, d, task["id"])
     sha = git("rev-parse", "--short=12", ended["branch"], cwd=repo)
-    assert ended["commit_sha"][:12] == sha
+    worktree = Path(setup_of(app, ended["thread_id"])["git"]["worktree"])
+    assert ended["commit_sha"][:12] == sha, {
+        "state": ended["state"],
+        "commit_sha": ended["commit_sha"],
+        "branch_sha": sha,
+        "notes": ended["notes"],
+        "morning": ended["morning"],
+        "git_log": git("log", "--oneline", "-n", "5", ended["branch"], cwd=repo),
+        "git_status": git("status", "--porcelain", cwd=worktree),
+    }
     # As if Iron Jarvis stopped right after git made the commit: no record of it.
     engine = app.state.platform.engine
     N.set_morning(engine, task["id"], {})
@@ -812,3 +821,194 @@ def test_a_snapshot_an_older_iron_jarvis_took_is_never_read_as_a_hook_or_setting
     assert G.changes(old, new) == []
     assert G.changes(dict(new, hooks="h0"), new) == [G._WHAT["hooks"]]
     assert G.changes(dict(new, config="c0"), new) == [G._WHAT["config"]]
+
+
+@pytest.mark.parametrize("stage", ["add", "commit"])
+async def test_a_transient_git_lock_during_the_night_commit_is_retried_and_keeps_the_commit(
+        tmp_path, monkeypatch, stage):
+    """A transient Windows lock / file-hold error during git add or git commit
+    is retried and still records the night commit; a genuine hook refusal is
+    not retried."""
+    from iron_jarvis.daemon.routes.build_git import commit_for_night
+    from iron_jarvis.git.integration import GitRun
+    from iron_jarvis.harness import branches as B
+
+    monkeypatch.setattr(B, "COMMIT_LOCK_RETRY_S", 0.0)
+    repo = make_repo(tmp_path / "proj")
+    app, d = await _night(tmp_path, monkeypatch, {"TASK-LOCK": [
+        _write("lk1", "lock.txt", "ok\n"),
+        "Done TASK-LOCK.",
+    ]})
+    calls = {"add": 0, "commit": 0}
+    real_g = B._g
+    real_run_git = B.run_git
+
+    def flaky_g(args, cwd, **kw):
+        if stage == "add" and "add" in args and "-A" in args:
+            calls["add"] += 1
+            if calls["add"] == 1:
+                return GitRun(code=128, out="", err="fatal: Unable to create '.git/worktrees/x/index.lock': File exists.")
+        return real_g(args, cwd, **kw)
+
+    def flaky_run_git(args, cwd, **kw):
+        if stage == "commit" and "commit" in args and "-F" in args:
+            calls["commit"] += 1
+            if calls["commit"] == 1:
+                return GitRun(code=128, out="", err="fatal: Unable to create '.git/worktrees/x/index.lock': File exists.")
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(B, "_g", flaky_g)
+    monkeypatch.setattr(B, "run_git", flaky_run_git)
+    task = await _add(app, repo, "TASK-LOCK: write lock.txt")
+    await night_routes.night_pass(d)
+    ended = await _ended(app, d, task["id"])
+    sha = git("rev-parse", "--short=12", ended["branch"], cwd=repo)
+    assert ended["commit_sha"][:12] == sha, (ended["notes"], ended["morning"])
+    assert calls[stage] == 2
+
+    # A non-transient refusal (e.g. pre-commit hook failure) is never retried.
+    sid = ended["thread_id"]
+    worktree = Path(setup_of(app, sid)["git"]["worktree"])
+    (worktree / "second.txt").write_bytes(b"two\n")
+    hook_calls = {"n": 0}
+
+    def hook_fail(args, cwd, **kw):
+        if "commit" in args and "-F" in args:
+            hook_calls["n"] += 1
+            return GitRun(code=1, out="", err="pre-commit hook failed: lint error")
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(B, "_g", real_g)
+    monkeypatch.setattr(B, "run_git", hook_fail)
+    done = await commit_for_night(d, sid, M.commit_message("TASK-LOCK: hook", "done"))
+    assert not done["committed"] and hook_calls["n"] == 1, (done, hook_calls)
+
+
+async def test_an_empty_head_read_right_after_commit_is_retried_and_recovers_the_sha(tmp_path, monkeypatch):
+    """If reading HEAD right after git commit returns empty transiently,
+    branches.commit retries it; and if commit_for_night still answers
+    committed=True with an empty sha, _settle_morning recovers the night
+    commit off the branch instead of silently dropping commit_sha."""
+    from iron_jarvis.harness import branches as B
+
+    monkeypatch.setattr(B, "COMMIT_LOCK_RETRY_S", 0.0)
+    repo = make_repo(tmp_path / "proj")
+    facts = B.start(str(repo), title="head-retry")
+    (Path(facts["worktree"]) / "r.txt").write_bytes(b"r\n")
+    real_ref_sha = B._ref_sha
+    reads = {"n": 0}
+
+    def flaky_head(cwd, ref):
+        if ref == "HEAD":
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return ""
+        return real_ref_sha(cwd, ref)
+
+    monkeypatch.setattr(B, "_ref_sha", flaky_head)
+    done = B.commit(facts, M.commit_message("TASK-HEAD: write r.txt", "done"))
+    expected = git("rev-parse", "--short=12", facts["branch"], cwd=repo)
+    assert done["committed"] and done["sha"][:12] == expected and reads["n"] == 2
+
+    # _settle_morning also recovers when commit_for_night returns committed=True, sha="".
+    monkeypatch.setattr(B, "_ref_sha", real_ref_sha)
+    app, d = await _night(tmp_path, monkeypatch, {"TASK-RECOVER": [
+        _write("rc1", "rec.txt", "rec\n"),
+        "Done TASK-RECOVER.",
+    ]})
+    task = await _add(app, repo, "TASK-RECOVER: write rec.txt")
+    await night_routes.night_pass(d)
+    ended = await _ended(app, d, task["id"])
+    branch_sha = git("rev-parse", "--short=12", ended["branch"], cwd=repo)
+    assert ended["commit_sha"][:12] == branch_sha
+    engine = app.state.platform.engine
+    N.set_morning(engine, task["id"], {})
+    from iron_jarvis.core.db import session_scope
+    from iron_jarvis.daemon.routes import build_git as bg_routes
+
+    with session_scope(engine) as db:
+        rec = db.get(N.NightTaskRecord, task["id"])
+        rec.commit_sha = ""
+        db.add(rec)
+        db.commit()
+
+    async def empty_sha_commit(_d, _thread, _msg):
+        return {"committed": True, "sha": "", "subject": "", "files": 1, "nothing": False, "note": "", "left_out": []}
+
+    monkeypatch.setattr(bg_routes, "commit_for_night", empty_sha_commit)
+    blank = _task(app, task["id"])
+    notes: list = []
+    git_facts = setup_of(app, blank["thread_id"])["git"]
+    await night_routes._settle_morning(
+        d, blank, blank["thread_id"], git_facts, blank["state"],
+        messages_of(app, blank["thread_id"]), None, True, False, notes,
+    )
+    again = _task(app, task["id"])
+    assert again["commit_sha"][:12] == branch_sha, (again["morning"], notes)
+
+
+def test_read_only_git_checks_before_night_commit_set_optional_locks_off(tmp_path, monkeypatch):
+    """Read-only git calls in night_room.self_running and branches.commit's
+    staged-diff check pass GIT_OPTIONAL_LOCKS=0 so they never churn index.lock."""
+    from iron_jarvis.git import integration as git_int
+    from iron_jarvis.harness import branches as B
+    from iron_jarvis.harness import night_room as NR
+
+    repo = make_repo(tmp_path / "proj")
+    facts = B.start(str(repo), title="locks")
+    wt = Path(facts["worktree"])
+    (wt / "a.txt").write_bytes(b"a\n")
+    seen: list[tuple[list[str], dict | None]] = []
+    real_run = git_int.run_git
+
+    def spy(args, cwd, **kw):
+        seen.append((list(args), kw.get("env")))
+        return real_run(args, cwd, **kw)
+
+    monkeypatch.setattr(git_int, "run_git", spy)
+    monkeypatch.setattr(B, "run_git", spy)
+    NR.self_running(str(wt), facts["base_commit"])
+    B.commit(facts, M.commit_message("TASK-LOCKS: a.txt", "done"))
+    diff_quiet = [env for args, env in seen if "diff" in args and "--cached" in args and "--quiet" in args]
+    self_run_reads = [env for args, env in seen if ("diff" in args and "--name-only" in args)
+                      or ("ls-files" in args and "--others" in args)]
+    assert diff_quiet and all((env or {}).get("GIT_OPTIONAL_LOCKS") == "0" for env in diff_quiet)
+    assert self_run_reads and all((env or {}).get("GIT_OPTIONAL_LOCKS") == "0" for env in self_run_reads)
+
+
+async def test_settle_running_waits_until_the_turns_driver_task_finishes_before_settling(tmp_path, monkeypatch):
+    """TurnLogs._drive flips lg.status to 'done' before persist_now and done
+    callbacks finish: settle_running must not race ahead while lg.task is
+    still pending."""
+    from iron_jarvis.daemon.routes import chat as chat_routes
+
+    repo = make_repo(tmp_path / "proj")
+    app, d = await _night(tmp_path, monkeypatch, {"TASK-WAIT": [
+        _write("w1", "wait.txt", "ok\n"),
+        "Done TASK-WAIT.",
+    ]})
+    gate = asyncio.Event()
+    reached = asyncio.Event()
+    logs = chat_routes._turn_logs(d)
+    real_after = logs._after_end
+
+    async def slow_after_end(lg, status):
+        reached.set()
+        await gate.wait()
+        return await real_after(lg, status)
+
+    monkeypatch.setattr(logs, "_after_end", slow_after_end)
+    task = await _add(app, repo, "TASK-WAIT: write wait.txt")
+    await night_routes.night_pass(d)
+    await asyncio.wait_for(reached.wait(), 30)
+    # lg.status is already 'done', yet lg.task has not finished yet.
+    cur = _task(app, task["id"])
+    lg = logs.get(cur["turn_id"])
+    assert lg is not None and lg.status == "done" and lg.task is not None and not lg.task.done()
+    assert await night_routes.settle_running(d) == []
+    assert _task(app, task["id"])["state"] == N.RUNNING
+    gate.set()
+    await asyncio.wait_for(lg.task, 15)
+    ended = await _ended(app, d, task["id"])
+    sha = git("rev-parse", "--short=12", ended["branch"], cwd=repo)
+    assert ended["commit_sha"][:12] == sha, (ended["notes"], ended["morning"])

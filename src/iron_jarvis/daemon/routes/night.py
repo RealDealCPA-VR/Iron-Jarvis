@@ -435,6 +435,22 @@ async def _settle_morning(d: Any, task: dict[str, Any], thread: str, git: "dict[
                     notes.append(("commit", M.commit_note_words(branch, commit["sha"])))
                     if done.get("note"):
                         notes.append(("info", str(done["note"])))
+                elif done.get("committed"):
+                    # Git made the commit, but reading HEAD right after came
+                    # back empty: recover the night commit off the branch
+                    # instead of silently dropping its commit_sha.
+                    from .build_git import _night_commit_on_branch
+
+                    recovered = await asyncio.to_thread(_night_commit_on_branch, git)
+                    if isinstance(recovered, dict) and recovered.get("sha") and not (
+                            await asyncio.to_thread(N.commit_kept_by_another, engine,
+                                                    str(recovered.get("sha") or ""), tid)):
+                        commit = dict(recovered)
+                        notes.append(("commit", M.commit_note_words(branch, commit["sha"])))
+                        if done.get("note"):
+                            notes.append(("info", str(done["note"])))
+                    else:
+                        commit_note = str(done.get("note") or "")
                 elif done.get("nothing") and left_out:
                     # v1.399.0 review: everything it changed was left out (a
                     # secret, a huge file): nothing committed — never "Nothing
@@ -869,6 +885,15 @@ async def settle_running(d: Any) -> list[str]:
             settled.append(tid)
             continue
         turn = _running_turn(d, thread)
+        if not turn and task.get("turn_id"):
+            # TurnLogs._drive sets lg.status = "done" before persist_now and
+            # done callbacks (ran_later, forget_unattended_turn) finish; wait
+            # until the driver task itself has completed before settling.
+            from .chat import _turn_logs
+
+            lg = _turn_logs(d).get(str(task["turn_id"]))
+            if lg is not None and lg.task is not None and not lg.task.done():
+                turn = lg.turn_id
         if turn or thread in _STARTING:
             _keep_held(d, tid)
             if (turn and (emergency or N.task_has_stop(task))

@@ -520,7 +520,7 @@ def init_repo(folder: str) -> dict[str, Any]:
                 "Iron Jarvis could not check what it was about to commit, so it committed nothing.", 409,
                 _masked(f"{type(exc).__name__}: {exc}"),
             ) from exc
-        if _g(["diff", "--cached", "--quiet"], where).code == 0:
+        if _g(["diff", "--cached", "--quiet"], where, reads=True).code == 0:
             raise GitRefused(INIT_NEEDS_FILES, 409)
         own = has_identity(where, git_env())
         args = ([] if own else default_identity()) + [
@@ -772,8 +772,13 @@ def _require_on_branch(facts: dict[str, str], wt: Path) -> None:
     the worktree moved it — and Commit then committed onto the USER'S
     ``main``. Refused in words, nothing changed, until it is switched back."""
     branch = facts.get("branch", "")
-    got = _g(["symbolic-ref", "-q", "HEAD"], wt, reads=True)
-    now = got.out.strip() if got.ok else ""
+    got = None
+    for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+        got = _g(["symbolic-ref", "-q", "HEAD"], wt, reads=True)
+        if got.ok or not _is_transient_git_lock(got) or attempt >= COMMIT_LOCK_TRIES - 1:
+            break
+        time.sleep(COMMIT_LOCK_RETRY_S)
+    now = got.out.strip() if (got is not None and got.ok) else ""
     if now == f"refs/heads/{branch}":
         return
     where = (f"the branch {now[len('refs/heads/'):]}" if now.startswith("refs/heads/")
@@ -1342,6 +1347,32 @@ def clean_message(text: str) -> str:
     return "\n".join(lines).strip()[:MAX_MESSAGE_CHARS]
 
 
+#: A brief lock or file hold during commit (Windows Defender opening a new
+#: file or index.lock, a transient ref-lock race) is retried this many times
+#: before giving up (the same v1.341.1 lesson as ``RENAME_TRIES``).
+COMMIT_LOCK_TRIES = 3
+COMMIT_LOCK_RETRY_S = 0.25
+_TRANSIENT_GIT_LOCK_RX = re.compile(
+    r"unable to create ['\"]?[^'\"]*\.lock['\"]?|"
+    r"another git process seems to be running|"
+    r"cannot lock ref|"
+    r"permission denied|"
+    r"device or resource busy|"
+    r"failed to rename|"
+    r"unlink of file .* failed",
+    re.I,
+)
+
+
+def _is_transient_git_lock(got: Any) -> bool:
+    """Did *got* fail on a transient lock or Windows file-hold error (never a
+    hook refusal, a timeout, or an Emergency-stop kill)?"""
+    if got.ok or got.timed_out or got.code == -1:
+        return False
+    text = f"{got.err or ''}\n{got.out or ''}".strip()
+    return bool(text and _TRANSIENT_GIT_LOCK_RX.search(text))
+
+
 def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: float = START_S,
            on_spawn: Any = None, recheck: Any = None, hooks_off: bool = False) -> dict[str, Any]:
     """Commit everything in the worktree on the session's branch (``git add
@@ -1392,18 +1423,24 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         safe = host_git_args()
         add_args, repos = add_all_plan(wt)
     _require_on_branch(facts, wt)
-    if hooks_off:
-        from ..sandbox.room import ADD_QUIET, only_ignored_exclusions
+    added = None
+    ok = False
+    for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+        if hooks_off:
+            from ..sandbox.room import ADD_QUIET, only_ignored_exclusions
 
-        added = _g([*safe, *ADD_QUIET, *add_args], wt)
-        # 29-a review: an exclusion that names an ignored path (a submodule
-        # entry under an ignored folder) makes ``add`` exit 1 after staging
-        # everything else; that is git's note about OUR exclusion, not a
-        # failure. The ``diff --cached`` check below still decides.
-        ok = added.ok or only_ignored_exclusions(add_args, added.code, str(added.err or ""))
-    else:
-        added = _g(add_args, wt)
-        ok = added.ok
+            added = _g([*safe, *ADD_QUIET, *add_args], wt)
+            # 29-a review: an exclusion that names an ignored path (a submodule
+            # entry under an ignored folder) makes ``add`` exit 1 after staging
+            # everything else; that is git's note about OUR exclusion, not a
+            # failure. The ``diff --cached`` check below still decides.
+            ok = added.ok or only_ignored_exclusions(add_args, added.code, str(added.err or ""))
+        else:
+            added = _g(add_args, wt)
+            ok = added.ok
+        if ok or not _is_transient_git_lock(added) or attempt >= COMMIT_LOCK_TRIES - 1:
+            break
+        time.sleep(COMMIT_LOCK_RETRY_S)
     if not ok:
         if hooks_off or screen is not None:
             # 29-a review: ``add`` may have staged part of the change before it
@@ -1429,7 +1466,7 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
 
         named = {str(x.get("path")) for x in left_out if isinstance(x, dict)}
         left_out += [{"path": r, "why": REPOSITORY} for r in repos if r not in named]
-    if _g([*safe, "diff", "--cached", "--quiet"], wt).code == 0:
+    if _g([*safe, "diff", "--cached", "--quiet"], wt, reads=True).code == 0:
         refused = GitRefused(NOTHING_TO_COMMIT, 409)
         refused.left_out = left_out  # type: ignore[attr-defined]
         raise refused
@@ -1439,17 +1476,27 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
         # 29-a: a SEALED session's folder — a hook file its room wrote (a
         # ``.husky/pre-commit`` under ``core.hooksPath``) never runs on the PC.
         args = [*safe, *args]
-    if on_spawn is None:
-        got = _g(args, wt, timeout=timeout, input=(msg + "\n").encode("utf-8"))
-    else:
-        got = run_git(["-c", "core.quotepath=off", *args], Path(wt), timeout=timeout, env=git_env(),
-                      identity=False, input=(msg + "\n").encode("utf-8"), encoding="utf-8", on_spawn=on_spawn,
-                      breakaway_ok=False)
+    got = None
+    for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+        if on_spawn is None:
+            got = _g(args, wt, timeout=timeout, input=(msg + "\n").encode("utf-8"))
+        else:
+            got = run_git(["-c", "core.quotepath=off", *args], Path(wt), timeout=timeout, env=git_env(),
+                          identity=False, input=(msg + "\n").encode("utf-8"), encoding="utf-8", on_spawn=on_spawn,
+                          breakaway_ok=False)
+        if got.ok or not _is_transient_git_lock(got) or attempt >= COMMIT_LOCK_TRIES - 1:
+            break
+        time.sleep(COMMIT_LOCK_RETRY_S)
     if got.timed_out:
         raise GitRefused(_timed_out_words("The commit", timeout), 504)
     if not got.ok:
         raise GitRefused("Git did not make the commit.", 409, _masked(got.err or got.out))
-    sha = _ref_sha(wt, "HEAD")
+    sha = ""
+    for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+        sha = _ref_sha(wt, "HEAD")
+        if sha or attempt >= COMMIT_LOCK_TRIES - 1:
+            break
+        time.sleep(COMMIT_LOCK_RETRY_S)
     if recheck is not None:
         # v1.399.0 review: the repository's hooks ran between the screen and
         # the commit — one that stages everything again put back what the
