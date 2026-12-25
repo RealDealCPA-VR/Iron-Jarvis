@@ -339,6 +339,7 @@ def plan_tools(
     plan_mode: bool = False,
     ask_user: bool = False,
     lead: bool = False,
+    swarm: bool = False,
     asked: Iterable[str] = (),
     provider: str = "",
     window: "int | None" = None,
@@ -396,6 +397,10 @@ def plan_tools(
         base.append(EXIT_PLAN_TOOL)
     if ask_user and stream:
         base.append(ASK_USER_TOOL)
+    if lead and swarm and not plan_mode:
+        # Native Swarm (v1.805.0): arm Swarm Lead tools ONLY for Swarm-mode
+        # team sessions (never Solo or Standard Team turns).
+        base.extend(SWARM_LEAD_TOOLS)
     if plan_mode:
         extra = ()
     for name in [*base, *extra, *asked]:
@@ -1505,6 +1510,9 @@ class HarnessTurn:
         #: helpers' prompts are exactly as before). Never in the LEAD's
         #: prompt and never part of the fingerprint.
         self.helper_standard: Any = None
+        #: v1.805.0: resolved Native Swarm ModelSeats (None on Solo and
+        #: Standard Team turns).
+        self.swarm_seats: "list[Any] | None" = None
         #: v1.790.0: True when serving on a local model provider (enables slim
         #: read-window defaults and up to ``_MAX_LOCAL_NUDGES`` nudges).
         self.is_local: bool = False
@@ -2076,6 +2084,7 @@ def build(
     shell_description: str = "",
     bash_description: str = "",
     lead: bool = False,
+    swarm: bool = False,
     asked: Iterable[str] = (),
     own_shell_syntax: str = "",
     start_note: str = "",
@@ -2117,7 +2126,7 @@ def build(
     )
     full_plan: "ToolPlan | None" = None
     worker_gate: "set[str] | None" = None
-    if lead and not plan_mode and plan.gate & HELPER_TARGETS:
+    if lead and not plan_mode and (swarm or (plan.gate & HELPER_TARGETS)):
         full_plan = plan
         # v1.707.5: the workers' set — the same plan in Jarvis's own names
         # (``generic`` hides nothing; workers run on their own models rather
@@ -2131,7 +2140,7 @@ def build(
             registry, permissions, dialect, family=family, stream=stream,
             low_trust=low_trust, local_only=local_only, tool_ceiling=tool_ceiling,
             extra=extra, plugins=plugins, plan_mode=plan_mode, ask_user=ask_user, lead=True,
-            asked=asked, **_local_kw,
+            swarm=swarm, asked=asked, **_local_kw,
         )
     section = dialect_section(plan, ask_words=ask_sentence(
         plan, approval_mode=approval_mode, local_only=local_only, registry=registry,

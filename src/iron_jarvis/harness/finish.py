@@ -4022,6 +4022,23 @@ class FinishCheck:
         holds the Review role. Then it RUNS unless the reply is in low trust
         (said on the record: a low-trust reply hands nothing out). Cheap: no
         routing, no network — the team router decides at the call."""
+        # v1.805.0 (Native Swarm): when the active Swarm already completed a
+        # reviewer approval pass on its board, record it and skip scheduling a
+        # duplicate Standard ``delegate(role="review")`` (tests, new-files, and
+        # request checks still run cleanly).
+        if self.team is not None and getattr(getattr(self.team, "team", None), "is_swarm", False):
+            from .swarm import current_swarm
+
+            _sw = current_swarm()
+            _sw_rev = _sw.reviewer_summary() if _sw is not None else None
+            if _sw_rev is not None:
+                self.review = {
+                    "state": REVIEW_DONE,
+                    "member": str(_sw_rev.get("member") or "")[:MAX_REVIEW_MEMBER_CHARS],
+                    "model": str(_sw_rev.get("model") or "")[:MAX_REVIEW_MODEL_CHARS],
+                    "verdict": "" if low_trust else str(_sw_rev.get("verdict") or VERDICT_APPROVED),
+                }
+                return
         if not (self.team_review and self.config.review) or REVIEW_TOOL not in self.gate:
             return
         if not await asyncio.to_thread(self._reviewer_exists):

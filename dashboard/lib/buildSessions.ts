@@ -223,6 +223,9 @@ export interface BuildSessionView extends BuildSessionRow {
   /** v1.403.0: the session's TEAM (lib/sessionTeam) — the lead, the workers
    *  and the reviewer with each member's state; null = it works alone. */
   team: SessionTeam | null;
+  /** v1.805.0 (Native Swarm): true when this session has a live or recorded
+   *  Swarm turn. Optional for backward compatibility with older views/fixtures. */
+  hasSwarm?: boolean;
   /** v1.544.0: this Iron Jarvis takes comments on changed code with a
    *  message (`takes_comments`). An older one says nothing: the screen then
    *  offers no Comment and no chips (a comment is never silently dropped). */
@@ -687,6 +690,7 @@ export function decodeSessionView(raw: unknown): BuildSessionView | null {
     workFolder: r.no_folder === true ? str(r.work_folder, 1000) : "",
     workRoot: r.no_folder === true ? str(r.work_root, 1000) : "",
     team: decodeSessionTeam(r.team),
+    hasSwarm: r.has_swarm === true,
     takesComments: r.takes_comments === true,
     older: olderCount(r.older),
     sealedRoom: decodeSessionSealed(r.sealed),

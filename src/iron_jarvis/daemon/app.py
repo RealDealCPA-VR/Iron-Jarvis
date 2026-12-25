@@ -3452,6 +3452,18 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         log.debug("build prewarm shutdown failed", exc_info=True)
 
             _teardowns.append(_stop_build_prewarm())
+
+            async def _stop_active_swarms() -> None:
+                _swarm_rt_mod = sys.modules.get("iron_jarvis.harness.swarm_runtime")
+                if _swarm_rt_mod is not None and callable(
+                    getattr(_swarm_rt_mod, "shutdown_active_swarms", None)
+                ):
+                    try:
+                        await _swarm_rt_mod.shutdown_active_swarms(timeout_s=5.0)
+                    except Exception:  # noqa: BLE001 — shutdown never raises
+                        log.debug("active swarm shutdown failed", exc_info=True)
+
+            _teardowns.append(_stop_active_swarms())
             _repl = getattr(platform, "repl", None)
             if _repl is not None and callable(getattr(_repl, "dispose_all", None)):
                 _teardowns.append(_safe_stop(_repl.dispose_all(), 10.0, "repl dispose"))

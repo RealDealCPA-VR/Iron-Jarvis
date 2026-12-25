@@ -220,6 +220,7 @@ import {
 } from "@/lib/buildContext";
 import { LOOKING_BEAT_MS, noteLooking, stopLooking } from "@/lib/buildWatching";
 import { applyHelperFrame, helperCallIds, type HelperView } from "@/lib/buildHelpers";
+import { decodeSwarmSnapshot, mergeSwarmIncrement, type SwarmSnapshot } from "@/lib/buildSwarm";
 import { applyAttemptFrame, tryOnBody, type AttemptView, type TryOnPick } from "@/lib/buildAttempts";
 import {
   AttachButton,
@@ -1030,6 +1031,15 @@ export function HarnessSession({
   // v1.397.0: the attempts the running turn started, one row each (its
   // `attempt` frames; lib/buildAttempts). The reply keeps them after, as a card.
   const [attempts, setAttempts] = useState<AttemptView[]>(() => (kept?.page.attempts as AttemptView[] | undefined) ?? []);
+  // v1.805.0 (Native Swarm): live SSE swarm snapshot merged cleanly per turn.
+  const [liveSwarmSnapshot, setLiveSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
+  const liveSwarmRef = useRef<SwarmSnapshot | null>(null);
+  const liveSwarmTurnRef = useRef<string>("");
+  useEffect(() => {
+    liveSwarmRef.current = null;
+    liveSwarmTurnRef.current = "";
+    setLiveSwarmSnapshot(null);
+  }, [threadId]);
   // v1.403.0 review: the TEAM a reply this screen started began with. The
   // daemon decides a turn's team when it starts (its reply line keeps it), so
   // a team set or taken away while the reply runs is for the NEXT reply: the
@@ -1554,6 +1564,7 @@ export function HarnessSession({
     setHelpers(pageRef.current.helpers);
     setQuestions(pageRef.current.questions);
     setAttempts(pageRef.current.attempts);
+    if (liveSwarmRef.current) setLiveSwarmSnapshot(liveSwarmRef.current);
   }, []);
   const onFrame = useCallback((event: string, data: Record<string, unknown>) => {
     // v1.510.0 (S2): the last frame says what the session could not keep.
@@ -1567,6 +1578,9 @@ export function HarnessSession({
         tapLenRef.current = 0;
         tapTextRef.current = "";
         pageRef.current = { helpers: [], questions: [], attempts: [] };
+        liveSwarmRef.current = null;
+        liveSwarmTurnRef.current = "";
+        setLiveSwarmSnapshot(null);
         timeline.reset(turnRef.current ?? "");
       }
       return;
@@ -1633,6 +1647,23 @@ export function HarnessSession({
       return;
     } else if (event === "helper") {
       pageRef.current = { ...page, helpers: applyHelperFrame(page.helpers, data) };
+    } else if (event === "swarm") {
+      // v1.805.0 (Native Swarm): live SSE snapshot frame merged cleanly.
+      const payload =
+        data.snapshot && typeof data.snapshot === "object" && !Array.isArray(data.snapshot)
+          ? data.snapshot
+          : data;
+      const decoded = decodeSwarmSnapshot(payload);
+      if (decoded) {
+        const frameTurn = typeof data.turn_id === "string" ? data.turn_id : "";
+        const prev = liveSwarmRef.current;
+        const sameTurn = !frameTurn || !liveSwarmTurnRef.current || frameTurn === liveSwarmTurnRef.current;
+        const next = prev && sameTurn && decoded.head >= prev.head ? mergeSwarmIncrement(prev, decoded) : decoded;
+        if (frameTurn) liveSwarmTurnRef.current = frameTurn;
+        liveSwarmRef.current = next;
+        if (!replayingRef.current) setLiveSwarmSnapshot(next);
+      }
+      return;
     } else if (event === "attempt") {
       // v1.397.0: an attempt's row (its state, steps, an approval card).
       pageRef.current = { ...page, attempts: applyAttemptFrame(page.attempts, data) };
@@ -4170,6 +4201,7 @@ export function HarnessSession({
       onMakeDefault={onPanesMakeDefault}
       onMention={onPanesMention}
       diffJump={diffJump}
+      liveSwarmSnapshot={liveSwarmSnapshot}
     />
   );
 

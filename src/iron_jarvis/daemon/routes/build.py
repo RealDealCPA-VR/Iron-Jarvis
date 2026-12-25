@@ -6287,6 +6287,11 @@ def register(app: FastAPI, d: Any) -> None:
         _host = _council_host_of(row)
         if _host is not None:
             view["council_of"] = _host["of"]
+        # v1.805.0 (Native Swarm): additive flag telling Chat › Code whether
+        # this session has a live or recorded Swarm turn (off-loop check).
+        from ...harness.swarm_runtime import has_swarm_for_thread as _has_swarm
+
+        view["has_swarm"] = _has_swarm(d.platform.config.home, row.id)
         return view
 
     def _vendor_switch(setup: dict[str, Any], provider: "str | None") -> dict[str, Any]:
@@ -7424,6 +7429,45 @@ def register(app: FastAPI, d: Any) -> None:
         # v1.384.0: `ids` — every frame tagged with its resume position, so a
         # page that leaves mid-reply comes back with only what it missed.
         return _follow_response(lg.follow(with_ids=body.ids))
+
+    @app.get("/build/sessions/{thread_id}/swarm")
+    async def build_session_swarm(
+        thread_id: str,
+        turn_id: str = "",
+        after: int = 0,
+    ) -> dict[str, Any]:
+        """v1.805.0 (Native Swarm): live or persisted Swarm snapshot for a
+        Chat › Code session. Enforces the same session-access check as sibling
+        ``/build/sessions/{thread_id}/*`` routes, returns live state (enriched
+        with live ``StreamScheduler`` stats) when a Swarm turn is running,
+        persisted history from ``<home>/build-swarms/<thread_id>/`` when
+        settled, or an inactive empty snapshot (HTTP 200) when no Swarm ran."""
+        from ...harness.swarm_board import read_persisted_swarm
+        from ...harness.swarm_runtime import get_active_swarm
+        from ...providers.stream_scheduler import get_stream_scheduler
+
+        await asyncio.to_thread(_session_or_404, thread_id)
+        after_seq = max(0, int(after or 0))
+        req_turn = str(turn_id or "").strip()
+
+        active = get_active_swarm(thread_id)
+        if active is not None and not active.is_closed and (not req_turn or active.turn_id == req_turn):
+            active._refresh_streams()
+            snap = active.board.read_snapshot(after=after_seq)
+            if not snap.get("streams"):
+                live_streams = get_stream_scheduler().snapshot()
+                if live_streams:
+                    snap["streams"] = live_streams
+            snap["turn_id"] = active.turn_id
+            return snap
+
+        return await asyncio.to_thread(
+            read_persisted_swarm,
+            d.platform.config.home,
+            thread_id,
+            turn_id=req_turn,
+            after=after_seq,
+        )
 
     @app.post("/build/sessions/{thread_id}/stop-step")
     async def stop_build_step(thread_id: str, body: BuildStopStepBody) -> dict[str, Any]:

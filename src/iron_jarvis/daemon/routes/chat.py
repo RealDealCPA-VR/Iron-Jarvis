@@ -6417,6 +6417,53 @@ async def chat_stream(
         # its call runs, kept in the turn's log (a rejoin replays them).
         _ti.side.put_nowait((event, data))
 
+    # NATIVE SWARM (v1.805.0): ONLY when ``team.mode == "swarm"`` — create and
+    # bind SwarmSession backed by the shared StreamScheduler, forwarding live
+    # board/member/stream updates onto ``_ti.side`` as ``swarm`` SSE frames.
+    # None for Solo and Standard Team turns (byte-identical).
+    # MIRROR NOTE (lock-step): chat_turn.run_chat_turn starts & closes at the same seam.
+    from ...harness import swarm_runtime as _swarm_rt
+
+    _swarm = None
+    _swarm_reg_key = ""
+    _swarm_tok = None
+    _swarm_actor_tok = None
+    _swarm_closed = False
+
+    async def _close_swarm_once() -> None:
+        nonlocal _swarm_closed
+        if _swarm_closed:
+            return
+        _swarm_closed = True
+        if _swarm is not None or _swarm_tok is not None or _swarm_actor_tok is not None:
+            await _swarm_rt.close_turn_swarm(_swarm_reg_key, _swarm, _swarm_tok, _swarm_actor_tok)
+
+    if (
+        _harness is not None
+        and getattr(_harness, "team", None) is not None
+        and getattr(getattr(_harness.team, "team", None), "is_swarm", False)
+        and getattr(_harness, "swarm_seats", None)
+        and ctx is not None
+    ):
+        _swarm, _swarm_reg_key, _swarm_tok, _swarm_actor_tok = _swarm_rt.start_turn_swarm(
+            platform=d.platform,
+            thread_id=str(getattr(body, "thread_id", "") or _tool_session),
+            turn_id=str(getattr(body, "turn_id", "") or _step_turn or ""),
+            workspace=tool_ws,
+            team=_harness.team.team,
+            seats=list(_harness.swarm_seats),
+            parent_ctx=ctx,
+            worker_tools=tuple(_harness.team.worker_tools),
+            overrides=overrides,
+            armed_grant=armed_grant,
+            card_grants=card_grants,
+            approval_mode=approval_mode,
+            low_trust_fn=lambda: bool(_trust_state["low"]),
+            local_only=bool(_egress.current_scope().on),
+            stream_lane=True,
+            emit=_helper_emit,
+        )
+
     # THE WEBSITE RISK DOOR (v1.449.0, G54). A browser or computer-use action
     # that reads as a payment, a password, a deletion or a flagged page stops
     # INSIDE its tool after this lane's own card let the call through
@@ -6930,146 +6977,157 @@ async def chat_stream(
                 if _active_compactor is not None and _active_compactor.compactions > _comp_before:
                     _loop_guard.on_compaction()
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
-                _step_tuning = _local_tuning.select_local_step_tuning(
-                    provider=_eff_prov_tuning,
-                    model=_eff_model_tuning,
-                    round_index=_round,
-                    harness_active=_is_local_coding,
-                    plan_mode=bool(getattr(_harness, "plan_mode", False)),
-                    explicit_think=getattr(body, "think", None),
-                    reasoning_level=str(getattr(body, "reasoning", "") or ""),
-                    prev_rounds=_round_summaries,
-                    slot_id=0,
-                )
-                _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
-                _step_local_kw = _local_tuning.router_kwargs_for_router(
-                    d.platform.router, _step_tuning
-                )
+                if _swarm is not None:
+                    while not _ti.side.empty():
+                        _se, _sd = _ti.side.get_nowait()
+                        yield _sse(_se, _sd)
 
-                def _round_call():
-                    return _router_frames(
-                        d.platform.router,
-                        # v1.335.0: a "too long for this model" refusal before
-                        # the first word is shrunk and tried ONCE more
-                        # (lock-step: chat_turn's _complete_refitting).
-                        refit=_chat_turn._overflow_refit(
-                            d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
-                            record=_refit_note, tools=tool_specs,
-                        ),
-                        # 20-c review 5: what the model is handed is recorded
-                        # for this turn (lock-step: chat_turn's round call).
-                        handed_key=_chat_turn.handed_key_of(ctx),
-                        provider=provider_choice or None,
-                        model=model_choice or None,
-                        system=_send_system,
-                        messages=_send,
-                        tools=tool_specs,
-                        task_class="chat",
-                        # v1.263.0: the user's reasoning level; the router
-                        # applies it only where the serving model offers one.
-                        # Passed ONLY when set, so every router double that
-                        # predates the knob sees the call it always saw.
-                        # Lock-step: chat_turn.
-                        **_step_r_kw,
-                        **_step_local_kw,
+                async with _swarm_rt.swarm_lead_slot(_swarm) as _lead_lease:
+                    _lead_slot_id = _lead_lease.slot_id if _lead_lease is not None else 0
+                    _step_tuning = _local_tuning.select_local_step_tuning(
+                        provider=_eff_prov_tuning,
+                        model=_eff_model_tuning,
+                        round_index=_round,
+                        harness_active=_is_local_coding,
+                        plan_mode=bool(getattr(_harness, "plan_mode", False)),
+                        explicit_think=getattr(body, "think", None),
+                        reasoning_level=str(getattr(body, "reasoning", "") or ""),
+                        prev_rounds=_round_summaries,
+                        slot_id=_lead_slot_id,
+                    )
+                    _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+                    _step_local_kw = _local_tuning.router_kwargs_for_router(
+                        d.platform.router, _step_tuning
                     )
 
-                # v1.287.0: raced against Stop (see `_frames_until_stop`), so a
-                # Stop pressed before the model's first frame ends the turn now
-                # instead of when that frame finally arrives — and CLOSED when
-                # the lane leaves this loop, whichever way it leaves.
-                # v1.422.0 (Wave 2, B1): a HARNESS turn's round WAITS OUT a
-                # passing provider failure (overloaded, busy, a 5xx, a timeout,
-                # a dropped connection) on the same provider, model and
-                # account, saying so on the live line (`harness/patience`);
-                # every other turn gets `_round_call()` itself, unchanged.
-                # MIRROR NOTE (lock-step): chat_turn's `patient_call`.
-                async with contextlib.aclosing(_frames_until_stop(_patience.round_frames(
-                    _harness is not None,
-                    _round_call,
-                    provider=provider_choice or route_provider,
-                    manager=getattr(d.platform, "providers", None),
-                    # v1.422.0 review (the owner's decision): a reply that
-                    # STARTS on a local server that is not answering is
-                    # refused at once (v1.228.0). MIRROR NOTE (lock-step):
-                    # chat_turn's `patient_call(first_call=)`.
-                    first_call=completions == 0,
-                ), handle)) as _frames:
-                    async for frame in _frames:
-                        if await _stop_on_frame(frame.get("type")):
-                            # STOP MID-ANSWER (v1.241.0). The round-TOP check
-                            # above only comes round at a tool-round boundary, so
-                            # a Stop pressed while the model was writing did
-                            # nothing until the whole answer finished — and for a
-                            # caller with no connection to drop (a panel turn),
-                            # nothing at all. Ends exactly the way the round-top
-                            # check ends: the completed rounds were billed, so the
-                            # ledger says CANCELLED through the ONE `_persist_once`
-                            # writer, and no frame is emitted (the SSE frame
-                            # sequence is a fixed contract).
-                            #
-                            # HONESTY: no tool runs while the model writes (a
-                            # round's tools run after its answer). A coding
-                            # session's tool that IS running when Stop lands is
-                            # stopped by its own race (v1.422.0, B2:
-                            # `_stall.run_step`); any other turn's tool runs to
-                            # its end (its write lands, v1.228.0).
-                            _persist_once(AgentState.CANCELLED)
-                            return
-                        ftype = frame.get("type")
-                        if ftype == "text":
-                            txt = frame.get("text") or ""
-                            if txt:
-                                yield _ev("token", {"text": txt})
-                        elif ftype == "thinking":
-                            # THINKING (v1.323.0): the model's reasoning, as
-                            # it streams, from EVERY round. DISPLAY-ONLY: it
-                            # never joins the reply, the saved history,
-                            # `done.reply` or the next turn's messages — the
-                            # reply is built from the final response's text.
-                            txt = frame.get("text") or ""
-                            if txt:
-                                yield _ev("thinking", {"text": txt})
-                        elif ftype == "meta":
-                            route_provider = frame.get("provider") or route_provider
-                            route_model = frame.get("model") or route_model
-                            yield _sse(
-                                "meta",
-                                {"provider": route_provider, "model": route_model},
-                            )
-                        elif ftype == "reset":
-                            # A pre-first-token failover swapped providers — tell the
-                            # client to discard any partial text streamed so far.
-                            # v1.422.0: a retried round takes back only ITS OWN
-                            # words (`drop`: that try's characters); the
-                            # earlier rounds' words stay.
-                            _drop = frame.get("drop")
-                            yield _ev("reset", {
-                                "reason": frame.get("reason", ""),
-                                **({"drop": _drop} if isinstance(_drop, int) and _drop > 0 else {}),
-                            })
-                        elif ftype == _patience.PATIENCE_TYPE:
-                            # v1.422.0 (B1): the round waits out a passing
-                            # failure — the live line says so; the next try
-                            # starts the call's clock again (Timeline).
-                            if frame.get("state") == "trying":
-                                _call_t0 = time.perf_counter()
-                            yield _sse(_patience.FRAME, _patience.frame_data(frame))
-                        elif ftype == "final":
-                            final_resp = frame.get("response")
-                            route_provider = frame.get("provider") or route_provider
-                            route_model = frame.get("model") or route_model
-                            # Route disclosure off the final frame (v1.165.0).
-                            # `requested` is legitimately "" on the default
-                            # route, so test MEMBERSHIP, not truthiness — an
-                            # `or` here would silently keep the seed value and
-                            # mask a router that reports differently.
-                            if "requested" in frame:
-                                route_requested = str(frame.get("requested") or "")
-                            route_reason = str(frame.get("reason") or route_reason)
-                            route_from = str(frame.get("from") or route_from)
-                            route_why = str(frame.get("why") or route_why)
-                            route_reasoning = str(frame.get("reasoning") or route_reasoning)
+                    def _round_call():
+                        return _router_frames(
+                            d.platform.router,
+                            # v1.335.0: a "too long for this model" refusal before
+                            # the first word is shrunk and tried ONCE more
+                            # (lock-step: chat_turn's _complete_refitting).
+                            refit=_chat_turn._overflow_refit(
+                                d, _eff_msgs, _eff_system, provider_choice, model_choice, head=_head,
+                                record=_refit_note, tools=tool_specs,
+                            ),
+                            # 20-c review 5: what the model is handed is recorded
+                            # for this turn (lock-step: chat_turn's round call).
+                            handed_key=_chat_turn.handed_key_of(ctx),
+                            provider=provider_choice or None,
+                            model=model_choice or None,
+                            system=_send_system,
+                            messages=_send,
+                            tools=tool_specs,
+                            task_class="chat",
+                            # v1.263.0: the user's reasoning level; the router
+                            # applies it only where the serving model offers one.
+                            # Passed ONLY when set, so every router double that
+                            # predates the knob sees the call it always saw.
+                            # Lock-step: chat_turn.
+                            **_step_r_kw,
+                            **_step_local_kw,
+                        )
+
+                    # v1.287.0: raced against Stop (see `_frames_until_stop`), so a
+                    # Stop pressed before the model's first frame ends the turn now
+                    # instead of when that frame finally arrives — and CLOSED when
+                    # the lane leaves this loop, whichever way it leaves.
+                    # v1.422.0 (Wave 2, B1): a HARNESS turn's round WAITS OUT a
+                    # passing provider failure (overloaded, busy, a 5xx, a timeout,
+                    # a dropped connection) on the same provider, model and
+                    # account, saying so on the live line (`harness/patience`);
+                    # every other turn gets `_round_call()` itself, unchanged.
+                    # MIRROR NOTE (lock-step): chat_turn's `patient_call`.
+                    async with contextlib.aclosing(_frames_until_stop(_patience.round_frames(
+                        _harness is not None,
+                        _round_call,
+                        provider=provider_choice or route_provider,
+                        manager=getattr(d.platform, "providers", None),
+                        # v1.422.0 review (the owner's decision): a reply that
+                        # STARTS on a local server that is not answering is
+                        # refused at once (v1.228.0). MIRROR NOTE (lock-step):
+                        # chat_turn's `patient_call(first_call=)`.
+                        first_call=completions == 0,
+                    ), handle)) as _frames:
+                        async for frame in _frames:
+                            if await _stop_on_frame(frame.get("type")):
+                                # STOP MID-ANSWER (v1.241.0). The round-TOP check
+                                # above only comes round at a tool-round boundary, so
+                                # a Stop pressed while the model was writing did
+                                # nothing until the whole answer finished — and for a
+                                # caller with no connection to drop (a panel turn),
+                                # nothing at all. Ends exactly the way the round-top
+                                # check ends: the completed rounds were billed, so the
+                                # ledger says CANCELLED through the ONE `_persist_once`
+                                # writer, and no frame is emitted (the SSE frame
+                                # sequence is a fixed contract).
+                                #
+                                # HONESTY: no tool runs while the model writes (a
+                                # round's tools run after its answer). A coding
+                                # session's tool that IS running when Stop lands is
+                                # stopped by its own race (v1.422.0, B2:
+                                # `_stall.run_step`); any other turn's tool runs to
+                                # its end (its write lands, v1.228.0).
+                                _persist_once(AgentState.CANCELLED)
+                                return
+                            ftype = frame.get("type")
+                            if ftype == "text":
+                                txt = frame.get("text") or ""
+                                if txt:
+                                    yield _ev("token", {"text": txt})
+                            elif ftype == "thinking":
+                                # THINKING (v1.323.0): the model's reasoning, as
+                                # it streams, from EVERY round. DISPLAY-ONLY: it
+                                # never joins the reply, the saved history,
+                                # `done.reply` or the next turn's messages — the
+                                # reply is built from the final response's text.
+                                txt = frame.get("text") or ""
+                                if txt:
+                                    yield _ev("thinking", {"text": txt})
+                            elif ftype == "meta":
+                                route_provider = frame.get("provider") or route_provider
+                                route_model = frame.get("model") or route_model
+                                yield _sse(
+                                    "meta",
+                                    {"provider": route_provider, "model": route_model},
+                                )
+                            elif ftype == "reset":
+                                # A pre-first-token failover swapped providers — tell the
+                                # client to discard any partial text streamed so far.
+                                # v1.422.0: a retried round takes back only ITS OWN
+                                # words (`drop`: that try's characters); the
+                                # earlier rounds' words stay.
+                                _drop = frame.get("drop")
+                                yield _ev("reset", {
+                                    "reason": frame.get("reason", ""),
+                                    **({"drop": _drop} if isinstance(_drop, int) and _drop > 0 else {}),
+                                })
+                            elif ftype == _patience.PATIENCE_TYPE:
+                                # v1.422.0 (B1): the round waits out a passing
+                                # failure — the live line says so; the next try
+                                # starts the call's clock again (Timeline).
+                                if frame.get("state") == "trying":
+                                    _call_t0 = time.perf_counter()
+                                yield _sse(_patience.FRAME, _patience.frame_data(frame))
+                            elif ftype == "final":
+                                final_resp = frame.get("response")
+                                route_provider = frame.get("provider") or route_provider
+                                route_model = frame.get("model") or route_model
+                                # Route disclosure off the final frame (v1.165.0).
+                                # `requested` is legitimately "" on the default
+                                # route, so test MEMBERSHIP, not truthiness — an
+                                # `or` here would silently keep the seed value and
+                                # mask a router that reports differently.
+                                if "requested" in frame:
+                                    route_requested = str(frame.get("requested") or "")
+                                route_reason = str(frame.get("reason") or route_reason)
+                                route_from = str(frame.get("from") or route_from)
+                                route_why = str(frame.get("why") or route_why)
+                                route_reasoning = str(frame.get("reasoning") or route_reasoning)
+                if _swarm is not None:
+                    while not _ti.side.empty():
+                        _se, _sd = _ti.side.get_nowait()
+                        yield _sse(_se, _sd)
                 if final_resp is None:
                     # The stream ended without an aggregate — honest error, not
                     # a fabricated reply. Completed rounds still get counted.
@@ -10306,6 +10364,11 @@ async def chat_stream(
         # P0-8: wait for the turn's usage row BEFORE yielding `done` so clients
         # reading usage immediately on `done` see this turn's numbers (the
         # `finally` below remains the fallback for errors, stops and disconnects).
+        if _swarm is not None:
+            await _close_swarm_once()
+            while not _ti.side.empty():
+                _se, _sd = _ti.side.get_nowait()
+                yield _sse(_se, _sd)
         await _chat_turn.settle_usage_writes(_usage_pending, turn_id=_usage_turn)
         yield _sse("done", done_frame)
 
@@ -10331,6 +10394,7 @@ async def chat_stream(
                     _facts.first_word()
                 yield _chunk
     finally:
+        await _close_swarm_once()
         _detach_session_turn(_sg_turn)
         # v1.449.0: the risk door's way to this turn goes with the turn.
         if _risk_turn:

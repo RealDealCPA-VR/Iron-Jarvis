@@ -469,6 +469,7 @@ export const HarnessTimeline = memo(function HarnessTimeline({
   models = [],
   account = null,
   graph = false,
+  focusWorker = null,
 }: {
   view: BuildSessionView;
   live: LiveTimelineHandle | null;
@@ -481,6 +482,8 @@ export const HarnessTimeline = memo(function HarnessTimeline({
    *  the top ("TSI · 63% of the 5-hour window, resets 3:40 PM"), from the
    *  cached snapshot (never a new call). */
   account?: BuildAccount | null;
+  /** v1.805.0 (Native Swarm): focus a selected worker when jumping from the Swarm tab. */
+  focusWorker?: { name: string; childSessionId?: string; n: number } | null;
 }) {
   const running = !!live?.running;
   const [choice, setChoice] = useState<string | null>(null);
@@ -534,6 +537,32 @@ export const HarnessTimeline = memo(function HarnessTimeline({
     () => (graphData && focus ? (graphNodes(graphData).find((n) => n.key === focus) ?? null) : null),
     [graphData, focus],
   );
+  // v1.805.0 (Native Swarm): clicking a worker in SwarmPane focuses its node on Timeline.
+  const focusWorkerN = focusWorker?.n ?? 0;
+  useEffect(() => {
+    if (!focusWorkerN || !focusWorker) return;
+    if (focusWorker.name === "coordinator") {
+      setFocus("lead");
+      return;
+    }
+    if (reply) {
+      const target = focusWorker.name.toLowerCase();
+      const targetSid = (focusWorker.childSessionId ?? "").toLowerCase();
+      const matched = reply.helpers.find(
+        (h) =>
+          (targetSid && h.id.toLowerCase() === targetSid) ||
+          h.agent.toLowerCase() === target ||
+          h.agent.toLowerCase().endsWith(`:${target}`),
+      );
+      if (matched) {
+        setFocus(`helper:${matched.id}`);
+        return;
+      }
+    }
+    setFocus("lead");
+    // keyed on incremental jump counter `focusWorkerN`
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusWorkerN]);
   const onGraph = !!graphData && !focusNode;
   const focusHelper = focusNode ? helperIdOf(focusNode.key) : null;
   const shownRows = useMemo(() => {

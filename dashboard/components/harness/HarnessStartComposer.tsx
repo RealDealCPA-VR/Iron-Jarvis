@@ -90,7 +90,7 @@ import { cliVendorOf, companyMenu } from "@/lib/harnessModelMenu";
 import { fetchAccounts, type AccountsView, type BuildAccount } from "@/lib/buildAccounts";
 import { sameRow, type TryOnPick } from "@/lib/buildAttempts";
 import { councilTools, type CouncilTool } from "@/lib/council";
-import type { TeamNames } from "@/lib/sessionTeam";
+import { teamPatch, type TeamNames } from "@/lib/sessionTeam";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
 import {
   SAVE_DEFAULTS_LABEL,
@@ -196,9 +196,9 @@ export function startCreateBody(req: StartRequest): Record<string, unknown> {
   if (req.mode === "plan") out.mode = "plan";
   // v1.437.0: present = the team the box set (null = work alone, explicitly —
   // the folder's saved team is then NOT applied); omitted = the folder's.
+  // v1.805.0: use `teamPatch` so `mode: "swarm"` is preserved and omitted on `"standard"`.
   if (req.team !== undefined) {
-    out.team =
-      req.team && req.team.workers.length ? { workers: req.team.workers, reviewer: req.team.reviewer || "" } : null;
+    out.team = teamPatch(req.team).team;
   }
   if (req.local_only) out.local_only = true;
   // 29-b: a sealed session works on its own copy: the branch rides with it.

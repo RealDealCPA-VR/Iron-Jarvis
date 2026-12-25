@@ -254,6 +254,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/sessions/{thread_id}/rewind'),
     ('GET', '/build/sessions/{thread_id}/skills'),
     ('POST', '/build/sessions/{thread_id}/stop-step'),
+    ('GET', '/build/sessions/{thread_id}/swarm'),
     ('POST', '/build/sessions/{thread_id}/turn'),
     ('POST', '/build/sessions/{thread_id}/unarchive'),
     ('POST', '/build/sessions/{thread_id}/undo-hunk'),

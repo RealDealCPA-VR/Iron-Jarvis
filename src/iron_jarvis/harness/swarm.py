@@ -236,11 +236,19 @@ def seats_from_team(
     ``local_only=True``. BLOCKING (registry reads)."""
     from ..agents import model_team as MT
     from ..providers import egress
+    from . import swarm_runtime as SR
     from . import team as T
 
-    def _on_net(prov: str) -> bool:
+    def _on_net(prov: str, mod: str) -> bool:
         try:
-            return bool(egress.stays_on_this_network(platform, prov))
+            return bool(
+                egress.stays_on_this_network(
+                    prov,
+                    getattr(platform, "providers", None),
+                    getattr(platform, "config", None),
+                    mod,
+                )
+            )
         except Exception:  # noqa: BLE001
             return False
 
@@ -250,9 +258,10 @@ def seats_from_team(
     if lp:
         if lp.lower() == "mock":
             raise SwarmRefused("The demo model cannot lead a Swarm session.")
-        lead_on_net = _on_net(lp)
+        lead_on_net = _on_net(lp, lm)
         if local_only and not lead_on_net:
             raise SwarmRefused(f"Lead model {lp}/{lm} leaves this network, which Local only refuses.")
+        lead_ep, lead_streams = SR.resolve_seat_streams(platform, lp, lm, on_this_network=lead_on_net)
         seats.append(
             ModelSeat(
                 seat_id="lead",
@@ -262,6 +271,8 @@ def seats_from_team(
                 model=lm,
                 label=T.label_of(platform, lp, lm),
                 on_this_network=lead_on_net,
+                endpoint_key=lead_ep,
+                max_streams=lead_streams,
             )
         )
 
@@ -274,11 +285,12 @@ def seats_from_team(
         mod = str(MT.pinned_model(platform, rec) or "").strip()
         if not prov or prov.lower() == "mock":
             raise SwarmRefused(f"Team worker '{wname}' has no real provider configured.")
-        on_net = _on_net(prov)
+        on_net = _on_net(prov, mod)
         if local_only and not on_net:
             raise SwarmRefused(
                 f"Team worker '{wname}' ({prov}/{mod}) leaves this network, which Local only refuses."
             )
+        ep_key, max_st = SR.resolve_seat_streams(platform, prov, mod, on_this_network=on_net)
         seats.append(
             ModelSeat(
                 seat_id=f"worker:{wname}",
@@ -289,6 +301,8 @@ def seats_from_team(
                 label=T.label_of(platform, prov, mod),
                 on_this_network=on_net,
                 account=str(getattr(rec, "account", "") or "").strip(),
+                endpoint_key=ep_key,
+                max_streams=max_st,
             )
         )
 
@@ -300,11 +314,12 @@ def seats_from_team(
         mod = str(MT.pinned_model(platform, rec) or "").strip()
         if not prov or prov.lower() == "mock":
             raise SwarmRefused(f"Team reviewer '{team.reviewer}' has no real provider configured.")
-        on_net = _on_net(prov)
+        on_net = _on_net(prov, mod)
         if local_only and not on_net:
             raise SwarmRefused(
                 f"Team reviewer '{team.reviewer}' ({prov}/{mod}) leaves this network, which Local only refuses."
             )
+        ep_key, max_st = SR.resolve_seat_streams(platform, prov, mod, on_this_network=on_net)
         seats.append(
             ModelSeat(
                 seat_id=f"reviewer:{team.reviewer}",
@@ -315,6 +330,8 @@ def seats_from_team(
                 label=T.label_of(platform, prov, mod),
                 on_this_network=on_net,
                 account=str(getattr(rec, "account", "") or "").strip(),
+                endpoint_key=ep_key,
+                max_streams=max_st,
             )
         )
     return seats
@@ -456,8 +473,34 @@ class SwarmSession:
         return self._closed
 
     @property
+    def lead_seat(self) -> ModelSeat | None:
+        return self._lead_seat
+
+    @property
     def workers(self) -> dict[str, SwarmWorker]:
         return dict(self._workers)
+
+    def reviewer_summary(self) -> dict[str, Any] | None:
+        """Return reviewer metadata when a Swarm ``reviewer`` worker completed
+        an approval pass in this turn, else ``None``."""
+        for w in self._workers.values():
+            if w.swarm_role != "reviewer":
+                continue
+            if w.step_count <= 0 or w.posts_made <= 0:
+                continue
+            if w.state in ("done", "killed") and w.step_posted_done:
+                return {
+                    "member": w.seat.member_name or w.name,
+                    "model": w.seat.label or w.seat.model or w.seat.provider,
+                    "verdict": "approved",
+                }
+            if w.state == "done":
+                return {
+                    "member": w.seat.member_name or w.name,
+                    "model": w.seat.label or w.seat.model or w.seat.provider,
+                    "verdict": "approved",
+                }
+        return None
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.on_event is None:
@@ -847,6 +890,8 @@ class SwarmSession:
             posted_msg = self.post_as(worker.name, f"@coordinator Worker {worker.name} failed: {err}")
 
         is_done = bool(res.done or worker.step_posted_done or (posted_msg is not None and posted_msg.get("done")))
+        if is_done:
+            worker.step_posted_done = True
         next_state = "done" if is_done else ("stopped" if not res.ok else "waiting")
         self._update_member(
             worker.name,

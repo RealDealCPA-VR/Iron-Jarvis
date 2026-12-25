@@ -8733,6 +8733,7 @@ async def _build_harness(
         own_shell_syntax=own_syntax,
         start_note=start_note,
         lead=_session_team is not None,
+        swarm=bool(_session_team is not None and _session_team.is_swarm),
         # v1.434.0 (chat-first plan, Wave 2 group E): a coding-session turn
         # about one of the app's settings ("turn on read aloud" typed in
         # Chat › Code) gets the settings tools too, each on its own tier.
@@ -8752,6 +8753,25 @@ async def _build_harness(
         # The team's own brief stands where the model team's list stood (one
         # source of a member's line: the roster), BEFORE the planner — its
         # cost is in the budget; it is not in the fingerprint.
+        if _session_team.is_swarm:
+            # v1.805.0 (Native Swarm): resolve real model seats + per-endpoint
+            # max_streams capacities BEFORE the planner, refusing mock or
+            # off-network Local-only seats honestly (never silently falling back).
+            from ..harness import swarm as _swarm_mod
+            from ..harness import swarm_runtime as _swarm_rt
+
+            try:
+                _swarm_seats = await asyncio.to_thread(
+                    _swarm_mod.seats_from_team,
+                    d.platform,
+                    _session_team,
+                    lead_provider=prov,
+                    lead_model=mod,
+                    local_only=_egress.current_scope().on,
+                )
+            except _swarm_mod.SwarmRefused as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            turn.swarm_seats = _swarm_seats
         try:
             # v1.707.5: the WORKERS' set is the whole coding set in Jarvis's own
             # names (``HarnessTurn.worker_gate``: every filter the full plan
@@ -8762,10 +8782,17 @@ async def _build_harness(
                 worker_tools=sorted(_workers), lead_provider=prov, lead_model=mod,
             )
             turn.team_section = await asyncio.to_thread(_team_mod.brief, d.platform, _session_team)
+            if _session_team.is_swarm and turn.swarm_seats:
+                from ..harness import swarm_runtime as _swarm_rt
+
+                turn.team_section = (
+                    turn.team_section + "\n\n" + _swarm_rt.swarm_brief_section(turn.swarm_seats, _session_team)
+                )
             turn.team_first = ()
         except Exception:  # noqa: BLE001 — never a locked lead with no team to hand work to
             log.warning("coding-session team could not be set up; the turn runs solo", exc_info=True)
             turn.team = None
+            turn.swarm_seats = None
             turn.plan, turn.full_plan = turn.full_plan, None
     elif turn.plan.gate & {"delegate", "spawn_agent"}:
         # v1.394.0 (the long-jobs plan's Phase 5): the user's MODEL TEAM, when
@@ -15331,6 +15358,41 @@ async def run_chat_turn(
     _fin_scope, _fin_scope_token = (
         _turn_scope.open_scope() if _finish is not None else (None, None)
     )
+    # NATIVE SWARM (v1.805.0): ONLY when ``team.mode == "swarm"`` — create and
+    # bind SwarmSession backed by the shared StreamScheduler, and always close
+    # it in ``finally:``. None for Solo and Standard Team turns (byte-identical).
+    # MIRROR NOTE (lock-step): routes/chat.py starts and closes at the same seam.
+    from ..harness import swarm_runtime as _swarm_rt
+
+    _swarm = None
+    _swarm_reg_key = ""
+    _swarm_tok = None
+    _swarm_actor_tok = None
+    if (
+        _harness is not None
+        and getattr(_harness, "team", None) is not None
+        and getattr(getattr(_harness.team, "team", None), "is_swarm", False)
+        and getattr(_harness, "swarm_seats", None)
+        and ctx is not None
+    ):
+        _swarm, _swarm_reg_key, _swarm_tok, _swarm_actor_tok = _swarm_rt.start_turn_swarm(
+            platform=d.platform,
+            thread_id=str(getattr(body, "thread_id", "") or _tool_session),
+            turn_id=str(getattr(body, "turn_id", "") or ""),
+            workspace=tool_ws,
+            team=_harness.team.team,
+            seats=list(_harness.swarm_seats),
+            parent_ctx=ctx,
+            worker_tools=tuple(_harness.team.worker_tools),
+            overrides=overrides,
+            armed_grant=armed_grant,
+            card_grants=_card_grants,
+            approval_mode=_auto_mode,
+            low_trust_fn=lambda: bool(_trust_state["low"]),
+            local_only=bool(_egress.current_scope().on),
+            stream_lane=False,
+            emit=None,
+        )
     # (provider_choice/model_choice were resolved above the attachments —
     # budgets needed them early; the values are identical.)
     # Accumulate token usage + completion count ACROSS the (up to 4) tool
@@ -15540,51 +15602,53 @@ async def run_chat_turn(
             # `_patience.round_frames`.
             from ..harness import patience as _patience
 
-            _step_tuning = _local_tuning.select_local_step_tuning(
-                provider=_eff_prov_tuning,
-                model=_eff_model_tuning,
-                round_index=_round,
-                harness_active=_is_local_coding,
-                plan_mode=bool(getattr(_harness, "plan_mode", False)),
-                explicit_think=getattr(body, "think", None),
-                reasoning_level=str(getattr(body, "reasoning", "") or ""),
-                prev_rounds=_round_summaries,
-                slot_id=0,
-            )
-            _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
-            _step_local_kw = _local_tuning.router_kwargs_for_router(
-                d.platform.router, _step_tuning, method="complete"
-            )
+            async with _swarm_rt.swarm_lead_slot(_swarm) as _lead_lease:
+                _lead_slot_id = _lead_lease.slot_id if _lead_lease is not None else 0
+                _step_tuning = _local_tuning.select_local_step_tuning(
+                    provider=_eff_prov_tuning,
+                    model=_eff_model_tuning,
+                    round_index=_round,
+                    harness_active=_is_local_coding,
+                    plan_mode=bool(getattr(_harness, "plan_mode", False)),
+                    explicit_think=getattr(body, "think", None),
+                    reasoning_level=str(getattr(body, "reasoning", "") or ""),
+                    prev_rounds=_round_summaries,
+                    slot_id=_lead_slot_id,
+                )
+                _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
+                _step_local_kw = _local_tuning.router_kwargs_for_router(
+                    d.platform.router, _step_tuning, method="complete"
+                )
 
-            route = await _patience.patient_call(
-                lambda: _complete_refitting(
-                    d.platform.router,
-                    refit=_overflow_refit(
-                        d, msgs, system, provider_choice, model_choice, head=_head,
-                        record=_refit_note, tools=tool_specs,
+                route = await _patience.patient_call(
+                    lambda: _complete_refitting(
+                        d.platform.router,
+                        refit=_overflow_refit(
+                            d, msgs, system, provider_choice, model_choice, head=_head,
+                            record=_refit_note, tools=tool_specs,
+                        ),
+                        # 20-c review 5: what the model is handed is recorded for
+                        # this turn (lock-step: the stream lane's round call).
+                        handed_key=handed_key_of(ctx),
+                        provider=provider_choice or None,
+                        model=model_choice or None,
+                        system=_send_system,
+                        messages=_send,
+                        tools=tool_specs,
+                        task_class="chat",
+                        # v1.263.0: the user's reasoning level; the router applies
+                        # it only where the serving model offers one. Passed ONLY
+                        # when set (router doubles that predate the knob).
+                        # Lock-step: stream lane.
+                        **_step_r_kw,
+                        **_step_local_kw,
                     ),
-                    # 20-c review 5: what the model is handed is recorded for
-                    # this turn (lock-step: the stream lane's round call).
-                    handed_key=handed_key_of(ctx),
-                    provider=provider_choice or None,
-                    model=model_choice or None,
-                    system=_send_system,
-                    messages=_send,
-                    tools=tool_specs,
-                    task_class="chat",
-                    # v1.263.0: the user's reasoning level; the router applies
-                    # it only where the serving model offers one. Passed ONLY
-                    # when set (router doubles that predate the knob).
-                    # Lock-step: stream lane.
-                    **_step_r_kw,
-                    **_step_local_kw,
-                ),
-                patient=_harness is not None,
-                # v1.422.0 review: lock-step with the stream lane — a reply
-                # that STARTS on a local server that is not answering is
-                # refused at once.
-                first_call=completions == 0,
-            )
+                    patient=_harness is not None,
+                    # v1.422.0 review: lock-step with the stream lane — a reply
+                    # that STARTS on a local server that is not answering is
+                    # refused at once.
+                    first_call=completions == 0,
+                )
             _u = route.response.usage or {}
             usage_in += int(_u.get("input_tokens", 0) or 0)
             usage_out += int(_u.get("output_tokens", 0) or 0)
@@ -16733,6 +16797,8 @@ async def run_chat_turn(
         _persist_once(AgentState.CANCELLED)
         raise
     finally:
+        if _swarm is not None or _swarm_tok is not None or _swarm_actor_tok is not None:
+            await _swarm_rt.close_turn_swarm(_swarm_reg_key, _swarm, _swarm_tok, _swarm_actor_tok)
         if _interactive_cm is not None:
             _interactive_cm.__exit__(None, None, None)
         # The finish check's turn scope (review): nothing is continued after

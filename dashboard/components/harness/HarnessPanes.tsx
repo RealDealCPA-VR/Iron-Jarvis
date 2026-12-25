@@ -52,6 +52,7 @@ import {
   FileDiff,
   FolderOpen,
   Globe,
+  Hexagon,
   ListChecks,
   Loader2,
   Plus,
@@ -69,7 +70,9 @@ import { FilesPanel, type MentionFileTarget } from "@/components/terminal/FilesP
 import { BrowserPreview, showInBrowserPane } from "@/components/harness/BrowserPreview";
 import { BranchView, type BranchPress } from "@/components/harness/HarnessBranch";
 import { HarnessTimeline, type LiveTimelineHandle } from "@/components/harness/HarnessTimeline";
+import { SwarmPane } from "@/components/buildCode/SwarmPane";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
+import type { SwarmMember, SwarmSnapshot } from "@/lib/buildSwarm";
 import type { HelperView } from "@/lib/buildHelpers";
 import type { CatalogRow } from "@/lib/answeredModel";
 import type { BuildAccount } from "@/lib/buildAccounts";
@@ -148,7 +151,7 @@ export interface SessionTerminalApi {
   close: (id: string) => void;
 }
 
-export type PaneTab = "plan" | "timeline" | "terminal" | "changes" | "browser" | "files" | "session";
+export type PaneTab = "plan" | "timeline" | "swarm" | "terminal" | "changes" | "browser" | "files" | "session";
 
 /**
  * v1.401.2 (the user: the six words "seem a bit overwhelming … a small icon
@@ -159,7 +162,7 @@ export type PaneTab = "plan" | "timeline" | "terminal" | "changes" | "browser" |
  * rests on it (after a short pause, so a passing pointer shows nothing) or
  * while it has keyboard focus — never otherwise.
  */
-export const PANE_TABS: readonly { value: PaneTab; label: string; icon: LucideIcon }[] = [
+export const PANE_TABS: readonly { value: Exclude<PaneTab, "swarm">; label: string; icon: LucideIcon }[] = [
   { value: "plan", label: "Plan", icon: ListChecks },
   // v1.390.0 (the long-jobs plan's Phase 1, decision 9): beside Plan.
   { value: "timeline", label: "Timeline", icon: ChartGantt },
@@ -172,6 +175,15 @@ export const PANE_TABS: readonly { value: PaneTab; label: string; icon: LucideIc
   { value: "session", label: "Session", icon: SquareMenu },
 ];
 
+/** v1.805.0 (Native Swarm): contextual Swarm tab shown beside Timeline ONLY
+ *  when the session uses Swarm mode, has a recorded Swarm turn, or receives
+ *  live Swarm frames (never on Solo or Standard Team sessions). */
+const SWARM_TAB: { value: "swarm"; label: string; icon: LucideIcon } = {
+  value: "swarm",
+  label: "Swarm",
+  icon: Hexagon,
+};
+
 /** The key lives in lib/paneNext (21-b: Improvements' "Review the change"
  *  writes it too, without this module). */
 const TAB_KEY = PANE_NEXT_KEY;
@@ -183,9 +195,10 @@ export function choosePaneNext(tab: PaneTab): void {
   choosePaneNextOf(tab);
 }
 
-function readTab(fallback: PaneTab): PaneTab {
+function readTab(fallback: PaneTab, allowSwarm: boolean): PaneTab {
   try {
     const v = window.localStorage.getItem(TAB_KEY);
+    if (v === "swarm") return allowSwarm ? "swarm" : fallback;
     return PANE_TABS.some((t) => t.value === v) ? (v as PaneTab) : fallback;
   } catch {
     return fallback;
@@ -655,6 +668,8 @@ function HarnessPanesImpl({
   onMakeDefault,
   onMention,
   diffJump = null,
+  liveSwarmSnapshot = null,
+  onSelectSwarmWorker,
 }: {
   /** v1.420.0 (C2.11): the Session tab's "Make default" for the account. */
   onMakeDefault?: (account: BuildAccount) => Promise<string | null>;
@@ -662,6 +677,10 @@ function HarnessPanesImpl({
   onMention?: (file: MentionFileTarget) => void;
   /** Phase 3 (v1.791.0): "View diff" step jump target (switches to Changes & focuses file). */
   diffJump?: { path: string; n: number } | null;
+  /** v1.805.0 (Native Swarm): live SSE swarm snapshot pushed from HarnessSession. */
+  liveSwarmSnapshot?: SwarmSnapshot | null;
+  /** v1.805.0 (Native Swarm): optional callback when a user selects a worker in SwarmPane. */
+  onSelectSwarmWorker?: (member: SwarmMember) => void;
   view: BuildSessionView;
   /** v1.420.0 (C2.10): the column is collapsed to a strip. */
   collapsed?: boolean;
@@ -712,14 +731,26 @@ function HarnessPanesImpl({
   /** v1.375.0: the Branch view removed the worktree (the session is archived). */
   onSessionGone?: () => void;
 }) {
+  const showSwarm = Boolean(
+    view.team?.mode === "swarm" ||
+      view.setup?.team?.mode === "swarm" ||
+      view.hasSwarm ||
+      liveSwarmSnapshot?.active,
+  );
   // v1.420.0 (C2.10): the first tab when the user never chose one — Changes
   // when the newest reply changed files, else Session (read at mount). The
   // remembered tab is read in the FIRST render (the panes are drawn in the
   // browser only — Chat › Code loads in the browser): a tab mounted for one
   // frame and switched by an effect started its reads (the Session tab's
   // programs and changes) for nothing.
-  const [tab, setTab] = useState<PaneTab>(() => readTab(defaultPaneTab(view.messages)));
-  const [terminalOpened, setTerminalOpened] = useState(() => tab === "terminal");
+  const [tab, setTab] = useState<PaneTab>(() => readTab(defaultPaneTab(view.messages), showSwarm));
+  const effectiveTab: PaneTab = tab === "swarm" && !showSwarm ? defaultPaneTab(view.messages) : tab;
+  const [terminalOpened, setTerminalOpened] = useState(() => effectiveTab === "terminal");
+  const [timelineFocusWorker, setTimelineFocusWorker] = useState<{
+    name: string;
+    childSessionId?: string;
+    n: number;
+  } | null>(null);
   const baseId = useId();
   // v1.384.0: a running reply's plan APPEARS while the user is on another
   // tab — the tab stays (never switched for them); the Plan tab is MARKED
@@ -728,9 +759,9 @@ function HarnessPanesImpl({
   const hadPlan = useRef(!!livePlan);
   const hasPlan = !!livePlan;
   useEffect(() => {
-    if (hasPlan && !hadPlan.current && tab !== "plan") setPlanNew(true);
+    if (hasPlan && !hadPlan.current && effectiveTab !== "plan") setPlanNew(true);
     hadPlan.current = hasPlan;
-  }, [hasPlan, tab]);
+  }, [hasPlan, effectiveTab]);
   // v1.404.0: the Changes view the Session tab's "See changes" asks for
   // (null: the Changes tab's own first view).
   const [changesScope, setChangesScope] = useState<"session" | null>(null);
@@ -744,6 +775,18 @@ function HarnessPanesImpl({
       /* the choice lasts this visit */
     }
   }, []);
+  const handleSelectSwarmWorker = useCallback(
+    (member: SwarmMember) => {
+      onSelectSwarmWorker?.(member);
+      setTimelineFocusWorker((cur) => ({
+        name: member.name,
+        childSessionId: member.childSessionId,
+        n: (cur?.n ?? 0) + 1,
+      }));
+      choose("timeline");
+    },
+    [choose, onSelectSwarmWorker],
+  );
   const seen = addressesIn(view.messages);
   // v1.406.0 part 4: the next-step box's branch press opens the Changes tab
   // (its Branch view) — the user pressed for it.
@@ -782,12 +825,12 @@ function HarnessPanesImpl({
     );
   }
 
-  const tabItems = PANE_TABS.map((t) => ({
+  const baseTabItems = PANE_TABS.map((t) => ({
     ...t,
     badge: t.value === "changes" ? changesCount : 0,
     liveDot: t.value === "terminal" && hasLiveTerminal,
     indicator:
-      t.value === "plan" && planNew && tab !== "plan" ? (
+      t.value === "plan" && planNew && effectiveTab !== "plan" ? (
         // v1.384.0: from xl only — below it the plan is under the
         // reply, where the user already is.
         <span data-testid="harness-plan-new" className="hidden xl:inline">
@@ -796,12 +839,19 @@ function HarnessPanesImpl({
         </span>
       ) : undefined,
   }));
+  const tabItems = showSwarm
+    ? [
+        ...baseTabItems.slice(0, 2),
+        { ...SWARM_TAB, badge: 0, liveDot: Boolean(liveSwarmSnapshot?.live) },
+        ...baseTabItems.slice(2),
+      ]
+    : baseTabItems;
 
   return (
     <div data-testid="harness-panes" className="flex h-full min-h-0 flex-col gap-2">
       <PaneTabBar
         tabs={tabItems}
-        active={tab}
+        active={effectiveTab}
         baseId={baseId}
         prefix="harness-pane"
         layoutPrefix="harness-panes"
@@ -816,12 +866,30 @@ function HarnessPanesImpl({
       <div
         id={`${baseId}-panel`}
         role="tabpanel"
-        aria-labelledby={`${baseId}-tab-${tab}`}
+        aria-labelledby={`${baseId}-tab-${effectiveTab}`}
         className="relative min-h-0 flex-1 overflow-y-auto px-1"
       >
-        {tab === "plan" ? <PlanPane view={view} livePlan={livePlan} /> : null}
-        {tab === "timeline" ? <HarnessTimeline view={view} live={timeline} models={models} account={account} graph /> : null}
-        {tab === "changes" ? (
+        {effectiveTab === "plan" ? <PlanPane view={view} livePlan={livePlan} /> : null}
+        {effectiveTab === "timeline" ? (
+          <HarnessTimeline
+            view={view}
+            live={timeline}
+            models={models}
+            account={account}
+            graph
+            focusWorker={timelineFocusWorker}
+          />
+        ) : null}
+        {showSwarm && effectiveTab === "swarm" ? (
+          <SwarmPane
+            sessionId={view.id}
+            endpoint={`/build/sessions/${encodeURIComponent(view.id)}/swarm`}
+            liveSnapshot={liveSwarmSnapshot ?? null}
+            visible={effectiveTab === "swarm"}
+            onSelectWorker={handleSelectSwarmWorker}
+          />
+        ) : null}
+        {effectiveTab === "changes" ? (
           <ChangesPane
             view={view}
             refreshKey={refreshKey}
@@ -839,7 +907,7 @@ function HarnessPanesImpl({
             focusKey={diffJump?.n ?? 0}
           />
         ) : null}
-        {tab === "session" ? (
+        {effectiveTab === "session" ? (
           <SessionRail
             view={view}
             messages={messages ?? view.messages}
@@ -862,10 +930,10 @@ function HarnessPanesImpl({
             }}
           />
         ) : null}
-        {tab === "browser" ? (
+        {effectiveTab === "browser" ? (
           <BrowserPreview threadId={view.id} seen={seen} refreshKey={refreshKey} pageSteps={pageSteps} />
         ) : null}
-        {tab === "files" ? (
+        {effectiveTab === "files" ? (
           <FilesPanel
             variant="calm"
             folder={view.folder || null}
@@ -884,11 +952,11 @@ function HarnessPanesImpl({
         {terminalOpened ? (
           <div
             data-testid="pane-terminal-layer"
-            className={tab === "terminal" ? "h-full" : "pointer-events-none absolute inset-0"}
-            style={{ visibility: tab === "terminal" ? "visible" : "hidden" }}
-            aria-hidden={tab === "terminal" ? undefined : true}
+            className={effectiveTab === "terminal" ? "h-full" : "pointer-events-none absolute inset-0"}
+            style={{ visibility: effectiveTab === "terminal" ? "visible" : "hidden" }}
+            aria-hidden={effectiveTab === "terminal" ? undefined : true}
           >
-            <SessionTerminal view={view} api={terminal} visible={tab === "terminal"} />
+            <SessionTerminal view={view} api={terminal} visible={effectiveTab === "terminal"} />
           </div>
         ) : null}
       </div>
