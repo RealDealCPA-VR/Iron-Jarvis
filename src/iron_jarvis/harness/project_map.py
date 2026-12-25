@@ -70,22 +70,38 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-#: The map's share of the answering model's context window.
+#: The map's share of the answering model's context window (small/default windows).
 MAP_SHARE = 0.02
-#: Never more than this many characters, whatever the window.
+#: Share of the window used when scaling up on large-window models (> 65,536 tokens).
+MAP_LARGE_SHARE = 0.035
+#: Never more than this many characters for small/default windows (<= 65,536 or None).
 MAP_MAX_CHARS = 8_000
+#: Scaled ceiling for medium-large windows (65,536 < window < 200,000).
+MAP_MEDIUM_MAX_CHARS = 18_000
+#: Scaled ceiling for frontier large windows (window >= 200,000; 256K-1M).
+MAP_LARGE_MAX_CHARS = 36_000
+#: Window threshold below which the legacy 8,000-char ceiling & caps apply verbatim.
+MAP_SMALL_WINDOW_MAX = 65_536
+#: Window threshold at or above which the 36,000-char ceiling & deep caps apply.
+MAP_LARGE_WINDOW_MIN = 200_000
 #: Below this many characters a map is not worth its tokens: one line says so.
 MAP_MIN_CHARS = 400
 #: The planner's own estimate (``context/budget``: ~4 characters a token).
 CHARS_PER_TOKEN = 4
 #: Folder levels shown (1 = only the folder's own entries).
 MAP_DEPTH = 3
+#: Deeper tree levels unlocked when the map budget scales above MAP_MAX_CHARS.
+MAP_MEDIUM_DEPTH = 4
+MAP_LARGE_DEPTH = 5
 #: Files named per folder; the rest of a bigger folder is one count line
 #: ("… and 1,430 more files"), so one huge folder (a tests/ of 1,500 files)
 #: does not push the whole map down to one level.
 MAX_FILES_PER_FOLDER = 40
+MAX_FILES_PER_FOLDER_MEDIUM = 60
+MAX_FILES_PER_FOLDER_LARGE = 80
 #: Top-level names shown per file (the rest counted).
 MAX_NAMES = 12
+MAX_NAMES_LARGE = 16
 MAX_NAME_CHARS = 60
 #: A bigger source file is listed by name only (``ast.parse`` holds the GIL).
 MAX_SOURCE_BYTES = 256 * 1024
@@ -114,9 +130,9 @@ for _category in (SyntaxWarning, DeprecationWarning):
 #: How many folders' maps / files' names are remembered.
 _MAX_MAPS = 16
 _MAX_NAMED_FILES = 20_000
-#: v1.418.0 (C3.4): how a map is made — part of the turn cache's key, so a
-#: change to the rendering never serves a map an older version made.
-MAP_VERSION = 1
+#: v1.418.0 (C3.4) / v1.804.0: how a map is made — part of the turn cache's
+#: key, so a change to the rendering never serves a map an older version made.
+MAP_VERSION = 2
 #: The turn cache's bound (maps kept per folder, share and top signature).
 MAP_CACHE_MAX = 64
 #: Review (v1.418.0): the most entries the top-two-levels check reads before
@@ -162,8 +178,8 @@ class MapResult:
 
 
 def share_chars(window_tokens: "int | None") -> int:
-    """The characters the map may use for a model with this window (tokens;
-    None = unknown, the planner's default window)."""
+    """The legacy bounded character share for a model with this window
+    (capped at :data:`MAP_MAX_CHARS` = 8,000; ``None`` = ``DEFAULT_WINDOW``)."""
     from ..context.budget import DEFAULT_WINDOW
 
     try:
@@ -171,6 +187,73 @@ def share_chars(window_tokens: "int | None") -> int:
     except (TypeError, ValueError):
         window = DEFAULT_WINDOW
     return max(0, min(MAP_MAX_CHARS, int(window * MAP_SHARE * CHARS_PER_TOKEN)))
+
+
+def map_budget_chars(window_tokens: "int | None") -> int:
+    """Window-scaled character budget for the project map (v1.804.0).
+
+    * ``window <= 65_536`` (or ``None``): byte-identical to :func:`share_chars`
+      (capped at :data:`MAP_MAX_CHARS` = 8,000).
+    * ``65_536 < window < 200_000``: scales up to :data:`MAP_MEDIUM_MAX_CHARS`
+      (18,000 chars, <= 3.5% of window).
+    * ``window >= 200_000`` (256K-1M): scales up to :data:`MAP_LARGE_MAX_CHARS`
+      (36,000 chars, < 2-4% of window, cached once in the static KV prefix).
+    """
+    from ..context.budget import DEFAULT_WINDOW
+
+    if window_tokens is None:
+        return share_chars(None)
+    try:
+        window = int(window_tokens or DEFAULT_WINDOW)
+    except (TypeError, ValueError):
+        return share_chars(None)
+    if window <= MAP_SMALL_WINDOW_MAX:
+        return max(0, min(MAP_MAX_CHARS, int(window * MAP_SHARE * CHARS_PER_TOKEN)))
+    ceiling = MAP_LARGE_MAX_CHARS if window >= MAP_LARGE_WINDOW_MIN else MAP_MEDIUM_MAX_CHARS
+    return max(0, min(ceiling, int(window * MAP_LARGE_SHARE * CHARS_PER_TOKEN)))
+
+
+def _folder_cap_steps(limit: int, max_files_per_folder: int) -> tuple[int, ...]:
+    """Candidate ``max_files_per_folder`` caps tried before collapsing a tree
+    level. Legacy/small budgets (``limit <= MAP_MAX_CHARS``) keep the single
+    fixed cap; large-window maps step down ``(cap, 40, 20, 12)`` so massive
+    repos stay deep (levels 4-5) instead of collapsing ``src/<pkg>/*`` to
+    bare file counts."""
+    cap = max(1, int(max_files_per_folder))
+    if limit <= MAP_MAX_CHARS:
+        return (cap,)
+    steps: list[int] = [cap]
+    for fallback in (40, 20, 12):
+        if fallback < cap and fallback not in steps:
+            steps.append(fallback)
+    return tuple(steps)
+
+
+def _caps_for_limit(
+    limit: int,
+    *,
+    depth: "int | None" = None,
+    max_files_per_folder: "int | None" = None,
+    max_names: "int | None" = None,
+) -> tuple[int, int, int]:
+    """Resolve ``(depth, max_files_per_folder, max_names)`` for a map budget.
+
+    For ``limit <= MAP_MAX_CHARS`` (all small/default windows and legacy
+    callers passing ``share_chars(...)``), returns the exact historical defaults
+    ``(MAP_DEPTH=3, MAX_FILES_PER_FOLDER=40, MAX_NAMES=12)``. Larger budgets
+    unlock deeper levels and wider folder/symbol caps so 18K-36K maps actually
+    populate module signatures on deep repositories like Iron Jarvis."""
+    if limit <= MAP_MAX_CHARS:
+        d_def, f_def, n_def = MAP_DEPTH, MAX_FILES_PER_FOLDER, MAX_NAMES
+    elif limit <= MAP_MEDIUM_MAX_CHARS:
+        d_def, f_def, n_def = MAP_MEDIUM_DEPTH, MAX_FILES_PER_FOLDER_MEDIUM, MAX_NAMES
+    else:
+        d_def, f_def, n_def = MAP_LARGE_DEPTH, MAX_FILES_PER_FOLDER_LARGE, MAX_NAMES_LARGE
+    return (
+        int(d_def if depth is None else depth),
+        int(f_def if max_files_per_folder is None else max_files_per_folder),
+        int(n_def if max_names is None else max_names),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -347,9 +430,10 @@ def _tree(entries: list[_Entry]) -> _Node:
     return root
 
 
-def _names_line(names: list[str]) -> str:
-    shown = [n if len(n) <= MAX_NAME_CHARS else n[: MAX_NAME_CHARS - 1] + "…" for n in names[:MAX_NAMES]]
-    more = f", +{len(names) - MAX_NAMES} more" if len(names) > MAX_NAMES else ""
+def _names_line(names: list[str], *, max_names: int = MAX_NAMES) -> str:
+    cap = max(1, int(max_names))
+    shown = [n if len(n) <= MAX_NAME_CHARS else n[: MAX_NAME_CHARS - 1] + "…" for n in names[:cap]]
+    more = f", +{len(names) - cap} more" if len(names) > cap else ""
     return ", ".join(shown) + more
 
 
@@ -417,6 +501,8 @@ def _render_lines(
     depth: int,
     name_budget: int,
     named_allow: "set[tuple[str, ...]] | None" = None,
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+    max_names: int = MAX_NAMES,
 ) -> tuple[list[str], list[bool], list[bool], bool, list[tuple[str, ...]]]:
     """``(lines, is a file, carries names, deeper levels collapsed, line_parts)``
     — one entry per line. When ``named_allow`` is provided, only files in that
@@ -433,8 +519,8 @@ def _render_lines(
         nonlocal named, collapsed
         pad = "  " * level
         for count, (fname, parts) in enumerate(node.files):
-            if count >= MAX_FILES_PER_FOLDER:
-                more = len(node.files) - MAX_FILES_PER_FOLDER
+            if count >= max_files_per_folder:
+                more = len(node.files) - max_files_per_folder
                 lines.append(f"{pad}… and {more:,} more file{'' if more == 1 else 's'}")
                 is_file.append(False)
                 has_names.append(False)
@@ -444,7 +530,7 @@ def _render_lines(
             allow_this = (parts in named_allow) if named_allow is not None else (named < name_budget)
             if got and allow_this:
                 named += 1
-                lines.append(f"{pad}{fname} — {_names_line(got)}")
+                lines.append(f"{pad}{fname} — {_names_line(got, max_names=max_names)}")
                 has_names.append(True)
             else:
                 lines.append(f"{pad}{fname}")
@@ -472,7 +558,14 @@ def _render_lines(
     return lines, is_file, has_names, collapsed, line_parts
 
 
-def _header(folder_name: str, files: int, depth: int, any_names: bool) -> str:
+def _header(
+    folder_name: str,
+    files: int,
+    depth: int,
+    any_names: bool,
+    *,
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+) -> str:
     named = (
         ", each source file followed by its top-level classes and functions() — read "
         "without running any code (Python's parser; a text scan of JavaScript / "
@@ -481,7 +574,7 @@ def _header(folder_name: str, files: int, depth: int, any_names: bool) -> str:
     return (
         f"{HEADING}\n"
         f"The session folder ({folder_name}) to {depth} level{'' if depth == 1 else 's'} (at most "
-        f"{MAX_FILES_PER_FOLDER} files named per folder){named}. "
+        f"{max_files_per_folder} files named per folder){named}. "
         f"Heavy and hidden folders (node_modules, .git, build output) are left out. "
         f"{files:,} file{'' if files == 1 else 's'}. You need not list what it shows."
     )
@@ -510,6 +603,8 @@ def render(
     folder_name: str, entries: list[_Entry], names: dict[tuple[str, ...], list[str]],
     *, files: int, walk_note: str, limit: int, depth: int = MAP_DEPTH, names_unread: int = 0,
     priority_paths: frozenset[str] = frozenset(),
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+    max_names: int = MAX_NAMES,
 ) -> MapResult:
     """The richest map that fits ``limit`` characters, and what it left out.
     Pure. The steps, each tried only when the one before does not fit:
@@ -535,30 +630,47 @@ def render(
             walk_note=walk_note, left_out=["the whole map (the window is too small)"],
         )
     root = _tree(entries)
-    #: source files with names that a tree to ``d`` levels shows (ordered by
+    #: source files with names that a tree to ``(d, f_cap)`` shows (ordered by
     #: priority so tight name budgets keep dirty & src/lib/app symbols first)
-    namable_ordered: dict[int, list[tuple[str, ...]]] = {}
+    namable_ordered: dict[tuple[int, int], list[tuple[str, ...]]] = {}
 
-    def namable_files_at(d: int) -> list[tuple[str, ...]]:
-        if d not in namable_ordered:
+    def namable_files_at(d: int, f_cap: int = max_files_per_folder) -> list[tuple[str, ...]]:
+        ck = (d, f_cap)
+        if ck not in namable_ordered:
             _lines, _is_file, has_names, _c, line_parts = _render_lines(
-                root, names, depth=d, name_budget=len(entries) + 1
+                root,
+                names,
+                depth=d,
+                name_budget=len(entries) + 1,
+                max_files_per_folder=f_cap,
+                max_names=max_names,
             )
             eligible = [p for p, hn in zip(line_parts, has_names) if hn]
             eligible.sort(key=lambda p: _priority_rank(p, priority_paths))
-            namable_ordered[d] = eligible
-        return namable_ordered[d]
+            namable_ordered[ck] = eligible
+        return namable_ordered[ck]
 
-    def namable_at(d: int) -> int:
-        return len(namable_files_at(d))
+    def namable_at(d: int, f_cap: int = max_files_per_folder) -> int:
+        return len(namable_files_at(d, f_cap))
 
-    def attempt(d: int, budget: int, keep: "int | None" = None) -> tuple[str, int, int, list[str]]:
-        all_namable = namable_files_at(d)
+    def attempt(
+        d: int,
+        budget: int,
+        keep: "int | None" = None,
+        f_cap: int = max_files_per_folder,
+    ) -> tuple[str, int, int, list[str]]:
+        all_namable = namable_files_at(d, f_cap)
         named_allow = (
             set(all_namable[:budget]) if budget < len(all_namable) else None
         )
         lines, is_file, has_names, collapsed, line_parts = _render_lines(
-            root, names, depth=d, name_budget=budget, named_allow=named_allow
+            root,
+            names,
+            depth=d,
+            name_budget=budget,
+            named_allow=named_allow,
+            max_files_per_folder=f_cap,
+            max_names=max_names,
         )
         dropped = 0
         if keep is not None and keep < len(lines):
@@ -579,33 +691,58 @@ def render(
                 f"the top-level names of {names_unread} more source file"
                 f"{'' if names_unread == 1 else 's'} (not read in time; a later turn reads them)"
             )
-        if named < namable_at(d):
-            left = namable_at(d) - named
+        if named < namable_at(d, f_cap):
+            left = namable_at(d, f_cap) - named
             parts.append(f"the top-level names of {left} source file{'' if left == 1 else 's'}")
         if d < depth and collapsed:
             parts.append(f"the folders below level {d} (shown as file counts)")
         if dropped:
             parts.append(f"{dropped} of the folder's own {dropped + len(lines)} entries")
-        text = _compose(_header(folder_name, files, d, named > 0), lines, _footer(parts, walk_note, limit))
+        text = _compose(
+            _header(
+                folder_name,
+                files,
+                d,
+                named > 0,
+                max_files_per_folder=f_cap,
+            ),
+            lines,
+            _footer(parts, walk_note, limit),
+        )
         return text, sum(is_file), named, parts
 
     best = attempt(depth, namable_at(depth))  # 1.
     if len(best[0]) > limit:
         found = None
+        f_steps = _folder_cap_steps(limit, max_files_per_folder)
         for d in range(depth, 0, -1):
-            # 2. the deepest tree that fits, with the most names that fit in it
-            lo, hi = 0, namable_at(d)
-            while lo <= hi:
-                mid = (lo + hi) // 2
-                cand = attempt(d, mid)
-                if len(cand[0]) <= limit:
-                    found, lo = cand, mid + 1
-                else:
-                    hi = mid - 1
+            # 2. the deepest tree that fits (stepping down per-folder file cap
+            #    on large-window maps before collapsing an entire depth level),
+            #    with the most prioritized names that fit in it
+            for f_cap in f_steps:
+                lo, hi = 0, namable_at(d, f_cap)
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    cand = attempt(d, mid, f_cap=f_cap)
+                    if len(cand[0]) <= limit:
+                        found, lo = cand, mid + 1
+                    else:
+                        hi = mid - 1
+                if found is not None:
+                    break
             if found is not None:
                 break
         if found is None:  # 3. the folder's own entries, as many as fit
-            total = len(_render_lines(root, names, depth=1, name_budget=0)[0])
+            total = len(
+                _render_lines(
+                    root,
+                    names,
+                    depth=1,
+                    name_budget=0,
+                    max_files_per_folder=max_files_per_folder,
+                    max_names=max_names,
+                )[0]
+            )
             lo, hi = 1, total
             while lo <= hi:
                 mid = (lo + hi) // 2
@@ -635,11 +772,11 @@ def render(
 # --------------------------------------------------------------------------- #
 
 _LOCK = threading.Lock()
-#: (folder, limit, depth) -> (signature, MapResult)
-_MAPS: "OrderedDict[tuple[str, int, int], tuple[str, MapResult]]" = OrderedDict()
-#: v1.418.0 (C3.4): (folder, limit, depth, top-two-levels signature,
-#: MAP_VERSION) -> MapResult — the turn cache that spares the WALK.
-_MAP_CACHE: "OrderedDict[tuple[str, int, int, str, int], MapResult]" = OrderedDict()
+#: (folder, limit, depth, max_files, max_names) -> (signature, MapResult)
+_MAPS: "OrderedDict[tuple[str, int, int, int, int], tuple[str, MapResult]]" = OrderedDict()
+#: v1.418.0 (C3.4): (folder, limit, depth, max_files, max_names, top-two-levels
+#: signature, MAP_VERSION) -> MapResult — the turn cache that spares the WALK.
+_MAP_CACHE: "OrderedDict[tuple[str, int, int, int, int, str, int], MapResult]" = OrderedDict()
 #: absolute file path -> (mtime_ns, size, names)
 _NAMES: "OrderedDict[str, tuple[int, int, list[str]]]" = OrderedDict()
 
@@ -751,7 +888,7 @@ def _top_signature(base: Path) -> "str | None":
     return h.hexdigest()
 
 
-def _remember(ckey: "tuple[str, int, int, str, int] | None", result: MapResult) -> None:
+def _remember(ckey: "tuple[str, int, int, int, int, str, int] | None", result: MapResult) -> None:
     """Keep ``result`` in the turn cache (bounded). Under :data:`_LOCK`."""
     if ckey is None:
         return
@@ -766,30 +903,41 @@ def _copy(result: MapResult) -> MapResult:
 
 
 def _names_for(
-    base: Path, entries: list[_Entry], depth: int = MAP_DEPTH,
+    base: Path,
+    entries: list[_Entry],
+    depth: int = MAP_DEPTH,
+    *,
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+    priority_paths: frozenset[str] = frozenset(),
 ) -> tuple[dict[tuple[str, ...], list[str]], int]:
     """``(names, unread)``: the top-level names of every source file the map
     can SHOW (at most ``depth`` levels down — a deeper file is only counted,
     so it is never parsed), from the per-file cache when the file did not
     change; ``unread`` counts the files not read because reading passed
     :data:`NAMES_DEADLINE_S` (a cached file's names are still used — they
-    cost no read)."""
+    cost no read). Candidate source files are prioritized (git-dirty and
+    ``src/``/``lib/``/``app/`` first) so big repos populate core modules
+    before the 1.5 s deadline."""
     out: dict[tuple[str, ...], list[str]] = {}
     per_folder: dict[tuple[str, ...], int] = {}
     started = _now()
     unread = 0
+    candidates: list[tuple[_Entry, str]] = []
     for e in entries:
         if e.is_dir or len(e.parts) > depth:
             continue
         folder_key = e.parts[:-1]
         per_folder[folder_key] = per_folder.get(folder_key, 0) + 1
-        if per_folder[folder_key] > MAX_FILES_PER_FOLDER:
+        if per_folder[folder_key] > max_files_per_folder:
             continue  # shown as a count, never named
         suffix = os.path.splitext(e.parts[-1])[1].lower()
         if suffix not in PY_SUFFIXES and suffix not in SCRIPT_SUFFIXES:
             continue
         if e.size > MAX_SOURCE_BYTES:
             continue
+        candidates.append((e, suffix))
+    candidates.sort(key=lambda item: _priority_rank(item[0].parts, priority_paths))
+    for e, suffix in candidates:
         path = base.joinpath(*e.parts)
         key = os.path.normcase(str(path))
         with _LOCK:
@@ -819,21 +967,56 @@ def _names_for(
 BUILDS = {"maps": 0, "parsed": 0}
 
 
-def _names_depth(entries: list[_Entry], limit: int, depth: int = MAP_DEPTH) -> int:
+def _names_depth_and_cap(
+    entries: list[_Entry],
+    limit: int,
+    depth: int = MAP_DEPTH,
+    *,
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+) -> tuple[int, int]:
+    """Return ``(fit_depth, fit_folder_cap)`` — the deepest level and widest
+    per-folder file cap whose nameless tree fits ``limit`` characters."""
+    if limit < MAP_MIN_CHARS:
+        return 0, max_files_per_folder
+    root = _tree(entries)
+    f_steps = _folder_cap_steps(limit, max_files_per_folder)
+    for d in range(depth, 0, -1):
+        for f_cap in f_steps:
+            lines = _render_lines(
+                root,
+                {},
+                depth=d,
+                name_budget=0,
+                max_files_per_folder=f_cap,
+            )[0]
+            if sum(len(line) + 1 for line in lines) <= limit:
+                return d, f_cap
+    return 0, max_files_per_folder
+
+
+def _names_depth(
+    entries: list[_Entry],
+    limit: int,
+    depth: int = MAP_DEPTH,
+    *,
+    max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+) -> int:
     """The deepest level (``depth`` down to 1; 0 = none) whose tree, with no
     names at all, fits ``limit`` characters — the levels whose files the map
     can show by name. Pure. (A share too small for any map reads none.)"""
-    if limit < MAP_MIN_CHARS:
-        return 0
-    root = _tree(entries)
-    for d in range(depth, 0, -1):
-        lines = _render_lines(root, {}, depth=d, name_budget=0)[0]
-        if sum(len(line) + 1 for line in lines) <= limit:
-            return d
-    return 0
+    return _names_depth_and_cap(
+        entries, limit, depth, max_files_per_folder=max_files_per_folder
+    )[0]
 
 
-def build(folder: Any, *, limit: int, depth: int = MAP_DEPTH) -> "MapResult | None":
+def build(
+    folder: Any,
+    *,
+    limit: int,
+    depth: "int | None" = None,
+    max_files_per_folder: "int | None" = None,
+    max_names: "int | None" = None,
+) -> "MapResult | None":
     """The map of ``folder`` within ``limit`` characters, or None when the
     folder cannot be used. BLOCKING (a walk, and a parse of changed source
     files): async callers use :func:`for_turn`. Never raises."""
@@ -843,7 +1026,13 @@ def build(folder: Any, *, limit: int, depth: int = MAP_DEPTH) -> "MapResult | No
             return None
     except (OSError, ValueError):
         return None
-    key = (os.path.normcase(str(base)), int(limit), int(depth))
+    eff_depth, eff_files, eff_names = _caps_for_limit(
+        int(limit),
+        depth=depth,
+        max_files_per_folder=max_files_per_folder,
+        max_names=max_names,
+    )
+    key = (os.path.normcase(str(base)), int(limit), eff_depth, eff_files, eff_names)
     # v1.418.0 (C3.4): the top two levels unchanged -> the map this process
     # already made, with NO walk. (Read before the walk below, so a change
     # made while it walks is stored under the OLD signature and the next
@@ -865,16 +1054,35 @@ def build(folder: Any, *, limit: int, depth: int = MAP_DEPTH) -> "MapResult | No
             cached = hit[1]
             _remember(ckey, cached)
             return _copy(cached)
+    priority_paths = _git_changed_relpaths(base)
     # Only the levels a tree WITHOUT names could even fit are read for names
     # (Phase 3 review): a deeper file can only ever be inside a "(N files)"
     # count at this share, so reading it is wasted time. The test is the
     # tree's own lines alone (no header, no footer) — a NECESSARY condition
     # for a level to fit, so this never reads less than render can show.
-    names, unread = _names_for(base, entries, _names_depth(entries, limit, depth))
-    priority_paths = _git_changed_relpaths(base)
-    result = render(base.name or str(base), entries, names, files=files, walk_note=note,
-                    limit=limit, depth=depth, names_unread=unread,
-                    priority_paths=priority_paths)
+    fit_depth, fit_files = _names_depth_and_cap(
+        entries, limit, eff_depth, max_files_per_folder=eff_files
+    )
+    names, unread = _names_for(
+        base,
+        entries,
+        fit_depth,
+        max_files_per_folder=fit_files,
+        priority_paths=priority_paths,
+    )
+    result = render(
+        base.name or str(base),
+        entries,
+        names,
+        files=files,
+        walk_note=note,
+        limit=limit,
+        depth=eff_depth,
+        names_unread=unread,
+        priority_paths=priority_paths,
+        max_files_per_folder=eff_files,
+        max_names=eff_names,
+    )
     with _LOCK:
         BUILDS["maps"] += 1
         if unread:
@@ -905,7 +1113,7 @@ async def for_turn(
     tokens — built OFF THE LOOP, then scanned by promptguard (the folder's
     names are untrusted text). None when there is no usable folder; never
     raises."""
-    limit = share_chars(window)
+    limit = map_budget_chars(window)
     try:
         result = await asyncio.to_thread(build, folder, limit=limit)
     except Exception:  # noqa: BLE001 — a map must never break a turn
@@ -933,7 +1141,12 @@ async def for_turn(
 
 
 __all__ = [
-    "BUILDS", "HEADING", "MAP_CACHE_MAX", "MAP_DEPTH", "MAP_MAX_CHARS", "MAP_MIN_CHARS", "MAP_SHARE",
-    "MAP_VERSION", "MapResult", "TOP_SIGNATURE_MAX_ENTRIES",
-    "build", "for_turn", "forget", "python_names", "render", "script_names", "share_chars",
+    "BUILDS", "HEADING", "MAP_CACHE_MAX", "MAP_DEPTH", "MAP_LARGE_DEPTH",
+    "MAP_LARGE_MAX_CHARS", "MAP_LARGE_SHARE", "MAP_LARGE_WINDOW_MIN",
+    "MAP_MAX_CHARS", "MAP_MEDIUM_DEPTH", "MAP_MEDIUM_MAX_CHARS", "MAP_MIN_CHARS",
+    "MAP_SHARE", "MAP_SMALL_WINDOW_MAX", "MAP_VERSION",
+    "MAX_FILES_PER_FOLDER", "MAX_FILES_PER_FOLDER_LARGE", "MAX_FILES_PER_FOLDER_MEDIUM",
+    "MAX_NAMES", "MAX_NAMES_LARGE", "MapResult", "TOP_SIGNATURE_MAX_ENTRIES",
+    "build", "for_turn", "forget", "map_budget_chars", "python_names", "render",
+    "script_names", "share_chars",
 ]

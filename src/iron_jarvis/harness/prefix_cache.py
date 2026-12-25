@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import os
 import threading
 from collections import OrderedDict
@@ -203,6 +204,40 @@ def _collect_dynamic_fragments(
     return out_sys, notes
 
 
+def static_prefix_digest(
+    system: str,
+    tools: "list[dict[str, Any]] | None" = None,
+) -> str:
+    """Fast, deterministic SHA-256 hex digest over the static KV-cache prefix
+    (canonical ``system`` + ordered ``tools`` specs).
+
+    Used to key local VRAM/KV pre-warm requests so unchanged prefixes skip
+    redundant prefill while any change in ``system``, tool definitions, or
+    tool ordering produces a distinct digest."""
+    h = hashlib.sha256()
+    sys_bytes = str(system or "").encode("utf-8", "replace")
+    h.update(f"sys:{len(sys_bytes)}\x00".encode("ascii"))
+    h.update(sys_bytes)
+    h.update(b"\x1e")
+    if tools:
+        try:
+            tools_json = json.dumps(
+                list(tools),
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+        except Exception:  # noqa: BLE001
+            tools_json = str(tools)
+    else:
+        tools_json = "[]"
+    tools_bytes = tools_json.encode("utf-8", "replace")
+    h.update(f"tools:{len(tools_bytes)}\x00".encode("ascii"))
+    h.update(tools_bytes)
+    return h.hexdigest()
+
+
 def stabilize_local_coding_prompt(
     *,
     system: str,
@@ -211,9 +246,15 @@ def stabilize_local_coding_prompt(
     provider: str,
     session_key: str = "",
     query_tail: str = "",
+    hydrated_block: str = "",
 ) -> tuple[str, list[Any], bool]:
     """Stabilize ``(system, messages)`` for a local coding turn so ``system``
     + tool specs + initial project map stay byte-identical across turns.
+
+    Optional ``hydrated_block`` (pre-turn deterministic code context from
+    :mod:`iron_jarvis.harness.hydrate`) is appended inside the trailing
+    user-message context note — **never** in ``system`` — so the static
+    KV-cache prefix remains 100% byte-identical across turns.
 
     Returns ``(new_system, new_messages, active)``. When ``harness is None``
     or ``provider`` is not local, returns ``(system, messages, False)``
@@ -228,6 +269,9 @@ def stabilize_local_coding_prompt(
             session_key=session_key,
             query_tail=query_tail,
         )
+        hydrated_clean = str(hydrated_block or "").strip()
+        if hydrated_clean:
+            notes.append(hydrated_clean)
         if not notes:
             return stable_sys, messages, True
         context_block = TURN_CONTEXT_HEADER + "\n" + "\n\n".join(notes)
@@ -265,4 +309,5 @@ __all__ = [
     "clear_session_maps",
     "compute_map_delta",
     "stabilize_local_coding_prompt",
+    "static_prefix_digest",
 ]
