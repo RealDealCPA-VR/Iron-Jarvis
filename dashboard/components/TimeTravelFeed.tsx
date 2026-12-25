@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Wrench,
@@ -102,6 +102,8 @@ const LIVE_TYPES = new Set([
   "autonomy.proposed",
   "autonomy.executed",
 ]);
+// FE-P1-6: stable list so useEvents filters at the hub before React state updates.
+const LIVE_TYPE_LIST: readonly string[] = [...LIVE_TYPES];
 
 function kindMeta(kind: string) {
   return KIND_META[kind] ?? KIND_META.action;
@@ -271,7 +273,12 @@ export function TimeTravelFeed({
 
   // Live: when relevant activity arrives, pull the newest page and merge any
   // entries we do not already have onto the top — preserving loaded older pages.
-  const { events } = useEvents(60);
+  // FE-P1-6: filter by LIVE_TYPE_LIST (and sessionId when scoped) at the hub so
+  // unrelated events never re-render the feed.
+  const { events } = useEvents(
+    60,
+    sessionId ? { types: LIVE_TYPE_LIST, sessionId } : { types: LIVE_TYPE_LIST },
+  );
   const latestLive = useMemo(() => {
     for (const e of events) {
       if (!LIVE_TYPES.has(e.type)) continue;
@@ -385,6 +392,12 @@ export function TimeTravelFeed({
     }
   }
 
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+  const handleUndo = useCallback((id: string) => {
+    void undoRef.current(id);
+  }, []);
+
   const offline = error && error.status === 0;
 
   // v1.314.0: fold runs of bookkeeping rows (see foldEntries). An expanded
@@ -414,7 +427,7 @@ export function TimeTravelFeed({
       armed={armed === e.id}
       undoing={undoing === e.id}
       rowError={rowError?.id === e.id ? rowError.msg : null}
-      onUndo={() => undo(e.id)}
+      onUndo={handleUndo}
     />
   );
 
@@ -571,7 +584,7 @@ function StepGroup({
 }
 
 /** A single timeline entry with its kind node, chips, and undo affordance. */
-function TimelineRow({
+const TimelineRow = memo(function TimelineRow({
   e,
   showSession,
   armed,
@@ -584,7 +597,7 @@ function TimelineRow({
   armed: boolean;
   undoing: boolean;
   rowError: string | null;
-  onUndo: () => void;
+  onUndo: (id: string) => void;
 }) {
   const meta = kindMeta(e.kind);
   const Icon = meta.icon;
@@ -683,7 +696,7 @@ function TimelineRow({
           {e.undoable && (
             <button
               type="button"
-              onClick={onUndo}
+              onClick={() => onUndo(e.id)}
               disabled={undoing}
               title="Reverse this action — restores the prior state"
               className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
@@ -755,7 +768,7 @@ function TimelineRow({
       </div>
     </li>
   );
-}
+});
 
 const NODE: Record<Tone, string> = {
   green: "border-emerald-500/30 bg-emerald-500/[0.08] text-emerald-300",

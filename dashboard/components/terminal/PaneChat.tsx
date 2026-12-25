@@ -25,6 +25,7 @@
 // server's own disclosure, rendered by the shared components verbatim.
 
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -52,7 +53,7 @@ import { useDaemon } from "@/lib/daemon";
 // names — the catalog's label, else the name the id spells (one reader).
 import { useModels } from "@/lib/useModels";
 import { answeredModelName } from "@/lib/answeredModel";
-import { useChatStream, StreamError } from "@/lib/useChatStream";
+import { useChatStream, useLiveText, StreamError, type UseChatStream } from "@/lib/useChatStream";
 import { answeringTurn, mintTurnId, stampQuestion } from "@/lib/turnRejoin";
 import { getDeviceId } from "@/lib/device";
 import { turnErrorTechnical, turnErrorText } from "@/lib/failureLine";
@@ -64,6 +65,8 @@ import { ErrorNote, OfflineHint } from "@/components/ui";
 // chart, a draft fence is the draft card. The pane used to run its own
 // ReactMarkdown, which loaded a model-written image URL with no press.
 import { Markdown, MemoMarkdown } from "@/components/Markdown";
+import { MediaGroup } from "@/components/MediaLightbox";
+import { settledSplit } from "@/lib/streamSplit";
 import { composerChipClass } from "@/lib/composerChips";
 import { PaneAsk, onScreen } from "@/components/terminal/PaneAsk";
 // v1.450.0 (Wave D, item 37): the Undo's question is the pane's own line,
@@ -257,19 +260,48 @@ function storedThreadId(paneId: string): string | null {
 }
 
 /** A reply: prose with no box, through the app's ONE markdown renderer (the
- *  chat page's). A settled reply is memoized on its text; the live one is
- *  re-parsed as it grows. Tables read as part of the text (PANE_REPLY_PROSE). */
+ *  chat page's). A settled reply is memoized on its text; the live one splits
+ *  settled paragraphs through MemoMarkdown inside ONE MediaGroup (FE-P1-6). */
 function PaneMarkdown({ text, live = false }: { text: string; live?: boolean }) {
+  if (!live) {
+    return (
+      <div data-testid="pane-reply" className={PANE_REPLY_PROSE}>
+        <MemoMarkdown content={text} />
+      </div>
+    );
+  }
+  const cut = settledSplit(text);
+  const tail = cut > 0 ? text.slice(cut) : text;
   return (
     <div data-testid="pane-reply" className={PANE_REPLY_PROSE}>
-      {live ? <Markdown content={text} /> : <MemoMarkdown content={text} />}
+      <MediaGroup>
+        {cut > 0 && <MemoMarkdown content={text.slice(0, cut)} />}
+        {tail && <Markdown content={tail} />}
+      </MediaGroup>
     </div>
   );
 }
 
+/** FE-P1-6: leaf-subscribed live bubble so streamed tokens never redraw PaneChat. */
+const PaneLiveReply = memo(function PaneLiveReply({ stream }: { stream: UseChatStream }) {
+  const text = useLiveText(stream);
+  return (
+    <div className="min-w-0" data-testid="pane-chat-live">
+      <div className="mb-2 empty:hidden">
+        <LiveActivity
+          cards={stream.tools}
+          since={stream.startedAt ?? null}
+          waiting={text ? null : "Thinking…"}
+        />
+      </div>
+      {text ? <PaneMarkdown text={text} live /> : null}
+    </div>
+  );
+});
+
 export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps) {
   const daemon = useDaemon();
-  const stream = useChatStream();
+  const stream = useChatStream({ textInState: false, clockInState: false });
   // v1.353.0 (G51): the shared model catalog (one reader per window), for
   // the receipt's "answered by <model>".
   const catalog = useModels();
@@ -838,7 +870,11 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   const runningTool = busy
     ? ([...stream.tools].reverse().find((t) => t.status === "running")?.name ?? "")
     : "";
-  const tail = busy ? textTail(stream.text, CHAT_TAIL_CHARS) : "";
+  // FE-P1-6: read live text through textStore (falling back to stream.text for
+  // mocked tests) so token frames update the peek pacer and follow-scroll
+  // without re-rendering PaneChat.
+  const liveTextNow = stream.textStore ? stream.textStore.get() : stream.text;
+  const tail = busy ? textTail(liveTextNow, CHAT_TAIL_CHARS) : "";
   const latestStatusRef = useRef<PaneChatStatus>({
     streaming: busy,
     approval: approvalPending,
@@ -863,16 +899,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     lastTailReportRef.current = Date.now();
     onStatusRef.current?.(latestStatusRef.current);
   }, []);
-  // Transitions report IMMEDIATELY — an approval pause or a tool starting
-  // must never wait out the tail pacer.
-  useEffect(() => {
-    reportStatusNow();
-  }, [busy, approvalPending, runningTool, reportStatusNow]);
-  // The tail pacer: report now when the window already elapsed, else keep
-  // exactly ONE trailing report scheduled (it reads latestStatusRef at fire
-  // time, so the burst's final tokens always land).
-  useEffect(() => {
-    if (!busy) return; // idle tail is "" and rode the transition report
+  const paceTailReport = useCallback(() => {
     const wait = TAIL_REPORT_MS - (Date.now() - lastTailReportRef.current);
     if (wait <= 0) {
       reportStatusNow();
@@ -883,7 +910,31 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       tailTimerRef.current = null;
       reportStatusNow();
     }, wait);
-  }, [tail, busy, reportStatusNow]);
+  }, [reportStatusNow]);
+  // Transitions report IMMEDIATELY — an approval pause or a tool starting
+  // must never wait out the tail pacer.
+  useEffect(() => {
+    reportStatusNow();
+  }, [busy, approvalPending, runningTool, reportStatusNow]);
+  // Subscribe to textStore when present: pace peek updates + follow-scroll on
+  // each flushed frame without triggering a PaneChat render.
+  const textStore = stream.textStore;
+  useEffect(() => {
+    if (!busy || !textStore) return;
+    return textStore.subscribe(() => {
+      latestStatusRef.current = {
+        ...latestStatusRef.current,
+        textTail: textTail(textStore.get(), CHAT_TAIL_CHARS),
+      };
+      paceTailReport();
+      endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+    });
+  }, [busy, textStore, paceTailReport]);
+  // Fallback tail pacer when textStore is absent (mocked useChatStream in tests).
+  useEffect(() => {
+    if (!busy || textStore) return;
+    paceTailReport();
+  }, [tail, busy, textStore, paceTailReport]);
   // Hygiene: an unmounted chat is not working on anything — never leave a
   // stale "working"/"approval" badge (or peek line) behind. (The page never
   // unmounts an opened PaneChat (v1.206.0); this covers pane close and
@@ -1168,6 +1219,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   }
 
   // Keep the newest bubble in view (guarded — jsdom has no scrollIntoView).
+  // Live streaming scroll is driven by the textStore subscription above.
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
   }, [messages, stream.text]);
@@ -1366,22 +1418,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
             </div>
           ),
         )}
-        {stream.streaming ? (
-          <div className="min-w-0" data-testid="pane-chat-live">
-            {/* v1.329.0: the chat page's live work, never forked. v1.700.0:
-                as the chat page's ONE line ("Thinking…", "Reading
-                harbor.xlsx…", with the turn's clock) that opens onto the
-                steps on a press (components/chat/LiveActivity). */}
-            <div className="mb-2 empty:hidden">
-              <LiveActivity
-                cards={stream.tools}
-                since={stream.startedAt ?? null}
-                waiting={stream.text ? null : "Thinking…"}
-              />
-            </div>
-            {stream.text ? <PaneMarkdown text={stream.text} live /> : null}
-          </div>
-        ) : null}
+        {stream.streaming ? <PaneLiveReply stream={stream} /> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         {/* v1.358.0 (wave 8, lane 8C): the failure's technical detail,
             FOLDED under a quiet "Details" toggle (the chat page's fold, the

@@ -80,10 +80,10 @@ export function CodeView({
   const [aiClis, setAiClis] = useState<AiCli[]>([]);
   const dock = useDock();
   const hasTerminals = terminals.some((t) => t.alive !== false);
-  // S1: gate the 2.5s /terminals/activity poll so it only runs when the
-  // Terminals dock is open (or shown inline with no dock host and live
-  // terminals); usePolledApi also pauses automatically when tab is hidden.
-  const pollTerminals = dock.open === "terminals" || (dock.host === null && hasTerminals);
+  // S1 / FE-P0-2: gate the 2.5s /terminals/activity poll on actually having
+  // live terminals (and the Terminals dock being open or shown inline);
+  // usePolledApi also pauses automatically when the tab is hidden.
+  const pollTerminals = hasTerminals && (dock.open === "terminals" || dock.host === null);
   const { data: activityData } = usePolledApi<{ panes: PaneActivity[] }>(
     pollTerminals ? "/terminals/activity" : null,
     2500,

@@ -404,7 +404,8 @@ export function touchesInteractive(record: MutationRecord): boolean {
     return record.target instanceof Element;
   }
   for (const list of [record.addedNodes, record.removedNodes]) {
-    for (const node of Array.from(list)) {
+    for (let i = 0; i < list.length; i++) {
+      const node = list[i];
       if (!(node instanceof Element)) {
         continue;
       }

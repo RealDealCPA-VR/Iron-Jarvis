@@ -209,6 +209,10 @@ export interface UseEventsOptions {
    *  `review.approved`, never `reviewer.assigned`); every other entry is an
    *  exact type. Omitted = every frame (TimeTravelFeed). */
   types?: readonly string[];
+  /** Only frames whose `session_id` equals this value reach the caller's window
+   *  (FE-P1-6), so session detail views keep every event type for their run
+   *  without re-rendering on events from other sessions. */
+  sessionId?: string;
 }
 
 /** A matcher for a joined type list, or null for "everything". */
@@ -249,12 +253,14 @@ export function useEvents(max = 100, opts?: UseEventsOptions): EventsState {
   // null = no filter; "" = an empty list (matches nothing). Types never hold
   // a newline, so it is a safe separator.
   const typesKey = opts?.types ? opts.types.join("\n") : null;
+  const sessionId = opts?.sessionId;
 
   useEffect(() => {
     const matches = typeMatcher(typesKey);
     return hub.subscribe({
       frame: (data) => {
         if (matches && !matches(data.type)) return; // not read here: no update
+        if (sessionId && data.session_id !== sessionId) return;
         setEvents((prev) => {
           if (typeof data.id === "string" && data.id && prev.some((e) => e.id === data.id)) {
             return prev;
@@ -264,7 +270,7 @@ export function useEvents(max = 100, opts?: UseEventsOptions): EventsState {
       },
       state: setConnected,
     });
-  }, [hub, max, typesKey]);
+  }, [hub, max, typesKey, sessionId]);
 
   return { events, connected };
 }

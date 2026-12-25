@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { use, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, use, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -24,7 +24,8 @@ import {
 import { useApi } from "@/lib/useApi";
 import { useEvents } from "@/lib/useEvents";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
-import { useRunStream } from "@/lib/useRunStream";
+import { useRunStream, type UseRunStream } from "@/lib/useRunStream";
+import { useLiveText } from "@/lib/useChatStream";
 import { useTTS } from "@/lib/useTTS";
 import { useModels } from "@/lib/useModels";
 import { get, post, del, API_BASE, ijToken, ApiError } from "@/lib/api";
@@ -121,6 +122,40 @@ import {
 /** Session statuses that represent in-flight work (cancellable). "queued"
  *  (v1.166.0) is parked behind the concurrency cap — not yet running, but
  *  Stop must work on it (cancel_session dequeues + finalizes honestly). */
+/** FE-P1-6: leaf-subscribed live token box so streaming tokens never redraw
+ *  SessionDetailPage while preserving follow-scroll and unpinning on scroll up. */
+const LiveRunText = memo(function LiveRunText({ stream }: { stream: UseRunStream }) {
+  const text = useLiveText(stream);
+  const liveTextRef = useRef<HTMLPreElement | null>(null);
+  const livePinnedRef = useRef(true);
+  useEffect(() => {
+    const el = liveTextRef.current;
+    if (el && livePinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  if (!text) {
+    return (
+      <div className="text-xs text-zinc-500">
+        Started — waiting for its first words…
+      </div>
+    );
+  }
+  return (
+    <pre
+      ref={liveTextRef}
+      data-testid="live-run-text"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        // Re-pin only when the reader returns to (near) the bottom; anywhere
+        // above it, new tokens must not yank.
+        livePinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+      className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-300"
+    >
+      {text}
+    </pre>
+  );
+});
+
 const ACTIVE = new Set(["active", "running", "pending", "queued"]);
 /** Event types that should trigger a live detail/transcript refetch. */
 const REFETCH_EVENTS = new Set([
@@ -262,23 +297,11 @@ export default function SessionDetailPage({
    * the transcript/summary cards take over. The once-guard is a ref: when the
    * stream closes, `runStream.active` flips false while `isActive` is still
    * true for a beat — restarting on that beat would loop forever. */
-  const runStream = useRunStream();
+  const runStream = useRunStream({ textInState: false });
   const streamStartedRef = useRef(false);
-  /* The live-token <pre> is height-capped, so without follow-scroll the newest
-   * tokens land below the fold after ~14 lines and the user watches a frozen
-   * top slice for the rest of the run. Mirror chat's pinnedRef pattern: follow
-   * new text only while the reader is at (near) the bottom, so scrolling up to
-   * re-read is never yanked back down. */
-  const liveTextRef = useRef<HTMLPreElement | null>(null);
-  const livePinnedRef = useRef(true);
-  useEffect(() => {
-    const el = liveTextRef.current;
-    if (el && livePinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [runStream.text]);
   useEffect(() => {
     if (isActive && !isQueued && !streamStartedRef.current) {
       streamStartedRef.current = true;
-      livePinnedRef.current = true; // a fresh stream follows its own output
       runStream.start(id);
     }
     // The cleanup MUST release the guard and stop the stream, or StrictMode's
@@ -322,8 +345,8 @@ export default function SessionDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [summary, tts.enabled]);
 
-  /* ---- Live feed: filter the global event stream to this session ---------- */
-  const { events } = useEvents(100);
+  /* ---- Live feed: filter the global event stream to this session (FE-P1-6) */
+  const { events } = useEvents(100, { sessionId: id });
   const sessionEvents = useMemo(
     () => events.filter((e) => e.session_id === id),
     [events, id],
@@ -1056,26 +1079,7 @@ export default function SessionDetailPage({
                     />
                   </div>
                 )}
-                {runStream.text ? (
-                  <pre
-                    ref={liveTextRef}
-                    data-testid="live-run-text"
-                    onScroll={(e) => {
-                      const el = e.currentTarget;
-                      // Re-pin only when the reader returns to (near) the
-                      // bottom; anywhere above it, new tokens must not yank.
-                      livePinnedRef.current =
-                        el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-                    }}
-                    className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-300"
-                  >
-                    {runStream.text}
-                  </pre>
-                ) : (
-                  <div className="text-xs text-zinc-500">
-                    Started — waiting for its first words…
-                  </div>
-                )}
+                <LiveRunText stream={runStream} />
               </Card>
             </Reveal>
           )}

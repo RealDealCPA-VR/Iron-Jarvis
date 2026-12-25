@@ -395,7 +395,7 @@ function useApiCore<T>(
  */
 export function usePolledApi<T>(
   path: string | null,
-  intervalMs = 5000,
+  intervalMs: number | null = 5000,
   deps: unknown[] = [],
 ): ApiState<T> {
   const visible = useDocumentVisible();

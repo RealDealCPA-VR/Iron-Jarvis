@@ -14,12 +14,14 @@
 // read the same polled list and the same two actions, so they can never
 // disagree about what is offered.
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { History } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useEvents } from "@/lib/useEvents";
 import { usePolledApi } from "@/lib/useApi";
 import { shortId } from "@/lib/format";
 import { isMissionRow, sessionHref } from "@/lib/missionLinks";
@@ -118,11 +120,22 @@ function subscribeHandled(listener: () => void): () => void {
 
 const readHandled = () => handledIds;
 
+const INTERRUPTED_EVENTS = { types: ["sessions.interrupted"] } as const;
+
 /** The polled list, minus anything answered from this window (so the row
  *  leaves on the click instead of lingering until the next poll) — on EVERY
- *  surface at once (v1.311.0). */
+ *  surface at once (v1.311.0).
+ *
+ *  FE-P0-2: pause periodic polling ONLY while `jobs.length === 0` (waking on
+ *  `daemon.epoch` and `sessions.interrupted` events); keep active polling
+ *  whenever `jobs.length > 0` so pop-out badges stay fresh if a job is
+ *  cleared from another window. */
 export function useInterruptedJobs(intervalMs = 15000) {
-  const api = usePolledApi<{ sessions?: unknown[] }>(INTERRUPTED_PATH, intervalMs);
+  const [hasJobs, setHasJobs] = useState(false);
+  const api = usePolledApi<{ sessions?: unknown[] }>(
+    INTERRUPTED_PATH,
+    hasJobs ? intervalMs : null,
+  );
   const handled = useSyncExternalStore(subscribeHandled, readHandled, readHandled);
   useEffect(() => {
     handledUsers += 1;
@@ -139,7 +152,24 @@ export function useInterruptedJobs(intervalMs = 15000) {
     }
     return out;
   }, [api.data, handled]);
+  useEffect(() => {
+    setHasJobs(jobs.length > 0);
+  }, [jobs.length]);
   const reload = api.reload;
+  // Wake on daemon reconnect/restart (epoch bump) even when idle with 0 jobs.
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    reload();
+  }, [epoch, reload]);
+  // Wake immediately on a `sessions.interrupted` event emitted on boot reconcile.
+  const { events: interruptedEvents } = useEvents(5, INTERRUPTED_EVENTS);
+  const newestInterruptedId = interruptedEvents[0]?.id ?? null;
+  useEffect(() => {
+    if (newestInterruptedId !== null) reload();
+  }, [newestInterruptedId, reload]);
   const forget = useCallback(
     (id: string) => {
       markHandled(id);

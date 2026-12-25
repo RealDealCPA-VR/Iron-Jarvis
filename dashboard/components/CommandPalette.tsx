@@ -51,7 +51,10 @@ import { get } from "@/lib/api";
 import { normalizeIso } from "@/lib/format";
 import { recordOpen } from "@/lib/appTiles";
 import { useDaemon } from "@/lib/daemon";
-import { DocPreview } from "@/components/chat/DocPreview";
+const DocPreview = dynamic(
+  () => import("@/components/chat/DocPreview").then((m) => ({ default: m.DocPreview })),
+  { ssr: false },
+);
 import { allThemes, isLightTheme } from "@/lib/theme";
 // v1.433.0: a "Theme:" command is a screen pick, so it saves this device's row.
 import { chooseTheme } from "@/lib/deviceSettings";
@@ -973,17 +976,30 @@ export function CommandPalette() {
    * miss — it stays gated instead of being re-asked on every single open.
    */
   const loadedRef = useRef<Record<string, boolean>>({});
+  const loadedAtRef = useRef<Record<string, number>>({});
+  // FE-P1-7: revalidate live threads/projects on Ctrl+K re-open once stale so
+  // chats/projects created since first open appear without redundant bursts.
+  const PALETTE_REVALIDATE_MS = 15_000;
 
-  function once(key: string, load: () => Promise<unknown>) {
-    if (loadedRef.current[key]) return;
+  function once(key: string, load: () => Promise<unknown>, revalidateMs = 0) {
+    if (loadedRef.current[key]) {
+      const at = loadedAtRef.current[key] ?? 0;
+      if (!(revalidateMs > 0 && at > 0 && Date.now() - at >= revalidateMs)) return;
+    }
     loadedRef.current[key] = true;
+    loadedAtRef.current[key] = 0; // mark in-flight
     // Every failure degrades to silence, on purpose: a stopped daemon must not
     // take navigation down with it. The static pages/actions/deep links are
     // pure client data and keep working, which is exactly when you most need to
     // reach Connections or Updates.
-    load().catch(() => {
-      loadedRef.current[key] = false;
-    });
+    load()
+      .then(() => {
+        loadedAtRef.current[key] = Date.now();
+      })
+      .catch(() => {
+        loadedRef.current[key] = false;
+        loadedAtRef.current[key] = 0;
+      });
   }
 
   /**
@@ -1015,37 +1031,43 @@ export function CommandPalette() {
       ),
     );
 
-    once("threads", () =>
-      get<{ threads: ThreadRow[] }>("/chat/threads").then((d) =>
-        setThreadItems(
-          (d.threads ?? []).slice(0, THREAD_LIMIT).map((t) => ({
-            id: `thread:${t.id}`,
-            kind: "thread" as const,
-            label: t.title || "(untitled)",
-            // Date only. Deliberately NO generic aliases ("chat", "thread") on
-            // live rows: twenty items answering to one common word would push
-            // the page you actually wanted off a nine-row list.
-            blurb: clip(threadWhen(t.updated_at)),
-            href: `/chat?thread=${encodeURIComponent(t.id)}`,
-            icon: MessageSquare,
-          })),
+    once(
+      "threads",
+      () =>
+        get<{ threads: ThreadRow[] }>("/chat/threads").then((d) =>
+          setThreadItems(
+            (d.threads ?? []).slice(0, THREAD_LIMIT).map((t) => ({
+              id: `thread:${t.id}`,
+              kind: "thread" as const,
+              label: t.title || "(untitled)",
+              // Date only. Deliberately NO generic aliases ("chat", "thread") on
+              // live rows: twenty items answering to one common word would push
+              // the page you actually wanted off a nine-row list.
+              blurb: clip(threadWhen(t.updated_at)),
+              href: `/chat?thread=${encodeURIComponent(t.id)}`,
+              icon: MessageSquare,
+            })),
+          ),
         ),
-      ),
+      PALETTE_REVALIDATE_MS,
     );
 
-    once("projects", () =>
-      get<{ projects: ProjectRow[] }>("/projects").then((d) =>
-        setProjectItems(
-          (d.projects ?? []).map((p) => ({
-            id: `project:${p.id}`,
-            kind: "project" as const,
-            label: p.name,
-            blurb: clip(p.brief),
-            href: `/projects/${p.id}`,
-            icon: FolderKanban,
-          })),
+    once(
+      "projects",
+      () =>
+        get<{ projects: ProjectRow[] }>("/projects").then((d) =>
+          setProjectItems(
+            (d.projects ?? []).map((p) => ({
+              id: `project:${p.id}`,
+              kind: "project" as const,
+              label: p.name,
+              blurb: clip(p.brief),
+              href: `/projects/${p.id}`,
+              icon: FolderKanban,
+            })),
+          ),
         ),
-      ),
+      PALETTE_REVALIDATE_MS,
     );
   }
 

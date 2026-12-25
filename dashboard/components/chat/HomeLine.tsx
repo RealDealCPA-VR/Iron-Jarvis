@@ -39,6 +39,11 @@ import { EVERYTHING_TAB_EVENT } from "@/lib/surfaces";
 import { chatAskHrefFrom } from "@/lib/chatAsk";
 import { HEALTH_QUESTION } from "@/lib/loopWords";
 
+// FE-P0-2: aligned with NotificationBell's 15s/60s poll boundary (never
+// out-of-phase at 20s) so sharedGet coalesces /chat/approvals/pending cleanly
+// without adding a second useEvents subscriber inside ChatPage.
+const HOME_APPROVAL_POLL_MS = 15000;
+
 interface StatusCounts {
   interrupted?: number;
   failing_loops?: number;
@@ -121,7 +126,10 @@ const ICON = {
 
 export function HomeLine() {
   const counts = usePolledApi<StatusCounts>("/ui/status-line", 20000);
-  const approvals = usePolledApi<{ approvals?: unknown[] }>("/chat/approvals/pending", 20000);
+  const approvals = usePolledApi<{ approvals?: unknown[] }>(
+    "/chat/approvals/pending",
+    HOME_APPROVAL_POLL_MS,
+  );
   // v1.355.0 (G32): the address this chat page is on, read after mount (the
   // line is drawn on the chat page itself, at "/" or "/chat"); Ask Jarvis
   // links to the OTHER one so a fresh chat mounts with the question waiting

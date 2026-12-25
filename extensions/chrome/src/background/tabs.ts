@@ -211,6 +211,9 @@ async function inject(tabId: number): Promise<void> {
  * page refuses with the remedy naming the button to press. Without the gate,
  * `executeScript` rejects with a message that varies by Chrome version.
  */
+/** Chrome's wording when no content script listener is currently installed in the tab. */
+const MISSING_RECEIVER_RE = /receiving end does not exist|could not establish connection/i;
+
 export async function runInPage(
   op: string,
   params: Record<string, unknown>,
@@ -222,15 +225,27 @@ export async function runInPage(
   const tab = await pageTab(params["tab_id"]);
   refuseUnsupported(tab);
   const tabId = tab.id as number;
-  await inject(tabId);
   const request: PageRequest = { channel: PAGE_CHANNEL, op, params: { ...params, tab_id: tabId } };
+  // FE-P1-9: try the already-installed content script first to avoid re-evaluating
+  // the 72 KB dist/content.js bundle on every call. Inject and retry once ONLY
+  // when Chrome reports no receiving listener (never on a lost mid-action reply).
   let reply: PageReply | undefined;
   try {
     reply = (await chrome.tabs.sendMessage(tabId, request)) as PageReply | undefined;
   } catch (err) {
-    throw new BridgeError("EXTENSION_ERROR", {
-      detail: `the page reader in tab ${tabId} did not answer: ${reason(err)}`,
-    });
+    if (!MISSING_RECEIVER_RE.test(reason(err))) {
+      throw new BridgeError("EXTENSION_ERROR", {
+        detail: `the page reader in tab ${tabId} did not answer: ${reason(err)}`,
+      });
+    }
+    await inject(tabId);
+    try {
+      reply = (await chrome.tabs.sendMessage(tabId, request)) as PageReply | undefined;
+    } catch (retryErr) {
+      throw new BridgeError("EXTENSION_ERROR", {
+        detail: `the page reader in tab ${tabId} did not answer: ${reason(retryErr)}`,
+      });
+    }
   }
   if (!reply || typeof reply !== "object") {
     // A listener that returned nothing, which is what a page reader unloaded mid-call

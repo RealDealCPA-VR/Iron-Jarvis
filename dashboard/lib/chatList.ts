@@ -56,6 +56,10 @@ export interface ChatListProject {
   id: string;
   name: string;
   status?: string;
+  root?: string | null;
+  root_exists?: boolean;
+  default_provider?: string | null;
+  default_model?: string | null;
 }
 
 export interface ChatListState {
@@ -102,6 +106,11 @@ function adoptCache(): void {
   if (p && p !== adoptedProjects) {
     adoptedProjects = p;
     state = { ...state, projects: p.projects ?? [] };
+  } else if (!p && adoptedProjects !== null) {
+    // apiCache was dropped/reset (e.g. cacheDrop("/projects") or test reset).
+    adoptedProjects = null;
+    projectsReadAt = 0;
+    state = { ...state, projects: null };
   }
 }
 
@@ -158,7 +167,13 @@ export function refreshChatList(maxAgeMs = 0): Promise<void> {
  *  there). */
 export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
   if (projectsFlight) return projectsFlight;
-  if (maxAgeMs > 0 && Date.now() - projectsReadAt < maxAgeMs) return Promise.resolve();
+  if (
+    maxAgeMs > 0 &&
+    Date.now() - projectsReadAt < maxAgeMs &&
+    cachedGet(PROJECTS_PATH) !== undefined
+  ) {
+    return Promise.resolve();
+  }
   projectsReadAt = Date.now();
   projectsFlight = (async () => {
     try {

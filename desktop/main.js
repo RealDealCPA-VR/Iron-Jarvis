@@ -4405,6 +4405,32 @@ function toggleSpotlight() {
   quickFront = front;
   // A fresh box starts empty: what an earlier box added is not this question's.
   quickResetStage();
+  // FE-P1-10: on a cold window whose spotlight.html is still loading, wait
+  // for ready-to-show / did-finish-load before showing and sending
+  // spotlight:show so the IPC message is never dropped and the unpainted
+  // window never flashes. Warm windows and lifted harnesses without
+  // isLoading() show + focus + send synchronously as before.
+  const coldLoading =
+    win.webContents &&
+    typeof win.webContents.isLoading === "function" &&
+    win.webContents.isLoading() &&
+    typeof win.once === "function" &&
+    typeof win.webContents.once === "function";
+  if (coldLoading) {
+    const showGen = (win.__ijSpotlightShowGen = (win.__ijSpotlightShowGen || 0) + 1);
+    const reveal = () => {
+      if (win.isDestroyed() || win.__ijSpotlightShowGen !== showGen) return;
+      if (!win.isVisible()) win.show();
+      win.focus();
+    };
+    win.once("ready-to-show", reveal);
+    win.webContents.once("did-finish-load", () => {
+      if (win.isDestroyed() || win.__ijSpotlightShowGen !== showGen) return;
+      reveal();
+      win.webContents.send("spotlight:show");
+    });
+    return;
+  }
   win.show();
   win.focus();
   win.webContents.send("spotlight:show"); // clear + focus the input
@@ -9042,14 +9068,17 @@ function showAskNotification(item) {
 function installAskWatcher() {
   let lastPollAt = 0;
   let eventDebounce = null;
+  let inFlight = false;
   const runPoll = () => {
+    if (inFlight) return;
+    inFlight = true;
     lastPollAt = Date.now();
     // v1.361.0 (lane 11A): a window whose bell speaks — the main window, or
     // (closed to the tray) the pop-out that speaks in its place. Keyed on the
     // main window alone, a popped-out module's bell and this watcher both
     // went quiet (v1.360.1) and most notices raised no toast at all.
     const windowOpen = speakingWindowOpen();
-    daemonRequest("GET", "/chat/approvals/pending", null)
+    const p1 = daemonRequest("GET", "/chat/approvals/pending", null)
       .then((res) => {
         const list = res && Array.isArray(res.approvals) ? res.approvals : null;
         if (!list) return; // nothing answerable — keep what we know
@@ -9063,7 +9092,7 @@ function installAskWatcher() {
       });
     // v1.353.0 (G52): Build panes waiting on their CLI's question, on the
     // same tick (the listing the Build page and the bell read).
-    daemonRequest("GET", "/terminals/activity", null)
+    const p2 = daemonRequest("GET", "/terminals/activity", null)
       .then((res) => {
         const panes = res && Array.isArray(res.panes) ? res.panes : null;
         if (!panes) return; // nothing readable — keep what we know
@@ -9078,7 +9107,7 @@ function installAskWatcher() {
     // on the same tick from the events the bell replays. Read with a window
     // open too, so what the bell already pinged is recorded and a later
     // close never repeats it.
-    daemonRequest("GET", runOutcomePath(runOutcomeSince), null)
+    const p3 = daemonRequest("GET", runOutcomePath(runOutcomeSince), null)
       .then((res) => {
         const all = res && Array.isArray(res.entries) ? res.entries : null;
         if (!all) return; // nothing readable — keep what we know
@@ -9100,6 +9129,9 @@ function installAskWatcher() {
       .catch(() => {
         /* daemon busy or down (or an older daemon) — try again on the next tick */
       });
+    Promise.allSettled([p1, p2, p3]).finally(() => {
+      inFlight = false;
+    });
   };
   const tick = () => {
     if (typeof isQuitting !== "undefined" && (isQuitting || shuttingDown)) return;
@@ -9561,6 +9593,46 @@ function cachedInstallerState() {
   }
 }
 
+// Streaming non-blocking equivalent of cachedInstallerState() used by
+// applyPendingUpdate() so hashing a 300-600 MB installer never stalls the
+// Electron main thread (FE-P1-3). Keeps sync cachedInstallerState() intact
+// for handleCorruptInstall and lifted sync harnesses.
+async function cachedInstallerStateAsync() {
+  try {
+    const base =
+      UPDATE_PLATFORM === "linux"
+        ? process.env.XDG_CACHE_HOME || path.join(require("os").homedir(), ".cache")
+        : process.env.LOCALAPPDATA;
+    if (!base) return "unknown";
+    const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
+    let info;
+    try {
+      info = JSON.parse(await fs.promises.readFile(path.join(pending, "update-info.json"), "utf8"));
+    } catch {
+      return "unknown";
+    }
+    if (!info || !info.fileName) return "unknown";
+    const exe = path.join(pending, info.fileName);
+    try {
+      await fs.promises.access(exe, fs.constants.F_OK);
+    } catch {
+      return "missing";
+    }
+    if (!info.sha512) return "unknown";
+    const digest = await new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha512");
+      const rs = fs.createReadStream(exe);
+      rs.on("data", (chunk) => hash.update(chunk));
+      rs.on("end", () => resolve(hash.digest("base64")));
+      rs.on("error", reject);
+    });
+    return digest === info.sha512 ? "ok" : "corrupt";
+  } catch (err) {
+    if (err && err.code === "ENOENT") return "missing";
+    return "unknown";
+  }
+}
+
 // Bring back any child that is not running (v1.249.0, R-02). The install path
 // stops the daemon BEFORE the handoff, so a handoff that never happens must
 // not leave the app sitting there with a dead service.
@@ -9580,7 +9652,12 @@ async function applyPendingUpdate() {
   updateInstallInFlight = true;
   // R-02: check the download BEFORE anything is stopped — a missing or
   // half-downloaded installer can then never cost the user a live daemon.
-  const cached = cachedInstallerState();
+  // Use streaming async hashing in production; fall back to sync stub when
+  // applyPendingUpdate is lifted in isolation by legacy test harnesses.
+  const cached =
+    typeof cachedInstallerStateAsync === "function"
+      ? await cachedInstallerStateAsync()
+      : cachedInstallerState();
   if (cached === "missing" || cached === "corrupt") {
     abortUpdateInstall(
       new Error(
@@ -9907,21 +9984,26 @@ function maybeReportIdle(activity) {
 }
 
 function keepAwakeTick() {
-  if (isQuitting) return;
-  probeDaemonActivity(ACTIVITY_PROBE_TIMEOUT_MS).then((activity) => {
-    if (isQuitting) return;
-    maybeReportIdle(activity);
-    const d = keepAwakeDecision(activity, keepAwakeState);
-    keepAwakeState.misses = d.misses;
-    try {
-      if (applyKeepAwake(d.want, powerSaveBlocker, keepAwakeState)) {
-        desktopLog("info", d.want ? "[power] keeping this PC awake while work runs" : "[power] work finished — this PC may sleep");
-        refreshTrayMenu();
+  if (isQuitting || keepAwakeTick._inFlight) return;
+  keepAwakeTick._inFlight = true;
+  probeDaemonActivity(ACTIVITY_PROBE_TIMEOUT_MS)
+    .then((activity) => {
+      if (isQuitting) return;
+      maybeReportIdle(activity);
+      const d = keepAwakeDecision(activity, keepAwakeState);
+      keepAwakeState.misses = d.misses;
+      try {
+        if (applyKeepAwake(d.want, powerSaveBlocker, keepAwakeState)) {
+          desktopLog("info", d.want ? "[power] keeping this PC awake while work runs" : "[power] work finished — this PC may sleep");
+          refreshTrayMenu();
+        }
+      } catch (err) {
+        desktopLog("error", "[power] sleep blocker failed:", err && err.message);
       }
-    } catch (err) {
-      desktopLog("error", "[power] sleep blocker failed:", err && err.message);
-    }
-  });
+    })
+    .finally(() => {
+      keepAwakeTick._inFlight = false;
+    });
 }
 
 function releaseKeepAwake() {
@@ -11592,27 +11674,37 @@ function openPopout(rawPath) {
   });
   // A crashed renderer reloads in place, like the main window's (v1.333.0).
   installPopoutCrashReload(win, route);
-  // Remember the rectangle per route as the user moves/resizes it.
+  // Remember the rectangle per route as the user moves/resizes it, and flush
+  // any pending bounds when the pop-out closes (FE-P1-10) without intercepting
+  // the close.
   let saveTimer = null;
+  const flushPopoutBounds = () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (userDataDir && !win.isDestroyed() && !win.isMinimized() && !win.isFullScreen()) {
+      // v1.468.0: the narrow window beside Excel (or Word or PowerPoint,
+      // idea 32-c) keeps its own rectangle; saved under the route it would
+      // replace the chat pop-out's.
+      if (besideWins.has(win)) {
+        windowState.savePopoutBounds(userDataDir, windowState.BESIDE_KEY, win.getBounds());
+      } else {
+        windowState.savePopoutBounds(userDataDir, route, win.getBounds());
+      }
+    }
+  };
   const scheduleSave = () => {
     if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      if (userDataDir && !win.isDestroyed() && win.isVisible()) {
-        // v1.468.0: the narrow window beside Excel (or Word or PowerPoint,
-        // idea 32-c) keeps its own rectangle; saved under the route it would
-        // replace the chat pop-out's.
-        if (besideWins.has(win)) {
-          windowState.savePopoutBounds(userDataDir, windowState.BESIDE_KEY, win.getBounds());
-        } else {
-          windowState.savePopoutBounds(userDataDir, route, win.getBounds());
-        }
-      }
+      if (!win.isDestroyed() && win.isVisible()) flushPopoutBounds();
     }, 600);
   };
   win.on("resize", scheduleSave);
   win.on("move", scheduleSave);
+  win.once("close", flushPopoutBounds);
   win.on("closed", () => {
     if (saveTimer) clearTimeout(saveTimer);
     if (popouts.get(route) === win) popouts.delete(route);
@@ -11682,8 +11774,22 @@ function openBeside(app, fromWin) {
   if (first) win.webContents.on("did-finish-load", () => tellBeside(win));
   tellBeside(win);
   if (win.isMinimized()) win.restore();
-  if (!win.isVisible()) win.show();
-  win.focus();
+  // FE-P1-10: let a freshly created pop-out reveal via its ready-to-show
+  // handler instead of calling show() early onto a blank surface.
+  if (
+    !opened.reused &&
+    win.webContents &&
+    typeof win.webContents.isLoading === "function" &&
+    win.webContents.isLoading() &&
+    typeof win.once === "function"
+  ) {
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed()) win.focus();
+    });
+  } else {
+    if (!win.isVisible()) win.show();
+    win.focus();
+  }
   return { ok: true };
 }
 
@@ -11828,30 +11934,23 @@ if (!gotLock) {
     // lifespan runs, so a Quit with a chat/session stream open never finished
     // in 2s and the terminal snapshot + browser close were routinely skipped.
     requestDaemonShutdown(5000).finally(() => {
-      // v1.422.0: a daemon that could not tell the code host (wedged) — the
-      // desktop does (the message is sent at once; the host then stops its
-      // tools and goes by itself): Quit leaves nothing of Build › Code running.
-      quitCodeHost(codeHostHome(), 2500).catch(() => false);
-      shutdown(); // force-kills whatever is still alive (incl. the dashboard)
-      // A stale or adopted daemon that ignored /shutdown must not outlive Quit
-      // (v1.226.0, F-E-2) — but only OURS is swept (contract C2 as amended);
-      // a blind sweep killed every dev daemon on the machine.
-      sweepOwnDaemonOnQuit().finally(() => {
-        // autoInstallOnAppQuit runs NSIS after this quit — so this IS an update
-        // install, exactly like the explicit-update path, and it gets the same
-        // two preparations: the failed-update recovery marker (without it the
-        // whole readAndBumpUpdatePending -> handleStartupFailure recovery is
-        // bypassed for every quit-installed update) and the orphan sweep that
-        // frees resources/daemon's file locks before the installer extracts.
-        // v1.405.0 review: a Fresh download on a PC now on Stable is dropped
-        // here (install-on-quit off) before the updater's quit handler reads it.
-        dropPendingIfOffChannel();
-        if (pendingUpdateInfo) {
-          markUpdatePending(pendingUpdateInfo.version);
-          sweepOrphanDaemons();
-        }
-        app.quit(); // re-enters before-quit; falls through this time
-      });
+      // v1.422.0 / FE-P1-4: wait for quitCodeHost before force-killing children
+      // so Build › Code tools stop cleanly before shutdown() tears everything down.
+      quitCodeHost(codeHostHome(), 2500)
+        .catch(() => false)
+        .finally(() => {
+          shutdown(); // force-kills whatever is still alive (incl. the dashboard)
+          // A stale or adopted daemon that ignored /shutdown must not outlive Quit
+          // (v1.226.0, F-E-2) — but only OURS is swept (contract C2 as amended).
+          sweepOwnDaemonOnQuit().finally(() => {
+            dropPendingIfOffChannel();
+            if (pendingUpdateInfo) {
+              markUpdatePending(pendingUpdateInfo.version);
+              sweepOrphanDaemons();
+            }
+            app.quit(); // re-enters before-quit; falls through this time
+          });
+        });
     });
   });
 

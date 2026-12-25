@@ -276,14 +276,65 @@ export function errorEndsTurn(payload: Record<string, unknown>): boolean {
   return !reason.startsWith("voice") && !ERRORS_THAT_KEEP_THE_TURN.includes(reason);
 }
 
-function say(who: string, text: string): HTMLElement {
+function say(who: string, text: string, autoScroll = true): HTMLElement {
   const node = document.createElement("p");
   node.className = "turn";
   node.dataset["who"] = who;
   node.textContent = text;
   el.transcript?.appendChild(node);
-  el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
+  if (autoScroll) el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
   return node;
+}
+
+// FE-P1-9: coalesce streamed delta DOM writes + scroll updates to at most
+// once per animation frame and only auto-scroll when the reader is already
+// at/near the bottom, avoiding per-delta reflow and scroll-yank.
+const BOTTOM_SLACK_PX = 32;
+let pendingDelta = "";
+let deltaFrame: number | null = null;
+let deltaFollow = true;
+
+function isTranscriptAtBottom(): boolean {
+  const node = el.transcript;
+  if (!node) return true;
+  return node.scrollHeight - node.scrollTop - node.clientHeight <= BOTTOM_SLACK_PX;
+}
+
+function discardPendingDelta(): void {
+  if (deltaFrame !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(deltaFrame);
+    deltaFrame = null;
+  }
+  pendingDelta = "";
+}
+
+function flushPendingDelta(): void {
+  if (deltaFrame !== null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(deltaFrame);
+    deltaFrame = null;
+  }
+  if (!pendingDelta) return;
+  const chunk = pendingDelta;
+  pendingDelta = "";
+  if (!streaming) return;
+  const follow = deltaFollow && isTranscriptAtBottom();
+  streaming.textContent = (streaming.textContent ?? "") + chunk;
+  if (follow) el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
+}
+
+function queueDelta(chunk: string): void {
+  if (!chunk) return;
+  if (!pendingDelta) deltaFollow = isTranscriptAtBottom();
+  pendingDelta += chunk;
+  if (deltaFrame !== null) return;
+  if (typeof requestAnimationFrame === "function") {
+    deltaFrame = requestAnimationFrame(() => {
+      deltaFrame = null;
+      flushPendingDelta();
+    });
+  } else {
+    flushPendingDelta();
+  }
 }
 
 // --- the work, folded (v1.270.0) ----------------------------------------------
@@ -420,6 +471,7 @@ function technicalDetails(text: string): HTMLDetailsElement {
 
 /** Empty the transcript (a new conversation); the off-state line stays. */
 function clearTranscript(): void {
+  discardPendingDelta();
   for (const node of Array.from(el.transcript?.querySelectorAll(".turn, .work") ?? [])) {
     node.remove();
   }
@@ -743,6 +795,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       // may have been opened halfway through one, in a window that never sent it.
       setTurn(payload["running"] === true);
       if (payload["running"] !== true) {
+        flushPendingDelta();
         streaming = null;
       }
       // v1.266.0: whether the tab the user is looking at holds an approval grant.
@@ -793,10 +846,10 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
     case PANEL_EVENT_DELTA: {
       setTurn(true);
       if (!streaming) {
-        streaming = say("jarvis", "");
+        deltaFollow = isTranscriptAtBottom();
+        streaming = say("jarvis", "", deltaFollow);
       }
-      streaming.textContent = (streaming.textContent ?? "") + text;
-      el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
+      queueDelta(text);
       return;
     }
     case PANEL_EVENT_RESET: {
@@ -804,6 +857,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       // reply rewritten into your language, a tool call the model wrote as
       // text, a final reply that does not continue what was shown). The bubble
       // goes; the deltas that follow start a new one in its place.
+      discardPendingDelta();
       streaming?.remove();
       streaming = null;
       return;
@@ -811,6 +865,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
     case PANEL_EVENT_TOOL: {
       setTurn(true);
       const name = typeof payload["name"] === "string" ? (payload["name"] as string) : "a tool";
+      flushPendingDelta();
       streaming = null;
       if (name === "route") {
         // A failover or the mock answered: accountability stays a visible line
@@ -849,6 +904,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
     }
     case PANEL_EVENT_DONE: {
       setTurn(false);
+      flushPendingDelta();
       streaming = null;
       clearApproval();
       finishWork();
@@ -904,6 +960,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       ) {
         takeBack(lastSend);
       }
+      flushPendingDelta();
       streaming = null;
       // Third review SB8: only an error that ENDS the reply ends the turn here;
       // any other (an answer that came too late, a refused second Send) is a
@@ -1114,6 +1171,7 @@ function sendNow(): void {
     el.ask.value = "";
   }
   setTurn(true);
+  flushPendingDelta();
   streaming = null;
   finishWork();
   // v1.353.0 (G53): the turn starts now — the folded line's time reads from here.

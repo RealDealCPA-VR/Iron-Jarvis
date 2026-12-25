@@ -44,6 +44,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
@@ -716,6 +717,8 @@ import {
   mayShowOlder,
   noOlderPages,
   olderCursor,
+  refreshChatProjects,
+  useChatProjects,
   useChatSearch,
   withFreshFirstPage,
   withOlderPage,
@@ -4467,6 +4470,22 @@ function PanelWorking({ names, since }: { names: string[]; since: number }) {
   );
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
+/** FE-P0-1: subscribe QuietNote directly to stream.lastEventStore via
+ *  useSyncExternalStore (falling back to stream.lastEventAt for test mocks) so
+ *  ChatConversation can pass `clockInState: false` and avoid re-rendering the
+ *  entire page on every streamed token. */
+const LiveQuietNote = memo(function LiveQuietNote({ stream }: { stream: UseChatStream }) {
+  const store = stream.lastEventStore;
+  const since = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.get : () => stream.lastEventAt ?? null,
+    () => null,
+  );
+  return <QuietNote since={since} />;
+});
+
 function LiveReply({
   stream,
   onGrow,
@@ -4519,7 +4538,7 @@ function LiveReply({
         />
       </div>
       {text && <StreamingText content={text} />}
-      {text && <QuietNote since={stream.lastEventAt ?? null} />}
+      {text && <LiveQuietNote stream={stream} />}
       {/* v1.324.0: an app's question (or its request to use the model) is
           answered in the dock while its tool waits (W1-6). Once it ENDS, how
           it ended stays here as one quiet grey line, so the reply's record
@@ -5302,7 +5321,17 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // workspace at the project folder, and arms the file essentials. Selection
   // is only ever explicit (picker, ?project= deep link, or the last-used
   // choice) — the daemon's "active project" never auto-applies here.
-  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  // FE-P1-7: read from the shared `useChatProjects()` store directly (no extra
+  // render lag and no duplicate GET /projects alongside AppSidebar).
+  const sharedProjects = useChatProjects();
+  const [localAddedProjects, setLocalAddedProjects] = useState<ProjectOption[]>([]);
+  const projects = useMemo<ProjectOption[]>(() => {
+    const base = (sharedProjects ?? []) as ProjectOption[];
+    if (localAddedProjects.length === 0) return base;
+    const seen = new Set(base.map((p) => p.id));
+    const extras = localAddedProjects.filter((p) => !seen.has(p.id));
+    return extras.length ? [...extras, ...base] : base;
+  }, [sharedProjects, localAddedProjects]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false); // folder → project POST in flight
   // AUTO TOOLS (chat mode): the daemon reads each request and arms matching
@@ -5601,10 +5630,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // Token streaming: `stream` drives the live CHAT bubble (deltas + tool cards);
   // `runStream` drives the AGENT working bubble. Both are additive — the
   // non-streaming /chat POST and the session finalize path remain the fallback.
-  // v1.250.0 (S-03): the live reply is rendered by <LiveReply> below, which
-  // subscribes to the stream's text store — so a streamed token no longer
-  // re-renders this 7,750-line page.
-  const stream = useChatStream({ textInState: false });
+  // v1.250.0 (S-03) / FE-P0-1: the live reply is rendered by <LiveReply> below,
+  // which subscribes to textStore + lastEventStore — so streamed tokens never
+  // re-render this entire page.
+  const stream = useChatStream({ textInState: false, clockInState: false });
   // v1.257.0 (S-02): same treatment the chat lane got in v1.250.0 — the agent
   // text is rendered by <AgentLiveText>, which subscribes to the store, so a
   // token no longer re-renders this page.
@@ -6047,10 +6076,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   }, [catalog.models]);
 
   // Load the persona catalog (best-effort — falls back to "assistant" + Custom).
+  // FE-P1-7: seed immediately from apiCache on repeat visits, then revalidate.
   useEffect(() => {
     let cancelled = false;
+    const cached = cachedGet<{ personas: PersonaOption[] }>("/chat/personas");
+    if (cached?.personas?.length) setPersonas(cached.personas);
     get<{ personas: PersonaOption[] }>("/chat/personas")
       .then((d) => {
+        cacheSet("/chat/personas", d);
         if (!cancelled && d.personas?.length) setPersonas(d.personas);
       })
       .catch(() => {
@@ -6132,33 +6165,44 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     } catch {
       /* ignore */
     }
+    const applySettings = (d: {
+      settings?: { default_persona?: string; chat_followups?: boolean; chat_new_local_only?: boolean };
+    }) => {
+      // v1.323.0: follow-up questions only when the user switched them on.
+      followupsOnRef.current = d.settings?.chat_followups === true;
+      // v1.435.0 (D3): a new chat (nothing saved, nothing sent, the switch
+      // untouched) starts Local only when the setting says so.
+      newChatsLocalRef.current = d.settings?.chat_new_local_only === true;
+      if (
+        !cancelled &&
+        newChatsLocalRef.current &&
+        !saveTargetRef.current.id &&
+        messagesRef.current.length === 0 &&
+        !localOnlyTouchedRef.current
+      )
+        setLocalOnlyNow(true);
+      if (saved) return;
+      const dp = (d.settings?.default_persona || "").trim();
+      // Seed only — never over an explicit pick / restored thread persona
+      // that landed while this fetch was in flight, and never persisted to
+      // localStorage (only the user's own choices are, via choosePersona).
+      if (!cancelled && dp && !personaTouchedRef.current) {
+        setPersona(dp);
+        prevPersonaRef.current = dp;
+      }
+    };
+    // FE-P1-7: seed from apiCache on repeat visits, then revalidate live.
+    const cachedSettings = cachedGet<{
+      settings: { default_persona?: string; chat_followups?: boolean; chat_new_local_only?: boolean };
+    }>("/settings");
+    if (cachedSettings) applySettings(cachedSettings);
     get<{ settings: { default_persona?: string; chat_followups?: boolean; chat_new_local_only?: boolean } }>(
       "/settings",
     )
       .then((d) => {
-        // v1.323.0: follow-up questions only when the user switched them on.
-        followupsOnRef.current = d.settings?.chat_followups === true;
-        // v1.435.0 (D3): a new chat (nothing saved, nothing sent, the switch
-        // untouched) starts Local only when the setting says so.
-        newChatsLocalRef.current = d.settings?.chat_new_local_only === true;
-        if (
-          !cancelled &&
-          newChatsLocalRef.current &&
-          !saveTargetRef.current.id &&
-          messagesRef.current.length === 0 &&
-          !localOnlyTouchedRef.current
-        )
-          setLocalOnlyNow(true);
+        cacheSet("/settings", d);
+        applySettings(d);
         if (!cancelled) setSettingsSettled(true);
-        if (saved) return;
-        const dp = (d.settings?.default_persona || "").trim();
-        // Seed only — never over an explicit pick / restored thread persona
-        // that landed while this fetch was in flight, and never persisted to
-        // localStorage (only the user's own choices are, via choosePersona).
-        if (!cancelled && dp && !personaTouchedRef.current) {
-          setPersona(dp);
-          prevPersonaRef.current = dp;
-        }
       })
       .catch(() => {
         /* keep "assistant"; no follow-ups */
@@ -6169,82 +6213,79 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     };
   }, []);
 
-  // Load the project list, then restore the selection: a /chat?project= deep
-  // link (the Projects hub links here) wins over the last-used choice. Read
-  // via window.location — /chat is a static route, so no useSearchParams.
+  // Restore project selection once the shared `useChatProjects()` list lands:
+  // a /chat?project= deep link wins over the last-used choice. If a wanted
+  // project isn't in a warm cached list, force one fresh check before falling
+  // back to unscoped chats (covers a project created moments ago).
+  const doorFolderRef = useRef<string | null>(null);
+  const wantedProjectOnMountRef = useRef<string | null | undefined>(undefined);
+  const projectsRestoredRef = useRef(false);
+  const forcedProjectsRefreshRef = useRef(false);
+  const [projectsRefreshNonce, setProjectsRefreshNonce] = useState(0);
   useEffect(() => {
-    let cancelled = false;
-    // 03-a's new-chat door (`?new=1&folder=`, no thread): read now, before
-    // the landing effect below strips the address.
-    let doorFolder = "";
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (!(params.get("thread") || "").trim()) doorFolder = (params.get("folder") || "").trim().slice(0, 1000);
-    } catch {
-      /* ignore */
+    // 03-a's new-chat door (`?new=1&folder=`, no thread) and `?project=`:
+    // read once on mount BEFORE the landing effect below strips the address.
+    if (doorFolderRef.current === null) {
+      let df = "";
+      let wanted: string | null = null;
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (!(params.get("thread") || "").trim()) df = (params.get("folder") || "").trim().slice(0, 1000);
+        wanted = params.get("project") || window.localStorage.getItem(PROJECT_KEY);
+      } catch {
+        /* ignore */
+      }
+      doorFolderRef.current = df;
+      wantedProjectOnMountRef.current = wanted;
     }
-    get<{ projects: ProjectOption[] }>("/projects")
-      .then((d) => {
-        if (cancelled) return;
-        const list = d.projects ?? [];
-        setProjects(list);
-        let wanted: string | null = null;
-        try {
-          wanted = new URLSearchParams(window.location.search).get("project");
-          if (!wanted) wanted = window.localStorage.getItem(PROJECT_KEY);
-        } catch {
-          /* ignore */
+    if (sharedProjects === null || projectsRestoredRef.current) return;
+    const list = sharedProjects as ProjectOption[];
+    const doorFolder = doorFolderRef.current;
+    const wanted = wantedProjectOnMountRef.current ?? null;
+    const found = wanted ? list.find((p) => p.id === wanted) : undefined;
+    if (wanted && !found && !forcedProjectsRefreshRef.current) {
+      forcedProjectsRefreshRef.current = true;
+      void refreshChatProjects(0).then(() => setProjectsRefreshNonce((n) => n + 1));
+      return;
+    }
+    projectsRestoredRef.current = true;
+    projectsSettledRef.current = true;
+    setProjectsSettled(true);
+    if (found && doorFolder && !insideFolder(doorFolder, found.root ?? "")) {
+      // Next leaps 04-c: the door opens a new chat in THAT folder. A
+      // remembered project whose folder does not hold it (or that has no
+      // folder) is not restored over it, and is forgotten, as picking a
+      // folder outside a project takes the chat out of it.
+      try {
+        window.localStorage.removeItem(PROJECT_KEY);
+      } catch {
+        /* ignore */
+      }
+      syncProjectUrl(null);
+      if (projectIdRef.current === null) void showThreadsFor(null);
+    } else if (found) {
+      // v1.311.0: a conversation restored before /projects answered may
+      // already have scoped the page to this project — confirm it without
+      // arming the project's defaults over that thread's own setup.
+      applyProject(found, { armDefaults: projectIdRef.current !== found.id });
+      if (doorFolder) {
+        // The door's folder is inside this project: the chat stays in the
+        // project, working in the door's folder (as picking it would).
+        setWorkspaceDir(doorFolder);
+        // 04-c: a new chat in a project mounts no card, so a Continue
+        // asked from a client's page cannot be sent here: said in words.
+        if (continueAskRef.current) {
+          continueAskRef.current = null;
+          setNotice(PICK_UP_IN_PROJECT);
         }
-        const found = wanted ? list.find((p) => p.id === wanted) : undefined;
-        projectsSettledRef.current = true;
-        setProjectsSettled(true);
-        if (found && doorFolder && !insideFolder(doorFolder, found.root ?? "")) {
-          // Next leaps 04-c: the door opens a new chat in THAT folder. A
-          // remembered project whose folder does not hold it (or that has no
-          // folder) is not restored over it, and is forgotten, as picking a
-          // folder outside a project takes the chat out of it.
-          try {
-            window.localStorage.removeItem(PROJECT_KEY);
-          } catch {
-            /* ignore */
-          }
-          syncProjectUrl(null);
-          if (projectIdRef.current === null) void showThreadsFor(null);
-        } else if (found) {
-          // v1.311.0: a conversation restored before /projects answered may
-          // already have scoped the page to this project — confirm it without
-          // arming the project's defaults over that thread's own setup.
-          applyProject(found, { armDefaults: projectIdRef.current !== found.id });
-          if (doorFolder) {
-            // The door's folder is inside this project: the chat stays in the
-            // project, working in the door's folder (as picking it would).
-            setWorkspaceDir(doorFolder);
-            // 04-c: a new chat in a project mounts no card, so a Continue
-            // asked from a client's page cannot be sent here: said in words.
-            if (continueAskRef.current) {
-              continueAskRef.current = null;
-              setNotice(PICK_UP_IN_PROJECT);
-            }
-          }
-        } else if (projectIdRef.current === null) {
-          // The remembered project is gone (or none was wanted): the rail was
-          // possibly asked for its list — fall back to every conversation.
-          void showThreadsFor(null);
-        }
-      })
-      .catch(() => {
-        /* the panel just shows "No project" */
-        if (cancelled) return;
-        projectsSettledRef.current = true;
-        setProjectsSettled(true);
-        // Unconfirmed, the page is NOT scoped: the rail must agree with it.
-        if (projectIdRef.current === null) void showThreadsFor(null);
-      });
-    return () => {
-      cancelled = true;
-    };
+      }
+    } else if (projectIdRef.current === null) {
+      // The remembered project is gone (or none was wanted): the rail was
+      // possibly asked for its list — fall back to every conversation.
+      void showThreadsFor(null);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [sharedProjects, projectsRefreshNonce]);
 
   // Global-search landing params (v1.111.0), all one-shot and all PREFILL/OPEN
   // only — never auto-send. The consent rule is that side effects wait for the
@@ -6822,7 +6863,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     try {
       const name = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || dir;
       const p = await post<ProjectOption>("/projects", { name, root: dir });
-      setProjects((prev) => [p, ...prev]);
+      setLocalAddedProjects((prev) => [p, ...prev]);
+      void refreshChatProjects(0);
       applyProject(p, { armDefaults: true });
       markSetupChanged();
     } catch (e) {
@@ -8904,14 +8946,18 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // the first "@", because `liveMentions` needs it to decide whether a typed
   // mention is real — a message sent before the catalog arrived would silently
   // route to normal chat instead of the panel.
+  // FE-P1-7: seed from apiCache on repeat visits, then revalidate live.
   useEffect(() => {
     let cancelled = false;
+    const cached = cachedGet<{ agents: MentionableAgent[] }>("/agents/mentionable");
+    if (cached?.agents) setMentionable(cached.agents);
     get<{ agents: MentionableAgent[] }>("/agents/mentionable")
       .then((d) => {
+        cacheSet("/agents/mentionable", d);
         if (!cancelled) setMentionable(d.agents ?? []);
       })
       .catch(() => {
-        if (!cancelled) setMentionable([]); // "@" just types a literal "@"
+        if (!cancelled && !cached?.agents) setMentionable([]); // "@" just types a literal "@"
       });
     return () => {
       cancelled = true;
@@ -11763,8 +11809,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       compareWith?: string;
     } = {},
   ) {
-    // v1.323.0: the draft's words are now a message — never restore them.
-    if (!opts.queued && saveTargetRef.current.id) clearDraft(saveTargetRef.current.id);
+    // v1.323.0 / FE-P2-1: the draft's words are now a message — cancel any
+    // pending debounced write and clear the draft so it is never restored.
+    if (!opts.queued && saveTargetRef.current.id) {
+      cancelDraftTimer();
+      clearDraft(saveTargetRef.current.id);
+    }
     // v1.325.0: a QUEUED message carries what was in the box when it was
     // queued; the box now holds whatever the user has typed since.
     const q = opts.queued;
@@ -13244,11 +13294,49 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setPromptForm(null);
   }
 
+  // FE-P2-1: debounced (500ms) draft persistence on composer text edits so an
+  // unexpected crash/reload preserves half-typed text; cancelled immediately on
+  // send, leave, clear, or unmount.
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function cancelDraftTimer() {
+    if (draftTimerRef.current !== null) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+  }
+
   /** v1.323.0: keep the box's text as the open saved conversation's draft. */
   function saveDraftNow() {
+    cancelDraftTimer();
     const id = saveTargetRef.current.id;
     if (id) writeDraft(id, composer.get().text);
   }
+
+  useEffect(() => {
+    let prevText = composer.get().text;
+    const unsub = composer.subscribe(() => {
+      const nextText = composer.get().text;
+      if (nextText === prevText) return;
+      prevText = nextText;
+      cancelDraftTimer();
+      const id = saveTargetRef.current.id;
+      if (!id) return;
+      if (!nextText.trim()) {
+        clearDraft(id);
+        return;
+      }
+      draftTimerRef.current = setTimeout(() => {
+        draftTimerRef.current = null;
+        const curId = saveTargetRef.current.id;
+        if (curId === id) writeDraft(id, composer.get().text);
+      }, 500);
+    });
+    return () => {
+      unsub();
+      cancelDraftTimer();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- composer store is stable
+  }, [composer]);
 
   // Leaving the chat page (another module, a reload) keeps the draft too —
   // and (v1.327.0) stamps the open chat as seen, like leaving it in place.
@@ -16516,7 +16604,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                 composer.setText(words);
                                 // Moved, not copied: the declined chat keeps
                                 // no draft of it.
-                                if (left) clearDraft(left);
+                                if (left) {
+                                  cancelDraftTimer();
+                                  clearDraft(left);
+                                }
                               }
                             }}
                             className={CALM_GHOST_BTN}
