@@ -635,6 +635,10 @@ def _inspect_one(
         installed_version = old_version
     else:
         installed_version = _probe_version(tool_id, argv0)
+    if tool_id == "grok" and installed_version:
+        from . import grok as _G
+
+        _G.note_version(installed_version)
 
     # Auto-attach: invalidate catalogs + re-probe on disk change or explicit refresh.
     did_refresh = False

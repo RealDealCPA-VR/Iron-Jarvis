@@ -115,6 +115,33 @@ HARNESS = "grok"
 
 #: preset -> Grok's permission posture (the session's ``_meta``).
 MODES: dict[str, str] = {"ask": "ask", "auto": "auto", "full": "full"}
+#: Extended presets supported on Grok 1.0.106+ (``--permission-mode`` + ACP
+#: ``session/set_mode``), enabled dynamically once detected.
+EXTENDED_MODES: dict[str, str] = {"ask": "ask", "edits": "edits", "plan": "plan", "auto": "auto", "full": "full"}
+EXTENDED_MODES_AVAILABLE: bool = False
+#: Preset -> Grok 1.0.106+ ACP ``session/set_mode`` mode id.
+ACP_MODE_IDS: dict[str, str] = {
+    "ask": "default",
+    "edits": "acceptEdits",
+    "plan": "plan",
+    "auto": "auto",
+    "full": "bypassPermissions",
+}
+#: Reverse map for ACP ``current_mode_update`` notifications.
+MODES_BY_ACP: dict[str, str] = {
+    "default": "ask",
+    "acceptEdits": "edits",
+    "accept-edits": "edits",
+    "plan": "plan",
+    "auto": "auto",
+    "bypassPermissions": "full",
+}
+#: Preset -> ``--permission-mode`` CLI flag value (Grok 1.0.106+).
+CLI_PERMISSION_MODES: dict[str, str] = {"edits": "acceptEdits", "plan": "plan"}
+#: Minimum Grok CLI version that supports ``--permission-mode acceptEdits|plan``
+#: and ACP ``session/set_mode``.
+EXTENDED_MODES_MIN_VERSION: tuple[int, int, int] = (1, 0, 106)
+_GROK_VER_RX = re.compile(r"\bv?(\d+)\.(\d+)\.(\d+)\b")
 #: The presets Grok cannot honour from here, and why (said in the mode menu).
 HIDDEN_MODES: dict[str, str] = {
     "edits": "Grok has no setting over its agent protocol that lets file edits through without asking — "
@@ -125,9 +152,57 @@ HIDDEN_MODES: dict[str, str] = {
 MODE_ABOUT: dict[str, str] = {
     "ask": "Asks before it changes a file or runs a command; reading, searching and plain read-only "
            "commands run without asking (Grok's own list).",
+    "edits": "Changes files in the folder without asking; asks before it runs a command (Grok 1.0.106+).",
+    "plan": "Plans first before making changes (Grok 1.0.106+).",
     "auto": "Grok's own Auto: its safety check lets routine work run, and asks about or blocks the rest.",
     "full": "Runs everything without asking (deny rules in your Grok config still apply).",
 }
+
+
+def version_supports_extended_modes(version: str) -> bool:
+    """True when *version* is Grok ``1.0.106`` or newer."""
+    m = _GROK_VER_RX.search(str(version or ""))
+    if not m:
+        return False
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) >= EXTENDED_MODES_MIN_VERSION
+
+
+def note_version(version: str) -> bool:
+    """Update Grok's ``edits`` and ``plan`` mode availability from a parsed
+    version string (enables for >= 1.0.106 and resets False on downgrade below
+    1.0.106)."""
+    global EXTENDED_MODES_AVAILABLE
+    if not _GROK_VER_RX.search(str(version or "")):
+        return False
+    supported = version_supports_extended_modes(version)
+    EXTENDED_MODES_AVAILABLE = supported
+    return supported
+
+
+def available_modes() -> dict[str, str]:
+    """Modes offered by Grok right now: adds ``edits`` and ``plan`` when Grok
+    1.0.106+ or ACP mode advertisement is detected."""
+    return dict(EXTENDED_MODES) if EXTENDED_MODES_AVAILABLE else dict(MODES)
+
+
+def hidden_modes() -> dict[str, str]:
+    """Modes currently hidden for Grok."""
+    return {} if EXTENDED_MODES_AVAILABLE else dict(HIDDEN_MODES)
+
+
+def _advertised_modes_from(modes_obj: Any, config: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(modes_obj, dict):
+        for entry in modes_obj.get("availableModes") or []:
+            if isinstance(entry, dict):
+                mid = str(entry.get("id") or entry.get("modeId") or "").strip()
+                if mid:
+                    found.add(mid)
+    mode_cfg = _config(config, "mode")
+    for val in _values(mode_cfg):
+        if val.strip():
+            found.add(val.strip())
+    return found
 
 #: Grok's effort names (``reasoningEfforts``), low to high.
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
@@ -420,12 +495,22 @@ class GrokDriver(AcpDriver):
         self._mcp_listed: list[str] | None = None
         self._mcp_list_task: asyncio.Task | None = None
         self._started_mode = self.mode
+        self._live_mode = self.mode
+        self._advertised_modes: set[str] = set()
+        self.on_mode: Any = None
         self.restart_needed = False
+
+    STATE_SKIP = AcpDriver.STATE_SKIP | frozenset({"on_mode", "_mcp_list_task"})
 
     def argv(self, *, session_id: str, resume: bool) -> list[str]:
         # The folder is the process's own working folder; the session is
         # opened (or reopened) over the protocol, never by an argument.
-        return list(ARGV)
+        out = list(ARGV)
+        pm = CLI_PERMISSION_MODES.get(self.mode)
+        if pm:
+            # Grok 1.0.106+: ``grok --permission-mode acceptEdits|plan agent --no-leader stdio``.
+            out = ["--permission-mode", pm, *out]
+        return out
 
     def failure_event(self, said: str) -> dict[str, Any]:
         ev = failure_event(said)
@@ -441,6 +526,7 @@ class GrokDriver(AcpDriver):
     # -- the session --------------------------------------------------------------
     async def open(self, *, session_id: str, resume: bool) -> None:
         caps = await self.initialize()
+        note_version(str(self.agent_info.get("version") or self.agent_meta.get("agentVersion") or ""))
         servers = self.acp_servers(caps)
         meta = session_meta(self.mode)
         sess_caps = caps.get("sessionCapabilities") if isinstance(caps.get("sessionCapabilities"), dict) else {}
@@ -465,7 +551,9 @@ class GrokDriver(AcpDriver):
             raise ControlRefused("Grok did not open a session")
         self.session_id = sid
         self.on_session_id(sid)
-        self._take_models((res or {}).get("models") if isinstance(res, dict) else None, first=not resume)
+        res = res if isinstance(res, dict) else {}
+        self._note_advertised_modes(res.get("modes"), res.get("configOptions"))
+        self._take_models(res.get("models"), first=not resume)
         if self.model and self.model != self._current("model"):
             await self._set_model(self.model)
         if self.effort and self.effort != self._current("effort"):
@@ -473,7 +561,11 @@ class GrokDriver(AcpDriver):
                 await self._set_effort(self.effort)
             else:
                 self.emit(make("notice", text=W.GROK_NO_SUCH_EFFORT.format(effort=self.effort)))
+        wanted_acp = ACP_MODE_IDS.get(self.mode, "")
+        if self.mode in ("edits", "plan") and wanted_acp and wanted_acp in self._advertised_modes:
+            await self.request("session/set_mode", {"sessionId": sid, "modeId": wanted_acp})
         self._started_mode = self.mode
+        self._live_mode = self.mode
         self.restart_needed = False
         self.emit(make("session", harness=HARNESS, harness_session_id=sid,
                        model=clip(self._current("model") or self.model, 120), cwd=clip(self.cwd, 500),
@@ -552,8 +644,18 @@ class GrokDriver(AcpDriver):
             except RuntimeError:
                 pass
 
+    def _note_advertised_modes(self, modes_obj: Any, config: Any) -> None:
+        global EXTENDED_MODES_AVAILABLE
+        found = _advertised_modes_from(modes_obj, config)
+        if found:
+            self._advertised_modes.update(found)
+            if found & {"acceptEdits", "accept-edits", "plan"}:
+                EXTENDED_MODES_AVAILABLE = True
+
     def on_config_update(self, options: Any) -> None:
-        """Grok's ``config_option_update``: ``model`` and ``reasoning_effort``."""
+        """Grok's ``config_option_update``: ``model``, ``reasoning_effort``,
+        and advertised modes."""
+        self._note_advertised_modes(None, options)
         for o in options if isinstance(options, list) else []:
             if not isinstance(o, dict):
                 continue
@@ -675,14 +777,42 @@ class GrokDriver(AcpDriver):
         reply was ended by the Stop, never by a decline."""
         self._interrupting = True
 
+    def on_mode_update(self, mode_id: str) -> None:
+        """ACP's ``current_mode_update``: keep the session's mode in sync if
+        Grok switches modes over ACP."""
+        mapped = MODES_BY_ACP.get(mode_id)
+        if not mapped:
+            return
+        if getattr(self, "restart_needed", False):
+            self._live_mode = mapped
+            return
+        if mapped != self.mode:
+            self.mode = mapped
+            self._live_mode = mapped
+            if callable(self.on_mode):
+                try:
+                    self.on_mode(mapped)
+                except Exception:  # noqa: BLE001
+                    log.debug("could not sync Grok mode change", exc_info=True)
+
     async def set_mode(self, mode: str) -> str:
-        """A mode is the session's own ``_meta``, given when Grok opens (or
-        reopens) it — so a change from the process's started mode is a NEW
-        process before the next message (``restart_needed``), which reopens the
-        same conversation. Toggling back to the started mode clears
-        ``restart_needed``."""
+        """Switch mode live over ACP ``session/set_mode`` when this Grok
+        advertises it (1.0.106+); otherwise mark ``restart_needed`` so the new
+        posture applies via ``session/resume`` ``_meta`` (or CLI flag) before
+        the next message."""
+        target_acp = ACP_MODE_IDS.get(mode, "")
+        live_mode = getattr(self, "_live_mode", self.mode)
+        advertised = getattr(self, "_advertised_modes", set())
+        if self.session_id and target_acp and target_acp in advertised:
+            if target_acp != ACP_MODE_IDS.get(live_mode, ""):
+                await self.request("session/set_mode", {"sessionId": self.session_id, "modeId": target_acp})
+                self._live_mode = mode
+            self.restart_needed = False
+            self.mode = mode
+            return "next" if self.turn_open else "now"
         started = getattr(self, "_started_mode", self.mode)
-        self.restart_needed = MODES.get(mode, "ask") != MODES.get(started, "ask")
+        known = available_modes()
+        self.restart_needed = known.get(mode, "ask") != known.get(started, "ask")
         self.mode = mode
         return "next" if self.restart_needed or self.turn_open else "now"
 

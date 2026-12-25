@@ -501,6 +501,7 @@
     "detail": "Execute `python --version`",
     "can_session": false,
     "tool": "run_terminal_command",
+    "can_all_commands": true,
     "command": "python --version",
     "once_only": true,
     "turn": "turn-1"
@@ -598,6 +599,7 @@
     "detail": "Execute `python --version`",
     "can_session": false,
     "tool": "run_terminal_command",
+    "can_all_commands": true,
     "command": "python --version",
     "once_only": true,
     "turn": "turn-1"

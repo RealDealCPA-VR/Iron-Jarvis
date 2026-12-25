@@ -523,7 +523,9 @@ async def test_a_codex_mode_change_applies_next_and_says_so(app, work, tmp_path,
         s = await new_session(c, work, harness="codex")
         task = asyncio.ensure_future(c.post(f"/build/app/sessions/{s['id']}/turn", json={"text": "x", "turn_id": "t"}))
         await wait_pending(c, s["id"])
-        r = await c.patch(f"/build/app/sessions/{s['id']}", json={"mode": "full", "confirm": True})
+        # Plan mode requires Codex's next turn/start collaborationMode (Full
+        # access applies immediately via the v1.802.0 live approval bridge).
+        r = await c.patch(f"/build/app/sessions/{s['id']}", json={"mode": "plan"})
         assert r.json()["applied"] == {"mode": "next"}
         assert any(e["type"] == "notice" and "next message" in e["text"] for e in svc.turn("t").events)
         task.cancel()

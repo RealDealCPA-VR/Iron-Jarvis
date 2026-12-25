@@ -250,9 +250,10 @@
     "request_id": "ask-1",
     "kind": "command",
     "title": "Run echo hi",
-    "detail": "echo hi",
+    "detail": "",
     "can_session": true,
     "tool": "bash",
+    "can_all_commands": true,
     "command": "echo hi",
     "turn": "turn-1"
    },
@@ -338,9 +339,10 @@
     "request_id": "ask-1",
     "kind": "command",
     "title": "Run echo one",
-    "detail": "echo one",
+    "detail": "",
     "can_session": true,
     "tool": "bash",
+    "can_all_commands": true,
     "command": "echo one",
     "turn": "turn-1"
    },

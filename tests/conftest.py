@@ -994,6 +994,25 @@ def _fresh_antigravity_models():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_dynamic_tool_modes():
+    """v1.802.0: dynamic mode capability flags detected at runtime
+    (``antigravity.AUTO_AVAILABLE``, ``grok.EXTENDED_MODES_AVAILABLE``) must
+    never leak across tests in the same xdist worker."""
+    from iron_jarvis.hosted import antigravity as _ha
+    from iron_jarvis.hosted import grok as _hg
+
+    saved_agy = _ha.AUTO_AVAILABLE
+    saved_grok = _hg.EXTENDED_MODES_AVAILABLE
+    _ha.AUTO_AVAILABLE = False
+    _hg.EXTENDED_MODES_AVAILABLE = False
+    try:
+        yield
+    finally:
+        _ha.AUTO_AVAILABLE = saved_agy
+        _hg.EXTENDED_MODES_AVAILABLE = saved_grok
+
+
+@pytest.fixture(autouse=True)
 def _fresh_antigravity_agents():
     """v1.447.0: the user's own Antigravity agents ``agy agents`` listed are
     kept in process memory (``hosted.antigravity_agents.LAST_AGENTS``); each

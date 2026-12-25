@@ -3233,6 +3233,21 @@ export function appliedNextWords(raw: unknown): string {
   return `${subject} ${names.length === 1 ? "applies" : "apply"} from your next message.`;
 }
 
+/** v1.802.0: how many waiting permission cards a `PATCH` or `answer` drained immediately. */
+export function resolvedAsksCount(raw: unknown): number {
+  const o = obj(raw);
+  if (!o) return 0;
+  const n = o.resolved_asks;
+  return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/** v1.802.0: whether `PATCH` applied `field` right away (`applied[field] === "now"`). */
+export function appliedNow(raw: unknown, field: string): boolean {
+  const o = obj(raw);
+  const applied = o && obj(o.applied) ? obj(o.applied)! : null;
+  return applied ? applied[field] === "now" : false;
+}
+
 /** The quiet line when older events were left out of a session read. */
 export function droppedWords(n: number): string {
   return n === 1

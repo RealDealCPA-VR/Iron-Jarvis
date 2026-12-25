@@ -1293,7 +1293,8 @@ class CodexDriver(Driver):
         if method in ("item/fileChange/requestApproval", "applyPatchApproval"):
             item = self._items.get(str(p.get("itemId") or "")) or {}
             rows = _change_rows(p.get("fileChanges") if method == "applyPatchApproval" else item.get("changes"))
-            path = rows[0][0] if rows else ""
+            all_paths = list(dict.fromkeys(str(r[0]).strip() for r in rows if str(r[0] or "").strip()))
+            path = all_paths[0] if all_paths else ""
             kinds = {r[1] for r in rows}
             title = (f"Create {_base(path)}" if kinds == {"add"} else f"Change {_base(path)}") if path else "Change files"
             if len(rows) > 1:
@@ -1305,7 +1306,10 @@ class CodexDriver(Driver):
             diff = "\n".join(r[2] for r in rows if r[2])
             if diff:
                 ev["diff"] = clip(diff, DIFF_CHARS)
-            self.raise_ask(Ask(ask_id, "approval", "apply_patch", rid, {"method": method}, ev, ev["at"], True))
+            ask_data: dict[str, Any] = {"method": method}
+            if all_paths:
+                ask_data["paths"] = all_paths
+            self.raise_ask(Ask(ask_id, "approval", "apply_patch", rid, ask_data, ev, ev["at"], True))
             return
         if method == "item/permissions/requestApproval":
             ev = make("approval", request_id=ask_id, kind="other", title="Codex asks for more access",

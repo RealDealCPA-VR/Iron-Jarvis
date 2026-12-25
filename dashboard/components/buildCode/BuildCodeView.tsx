@@ -194,6 +194,7 @@ import {
   OPEN_IN_TERMINAL,
   accountWords,
   appliedNextWords,
+  appliedNow,
   compactEvents,
   cutForRejoin,
   decodeDiskSessions,
@@ -206,6 +207,7 @@ import {
   isFullAccess,
   modeLabel,
   reconcileSettledEvents,
+  resolvedAsksCount,
   reuseItems,
   decodeCodeEvent,
   decodeItemText,
@@ -727,6 +729,9 @@ function SessionPane({
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [following, setFollowing] = useState(false);
+  const followingRef = useRef(following);
+  followingRef.current = following;
+  const openAsksCountRef = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
@@ -979,6 +984,7 @@ function SessionPane({
     prevItemsRef.current = items;
     return { ...c, items };
   }, [allEvents, extra]);
+  openAsksCountRef.current = conv.asks.length;
   // Full access by the session's own mode id, whatever the tool list says.
   const dangerous = isFullAccess(session?.mode ?? "", tool);
 
@@ -2066,10 +2072,36 @@ function SessionPane({
     }
   }, [session, restartingCli, toolName, load, onConfigSaved]);
 
+  /** v1.802.0: reconcile drained/cleared asks immediately after a live mode
+   *  upgrade (`applied.mode === "now"` or `resolved_asks > 0`) or multi-card
+   *  `allow_commands` without disrupting an active SSE stream or flickering. */
+  const syncResolvedAsks = useCallback(async () => {
+    const gen = genRef.current;
+    answerSeqRef.current += 1;
+    if (!followingRef.current) {
+      await load({ follow: false });
+      return;
+    }
+    try {
+      const raw = await get<unknown>(`${SESSIONS}/${encodeURIComponent(sessionId)}`);
+      if (gen !== genRef.current) return;
+      const view = decodeCodeSessionView(raw);
+      if (!view) return;
+      setExtra(view.pending);
+      const resolvedEvs = view.events.filter((e) => e.type === "resolved");
+      if (resolvedEvs.length) {
+        setEvents((prev) => applyEvents(prev, resolvedEvs, optimisticRef));
+      }
+    } catch {
+      /* live SSE stream continues delivering resolved frames */
+    }
+  }, [sessionId, load]);
+
   const answer = useCallback(
     async (ask: OpenAsk, a: CodeAnswer) => {
       if (!session) return;
       setAskError(null);
+      const hadMoreAsks = openAsksCountRef.current > 1;
       const optResolved: CodeEvent = {
         type: "resolved",
         at: new Date().toISOString(),
@@ -2083,12 +2115,15 @@ function SessionPane({
         prev.some((e) => e.type === "resolved" && e.requestId === ask.requestId) ? prev : [...prev, optResolved],
       );
       try {
-        await post(`${SESSIONS}/${encodeURIComponent(session.id)}/answer`, {
+        const res = await post<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}/answer`, {
           request_id: ask.requestId,
           decision: a.decision,
           ...(a.message ? { message: a.message } : {}),
           ...(a.answers ? { answers: a.answers } : {}),
         });
+        if (a.decision === "allow_commands" && (resolvedAsksCount(res) > 0 || hadMoreAsks)) {
+          void syncResolvedAsks();
+        }
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
           // Answered elsewhere, or the tool stopped asking.
@@ -2104,7 +2139,7 @@ function SessionPane({
         setAskError(errorWords(e, "The answer did not reach the coding tool. Try again."));
       }
     },
-    [session],
+    [session, syncResolvedAsks],
   );
 
   /** v1.414.0: a session the daemon answered with (the Iron Jarvis tools
@@ -2166,13 +2201,18 @@ function SessionPane({
         const folder = piFolderOf(raw);
         if (folder !== undefined) setPiFolder(folder);
         const next = decodeCodeSession(raw);
+        const drainedAsks = resolvedAsksCount(raw);
+        const modeAppliedNow = "mode" in patchIn && appliedNow(raw, "mode");
+        const shouldSyncAsks = drainedAsks > 0 || (modeAppliedNow && openAsksCountRef.current > 0);
         if (next) {
           setSession(next);
           onChanged(next);
-          // v1.475.0: a model or effort change in a conversation leaves a
-          // line in it (the daemon writes it): read the conversation again to
-          // show it. While a reply runs the line comes with its stream.
-          if (("model" in patchIn || "effort" in patchIn) && next.toolSessionId && !running) {
+          if (shouldSyncAsks) {
+            void syncResolvedAsks();
+          } else if (("model" in patchIn || "effort" in patchIn) && next.toolSessionId && !running) {
+            // v1.475.0: a model or effort change in a conversation leaves a
+            // line in it (the daemon writes it): read the conversation again to
+            // show it. While a reply runs the line comes with its stream.
             void load({ follow: false });
           }
         } else {
@@ -2182,7 +2222,7 @@ function SessionPane({
         setNote(errorWords(e, "That change did not save."));
       }
     },
-    [session, onChanged, load, running],
+    [session, onChanged, load, running, syncResolvedAsks],
   );
 
   /** The account hit its limit: carry on with the same conversation on the
@@ -3276,7 +3316,11 @@ function SessionPane({
           </div>
         </div>
 
-        <div className={`relative shrink-0 px-4 pb-4 ${HARNESS_COLUMN}`}>
+        <div
+          data-testid="code-dock"
+          data-asking={asking ? "true" : undefined}
+          className={`relative shrink-0 px-4 pb-4 ${HARNESS_COLUMN} ${asking ? "flex max-h-[75%] min-h-0 flex-col" : ""}`}
+        >
           {jump ? (
             <button
               type="button"
@@ -3425,12 +3469,14 @@ function SessionPane({
                 error={askError}
                 takesWords={session.tool === "claude-code"}
               />
-              {/* v1.412.0: the mode can change while a card waits (the
-                  composer, and its chip, are hidden under the card). */}
-              <div data-testid="code-ask-mode-row" className="mt-1 flex items-center gap-1 px-1">
+              {/* v1.412.0 + v1.802.0: the mode can change while a card waits
+                  (the composer, and its chip, are hidden under the card).
+                  shrink-0 keeps ModeChip always visible inside the bounded asking dock. */}
+              <div data-testid="code-ask-mode-row" className="mt-1 flex shrink-0 items-center gap-1 px-1">
                 <ModeChip
                   tool={tool}
                   value={session.mode}
+                  active={active}
                   testId="code-ask-mode"
                   onChange={onModeChange}
                 />
@@ -3459,6 +3505,7 @@ function SessionPane({
             switchedTools={switchedTools}
             accountName={accountName}
             accountNowTitle={ACCOUNT_NOW_TITLE}
+            active={active}
             asking={asking}
             running={running}
             stopping={stopping}
@@ -4713,6 +4760,7 @@ export function BuildCodeView({
             onPickerOpen={refreshTools}
             onConfigSaved={rereadModels}
             onOpenCliUpdates={openCliUpdates}
+            active={active}
             startFolder={creating ? newOn.folder : null}
             workRoot={workRoot}
             startAt={openSessionFolder ?? startFolder}

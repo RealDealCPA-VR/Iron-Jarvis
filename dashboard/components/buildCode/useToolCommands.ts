@@ -114,6 +114,24 @@ export function mergeCommandsAndSkills(
   return out;
 }
 
+/** v1.802.0: filter and order commands/skills for `/` vs Codex `$`.
+ *  - For `/`: returns all commands and skills in their existing order.
+ *  - For `$` (Codex): returns Codex `$`-prefixed skills first, followed by
+ *    other coding tools' and Iron Jarvis skills (`source === "skill"`). */
+export function slashPoolForTrigger(
+  commands: readonly ToolCommand[],
+  trigger: "$" | undefined,
+): readonly ToolCommand[] {
+  if (trigger !== "$") return commands;
+  const dollar: ToolCommand[] = [];
+  const otherSkills: ToolCommand[] = [];
+  for (const c of commands) {
+    if (c.prefix === "$") dollar.push(c);
+    else if (c.source === "skill") otherSkills.push(c);
+  }
+  return [...dollar, ...otherSkills];
+}
+
 /** The words under the box when the `/` menu has no row to show: the list is
  *  still being read, or the tool listed nothing. null = say nothing. */
 export function slashStatusWords(label: string, reading: boolean, listed: number): string | null {

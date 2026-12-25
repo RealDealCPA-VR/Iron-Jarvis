@@ -485,8 +485,8 @@ describe("Build › Code composers: mid-sentence pick, >20 skills, and /build/ap
     fireEvent.change(box, { target: { value: "please run $rev on this", selectionStart: 15 } });
     const menu = await screen.findByTestId("code-start-slash-menu");
     await waitFor(() => expect(within(menu).getByTestId("code-start-command-review-pr")).toBeInTheDocument());
-    // "$" trigger shows only "$" skills
-    expect(within(menu).queryByTestId("code-start-command-research")).toBeNull();
+    // "$" trigger shows Codex "$" skills first and cross-tool skills after, excluding non-skill commands
+    expect(within(menu).queryByTestId("code-start-command-compact")).toBeNull();
     fireEvent.click(within(menu).getByTestId("code-start-command-review-pr"));
     expect(box.value).toBe("please run $review-pr on this");
   });

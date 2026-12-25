@@ -67,6 +67,19 @@ PICTURE_AS_PATH = "{name} went to {label} as a file path, not as a picture: {why
 MODE_CARD_STILL_OPEN = (
     "{label} now runs in {mode}. It had already asked about the card above — answer that one yourself."
 )
+#: v1.802.0: switching to a permissive mode mid-run drained eligible waiting cards.
+MODE_LIVE_DRAINED = (
+    "Switched to {mode} — allowed {count} waiting {requests} for this run."
+)
+#: v1.802.0: pressing Allow all commands drained additional waiting command cards.
+ALLOW_COMMANDS_DRAINED = (
+    "Allowed {count} more waiting {requests} for this run."
+)
+#: v1.802.0: downgrading a coding tool that started in Full access cannot be
+#: enforced until the idle restart before the next message.
+MODE_DOWNGRADE_NEXT = (
+    "{label} started in Full access, so {mode} takes effect on your next message once this run finishes."
+)
 ARCHIVED = "This session is archived — unarchive it to send a message."
 #: v1.412.0: a session started with no folder (its own folder is made with
 #: its first message, under the chat files folder).

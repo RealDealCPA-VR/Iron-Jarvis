@@ -224,14 +224,17 @@ async def test_a_mode_chosen_while_a_card_waits_says_the_card_still_needs_you(ba
     svc = S.service_for(app.state.platform)
     c, sid, task = await start(app, base)
     ask_id = await until(lambda: next(iter(svc.live[sid].asks), None) if sid in svc.live else None)
-    r = await c.patch(f"/build/app/sessions/{sid}", json={"mode": "full", "confirm": True})
+    # Switching to Auto edits while a command card waits leaves the command
+    # card open (edits never covers commands) and says so; Full access drains
+    # eligible waiting cards (pinned in test_build_app_live_permissions_v1802).
+    r = await c.patch(f"/build/app/sessions/{sid}", json={"mode": "edits"})
     assert r.status_code == 200, r.text
     assert sid in svc.live and ask_id in svc.live[sid].asks, "the card stays: only the user answers it"
     await c.post(f"/build/app/sessions/{sid}/answer", json={"request_id": ask_id, "decision": "allow"})
     evs = frames((await asyncio.wait_for(task, 30)).text)
     await c.aclose()
     await stop_all(app)
-    words = W.MODE_CARD_STILL_OPEN.format(label="Claude Code", mode="Full access")
+    words = W.MODE_CARD_STILL_OPEN.format(label="Claude Code", mode="Auto edits")
     assert any(e["type"] == "notice" and e["text"] == words for e in evs)
 
 

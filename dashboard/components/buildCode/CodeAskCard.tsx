@@ -24,15 +24,31 @@
  *    choices lettered A, B, C… (a letter key picks, never sends), an optional
  *    "Something else" field, Send · Skip.
  *
+ * v1.802.0: bounded 3-zone flex column (`max-h-[min(58vh,460px)]`):
+ *  1) `shrink-0` header (`1 of N`, 2-line clamped heading, Stop),
+ *  2) `min-h-0 flex-1 overflow-y-auto` scrollable body (`plan`, `command`,
+ *     `path`, capped `detail` with command/title dedupe, `diff`, or questions),
+ *  3) `shrink-0` sticky action footer (`border-t`) holding Allow/Deny/Send/Skip,
+ *     redirect input, error, enterBlocked, and key hints so action buttons are
+ *     never pushed off-screen by long multiline commands.
+ *
  * The page owns the answer (`onAnswer`): it posts it and says why it failed.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui";
 import { DiffBody } from "@/components/chat/DiffView";
 import { MemoMarkdown } from "@/components/Markdown";
 import { HARNESS_REPLY_PROSE } from "@/components/harness/harnessLook";
-import { ALLOW_ONCE, DENY } from "@/lib/approvalWords";
+import { ALLOW_ONCE, DENY, REDIRECT_WORDS } from "@/lib/approvalWords";
 import { DOCK_KEY_ARM_MS } from "@/components/chat/DockAsk";
 import { dockKeyAction, ENTER_BLOCKED_MS, ENTER_BLOCKED_NOTE, TAKES_TYPING } from "@/lib/dockAsk";
 import { choiceLetter } from "@/lib/letteredChoices";
@@ -63,7 +79,6 @@ export const ALLOW_SIMILAR = "Allow similar commands";
 /** v1.417.0 (C4.1): a "no" that tells the tool what to do instead. v1.448.0:
  *  ONE definition, shared with the chat's card (lib/approvalWords). */
 export { REDIRECT_WORDS } from "@/lib/approvalWords";
-import { REDIRECT_WORDS } from "@/lib/approvalWords";
 
 const EDGE_WARN =
   "shadow-[0_0_0_0.5px_rgb(var(--tone-warn)/0.55),0_6px_24px_rgb(0_0_0/0.35)] [[data-scheme=light]_&]:shadow-[0_0_0_0.5px_rgb(var(--tone-warn)/0.6),0_4px_18px_rgb(var(--white)/0.08)]";
@@ -75,19 +90,94 @@ function bodyHasFocus(): boolean {
   return !ae || ae === document.body || ae === document.documentElement;
 }
 
+function normWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** v1.802.0: client-side fallback dedupe — skip rendering `ask.detail` when it
+ *  merely repeats `ask.command` (normalized whitespace) or `ask.title`. */
+export function shouldShowApprovalDetail(
+  ask: Pick<ApprovalEvent, "kind" | "command" | "title" | "detail">,
+): boolean {
+  const detail = (ask.detail ?? "").trim();
+  if (!detail) return false;
+  const nd = normWs(detail);
+  if (!nd) return false;
+  const nt = normWs(ask.title ?? "");
+  if (nt && nd === nt) return false;
+  if (ask.kind === "command" && ask.command) {
+    const nc = normWs(ask.command);
+    if (nc) {
+      if (nd === nc || nd === `run ${nc}` || (nd.includes(nc) && nd.length <= nc.length + 12)) {
+        return false;
+      }
+      if (nd.endsWith("…") || nd.endsWith("...")) {
+        const stripped = nd
+          .replace(/^run\s+/, "")
+          .replace(/(?:\.\.\.|…)+$/, "")
+          .trim();
+        if (stripped.length >= 20 && nc.startsWith(stripped)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function CardHeader({
+  heading,
+  total,
+  onStop,
+}: {
+  heading: string;
+  total: number;
+  onStop?: () => void;
+}) {
+  return (
+    <div data-testid="code-ask-header" className="shrink-0 space-y-1 border-b border-white/[0.06] px-4 py-2.5">
+      {(total > 1 || onStop) && (
+        <div className="flex items-center gap-3 text-[12px] text-zinc-500">
+          {total > 1 && <span data-testid="code-ask-count">1 of {total}</span>}
+          {onStop && (
+            <button
+              type="button"
+              data-testid="code-ask-stop"
+              onClick={onStop}
+              title="Stop this reply"
+              className="ml-auto rounded-md px-2 py-0.5 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+            >
+              Stop
+            </button>
+          )}
+        </div>
+      )}
+      <p className="line-clamp-2 break-words text-[13px] font-medium text-zinc-100" title={heading}>
+        {heading}
+      </p>
+    </div>
+  );
+}
+
 function ApprovalBody({
   ask,
   toolName,
+  total,
+  onStop,
   busy,
   onAnswer,
   takesWords = false,
+  footerMeta,
 }: {
   ask: ApprovalEvent;
   toolName: string;
+  total: number;
+  onStop?: () => void;
   busy: boolean;
   onAnswer: (a: CodeAnswer) => void;
   /** v1.417.0 (C4.1): the tool reads a "no" with the user's own words. */
   takesWords?: boolean;
+  footerMeta: ReactNode;
 }) {
   const [redirect, setRedirect] = useState<string | null>(null);
   const redirectRef = useRef<HTMLInputElement | null>(null);
@@ -101,132 +191,159 @@ function ApprovalBody({
   // v1.439.0: Claude Code's plan card names each allow by the mode it leaves
   // the session in (the answers sent are the same as ever).
   const planLabels = planAllowLabels(ask);
+  const showDetail = shouldShowApprovalDetail(ask);
+  const hasBody = Boolean(ask.plan || ask.command || ask.path || showDetail || ask.diff);
+  const heading = approvalHeading(ask, toolName);
   return (
-    <div data-testid="code-ask-approval" data-kind={ask.kind} className="space-y-2.5 px-4 pb-4 pt-3">
-      <p className="text-[13px] font-medium text-zinc-100">{approvalHeading(ask, toolName)}</p>
-      {ask.plan ? (
+    <div
+      data-testid="code-ask-approval"
+      data-kind={ask.kind}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <CardHeader heading={heading} total={total} onStop={onStop} />
+      {hasBody ? (
         <div
-          data-testid="code-ask-plan"
-          className={`max-h-80 overflow-auto rounded-lg bg-white/[0.03] px-3 py-2 ${HARNESS_REPLY_PROSE}`}
+          data-testid="code-ask-body"
+          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-2.5"
         >
-          <MemoMarkdown content={ask.plan} />
+          {ask.plan ? (
+            <div
+              data-testid="code-ask-plan"
+              className={`max-h-72 overflow-auto rounded-lg bg-white/[0.03] px-3 py-2 ${HARNESS_REPLY_PROSE}`}
+            >
+              <MemoMarkdown content={ask.plan} />
+            </div>
+          ) : null}
+          {ask.command ? (
+            <pre
+              data-testid="code-ask-command"
+              className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-5 text-zinc-300"
+            >
+              <span aria-hidden="true" className="select-none text-zinc-500">
+                ${" "}
+              </span>
+              {ask.command}
+            </pre>
+          ) : null}
+          {ask.path ? (
+            <p className="truncate font-mono text-[12px] text-zinc-400" title={ask.path}>
+              {ask.path}
+            </p>
+          ) : null}
+          {showDetail ? (
+            <p
+              data-testid="code-ask-detail"
+              className="max-h-36 overflow-auto whitespace-pre-wrap break-words text-[13px] text-zinc-400"
+            >
+              {ask.detail}
+            </p>
+          ) : null}
+          {ask.diff ? (
+            <div data-testid="code-ask-diff" className="max-h-60 overflow-auto rounded-md">
+              <DiffBody
+                change={{ path: ask.path || "file", status: "modified", added: null, removed: null, diff: ask.diff }}
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
-      {ask.command ? (
-        <pre
-          data-testid="code-ask-command"
-          className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-5 text-zinc-300"
-        >
-          <span aria-hidden="true" className="select-none text-zinc-500">
-            ${" "}
-          </span>
-          {ask.command}
-        </pre>
-      ) : null}
-      {ask.path ? (
-        <p className="truncate font-mono text-[12px] text-zinc-400" title={ask.path}>
-          {ask.path}
-        </p>
-      ) : null}
-      {ask.detail ? <p className="whitespace-pre-wrap break-words text-[13px] text-zinc-400">{ask.detail}</p> : null}
-      {ask.diff ? (
-        <div data-testid="code-ask-diff" className="max-h-64 overflow-auto rounded-md">
-          <DiffBody
-            change={{ path: ask.path || "file", status: "modified", added: null, removed: null, diff: ask.diff }}
-          />
-        </div>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="primary"
-          size="sm"
-          data-testid="code-ask-allow"
-          disabled={busy}
-          onClick={() => onAnswer({ decision: "allow" })}
-          data-dock-primary=""
-        >
-          {planLabels.once || ALLOW_ONCE}
-        </Button>
-        {ask.canAllCommands ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="code-ask-allow-commands"
-            disabled={busy}
-            onClick={() => onAnswer({ decision: "allow_commands" })}
-          >
-            {ALLOW_ALL_COMMANDS}
-          </Button>
-        ) : null}
-        {ask.canSession ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="code-ask-allow-session"
-            disabled={busy}
-            onClick={() => onAnswer({ decision: "allow_session" })}
-          >
-            {planLabels.session || (ask.canAllCommands ? ALLOW_SIMILAR : "Allow for this session")}
-          </Button>
-        ) : null}
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="code-ask-deny"
-          disabled={busy}
-          onClick={() => onAnswer({ decision: "deny" })}
-          data-dock-decline=""
-        >
-          {DENY}
-        </Button>
-        {takesWords && redirect === null ? (
-          <button
-            type="button"
-            data-testid="code-ask-redirect"
-            disabled={busy}
-            onClick={() => setRedirect("")}
-            className="rounded-md px-2 py-1 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
-          >
-            {REDIRECT_WORDS}
-          </button>
-        ) : null}
-      </div>
-      {takesWords && redirect !== null ? (
-        <div className="flex items-center gap-2">
-          <input
-            ref={redirectRef}
-            type="text"
-            data-testid="code-ask-redirect-input"
-            aria-label={`What ${toolName} should do instead`}
-            placeholder={`Tell ${toolName} what to do instead…`}
-            value={redirect}
-            maxLength={2000}
-            onChange={(e) => setRedirect(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.stopPropagation();
-                sendRedirect();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setRedirect(null);
-              }
-            }}
-            className="field h-8 min-w-0 flex-1 text-[13px]"
-          />
+      <div
+        data-testid="code-ask-footer"
+        className={`shrink-0 space-y-2 px-4 py-3 ${hasBody ? "border-t border-white/[0.06]" : ""}`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             size="sm"
-            data-testid="code-ask-redirect-send"
-            disabled={busy || !(redirect ?? "").trim()}
-            onClick={sendRedirect}
+            data-testid="code-ask-allow"
+            disabled={busy}
+            onClick={() => onAnswer({ decision: "allow" })}
+            data-dock-primary=""
           >
-            Send
+            {planLabels.once || ALLOW_ONCE}
           </Button>
+          {ask.canAllCommands ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="code-ask-allow-commands"
+              disabled={busy}
+              onClick={() => onAnswer({ decision: "allow_commands" })}
+            >
+              {ALLOW_ALL_COMMANDS}
+            </Button>
+          ) : null}
+          {ask.canSession ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="code-ask-allow-session"
+              disabled={busy}
+              onClick={() => onAnswer({ decision: "allow_session" })}
+            >
+              {planLabels.session || (ask.canAllCommands ? ALLOW_SIMILAR : "Allow for this session")}
+            </Button>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="code-ask-deny"
+            disabled={busy}
+            onClick={() => onAnswer({ decision: "deny" })}
+            data-dock-decline=""
+          >
+            {DENY}
+          </Button>
+          {takesWords && redirect === null ? (
+            <button
+              type="button"
+              data-testid="code-ask-redirect"
+              disabled={busy}
+              onClick={() => setRedirect("")}
+              className="rounded-md px-2 py-1 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
+            >
+              {REDIRECT_WORDS}
+            </button>
+          ) : null}
         </div>
-      ) : null}
+        {takesWords && redirect !== null ? (
+          <div className="flex items-center gap-2">
+            <input
+              ref={redirectRef}
+              type="text"
+              data-testid="code-ask-redirect-input"
+              aria-label={`What ${toolName} should do instead`}
+              placeholder={`Tell ${toolName} what to do instead…`}
+              value={redirect}
+              maxLength={2000}
+              onChange={(e) => setRedirect(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  sendRedirect();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRedirect(null);
+                }
+              }}
+              className="field h-8 min-w-0 flex-1 text-[13px]"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="code-ask-redirect-send"
+              disabled={busy || !(redirect ?? "").trim()}
+              onClick={sendRedirect}
+            >
+              Send
+            </Button>
+          </div>
+        ) : null}
+        {footerMeta}
+      </div>
     </div>
   );
 }
@@ -234,13 +351,19 @@ function ApprovalBody({
 function QuestionBody({
   ask,
   toolName,
+  total,
+  onStop,
   busy,
   onAnswer,
+  footerMeta,
 }: {
   ask: QuestionEvent;
   toolName: string;
+  total: number;
+  onStop?: () => void;
   busy: boolean;
   onAnswer: (a: CodeAnswer) => void;
+  footerMeta: ReactNode;
 }) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [picked, setPicked] = useState<Record<number, string[]>>({});
@@ -267,73 +390,85 @@ function QuestionBody({
     }
   };
   return (
-    <div ref={bodyRef} data-testid="code-ask-question" className="space-y-3 px-4 pb-4 pt-3">
-      <p className="text-[13px] font-medium text-zinc-100">{toolName} has a question for you</p>
-      {ask.questions.map((q, qi) => (
-        <fieldset key={qi} className="space-y-1.5" data-choice-group="">
-          <legend className="text-[13px] text-zinc-200">
-            {q.header ? <span className="mr-1.5 text-zinc-500">{q.header}:</span> : null}
-            {q.question}
-          </legend>
-          {q.options.map((o, oi) => {
-            const on = (picked[qi] ?? []).includes(o.label);
-            return (
-              <button
-                key={o.label}
-                type="button"
-                role={q.multi ? "checkbox" : "radio"}
-                aria-checked={on}
-                data-testid={`code-ask-option-${qi}-${oi}`}
-                data-choice-letter={choiceLetter(oi)}
-                onClick={() => pick(qi, o.label, q.multi)}
-                className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
-                  on ? "bg-accent/[0.12] text-zinc-100" : "text-zinc-300 hover:bg-white/[0.05]"
-                }`}
-              >
-                <span aria-hidden="true" className="mt-px w-4 shrink-0 font-mono text-[12px] text-zinc-500">
-                  {choiceLetter(oi)}
-                </span>
-                <span className="min-w-0">
-                  <span className="block">{o.label}</span>
-                  {o.description ? <span className="block text-[12px] text-zinc-500">{o.description}</span> : null}
-                </span>
-              </button>
-            );
-          })}
-          {q.freeText ? (
-            <input
-              type="text"
-              aria-label={`Something else for: ${q.question}`}
-              placeholder="Something else…"
-              data-testid={`code-ask-other-${qi}`}
-              value={other[qi] ?? ""}
-              onChange={(e) => setOther((prev) => ({ ...prev, [qi]: e.target.value }))}
-              className="field h-8 w-full text-[13px]"
-            />
-          ) : null}
-        </fieldset>
-      ))}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="primary"
-          size="sm"
-          data-testid="code-ask-send"
-          disabled={busy || !ready}
-          onClick={() => onAnswer({ decision: "allow", answers })}
-          data-dock-primary=""
-        >
-          Send
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="code-ask-skip"
-          disabled={busy}
-          onClick={() => onAnswer({ decision: "deny" })}
-          data-dock-decline=""
-        >
-          Skip
-        </Button>
+    <div
+      ref={bodyRef}
+      data-testid="code-ask-question"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <CardHeader heading={`${toolName} has a question for you`} total={total} onStop={onStop} />
+      <div data-testid="code-ask-body" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        {ask.questions.map((q, qi) => (
+          <fieldset key={qi} className="space-y-1.5" data-choice-group="">
+            <legend className="text-[13px] text-zinc-200">
+              {q.header ? <span className="mr-1.5 text-zinc-500">{q.header}:</span> : null}
+              {q.question}
+            </legend>
+            {q.options.map((o, oi) => {
+              const on = (picked[qi] ?? []).includes(o.label);
+              return (
+                <button
+                  key={o.label}
+                  type="button"
+                  role={q.multi ? "checkbox" : "radio"}
+                  aria-checked={on}
+                  data-testid={`code-ask-option-${qi}-${oi}`}
+                  data-choice-letter={choiceLetter(oi)}
+                  onClick={() => pick(qi, o.label, q.multi)}
+                  className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
+                    on ? "bg-accent/[0.12] text-zinc-100" : "text-zinc-300 hover:bg-white/[0.05]"
+                  }`}
+                >
+                  <span aria-hidden="true" className="mt-px w-4 shrink-0 font-mono text-[12px] text-zinc-500">
+                    {choiceLetter(oi)}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block">{o.label}</span>
+                    {o.description ? <span className="block text-[12px] text-zinc-500">{o.description}</span> : null}
+                  </span>
+                </button>
+              );
+            })}
+            {q.freeText ? (
+              <input
+                type="text"
+                aria-label={`Something else for: ${q.question}`}
+                placeholder="Something else…"
+                data-testid={`code-ask-other-${qi}`}
+                value={other[qi] ?? ""}
+                onChange={(e) => setOther((prev) => ({ ...prev, [qi]: e.target.value }))}
+                className="field h-8 w-full text-[13px]"
+              />
+            ) : null}
+          </fieldset>
+        ))}
+      </div>
+      <div
+        data-testid="code-ask-footer"
+        className="shrink-0 space-y-2 border-t border-white/[0.06] px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="code-ask-send"
+            disabled={busy || !ready}
+            onClick={() => onAnswer({ decision: "allow", answers })}
+            data-dock-primary=""
+          >
+            Send
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="code-ask-skip"
+            disabled={busy}
+            onClick={() => onAnswer({ decision: "deny" })}
+            data-dock-decline=""
+          >
+            Skip
+          </Button>
+        </div>
+        {footerMeta}
       </div>
     </div>
   );
@@ -526,7 +661,7 @@ export function CodeAskCard({
     if (!headId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !bodyHasFocus()) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], [role="dialog"]')) return;
       if (wrapRef.current?.closest("[inert]")) return;
       if (handleShortcut(e, null)) {
         e.preventDefault();
@@ -568,6 +703,24 @@ export function CodeAskCard({
 
   if (!head) return null;
   const total = asks.length;
+  const footerMeta = (
+    <>
+      {error ? (
+        <p role="alert" data-testid="code-ask-error" className="text-[12px] text-tone-danger">
+          {error}
+        </p>
+      ) : null}
+      {enterBlocked ? (
+        <p role="status" data-testid="code-ask-enter-blocked" className="text-[12px] text-tone-warn">
+          {ENTER_BLOCKED_NOTE}
+        </p>
+      ) : null}
+      <p data-testid="code-ask-keys" className="text-[11px] text-zinc-600">
+        {codeAskKeyHint(head, dangerousMode)}
+      </p>
+    </>
+  );
+
   return (
     <div
       ref={wrapRef}
@@ -579,49 +732,32 @@ export function CodeAskCard({
       aria-label={total > 1 ? `A question for you, 1 of ${total}` : "A question for you"}
       tabIndex={-1}
       onKeyDownCapture={onKeyDownCapture}
-      className={`relative z-[1] rounded-[20px] bg-ink-800 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${busy ? "opacity-75" : ""} ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
+      className={`relative z-[1] flex max-h-[min(58vh,460px)] min-h-0 shrink flex-col overflow-hidden rounded-[20px] bg-ink-800 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${busy ? "opacity-75" : ""} ${head.type === "approval" ? EDGE_WARN : EDGE_ACCENT}`}
     >
-      {(total > 1 || onStop) && (
-        <div className="-mb-1 flex items-center gap-3 px-4 pt-2.5 text-[12px] text-zinc-500">
-          {total > 1 && <span data-testid="code-ask-count">1 of {total}</span>}
-          {onStop && (
-            <button
-              type="button"
-              data-testid="code-ask-stop"
-              onClick={onStop}
-              title="Stop this reply"
-              className="ml-auto rounded-md px-2 py-0.5 text-[12px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
-            >
-              Stop
-            </button>
-          )}
-        </div>
-      )}
       {head.type === "approval" ? (
         <ApprovalBody
           key={head.requestId}
           ask={head}
           toolName={toolName}
+          total={total}
+          onStop={onStop}
           busy={busy}
           onAnswer={answer}
           takesWords={takesWords}
+          footerMeta={footerMeta}
         />
       ) : (
-        <QuestionBody key={head.requestId} ask={head} toolName={toolName} busy={busy} onAnswer={answer} />
+        <QuestionBody
+          key={head.requestId}
+          ask={head}
+          toolName={toolName}
+          total={total}
+          onStop={onStop}
+          busy={busy}
+          onAnswer={answer}
+          footerMeta={footerMeta}
+        />
       )}
-      {error ? (
-        <p role="alert" data-testid="code-ask-error" className="px-4 pb-3 text-[12px] text-tone-danger">
-          {error}
-        </p>
-      ) : null}
-      {enterBlocked ? (
-        <p role="status" data-testid="code-ask-enter-blocked" className="px-4 pb-2 text-[12px] text-tone-warn">
-          {ENTER_BLOCKED_NOTE}
-        </p>
-      ) : null}
-      <p data-testid="code-ask-keys" className="px-4 pb-3 text-[11px] text-zinc-600">
-        {codeAskKeyHint(head, dangerousMode)}
-      </p>
     </div>
   );
 }

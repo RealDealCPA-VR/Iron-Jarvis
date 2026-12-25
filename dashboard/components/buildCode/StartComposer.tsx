@@ -69,7 +69,12 @@ import { AtMenu, PickedChips } from "@/components/harness/HarnessComposerMenus";
 import { useProjectFilesState } from "@/lib/atMenuFiles";
 import { atMenuRows, expandAtPick, READ_LIMIT_WORDS, READ_PER_MESSAGE, type AtFile } from "@/lib/buildComposer";
 import { spliceToken, tokenAt } from "@/lib/slash";
-import { mergeCommandsAndSkills, slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
+import {
+  mergeCommandsAndSkills,
+  slashPoolForTrigger,
+  slashStatusWords,
+  useToolCommands,
+} from "@/components/buildCode/useToolCommands";
 import { SLASH_ROWS, nextMode, pickCommand, slashAt } from "@/lib/buildAppHistory";
 import { useFolderDefaults } from "@/components/folders/FolderDefaultsPanel";
 import { toolStartWants } from "@/lib/buildAppSwitch";
@@ -376,6 +381,7 @@ export function StartComposer({
   onPickerOpen,
   onConfigSaved,
   onOpenCliUpdates,
+  active = true,
   startFolder = null,
   startAt = null,
   workRoot = "",
@@ -394,6 +400,8 @@ export function StartComposer({
   onConfigSaved?: () => void;
   /** v1.801.0: opens the on-demand Coding tool updates modal. */
   onOpenCliUpdates?: () => void;
+  /** False when Build › Code is parked behind Terminal view. */
+  active?: boolean;
   /** The folder this start is on (a folder heading's "+"); null = none. */
   startFolder?: string | null;
   /** Where Choose… opens when no folder is chosen (the folder in front, else
@@ -582,7 +590,7 @@ export function StartComposer({
   const slashTrigger = slash?.trigger;
   const menuRows = useMemo(() => {
     if (slashQuery === null) return [];
-    const pool = slashTrigger === "$" ? commands.filter((c) => c.prefix === "$") : commands;
+    const pool = slashPoolForTrigger(commands, slashTrigger);
     return slashMenuRows(pool, slashQuery, SLASH_ROWS);
   }, [commands, slashQuery, slashTrigger]);
   useEffect(() => {
@@ -1143,6 +1151,7 @@ export function StartComposer({
                   setMode({ id, confirm });
                 }}
                 disabled={busy}
+                active={active}
                 testId="code-start-mode"
               />
             ) : null}

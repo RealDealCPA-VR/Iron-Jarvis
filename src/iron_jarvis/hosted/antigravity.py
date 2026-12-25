@@ -190,21 +190,88 @@ OWN = "own"
 #: preset -> Antigravity's ACP mode id (``session/set_mode``). Full access is
 #: its default mode on a process started with ``--dangerously-skip-permissions``.
 MODES: dict[str, str] = {OWN: "default", "edits": "accept-edits", "plan": "plan", "full": "default"}
+#: Full preset map including ``auto`` (enabled dynamically when the running
+#: ``agy acp`` advertises ``auto`` in ``modes.availableModes`` or
+#: ``configOptions[id="mode"]``).
+_ALL_MODES: dict[str, str] = {**MODES, "auto": "auto"}
+#: Flipped True when a running ``agy acp`` advertises ``auto``.
+AUTO_AVAILABLE: bool = False
 #: Reverse map for ACP ``current_mode_update`` notifications.
-MODES_BY_ACP: dict[str, str] = {"default": OWN, "accept-edits": "edits", "plan": "plan"}
+MODES_BY_ACP: dict[str, str] = {"default": OWN, "accept-edits": "edits", "plan": "plan", "auto": "auto"}
 MODE_LABELS: dict[str, str] = {OWN: "Antigravity's own rules"}
 MODE_ABOUT: dict[str, str] = {
     OWN: ("Asks before it runs a command. File changes follow your own Antigravity permission settings — "
           "by default it changes files without asking, inside and outside the folder."),
     "edits": "Changes files in the folder without asking; asks before it runs a command.",
-    "plan": "Plans first, then works. Not read-only: it can still change files.",
+    "plan": "Researches and plans first before making changes; follow-up edits still follow your Antigravity settings.",
+    "auto": "Antigravity's own Auto review: lets routine commands and edits run and asks when a step needs review.",
     "full": "Runs everything without asking.",
 }
 HIDDEN_MODES: dict[str, str] = {
     "ask": ("Antigravity asks before every file change only when your own Antigravity settings say "
             "toolPermission \"strict\" — Iron Jarvis never changes Antigravity's settings."),
-    "auto": "Antigravity's auto mode is not offered over its agent protocol.",
+    "auto": ("Antigravity's auto mode is only offered when your installed Antigravity version and platform "
+             "advertise it over its agent protocol."),
 }
+#: Session/task-scoped permission option ids Antigravity may offer in memory
+#: for this session only — NEVER persistent ``allow_always`` rules that write
+#: to ``~/.gemini/antigravity-cli/settings.json``.
+SESSION_SCOPED_OPTIONS: tuple[str, ...] = ("allow_conversation", "allow_task")
+
+
+def available_modes() -> dict[str, str]:
+    """Modes offered by Antigravity right now: includes ``auto`` whenever a
+    running ``agy acp`` advertised it."""
+    return dict(_ALL_MODES) if AUTO_AVAILABLE else dict(MODES)
+
+
+def hidden_modes() -> dict[str, str]:
+    """Modes currently hidden for Antigravity, with plain-English reasons."""
+    if AUTO_AVAILABLE:
+        return {k: v for k, v in HIDDEN_MODES.items() if k != "auto"}
+    return dict(HIDDEN_MODES)
+
+
+def _advertised_modes_from(modes_obj: Any, config: Any) -> set[str]:
+    """Extract ACP mode ids advertised by ``session/new`` ``modes`` or
+    ``configOptions[id="mode"]``."""
+    found: set[str] = set()
+    if isinstance(modes_obj, dict):
+        for entry in modes_obj.get("availableModes") or []:
+            if isinstance(entry, dict):
+                mid = str(entry.get("id") or entry.get("modeId") or "").strip()
+                if mid:
+                    found.add(mid)
+    mode_cfg = _config(config, "mode")
+    for val in _values(mode_cfg):
+        if val.strip():
+            found.add(val.strip())
+    return found
+
+
+def _auto_review_reason(p: dict[str, Any]) -> str:
+    """Extract an optional ``autoReview`` escalation reason from an Antigravity
+    permission request, masked before clipping."""
+    from ..detections.redact import mask
+
+    tc = p.get("toolCall") if isinstance(p.get("toolCall"), dict) else {}
+    sources = (
+        p.get("autoReview"),
+        p.get("auto_review"),
+        (p.get("_meta") or {}).get("autoReview") if isinstance(p.get("_meta"), dict) else None,
+        (p.get("_meta") or {}).get("auto_review") if isinstance(p.get("_meta"), dict) else None,
+        tc.get("autoReview"),
+        (tc.get("_meta") or {}).get("autoReview") if isinstance(tc.get("_meta"), dict) else None,
+    )
+    for src in sources:
+        if isinstance(src, str) and src.strip():
+            return clip(one_line(mask(src), 300), 300)
+        if isinstance(src, dict):
+            for key in ("reason", "explanation", "message", "summary"):
+                val = src.get(key)
+                if isinstance(val, str) and val.strip():
+                    return clip(one_line(mask(val), 300), 300)
+    return ""
 #: Full access: started with this flag (a new process before the next message).
 FULL_FLAG = "--dangerously-skip-permissions"
 #: v1.447.0: the flag under which agy 1.5.3 SAYS it takes an HTTP MCP server
@@ -771,6 +838,8 @@ class AntigravityDriver(AcpDriver):
         #: Mode this live process was started with, and its current live ACP mode.
         self._started_mode = self.mode
         self._live_mode = self.mode
+        #: ACP mode ids advertised by this running ``agy acp`` process.
+        self._advertised_modes: set[str] = set()
         #: The user declined a card this turn (Antigravity then ends its reply).
         self._declined = False
         #: v1.441.0 (review A1): the native ids of the cards and questions
@@ -900,6 +969,7 @@ class AntigravityDriver(AcpDriver):
         self.session_id = sid
         self.on_session_id(sid)
         res = res if isinstance(res, dict) else {}
+        self._note_advertised_modes(res.get("modes"), res.get("configOptions"))
         self._take_options(res.get("configOptions"), res.get("models"), first=not resume)
         if self.model and self.model != self._current("model"):
             await self._set_model(self.model)
@@ -909,7 +979,7 @@ class AntigravityDriver(AcpDriver):
             else:
                 self.emit(make("notice", text=W.ANTIGRAVITY_NO_SUCH_EFFORT.format(effort=self.effort)))
                 self._drop_effort()
-        wanted = MODES.get(self.mode, "default")
+        wanted = _ALL_MODES.get(self.mode, "default")
         if wanted != "default":
             await self.request("session/set_mode", {"sessionId": sid, "modeId": wanted})
         self._started_mode = self.mode
@@ -951,8 +1021,18 @@ class AntigravityDriver(AcpDriver):
             except RuntimeError:
                 pass
 
+    def _note_advertised_modes(self, modes_obj: Any, config: Any) -> None:
+        global AUTO_AVAILABLE
+        found = _advertised_modes_from(modes_obj, config)
+        if found:
+            self._advertised_modes.update(found)
+            if "auto" in found:
+                AUTO_AVAILABLE = True
+
     def on_config_update(self, options: Any) -> None:
-        """``config_option_update``: the model and ITS thinking levels."""
+        """``config_option_update``: the model, ITS thinking levels, and
+        advertised modes."""
+        self._note_advertised_modes(None, options)
         self._take_options(options)
 
     def on_usage_update(self, u: dict[str, Any]) -> None:
@@ -1048,9 +1128,32 @@ class AntigravityDriver(AcpDriver):
         return _title(name, kind, args)
 
     def session_option(self, offered: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Antigravity offers no "for this session" answer (measured): every
-        card is Allow once."""
+        """Accept only conversation- or task-scoped options that live in memory
+        for this session (``allow_conversation``, ``allow_task``) — NEVER
+        persistent ``allow_always`` rules that write to Antigravity's settings
+        file."""
+        for wanted in SESSION_SCOPED_OPTIONS:
+            hit = next(
+                (
+                    o for o in offered
+                    if str(o.get("optionId") or "") == wanted
+                    and not str(o.get("kind") or "").startswith("reject")
+                    and not bool(o.get("persist"))
+                ),
+                None,
+            )
+            if hit is not None:
+                return hit
         return None
+
+    def extra_ask_fields(self, p: dict[str, Any]) -> tuple[str, str]:
+        reason = _auto_review_reason(p)
+        if not reason:
+            return "", ""
+        return (
+            f"Auto review asked you to confirm: {reason}",
+            f"Antigravity's auto review asked to confirm: {reason}",
+        )
 
     def deny_option(self, offered: list[dict[str, Any]]) -> dict[str, Any] | None:
         return next((o for o in offered if o.get("kind") == "reject_once"), None)
@@ -1193,9 +1296,9 @@ class AntigravityDriver(AcpDriver):
             return "next"
         live_mode = getattr(self, "_live_mode", self.mode)
         if (self.session_id and mode != "full" and not agent_of(mode)
-                and MODES.get(mode) != MODES.get(live_mode)):
+                and _ALL_MODES.get(mode) != _ALL_MODES.get(live_mode)):
             await self.request("session/set_mode", {"sessionId": self.session_id,
-                                                    "modeId": MODES.get(mode, "default")})
+                                                    "modeId": _ALL_MODES.get(mode, "default")})
             self._live_mode = mode
         self.restart_needed = False
         self.mode = mode

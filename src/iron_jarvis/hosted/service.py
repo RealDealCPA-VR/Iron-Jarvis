@@ -253,6 +253,52 @@ def card_kind(ask: Any) -> str:
         return reason if reason.isidentifier() else "once"
     return ""
 
+
+def _ask_edit_paths(ask_or_ev: Any) -> list[str]:
+    """Return every non-empty file path referenced by an edit approval's event
+    or driver ``ask.data`` (including multi-file patches and ACP locations)."""
+    out: list[str] = []
+    sources: list[dict[str, Any]] = []
+    if isinstance(ask_or_ev, dict):
+        sources.append(ask_or_ev)
+    else:
+        ev = getattr(ask_or_ev, "event", None)
+        data = getattr(ask_or_ev, "data", None)
+        if isinstance(ev, dict):
+            sources.append(ev)
+        if isinstance(data, dict):
+            sources.append(data)
+    for src in sources:
+        single = str(src.get("path") or "").strip()
+        if single and single not in out:
+            out.append(single)
+        extra = src.get("paths")
+        if isinstance(extra, (list, tuple)):
+            for item in extra:
+                p = str(item or "").strip()
+                if p and p not in out:
+                    out.append(p)
+    return out
+
+
+def _is_bridge_paths_safe(mode: str, paths: list[str], folder: str) -> bool:
+    """BLOCKING (Path.resolve): run off-loop via ``asyncio.to_thread``.
+    Enforces guarded-path exclusions for the v1.802.0 live approval policy
+    bridge using ``core.auto_approve``."""
+    from ..core.auto_approve import sensitive_kind, sensitive_path
+
+    if mode == "edits":
+        if not paths or not folder:
+            return False
+        root = Path(folder)
+        return all(not sensitive_path(p, root) for p in paths)
+    if mode == "full":
+        if not paths or not folder:
+            return True
+        root = Path(folder)
+        return all(not bool(sensitive_kind(p, root)) for p in paths)
+    return False
+
 #: Effort levels each harness takes.
 EFFORTS: dict[str, tuple[str, ...]] = {
     CLAUDE: ("low", "medium", "high", "xhigh", "max"),
@@ -368,9 +414,9 @@ def modes_for(harness: str) -> dict[str, Any]:
     if harness == OPENCODE:
         return O.MODES
     if harness == GROK:
-        return G.MODES
+        return G.available_modes()
     if harness == ANTIGRAVITY:
-        return A.MODES
+        return A.available_modes()
     return CLAUDE_MODES if harness == CLAUDE else CODEX_MODES
 
 
@@ -453,7 +499,7 @@ def hidden_mode_rows(harness: str) -> list[dict[str, str]]:
     if harness == CLAUDE:
         return []
     hidden = (P.HIDDEN_MODES if harness == PI else O.HIDDEN_MODES if harness == OPENCODE
-              else G.HIDDEN_MODES if harness == GROK else A.HIDDEN_MODES if harness == ANTIGRAVITY
+              else G.hidden_modes() if harness == GROK else A.hidden_modes() if harness == ANTIGRAVITY
               else CODEX_HIDDEN)
     return [{"id": m, "label": MODE_LABELS.get(m, m), "reason": why} for m, why in hidden.items()]
 
@@ -1385,6 +1431,14 @@ class LiveSession:
         self.cli_version = ""
         self.cli_updated_from = ""
         self.cli_updated_to = ""
+        #: v1.802.0: in-memory session-scoped live approval policy bridge
+        #: ("" | "edits" | "full") and session-scoped "Allow all commands"
+        #: toggle for ACP coding tools; cleared on downgrade, stop or retool.
+        self.live_auto_mode = ""
+        self.allow_all_commands = False
+        #: True for helper/team sessions (handed_from non-empty): never widened
+        #: by the live approval policy bridge.
+        self.is_helper = False
 
     #: v1.545.0: what :meth:`retool` leaves as it is (the session itself: its
     #: log, its lock, what the user sees and typed) and what it starts afresh
@@ -1394,13 +1448,14 @@ class LiveSession:
     KEPT_ON_RETOOL = frozenset({
         "sid", "log", "lock", "turn", "asks", "phones", "notes", "last_active", "last_heard", "claim",
         "title", "folder", "looked_at", "unread", "queue", "starting", "starting_conv", "opening",
-        "id_save", "ref_save", "ckpt_save", "ckpt_abandon", "undo_close", "proc", "driver",
+        "id_save", "ref_save", "ckpt_save", "ckpt_abandon", "undo_close", "proc", "driver", "is_helper",
     })
     RESET_ON_RETOOL = frozenset({
         "harness", "restart", "_mode_restart", "limit", "limit_since", "limit_reset", "last_error", "account", "steers",
         "caps", "stopped_why", "first_step_proc", "first_step_at", "keeping", "stopped_programs",
         "stopped_note", "stopped_after_s", "kept", "no_host_said", "open_steps", "pi_folder_note",
         "cli_fingerprint", "cli_version", "cli_updated_from", "cli_updated_to",
+        "live_auto_mode", "allow_all_commands",
     })
 
     def retool(self, harness: str) -> None:
@@ -1430,6 +1485,8 @@ class LiveSession:
         self.cli_version = ""
         self.cli_updated_from = ""
         self.cli_updated_to = ""
+        self.live_auto_mode = ""
+        self.allow_all_commands = False
 
     @property
     def running(self) -> bool:
@@ -1700,6 +1757,10 @@ class HostedService:
             # v1.418.0 (C4.11): the log keeps its newest events in memory too.
             live = LiveSession(row.id, row.harness, HIST.TailLog(self.home, row.id))
             self.live[row.id] = live
+        if getattr(row, "handed_from", ""):
+            live.is_helper = True
+        if not live.folder and getattr(row, "folder", ""):
+            live.folder = str(row.folder)
         return live
 
     def _evict_turns(self) -> None:
@@ -2946,6 +3007,11 @@ class HostedService:
         # Everything is valid: now the live changes. A later live step the
         # tool refuses puts the mode back first (and says so if it cannot).
         mode_was_set = False
+        prev_live_auto = live.live_auto_mode if live is not None else ""
+        prev_allow_cmds = live.allow_all_commands if live is not None else False
+        prev_restart = live.restart if live is not None else False
+        prev_mode_restart = live._mode_restart if live is not None else False
+        downgrade_started_full = False
         if mode:
             if live and live.running and live.driver:
                 try:
@@ -2966,6 +3032,47 @@ class HostedService:
                     # nothing else requested a restart.
                     live.restart = False
                     live._mode_restart = False
+                # v1.802.0: Layer 2 — in-memory session-scoped Live Approval
+                # Policy Bridge (never widens helper/unattended sessions or
+                # stale-phone requests).
+                is_helper = bool(getattr(row, "handed_from", "")) or live.is_helper
+                if is_helper:
+                    live.is_helper = True
+                is_unattended = bool(live.turn and getattr(live.turn, "carry", None))
+                started_mode = str(getattr(live.driver, "_started_mode", "") or "")
+                from ..phone.context import from_phone, signed_in_fresh
+
+                stale_phone = bool(from_phone() and not signed_in_fresh())
+                if not is_helper and not is_unattended and not stale_phone:
+                    if mode == "full":
+                        live.live_auto_mode = "full"
+                        if applied["mode"] != "now":
+                            applied["mode"] = "now"
+                    elif mode == "edits":
+                        if started_mode == "full" and getattr(live.driver, "restart_needed", False):
+                            live.live_auto_mode = ""
+                            live.allow_all_commands = False
+                            applied["mode"] = "next"
+                            downgrade_started_full = True
+                        else:
+                            live.live_auto_mode = "edits"
+                            if applied["mode"] != "now":
+                                applied["mode"] = "now"
+                    elif mode in ("ask", "own", "plan"):
+                        live.live_auto_mode = ""
+                        live.allow_all_commands = False
+                        if started_mode == "full" and getattr(live.driver, "restart_needed", False):
+                            applied["mode"] = "next"
+                            downgrade_started_full = True
+                        elif prev_live_auto and not getattr(live.driver, "restart_needed", False):
+                            applied["mode"] = "now"
+                    else:
+                        live.live_auto_mode = ""
+                        if mode == "auto":
+                            live.allow_all_commands = False
+                elif mode in ("ask", "own", "plan", "auto"):
+                    live.live_auto_mode = ""
+                    live.allow_all_commands = False
             else:
                 applied["mode"] = "next"
             fields["mode"] = mode
@@ -3005,18 +3112,43 @@ class HostedService:
                 fields["effort"] = effort
         except Refused as refused:
             if mode_was_set and live is not None:
+                live.live_auto_mode = prev_live_auto
+                live.allow_all_commands = prev_allow_cmds
+                live.restart = prev_restart
+                live._mode_restart = prev_mode_restart
                 await self._put_mode_back(live, row, mode, refused)
             raise
+        resolved_asks = 0
+        if mode and live is not None and live.running and live.driver is not None:
+            if live.live_auto_mode in ("full", "edits") and live.asks:
+                resolved_asks = await self._drain_eligible_asks(
+                    live,
+                    mode=live.live_auto_mode,
+                    allow_commands=False,
+                    actor="mode_switch",
+                    metric_actor="auto",
+                    folder=str(row.folder or live.folder or ""),
+                )
+                if resolved_asks > 0:
+                    self._emit(live, make("notice", text=W.MODE_LIVE_DRAINED.format(
+                        mode=mode_label(row.harness, mode),
+                        count=resolved_asks,
+                        requests="request" if resolved_asks == 1 else "requests",
+                    )))
         if mode:
-            if row.harness == CODEX and running_turn and live is not None:
+            if downgrade_started_full and live is not None and running_turn:
+                self._emit(live, make("notice", text=W.MODE_DOWNGRADE_NEXT.format(
+                    label=W.label(row.harness), mode=mode_label(row.harness, mode))))
+            elif row.harness == CODEX and running_turn and live is not None and applied["mode"] == "next":
                 self._emit(live, make("notice", text=W.CODEX_MODE_NEXT.format(mode=MODE_LABELS[mode])))
             elif row.harness in (OPENCODE, GROK, ANTIGRAVITY) and running_turn and live is not None \
                     and applied["mode"] == "next":
                 self._emit(live, make("notice", text=W.MODE_NEXT.format(
                     label=W.label(row.harness), mode=mode_label(row.harness, mode))))
-            elif applied["mode"] == "now" and live is not None and live.asks and mode != row.mode:
-                # v1.412.0: the mode changed while the tool waited on a card —
-                # that card was asked under the old mode and still needs YOU.
+            elif applied["mode"] == "now" and live is not None and live.asks and mode != row.mode \
+                    and resolved_asks == 0:
+                # v1.412.0: the mode changed while the tool waited on a card
+                # that the new mode does not cover — that card still needs YOU.
                 self._emit(live, make("notice", text=W.MODE_CARD_STILL_OPEN.format(
                     label=W.label(row.harness), mode=mode_label(row.harness, mode))))
         if isinstance(body.get("capabilities"), dict):
@@ -3081,6 +3213,8 @@ class HostedService:
             # name once it starts again (``_start_process``), never lost.
             self._renames[sid] = tell_title
         out: dict[str, Any] = {"session": self._with_live(store.view(row)), "applied": applied}
+        if resolved_asks > 0:
+            out["resolved_asks"] = resolved_asks
         if row.harness in LISTED_MODELS:
             out["keeps_last"] = await asyncio.to_thread(pi_keeps_last, row)
         if row.harness == PI:
@@ -3769,6 +3903,7 @@ class HostedService:
         if isinstance(driver, GrokDriver):
             driver.catalog_path = self._grok_catalog
             driver.mcp_servers = list(acp_servers)
+            driver.on_mode = lambda mode: self._mode_from_tool(live, mode)
         if isinstance(driver, AntigravityDriver):
             driver.catalog_path = self._agy_catalog
             driver.mcp_servers = list(acp_servers)
@@ -3854,6 +3989,8 @@ class HostedService:
         live.cli_version = ""
         live.cli_updated_from = ""
         live.cli_updated_to = ""
+        live.live_auto_mode = ""
+        live.allow_all_commands = False
         # v1.414.0 review: our own connection files go with a process that
         # ended BY ITSELF too (a crash, a kill) — off the loop, and under the
         # session's own lock (v1.425.0: a start holds it, no longer the
@@ -3941,6 +4078,8 @@ class HostedService:
         live.cli_version = ""
         live.cli_updated_from = ""
         live.cli_updated_to = ""
+        live.live_auto_mode = ""
+        live.allow_all_commands = False
         # v1.414.0: the token dies with the process (before the stop: a call
         # made while it ends is refused, never served).
         self.tokens.revoke(live.sid)
@@ -4248,9 +4387,230 @@ class HostedService:
             if ev is not None:
                 self._emit(live, ev)
 
-    def _ask(self, live: LiveSession, ask: Ask) -> None:
+    @staticmethod
+    def _bridge_sync_allows(live: LiveSession, ask: Ask, *, mode: str, allow_commands: bool) -> bool:
+        """Fast synchronous eligibility gate for the v1.802.0 live approval
+        policy bridge (before any off-loop path resolution). Fails closed on
+        every safety exclusion: helper/unattended sessions, questions, plans,
+        explicit safety ``once_only`` / ``local_only`` / ``cost_note`` cards,
+        and phone-gated ``card_waits`` cards."""
+        if not mode and not allow_commands:
+            return False
+        if live.is_helper:
+            return False
+        if live.turn is not None and bool(getattr(live.turn, "carry", None)):
+            return False
+        if getattr(ask, "kind", "") != "approval":
+            return False
+        ev = ask.event if isinstance(ask.event, dict) else {}
+        data = ask.data if isinstance(ask.data, dict) else {}
+        if (
+            ask.tool in ("ExitPlanMode", "codex_plan")
+            or bool(ev.get("plan"))
+            or bool(data.get("plan"))
+            or bool(data.get("leaves_plan_to"))
+            or bool(data.get("sets_mode"))
+            or ev.get("title") == W.PLAN_CARD_TITLE
+        ):
+            return False
+        if (
+            ev.get("local_only")
+            or ev.get("cost_note")
+            or str(ev.get("once_reason") or "").strip()
+            or bool(data.get("once_only_safety"))
+            or (bool(ev.get("once_only")) and bool(ev.get("can_session")))
+        ):
+            return False
+        from ..phone.allowed import PC_ONLY_CARD_KINDS, card_waits
+
+        ck = card_kind(ask)
+        if ck in PC_ONLY_CARD_KINDS or card_waits(ck, "allow"):
+            return False
+        ekind = str(ev.get("kind") or "")
+        if mode == "full" and ekind in ("command", "edit", "network", "tool"):
+            return True
+        if mode == "edits" and ekind == "edit":
+            paths = _ask_edit_paths(ask)
+            return bool(paths)
+        if allow_commands and ekind == "command":
+            return True
+        return False
+
+    async def _bridge_eligible_async(
+        self,
+        live: LiveSession,
+        ask: Ask,
+        *,
+        mode: str,
+        allow_commands: bool,
+        folder: str = "",
+    ) -> bool:
+        """Full eligibility check (sync gates + off-loop guarded-path check for
+        edits via ``core.auto_approve``)."""
+        if not self._bridge_sync_allows(live, ask, mode=mode, allow_commands=allow_commands):
+            return False
+        ev = ask.event if isinstance(ask.event, dict) else {}
+        ekind = str(ev.get("kind") or "")
+        if ekind != "edit":
+            return True
+        paths = _ask_edit_paths(ask)
+        work = str(folder or live.folder or "")
+        return await asyncio.to_thread(_is_bridge_paths_safe, mode, paths, work)
+
+    async def _auto_answer_claimed(
+        self,
+        live: LiveSession,
+        ask: Ask,
+        *,
+        actor: str,
+        metric_actor: str,
+    ) -> bool:
+        """Answer an already-claimed *ask* with ONE-SHOT allow only (never
+        persistent ``allow_always`` / vendor config mutation), emitting a real
+        ``resolved`` event and autonomy metric only after the write succeeds.
+        Returns True if answered, False if the driver refused (caller may
+        restore the card)."""
+        driver = live.driver
+        if driver is None:
+            return False
+        decision = "allow"
+        prepare = getattr(driver, "prepare_answer", None)
+        if prepare is None:
+            try:
+                await driver.answer(ask, decision, "", None)
+            except AskRefused:
+                return False
+            self._note_answered(live, ask.id, metric_decision(ask.kind, decision), metric_actor)
+            self._emit(live, make("resolved", request_id=ask.id, decision=decision, actor=actor))
+            return True
+        try:
+            payload = prepare(ask, decision, "", None)
+        except AskRefused:
+            return False
+        if payload is not None:
+            answering = getattr(driver, "answering", None)
+            if callable(answering):
+                answering(ask, decision)
+            await driver.write(payload)
+            driver.answered(ask, decision)
+            self._note_answered(live, ask.id, metric_decision(ask.kind, decision), metric_actor)
+            self._emit(live, make("resolved", request_id=ask.id, decision=decision, actor=actor))
+            self._refresh_asks(live)
+        elif callable(getattr(driver, "answer_here", None)):
+            await driver.answer_here(ask, decision, "")
+            self._note_answered(live, ask.id, metric_decision(ask.kind, decision), metric_actor)
+            self._emit(live, make("resolved", request_id=ask.id, decision=decision, actor=actor))
+        else:
+            self._note_answered(live, ask.id, metric_decision(ask.kind, decision), metric_actor)
+            self._emit(live, make("resolved", request_id=ask.id, decision=decision, actor=actor))
+        return True
+
+    async def _drain_eligible_asks(
+        self,
+        live: LiveSession,
+        *,
+        mode: str,
+        allow_commands: bool,
+        actor: str,
+        metric_actor: str,
+        folder: str = "",
+    ) -> int:
+        """Atomically claim and one-shot allow every waiting ask in
+        ``live.asks`` eligible under *(mode, allow_commands)*."""
+        if not live.asks or live.driver is None:
+            return 0
+        count = 0
+        for ask in list(live.asks.values()):
+            if ask.id not in live.asks:
+                continue
+            if not await self._bridge_eligible_async(
+                live, ask, mode=mode, allow_commands=allow_commands, folder=folder,
+            ):
+                continue
+            # Synchronous claim before any write await so a concurrent user
+            # click returns 404 instead of double-writing JSON-RPC stdin.
+            claimed = live.asks.pop(ask.id, None)
+            if claimed is None:
+                continue
+            try:
+                ok = await self._auto_answer_claimed(live, claimed, actor=actor, metric_actor=metric_actor)
+            except HarnessGone:
+                self._note_answered(live, claimed.id, "stopped", "app")
+                break
+            except Exception:  # noqa: BLE001 — restore unclaimed ask on unexpected failure
+                log.debug("could not auto-answer queued Code-view ask", exc_info=True)
+                if live.running and live.driver is not None:
+                    live.asks[claimed.id] = claimed
+                continue
+            if not ok:
+                live.asks[claimed.id] = claimed
+                continue
+            count += 1
+        return count
+
+    async def _auto_answer_incoming(self, live: LiveSession, ask: Ask) -> None:
+        """Off-loop path-checked auto-answer for an incoming ask while the
+        session's live approval policy bridge is active."""
+        mode = live.live_auto_mode
+        allow_cmds = live.allow_all_commands
+        try:
+            eligible = await self._bridge_eligible_async(
+                live, ask, mode=mode, allow_commands=allow_cmds,
+            )
+        except Exception:  # noqa: BLE001 — fail closed: show the card to the user
+            eligible = False
+        # Re-read live policy & stop state after the off-loop check so a
+        # concurrent downgrade or Stop never leaks an auto-approval.
+        stopping = bool(
+            (live.turn is not None and (live.turn.ending or live.turn.stop_asked_at is not None))
+            or getattr(live.driver, "_interrupting", False)
+        )
+        if stopping:
+            # Stop arrived while the off-loop path check ran: never present a
+            # stranded card after interrupt() already swept live.asks — deny
+            # on behalf of Stop and close its metric cleanly.
+            if live.running and live.driver is not None:
+                try:
+                    await live.driver.answer(ask, "deny", "The user pressed Stop.", None)
+                except Exception:  # noqa: BLE001 — driver already gone or refused during Stop
+                    pass
+                self._note_answered(live, ask.id, "stopped", "app")
+                self._emit(live, make("resolved", request_id=ask.id, decision="deny"))
+            else:
+                self._note_answered(live, ask.id, "stopped", "app")
+            return
+        cur_mode = live.live_auto_mode
+        cur_allow = live.allow_all_commands
+        still_allowed = (
+            eligible
+            and live.running
+            and live.driver is not None
+            and self._bridge_sync_allows(live, ask, mode=cur_mode, allow_commands=cur_allow)
+        )
+        if not still_allowed:
+            if live.running and live.driver is not None:
+                self._present_ask(live, ask, already_noted=True)
+            else:
+                self._note_answered(live, ask.id, "stopped", "app")
+            return
+        by_mode = bool(cur_mode) and self._bridge_sync_allows(live, ask, mode=cur_mode, allow_commands=False)
+        actor = "mode_switch" if by_mode else "allow_commands"
+        metric_actor = "auto" if by_mode else "grant"
+        try:
+            ok = await self._auto_answer_claimed(live, ask, actor=actor, metric_actor=metric_actor)
+        except HarnessGone:
+            self._note_answered(live, ask.id, "stopped", "app")
+            return
+        except Exception:  # noqa: BLE001
+            log.debug("could not auto-answer incoming Code-view ask", exc_info=True)
+            ok = False
+        if not ok and live.running and live.driver is not None:
+            self._present_ask(live, ask, already_noted=True)
+
+    def _present_ask(self, live: LiveSession, ask: Ask, *, already_noted: bool = False) -> None:
         live.asks[ask.id] = ask
-        self._note_asked(live, ask)
+        if not already_noted:
+            self._note_asked(live, ask)
         self._emit(live, ask.event)
         # v1.414.0: a card nobody answers in the app goes to the phone after
         # ``stall.PHONE_AFTER_S`` (only the kinds :func:`.news.phone_may_send`
@@ -4259,6 +4619,20 @@ class HostedService:
             watch = NEWS.PhoneWatch(self, live, ask, after_s=self.phone_after_s)
             live.phones[ask.id] = watch
             watch.start()
+
+    def _ask(self, live: LiveSession, ask: Ask) -> None:
+        if self._bridge_sync_allows(
+            live, ask, mode=live.live_auto_mode, allow_commands=live.allow_all_commands,
+        ):
+            self._note_asked(live, ask)
+            from ..harness.stall import keep
+
+            try:
+                keep(asyncio.ensure_future(self._auto_answer_incoming(live, ask)))
+                return
+            except RuntimeError:
+                pass
+        self._present_ask(live, ask)
 
     # -- notes sent while it works (v1.412.0) -------------------------------------
     def _steer_event(self, live: LiveSession, ref: str, state: str) -> None:
@@ -5135,7 +5509,7 @@ class HostedService:
 
     async def answer(self, sid: str, request_id: str, decision: str, message: str = "",
                      answers: Any = None, *, actor: str = "app") -> dict[str, Any]:
-        await self._row(sid)
+        row = await self._row(sid)
         live = self.live.get(sid)
         decision = str(decision or "").strip()
         if decision not in ANSWER_DECISIONS:
@@ -5146,9 +5520,14 @@ class HostedService:
             raise Refused("No such question is waiting (it was answered, or the session stopped).", 404)
         if ask.kind == "question" and decision in ("allow_session", ALLOW_COMMANDS):
             decision = "allow"
-        if decision == ALLOW_COMMANDS and live.harness not in (CLAUDE, CODEX):
-            # v1.417.0 (C1.1): Pi and OpenCode have no such answer.
-            raise Refused(W.ALL_COMMANDS_NOT_OFFERED.format(label=W.label(live.harness)), 400)
+        if decision == ALLOW_COMMANDS:
+            if live.harness == PI or live.harness not in (CLAUDE, CODEX, ANTIGRAVITY, OPENCODE, GROK):
+                # v1.417.0 (C1.1): Pi has no such answer.
+                raise Refused(W.ALL_COMMANDS_NOT_OFFERED.format(label=W.label(live.harness)), 400)
+            if live.harness in (ANTIGRAVITY, OPENCODE, GROK) and not (
+                ask.data.get("all_commands") or ask.event.get("kind") == "command"
+            ):
+                raise Refused(W.ALL_COMMANDS_NOT_OFFERED.format(label=W.label(live.harness)), 400)
         if decision == "allow_session" and not ask.can_session:
             raise Refused(f"{W.label(live.harness)} offers no session-wide allow for this one — allow it once.", 400)
         # Next leaps 11-b (D-11.2): a card that always asks (filed once only,
@@ -5229,7 +5608,42 @@ class HostedService:
             await driver.answer_here(ask, decision, message)
         if new_mode:
             await asyncio.to_thread(store.update, self.engine, sid, mode=new_mode)
-        return {"ok": True, "request_id": ask.id, "decision": decision}
+        resolved_asks = 0
+        if decision == ALLOW_COMMANDS and live.driver is not None:
+            is_helper = bool(getattr(row, "handed_from", "")) or live.is_helper
+            if is_helper:
+                live.is_helper = True
+            is_unattended = bool(live.turn and getattr(live.turn, "carry", None))
+            from ..phone.context import from_phone, signed_in_fresh
+
+            stale_phone = bool(from_phone() and not signed_in_fresh())
+            if not is_helper and not is_unattended and not stale_phone:
+                if live.harness in (ANTIGRAVITY, OPENCODE, GROK):
+                    live.allow_all_commands = True
+                if live.harness in (CLAUDE, ANTIGRAVITY, OPENCODE, GROK) and live.asks:
+                    resolved_asks = await self._drain_eligible_asks(
+                        live,
+                        mode="",
+                        allow_commands=True,
+                        actor="allow_commands",
+                        metric_actor="grant",
+                        folder=str(row.folder or live.folder or ""),
+                    )
+                    if resolved_asks > 0:
+                        self._emit(
+                            live,
+                            make(
+                                "notice",
+                                text=W.ALLOW_COMMANDS_DRAINED.format(
+                                    count=resolved_asks,
+                                    requests="command" if resolved_asks == 1 else "commands",
+                                ),
+                            ),
+                        )
+        out: dict[str, Any] = {"ok": True, "request_id": ask.id, "decision": decision}
+        if resolved_asks > 0:
+            out["resolved_asks"] = resolved_asks
+        return out
 
     async def interrupt(self, sid: str) -> dict[str, Any]:
         """Tell the harness to stop; answers within :data:`INTERRUPT_WAIT_S`

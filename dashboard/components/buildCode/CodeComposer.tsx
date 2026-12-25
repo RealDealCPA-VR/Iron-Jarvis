@@ -31,7 +31,12 @@ import {
 import { CommentChips, useCodeComments } from "@/components/harness/CommentChips";
 import { buildCodeCommentsKey } from "@/lib/codeComments";
 import { CommandRowBody } from "@/components/buildCode/CommandRowBody";
-import { mergeCommandsAndSkills, slashStatusWords, useToolCommands } from "@/components/buildCode/useToolCommands";
+import {
+  mergeCommandsAndSkills,
+  slashPoolForTrigger,
+  slashStatusWords,
+  useToolCommands,
+} from "@/components/buildCode/useToolCommands";
 import { ModeChip } from "@/components/buildCode/ModeChip";
 import { ModelPicker, type PickerChoice, type PickerControl, type PickerField } from "@/components/buildCode/ModelPicker";
 import { RemoteChip as RawRemoteChip } from "@/components/RemoteChip";
@@ -106,6 +111,7 @@ interface CodeComposerProps {
   switchedTools: boolean;
   accountName: string;
   accountNowTitle: string;
+  active?: boolean;
   asking: boolean;
   running: boolean;
   stopping: boolean;
@@ -151,6 +157,7 @@ export const CodeComposer = memo(
       switchedTools,
       accountName,
       accountNowTitle,
+      active = true,
       asking,
       running,
       stopping,
@@ -338,7 +345,7 @@ export const CodeComposer = memo(
 
     const menuRows: MenuRow[] = useMemo(() => {
       if (slash) {
-        const pool = slashTrigger === "$" ? commands.filter((c) => c.prefix === "$") : commands;
+        const pool = slashPoolForTrigger(commands, slashTrigger);
         return slashMenuRows(pool, slash.query, SLASH_ROWS).map((cmd) => ({ kind: "command", cmd }));
       }
       if (at) {
@@ -659,7 +666,7 @@ export const CodeComposer = memo(
               onOpen={onPickerOpen}
               shortcut
             />
-            <ModeChip tool={tool} value={sessionMode} onChange={onModeChange} />
+            <ModeChip tool={tool} value={sessionMode} active={active && !asking} onChange={onModeChange} />
             {/* Remote: asks for your OK also go to your phone (lib/remoteAsks). */}
             <RemoteChip testId="code-remote" />
             <span

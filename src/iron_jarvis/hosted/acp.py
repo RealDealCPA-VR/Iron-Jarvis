@@ -231,6 +231,35 @@ def _values(option: dict[str, Any]) -> list[str]:
     return [str(v.get("value")) for v in option.get("options") or [] if isinstance(v, dict) and v.get("value")]
 
 
+def _norm_ws(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _dedup_detail(detail: str, *, title: str = "", command: str = "") -> str:
+    """Drop a card detail that repeats its title or command line (e.g.
+    Antigravity's multiline command titles vs ``ev["command"]``)."""
+    nd = _norm_ws(detail)
+    if not nd:
+        return ""
+    nt = _norm_ws(title)
+    if nt and nd == nt:
+        return ""
+    nc = _norm_ws(command)
+    if nc:
+        if nd == nc:
+            return ""
+        if nd.startswith("Run ") and _norm_ws(nd[4:]) == nc:
+            return ""
+        if nc.startswith(nd) and len(nd) >= 24:
+            return ""
+        stripped = nd.rstrip("….")
+        if stripped.startswith("Run "):
+            stripped = stripped[4:].strip()
+        if len(stripped) >= 16 and nc.startswith(stripped):
+            return ""
+    return detail
+
+
 def _read_images(files: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
     """BLOCKING: pictures as ACP image blocks (bounded); other files listed."""
     images: list[dict[str, Any]] = []
@@ -303,6 +332,8 @@ class AcpDriver(Driver):
         self.options: list[dict[str, Any]] = []
         self.agent_capabilities: dict[str, Any] = {}
         self.session_capabilities: dict[str, Any] = {}
+        self.agent_info: dict[str, Any] = {}
+        self.agent_meta: dict[str, Any] = {}
         self.can_load = False
         self.takes_pictures = True
         #: v1.414.0: ACP ``mcpServers`` entries (Iron Jarvis's own tools for
@@ -412,6 +443,10 @@ class AcpDriver(Driver):
         caps = (got or {}).get("agentCapabilities") if isinstance(got, dict) else {}
         caps = caps if isinstance(caps, dict) else {}
         self.agent_capabilities = dict(caps)
+        info = (got or {}).get("agentInfo") if isinstance(got, dict) else None
+        self.agent_info = dict(info) if isinstance(info, dict) else {}
+        meta = (got or {}).get("_meta") if isinstance(got, dict) else None
+        self.agent_meta = dict(meta) if isinstance(meta, dict) else {}
         sess_caps = caps.get("sessionCapabilities") if isinstance(caps.get("sessionCapabilities"), dict) else {}
         self.session_capabilities = dict(sess_caps)
         self.can_load = bool(caps.get("loadSession"))
@@ -573,7 +608,14 @@ class AcpDriver(Driver):
         AskRefused, before anything is sent. Only an option the tool OFFERED
         for this very request is ever chosen."""
         offered = ask.data.get("options") or []
-        if decision == "allow_session":
+        if decision == "allow_commands":
+            if not ask.data.get("all_commands") or self.mode in ("full", "auto", "plan"):
+                raise AskRefused(W.ALL_COMMANDS_NOT_OFFERED.format(label=self.LABEL))
+            # In-memory session-wide command allow lives in Iron Jarvis
+            # (LiveSession.allow_all_commands): always answer the coding tool
+            # with one-shot allow_once so vendor config files are never mutated.
+            pick = next((o for o in offered if o.get("kind") == "allow_once"), None)
+        elif decision == "allow_session":
             pick = self.session_option(offered)
             if pick is None:
                 raise AskRefused(f"{self.LABEL} offers no session-wide allow for this one — allow it once.")
@@ -634,6 +676,11 @@ class AcpDriver(Driver):
         # writes the file itself and only tells an editor it did — measured).
         asyncio.ensure_future(self._respond(rid, error="Iron Jarvis does not handle this request"))
 
+    def extra_ask_fields(self, p: dict[str, Any]) -> tuple[str, str]:
+        """Optional ``(extra_detail, why)`` extracted from a subclass's
+        permission request payload (e.g. Antigravity's ``autoReview`` reason)."""
+        return "", ""
+
     def _ask(self, rid: Any, p: dict[str, Any]) -> None:
         tc = p.get("toolCall") if isinstance(p.get("toolCall"), dict) else {}
         options = [o for o in p.get("options") or [] if isinstance(o, dict) and o.get("optionId")]
@@ -651,13 +698,36 @@ class AcpDriver(Driver):
         if kind == "other" and tc.get("title"):
             title = one_line(tc.get("title"), 120)
         can_session = self.session_option(options) is not None
+        command = clip(args.get("command") or "", 2000) if kind == "command" else ""
+        detail = _dedup_detail(clip(tc.get("title") or "", DETAIL_CHARS), title=title, command=command)
+        extra_detail, extra_why = self.extra_ask_fields(p)
+        if extra_detail:
+            extra_clipped = clip(extra_detail, DETAIL_CHARS)
+            detail = f"{detail}\n\n{extra_clipped}" if detail else extra_clipped
+        all_commands = (
+            card == "command"
+            and self.harness in ("antigravity", "opencode", "grok")
+            and self.mode not in ("full", "auto", "plan")
+        )
         ask_id = new_ask_id()
         ev = make("approval", request_id=ask_id, kind=card, title=title,
-                  detail=clip(tc.get("title") or "", DETAIL_CHARS), can_session=can_session, tool=clip(name, 120))
+                  detail=detail, can_session=can_session, tool=clip(name, 120))
+        if extra_why:
+            ev["why"] = clip(extra_why, 400)
+        if all_commands:
+            ev["can_all_commands"] = True
         if kind == "command":
-            ev["command"] = clip(args.get("command") or "", 2000)
-        path = _path_of(args) or next(
-            (str(loc.get("path")) for loc in tc.get("locations") or [] if isinstance(loc, dict) and loc.get("path")), "")
+            ev["command"] = command
+        raw_paths: list[str] = []
+        p0 = str(_path_of(args) or "").strip()
+        if p0:
+            raw_paths.append(p0)
+        for loc in tc.get("locations") or []:
+            if isinstance(loc, dict) and loc.get("path"):
+                lp = str(loc.get("path")).strip()
+                if lp and lp not in raw_paths:
+                    raw_paths.append(lp)
+        path = raw_paths[0] if raw_paths else ""
         if path:
             ev["path"] = clip(path, 500)
         diff = content_diff(tc.get("content")) or (args_diff(name, args) if kind in ("edit", "write") else "")
@@ -665,7 +735,20 @@ class AcpDriver(Driver):
             ev["diff"] = clip(diff, DIFF_CHARS)
         if not can_session:
             ev["once_only"] = True
-        data = {"options": [{"optionId": o.get("optionId"), "kind": o.get("kind")} for o in options]}
+        data: dict[str, Any] = {
+            "options": [
+                {
+                    "optionId": o.get("optionId"),
+                    "kind": o.get("kind"),
+                    **({"persist": bool(o["persist"])} if "persist" in o else {}),
+                }
+                for o in options
+            ],
+        }
+        if raw_paths:
+            data["paths"] = raw_paths
+        if all_commands:
+            data["all_commands"] = True
         self.raise_ask(Ask(ask_id, "approval", name or "tool", rid, data, ev, ev["at"], can_session))
 
     def on_usage_update(self, u: dict[str, Any]) -> None:
