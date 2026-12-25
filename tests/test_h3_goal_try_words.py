@@ -375,6 +375,7 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("daemon/routes/ci_watch.py", "_wait_turn"): (_NOT_A_RUN,),
     ("daemon/routes/ci_watch.py", "run_review"): (_NOT_A_RUN,),
     ("daemon/routes/computeruse.py", "computeruse_runs"): (_NOT_A_RUN,),
+    ("daemon/routes/night.py", "settle_running"): (_NOT_A_RUN + " (TurnLog.task asyncio.Task)",),
     ("daemon/routes/sessions.py", "_open_session"): (_NOT_A_RUN,),
     ("daemon/routes/workflows.py", "create_template"): (_NOT_A_RUN,) * 2,
     ("daemon/routes/workflows.py", "update_template"): (_NOT_A_RUN,),
