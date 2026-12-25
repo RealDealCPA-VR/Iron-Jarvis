@@ -23,13 +23,15 @@ a fence mid-flight would leak half a tool call as user-visible text.
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import uuid
 from typing import Any, Iterable
 
 from ...core.jsonish import loads_object, unwrap_arguments
-from .base import LLMAdapter, LLMMessage, LLMResponse, ToolCall
+from ..local import is_local_provider
+from .base import LLMAdapter, LLMMessage, LLMResponse, ProviderError, ToolCall
 
 #: Above this many tools the rendered section switches from full JSON Schema
 #: blocks to compact typed parameter signatures (e.g.
@@ -69,6 +71,7 @@ _XML_TOOL_CALL_RE = re.compile(
     r"<\s*tool_call\s*>(.*?)<\s*/\s*tool_call\s*>",
     re.IGNORECASE | re.DOTALL,
 )
+_XML_TOOL_CALL_OPEN_RE = re.compile(r"<\s*tool_call\s*>", re.IGNORECASE)
 _XML_FUNCTION_RE = re.compile(
     r"<\s*function\s*=\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?\s*>(.*?)<\s*/\s*function\s*>",
     re.IGNORECASE | re.DOTALL,
@@ -632,8 +635,75 @@ def _strip_fences(raw: str, first: tuple[int, int]) -> str:
     return out.strip()
 
 
+def repair_args_schema_format(
+    tool_name: str = "",
+    input_schema: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a portable OpenAI ``response_format`` dict for JSON-constrained
+    local tool repair (automatically translated to native ``format`` by
+    :class:`~iron_jarvis.providers.adapters.ollama.OllamaAdapter`).
+
+    * With no ``input_schema`` (default): returns ``{"type": "json_object"}``
+      (Ollama translates this to ``format="json"``).
+    * With a non-empty JSON Schema ``input_schema`` (e.g. repairing a single
+      native tool call's malformed arguments): returns a portable
+      ``json_schema`` ``response_format`` dict (Ollama translates this to its
+      native schema ``format`` dict, and both adapters automatically downgrade
+      or strip on HTTP 400). Never mutates ``input_schema``.
+    """
+    if isinstance(input_schema, dict) and input_schema:
+        schema = dict(input_schema)
+        if "type" not in schema:
+            schema["type"] = "object"
+        safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", str(tool_name or "tool_args"))[:64].strip("_")
+        if not safe_name:
+            safe_name = "tool_args"
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": safe_name,
+                "strict": False,
+                "schema": schema,
+            },
+        }
+    return {"type": "json_object"}
+
+
+def _accepts_kw(fn: Any, kw: str) -> bool:
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+        return kw in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_local_adapter(inner: Any) -> bool:
+    """True when *inner* targets a local non-cloud model server."""
+    if inner is None:
+        return False
+    prov = str(getattr(inner, "provider", "") or "")
+    if not is_local_provider(prov):
+        return False
+    endpoint = str(getattr(inner, "_endpoint", "") or "")
+    if endpoint == "https://api.openai.com/v1/chat/completions":
+        return False
+    rb = getattr(inner, "_reply_budget", None)
+    if rb is not None and callable(getattr(rb, "facts", None)):
+        try:
+            facts = rb.facts(str(getattr(inner, "model", "") or "")) or {}
+            if isinstance(facts, dict) and facts.get("cloud"):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+    return True
+
+
 def _parse_reply(
-    text: str, known: set[str]
+    text: str, known: set[str], *, repair_round: bool = False
 ) -> tuple[list[ToolCall], str, str | None]:
     """Parse an inner reply against the prompted-tools contract.
 
@@ -664,18 +734,35 @@ def _parse_reply(
         )
         if xml_calls:
             return xml_calls, xml_cleaned, None
+        # Detect leaked / malformed <tool_call> markup outside fenced/inline
+        # code blocks so it enters repair instead of returning broken XML text.
+        masked = _mask_code_for_xml(raw)
+        if _XML_TOOL_CALL_OPEN_RE.search(masked):
+            return (
+                [],
+                raw,
+                "the <tool_call> block was malformed JSON or incomplete",
+            )
         # Bare-JSON fallback: models drop the fence but keep the shape. Only a
-        # top-level object with EXACTLY the contract keys counts — anything
-        # else is a plain answer that merely happens to be JSON. Zero-width/BOM
-        # tokenizer leakage is stripped first (str.strip() doesn't cover it).
+        # top-level object with EXACTLY the contract keys counts on round 0 —
+        # anything else is a plain answer that merely happens to be JSON.
+        # Zero-width/BOM tokenizer leakage is stripped first (str.strip()
+        # doesn't cover it).
         stripped = raw.strip().strip(_ZERO_WIDTH).strip()
         if stripped.startswith("{"):
             try:
                 obj = json.loads(stripped)
             except (TypeError, ValueError):
                 obj = loads_object(stripped)
-            if isinstance(obj, dict) and set(obj.keys()) == {"name", "arguments"}:
-                payload = obj
+            if isinstance(obj, dict):
+                if set(obj.keys()) == {"name", "arguments"}:
+                    payload = obj
+                elif repair_round:
+                    tc = _payload_to_call(
+                        obj, known, require_args_key=True, call_keys_only=True
+                    )
+                    if tc is not None:
+                        return [tc], "", None
         if not isinstance(payload, dict):
             return [], raw, None  # plain answer
     name = payload.get("name")
@@ -733,6 +820,7 @@ class PromptedToolsAdapter(LLMAdapter):
     def __init__(self, inner: LLMAdapter, *, max_repairs: int = MAX_REPAIRS) -> None:
         self.inner = inner
         self._max_repairs = max(0, int(max_repairs))
+        self._json_repair_rejected = False
 
     # The wrapper IS the inner model as far as routing identity goes — the
     # router's per-provider health/dedup/events key off these two fields.
@@ -765,21 +853,34 @@ class PromptedToolsAdapter(LLMAdapter):
         messages: list[LLMMessage],
         tools: list[dict[str, Any]],
         # Guided-decoding knobs (v1.203.0): accepted so callers can pass them
-        # uniformly across adapters; IGNORED here — this wrapper speaks its own
-        # prompted-tool text protocol, and forwarding a response_format to the
-        # inner text-only completer would fight that scaffold. Not forwarded
-        # this wave.
+        # uniformly across adapters; on round 0 IGNORED here so the prompted
+        # text protocol stays untouched. On local repair rounds (round_no > 0),
+        # JSON-constrained output (response_format={"type": "json_object"} /
+        # Ollama format="json") is requested with automatic 400 fallback.
         response_format: dict | None = None,
         tool_choice: str | dict | None = None,
         extra_body: dict | None = None,
         reasoning: str = "",
+        think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> LLMResponse:
+        inner_complete = self.inner.complete
+        fwd_kw: dict[str, Any] = {}
+        if reasoning:
+            fwd_kw["reasoning"] = reasoning
+        if think is not None and _accepts_kw(inner_complete, "think"):
+            fwd_kw["think"] = think
+        if sampling is not None and _accepts_kw(inner_complete, "sampling"):
+            fwd_kw["sampling"] = sampling
+        if slot_id is not None and _accepts_kw(inner_complete, "slot_id"):
+            fwd_kw["slot_id"] = slot_id
+
         if not tools:
             # No tools in play → the wrapper is invisible (system untouched,
             # transcript untouched). Keeps the no-tools path byte-identical.
-            return await self.inner.complete(
-                system=system, messages=messages, tools=tools,
-                **({"reasoning": reasoning} if reasoning else {}),
+            return await inner_complete(
+                system=system, messages=messages, tools=tools, **fwd_kw,
             )
 
         section = render_tools_section(tools)
@@ -787,21 +888,43 @@ class PromptedToolsAdapter(LLMAdapter):
         known = {n for n in (_spec_fields(t)[0] for t in tools) if n}
         convo = convert_tool_turns(messages)
         usage = {"input_tokens": 0, "output_tokens": 0}
+        can_json_repair = _is_local_adapter(self.inner) and _accepts_kw(
+            inner_complete, "response_format"
+        )
 
         resp: LLMResponse | None = None
         for round_no in range(self._max_repairs + 1):
             # Inner gets tools=[] — it is a text-only completer; the tools live
             # in the system section above.
-            resp = await self.inner.complete(
-                system=scaffold_system, messages=convo, tools=[],
-                **({"reasoning": reasoning} if reasoning else {}),
+            call_kw = dict(fwd_kw)
+            use_json_rf = (
+                round_no > 0 and can_json_repair and not self._json_repair_rejected
             )
+            if use_json_rf:
+                call_kw["response_format"] = repair_args_schema_format()
+            try:
+                resp = await inner_complete(
+                    system=scaffold_system, messages=convo, tools=[], **call_kw,
+                )
+            except ProviderError as exc:
+                if use_json_rf and exc.status_code == 400:
+                    # Server rejected JSON-constrained repair -> fall back
+                    # cleanly to unconstrained repair on the same round.
+                    self._json_repair_rejected = True
+                    call_kw.pop("response_format", None)
+                    resp = await inner_complete(
+                        system=scaffold_system, messages=convo, tools=[], **call_kw,
+                    )
+                else:
+                    raise
             for k in usage:
                 try:
                     usage[k] += int((resp.usage or {}).get(k, 0))
                 except (TypeError, ValueError):
                     pass
-            calls, cleaned, error = _parse_reply(resp.text, known)
+            calls, cleaned, error = _parse_reply(
+                resp.text, known, repair_round=(round_no > 0)
+            )
             # Release 9: a reply that needed a repair round was not usable the
             # first time (router._note_form records it per model).
             if calls:
@@ -825,20 +948,27 @@ class PromptedToolsAdapter(LLMAdapter):
                 break
             # REPAIR: feed the raw reply + the precise error back and re-ask.
             # New list — the caller's message objects are never mutated.
+            next_json = can_json_repair and not self._json_repair_rejected
+            if next_json:
+                repair_msg = (
+                    f"Your tool call was invalid: {error}.\n"
+                    "Reply with ONLY a valid JSON object matching:\n"
+                    '{"name": "<tool name>", "arguments": { ... }}\n'
+                    "using one of the available tools."
+                )
+            else:
+                repair_msg = (
+                    f"Your tool call was invalid: {error}.\n"
+                    "To call a tool, reply with ONLY a fenced block:\n"
+                    "```tool_call\n"
+                    '{"name": "<tool name>", "arguments": { ... }}\n'
+                    "```\n"
+                    "using one of the available tools — or answer in plain "
+                    "text with no tool_call block."
+                )
             convo = convo + [
                 LLMMessage(role="assistant", content=resp.text),
-                LLMMessage(
-                    role="user",
-                    content=(
-                        f"Your tool call was invalid: {error}.\n"
-                        "To call a tool, reply with ONLY a fenced block:\n"
-                        "```tool_call\n"
-                        '{"name": "<tool name>", "arguments": { ... }}\n'
-                        "```\n"
-                        "using one of the available tools — or answer in plain "
-                        "text with no tool_call block."
-                    ),
-                ),
+                LLMMessage(role="user", content=repair_msg),
             ]
         # Repairs exhausted: honest degradation — the model's own words, as a
         # plain answer. Never fabricate a call it didn't manage to make.

@@ -1611,11 +1611,16 @@ class TestPhase2ReviewerMustFixes:
     def test_mf2_cold_ollama_show_131k_bounded_by_requested_num_ctx_without_recursion(self):
         from iron_jarvis.daemon import chat_turn as CT
         from iron_jarvis.fleet.models import FleetNode, ModelEntry, NodeSnapshot
-        from iron_jarvis.providers.adapters.ollama import DEFAULT_OLLAMA_NUM_CTX, OllamaAdapter
+        from iron_jarvis.providers.adapters.ollama import (
+            AUTO_MEDIUM_OLLAMA_NUM_CTX,
+            OllamaAdapter,
+        )
         from iron_jarvis.providers.reply_budget import ReplyBudget
 
         # Simulate a cold Ollama model whose /api/show reports 131_072 max_model_len
-        # while OllamaAdapter will request options.num_ctx = 32_768.
+        # while OllamaAdapter will request options.num_ctx = AUTO_MEDIUM_OLLAMA_NUM_CTX (65_536;
+        # v1.804.0 scales cold 128K models to 64K instead of hard-clamping at 32K, still strictly
+        # below /api/show's 131_072 so the planner-bound invariant stays falsifiable).
         node = FleetNode(id="ollama", label="Ollama", kind="ollama", base_url="http://127.0.0.1:11434", default_model="qwen3:32b")
         snap = NodeSnapshot(
             node=node, status="online",
@@ -1645,12 +1650,12 @@ class TestPhase2ReviewerMustFixes:
         )
         holder["d"] = fake_d
 
-        assert ad.requested_num_ctx() == DEFAULT_OLLAMA_NUM_CTX
-        # Both _context_window and _local_effective_window MUST be bounded to 32_768 (never 131_072)!
-        assert CT._context_window(fake_d, "ollama", "qwen3:32b") == DEFAULT_OLLAMA_NUM_CTX
-        assert CT._local_effective_window(fake_d, "ollama", "qwen3:32b") == DEFAULT_OLLAMA_NUM_CTX
+        assert ad.requested_num_ctx() == AUTO_MEDIUM_OLLAMA_NUM_CTX
+        # Both _context_window and _local_effective_window MUST be bounded to requested_num_ctx (never 131_072)!
+        assert CT._context_window(fake_d, "ollama", "qwen3:32b") == AUTO_MEDIUM_OLLAMA_NUM_CTX
+        assert CT._local_effective_window(fake_d, "ollama", "qwen3:32b") == AUTO_MEDIUM_OLLAMA_NUM_CTX
 
-        # Explicit pin or measured envelope at 131_072 MUST NOT be clamped down to 32_768!
+        # Explicit pin or measured envelope at 131_072 MUST NOT be clamped down!
         assert ad.requested_num_ctx(facts={"window": 131_072, "window_source": "pin"}) == 131_072
         assert ad.requested_num_ctx(facts={"window": 131_072, "window_source": "measured"}) == 131_072
 

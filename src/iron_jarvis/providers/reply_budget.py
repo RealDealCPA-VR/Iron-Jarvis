@@ -304,6 +304,79 @@ _LEARNED: dict[tuple[str, str], dict[str, Any]] = {}
 #: server named in a refusal the adapter's retry answered reaches the PLANNER
 #: too, not only the next ask.
 _CONTEXT_BY_PROVIDER: dict[tuple[str, str], int] = {}
+#: ``(normalized_root, model) -> (vram_spilled, vram_ratio)`` recorded by real
+#: Ollama ``/api/ps`` probes (or callers). Bounded and cleared by
+#: :func:`forget_learned`.
+_VRAM_TELEMETRY: dict[tuple[str, str], tuple[bool, float | None]] = {}
+_VRAM_TELEMETRY_MAX = 256
+
+
+def _norm_root(endpoint: str) -> str:
+    u = str(endpoint or "").strip().rstrip("/")
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/api/chat", "/v1"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)].rstrip("/")
+            break
+    return u.lower()
+
+
+def vram_spill_from(
+    size_bytes: int | None, vram_bytes: int | None
+) -> tuple[bool, float | None]:
+    """Compute ``(vram_spilled, vram_ratio)`` from reported ``size`` and
+    ``size_vram`` byte counts. Returns ``(False, None)`` when either value is
+    missing/invalid (honesty: never fabricates 0.0). Never raises."""
+    if isinstance(size_bytes, bool) or isinstance(vram_bytes, bool):
+        return False, None
+    try:
+        sb = int(size_bytes) if size_bytes is not None else None
+        vb = int(vram_bytes) if vram_bytes is not None else None
+    except (TypeError, ValueError):
+        return False, None
+    if sb is None or vb is None or sb <= 0 or vb < 0:
+        return False, None
+    ratio = round(min(1.0, max(0.0, vb / sb)), 4)
+    return (vb < sb), ratio
+
+
+def record_vram_telemetry(
+    endpoint: str,
+    model: str,
+    size_bytes: int | None,
+    vram_bytes: int | None,
+) -> tuple[bool, float | None]:
+    """Record ``(vram_spilled, vram_ratio)`` for ``(endpoint, model)`` from
+    ``/api/ps`` telemetry. No-op when counts are incomplete. Never raises."""
+    spilled, ratio = vram_spill_from(size_bytes, vram_bytes)
+    root = _norm_root(endpoint)
+    mid = str(model or "").strip()
+    if ratio is not None and root and mid:
+        with _LOCK:
+            if len(_VRAM_TELEMETRY) >= _VRAM_TELEMETRY_MAX:
+                _VRAM_TELEMETRY.clear()
+            _VRAM_TELEMETRY[(root, mid)] = (spilled, ratio)
+    return spilled, ratio
+
+
+def vram_telemetry(endpoint: str, model: str) -> tuple[bool, float | None] | None:
+    """Look up recorded ``(vram_spilled, vram_ratio)`` for ``(endpoint, model)``
+    (matching Ollama's implicit ``:latest`` suffix), or ``None`` when none was
+    recorded. Never raises."""
+    root = _norm_root(endpoint)
+    mid = str(model or "").strip()
+    if not root or not mid:
+        return None
+    candidates = [mid]
+    if mid.endswith(":latest"):
+        candidates.append(mid[: -len(":latest")])
+    else:
+        candidates.append(f"{mid}:latest")
+    with _LOCK:
+        for name in candidates:
+            hit = _VRAM_TELEMETRY.get((root, name))
+            if hit is not None:
+                return hit
+    return None
 
 
 def learned(endpoint: str, model: str) -> dict[str, Any]:
@@ -340,10 +413,11 @@ def _learn_context_for(provider: str, model: str, window: int) -> None:
 
 
 def forget_learned() -> None:
-    """Test seam: forget every server-taught limit."""
+    """Test seam: forget every server-taught limit and recorded VRAM telemetry."""
     with _LOCK:
         _LEARNED.clear()
         _CONTEXT_BY_PROVIDER.clear()
+        _VRAM_TELEMETRY.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -457,13 +531,48 @@ class ReplyBudget:
 
     # -- facts ------------------------------------------------------------
     def facts(self, model: str) -> dict[str, Any]:
-        if self._facts is None:
+        got: dict[str, Any] = {}
+        if self._facts is not None:
+            try:
+                raw = self._facts(self.provider, str(model or ""))
+                if isinstance(raw, dict):
+                    got = raw
+            except Exception:  # noqa: BLE001 — nothing known, never a crash
+                got = {}
+        rec = vram_telemetry(self.endpoint, model)
+        if not got:
+            if rec is not None:
+                return {"vram_spilled": rec[0], "vram_ratio": rec[1]}
             return {}
-        try:
-            got = self._facts(self.provider, str(model or ""))
-        except Exception:  # noqa: BLE001 — nothing known, never a crash
-            return {}
-        return got if isinstance(got, dict) else {}
+        out = dict(got)
+        has_spilled = isinstance(out.get("vram_spilled"), bool)
+        has_ratio = "vram_ratio" in out and (
+            out["vram_ratio"] is None
+            or (
+                isinstance(out["vram_ratio"], (int, float))
+                and not isinstance(out["vram_ratio"], bool)
+            )
+        )
+        if not (has_spilled and has_ratio):
+            size_b = out.get("size_bytes", out.get("size"))
+            vram_b = out.get("vram_bytes", out.get("size_vram"))
+            spilled, ratio = vram_spill_from(size_b, vram_b)
+            if ratio is not None:
+                if not has_spilled:
+                    out["vram_spilled"] = spilled
+                if not has_ratio:
+                    out["vram_ratio"] = ratio
+            elif rec is not None:
+                if not has_spilled:
+                    out["vram_spilled"] = rec[0]
+                if not has_ratio:
+                    out["vram_ratio"] = rec[1]
+            else:
+                if not has_spilled:
+                    out["vram_spilled"] = False
+                if not has_ratio:
+                    out["vram_ratio"] = None
+        return out
 
     def cap(self, model: str, facts: "dict[str, Any] | None" = None, *, stream: bool = True) -> int:
         """The most one reply asks for; a NOT-streamed request at most

@@ -47,12 +47,48 @@ from typing import Any, Iterable
 from .probes import normalize_root
 
 
+def vram_spill_telemetry(
+    size_bytes: int | None, vram_bytes: int | None
+) -> tuple[bool, float | None]:
+    """Derive ``(vram_spilled, vram_ratio)`` from reported ``size`` and
+    ``size_vram`` byte counts (e.g. Ollama ``/api/ps``).
+
+    Honesty invariant: when either count is absent/unreadable (or
+    ``size_bytes <= 0``), returns ``(False, None)`` — never a fabricated 0.0.
+    When both are valid, ``vram_spilled`` is ``True`` iff
+    ``vram_bytes < size_bytes`` (CPU/system-RAM spill), and ``vram_ratio`` is
+    clamped to ``[0.0, 1.0]``. Never raises."""
+    if isinstance(size_bytes, bool) or isinstance(vram_bytes, bool):
+        return False, None
+    try:
+        sb = int(size_bytes) if size_bytes is not None else None
+        vb = int(vram_bytes) if vram_bytes is not None else None
+    except (TypeError, ValueError):
+        return False, None
+    if sb is None or vb is None or sb <= 0 or vb < 0:
+        return False, None
+    ratio = round(min(1.0, max(0.0, vb / sb)), 4)
+    return (vb < sb), ratio
+
+
 def _window_of(entry: Any) -> int | None:
-    """The server's reported window on one :class:`ModelEntry`, or ``None``."""
-    for field in ("max_model_len", "context_length"):
-        n = getattr(entry, field, None)
-        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
-            return n
+    """The server's reported window on one :class:`ModelEntry`, or ``None``.
+
+    When a server explicitly reports a loaded runner's live ``context_length``
+    (e.g. Ollama ``/api/ps`` or LM Studio loaded instance), honor that live
+    allocation before a larger theoretical ``max_model_len`` so callers never
+    overflow the loaded KV cache."""
+    loaded = getattr(entry, "loaded", None)
+    ctx = getattr(entry, "context_length", None)
+    mml = getattr(entry, "max_model_len", None)
+    ctx_ok = isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0
+    mml_ok = isinstance(mml, int) and not isinstance(mml, bool) and mml > 0
+    if loaded is True and ctx_ok:
+        return ctx
+    if mml_ok:
+        return mml
+    if ctx_ok:
+        return ctx
     return None
 
 
@@ -158,12 +194,20 @@ def probed_window(registry: Any, sampler: Any, provider: str, model: str) -> int
         return None
 
 
-def probed_entry_details(registry: Any, sampler: Any, provider: str, model: str) -> dict[str, int | None]:
+def probed_entry_details(registry: Any, sampler: Any, provider: str, model: str) -> dict[str, Any]:
     """Cached probe details for ``(provider, model)``: ``loaded_ctx`` (active
-    ``context_length`` when loaded, e.g. Ollama ``/api/ps``) and
-    ``max_model_len`` (probed model max, e.g. Ollama ``/api/show`` or vLLM).
-    Pure cached read; never a request; never raises."""
-    out: dict[str, int | None] = {"loaded_ctx": None, "max_model_len": None}
+    ``context_length`` when loaded, e.g. Ollama ``/api/ps``),
+    ``max_model_len`` (probed model max, e.g. Ollama ``/api/show`` or vLLM),
+    and VRAM-spill telemetry (``size_bytes``, ``vram_bytes``, ``vram_spilled``,
+    ``vram_ratio``). Pure cached read; never a request; never raises."""
+    out: dict[str, Any] = {
+        "loaded_ctx": None,
+        "max_model_len": None,
+        "size_bytes": None,
+        "vram_bytes": None,
+        "vram_spilled": False,
+        "vram_ratio": None,
+    }
     try:
         if registry is None or sampler is None:
             return out
@@ -190,6 +234,29 @@ def probed_entry_details(registry: Any, sampler: Any, provider: str, model: str)
         mml = getattr(entry, "max_model_len", None)
         if isinstance(mml, int) and not isinstance(mml, bool) and mml > 0:
             out["max_model_len"] = mml
+        sb = getattr(entry, "size_bytes", None)
+        vb = getattr(entry, "vram_bytes", None)
+        if isinstance(sb, int) and not isinstance(sb, bool) and sb > 0:
+            out["size_bytes"] = sb
+        if isinstance(vb, int) and not isinstance(vb, bool) and vb >= 0:
+            out["vram_bytes"] = vb
+        stored_ratio = getattr(entry, "vram_ratio", None)
+        stored_spilled = getattr(entry, "vram_spilled", None)
+        if (
+            isinstance(stored_ratio, (int, float))
+            and not isinstance(stored_ratio, bool)
+            and 0.0 <= float(stored_ratio) <= 1.0
+        ):
+            out["vram_ratio"] = round(float(stored_ratio), 4)
+            out["vram_spilled"] = (
+                bool(stored_spilled)
+                if isinstance(stored_spilled, bool)
+                else float(stored_ratio) < 1.0
+            )
+        else:
+            spilled, ratio = vram_spill_telemetry(out["size_bytes"], out["vram_bytes"])
+            out["vram_spilled"] = spilled
+            out["vram_ratio"] = ratio
     except Exception:  # noqa: BLE001
         pass
     return out
@@ -244,4 +311,4 @@ def probed_loaded(registry: Any, sampler: Any, provider: str, model: str) -> boo
         return None
 
 
-__all__ = ["probed_window", "probed_entry_details", "probed_loaded"]
+__all__ = ["probed_window", "probed_entry_details", "probed_loaded", "vram_spill_telemetry"]
