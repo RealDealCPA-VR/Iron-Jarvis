@@ -123,6 +123,8 @@ def _check_python_ruff(path: Path) -> str | None:
     or unparseable so callers emit exact :data:`PARSES` and never fail a write.
     BLOCKING — call from a worker thread.
     """
+    if not path.is_file():
+        return None
     ruff = shutil.which("ruff")
     if not ruff:
         return None
@@ -139,6 +141,7 @@ def _check_python_ruff(path: Path) -> str | None:
                 "--output-format",
                 "concise",
                 "--no-fix",
+                "--",
                 str(path),
             ],
             timeout=RUFF_TIMEOUT_S,

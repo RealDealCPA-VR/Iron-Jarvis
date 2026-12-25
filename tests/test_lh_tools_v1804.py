@@ -186,6 +186,54 @@ class TestWindowTieredLocalProfile:
         assert "file_outline" not in cloud.gate
         assert "symbol_info" not in cloud.gate
 
+    def test_model_specs_include_hashline_covers_qwen_and_claude_dialects_without_mutating(self):
+        from iron_jarvis.harness.dialects import DIALECTS
+        from iron_jarvis.harness.mode import CODING_TOOLS, model_specs, plan_tools
+        from iron_jarvis.tools.builtins import EditFileTool, ReadFileTool
+        from iron_jarvis.harness.tools import MultiEditTool
+
+        class _SpecReg(_FakeReg):
+            def specs(self, names, **kw):
+                real = {
+                    "read_file": ReadFileTool().spec(),
+                    "edit_file": EditFileTool().spec(),
+                    "multi_edit": MultiEditTool().spec(),
+                }
+                return [real[n] for n in names if n in real]
+
+        reg = _SpecReg(list(CODING_TOOLS) + ["file_outline", "symbol_info"])
+        perms = _FakePerms({"shell"})
+
+        # Qwen dialect (e.g. qwen3-coder)
+        qwen_plan = plan_tools(
+            reg, perms, DIALECTS["qwen"], family="qwen", stream=True,
+            provider="ollama", window=131_072,
+        )
+        q_off = {s["name"]: s for s in model_specs(reg, qwen_plan, include_hashline=False)}
+        q_on = {s["name"]: s for s in model_specs(reg, qwen_plan, include_hashline=True)}
+        assert "hashed" not in q_off["read_file"]["input_schema"]["properties"]
+        assert "start_ref" not in q_off["edit"]["input_schema"]["properties"]
+        assert "hashed" in q_on["read_file"]["input_schema"]["properties"]
+        assert {"start_ref", "end_ref"} <= set(q_on["edit"]["input_schema"]["properties"])
+        # Underlying dialect schemas remain unmutated.
+        assert "hashed" not in DIALECTS["qwen"].lookup("read_file").input_schema["properties"]
+        assert "start_ref" not in DIALECTS["qwen"].lookup("edit").input_schema["properties"]
+
+        # Claude dialect (e.g. deepseek)
+        claude_plan = plan_tools(
+            reg, perms, DIALECTS["claude"], family="deepseek", stream=True,
+            provider="ollama", window=131_072,
+        )
+        c_off = {s["name"]: s for s in model_specs(reg, claude_plan, include_hashline=False)}
+        c_on = {s["name"]: s for s in model_specs(reg, claude_plan, include_hashline=True)}
+        assert "hashed" not in c_off["Read"]["input_schema"]["properties"]
+        assert "start_ref" not in c_off["Edit"]["input_schema"]["properties"]
+        assert "hashed" in c_on["Read"]["input_schema"]["properties"]
+        assert {"start_ref", "end_ref"} <= set(c_on["Edit"]["input_schema"]["properties"])
+        assert {"start_ref", "end_ref"} <= set(c_on["MultiEdit"]["input_schema"]["properties"]["edits"]["items"]["properties"])
+        assert "hashed" not in DIALECTS["claude"].lookup("Read").input_schema["properties"]
+        assert "start_ref" not in DIALECTS["claude"].lookup("Edit").input_schema["properties"]
+
 
 # =========================================================================== #
 # Deliverable 2: Fast AST + ripgrep Symbol Navigation
@@ -334,8 +382,51 @@ class TestSymbolNavigation:
         argv = captured_argv[0]
         assert "--json" in argv and "-F" in argv and "-w" in argv
         assert "-L" not in argv and "--follow" not in argv
-        assert any("node_modules" in a for a in argv)
+        # Positive extension globs MUST precede negative exclusions (including nested **/node_modules/**).
+        glob_vals = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "--glob"]
+        pos_idxs = [i for i, g in enumerate(glob_vals) if not g.startswith("!")]
+        neg_idxs = [i for i, g in enumerate(glob_vals) if g.startswith("!")]
+        assert pos_idxs and neg_idxs and max(pos_idxs) < min(neg_idxs), glob_vals
+        assert "**/node_modules/**" in [g.lstrip("!") for g in glob_vals]
+        assert "**/.venv/**" in [g.lstrip("!") for g in glob_vals]
         assert len(r_rg.definitions) == 1 and len(r_rg.references) == 1
+
+    def test_symbol_nested_class_js_owner_and_deadline_cutoff(self, tmp_path: Path, monkeypatch):
+        from iron_jarvis.harness import symbols as SYM
+
+        monkeypatch.setattr(SYM, "_rg_binary", lambda: None)
+        (tmp_path / "nested.py").write_text(
+            "class Outer:\n"
+            "    class Inner:\n"
+            '        """Nested class."""\n'
+            "        pass\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "mod.ts").write_text(
+            "export function run() { return 1 }\n"
+            "export class Worker {\n"
+            "  run() { return 2 }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Nested Python class `Outer.Inner`.
+        r_nested = SYM.lookup_symbol(tmp_path, "Outer.Inner")
+        assert len(r_nested.definitions) == 1
+        assert r_nested.definitions[0].name == "Outer.Inner"
+        assert r_nested.definitions[0].kind == "class"
+
+        # JS/TS dotted `Worker.run` ignores top-level `export function run()` and keeps method `run()`.
+        r_js = SYM.lookup_symbol(tmp_path, "Worker.run")
+        assert len(r_js.definitions) == 1
+        assert r_js.definitions[0].kind == "method"
+        assert r_js.definitions[0].line == 3
+
+        # Deadline cutoff via injected monotonic clock (zero bare sleep!).
+        ticks = iter([100.0, 100.0, 101.0, 101.0, 101.0])
+        monkeypatch.setattr(SYM.time, "monotonic", lambda: next(ticks, 101.0))
+        r_cut = SYM.lookup_symbol(tmp_path, "Outer", deadline_s=0.1)
+        assert r_cut.truncated is True and r_cut.reason == "deadline"
 
     def test_symbol_info_tool_confinement_off_loop_own_source_and_registration(self, tmp_path: Path, monkeypatch):
         from iron_jarvis.harness import parity
@@ -395,11 +486,14 @@ class TestSymbolNavigation:
         res_bad = asyncio.run(tool.execute({"symbol": "foo; rm -rf /"}, _ctx(ws, "build:s1")))
         assert res_bad.ok is False and "invalid `symbol`" in (res_bad.error or "")
 
-        # Symlink escaping workspace is never searched.
+        # Symlink escaping workspace is never searched (neither in walk nor when passed directly as path).
         if has_symlink:
             res_sym = asyncio.run(tool.execute({"symbol": "secret_fn"}, _ctx(ws, "build:s1")))
             assert res_sym.ok is True
             assert res_sym.data["definitions"] == 0 and res_sym.data["references"] == 0
+
+            res_direct = asyncio.run(tool.execute({"symbol": "secret_fn", "path": "escape.py"}, _ctx(ws, "build:s1")))
+            assert res_direct.ok is False
 
 
 # =========================================================================== #
@@ -442,6 +536,70 @@ class TestHashlineEdits:
             f"     2:{line_hash('beta = 2')}\tbeta = 2",
             f"     3:{line_hash('gamma = 3')}\tgamma = 3",
         ]
+
+    def test_read_file_hashed_roundtrips_with_edit_on_utf8_bom_and_long_lines(self, tmp_path: Path):
+        from iron_jarvis.harness.textedit import line_hash
+        from iron_jarvis.tools.builtins import EditFileTool, ReadFileTool
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        ctx = _ctx(ws, "build:hbom", home=tmp_path / "home")
+        reader = ReadFileTool()
+        editor = EditFileTool()
+
+        # 1. UTF-8 BOM on line 1: ReadFileTool(hashed=True) ref MUST match EditFileTool!
+        bom_file = ws / "bom.py"
+        bom_file.write_bytes(b"\xef\xbb\xbfdef calc(x):\r\n    return x + 1\r\n")
+        r_bom = asyncio.run(reader.execute({"path": "bom.py", "hashed": True}, ctx))
+        assert r_bom.ok
+        first_line_out = r_bom.output.splitlines()[0]
+        ref1 = first_line_out.split("\t", 1)[0].strip()
+        assert ref1 == f"1:{line_hash('def calc(x):')}"
+        e_bom = asyncio.run(
+            editor.execute({"path": "bom.py", "start_ref": ref1, "new": "def compute(x):"}, ctx)
+        )
+        assert e_bom.ok is True, e_bom.error
+        assert bom_file.read_bytes() == b"\xef\xbb\xbfdef compute(x):\r\n    return x + 1\r\n"
+
+        # 2. Line > READ_LINE_MAX (2,100 chars): hash MUST come from untruncated line so EditFileTool accepts it!
+        long_file = ws / "long.py"
+        long_line = "DATA = '" + ("x" * 2100) + "'"
+        long_file.write_text(long_line + "\nend = 1\n", encoding="utf-8")
+        r_long = asyncio.run(reader.execute({"path": "long.py", "hashed": True}, ctx))
+        assert r_long.ok and "[line cut:" in r_long.output
+        long_ref = r_long.output.splitlines()[0].split("\t", 1)[0].strip()
+        assert long_ref == f"1:{line_hash(long_line)}"
+        e_long = asyncio.run(
+            editor.execute({"path": "long.py", "start_ref": long_ref, "new": "DATA = 'short'"}, ctx)
+        )
+        assert e_long.ok is True, e_long.error
+        assert long_file.read_text(encoding="utf-8") == "DATA = 'short'\nend = 1\n"
+
+    def test_hashline_edge_cases_delete_blank_line_and_refusals(self):
+        from iron_jarvis.harness.textedit import EditError, apply_hashline_edit, line_hash
+
+        src = "a = 1\nb = 2\nc = 3\n"
+        ha, hb, hc = line_hash("a = 1"), line_hash("b = 2"), line_hash("c = 3")
+
+        # 1. Explicit start_ref == end_ref replaces single line.
+        out_eq, f, l = apply_hashline_edit(src, f"2:{hb}", f"2:{hb}", "b = 20")
+        assert (f, l) == (2, 2) and out_eq == "a = 1\nb = 20\nc = 3\n"
+
+        # 2. new="" deletes the line; new="\n" replaces with ONE blank line (NOT deletion!).
+        out_del, _, _ = apply_hashline_edit(src, f"2:{hb}", "", "")
+        assert out_del == "a = 1\nc = 3\n"
+        out_blank, _, _ = apply_hashline_edit(src, f"2:{hb}", "", "\n")
+        assert out_blank == "a = 1\n\nc = 3\n"
+
+        # 3. Invalid refs: end_ref < start_ref, out-of-range, invalid hex, line 0.
+        with pytest.raises(EditError, match="is before"):
+            apply_hashline_edit(src, f"3:{hc}", f"1:{ha}", "x")
+        with pytest.raises(EditError, match="out of range"):
+            apply_hashline_edit(src, f"9:{ha}", "", "x")
+        with pytest.raises(EditError, match="must look like"):
+            apply_hashline_edit(src, "2:zz", "", "x")
+        with pytest.raises(EditError, match="at least 1"):
+            apply_hashline_edit(src, "0:ab", "", "x")
 
     def test_hashline_edit_preserves_bom_crlf_indentation_undo_and_refuses_stale(self, tmp_path: Path):
         from iron_jarvis.harness.textedit import line_hash
@@ -596,6 +754,16 @@ class TestSemanticVerify:
         msg = V.check_file(dup)
         assert msg is not None and "duplicate dict key 'a'" in msg and "line 1" in msg
 
+        # Zero false positives: different types ({1: 'a', '1': 'b'}, {1: 'a', True: 'b'}) and **unpack (None key).
+        for snippet in (
+            "x = {1: 'a', '1': 'b'}\n",
+            "x = {1: 'a', True: 'b'}\n",
+            "d1, d2 = {}, {}\nx = {**d1, **d2}\n",
+        ):
+            p = tmp_path / "fp_safe.py"
+            p.write_text(snippet, encoding="utf-8")
+            assert V.check_file(p) == V.PARSES, snippet
+
     def test_semantic_ruff_diagnostics_timeout_missing_and_build_edit_wiring(self, tmp_path: Path, monkeypatch):
         from iron_jarvis.harness import verify as V
         from iron_jarvis.tools.builtins import EditFileTool
@@ -634,7 +802,20 @@ class TestSemanticVerify:
         assert argv[0] == "/usr/bin/ruff"
         assert "--no-cache" in argv and "--select" in argv and "F,E9" in argv
         assert "--output-format" in argv and "concise" in argv and "--no-fix" in argv
+        # `--` separator MUST precede path so `-dash.py` cannot be parsed as a ruff flag!
+        assert argv[-2] == "--" and argv[-1] == str(py_file)
         assert timeout == pytest.approx(V.RUFF_TIMEOUT_S)
+
+        # 2b. Leading-dash filename passes `--` before path; nonexistent ghost path with source skips ruff cleanly.
+        dash_file = tmp_path / "-dash.py"
+        dash_file.write_text("def g():\n    return missing_var\n", encoding="utf-8")
+        dash_diag = V.check_file(dash_file, semantic=True)
+        assert dash_diag is not None and "F821" in dash_diag
+        assert captured[-1][0][-2:] == ["--", str(dash_file)]
+
+        ghost_calls_before = len(captured)
+        assert V.check_file(tmp_path / "ghost_does_not_exist.py", source="x = 1\n", semantic=True) == V.PARSES
+        assert len(captured) == ghost_calls_before
 
         # 3. Timed-out ruff -> returns exact PARSES (never blocks or fails write).
         monkeypatch.setattr(
@@ -799,6 +980,73 @@ class TestDistillAndRelatedFiles:
         b_out, b_did = distill_command_output("pnpm build", build_raw, exit_code=1, max_chars=1500)
         assert b_did is True and "Failed to compile." in b_out and "Type error:" in b_out
 
+    def test_distill_pyright_ruff_default_windows_pytest_q_ansi_binary_and_tight_budget(self):
+        from iron_jarvis.harness.distill import distill_command_output
+
+        # 1. pyright (`file.py:12:5 - error: ...`)
+        pyright_raw = (
+            "\n".join(
+                f"  src/mod_{i}.py:{i + 1}:5 - error: Type 'str' is not assignable to 'int' (reportAssignmentType)"
+                for i in range(70)
+            )
+            + "\n70 errors, 0 warnings, 0 informations\n"
+        )
+        p_out, p_did = distill_command_output("pyright", pyright_raw, exit_code=1, max_chars=2500)
+        assert p_did is True and "src/mod_0.py:1:5 - error:" in p_out and "70 errors, 0 warnings" in p_out
+
+        # 2. Default ruff full format (`F821 ...` + `--> path:line:col`) + Windows concise `C:\repo\a.py:12:5: F821`
+        ruff_full = (
+            "\n".join(
+                f"F821 Undefined name `sym_{i}`\n --> C:\\repo\\src\\a.py:{i + 1}:5\n  |\n{i + 1} | return sym_{i}\n  |        ^^^^^\n"
+                for i in range(25)
+            )
+            + "\nFound 25 errors.\n"
+        )
+        rf_out, rf_did = distill_command_output("ruff check .", ruff_full, exit_code=1, max_chars=2500)
+        assert rf_did is True and "C:\\repo\\src\\a.py:1:5: F821 Undefined name `sym_0`" in rf_out
+        assert "Found 25 errors." in rf_out
+
+        ruff_win = (
+            "\n".join(f"C:\\repo\\src\\b.py:{i + 1}:3: F821 Undefined name `w_{i}`" for i in range(65))
+            + "\nFound 65 errors.\n"
+        )
+        rw_out, rw_did = distill_command_output("python -m tool", ruff_win, exit_code=1, max_chars=2000)
+        assert rw_did is True and "C:\\repo\\src\\b.py:1:3: F821" in rw_out
+
+        # 3. `pytest -q` bare summary line (no `===` banner)
+        pytest_q = (
+            "F" + ("." * 80) + "\n"
+            + "\n".join(f"noise line {i}" for i in range(70))
+            + "\nFAILED tests/test_x.py::test_one - AssertionError: boom\n"
+            "1 failed, 80 passed in 1.23s\n"
+        )
+        pq_out, pq_did = distill_command_output("pytest -q", pytest_q, exit_code=1, max_chars=2000)
+        assert pq_did is True and "FAILED tests/test_x.py::test_one" in pq_out
+        assert "1 failed, 80 passed in 1.23s" in pq_out
+
+        # 4. Tight max_chars=400 + long raw_path: NEVER overflows max_chars, NEVER negative omitted count!
+        long_path = "C:/very/deep/workspace/cache/logs/run_output_file_2026_12_25.log"
+        tight_out, tight_did = distill_command_output(
+            "pytest -q", pytest_q, exit_code=1, max_chars=400, raw_path=long_path
+        )
+        assert tight_did is True
+        assert len(tight_out) <= 400
+        assert "[-" not in tight_out and "- " not in tight_out.split("[distilled", 1)[0] or "omitted" not in tight_out or "... -" not in tight_out
+        assert "... -" not in tight_out
+        assert long_path in tight_out
+
+        # 5. ANSI CSI `?`, OSC hyperlinks, NUL bytes, and giant single line never crash or leak noise.
+        weird = (
+            "\x1b[?25l\x1b]8;;https://example.com\x1b\\FAIL src/a.test.ts\x1b]8;;\x1b\\\x00\n"
+            "❯ node_modules/vitest/dist/runner.js:12:3\n"
+            "AssertionError: " + ("z" * 5000) + "\n"
+            "Test Files  1 failed | 0 passed (1)\n"
+        )
+        w_out, w_did = distill_command_output("vitest run", weird, exit_code=1, max_chars=800)
+        assert w_did is True and len(w_out) <= 800
+        assert "\x1b[" not in w_out and "\x00" not in w_out and "node_modules" not in w_out
+        assert "Test Files  1 failed" in w_out
+
     def test_related_files_hint_o1_no_walks_and_opt_in_read_file(self, tmp_path: Path, monkeypatch):
         from iron_jarvis.tools.builtins import ReadFileTool, related_files_hint
 
@@ -853,3 +1101,12 @@ class TestDistillAndRelatedFiles:
         r_rel = asyncio.run(reader.execute({"path": "src/pkg/billing.py", "related": True}, ctx))
         assert r_rel.ok and "Related: tests/test_billing.py" in r_rel.output
         assert "src/pkg/tax.py" in r_rel.output
+
+        # With offset > 1 and related=True, top-of-file imports are STILL discovered!
+        r_rel_off = asyncio.run(
+            reader.execute({"path": "src/pkg/billing.py", "offset": 4, "limit": 2, "related": True}, ctx)
+        )
+        assert r_rel_off.ok
+        assert "Related: tests/test_billing.py" in r_rel_off.output
+        assert "src/pkg/tax.py" in r_rel_off.output
+        assert "src/pkg/utils.py" in r_rel_off.output

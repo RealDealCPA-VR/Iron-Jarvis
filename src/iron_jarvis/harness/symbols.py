@@ -198,7 +198,7 @@ def _extract_python_defs(source: str, rel: str, owner: str, leaf: str) -> list[S
         for node in body:
             if isinstance(node, ast.ClassDef):
                 end = int(getattr(node, "end_lineno", node.lineno) or node.lineno)
-                if not owner and node.name == leaf:
+                if node.name == leaf and (not owner or (enclosing and enclosing[-1] == owner)):
                     qname = ".".join((*enclosing, node.name))
                     defs.append(
                         SymbolDef(
@@ -271,6 +271,23 @@ def _non_py_def_match(line: str, suffix: str, owner: str, leaf: str) -> tuple[st
         return None
     esc = re.escape(leaf)
     if suffix in _JS_TS_SUFFIXES:
+        if owner:
+            # Dotted lookup `Class.method`: match class method declarations or `Owner.leaf = ...`.
+            m_meth = re.match(
+                rf"^[ \t]*(?:(?:public|private|protected|static|readonly|override|async)[ \t]+)*"
+                rf"(?P<async>async[ \t]+)?{esc}[ \t]*\([^)\n]{{0,160}}\)[ \t]*(?::[^{{=\n]{{0,80}})?\{{",
+                line,
+            )
+            if m_meth:
+                kind = "async method" if m_meth.group("async") else "method"
+                return kind, _cut(line.strip().rstrip("{").strip(), _SIG_MAX)
+            m_prop = re.match(
+                rf"^[ \t]*{re.escape(owner)}(?:\.prototype)?\.{esc}[ \t]*=",
+                line,
+            )
+            if m_prop:
+                return "method", _cut(line.strip().rstrip("{").strip(), _SIG_MAX)
+            return None
         m = re.match(
             rf"^[ \t]*(?:export[ \t]+(?:default[ \t]+)?)?(?:declare[ \t]+)?(?:abstract[ \t]+)?"
             rf"(?:(?:public|private|protected|static|readonly|override)[ \t]+)*"
@@ -341,15 +358,6 @@ def _decode_source(raw: bytes) -> str | None:
             return None
 
 
-def _line_matches_ref(line: str, owner: str, leaf_rx: re.Pattern[str], owner_rx: re.Pattern[str] | None) -> bool:
-    if owner_rx is not None:
-        if owner_rx.search(line):
-            return True
-        # Method call on an instance, e.g. `billing.charge(...)` or `self.charge(...)`.
-        return bool(re.search(rf"\.{re.escape(leaf_rx.pattern.strip(r'\\b'))}\b", line))
-    return bool(leaf_rx.search(line))
-
-
 def _rg_collect(
     base: Path,
     root: Path,
@@ -360,7 +368,9 @@ def _rg_collect(
     """Use ``rg --json -F -w`` via ``core.procs`` to collect candidate hits fast.
 
     Returns ``(by_rel, timed_out)`` or ``None`` if ``rg`` is unavailable/errors.
-    Never follows symlinks (no ``-L`` / ``--follow``). BLOCKING.
+    Never follows symlinks (no ``-L`` / ``--follow``). Positive extension globs
+    are emitted BEFORE negative exclusions (including ``**/<skip>/**``) because
+    later ``--glob`` arguments take precedence in ripgrep. BLOCKING.
     """
     rg = _rg_binary()
     if not rg:
@@ -376,18 +386,20 @@ def _rg_collect(
         "--json",
         "--no-ignore",
         "--hidden",
-        "--glob",
-        "!.*/**",
         "--max-filesize",
         str(MAX_FILE_BYTES),
         "-F",
         "-w",
     ]
     if base.is_dir():
-        for skip in sorted(_SKIP_DIRS):
-            cmd.extend(["--glob", f"!{skip}/**", "--glob", f"!{skip}"])
+        # Positive extension globs MUST precede negative exclusions in ripgrep.
         for suf in sorted(SYMBOL_SUFFIXES):
             cmd.extend(["--glob", f"*{suf}"])
+        cmd.extend(["--glob", "!.*/**", "--glob", "!**/.*/**"])
+        for skip in sorted(_SKIP_DIRS):
+            cmd.extend(["--glob", f"!{skip}/**", "--glob", f"!**/{skip}/**", "--glob", f"!{skip}"])
+    else:
+        cmd.extend(["--glob", "!.*/**", "--glob", "!**/.*/**"])
     cmd.extend(["-e", leaf, "--", str(base)])
 
     try:
@@ -399,8 +411,14 @@ def _rg_collect(
         return None
 
     by_rel: dict[str, tuple[Path, list[tuple[int, str]]]] = {}
+    path_cache: dict[str, tuple[Path, str] | None] = {}
     root_resolved = root.resolve()
-    for raw_line in (res.stdout or b"").split(b"\n"):
+    timed_out = bool(res.timed_out)
+
+    for idx, raw_line in enumerate((res.stdout or b"").split(b"\n")):
+        if idx and (idx & 63) == 0 and time.monotonic() >= deadline:
+            timed_out = True
+            break
         if not raw_line.strip():
             continue
         try:
@@ -413,20 +431,25 @@ def _rg_collect(
         raw_path = (data.get("path") or {}).get("text")
         if not isinstance(raw_path, str) or not raw_path:
             continue
-        fp = Path(raw_path)
-        if not fp.is_absolute():
-            fp = (base.parent if base.is_file() else base) / fp
-        if _is_link_or_junction(fp):
+        cached = path_cache.get(raw_path, False)  # type: ignore[arg-type]
+        if cached is False:
+            fp = Path(raw_path)
+            if not fp.is_absolute():
+                fp = (base.parent if base.is_file() else base) / fp
+            resolved_entry: tuple[Path, str] | None = None
+            if not _is_link_or_junction(fp):
+                try:
+                    resolved = fp.resolve()
+                    rel = _rel(resolved, root_resolved)
+                    if rel and resolved.suffix.lower() in SYMBOL_SUFFIXES and ".git" not in Path(rel).parts:
+                        resolved_entry = (resolved, rel)
+                except OSError:
+                    resolved_entry = None
+            path_cache[raw_path] = resolved_entry
+            cached = resolved_entry
+        if cached is None:
             continue
-        try:
-            resolved = fp.resolve()
-            rel = _rel(resolved, root_resolved)
-        except OSError:
-            continue
-        if not rel or resolved.suffix.lower() not in SYMBOL_SUFFIXES:
-            continue
-        if ".git" in Path(rel).parts:
-            continue
+        resolved, rel = cached
         lno = data.get("line_number")
         if not isinstance(lno, int) or lno <= 0:
             continue
@@ -447,7 +470,7 @@ def _rg_collect(
         else:
             bucket[1].append((lno, line_text))
 
-    return by_rel, bool(res.timed_out)
+    return by_rel, timed_out
 
 
 def _walk_collect(
@@ -573,10 +596,30 @@ def lookup_symbol(
     deadline = t0 + budget
 
     base = safe_path(workspace, path or ".")
+    if path and str(path).strip() not in ("", "."):
+        # Check unresolved target and intermediate path segments inside workspace
+        # (after `safe_path` has already rejected UNC/network spellings and escapes)
+        # because `safe_path` returns a resolved path where `is_symlink()` is False.
+        ws_path = Path(workspace)
+        raw_p = Path(str(path))
+        if raw_p.is_absolute():
+            if _is_link_or_junction(raw_p):
+                raise PermissionError(f"refusing to traverse symlink/junction: {path}")
+            try:
+                rel_parts = raw_p.relative_to(ws_path).parts
+            except ValueError:
+                rel_parts = ()
+        else:
+            rel_parts = raw_p.parts
+        cur = ws_path
+        for part in rel_parts:
+            if part in ("", "."):
+                continue
+            cur = cur / part
+            if _is_link_or_junction(cur):
+                raise PermissionError(f"refusing to traverse symlink/junction: {path}")
     if not base.exists():
         raise FileNotFoundError(f"no such file or folder: {path or '.'}")
-    if _is_link_or_junction(base):
-        raise PermissionError(f"refusing to traverse symlink/junction: {path or '.'}")
 
     root = workspace.resolve()
     if "." in raw_sym:
@@ -666,9 +709,17 @@ def lookup_symbol(
             else None
         )
         dot_leaf_rx = re.compile(rf"\.\s*{re.escape(leaf)}\b") if owner else None
+        checked_refs = 0
         for rel in sorted_rels:
+            if time.monotonic() >= deadline:
+                trunc_reason = trunc_reason or "deadline"
+                break
             _resolved, hits = by_rel[rel]
             for lno, line in hits:
+                checked_refs += 1
+                if (checked_refs & 63) == 0 and time.monotonic() >= deadline:
+                    trunc_reason = trunc_reason or "deadline"
+                    break
                 if (rel, lno) in def_locations:
                     continue
                 if owner_rx is not None:
@@ -679,6 +730,8 @@ def lookup_symbol(
                 total_refs += 1
                 if len(references) < ref_cap:
                     references.append(SymbolRef(path=rel, line=lno, text=_cut(line.strip(), _REF_LINE_MAX)))
+            if trunc_reason == "deadline":
+                break
         if total_refs > len(references) and not trunc_reason:
             trunc_reason = "ref_limit"
 

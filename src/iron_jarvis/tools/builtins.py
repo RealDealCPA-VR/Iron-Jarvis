@@ -566,6 +566,7 @@ def _render_window(
     cut_by_chars: bool,
     cut_at: int = READ_WINDOW_MAX_CHARS,
     hashed: bool = False,
+    line_hashes: "list[str] | None" = None,
 ) -> "tuple[str, dict[str, Any]]":
     """The window's text and its ``data``: the lines (cat -n style when
     numbered: number right-aligned in 6, then a tab; or ``N:hh\\tbody`` when
@@ -581,7 +582,13 @@ def _render_window(
             {"first_line": 0, "last_line": 0, "total_lines": total, "truncated": True},
         )
     if hashed:
-        lines = [f"{no:>6}:{line_hash(body)}\t{body}" for no, body in picked]
+        if line_hashes is not None and len(line_hashes) == len(picked):
+            lines = [f"{no:>6}:{hh}\t{body}" for (no, body), hh in zip(picked, line_hashes)]
+        else:
+            lines = [
+                f"{no:>6}:{line_hash(body[1:] if no == 1 and body.startswith('\ufeff') else body)}\t{body}"
+                for no, body in picked
+            ]
     else:
         lines = [f"{no:>6}\t{body}" if numbered else body for no, body in picked]
     a, b = picked[0][0], picked[-1][0]
@@ -595,7 +602,13 @@ def _render_window(
 
 
 def _window_of_file(
-    path: Path, first: int, limit: int, *, cap: int = READ_WINDOW_MAX_CHARS, line_extra: int = 0,
+    path: Path,
+    first: int,
+    limit: int,
+    *,
+    cap: int = READ_WINDOW_MAX_CHARS,
+    line_extra: int = 0,
+    hashes_out: "list[str] | None" = None,
 ) -> "tuple[list[tuple[int, str]], int, bool, bool]":
     """Stream a UTF-8 text file and keep lines ``first``..``first+limit-1``.
 
@@ -604,7 +617,10 @@ def _window_of_file(
     :data:`_READ_COUNT_DEADLINE_S`. Raises ``UnicodeDecodeError`` for a file
     that is not UTF-8 (the caller then extracts it like the plain read).
     ``cap`` / ``line_extra`` (v1.425.0): the window's size, each line
-    counted with ``line_extra`` more characters (its number in front)."""
+    counted with ``line_extra`` more characters (its number in front).
+    ``hashes_out`` (v1.804.0): when supplied, receives each kept line's
+    :func:`line_hash` computed from the UNTRUNCATED line (with leading BOM
+    stripped on line 1) so hashes match ``EditFileTool`` (``load_text``)."""
     import time as _time
 
     started = _time.monotonic()
@@ -617,11 +633,15 @@ def _window_of_file(
     with open(path, "r", encoding="utf-8", newline=None) as fh:
         for total, line in enumerate(fh, 1):
             if first <= total < stop and not cut_by_chars:
-                body = _window_line(line.rstrip("\n"))
+                raw_line = line.rstrip("\n")
+                body = _window_line(raw_line)
                 if picked and chars + len(body) + line_extra > cap:
                     cut_by_chars = True
                 else:
                     picked.append((total, body))
+                    if hashes_out is not None:
+                        hash_src = raw_line[1:] if total == 1 and raw_line.startswith("\ufeff") else raw_line
+                        hashes_out.append(line_hash(hash_src))
                     chars += len(body) + line_extra + 1
             elif total >= stop and _time.monotonic() - started >= _READ_COUNT_DEADLINE_S:
                 counted_all = False
@@ -630,7 +650,13 @@ def _window_of_file(
 
 
 def _window_of_text(
-    text: str, first: int, limit: int, *, cap: int = READ_WINDOW_MAX_CHARS, line_extra: int = 0,
+    text: str,
+    first: int,
+    limit: int,
+    *,
+    cap: int = READ_WINDOW_MAX_CHARS,
+    line_extra: int = 0,
+    hashes_out: "list[str] | None" = None,
 ) -> "tuple[list[tuple[int, str]], int, bool, bool]":
     """The same window over text already in memory (an extracted document)."""
     lines = text.splitlines()
@@ -638,11 +664,15 @@ def _window_of_text(
     chars = 0
     cut_by_chars = False
     for no in range(first, min(first + limit, len(lines) + 1)):
-        body = _window_line(lines[no - 1])
+        raw_line = lines[no - 1]
+        body = _window_line(raw_line)
         if picked and chars + len(body) + line_extra > cap:
             cut_by_chars = True
             break
         picked.append((no, body))
+        if hashes_out is not None:
+            hash_src = raw_line[1:] if no == 1 and raw_line.startswith("\ufeff") else raw_line
+            hashes_out.append(line_hash(hash_src))
         chars += len(body) + line_extra + 1
     return picked, len(lines), True, cut_by_chars
 
@@ -673,12 +703,14 @@ def _windowed(
     if not result.ok:
         return result
     cap, line_extra, cut_at = _window_budget(numbered, max_chars, hashed=hashed)
+    line_hashes: "list[str] | None" = [] if hashed else None
     picked, total, counted_all, cut = _window_of_text(
-        result.output or "", first, limit, cap=cap, line_extra=line_extra,
+        result.output or "", first, limit, cap=cap, line_extra=line_extra, hashes_out=line_hashes,
     )
     out, extra = _render_window(
         picked, total, first, numbered,
-        counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at, hashed=hashed,
+        counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
+        hashed=hashed, line_hashes=line_hashes,
     )
     data = dict(result.data or {})
     data.update(extra)
@@ -730,9 +762,10 @@ READ_MANY_PROPERTY = {
 
 
 def hashline_spec(spec: dict[str, Any]) -> dict[str, Any]:
-    """Enrich ``read_file``, ``edit_file``, or ``multi_edit`` specs with
-    optional ``hashline`` parameters (``hashed``, ``start_ref``, ``end_ref``)
-    for local coding turns without mutating registered specs or cloud goldens."""
+    """Enrich ``read_file``/``Read``, ``edit_file``/``edit``/``Edit``, or
+    ``multi_edit``/``MultiEdit`` specs with optional ``hashline`` parameters
+    (``hashed``, ``start_ref``, ``end_ref``) for local coding turns without
+    mutating registered or dialect tool schemas."""
     if not isinstance(spec, dict):
         return spec
     name = spec.get("name")
@@ -740,13 +773,13 @@ def hashline_spec(spec: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return spec
     props = dict(schema.get("properties") or {})
-    if name == "read_file":
+    if name in ("read_file", "Read"):
         props["hashed"] = {
             "type": "boolean",
             "description": "Prefix each line with line_number:2-hex-hash and a tab for start_ref/end_ref edits.",
         }
         return {**spec, "input_schema": {**schema, "properties": props}}
-    if name == "edit_file":
+    if name in ("edit_file", "edit", "Edit"):
         props["start_ref"] = {
             "type": "string",
             "description": "Instead of `old`: first line anchor 'N:hh' from read_file(hashed=true).",
@@ -756,7 +789,7 @@ def hashline_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "description": "With `start_ref`: last line anchor 'N:hh' (omit to replace start_ref line alone).",
         }
         return {**spec, "input_schema": {**schema, "properties": props}}
-    if name == "multi_edit":
+    if name in ("multi_edit", "MultiEdit"):
         edits_prop = props.get("edits")
         if isinstance(edits_prop, dict) and isinstance(edits_prop.get("items"), dict):
             items = dict(edits_prop["items"])
@@ -1158,9 +1191,10 @@ class ReadFileTool(Tool):
             if window is not None:
                 first, limit, numbered = window
                 cap, line_extra, cut_at = _window_budget(numbered, max_chars, hashed=hashed)
+                line_hashes: "list[str] | None" = [] if hashed else None
                 try:
                     picked, total, counted_all, cut = _window_of_file(
-                        path, first, limit, cap=cap, line_extra=line_extra
+                        path, first, limit, cap=cap, line_extra=line_extra, hashes_out=line_hashes,
                     )
                 except UnicodeDecodeError:
                     return ("extract", (path, "binary", window, max_chars, hashed))
@@ -1171,12 +1205,12 @@ class ReadFileTool(Tool):
                     )
                 out, data = _render_window(
                     picked, total, first, numbered,
-                    counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at, hashed=hashed,
+                    counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
+                    hashed=hashed, line_hashes=line_hashes,
                 )
                 if related:
-                    hint = related_files_hint(
-                        ctx.workspace, path, source="\n".join(b for _n, b in picked[:80])
-                    )
+                    head_src = "\n".join(b for _n, b in picked[:80]) if first == 1 else None
+                    hint = related_files_hint(ctx.workspace, path, source=head_src)
                     if hint:
                         out = f"{out}\n\n{hint}" if out else hint
                         data["related"] = hint

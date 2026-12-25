@@ -620,8 +620,12 @@ def model_specs(
     reach (:func:`unreachable_cut`)."""
     out = []
     gate = set(plan.gate)
+    if include_hashline:
+        from ..tools.builtins import hashline_spec as _hashline_spec
     for tool in plan.dialect_tools:
         spec = tool.spec()
+        if include_hashline:
+            spec = _hashline_spec(spec)
         if tool.name in _KEEPS_RUNNING_WORDS and "process_start" not in gate:
             spec = {**spec, "description": spec["description"] + NO_BACKGROUND_NOTE.format(
                 what=_KEEPS_RUNNING_WORDS[tool.name],

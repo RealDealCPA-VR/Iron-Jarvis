@@ -502,9 +502,12 @@ def apply_hashline_edit(
         )
 
     new_n = normalize_newlines(new)
-    if new_n.endswith("\n"):
-        new_n = new_n[:-1]
-    put = new_n.split("\n") if new_n != "" else []
+    if new_n == "":
+        put: list[str] = []
+    else:
+        if new_n.endswith("\n"):
+            new_n = new_n[:-1]
+        put = new_n.split("\n")
     if put == lines[start_no - 1 : end_no]:
         raise EditError("the lines already hold exactly `new` — there is nothing to change")
     updated = lines[: start_no - 1] + put + lines[end_no:]
