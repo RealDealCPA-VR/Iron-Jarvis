@@ -162,6 +162,38 @@ class TestWindowScaledProjectMap:
         # prioritized BEFORE the 1.5s parse deadline expired!
         assert "CoreEngine0" in m.text
 
+    def test_fallback_from_tight_depth4_to_depth3_preserves_all_depth3_signatures_and_crlf(
+        self, tmp_path: Path
+    ):
+        """Regression (review finding #7): when (d=4, f_cap=12) fits headerless
+        at limit=18_000 but overflows with header+footer and render() falls back
+        to (d=3, f_cap=60), files 13..60 at depth <= 3 must still be parsed and
+        carry their signatures (and CRLF files parse identically)."""
+        from iron_jarvis.harness import project_map as PM
+
+        ws = tmp_path / "fallback_repo"
+        # Level 3 folder with 50 Python files (CRLF line endings!)
+        l3 = ws / "src" / "pkg"
+        l3.mkdir(parents=True)
+        for i in range(50):
+            (l3 / f"mod_{i:02d}.py").write_bytes(
+                f"def fn_{i:02d}():\r\n    return {i}\r\n".encode("utf-8")
+            )
+        # Many level 4 folders with 12+ files so (d=4, f_cap=12) sits right near
+        # 17,900 chars headerless (<= 18,000) and exceeds 18,000 once header+footer
+        # are added, forcing render() to fall back to (d=3, f_cap=60)!
+        for d in range(52):
+            sub = ws / "zzz" / f"g_{d:02d}" / f"deep_folder_name_{d:02d}"
+            sub.mkdir(parents=True)
+            for k in range(12):
+                (sub / f"very_long_leaf_item_{d:02d}_{k:02d}.txt").write_text("x", encoding="utf-8")
+
+        m = PM.build(ws, limit=PM.MAP_MEDIUM_MAX_CHARS)
+        assert m is not None
+        assert len(m.text) <= PM.MAP_MEDIUM_MAX_CHARS
+        # mod_45.py is at index 45 (> 12) at depth 3; its signature MUST survive fallback!
+        assert "mod_45.py — fn_45()" in m.text
+
 
 # --------------------------------------------------------------------------- #
 # 2. Window-Scaled CheckpointCompactor + Read Symbols + Soft Ceiling
@@ -332,6 +364,8 @@ class TestWindowScaledCompactor:
         assert "src/hashed.py (L1-L12): class HashedParser; def parse_hashed(src: str) -> list" in cp
         assert "_inner" not in cp
         assert "fake_fn" not in cp
+        # Failed read_file must NOT appear as a read file at all!
+        assert "missing.py" not in cp
 
         # Re-compaction preserves previously extracted read symbols & deduplicates!
         msgs_round2 = [
@@ -359,6 +393,159 @@ class TestWindowScaledCompactor:
         assert "L10-L39, L40-L59" in cp2
         assert cp2.count("class AuthService(BaseService)") == 1  # deduplicated
         assert "src/cart.py (outline): class ShoppingCart" in cp2
+
+    def test_read_symbols_supports_real_symbol_info_multi_read_async_outline_and_never_clips_core(self):
+        """Regression (review findings #4 & #6):
+        - Real `symbol_info` (`render_symbol_report`: `path:L42-L88 [function] def ...`)
+          extracts file, range, and signature without emitting a bare symbol name;
+        - Real multi-file `read_file` (`==> path <==`) extracts ranges & symbols;
+        - Real `file_outline` `L5 async function fetchData` / `L9 async fn run` extracted;
+        - When core sections (Active Plan + Modified Files + Last Error) are near `cp_cap`,
+          `### Read Symbols & Files` NEVER causes core / Last Error to be truncated!"""
+        from iron_jarvis.harness.compactor import (
+            _format_read_symbols_section,
+            build_checkpoint_text,
+        )
+        from iron_jarvis.providers.adapters.base import LLMMessage, ToolCall
+
+        msgs = [
+            # Real `render_symbol_report` output from harness/symbols.py
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="si1", name="symbol_info", arguments={"symbol": "plan_tools"})],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="si1",
+                name="symbol_info",
+                content=(
+                    "Symbol `plan_tools`:\n"
+                    "Definitions (1):\n"
+                    "  src/iron_jarvis/harness/mode.py:L42-L88 [function] def plan_tools(window: int) -> list[str]\n"
+                ),
+            ),
+            # Real multi-file `read_file(paths=[...])` (`==> path <==`)
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    ToolCall(id="mr1", name="read_file", arguments={"paths": ["src/a.py", "src/missing.py"]})
+                ],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="mr1",
+                name="read_file",
+                content=(
+                    "[not read: src/missing.py — file not found]\n\n"
+                    "==> src/a.py <==\n"
+                    "   1: def alpha(x: int) -> int:\n"
+                    "   2:     return x + 1\n"
+                ),
+            ),
+            # Real `file_outline` async JS/TS and async Rust
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="fo1", name="file_outline", arguments={"path": "web/api.ts"})],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="fo1",
+                name="file_outline",
+                content="web/api.ts (40 lines, 2 symbols):\nL5 async function fetchData\nL19 async fn sync_state\n",
+            ),
+            # Failed single read_file must NOT appear in Read Symbols & Files
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="nf1", name="read_file", arguments={"path": "nonexistent.py"})],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="nf1",
+                name="read_file",
+                content="ERROR: File not found: nonexistent.py",
+            ),
+        ]
+
+        cp = build_checkpoint_text(msgs, window_tokens=262_144)
+        assert "src/iron_jarvis/harness/mode.py (L42-L88): def plan_tools(window: int) -> list[str]" in cp
+        assert "\n- plan_tools" not in cp  # never emit bare symbol query as a fake filename
+        assert "src/a.py (L1-L2): def alpha(x: int) -> int" in cp
+        assert "web/api.ts (outline): async function fetchData; async fn sync_state" in cp
+        assert "nonexistent.py" not in cp
+        assert "src/missing.py" not in cp
+
+        # Finding #6: char_budget == 0 must return "" (strict, never unlimited),
+        # and near-cap core must NEVER lose Last Checker/Test Error tail sentinel!
+        assert _format_read_symbols_section(
+            ["a.py"], {"a.py": {"ranges": ["L1"], "syms": ["def f()"]}},
+            max_files=10, max_syms_per_file=5, char_budget=0,
+        ) == ""
+
+        near_cap_msgs = [
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="p_big",
+                        name="plan_update",
+                        arguments={
+                            "plan": [
+                                {"step": f"Step {i}: " + ("detail " * 14), "status": "in_progress"}
+                                for i in range(18)
+                            ]
+                        },
+                    )
+                ],
+            ),
+            LLMMessage(role="tool", tool_call_id="p_big", name="plan_update", content="ok"),
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="sh_tail", name="shell", arguments={"command": "pytest"})],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="sh_tail",
+                name="shell",
+                content="FAILED tests/test_x.py\n" + ("E  context line\n" * 40) + "UNIQUE_TAIL_SENTINEL",
+            ),
+            LLMMessage(
+                role="assistant",
+                content="",
+                tool_calls=[ToolCall(id="rd_extra", name="read_file", arguments={"path": "src/extra.py"})],
+            ),
+            LLMMessage(
+                role="tool",
+                tool_call_id="rd_extra",
+                name="read_file",
+                content="1: def extra_fn(): pass",
+            ),
+        ]
+        # Force exact tight cp_cap right above core (remaining_for_reads in {0, 8})
+        # so Read Symbols & Files MUST be omitted rather than clipping Last Error!
+        full_unbounded = build_checkpoint_text(
+            near_cap_msgs, max_checkpoint_chars=10_000, max_error_chars=900
+        )
+        core_len = len(full_unbounded.split("\n\n### Read Symbols & Files", 1)[0])
+        for cap_val in (core_len, core_len + 10):
+            cp_tight = build_checkpoint_text(
+                near_cap_msgs, max_checkpoint_chars=cap_val, max_error_chars=900
+            )
+            assert len(cp_tight) <= cap_val
+            assert "UNIQUE_TAIL_SENTINEL" in cp_tight
+            assert "...(truncated)" not in cp_tight
+            # Also verify no-reads case never clips core by appending `(none)`!
+            cp_tight_empty = build_checkpoint_text(
+                near_cap_msgs[:4], max_checkpoint_chars=cap_val, max_error_chars=900
+            )
+            assert len(cp_tight_empty) <= cap_val
+            assert "UNIQUE_TAIL_SENTINEL" in cp_tight_empty
+            assert "...(truncated)" not in cp_tight_empty
 
     def test_checkpoint_and_error_budgets_actually_grow_for_256k_and_1m_windows(self):
         from iron_jarvis.harness.compactor import build_checkpoint_text
@@ -505,6 +692,39 @@ class TestWindowScaledCompactor:
         assert did_mid is False
         assert comp_mid.compactions == 0
         assert out_mid[1].content == mid_user_msgs[1].content
+
+        # Scenario D (regression for review finding #5):
+        # User attachment in `msgs[0]` has `soft_target <= prefix_tokens < soft_high`
+        # (e.g. ~122K tokens when soft_target=72K, soft_high=124.8K on a 512K model).
+        # Must NEVER thrash-loop compacting on every round!
+        med_huge = "token " * 73_000  # ~438K chars -> ~122K tokens (between 72K and 124.8K)
+        thrash_msgs: list[LLMMessage] = [
+            LLMMessage(role="user", content=f"Inspect this dump:\n{med_huge}")
+        ]
+        comp_no_thrash = CheckpointCompactor(window_tokens=524_288, soft_ceiling_tokens=160_000)
+        did_seq: list[bool] = []
+        for i in range(6):
+            cid = f"nt_{i}"
+            thrash_msgs.append(
+                LLMMessage(
+                    role="assistant",
+                    content="",
+                    tool_calls=[ToolCall(id=cid, name="read_file", arguments={"path": f"src/m{i}.py"})],
+                )
+            )
+            thrash_msgs.append(
+                LLMMessage(
+                    role="tool",
+                    tool_call_id=cid,
+                    name="read_file",
+                    content=f"1: def m{i}(): pass\n" + ("w " * 3_500),  # ~2K tokens/round
+                )
+            )
+            _out, did_r = comp_no_thrash.fit(thrash_msgs, system, head=1, budget_tokens=500_000)
+            did_seq.append(did_r)
+        # Total turn_tokens across 6 rounds is ~12K << 124.8K -> ZERO thrash compactions!
+        assert did_seq == [False, False, False, False, False, False]
+        assert comp_no_thrash.compactions == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -664,10 +884,11 @@ class TestPreTurnContextHydrator:
             assert res.files == []
 
     def test_security_confinement_rejects_traversal_symlinks_secrets_binary_and_protected(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch
     ):
         from iron_jarvis.core.fs_policy import register_protected_root
-        from iron_jarvis.harness.hydrate import hydrate_sync
+        from iron_jarvis.harness import hydrate as H
+        from iron_jarvis.harness.hydrate import _resolve_workspace_file, hydrate_sync
 
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -677,9 +898,19 @@ class TestPreTurnContextHydrator:
         ws.mkdir()
         (ws / "safe.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
         (ws / ".env").write_text("APP_TOKEN=should_never_hydrate\n", encoding="utf-8")
+        (ws / ".env.local").write_text("LOCAL_TOK=never_hydrate_local\n", encoding="utf-8")
         (ws / "secrets.json").write_text('{"pw": "nope"}\n', encoding="utf-8")
+        (ws / "secrets.ini").write_text("[auth]\npw=ini_secret_nope\n", encoding="utf-8")
+        (ws / "credentials.yml").write_text("token: cred_secret_nope\n", encoding="utf-8")
         (ws / "cert.pem").write_text("PRIVATE CERT DATA\n", encoding="utf-8")
+        (ws / "server.key").write_text("PRIVATE KEY DATA\n", encoding="utf-8")
+        (ws / "id_rsa").write_text("SSH PRIVATE DATA\n", encoding="utf-8")
         (ws / "bin.py").write_bytes(b"\x00\x01\x02binary\x00data")
+
+        # `.git/*` files inside workspace (remote config / hooks) MUST NEVER hydrate!
+        (ws / ".git" / "hooks").mkdir(parents=True)
+        (ws / ".git" / "config").write_text("[remote \"origin\"]\nurl = https://example.com/GIT_CONFIG_SECRET_MARKER.git\n", encoding="utf-8")
+        (ws / ".git" / "hooks" / "pre-commit.sh").write_text("#!/bin/sh\necho GIT_HOOK_SECRET\n", encoding="utf-8")
 
         # Protected directory inside workspace
         prot_dir = ws / "protected_vault"
@@ -687,21 +918,45 @@ class TestPreTurnContextHydrator:
         (prot_dir / "vault.py").write_text("VAULT = 'protected'\n", encoding="utf-8")
         register_protected_root(prot_dir)
 
-        # Symlink / Windows junction pointing OUTSIDE workspace
+        # Symlink / Windows junction pointing OUTSIDE workspace AND junction alias
+        real_in = ws / "real_in"
+        real_in.mkdir()
+        (real_in / "a.py").write_text("def inside_real(): return 7\n", encoding="utf-8")
         link_dir = ws / "linked_out"
+        junc_in = ws / "junc_in"
+        ws_alias = tmp_path / "ws_alias"
         if os.name == "nt":
             import _winapi
 
             _winapi.CreateJunction(str(outside), str(link_dir))
+            _winapi.CreateJunction(str(real_in), str(junc_in))
+            _winapi.CreateJunction(str(ws), str(ws_alias))
         else:
             os.symlink(outside, link_dir, target_is_directory=True)
+            os.symlink(real_in, junc_in, target_is_directory=True)
+            os.symlink(ws, ws_alias, target_is_directory=True)
 
+        # Falsifiable traceback forms ensure EVERY secret/git path actually reaches
+        # `_resolve_workspace_file` and `_is_secret_file` (reverting `_is_secret_file`
+        # makes this test fail immediately!).
         attack_msg = (
-            f"Inspect ../outside/host_secret.py:1, "
-            f"{outside / 'host_secret.py'}:1, "
-            f"linked_out/host_secret.py:1, "
-            f".env:1, secrets.json:1, cert.pem:1, bin.py:1, "
-            f"protected_vault/vault.py:1, and safe.py:1"
+            'File "../outside/host_secret.py", line 1\n'
+            f'File "{outside / "host_secret.py"}", line 1\n'
+            'File "linked_out/host_secret.py", line 1\n'
+            f'File "{ws_alias / "junc_in" / "a.py"}", line 1\n'
+            'File "junc_in/a.py", line 1\n'
+            'File ".env", line 1\n'
+            'File ".env.local", line 1\n'
+            'File "secrets.json", line 1\n'
+            'File "secrets.ini", line 1\n'
+            'File "credentials.yml", line 1\n'
+            'File "cert.pem", line 1\n'
+            'File "server.key", line 1\n'
+            'File "id_rsa", line 1\n'
+            'File ".git/config", line 1\n'
+            'Check .git/hooks/pre-commit.sh:1 and bin.py:1\n'
+            'File "protected_vault/vault.py", line 1\n'
+            'And fix safe.py:1\n'
         )
         res = hydrate_sync(attack_msg, ws, window_tokens=262_144)
         assert res.files == ["safe.py"]
@@ -709,11 +964,88 @@ class TestPreTurnContextHydrator:
         for forbidden in (
             "TOP_SECRET_VALUE",
             "should_never_hydrate",
+            "never_hydrate_local",
+            "ini_secret_nope",
+            "cred_secret_nope",
             "PRIVATE CERT DATA",
+            "PRIVATE KEY DATA",
+            "SSH PRIVATE DATA",
+            "GIT_HOOK_SECRET",
+            "GIT_CONFIG_SECRET_MARKER",
+            "inside_real",
             "VAULT",
             "binary",
         ):
             assert forbidden not in res.text
+
+        # Direct `_resolve_workspace_file` checks for every secret / junction / alias
+        resolved_ws = ws.resolve()
+        for bad in (
+            ".env",
+            ".env.local",
+            "secrets.ini",
+            "credentials.yml",
+            "cert.pem",
+            "server.key",
+            "id_rsa",
+            ".git/config",
+            ".git/hooks/pre-commit.sh",
+            "junc_in/a.py",
+            str(ws_alias / "junc_in" / "a.py"),
+        ):
+            assert _resolve_workspace_file(resolved_ws, bad) is None, bad
+
+        # Finding #2 (SMB/NTLM & Windows root-relative zero-stat guard):
+        # Neither UNC/SMB paths nor root-relative paths may EVER trigger os.lstat/os.stat!
+        stat_calls: list[str] = []
+        real_lstat = os.lstat
+        real_stat = os.stat
+
+        def spy_lstat(path, *a, **kw):
+            stat_calls.append(f"lstat:{path}")
+            return real_lstat(path, *a, **kw)
+
+        def spy_stat(path, *a, **kw):
+            stat_calls.append(f"stat:{path}")
+            return real_stat(path, *a, **kw)
+
+        monkeypatch.setattr(os, "lstat", spy_lstat)
+        monkeypatch.setattr(os, "stat", spy_stat)
+        for zero_stat_path in (
+            r"\\evil-smb-host\share\foo.py",
+            "//evil-smb-host/share/foo.py",
+            r"\\?\UNC\evil-smb-host\share\foo.py",
+            r"\Windows\System32\drivers\etc\hosts",
+            "/etc/passwd",
+        ):
+            assert _resolve_workspace_file(resolved_ws, zero_stat_path) is None
+        assert stat_calls == [], f"forbidden OS stat/lstat on external/network path: {stat_calls}"
+
+        # Finding #3: referencing `tests/test_tax.py` or `tests/test_foo.py::test_bar`
+        # must NOT pollute `refs.tests` with file stems (`test_tax`, `test_foo`) or
+        # trigger wasted workspace walks!
+        parsed = H.parse_references("Please inspect tests/test_tax.py and tests/test_foo.py::test_bar")
+        assert "test_tax" not in parsed.tests
+        assert "test_foo" not in parsed.tests
+        assert parsed.tests == ["test_bar"]
+
+        ws_repo = self._make_repo(tmp_path)
+        walk_calls = 0
+
+        def spy_walk(*args, **kwargs):
+            nonlocal walk_calls
+            walk_calls += 1
+            return []
+
+        monkeypatch.setattr(H, "_iter_workspace_code_files", spy_walk)
+        res_no_walk = hydrate_sync(
+            "Inspect tests/test_tax.py and tests/test_tax.py::test_discount_bounds",
+            ws_repo,
+            window_tokens=262_144,
+        )
+        assert res_no_walk.files == ["tests/test_tax.py"]
+        assert "def test_discount_bounds" in res_no_walk.text
+        assert walk_calls == 0
 
     def test_promptguard_blocks_injection_and_hydrate_for_turn_runs_off_event_loop(
         self, tmp_path: Path, monkeypatch

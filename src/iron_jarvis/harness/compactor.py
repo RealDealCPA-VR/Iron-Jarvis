@@ -103,26 +103,32 @@ _CHECK_FAIL_RE = re.compile(
 _NUMBERED_LINE_RE = re.compile(
     r"^[ \t]*(\d{1,7})(?::[0-9a-fA-F]{2,4}\t|[ \t]*[:|][ \t]?|\t)(.*)$"
 )
-#: File-outline line (`L10-L45 class Cart`, `L12 def total(self)`, `  L14 function run`).
+#: File-outline line (`L10-L45 class Cart`, `L12 def total(self)`, `L5 async function fetchData`).
 _OUTLINE_LINE_RE = re.compile(
     r"^([ \t]*)L(\d+)(?:-L\d+)?[ \t]+"
-    r"((?:(?:async[ \t]+)?def|class|function|interface|type|enum|struct|trait|fn|func|impl)\b.{0,140})$"
+    r"((?:async[ \t]+)?(?:def|class|function\*?|interface|type|enum|struct|trait|fn|func|impl)\b.{0,140})$"
 )
-#: Multi-file read_file section divider (`=== path/to/file.py ===`).
-_MULTI_FILE_HEADER_RE = re.compile(r"^(?:===|---)[ \t]+([^\n=]+?)[ \t]+(?:===|---)$")
+#: Multi-file read_file section divider (`==> path/to/file.py <==`, `=== path ===`, `--- path ---`).
+_MULTI_FILE_HEADER_RE = re.compile(
+    r"^(?:===|---|==>)[ \t]+([^\n=<]+?)[ \t]+(?:===|---|<==)$"
+)
 #: File-outline header line (`src/cart.py (80 lines, 3 symbols):`).
 _OUTLINE_HEADER_RE = re.compile(r"^([^\s()<>:]+?\.[A-Za-z0-9]{1,8})[ \t]+\(\d+[ \t]+lines\b")
-#: `symbol_info` location line (`path/to/file.py:42: def foo(...)`, `- path:42: ...`, `[def] path:42: ...`).
+#: `symbol_info` location line supporting real `render_symbol_report`
+#: (`path.py:L42-L88 [function] def foo(...)`) as well as `path.py:42: def foo(...)`.
 _SYMBOL_LOC_RE = re.compile(
-    r"^(?:(?:[-*•]|\[[A-Za-z]+\])[ \t]+)?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8}):(\d+)(?::[ \t]*(.*))?$"
+    r"^(?:(?:[-*•]|\[[A-Za-z]+\])[ \t]+)?"
+    r"([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8}):"
+    r"(?:L(\d+)(?:-L(\d+))?|(\d+)(?:-(\d+))?)"
+    r"(?::?[ \t]*(?:\[[A-Za-z_ ]+\][ \t]*)?(.*))?$"
 )
 #: Top-level code declarations (column 0 after optional line-number prefix).
 _TOP_DECL_PATTERNS = (
-    # Python: def / async def / class
+    # Python: def / async def / class (trailing `:` optional for outline/symbol_info lines)
     re.compile(
-        r"^((?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*[ \t]*\([^)\n]{0,140}\)(?:[ \t]*->[ \t]*[^:\n]{1,60})?)\s*:"
+        r"^((?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*[ \t]*\([^)\n]{0,140}\)(?:[ \t]*->[ \t]*[^:\n]{1,60})?)(?:\s*:|\s*$)"
     ),
-    re.compile(r"^(class[ \t]+[A-Za-z_]\w*(?:\([^)\n]{0,100}\))?)\s*:"),
+    re.compile(r"^(class[ \t]+[A-Za-z_]\w*(?:\([^)\n]{0,100}\))?)(?:\s*:|\s*$)"),
     # JS / TS: function / class / interface / type / enum / arrow const
     re.compile(
         r"^((?:export[ \t]+(?:default[ \t]+)?)?(?:declare[ \t]+)?(?:abstract[ \t]+)?(?:async[ \t]+)?"
@@ -338,6 +344,16 @@ def _range_from_args(args: dict[str, Any]) -> str:
     return ""
 
 
+def _is_failed_read_result(stripped: str) -> bool:
+    if not stripped:
+        return True
+    if stripped.startswith(("ERROR:", "Error:", "not armed:", "Refused:")):
+        return True
+    if stripped.startswith("[not read:") and "==>" not in stripped and "===" not in stripped:
+        return True
+    return False
+
+
 def _extract_read_entries(
     tool_name: str,
     args: dict[str, Any],
@@ -347,7 +363,7 @@ def _extract_read_entries(
     from one ``read_file`` / ``file_outline`` / ``symbol_info`` tool result."""
     text = str(content or "")
     stripped = text.strip()
-    if not stripped or stripped.startswith(("ERROR:", "Error:")):
+    if _is_failed_read_result(stripped):
         return []
 
     default_path = ""
@@ -377,16 +393,20 @@ def _extract_read_entries(
             slot["range"] = arg_range
 
     for raw_line in text.splitlines():
-        m_hdr = _MULTI_FILE_HEADER_RE.match(raw_line.strip())
+        s_line = raw_line.strip()
+        m_hdr = _MULTI_FILE_HEADER_RE.match(s_line)
         if m_hdr:
             cand = m_hdr.group(1).strip()
             if cand:
                 cur_path = cand
                 _slot(cur_path)
             continue
+        if s_line.startswith("[not read:"):
+            cur_path = ""
+            continue
 
         if tool_name == "file_outline" and not cur_path:
-            m_oh = _OUTLINE_HEADER_RE.match(raw_line.strip())
+            m_oh = _OUTLINE_HEADER_RE.match(s_line)
             if m_oh:
                 cur_path = m_oh.group(1).strip()
                 slot = _slot(cur_path)
@@ -394,24 +414,31 @@ def _extract_read_entries(
                     slot["range"] = arg_range
                 continue
 
-        # `symbol_info` lines like `src/calc.py:42: def divide(a, b)`
+        # `symbol_info` lines:
+        #   `src/iron_jarvis/harness/mode.py:L42-L88 [function] def plan_tools(...)`
+        #   `src/calc.py:42: def divide(a, b)`
         if tool_name == "symbol_info":
-            m_loc = _SYMBOL_LOC_RE.match(raw_line.strip())
+            m_loc = _SYMBOL_LOC_RE.match(s_line)
             if m_loc:
                 loc_path = m_loc.group(1).strip()
-                ln = int(m_loc.group(2))
-                rest = (m_loc.group(3) or "").strip()
+                ln_start = int(m_loc.group(2) or m_loc.group(4))
+                ln_end_s = m_loc.group(3) or m_loc.group(5)
+                ln_end = int(ln_end_s) if ln_end_s else ln_start
+                rest = (m_loc.group(6) or "").strip()
                 slot = _slot(loc_path)
-                slot["min_ln"] = ln if slot["min_ln"] is None else min(slot["min_ln"], ln)
-                slot["max_ln"] = ln if slot["max_ln"] is None else max(slot["max_ln"], ln)
+                slot["min_ln"] = ln_start if slot["min_ln"] is None else min(slot["min_ln"], ln_start)
+                slot["max_ln"] = ln_end if slot["max_ln"] is None else max(slot["max_ln"], ln_end)
                 sig = _match_symbol_header(rest)
                 if sig and sig not in slot["seen"]:
                     slot["seen"].add(sig)
                     slot["syms"].append(sig)
                 cur_path = loc_path
                 continue
+            # Never emit a bare symbol query as a fake filename in symbol_info.
+            if not cur_path:
+                continue
 
-        # Numbered lines from read_file (`  42: def foo():`)
+        # Numbered lines from read_file (`  42: def foo():`, `    42:a3\tdef foo():`)
         code_line = raw_line
         line_no: int | None = None
         m_num = _NUMBERED_LINE_RE.match(raw_line)
@@ -419,14 +446,9 @@ def _extract_read_entries(
             line_no = int(m_num.group(1))
             code_line = m_num.group(2)
 
-        target_path = cur_path
-        if not target_path and isinstance(args, dict):
-            sym_arg = args.get("symbol") or args.get("name") or args.get("query")
-            if isinstance(sym_arg, str) and sym_arg.strip():
-                target_path = sym_arg.strip()
-        if not target_path:
+        if not cur_path:
             continue
-        slot = _slot(target_path)
+        slot = _slot(cur_path)
         if line_no is not None:
             slot["min_ln"] = line_no if slot["min_ln"] is None else min(slot["min_ln"], line_no)
             slot["max_ln"] = line_no if slot["max_ln"] is None else max(slot["max_ln"], line_no)
@@ -503,13 +525,19 @@ def _format_read_symbols_section(
     max_syms_per_file: int,
     char_budget: int,
 ) -> str:
-    """Format the 4th deterministic section ``### Read Symbols & Files`` within
-    ``char_budget`` characters (never clipping Active Plan / Modified Files /
-    Last Error)."""
+    """Format the 4th deterministic section ``### Read Symbols & Files`` strictly
+    within ``char_budget`` characters (``<= 0`` returns ``""``; never clips
+    Active Plan / Modified Files / Last Error)."""
+    if char_budget <= 0:
+        return ""
+    heading = "### Read Symbols & Files"
     if not read_order:
-        return "### Read Symbols & Files\n(none)"
-    lines = ["### Read Symbols & Files"]
-    used = len(lines[0])
+        empty_sec = f"{heading}\n(none)"
+        return empty_sec if len(empty_sec) <= char_budget else ""
+    if len(heading) >= char_budget:
+        return ""
+    lines = [heading]
+    used = len(heading)
     shown_files = 0
     total_files = len(read_order)
     for path in read_order[:max_files]:
@@ -518,7 +546,7 @@ def _format_read_symbols_section(
         syms = rec["syms"][:max_syms_per_file]
         sym_txt = f": {'; '.join(syms)}" if syms else ""
         entry = f"- {path}{rng_txt}{sym_txt}"
-        if char_budget > 0 and used + 1 + len(entry) > char_budget:
+        if used + 1 + len(entry) > char_budget:
             # Try file+range alone if symbols pushed it over budget.
             short_entry = f"- {path}{rng_txt}"
             if used + 1 + len(short_entry) <= char_budget:
@@ -531,8 +559,11 @@ def _format_read_symbols_section(
     omitted = total_files - shown_files
     if omitted > 0:
         more_line = f"- ... (+{omitted} more file{'s' if omitted != 1 else ''})"
-        if char_budget <= 0 or used + 1 + len(more_line) <= char_budget:
+        if used + 1 + len(more_line) <= char_budget:
             lines.append(more_line)
+    # Never emit a dangling heading with zero content if nothing fit.
+    if len(lines) <= 1:
+        return ""
     return "\n".join(lines)
 
 
@@ -631,15 +662,6 @@ def build_checkpoint_text(
                         if p not in seen_files:
                             seen_files.add(p)
                             modified_files.append(p)
-                elif name in _READ_SYMBOL_TOOLS:
-                    p = args_d.get("path") or args_d.get("file_path")
-                    if isinstance(p, str) and p.strip():
-                        _merge_read(p.strip(), _range_from_args(args_d))
-                    paths_arg = args_d.get("paths")
-                    if isinstance(paths_arg, list):
-                        for item in paths_arg:
-                            if isinstance(item, str) and item.strip():
-                                _merge_read(item.strip())
         elif role == "tool":
             content = str(getattr(m, "content", "") or "")
             cid = str(getattr(m, "tool_call_id", "") or "")
@@ -690,15 +712,22 @@ def build_checkpoint_text(
         "### Last Checker/Test Error\n" + (last_error or "(none)"),
     ]
     core = "\n\n".join(core_sections)
-    remaining_for_reads = max(0, cp_cap - len(core) - 2)
-    read_section = _format_read_symbols_section(
-        read_order,
-        read_records,
-        max_files=max_read_files,
-        max_syms_per_file=max_syms_per_file,
-        char_budget=remaining_for_reads,
+    remaining_for_reads = cp_cap - len(core) - 2
+    read_section = (
+        _format_read_symbols_section(
+            read_order,
+            read_records,
+            max_files=max_read_files,
+            max_syms_per_file=max_syms_per_file,
+            char_budget=remaining_for_reads,
+        )
+        if remaining_for_reads > 0
+        else ""
     )
-    out = core + "\n\n" + read_section
+    if read_section and len(core) + 2 + len(read_section) <= cp_cap:
+        out = core + "\n\n" + read_section
+    else:
+        out = core
     if len(out) > cp_cap:
         out = out[: max(20, cp_cap - 20)].rstrip() + "\n...(truncated)"
     return out
@@ -804,19 +833,24 @@ class CheckpointCompactor:
             target_active = max(128, int(budget_tokens * self.target_ratio) - fixed)
         elif eff_soft is not None and eff_soft > 0 and eff_soft < budget_tokens:
             soft_high = max(256, int(eff_soft * self.high_water) - fixed)
+            soft_target = max(128, int(eff_soft * self.target_ratio) - fixed)
             turn_tokens = max(0, active_tokens - prefix_tokens)
-            # Never engage the soft ceiling solely because a single massive
-            # user message / attachment in `prefix` exceeds `soft_high`.
-            if active_tokens > soft_high and (
-                prefix_tokens < soft_high or turn_tokens > soft_high
-            ):
+            # Only use absolute `active_tokens > soft_high -> soft_target` when
+            # `prefix_tokens < soft_target` (so compaction actually restores
+            # headroom below `soft_high` and never thrash-loops). When a large
+            # user message / attachment pushes `prefix_tokens >= soft_target`,
+            # key the soft ceiling off `turn_tokens > soft_high` with target
+            # `prefix_tokens + soft_target` so the user input stays intact and
+            # compaction still yields full KV-reuse headroom.
+            if prefix_tokens < soft_target:
+                if active_tokens > soft_high:
+                    use_soft = True
+                    target_active = soft_target
+                else:
+                    return active, False
+            elif turn_tokens > soft_high:
                 use_soft = True
-                soft_target = max(128, int(eff_soft * self.target_ratio) - fixed)
-                target_active = (
-                    soft_target
-                    if prefix_tokens < soft_high
-                    else prefix_tokens + soft_target
-                )
+                target_active = prefix_tokens + soft_target
             else:
                 return active, False
         else:

@@ -29,6 +29,7 @@ import asyncio
 import logging
 import os
 import re
+import stat
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -36,8 +37,9 @@ from pathlib import Path
 from typing import Any
 
 from ..core.fs_policy import fs_read_ok
+from ..core.pathcase import within as pathcase_within
 from ..core.promptguard import publish_blocked, scan_context
-from ..tools.base import safe_path
+from ..tools.base import _network_spelling, safe_path
 
 log = logging.getLogger(__name__)
 
@@ -91,16 +93,19 @@ _SYMBOL_SCAN_SUFFIXES = frozenset(
         ".rs", ".go", ".java", ".kt", ".c", ".h", ".cpp", ".hpp", ".rb",
     }
 )
+_SECRET_DIRS = frozenset(
+    {".git", ".ssh", ".gnupg", ".aws", ".kube", ".docker"}
+)
 _SECRET_EXACT_NAMES = frozenset(
     {
         ".env", ".npmrc", ".pypirc", ".netrc", ".htpasswd", ".pgpass",
         "token.txt", "credentials.json", "secrets.json", "secrets.toml",
         "secrets.yaml", "secrets.yml", "id_rsa", "id_ed25519", "id_ecdsa",
-        "id_dsa",
+        "id_dsa", ".secrets.key", ".vault.key",
     }
 )
 _SECRET_SUFFIXES = frozenset(
-    {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"}
+    {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".env"}
 )
 _PRIORITY_DIRS = frozenset({"src", "lib", "app"})
 _TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec"})
@@ -165,8 +170,8 @@ _QUOTED_SYM_RE = re.compile(
     r"""(?<!\w)["']([A-Za-z_][A-Za-z0-9_]{2,80}(?:\.[A-Za-z_][A-Za-z0-9_]{1,80})?)["'](?!\w)"""
 )
 
-# 4. Failing test names (pytest / Python style)
-_TEST_NAME_RE = re.compile(r"\b(test_[A-Za-z0-9_]{2,100})\b")
+# 4. Failing test names (pytest / Python style; never match test_*.py filenames)
+_TEST_NAME_RE = re.compile(r"\b(test_[A-Za-z0-9_]{2,100})\b(?!\.[A-Za-z0-9]+)")
 
 
 @dataclass
@@ -254,6 +259,7 @@ def parse_references(message: str) -> ParsedReferences:
     seen_path_lines: set[tuple[str, int | None]] = set()
     seen_paths_with_detail: set[str] = set()
     referenced_basenames: set[str] = set()
+    referenced_stems: set[str] = set()
 
     def _add_file(raw_path: str, line_no: int | None, symbol: str | None = None) -> None:
         cleaned = raw_path.strip().strip("`'\"()[]<>,;")
@@ -274,7 +280,10 @@ def parse_references(message: str) -> ParsedReferences:
         if line_no is not None or symbol is not None:
             seen_paths_with_detail.add(norm_path)
         file_refs.append((cleaned, line_no, symbol))
-        referenced_basenames.add(norm_path.rsplit("/", 1)[-1].lower())
+        base_low = norm_path.rsplit("/", 1)[-1].lower()
+        referenced_basenames.add(base_low)
+        if "." in base_low:
+            referenced_stems.add(base_low.rsplit(".", 1)[0])
 
     # 1. Tracebacks (highest priority: exact file + line + optional symbol)
     for m in _PY_TB_RE.finditer(scan_text):
@@ -314,11 +323,13 @@ def parse_references(message: str) -> ParsedReferences:
                 sym = parts[0]
         _add_file(raw_p, line_no, sym)
 
-    # 3. Failing test names (`test_foo_bar`)
+    # 3. Failing test names (`test_foo_bar`), excluding stems of referenced test files
     tests: list[str] = []
     seen_tests: set[str] = set()
     for m in _TEST_NAME_RE.finditer(scan_text):
         tname = m.group(1)
+        if tname.lower() in referenced_stems:
+            continue
         if tname not in seen_tests:
             seen_tests.add(tname)
             tests.append(tname)
@@ -346,13 +357,21 @@ def parse_references(message: str) -> ParsedReferences:
 # --------------------------------------------------------------------------- #
 
 
-def _is_secret_file(path: Path) -> bool:
+def _is_secret_file(path: Path, rel_parts: "tuple[str, ...] | None" = None) -> bool:
+    parts = rel_parts if rel_parts is not None else path.parts
+    for part in parts:
+        if part.lower() in _SECRET_DIRS:
+            return True
     name = path.name.lower()
     if name in _SECRET_EXACT_NAMES:
         return True
-    if name.startswith(".env.") or name == ".env":
+    if name == ".env" or name.startswith(".env.") or name.endswith(".env"):
         return True
-    if name.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")):
+    if name == "secrets" or name.startswith(("secrets.", ".secrets")):
+        return True
+    if name == "credentials" or name.startswith(("credentials.", ".credentials")):
+        return True
+    if name.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".vault.key")):
         return True
     if path.suffix.lower() in _SECRET_SUFFIXES:
         return True
@@ -370,20 +389,71 @@ def _is_symlink_or_junction(p: Path) -> bool:
     return False
 
 
-def _has_reparse_in_workspace(root: Path, raw_rel: str) -> bool:
-    """Reject any symlink or Windows junction along the path inside ``root``."""
+def _lexical_rel_parts(
+    root: Path,
+    raw: str,
+    raw_root: "Path | None" = None,
+) -> "tuple[str, ...] | None":
+    """Strictly validate ``raw`` lexically BEFORE any OS stat/open call:
+    - rejects SMB/UNC/device spellings (zero outbound Windows NTLM auth),
+    - rejects Windows root-relative (``\\Windows\\...``) and drive-relative
+      (``C:foo.py``) resets,
+    - rejects ``..`` traversal components,
+    - rejects absolute paths outside ``root`` (including external junction
+      aliases such as ``ws_alias\\junc\\a.py``).
+
+    Returns clean workspace-relative path parts, or ``None``."""
+    raw_str = str(raw or "").strip()
+    if not raw_str:
+        return None
+    # Never open or stat network/UNC/device spellings (Windows NTLM leak guard).
+    if raw_str.startswith(("\\\\", "//")):
+        return None
+    if os.name == "nt" and _network_spelling(raw_str):
+        return None
+
+    p = Path(raw_str)
+    if ".." in p.parts:
+        return None
+    if os.name == "nt":
+        # Reject root-relative (`\Windows\...`, `/etc/passwd`) and drive-relative (`C:foo.py`)
+        # before any join with `root` or OS stat.
+        if (p.root and not p.drive) or (p.drive and not p.root):
+            return None
+
+    if p.is_absolute():
+        p_norm = Path(os.path.normpath(raw_str))
+        p_norm_lower = tuple(os.path.normcase(x) for x in p_norm.parts)
+        bases: list[Path] = [Path(os.path.normpath(str(root)))]
+        if raw_root is not None:
+            alt = Path(os.path.normpath(str(raw_root)))
+            if tuple(os.path.normcase(x) for x in alt.parts) != tuple(
+                os.path.normcase(x) for x in bases[0].parts
+            ):
+                bases.append(alt)
+        parts: tuple[str, ...] | None = None
+        for base_p in bases:
+            b_lower = tuple(os.path.normcase(x) for x in base_p.parts)
+            if len(p_norm_lower) > len(b_lower) and p_norm_lower[: len(b_lower)] == b_lower:
+                parts = tuple(
+                    part for part in p_norm.parts[len(b_lower) :] if part not in ("", ".")
+                )
+                break
+        if parts is None:
+            return None
+    else:
+        if p.anchor:
+            return None
+        parts = tuple(part for part in p.parts if part not in ("", "."))
+
+    if not parts or ".." in parts:
+        return None
+    return parts
+
+
+def _has_reparse_in_workspace(root: Path, rel_parts: tuple[str, ...]) -> bool:
+    """Reject any symlink or Windows junction along ``rel_parts`` inside ``root``."""
     try:
-        p = Path(raw_rel)
-        if p.is_absolute():
-            # Walk relative parts under root only if lexically inside root.
-            try:
-                rel_parts = p.relative_to(root).parts
-            except ValueError:
-                # Could be un-resolved symlink path or outside root; let
-                # _is_symlink_or_junction check the target itself too.
-                return _is_symlink_or_junction(p)
-        else:
-            rel_parts = p.parts
         cur = root
         for part in rel_parts:
             if part in ("", "."):
@@ -398,27 +468,45 @@ def _has_reparse_in_workspace(root: Path, raw_rel: str) -> bool:
     return False
 
 
-def _resolve_workspace_file(root: Path, raw: str) -> "Path | None":
-    """Strictly resolve ``raw`` inside ``root`` via ``safe_path`` + ``fs_read_ok``,
-    rejecting symlinks/junctions, secrets, directories, and oversized files."""
-    if not raw or not str(raw).strip():
+def _resolve_workspace_file(
+    root: Path,
+    raw: str,
+    *,
+    raw_root: "Path | None" = None,
+) -> "Path | None":
+    """Strictly resolve ``raw`` inside ``root`` via lexical confinement +
+    ``safe_path`` + ``fs_read_ok``, rejecting SMB/UNC/device paths (before any
+    stat), symlinks/junctions, secrets, ``.git/*``, directories, and oversized
+    files."""
+    rel_parts = _lexical_rel_parts(root, raw, raw_root=raw_root)
+    if rel_parts is None:
         return None
-    if _has_reparse_in_workspace(root, raw):
+    if _is_secret_file(Path(*rel_parts), rel_parts):
+        return None
+    if _has_reparse_in_workspace(root, rel_parts):
+        return None
+    rel_posix = "/".join(rel_parts)
+    try:
+        target = safe_path(root, rel_posix)
+    except Exception:  # noqa: BLE001 — permission/path error -> skip
+        return None
+    # Strictly inside workspace (never allow `in_scratch` escape outside `root`).
+    if not pathcase_within(target, root):
         return None
     try:
-        target = safe_path(root, raw)
-    except Exception:  # noqa: BLE001 — permission/path error -> skip
+        rel_final = target.relative_to(root)
+    except ValueError:
         return None
     if _is_symlink_or_junction(target):
         return None
-    if _is_secret_file(target):
+    if _is_secret_file(target, rel_final.parts):
         return None
     ok, _reason = fs_read_ok(target)
     if not ok:
         return None
     try:
         st = target.stat(follow_symlinks=False)
-        if not target.is_file():
+        if not stat.S_ISREG(st.st_mode):
             return None
         if st.st_size <= 0 or st.st_size > MAX_FILE_BYTES:
             return None
@@ -718,8 +806,14 @@ def _iter_workspace_code_files(
                     prio = 0 if low in _PRIORITY_DIRS else (1 if low in _TEST_DIRS else 2)
                 subdirs.append((prio, Path(child.path), parts + (child.name,)))
                 continue
+            try:
+                if not child.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
             p = Path(child.path)
-            if p.suffix.lower() not in _SYMBOL_SCAN_SUFFIXES or _is_secret_file(p):
+            rel_parts = parts + (child.name,)
+            if p.suffix.lower() not in _SYMBOL_SCAN_SUFFIXES or _is_secret_file(p, rel_parts):
                 continue
             try:
                 st = child.stat(follow_symlinks=False)
@@ -798,6 +892,7 @@ def hydrate_sync(
         return HydratedContext(text=text, files=list(files or []), elapsed_ms=elapsed)
 
     try:
+        raw_root = Path(os.path.abspath(str(workspace)))
         root = Path(str(workspace)).resolve()
         if not root.is_dir():
             return _finish()
@@ -839,7 +934,7 @@ def hydrate_sync(
     for raw_path, line_no, sym in refs.file_refs:
         if _now() >= deadline:
             break
-        resolved = _resolve_workspace_file(root, raw_path)
+        resolved = _resolve_workspace_file(root, raw_path, raw_root=raw_root)
         if resolved is not None:
             _add_target(resolved, line_no, sym)
 

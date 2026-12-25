@@ -322,7 +322,7 @@ def _names_of(path: Path, suffix: str) -> list[str]:
     if len(raw) > MAX_SOURCE_BYTES:
         return []
     try:
-        source = raw.decode("utf-8-sig")
+        source = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
         return []
     if suffix in PY_SUFFIXES:
@@ -908,6 +908,7 @@ def _names_for(
     depth: int = MAP_DEPTH,
     *,
     max_files_per_folder: int = MAX_FILES_PER_FOLDER,
+    deeper_max_files: "int | None" = None,
     priority_paths: frozenset[str] = frozenset(),
 ) -> tuple[dict[tuple[str, ...], list[str]], int]:
     """``(names, unread)``: the top-level names of every source file the map
@@ -917,7 +918,13 @@ def _names_for(
     :data:`NAMES_DEADLINE_S` (a cached file's names are still used — they
     cost no read). Candidate source files are prioritized (git-dirty and
     ``src/``/``lib/``/``app/`` first) so big repos populate core modules
-    before the 1.5 s deadline."""
+    before the 1.5 s deadline.
+
+    When ``deeper_max_files`` is provided and ``< max_files_per_folder``,
+    folders at ``len(e.parts) == depth`` are capped at ``deeper_max_files``
+    while shallower folders (``len(e.parts) < depth``) keep
+    ``max_files_per_folder`` so a ``render()`` fallback to ``depth - 1`` with
+    the wider folder cap never drops parsed symbol names."""
     out: dict[tuple[str, ...], list[str]] = {}
     per_folder: dict[tuple[str, ...], int] = {}
     started = _now()
@@ -928,7 +935,12 @@ def _names_for(
             continue
         folder_key = e.parts[:-1]
         per_folder[folder_key] = per_folder.get(folder_key, 0) + 1
-        if per_folder[folder_key] > max_files_per_folder:
+        level_cap = (
+            deeper_max_files
+            if (deeper_max_files is not None and len(e.parts) == depth)
+            else max_files_per_folder
+        )
+        if per_folder[folder_key] > level_cap:
             continue  # shown as a count, never named
         suffix = os.path.splitext(e.parts[-1])[1].lower()
         if suffix not in PY_SUFFIXES and suffix not in SCRIPT_SUFFIXES:
@@ -1067,7 +1079,8 @@ def build(
         base,
         entries,
         fit_depth,
-        max_files_per_folder=fit_files,
+        max_files_per_folder=eff_files,
+        deeper_max_files=fit_files if fit_files < eff_files else None,
         priority_paths=priority_paths,
     )
     result = render(
