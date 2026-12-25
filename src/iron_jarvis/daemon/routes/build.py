@@ -7452,12 +7452,10 @@ def register(app: FastAPI, d: Any) -> None:
 
         active = get_active_swarm(thread_id)
         if active is not None and not active.is_closed and (not req_turn or active.turn_id == req_turn):
-            active._refresh_streams()
             snap = active.board.read_snapshot(after=after_seq)
-            if not snap.get("streams"):
-                live_streams = get_stream_scheduler().snapshot()
-                if live_streams:
-                    snap["streams"] = live_streams
+            live_streams = get_stream_scheduler().snapshot()
+            if live_streams:
+                snap["streams"] = live_streams
             snap["turn_id"] = active.turn_id
             return snap
 

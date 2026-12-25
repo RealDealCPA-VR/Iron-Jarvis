@@ -282,9 +282,12 @@ def resolve_seat_streams(
 
     endpoint_key = normalize_endpoint_key(base_url, provider=prov, model=mod)
 
-    is_local = bool(is_local_provider(prov) and not is_cloud_name(mod))
-    if not is_local and node is not None and not is_cloud_name(mod):
-        is_local = True if on_this_network is None else bool(on_this_network)
+    if on_this_network is False:
+        is_local = False
+    else:
+        is_local = bool(is_local_provider(prov) and not is_cloud_name(mod))
+        if not is_local and node is not None and not is_cloud_name(mod):
+            is_local = True
 
     base_cap, _source = effective_max_streams(node, mod, snapshot, is_local=is_local)
     cap = backpressure_cap(base_cap, snapshot)
@@ -318,8 +321,9 @@ def swarm_brief_section(seats: list[ModelSeat], team: SessionTeam) -> str:
         "3. Let workers bounce peer-to-peer (`@name`, e.g. `doer-1` <-> `rev-1`) directly on the shared board; "
         "parked workers cost zero tokens and keep their conversation history across wakeups.",
         "4. Park with `swarm_wait(since=...)` while workers run (never spin-poll `swarm_read`).",
-        "5. Before your final answer, merge every finished author branch with `swarm_merge` and retire finished "
-        "workers with `swarm_retire`.",
+        "5. Merge finished author branches with `swarm_merge` into the session folder BEFORE final reviewer sign-off "
+        "(reviewers inspect the merged session folder and end with `VERDICT: approved` or `VERDICT: changes needed`), "
+        "then retire finished workers with `swarm_retire` before your final answer.",
     ])
     _ = team
     return "\n".join(lines)
@@ -426,14 +430,65 @@ def _format_inbox(inbox: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _worker_context_window(platform: Any, provider: str, model: str) -> int | None:
+    """Resolve known context window (tokens) for a worker's seat without
+    importing ``daemon/``. Returns ``None`` when unknown."""
+    try:
+        cfg = getattr(platform, "config", None)
+        wins = getattr(cfg, "model_context_windows", None) or {}
+        if isinstance(wins, dict):
+            for key in (f"{provider}::{model}" if provider and model else "", model, provider):
+                if key and key in wins:
+                    val = int(wins[key])
+                    if val > 0:
+                        return val
+        provs = getattr(platform, "providers", None)
+        if provs is not None:
+            mcw = getattr(provs, "measured_context_window", None)
+            if callable(mcw):
+                val = mcw(provider, model)
+                if val and int(val) > 0:
+                    return int(val)
+    except Exception:  # noqa: BLE001 — fall back to DEFAULT_WINDOW cleanly
+        pass
+    return None
+
+
+def _worker_history_ratio(platform: Any, provider: str, model: str) -> float | None:
+    """Measured chars-per-token ratio for a worker's seat, or ``None``."""
+    try:
+        provs = getattr(platform, "providers", None)
+        profiler = getattr(provs, "capability_profile", None)
+        if callable(profiler):
+            prof = profiler(provider, model)
+            if prof is not None and getattr(prof, "field_measured", lambda _f: False)("chars_per_token"):
+                ratio = float(getattr(prof, "chars_per_token", 0.0) or 0.0)
+                if ratio > 0:
+                    return ratio
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def _worker_system_prompt(req: WorkerStepRequest, allowed_tools: list[str]) -> str:
-    role_note = (
-        "You have READ-ONLY access to the folder. Inspect files and post concrete, line-referenced "
-        "review findings or approval (`@doer-...` to request fixes, or `@coordinator [done] ...` once approved)."
-        if req.swarm_role in READONLY_SWARM_ROLES
-        else "You are an AUTHOR working in your assigned folder. Edit only files needed for your brief, "
-        "verify your changes, and hand off directly to a reviewer (`@rev-...`) or report `@coordinator [done] ...`."
-    )
+    from ..agents.team_record import VERDICT_ASK
+
+    if req.swarm_role == "reviewer":
+        role_note = (
+            "You have READ-ONLY access to the folder. Inspect files and post concrete, line-referenced "
+            "review findings or approval (`@doer-...` to request fixes, or `@coordinator [done] ...` once approved). "
+            + VERDICT_ASK
+        )
+    elif req.swarm_role in READONLY_SWARM_ROLES:
+        role_note = (
+            "You have READ-ONLY access to the folder. Inspect files and post concrete, line-referenced "
+            "findings (`@doer-...` or `@coordinator [done] ...`)."
+        )
+    else:
+        role_note = (
+            "You are an AUTHOR working in your assigned folder. Edit only files needed for your brief, "
+            "verify your changes, and hand off directly to a reviewer (`@rev-...`) or report `@coordinator [done] ...`."
+        )
     branch_line = f"\nBranch: {req.worktree_branch}" if req.worktree_branch else ""
     return (
         f"You are Swarm worker `{req.worker_name}` (role: {req.swarm_role}) on Iron Jarvis's team.\n"
@@ -603,9 +658,10 @@ def _worker_allowed_tools(
             continue
         if low_trust and n in low_deny:
             continue
-        if local_only and n in _egress.INTERNET_TOOLS:
-            continue
-        if local_only and not stream_lane and _egress.reaches_outside(tool, registry):
+        # Headless Swarm workers run with cannot_ask=True and cannot show a
+        # Local-only approval card, so under Local only they NEVER arm any
+        # tool that can reach outside this PC on either lane.
+        if local_only and (n in _egress.INTERNET_TOOLS or _egress.reaches_outside(tool, registry)):
             continue
         pk = tool.perm_key()
         if worker_overrides.get(n) == "deny" or worker_overrides.get(pk) == "deny":
@@ -640,9 +696,11 @@ def make_worker_step_runner(
 ) -> WorkerStepRunner:
     """Create a real persistent :data:`WorkerStepRunner` backed by
     ``platform.router`` and ``platform.registry``."""
+    from ..context.agent_window import plan_agent_transcript
+    from ..context.budget import estimate_tokens as _estimate_tokens
     from ..core import auto_approve as _auto
     from ..core.ids import utcnow
-    from ..iron_proxy.pin import AccountPin, reset_pin, set_pin
+    from ..iron_proxy.pin import AccountPin, current as current_pin, reset_pin, set_pin
     from ..mcp.interact import MCP_SCOPE
     from ..tools.base import ToolContext
     from ..tools.permissions import PermissionMode
@@ -685,12 +743,18 @@ def make_worker_step_runner(
         )
         allowed_set = set(allowed_list)
 
-        # Build session_allow respecting approval posture (deny & ask narrowing always win).
+        # Build session_allow respecting approval posture (deny, ask narrowing,
+        # and Local-only outside-reach boundaries always win).
         base_session_allow: set[str] = set()
         for name in allowed_list:
             tool = platform.registry.get(name)
             pk = tool.perm_key() if tool is not None else name
             if worker_overrides.get(name) == "deny" or worker_overrides.get(pk) == "deny":
+                continue
+            outside_local = bool(
+                local_only and tool is not None and _egress.reaches_outside(tool, platform.registry)
+            )
+            if outside_local:
                 continue
             narrowed_ask = worker_overrides.get(name) == "ask" or worker_overrides.get(pk) == "ask"
             if name in SWARM_WORKER_TOOLS:
@@ -701,7 +765,7 @@ def make_worker_step_runner(
                 base_session_allow.add(pk)
             elif narrowed_ask or low_trust:
                 continue
-            elif approval_mode == "yolo" and not local_only:
+            elif approval_mode == "yolo":
                 base_session_allow.add(name)
                 base_session_allow.add(pk)
             elif (name in armed_grant or pk in armed_grant) and approval_mode != "always_ask":
@@ -714,6 +778,8 @@ def make_worker_step_runner(
             agent_run_id=req.session_id,
             turn_id=str(turn_id or ""),
             thread_id=str(thread_id or ""),
+            device_id=str(getattr(parent_ctx, "device_id", "") or ""),
+            rehearsal_id=str(getattr(parent_ctx, "rehearsal_id", "") or ""),
             cannot_ask=True,
             config=getattr(platform, "config", None),
             event_bus=getattr(platform, "event_bus", None),
@@ -739,18 +805,46 @@ def make_worker_step_runner(
         messages.append(LLMMessage(role="user", content=inbox_text))
         history_delta: list[dict[str, Any]] = [{"role": "user", "content": inbox_text}]
 
-        # Extract sticky llama.cpp slot_id from StreamLease when available.
-        lease_slot = getattr(req.stream_lease, "slot_id", None)
-        slot_id = lease_slot if isinstance(lease_slot, int) and not isinstance(lease_slot, bool) and lease_slot >= 0 else 0
+        # Pre-resolve context window & fixed tool definition tokens for honest
+        # history budgeting via plan_agent_transcript (never naive slicing).
+        win = _worker_context_window(platform, seat.provider, seat.model)
+        cpt = _worker_history_ratio(platform, seat.provider, seat.model)
+        fixed_tokens = 0
+        if win and tool_specs:
+            try:
+                fixed_tokens = _estimate_tokens(
+                    json.dumps(tool_specs, ensure_ascii=False, sort_keys=True, default=str),
+                    cpt,
+                )
+            except Exception:  # noqa: BLE001
+                fixed_tokens = 0
 
-        # Arm strict model hold, worker's own account pin (never leaking Lead's
-        # pin across vendors), clean MCP scope, Local-only scope, and counted_scope
-        # so usage is billed cleanly once to the session ledger.
-        worker_pin = (
-            AccountPin(profile_id=seat.account, ij_provider=seat.provider)
-            if seat.account
-            else None
+        # Fallback sticky llama.cpp slot_id when invoked directly in unit tests
+        # without a SwarmSession; real runs acquire/release per LLM call below.
+        fallback_lease_slot = getattr(req.stream_lease, "slot_id", None)
+        fallback_slot_id = (
+            fallback_lease_slot
+            if isinstance(fallback_lease_slot, int)
+            and not isinstance(fallback_lease_slot, bool)
+            and fallback_lease_slot >= 0
+            else 0
         )
+
+        # Arm strict model hold, worker's own account pin (preserving Lead's pin
+        # ONLY if a worker explicitly runs on the Lead seat itself; never leaking
+        # Lead's pin across other seats/vendors), clean MCP scope, Local-only
+        # scope, and counted_scope so usage bills cleanly once to the ledger.
+        inherited_pin = current_pin()
+        if seat.account:
+            worker_pin: AccountPin | None = AccountPin(profile_id=seat.account, ij_provider=seat.provider)
+        elif (
+            seat.role_kind == "lead"
+            and inherited_pin is not None
+            and inherited_pin.ij_provider == seat.provider
+        ):
+            worker_pin = inherited_pin
+        else:
+            worker_pin = None
         pin_tok = set_pin(worker_pin)
         hold_tok = _hold.set_hold(seat.provider, seat.model, f"member:{seat.member_name}")
         mcp_tok = MCP_SCOPE.set(None)
@@ -765,6 +859,7 @@ def make_worker_step_runner(
         final_text = ""
         step_ok = True
         step_error = ""
+        finished_cleanly = False
         started_at = utcnow()
         actual_provider = seat.provider
         actual_model = seat.model
@@ -772,6 +867,15 @@ def make_worker_step_runner(
 
         router = platform.router
         is_local_seat = _local_tuning.is_local_coding_model(seat.provider, seat.model)
+        max_rounds = max(1, int(max_step_rounds))
+
+        @contextlib.asynccontextmanager
+        async def _call_slot():
+            if req.swarm is not None and hasattr(req.swarm, "acquire_worker_slot"):
+                async with req.swarm.acquire_worker_slot(req.worker_name) as lease:
+                    yield lease
+            else:
+                yield req.stream_lease
 
         try:
             with contextlib.ExitStack() as stack:
@@ -779,27 +883,49 @@ def make_worker_step_runner(
                 if local_only:
                     stack.enter_context(_egress.local_only_scope(thread_id or req.session_id))
 
-                for r_idx in range(max(1, int(max_step_rounds))):
-                    step_tuning = _local_tuning.select_local_step_tuning(
-                        provider=seat.provider,
-                        model=seat.model,
-                        round_index=r_idx,
-                        harness_active=is_local_seat,
-                        plan_mode=req.swarm_role in READONLY_SWARM_ROLES,
-                        prev_rounds=round_summaries,
-                        slot_id=slot_id,
+                for r_idx in range(max_rounds):
+                    plan = plan_agent_transcript(
+                        messages,
+                        window=win,
+                        system_text=system_prompt,
+                        chars_per_token=cpt,
+                        fixed_tokens=fixed_tokens,
                     )
-                    local_kw = _local_tuning.router_kwargs_for_fn(router.complete, step_tuning)
+                    send_messages = plan.messages
+                    send_system = f"{system_prompt}\n\n{plan.recap}" if plan.recap else system_prompt
 
-                    route = await router.complete(
-                        messages=messages,
-                        system=system_prompt,
-                        tools=tool_specs,
-                        provider=seat.provider,
-                        model=seat.model or None,
-                        task_class="coding",
-                        **local_kw,
-                    )
+                    # Acquire StreamScheduler lease STRICTLY around router.complete(...)
+                    # and release BEFORE executing any tool call (including swarm_wait
+                    # and shell) so max_streams=1 servers NEVER deadlock.
+                    async with _call_slot() as call_lease:
+                        lease_slot = getattr(call_lease, "slot_id", None)
+                        slot_id = (
+                            lease_slot
+                            if isinstance(lease_slot, int)
+                            and not isinstance(lease_slot, bool)
+                            and lease_slot >= 0
+                            else fallback_slot_id
+                        )
+                        step_tuning = _local_tuning.select_local_step_tuning(
+                            provider=seat.provider,
+                            model=seat.model,
+                            round_index=r_idx,
+                            harness_active=is_local_seat,
+                            plan_mode=req.swarm_role in READONLY_SWARM_ROLES,
+                            prev_rounds=round_summaries,
+                            slot_id=slot_id,
+                        )
+                        local_kw = _local_tuning.router_kwargs_for_fn(router.complete, step_tuning)
+
+                        route = await router.complete(
+                            messages=send_messages,
+                            system=send_system,
+                            tools=tool_specs,
+                            provider=seat.provider,
+                            model=seat.model or None,
+                            task_class="coding",
+                            **local_kw,
+                        )
                     model_calls += 1
                     actual_provider = str(getattr(route, "provider", "") or seat.provider)
                     actual_model = str(getattr(route, "model", "") or seat.model)
@@ -817,20 +943,24 @@ def make_worker_step_runner(
                     text = str(getattr(resp, "text", "") or "")
                     if not calls:
                         final_text = text
+                        finished_cleanly = True
                         if text.strip():
                             messages.append(LLMMessage(role="assistant", content=text))
                             history_delta.append({"role": "assistant", "content": text})
                         break
 
-                    # Keep assistant turn and its tool results paired as one unit.
-                    messages.append(LLMMessage(role="assistant", content=text, tool_calls=calls))
-                    history_delta.append(
+                    # Stage assistant turn + tool results atomically per round so
+                    # worker.history can NEVER be corrupted with unpaired tool_calls.
+                    round_msgs: list[LLMMessage] = [
+                        LLMMessage(role="assistant", content=text, tool_calls=calls)
+                    ]
+                    round_delta: list[dict[str, Any]] = [
                         {
                             "role": "assistant",
                             "content": text,
                             "tool_calls": _serialize_tool_calls(calls),
                         }
-                    )
+                    ]
 
                     round_entries: list[tuple[str, bool, str, dict[str, Any] | None, Any]] = []
                     for tc in calls:
@@ -839,6 +969,11 @@ def make_worker_step_runner(
                         deny_kw: dict[str, Any] = {}
                         t_obj = platform.registry.get(tc.name)
                         pk = t_obj.perm_key() if t_obj is not None else tc.name
+                        outside_local = bool(
+                            local_only
+                            and t_obj is not None
+                            and _egress.reaches_outside(t_obj, platform.registry)
+                        )
 
                         # Evaluate auto_approve rules for ask-tier tools when not already granted.
                         if (
@@ -856,28 +991,45 @@ def make_worker_step_runner(
                                 mode=approval_mode,
                                 tool=t_obj,
                                 workspace=req.workspace,
+                                forced="local_only" if outside_local else "",
                                 low_trust=low_trust,
                             )
-                            if verdict.passes:
+                            if verdict.passes and not outside_local:
                                 call_allow.add(tc.name)
                                 call_allow.add(pk)
                             else:
                                 deny_kw["deny_reason"] = _auto.post_lane_refusal(verdict)
 
-                        res = await platform.registry.invoke(
-                            tc.name,
-                            tc.arguments or {},
-                            worker_ctx,
-                            platform.permissions,
-                            allowed_names=allowed_set,
-                            agent_overrides=worker_overrides,
-                            session_allow=call_allow,
-                            **deny_kw,
-                        )
-                        if tc.name == "swarm_post" and getattr(res, "ok", False):
-                            posted_directly = True
-                        content = _format_tool_output(res)
-                        messages.append(
+                        try:
+                            res = await platform.registry.invoke(
+                                tc.name,
+                                tc.arguments or {},
+                                worker_ctx,
+                                platform.permissions,
+                                allowed_names=allowed_set,
+                                agent_overrides=worker_overrides,
+                                session_allow=call_allow,
+                                **deny_kw,
+                            )
+                            if tc.name == "swarm_post" and getattr(res, "ok", False):
+                                posted_directly = True
+                            content = _format_tool_output(res)
+                            tc_ok = bool(getattr(res, "ok", False))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as tool_exc:  # noqa: BLE001 — keep tool_result pairing intact
+                            res = None
+                            tc_ok = False
+                            content = f"ERROR: {type(tool_exc).__name__}: {tool_exc}"
+                            log.warning(
+                                "swarm worker %s tool %s raised: %s",
+                                req.worker_name,
+                                tc.name,
+                                content,
+                                exc_info=True,
+                            )
+
+                        round_msgs.append(
                             LLMMessage(
                                 role="tool",
                                 content=content,
@@ -885,7 +1037,7 @@ def make_worker_step_runner(
                                 name=tc.name,
                             )
                         )
-                        history_delta.append(
+                        round_delta.append(
                             {
                                 "role": "tool",
                                 "content": content,
@@ -893,8 +1045,23 @@ def make_worker_step_runner(
                                 "name": str(tc.name or ""),
                             }
                         )
-                        round_entries.append((tc.name, bool(getattr(res, "ok", False)), content, tc.arguments, res))
+                        round_entries.append((tc.name, tc_ok, content, tc.arguments, res))
+
+                    # Commit complete paired round atomically.
+                    messages.extend(round_msgs)
+                    history_delta.extend(round_delta)
                     round_summaries.append(_local_tuning.summarize_tool_round(round_entries))
+
+                if not finished_cleanly and not posted_directly and not final_text.strip():
+                    step_ok = False
+                    step_error = (
+                        f"Worker {req.worker_name} reached the {max_rounds}-round limit "
+                        "in one step without a final response."
+                    )
+                    final_text = (
+                        f"@coordinator Worker {req.worker_name} paused after reaching the "
+                        f"{max_rounds}-round limit without finishing; inspect the board or send follow-up instructions."
+                    )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — honest refusal/error on the board
@@ -937,6 +1104,9 @@ def make_worker_step_runner(
             mentions_only=True,
         )
 
+    # Signal SwarmSession that this runner acquires/releases StreamScheduler
+    # per LLM call (never holding a stream slot across tool calls like swarm_wait).
+    run_worker_step.manages_stream_slot = True  # type: ignore[attr-defined]
     return run_worker_step
 
 
@@ -996,6 +1166,7 @@ def start_turn_swarm(
         sw = swarm_holder[0]
         try:
             snap = sw.board.read_snapshot(after=0)
+            snap["thread_id"] = thread_id or safe_tid
             snap["turn_id"] = sw.turn_id
             snap["event"] = ev_type
             emit("swarm", snap)

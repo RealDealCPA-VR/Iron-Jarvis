@@ -1031,14 +1031,21 @@ export function HarnessSession({
   // v1.397.0: the attempts the running turn started, one row each (its
   // `attempt` frames; lib/buildAttempts). The reply keeps them after, as a card.
   const [attempts, setAttempts] = useState<AttemptView[]>(() => (kept?.page.attempts as AttemptView[] | undefined) ?? []);
-  // v1.805.0 (Native Swarm): live SSE swarm snapshot merged cleanly per turn.
-  const [liveSwarmSnapshot, setLiveSwarmSnapshot] = useState<SwarmSnapshot | null>(null);
-  const liveSwarmRef = useRef<SwarmSnapshot | null>(null);
+  // v1.805.0 (Native Swarm): thread-scoped live SSE swarm snapshot so switching
+  // sessions clears synchronously on render frame 0 (zero cross-session leak).
+  const [liveSwarmState, setLiveSwarmState] = useState<{ threadId: string; snapshot: SwarmSnapshot } | null>(null);
+  const liveSwarmSnapshot =
+    liveSwarmState !== null && liveSwarmState.threadId === threadId ? liveSwarmState.snapshot : null;
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+  const liveSwarmRef = useRef<{ threadId: string; snapshot: SwarmSnapshot } | null>(null);
   const liveSwarmTurnRef = useRef<string>("");
   useEffect(() => {
-    liveSwarmRef.current = null;
-    liveSwarmTurnRef.current = "";
-    setLiveSwarmSnapshot(null);
+    if (liveSwarmRef.current && liveSwarmRef.current.threadId !== threadId) {
+      liveSwarmRef.current = null;
+      liveSwarmTurnRef.current = "";
+    }
+    setLiveSwarmState((cur) => (cur && cur.threadId !== threadId ? null : cur));
   }, [threadId]);
   // v1.403.0 review: the TEAM a reply this screen started began with. The
   // daemon decides a turn's team when it starts (its reply line keeps it), so
@@ -1564,7 +1571,8 @@ export function HarnessSession({
     setHelpers(pageRef.current.helpers);
     setQuestions(pageRef.current.questions);
     setAttempts(pageRef.current.attempts);
-    if (liveSwarmRef.current) setLiveSwarmSnapshot(liveSwarmRef.current);
+    const cur = liveSwarmRef.current;
+    if (cur && cur.threadId === threadIdRef.current) setLiveSwarmState(cur);
   }, []);
   const onFrame = useCallback((event: string, data: Record<string, unknown>) => {
     // v1.510.0 (S2): the last frame says what the session could not keep.
@@ -1580,7 +1588,7 @@ export function HarnessSession({
         pageRef.current = { helpers: [], questions: [], attempts: [] };
         liveSwarmRef.current = null;
         liveSwarmTurnRef.current = "";
-        setLiveSwarmSnapshot(null);
+        setLiveSwarmState(null);
         timeline.reset(turnRef.current ?? "");
       }
       return;
@@ -1648,7 +1656,10 @@ export function HarnessSession({
     } else if (event === "helper") {
       pageRef.current = { ...page, helpers: applyHelperFrame(page.helpers, data) };
     } else if (event === "swarm") {
-      // v1.805.0 (Native Swarm): live SSE snapshot frame merged cleanly.
+      // v1.805.0 (Native Swarm): live SSE snapshot frame merged cleanly, scoped to current threadId.
+      const curTid = threadIdRef.current;
+      const frameThread = typeof data.thread_id === "string" ? data.thread_id : "";
+      if (frameThread && frameThread !== curTid) return;
       const payload =
         data.snapshot && typeof data.snapshot === "object" && !Array.isArray(data.snapshot)
           ? data.snapshot
@@ -1656,12 +1667,14 @@ export function HarnessSession({
       const decoded = decodeSwarmSnapshot(payload);
       if (decoded) {
         const frameTurn = typeof data.turn_id === "string" ? data.turn_id : "";
-        const prev = liveSwarmRef.current;
+        const prevEntry = liveSwarmRef.current;
+        const prev = prevEntry && prevEntry.threadId === curTid ? prevEntry.snapshot : null;
         const sameTurn = !frameTurn || !liveSwarmTurnRef.current || frameTurn === liveSwarmTurnRef.current;
         const next = prev && sameTurn && decoded.head >= prev.head ? mergeSwarmIncrement(prev, decoded) : decoded;
         if (frameTurn) liveSwarmTurnRef.current = frameTurn;
-        liveSwarmRef.current = next;
-        if (!replayingRef.current) setLiveSwarmSnapshot(next);
+        const entry = { threadId: curTid, snapshot: next };
+        liveSwarmRef.current = entry;
+        if (!replayingRef.current) setLiveSwarmState(entry);
       }
       return;
     } else if (event === "attempt") {
@@ -1858,6 +1871,7 @@ export function HarnessSession({
       resume?: { after: string; seed: StreamSeed },
     ) => {
       const id = rejoinId ?? mintTurnId();
+      const turnThreadId = threadId;
       const gen = ++runGenRef.current;
       turnRef.current = id;
       setTurnId(id);
@@ -1978,6 +1992,7 @@ export function HarnessSession({
                 ...(resume ? { resume } : {}),
                 onPosition,
                 onFrame: (e, d) => {
+                  if (threadIdRef.current !== turnThreadId) return;
                   started = true;
                   onFrame(e, d);
                 },
@@ -1988,6 +2003,7 @@ export function HarnessSession({
                   : `/build/sessions/${encodeURIComponent(threadId)}/turn`,
                 onPosition,
                 onFrame: (e, d) => {
+                  if (threadIdRef.current !== turnThreadId) return;
                   started = true;
                   if (firstPendingRef.current) {
                     firstPendingRef.current = false;

@@ -9788,8 +9788,15 @@ async def chat_stream(
             _persist_once(AgentState.CANCELLED)
             raise
         finally:
+            if _swarm is not None:
+                await _close_swarm_once()
             if _interactive_cm is not None:
                 _interactive_cm.__exit__(None, None, None)
+
+        if _swarm is not None:
+            while not _ti.side.empty():
+                _se, _sd = _ti.side.get_nowait()
+                yield _sse(_se, _sd)
 
         # FINAL ANSWER + LANGUAGE GUARD — the lock-step copies of chat_turn's,
         # run BEFORE the ledger so both extra completions are billed.

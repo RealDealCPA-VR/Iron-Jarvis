@@ -481,4 +481,81 @@ describe("HarnessSession live SSE `swarm` frame merging", () => {
     push("done", { reply: "Swarm turn finished." });
     ctl.close();
   });
+
+  it("clears live Swarm state synchronously when switching from a Swarm session to a Solo session (zero 1-frame leak and zero /swarm fetch)", async () => {
+    const swarmSid = "sess-sw-leak";
+    const soloSid = "sess-solo-clean";
+    api.gets[`/build/sessions/${swarmSid}`] = makeRawView(swarmSid, {
+      setup: { provider: "ollama", model: "qwen3:8b", team: { workers: ["coder"], reviewer: "rev", mode: "swarm" } },
+      team: {
+        lead: { provider: "ollama", model: "qwen3:8b", label: "Qwen3 8B" },
+        workers: [{ name: "coder", provider: "fleet-studio", model: "deepseek-r1", label: "DeepSeek", state: "ready" }],
+        reviewer: { name: "rev", provider: "codex-cli", model: "gpt-6-astra", label: "Codex", state: "ready" },
+        mode: "swarm",
+      },
+    });
+    api.gets[`/build/sessions/${swarmSid}/swarm`] = LIVE_SWARM_RAW;
+    api.gets[`/build/sessions/${soloSid}`] = makeRawView(soloSid, { has_swarm: false });
+    api.gets["/build/accounts"] = { accounts: [] };
+
+    let ctl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctl = c;
+      },
+    });
+    const enc = new TextEncoder();
+    const push = (event: string, data: unknown) =>
+      ctl.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+
+    const fetchMock = vi.fn(async () => new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { rerender } = render(
+      <HarnessSession
+        threadId={swarmSid}
+        terminal={terminal}
+        listRunning={false}
+        onChanged={() => {}}
+        onGone={() => {}}
+      />,
+    );
+
+    await screen.findByTestId("harness-pane-tab-swarm");
+    const box = screen.getByTestId("harness-input") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Start swarm" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+
+    push("swarm", { ...LIVE_SWARM_RAW, thread_id: swarmSid, turn_id: "t-sw-1" });
+    await waitFor(() => expect(screen.getByTestId("harness-pane-tab-swarm")).toBeInTheDocument());
+
+    api.calls = [];
+    // Switch the mounted HarnessSession to a Solo session!
+    rerender(
+      <HarnessSession
+        threadId={soloSid}
+        terminal={terminal}
+        listRunning={false}
+        onChanged={() => {}}
+        onGone={() => {}}
+      />,
+    );
+
+    // Wait for Solo session view to load, then push a late frame from the OLD swarm stream.
+    await waitFor(() => {
+      expect(api.calls.some((c) => c.path === `/build/sessions/${soloSid}`)).toBe(true);
+      expect(screen.queryByTestId("harness-pane-tab-swarm")).toBeNull();
+    });
+
+    push("swarm", { ...LIVE_SWARM_RAW, thread_id: swarmSid, turn_id: "t-sw-1", head: 9 });
+    push("done", { reply: "old turn done" });
+    ctl.close();
+
+    // Solo session MUST STILL show zero Swarm tab and make ZERO /swarm requests!
+    await waitFor(() => {
+      expect(screen.queryByTestId("harness-pane-tab-swarm")).toBeNull();
+    });
+    expect(api.calls.some((c) => c.path.includes(`/build/sessions/${soloSid}/swarm`))).toBe(false);
+  });
 });

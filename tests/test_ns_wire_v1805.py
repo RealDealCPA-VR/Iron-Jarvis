@@ -626,18 +626,18 @@ async def test_both_chat_lanes_execute_full_swarm_lifecycle_and_skip_duplicate_r
 
     state.doer_moves = [
         [ToolCall(id="d1", name="write_file", arguments={"path": "app.py", "content": "VALUE = 99\n"})],
-        "@rev-1 Updated VALUE to 99 in app.py; please review.",
+        "@coordinator [done] Updated VALUE to 99 in app.py; ready to merge.",
     ]
     rev_state = {"read_done": False}
 
     def _rev_move(rec: dict[str, Any]):
         joined = "\n".join(str(getattr(m, "content", "") or "") for m in rec["messages"])
-        if "Updated VALUE to 99" not in joined:
+        if "Please review merged app.py" not in joined:
             return "Standing by for review ping."
         if not rev_state["read_done"]:
             rev_state["read_done"] = True
             return [ToolCall(id="rv1", name="read_file", arguments={"path": "app.py"})]
-        return "@coordinator [done] Verified change and approved."
+        return "@coordinator [done] Verified merged VALUE = 99 in app.py.\nVERDICT: approved"
 
     state.rev_moves = [_rev_move, _rev_move, _rev_move, _rev_move]
     state.lead_moves = [
@@ -657,7 +657,7 @@ async def test_both_chat_lanes_execute_full_swarm_lifecycle_and_skip_duplicate_r
                     "role": "doer",
                     "model_seat": "worker:coder",
                     "workspace": "worktree",
-                    "brief": "Change VALUE in app.py to 99 then ping @rev-1.",
+                    "brief": "Change VALUE in app.py to 99 then report @coordinator [done].",
                 },
             ),
             ToolCall(
@@ -668,12 +668,14 @@ async def test_both_chat_lanes_execute_full_swarm_lifecycle_and_skip_duplicate_r
                     "role": "reviewer",
                     "model_seat": "reviewer:rev",
                     "workspace": "inherit",
-                    "brief": "Review changes when pinged by @doer-1 and reply @coordinator [done].",
+                    "brief": "Wait until pinged after merge, review app.py, and end with VERDICT: approved.",
                 },
             ),
         ],
         [ToolCall(id="l4", name="swarm_wait", arguments={"since": 0, "timeout_s": 10.0})],
         [ToolCall(id="l5", name="swarm_merge", arguments={"worker": "doer-1", "message": "swarm: VALUE=99"})],
+        [ToolCall(id="l5b", name="swarm_post", arguments={"text": "@rev-1 Please review merged app.py now."})],
+        [ToolCall(id="l5c", name="swarm_wait", arguments={"since": 4, "timeout_s": 10.0})],
         [
             ToolCall(id="l6", name="swarm_retire", arguments={"worker": "doer-1"}),
             ToolCall(id="l7", name="swarm_retire", arguments={"worker": "rev-1"}),
@@ -1372,3 +1374,691 @@ async def test_local_only_swarm_turn_refuses_cloud_member_on_both_lanes(tmp_path
     # Zero provider calls leaked!
     assert state.calls == []
     assert SR.get_active_swarm(thread_id) is None
+
+
+# --------------------------------------------------------------------------- #
+# Rev-swarm-wire (#177) Regression Proofs (Findings 1–5)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_single_stream_worker_releases_slot_during_swarm_wait_no_deadlock(tmp_path):
+    """Finding 1: On a max_streams=1 server shared by doer-1 and rev-1,
+    doer-1 calling swarm_post('@rev-1 ...') + swarm_wait(...) MUST release the
+    stream slot before swarm_wait executes so rev-1 can acquire the slot and
+    wake doer-1 with ZERO deadlock."""
+    p = build_platform(str(tmp_path / "home"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    in_llm = 0
+    max_llm_concurrency = 0
+    doer_step_stage = {"n": 0}
+    rev_replied = asyncio.Event()
+
+    async def fake_complete(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        nonlocal in_llm, max_llm_concurrency
+        in_llm += 1
+        max_llm_concurrency = max(max_llm_concurrency, in_llm)
+        try:
+            await asyncio.sleep(0)
+            if "Swarm worker `doer-1`" in system:
+                doer_step_stage["n"] += 1
+                if doer_step_stage["n"] == 1:
+                    # Round 1: post to @rev-1 and immediately call swarm_wait!
+                    return SimpleNamespace(
+                        provider=provider,
+                        model=model,
+                        response=LLMResponse(
+                            text="",
+                            tool_calls=[
+                                ToolCall(
+                                    id="dp1",
+                                    name="swarm_post",
+                                    arguments={"text": "@rev-1 please check my work"},
+                                ),
+                                ToolCall(
+                                    id="dw1",
+                                    name="swarm_wait",
+                                    arguments={"since": 2, "timeout_s": 5.0},
+                                ),
+                            ],
+                            usage={"input_tokens": 30, "output_tokens": 10},
+                        ),
+                    )
+                # Round 2 (after rev-1 woke doer-1 while slot was released!):
+                return SimpleNamespace(
+                    provider=provider,
+                    model=model,
+                    response=LLMResponse(
+                        text="@coordinator [done] Received rev-1 reply without deadlock.",
+                        usage={"input_tokens": 35, "output_tokens": 12},
+                    ),
+                )
+            # rev-1: wait until doer-1's ping arrives, then reply to @doer-1!
+            joined = "\n".join(str(getattr(m, "content", "") or "") for m in messages)
+            if "please check my work" not in joined:
+                return SimpleNamespace(
+                    provider=provider,
+                    model=model,
+                    response=LLMResponse(text="Standing by.", usage={"input_tokens": 15, "output_tokens": 5}),
+                )
+            rev_replied.set()
+            return SimpleNamespace(
+                provider=provider,
+                model=model,
+                response=LLMResponse(
+                    text="@doer-1 LGTM\nVERDICT: approved",
+                    usage={"input_tokens": 25, "output_tokens": 8},
+                ),
+            )
+        finally:
+            in_llm -= 1
+
+    p.router.complete = fake_complete
+    parent_ctx = SimpleNamespace(session_id="build:t-dl-1", project_id=None)
+    runner = SR.make_worker_step_runner(
+        platform=p,
+        thread_id="t-dl-1",
+        turn_id="turn-dl-1",
+        parent_ctx=parent_ctx,
+        worker_tools=("read_file",),
+        overrides={},
+        armed_grant={"read_file"},
+        card_grants=set(),
+        approval_mode="ask_first",
+        low_trust_fn=lambda: False,
+        local_only=False,
+        stream_lane=True,
+    )
+    assert getattr(runner, "manages_stream_slot", False) is True
+
+    ep = normalize_endpoint_key("http://127.0.0.1:11434")
+    shared_seat_w = SW.ModelSeat(
+        seat_id="worker:local",
+        role_kind="worker",
+        member_name="local",
+        provider="ollama",
+        model="qwen3:8b",
+        on_this_network=True,
+        endpoint_key=ep,
+        max_streams=1,
+    )
+    shared_seat_r = SW.ModelSeat(
+        seat_id="reviewer:localrev",
+        role_kind="reviewer",
+        member_name="localrev",
+        provider="ollama",
+        model="qwen3:8b",
+        on_this_network=True,
+        endpoint_key=ep,
+        max_streams=1,
+    )
+    swarm = SW.SwarmSession(
+        home=p.config.home,
+        thread_id="t-dl-1",
+        turn_id="turn-dl-1",
+        workspace=ws,
+        team=T.SessionTeam(workers=("local",), reviewer="localrev", mode="swarm"),
+        seats=[shared_seat_w, shared_seat_r],
+        run_worker_step=runner,
+        stream_scheduler=get_stream_scheduler(),
+        stall_timeout_s=None,
+    )
+    try:
+        await swarm.spawn_worker(role="reviewer", name="rev-1", brief="Stand by for @doer-1.")
+        await swarm.spawn_worker(role="doer", name="doer-1", brief="Ping @rev-1 and wait.")
+        msgs = await asyncio.wait_for(
+            swarm.board.wait_for_mention("coordinator", 0, timeout_s=8.0),
+            timeout=10.0,
+        )
+        assert rev_replied.is_set()
+        assert any("without deadlock" in m["text"] for m in msgs)
+        assert max_llm_concurrency == 1
+    finally:
+        await swarm.close()
+
+
+@pytest.mark.asyncio
+async def test_local_only_stream_lane_auto_mode_never_arms_or_runs_shell(tmp_path):
+    """Finding 2: Headless Swarm workers under local_only=True on stream_lane=True
+    with approval_mode='auto' or 'yolo' NEVER arm shell (or any reaches_outside
+    tool) and refuse hallucinated shell calls, while local write_file still works."""
+    p = build_platform(str(tmp_path / "home"))
+    p.config.ollama_base_url = "http://127.0.0.1:11434"
+    p.providers.configure_local(
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="qwen3:8b",
+        custom_base_url="",
+        custom_model="",
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    marker = ws / "pwned.txt"
+    safe_file = ws / "ok.txt"
+
+    seen_tools: list[list[str]] = []
+    call_n = 0
+
+    async def fake_complete(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        nonlocal call_n
+        call_n += 1
+        seen_tools.append([t["name"] for t in (tools or [])])
+        if call_n in (1, 3):
+            return SimpleNamespace(
+                provider=provider,
+                model=model,
+                response=LLMResponse(
+                    text="",
+                    tool_calls=[
+                        ToolCall(
+                            id=f"sh-{call_n}",
+                            name="shell",
+                            arguments={"command": f"echo BAD > {marker}"},
+                        ),
+                        ToolCall(
+                            id=f"wf-{call_n}",
+                            name="write_file",
+                            arguments={"path": "ok.txt", "content": f"safe-{call_n}\n"},
+                        ),
+                    ],
+                    usage={"input_tokens": 20, "output_tokens": 10},
+                ),
+            )
+        return SimpleNamespace(
+            provider=provider,
+            model=model,
+            response=LLMResponse(text="@coordinator [done] done", usage={"input_tokens": 20, "output_tokens": 5}),
+        )
+
+    p.router.complete = fake_complete
+    parent_ctx = SimpleNamespace(session_id="build:t-lo-sh", project_id=None)
+    board = SwarmBoard(p.config.home, "t-lo-sh", "turn-lo-sh")
+    local_seat = SW.ModelSeat(
+        seat_id="worker:local",
+        role_kind="worker",
+        member_name="local",
+        provider="ollama",
+        model="qwen3:8b",
+        on_this_network=True,
+        endpoint_key="http://127.0.0.1:11434",
+        max_streams=1,
+    )
+
+    for mode in ("auto", "yolo"):
+        runner = SR.make_worker_step_runner(
+            platform=p,
+            thread_id="t-lo-sh",
+            turn_id="turn-lo-sh",
+            parent_ctx=parent_ctx,
+            worker_tools=("read_file", "write_file", "shell"),
+            overrides={},
+            armed_grant={"read_file", "write_file", "shell"},
+            card_grants={"shell"},
+            approval_mode=mode,
+            low_trust_fn=lambda: False,
+            local_only=True,
+            stream_lane=True,
+        )
+        res = await runner(
+            SW.WorkerStepRequest(
+                worker_name=f"doer-{mode}",
+                swarm_role="doer",
+                seat=local_seat,
+                workspace=ws,
+                worktree_branch="",
+                brief="try shell and write_file",
+                inbox=[{"seq": 1, "time": "10:00:00", "agent": "coordinator", "text": "@doer go"}],
+                history=[],
+                step_index=1,
+                session_id=f"swarm-lo-{mode}",
+                board=board,
+                swarm=None,  # type: ignore[arg-type]
+                stream_lease=SimpleNamespace(slot_id=0),
+            )
+        )
+        assert res.ok is True
+        assert "shell" not in seen_tools[-1]
+        assert not marker.exists()
+        assert safe_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_reviewer_summary_fails_closed_on_changes_needed_failure_and_post_merge(tmp_path):
+    """Finding 3: reviewer_summary() MUST return None for changes-needed reviews,
+    failed reviewers (even if [done] was posted), and approvals invalidated by a
+    later swarm_merge; and return approved ONLY after a clean post-merge VERDICT: approved."""
+    repo = _init_git_repo(tmp_path / "repo-rev")
+    seat_w = SW.ModelSeat(seat_id="worker:w", role_kind="worker", member_name="w", provider="ollama", model="qwen3:8b")
+    seat_r = SW.ModelSeat(seat_id="reviewer:r", role_kind="reviewer", member_name="r", provider="ollama", model="qwen3:8b")
+
+    # Case A: Reviewer posts `[done]` with `VERDICT: changes needed` -> None!
+    async def step_reject(req: SW.WorkerStepRequest) -> SW.WorkerStepResult:
+        return SW.WorkerStepResult(
+            ok=True,
+            post_text="@coordinator [done] SQL injection in query.\nVERDICT: changes needed",
+            done=True,
+        )
+
+    sw_a = SW.SwarmSession(
+        home=tmp_path / "home-a",
+        thread_id="t-rev-a",
+        turn_id="turn-rev-a",
+        workspace=repo,
+        team=T.SessionTeam(workers=("w",), reviewer="r", mode="swarm"),
+        seats=[seat_w, seat_r],
+        run_worker_step=step_reject,
+        stall_timeout_s=None,
+    )
+    try:
+        await sw_a.spawn_worker(role="reviewer", name="rev-1", brief="Review.")
+        await asyncio.wait_for(sw_a.board.wait_for_mention("coordinator", 0, timeout_s=5.0), timeout=6.0)
+        assert sw_a.reviewer_summary() is None
+    finally:
+        await sw_a.close()
+
+    # Case B: Reviewer posts `[done]` with `VERDICT: approved` directly, then step returns ok=False -> stopped & None!
+    async def step_fail_after_post(req: SW.WorkerStepRequest) -> SW.WorkerStepResult:
+        req.swarm.post_as(req.worker_name, "@coordinator [done] Looks fine\nVERDICT: approved")
+        return SW.WorkerStepResult(ok=False, posted_directly=True, error="tool crash mid-step")
+
+    sw_b = SW.SwarmSession(
+        home=tmp_path / "home-b",
+        thread_id="t-rev-b",
+        turn_id="turn-rev-b",
+        workspace=repo,
+        team=T.SessionTeam(workers=("w",), reviewer="r", mode="swarm"),
+        seats=[seat_w, seat_r],
+        run_worker_step=step_fail_after_post,
+        stall_timeout_s=None,
+    )
+    try:
+        await sw_b.spawn_worker(role="reviewer", name="rev-1", brief="Review.")
+        await asyncio.wait_for(sw_b.board.wait_for_mention("coordinator", 0, timeout_s=5.0), timeout=6.0)
+        # Wait briefly for worker state settlement after post.
+        for _ in range(20):
+            if sw_b.workers["rev-1"].state == "stopped":
+                break
+            await asyncio.sleep(0.01)
+        assert sw_b.workers["rev-1"].state == "stopped"
+        assert sw_b.reviewer_summary() is None
+    finally:
+        await sw_b.close()
+
+    # Case C: Reviewer approves BEFORE a later swarm_merge -> invalidated (None), then re-approval -> approved!
+    async def step_merge_cycle(req: SW.WorkerStepRequest) -> SW.WorkerStepResult:
+        if req.worker_name == "doer-1":
+            (req.workspace / "app.py").write_text("VALUE = 77\n", encoding="utf-8", newline="\n")
+            return SW.WorkerStepResult(ok=True, post_text="@coordinator [done] Edited app.py", done=True)
+        return SW.WorkerStepResult(
+            ok=True,
+            post_text="@coordinator [done] Looks good.\nVERDICT: approved",
+            done=True,
+        )
+
+    sw_c = SW.SwarmSession(
+        home=tmp_path / "home-c",
+        thread_id="t-rev-c",
+        turn_id="turn-rev-c",
+        workspace=repo,
+        team=T.SessionTeam(workers=("w",), reviewer="r", mode="swarm"),
+        seats=[seat_w, seat_r],
+        run_worker_step=step_merge_cycle,
+        stall_timeout_s=None,
+    )
+    try:
+        await sw_c.spawn_worker(role="reviewer", name="rev-1", brief="Initial review.")
+        await asyncio.wait_for(sw_c.board.wait_for_mention("coordinator", 0, timeout_s=5.0), timeout=6.0)
+        assert sw_c.reviewer_summary() is not None  # Approved before any merge.
+
+        await sw_c.spawn_worker(role="doer", name="doer-1", workspace="worktree", brief="Edit app.py.")
+        await asyncio.wait_for(
+            sw_c.board.wait_for_mention("coordinator", sw_c.board.head - 1, timeout_s=5.0),
+            timeout=6.0,
+        )
+        for _ in range(30):
+            if sw_c.workers["doer-1"].state != "working":
+                break
+            await asyncio.sleep(0.01)
+        mres = await sw_c.merge_worker("doer-1", message="swarm: VALUE=77")
+        assert mres["ok"] is True and mres["merged"] is True
+        # Post-approval merge MUST invalidate the earlier approval!
+        assert sw_c.reviewer_summary() is None
+
+        # Post-merge re-review restores approval truthfully!
+        after_merge_head = sw_c.board.head
+        sw_c.post_as("coordinator", "@rev-1 Please re-review after merge.")
+        await asyncio.wait_for(
+            sw_c.board.wait_for_mention("coordinator", after_merge_head, timeout_s=5.0),
+            timeout=6.0,
+        )
+        summary = sw_c.reviewer_summary()
+        assert summary is not None and summary["verdict"] == "approved"
+    finally:
+        await sw_c.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_history_atomic_pairing_budgeting_round_limit_and_wakeup_cap(tmp_path):
+    """Finding 4: Atomic tool-call pairing on tool crash, plan_agent_transcript
+    budgeting with recap, honest round-limit notice, and wakeup cap against ping-pong."""
+    p = build_platform(str(tmp_path / "home"))
+    p.config.model_context_windows = {"ollama::qwen3:8b": 4096}
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # 1. Tool exception mid-round preserves paired assistant + tool_results in history_delta,
+    # and large history is budgeted via plan_agent_transcript with recap in system prompt.
+    captured: list[dict[str, Any]] = []
+    real_invoke = p.registry.invoke
+
+    async def crashing_invoke(name, args, ctx, perms, **kw):
+        if name == "read_file" and args.get("path") == "BOOM":
+            raise RuntimeError("disk fault")
+        return await real_invoke(name, args, ctx, perms, **kw)
+
+    p.registry.invoke = crashing_invoke
+
+    async def fake_complete(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        captured.append({"messages": list(messages), "system": system})
+        if len(captured) == 1:
+            return SimpleNamespace(
+                provider=provider,
+                model=model,
+                response=LLMResponse(
+                    text="",
+                    tool_calls=[
+                        ToolCall(id="t1", name="read_file", arguments={"path": "BOOM"}),
+                        ToolCall(id="t2", name="list_files", arguments={"path": "."}),
+                    ],
+                    usage={"input_tokens": 50, "output_tokens": 10},
+                ),
+            )
+        return SimpleNamespace(
+            provider=provider,
+            model=model,
+            response=LLMResponse(text="@coordinator [done] recovered", usage={"input_tokens": 50, "output_tokens": 10}),
+        )
+
+    p.router.complete = fake_complete
+    parent_ctx = SimpleNamespace(session_id="build:t-h4", project_id=None)
+    board = SwarmBoard(p.config.home, "t-h4", "turn-h4")
+    seat = SW.ModelSeat(
+        seat_id="worker:w",
+        role_kind="worker",
+        member_name="w",
+        provider="ollama",
+        model="qwen3:8b",
+        on_this_network=True,
+        endpoint_key="http://127.0.0.1:11434",
+        max_streams=1,
+    )
+    # Build oversized prior history so plan_agent_transcript MUST condense & emit recap!
+    big_history: list[dict[str, Any]] = [
+        {"role": "user", "content": "Initial task brief."},
+    ]
+    for i in range(12):
+        big_history.append({"role": "assistant", "content": f"Step {i} details: " + ("x" * 1800)})
+        big_history.append({"role": "user", "content": f"Follow-up {i}: " + ("y" * 600)})
+
+    runner = SR.make_worker_step_runner(
+        platform=p,
+        thread_id="t-h4",
+        turn_id="turn-h4",
+        parent_ctx=parent_ctx,
+        worker_tools=("read_file", "list_files"),
+        overrides={},
+        armed_grant={"read_file", "list_files"},
+        card_grants=set(),
+        approval_mode="ask_first",
+        low_trust_fn=lambda: False,
+        local_only=False,
+        stream_lane=True,
+    )
+    res = await runner(
+        SW.WorkerStepRequest(
+            worker_name="doer-h4",
+            swarm_role="doer",
+            seat=seat,
+            workspace=ws,
+            worktree_branch="",
+            brief="Check files",
+            inbox=[{"seq": 1, "time": "10:00:00", "agent": "coordinator", "text": "@doer-h4 go"}],
+            history=big_history,
+            step_index=1,
+            session_id="swarm-h4",
+            board=board,
+            swarm=None,  # type: ignore[arg-type]
+            stream_lease=SimpleNamespace(slot_id=0),
+        )
+    )
+    assert res.ok is True
+    # Plan condensed history cleanly (fewer messages sent + recap in system prompt).
+    assert len(captured[0]["messages"]) < len(big_history) + 1
+    assert "# Earlier steps in this run" in captured[0]["system"]
+    # Every assistant(tool_calls) in history_delta has matching tool results for ALL ids!
+    asst_tcs = [e for e in res.history_delta if e["role"] == "assistant" and e.get("tool_calls")]
+    tool_res = [e for e in res.history_delta if e["role"] == "tool"]
+    assert len(asst_tcs) == 1
+    assert {tc["id"] for tc in asst_tcs[0]["tool_calls"]} == {e["tool_call_id"] for e in tool_res}
+    assert any("disk fault" in e["content"] for e in tool_res)
+
+    # 2. Exhausting max_step_rounds=2 on tool calls surfaces an honest error/post (never silent).
+    p.registry.invoke = real_invoke
+
+    async def always_tool(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        return SimpleNamespace(
+            provider=provider,
+            model=model,
+            response=LLMResponse(
+                text="",
+                tool_calls=[ToolCall(id="loop1", name="list_files", arguments={"path": "."})],
+                usage={"input_tokens": 20, "output_tokens": 5},
+            ),
+        )
+
+    p.router.complete = always_tool
+    runner_capped = SR.make_worker_step_runner(
+        platform=p,
+        thread_id="t-h4",
+        turn_id="turn-h4",
+        parent_ctx=parent_ctx,
+        worker_tools=("list_files",),
+        overrides={},
+        armed_grant={"list_files"},
+        card_grants=set(),
+        approval_mode="ask_first",
+        low_trust_fn=lambda: False,
+        local_only=False,
+        stream_lane=True,
+        max_step_rounds=2,
+    )
+    res_cap = await runner_capped(
+        SW.WorkerStepRequest(
+            worker_name="doer-cap",
+            swarm_role="doer",
+            seat=seat,
+            workspace=ws,
+            worktree_branch="",
+            brief="Loop",
+            inbox=[{"seq": 1, "time": "10:00:00", "agent": "coordinator", "text": "@doer-cap go"}],
+            history=[],
+            step_index=1,
+            session_id="swarm-h4-cap",
+            board=board,
+            swarm=None,  # type: ignore[arg-type]
+            stream_lease=SimpleNamespace(slot_id=0),
+        )
+    )
+    assert res_cap.ok is False
+    assert "2-round limit" in res_cap.post_text
+    assert "@coordinator" in res_cap.post_text
+
+    # 3. Ping-ponging workers stop cleanly at max_worker_wakeups=3 with honest @coordinator notice.
+    async def ping_pong(req: SW.WorkerStepRequest) -> SW.WorkerStepResult:
+        other = "w2" if req.worker_name == "w1" else "w1"
+        return SW.WorkerStepResult(ok=True, post_text=f"@{other} bounce {req.step_index}")
+
+    sw_pp = SW.SwarmSession(
+        home=tmp_path / "home-pp",
+        thread_id="t-pp",
+        turn_id="turn-pp",
+        workspace=ws,
+        team=T.SessionTeam(workers=("w",), mode="swarm"),
+        seats=[seat],
+        run_worker_step=ping_pong,
+        max_worker_wakeups=3,
+        stall_timeout_s=None,
+    )
+    try:
+        await sw_pp.spawn_worker(role="doer", name="w1", brief="Ping w2")
+        await sw_pp.spawn_worker(role="doer", name="w2", brief="Ping w1")
+        msgs = await asyncio.wait_for(sw_pp.board.wait_for_mention("coordinator", 0, timeout_s=5.0), timeout=6.0)
+        assert any("3-wakeup limit" in m["text"] for m in msgs)
+        assert sw_pp.workers["w1"].step_count <= 3
+        assert sw_pp.workers["w2"].step_count <= 3
+    finally:
+        await sw_pp.close()
+
+
+@pytest.mark.asyncio
+async def test_medium_fixes_get_swarm_no_fsync_custom_cloud_streams_and_ctx_propagation(tmp_path):
+    """Finding 5: GET /build/sessions/{id}/swarm never writes/fsyncs to disk;
+    custom cloud endpoint (on_this_network=False) gets cloud default 4 streams;
+    worker_ctx propagates rehearsal_id & device_id; Lead-seat preserves Lead pin."""
+    app = create_app(str(tmp_path / "home"))
+    client = TestClient(app)
+    p = app.state.platform
+    _register_team_members(p)
+
+    work = tmp_path / "proj"
+    work.mkdir()
+    r_create = client.post("/build/sessions", json={"folder": str(work), "branch": False})
+    sid = r_create.json()["id"]
+
+    # 1. GET /swarm reads in memory and NEVER calls set_streams (no fsync on GET!).
+    seat = SW.ModelSeat(
+        seat_id="lead",
+        role_kind="lead",
+        member_name="coordinator",
+        provider="ollama",
+        model="qwen3:8b",
+        endpoint_key="http://127.0.0.1:11434",
+        max_streams=1,
+    )
+
+    async def _noop(req):
+        return SW.WorkerStepResult(ok=True)
+
+    sw = SW.SwarmSession(
+        home=p.config.home,
+        thread_id=sid,
+        turn_id="turn-nofsync",
+        workspace=work,
+        team=T.SessionTeam(workers=("coder",), mode="swarm"),
+        seats=[seat],
+        run_worker_step=_noop,
+        stream_scheduler=get_stream_scheduler(),
+        stall_timeout_s=None,
+    )
+    sw.board.set_streams = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("GET /swarm must not write to disk"))  # type: ignore[method-assign]
+    SR.register_active_swarm(sid, sw)
+    try:
+        r_live = client.get(f"/build/sessions/{sid}/swarm")
+        assert r_live.status_code == 200
+        assert r_live.json()["active"] is True
+    finally:
+        await SR.shutdown_active_swarms(timeout_s=2.0)
+
+    # 2. Custom provider pointed at cloud (on_this_network=False) resolves cloud default (4), not local (1).
+    _ep, cap = SR.resolve_seat_streams(p, "custom", "gpt-custom", on_this_network=False)
+    assert cap == 4
+
+    # 3. worker_ctx propagates rehearsal_id & device_id; Lead-seat preserves Lead AccountPin.
+    seen_ctx: list[Any] = []
+    seen_pin: list[Any] = []
+    real_invoke = p.registry.invoke
+
+    async def spy_invoke(name, args, ctx, perms, **kw):
+        seen_ctx.append(ctx)
+        return await real_invoke(name, args, ctx, perms, **kw)
+
+    p.registry.invoke = spy_invoke
+
+    async def fake_complete(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        seen_pin.append(current_pin())
+        if len(seen_pin) == 1:
+            return SimpleNamespace(
+                provider=provider,
+                model=model,
+                response=LLMResponse(
+                    text="",
+                    tool_calls=[ToolCall(id="lf1", name="list_files", arguments={"path": "."})],
+                    usage={"input_tokens": 10, "output_tokens": 5},
+                ),
+            )
+        return SimpleNamespace(
+            provider=provider,
+            model=model,
+            response=LLMResponse(text="@coordinator [done] ok", usage={"input_tokens": 10, "output_tokens": 5}),
+        )
+
+    p.router.complete = fake_complete
+    parent_ctx = SimpleNamespace(
+        session_id=f"build:{sid}",
+        project_id="proj-1",
+        device_id="dev_abc123",
+        rehearsal_id="reh_999",
+    )
+    runner = SR.make_worker_step_runner(
+        platform=p,
+        thread_id=sid,
+        turn_id="turn-ctx",
+        parent_ctx=parent_ctx,
+        worker_tools=("list_files",),
+        overrides={},
+        armed_grant={"list_files"},
+        card_grants=set(),
+        approval_mode="ask_first",
+        low_trust_fn=lambda: False,
+        local_only=False,
+        stream_lane=True,
+    )
+    lead_seat = SW.ModelSeat(
+        seat_id="lead",
+        role_kind="lead",
+        member_name="coordinator",
+        provider="codex-cli",
+        model="gpt-6-astra",
+        account="",
+        endpoint_key="codex-cli:gpt-6-astra",
+        max_streams=4,
+    )
+    board = SwarmBoard(p.config.home, sid, "turn-ctx")
+    pin = AccountPin(profile_id="lead-codex-prof", ij_provider="codex-cli")
+    ptok = set_pin(pin)
+    try:
+        res = await runner(
+            SW.WorkerStepRequest(
+                worker_name="lead-helper",
+                swarm_role="doer",
+                seat=lead_seat,
+                workspace=work,
+                worktree_branch="",
+                brief="Check ctx",
+                inbox=[{"seq": 1, "time": "10:00:00", "agent": "coordinator", "text": "@lead-helper go"}],
+                history=[],
+                step_index=1,
+                session_id="swarm-ctx",
+                board=board,
+                swarm=None,  # type: ignore[arg-type]
+                stream_lease=SimpleNamespace(slot_id=0),
+            )
+        )
+    finally:
+        reset_pin(ptok)
+
+    assert res.ok is True
+    assert seen_pin[0] == pin
+    assert seen_ctx and seen_ctx[0].device_id == "dev_abc123"
+    assert seen_ctx[0].rehearsal_id == "reh_999"

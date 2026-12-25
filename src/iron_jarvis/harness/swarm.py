@@ -73,6 +73,8 @@ _RESERVED_NAMES: frozenset[str] = frozenset({
 
 #: Default ceiling on concurrent workers in one swarm turn.
 MAX_SWARM_WORKERS = 16
+#: Default ceiling on wakeups per worker in one swarm turn (prevents infinite ping-pong).
+DEFAULT_MAX_WORKER_WAKEUPS = 16
 #: Default stall watcher inactivity window (seconds).
 DEFAULT_STALL_TIMEOUT_S = 90.0
 
@@ -167,6 +169,7 @@ class SwarmWorker:
     step_count: int = 0
     posts_made: int = 0
     step_posted_done: bool = False
+    failed: bool = False
     last_read_seq: int = 0
     mentions_only: bool = True
     merged: bool = False
@@ -412,6 +415,7 @@ class SwarmSession:
         on_event: Callable[[str, dict[str, Any]], Any] | None = None,
         stall_timeout_s: float | None = DEFAULT_STALL_TIMEOUT_S,
         max_workers: int = MAX_SWARM_WORKERS,
+        max_worker_wakeups: int = DEFAULT_MAX_WORKER_WAKEUPS,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.home = Path(home)
@@ -425,6 +429,7 @@ class SwarmSession:
         self.on_event = on_event
         self.stall_timeout_s = stall_timeout_s
         self.max_workers = max(1, int(max_workers))
+        self.max_worker_wakeups = max(1, int(max_worker_wakeups))
 
         seat_list = list(seats.values()) if isinstance(seats, dict) else list(seats)
         if not seat_list:
@@ -450,6 +455,7 @@ class SwarmSession:
         self._workers: dict[str, SwarmWorker] = {}
         self._spawning: set[str] = set()
         self._merge_lock = asyncio.Lock()
+        self._last_merge_seq: int = 0
         self._rr_index = 0
         self._watcher_task: asyncio.Task[None] | None = None
         self._nudged_stalls: set[tuple[str, int]] = set()
@@ -481,26 +487,59 @@ class SwarmSession:
         return dict(self._workers)
 
     def reviewer_summary(self) -> dict[str, Any] | None:
-        """Return reviewer metadata when a Swarm ``reviewer`` worker completed
-        an approval pass in this turn, else ``None``."""
-        for w in self._workers.values():
-            if w.swarm_role != "reviewer":
+        """Return reviewer metadata ONLY when a non-failed Swarm ``reviewer``
+        worker explicitly posted ``VERDICT: approved`` AFTER the latest
+        ``swarm_merge`` and no reviewer posted ``VERDICT: changes needed`` or
+        failed. Fails closed (returns ``None``) on ambiguity, rejections,
+        failures, or stale pre-merge reviews."""
+        from ..agents.team_record import REVIEW_BAD, REVIEW_GOOD, verdict_of
+
+        reviewers = {
+            w.name.lower(): w
+            for w in self._workers.values()
+            if w.swarm_role == "reviewer"
+        }
+        if not reviewers:
+            return None
+        # Fail closed if any reviewer failed or stopped on error.
+        if any(w.failed or w.state == "stopped" for w in reviewers.values()):
+            return None
+
+        messages = self.board.read_snapshot(after=0).get("messages") or []
+        latest_verdict_by_rev: dict[str, tuple[str, int]] = {}
+        for m in messages:
+            agent = str(m.get("agent") or "").lower()
+            if agent not in reviewers:
                 continue
-            if w.step_count <= 0 or w.posts_made <= 0:
+            v = verdict_of(m.get("text") or "")
+            if v:
+                latest_verdict_by_rev[agent] = (v, int(m.get("seq") or 0))
+
+        if not latest_verdict_by_rev:
+            return None
+        # Any reviewer whose latest verdict asks for changes blocks skipping review.
+        if any(v == REVIEW_BAD for v, _seq in latest_verdict_by_rev.values()):
+            return None
+
+        best: tuple[int, SwarmWorker] | None = None
+        for rname, (v, seq) in latest_verdict_by_rev.items():
+            if v != REVIEW_GOOD:
                 continue
-            if w.state in ("done", "killed") and w.step_posted_done:
-                return {
-                    "member": w.seat.member_name or w.name,
-                    "model": w.seat.label or w.seat.model or w.seat.provider,
-                    "verdict": "approved",
-                }
-            if w.state == "done":
-                return {
-                    "member": w.seat.member_name or w.name,
-                    "model": w.seat.label or w.seat.model or w.seat.provider,
-                    "verdict": "approved",
-                }
-        return None
+            # Must post AFTER the latest swarm_merge so post-approval merges invalidate it.
+            if seq <= self._last_merge_seq:
+                continue
+            w = reviewers[rname]
+            if best is None or seq > best[0]:
+                best = (seq, w)
+
+        if best is None:
+            return None
+        _, chosen = best
+        return {
+            "member": chosen.seat.member_name or chosen.name,
+            "model": chosen.seat.label or chosen.seat.model or chosen.seat.provider,
+            "verdict": "approved",
+        }
 
     def _emit(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.on_event is None:
@@ -828,7 +867,21 @@ class SwarmSession:
                 self._refresh_streams()
                 yield slot
         finally:
+            if not self._closed and not worker.retired:
+                self._update_member(worker.name, state="working", stream_state="idle", stream_note="")
             self._refresh_streams()
+
+    @contextlib.asynccontextmanager
+    async def acquire_worker_slot(self, worker_name: str):
+        """Acquire and release one inference stream slot strictly around a
+        single LLM call for *worker_name* (released BEFORE worker tool calls
+        such as ``swarm_wait`` or ``shell`` to prevent single-stream deadlocks)."""
+        worker = self._workers.get(str(worker_name or "").strip().lower())
+        if worker is None or self.stream_scheduler is None:
+            yield None
+            return
+        async with self._stream_slot(worker) as slot:
+            yield slot
 
     async def _execute_worker_step(self, worker: SwarmWorker, inbox: list[dict[str, Any]]) -> None:
         worker.step_count += 1
@@ -837,10 +890,10 @@ class SwarmSession:
 
         swarm_tok = set_swarm(self)
         actor_tok = set_actor(worker.name)
+        manages_slot = bool(getattr(self.run_worker_step, "manages_stream_slot", False))
         try:
-            async with self._stream_slot(worker) as lease:
-                if self.stream_scheduler is None:
-                    self._update_member(worker.name, state="working", stream_state="active", stream_note="")
+            if manages_slot:
+                self._update_member(worker.name, state="working", stream_state="idle", stream_note="")
                 req = WorkerStepRequest(
                     worker_name=worker.name,
                     swarm_role=worker.swarm_role,
@@ -854,13 +907,35 @@ class SwarmSession:
                     session_id=worker.child_session_id,
                     board=self.board,
                     swarm=self,
-                    stream_lease=lease,
+                    stream_lease=None,
                 )
                 res = await self.run_worker_step(req)
+            else:
+                async with self._stream_slot(worker) as lease:
+                    if self.stream_scheduler is None:
+                        self._update_member(worker.name, state="working", stream_state="active", stream_note="")
+                    req = WorkerStepRequest(
+                        worker_name=worker.name,
+                        swarm_role=worker.swarm_role,
+                        seat=worker.seat,
+                        workspace=worker.workspace,
+                        worktree_branch=worker.worktree.branch if worker.worktree is not None else "",
+                        brief=worker.brief,
+                        inbox=inbox,
+                        history=list(worker.history),
+                        step_index=worker.step_count,
+                        session_id=worker.child_session_id,
+                        board=self.board,
+                        swarm=self,
+                        stream_lease=lease,
+                    )
+                    res = await self.run_worker_step(req)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — report failure honestly on the board
             log.warning("swarm worker %s step failed", worker.name, exc_info=True)
+            worker.failed = True
+            worker.step_posted_done = False
             err = clean_text(f"{type(exc).__name__}: {exc}", 500)
             if not self._closed and not worker.retired:
                 self.post_as(worker.name, f"@coordinator Worker {worker.name} stopped on an error: {err}")
@@ -889,10 +964,16 @@ class SwarmSession:
             err = clean_text(res.error or "Worker step failed.", 500)
             posted_msg = self.post_as(worker.name, f"@coordinator Worker {worker.name} failed: {err}")
 
-        is_done = bool(res.done or worker.step_posted_done or (posted_msg is not None and posted_msg.get("done")))
-        if is_done:
-            worker.step_posted_done = True
-        next_state = "done" if is_done else ("stopped" if not res.ok else "waiting")
+        if not res.ok:
+            worker.failed = True
+            worker.step_posted_done = False
+            is_done = False
+        else:
+            worker.failed = False
+            is_done = bool(res.done or worker.step_posted_done or (posted_msg is not None and posted_msg.get("done")))
+            if is_done:
+                worker.step_posted_done = True
+        next_state = "stopped" if not res.ok else ("done" if is_done else "waiting")
         self._update_member(
             worker.name,
             state=next_state,
@@ -917,6 +998,21 @@ class SwarmSession:
                     break
                 since = inbox[-1]["seq"]
                 worker.last_read_seq = since
+                if worker.step_count >= self.max_worker_wakeups:
+                    worker.failed = True
+                    worker.step_posted_done = False
+                    self.post_as(
+                        worker.name,
+                        f"@coordinator Worker {worker.name} stopped after reaching the "
+                        f"{self.max_worker_wakeups}-wakeup limit; intervene or spawn a fresh worker if needed.",
+                    )
+                    self._update_member(
+                        worker.name,
+                        state="stopped",
+                        stream_state="idle",
+                        stream_note="wakeup limit reached",
+                    )
+                    break
                 await self._execute_worker_step(worker, inbox)
         except asyncio.CancelledError:
             raise
@@ -1049,6 +1145,7 @@ class SwarmSession:
                 }
             if res.get("ok") and res.get("merged"):
                 worker.merged = True
+                self._last_merge_seq = max(self._last_merge_seq, self.board.head)
             self._emit("swarm_merge", {"worker": worker.name, **res})
             return res
 
@@ -1129,6 +1226,7 @@ class SwarmSession:
 __all__ = [
     "ACTIVE_SWARM",
     "ACTIVE_SWARM_ACTOR",
+    "DEFAULT_MAX_WORKER_WAKEUPS",
     "DEFAULT_STALL_TIMEOUT_S",
     "MAX_SWARM_WORKERS",
     "ModelSeat",
