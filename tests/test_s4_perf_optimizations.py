@@ -1,6 +1,6 @@
 """Regression tests for Phase 2 S4 optimizations:
 
-1. SQLite PRAGMAs (`cache_size=-32000`, `temp_store=MEMORY`), pool sizing
+1. SQLite PRAGMAs (`cache_size=-8000` per-connection RAM cap, `temp_store=MEMORY`), pool sizing
    (`pool_size=12, max_overflow=16`), `ix_agentrun_provider` index,
    schema-stamp DDL fast-path on second `init_db` (plus self-heal when DDL
    mutates the schema), and chunked `.in_()` queries (>1000 IDs) in
@@ -71,7 +71,8 @@ def test_sqlite_pragmas_pool_sizing_and_agentrun_provider_index(tmp_path):
                     text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='agentrun'")
                 )
             }
-        assert cache_size == -32000
+        # DC-P0-4 RAM guardrail: cache_size is per connection, capped at -8000 (8 MB).
+        assert cache_size == -8000
         assert temp_store == 2  # MEMORY
         assert journal_mode == "wal"
         assert "ix_agentrun_provider" in indexes

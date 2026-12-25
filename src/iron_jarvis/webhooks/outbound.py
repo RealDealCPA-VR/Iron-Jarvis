@@ -213,6 +213,8 @@ class OutboundWebhooks:
             name="ij-webhook-delivery",
             maxsize=MAX_PENDING_DELIVERIES,
         )
+        #: Optional pooled HTTP client owned by this instance (closed on close()).
+        self._owned_http: Any = None
 
     def known_types(self) -> frozenset[str]:
         """Every name a webhook here may subscribe to (v1.433.0, W1)."""
@@ -464,14 +466,22 @@ class OutboundWebhooks:
         return deliveries
 
     def enqueue_event(self, event: Event) -> bool:
-        """Non-blocking EventBus entry point (P0-6): pre-filters against the
-        in-memory subscription index and hands matching deliveries to the
-        bounded background worker so DNS / slow HTTP never stalls ``publish``.
+        """Non-blocking EventBus entry point (P0-6 / DC-P0-1): evaluates
+        subscription, local-only, and rehearsal checks synchronously BEFORE
+        handing external HTTP delivery (with delivery-time SSRF DNS-rebinding
+        validation inside ``on_event``) to the bounded background worker.
 
-        Returns ``True`` when queued for delivery, ``False`` when no enabled
-        outbound webhook subscribes to ``event.type`` (or after shutdown).
+        Returns ``True`` when queued for delivery, ``False`` when skipped or
+        after shutdown.
         """
         if not self._subscribers().get(event.type):
+            return False
+        from ..core.events import event_is_local_only
+        from ..tools.rehearsal import event_is_rehearsal
+
+        if event_is_local_only(event, self.engine):
+            return False
+        if event_is_rehearsal(event, self.engine):
             return False
         return self._worker.submit(lambda: self.on_event(event))
 
@@ -480,8 +490,17 @@ class OutboundWebhooks:
         return self._worker.flush(timeout=timeout)
 
     def close(self, timeout: float = 5.0) -> bool:
-        """Flush queued deliveries and stop the background delivery worker."""
-        return self._worker.close(timeout=timeout)
+        """Flush queued deliveries, stop the background worker, and close any
+        owned pooled HTTP client."""
+        drained = self._worker.close(timeout=timeout)
+        client = self._owned_http
+        self._owned_http = None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 — close never raises
+                pass
+        return drained
 
     shutdown = close
 

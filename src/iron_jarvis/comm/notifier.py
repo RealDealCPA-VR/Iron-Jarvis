@@ -1652,10 +1652,18 @@ class Notifier:
                 ev, pl = self._turn_failures.pop(turn_id, (event, payload))
             if status != "error" or looked or pl.get("looked_at") is True:
                 return
-            try:
-                self._fan_out(etype, _with_chat(ev, pl))
-            except Exception:  # noqa: BLE001 — an alert never raises
-                log.warning("sending a chat turn's failure failed", exc_info=True)
+            enriched = _with_chat(ev, pl)
+
+            def _deliver() -> None:
+                try:
+                    self._fan_out(etype, enriched)
+                except Exception:  # noqa: BLE001 — an alert never raises
+                    log.warning("sending a chat turn's failure failed", exc_info=True)
+
+            # Dispatch external delivery via background worker when open so
+            # finishing a turn on the event loop never blocks on channel HTTP.
+            if not self._worker.submit(_deliver):
+                _deliver()
 
         try:
             from ..daemon.durable_turns import after_turn
@@ -1780,10 +1788,10 @@ class Notifier:
         return self.notify_linked(self._formatter(_title_only(event)), targets, self.link_for(event, targets))
 
     def enqueue_event(self, event: Any) -> bool:
-        """Non-blocking EventBus entry point (P0-6): pre-filters irrelevant
-        events synchronously (preserving ``schedule_fire`` scope) and hands
-        delivery to the bounded background worker so slow channel I/O never
-        stalls ``EventBus.publish()``.
+        """Non-blocking EventBus entry point (P0-6 / DC-P0-1): evaluates ALL
+        ContextVar, local-only, turn-watched, turn-end-hold, and suppression
+        checks synchronously BEFORE enqueueing external HTTP/SMTP delivery onto
+        the bounded background worker.
         """
         etype = _event_field(event, "type")
         if etype not in self.event_types or etype == EventType.IMPROVEMENT_NIGHT_REVIEW:
@@ -1796,8 +1804,30 @@ class Notifier:
             and "notify" not in self.__dict__
         ):
             return False
+        # Evaluate local-only stamping synchronously while publisher ContextVars
+        # and session rows are live (DC-P0-1 guardrail).
+        event = _local_only_stamped(event, self.engine)
+        payload = _event_field(event, "payload", {}) or {}
+        if etype == EventType.PROVIDER_FAILED and isinstance(payload, dict):
+            if payload.get("kind") == "refusal":
+                return False
+            if payload.get("retry") or payload.get("background"):
+                return False
+            if _text(payload.get("turn_id")):
+                if _turn_being_looked_at(payload):
+                    return False
+                if self._said_at_turn_end(etype, event, payload):
+                    return False
+                event = _with_chat(event, payload)
+        elif etype in RUN_OUTCOME_EVENTS and isinstance(payload, dict):
+            if (
+                is_rehearsal_run(payload)
+                or is_background_run(payload)
+                or is_woken_goal_run(payload)
+            ):
+                return False
         ctx = contextvars.copy_context()
-        return self._worker.submit(lambda: ctx.run(self.on_event, event))
+        return self._worker.submit(lambda: ctx.run(self._fan_out, etype, event))
 
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait for all queued background notifications to complete."""

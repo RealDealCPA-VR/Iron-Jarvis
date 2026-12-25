@@ -133,6 +133,24 @@ def _add_terminal_list(tar: "tarfile.TarFile", path: Path, arcname: str) -> bool
     return True
 
 
+def _is_link_or_junction(path: str) -> bool:
+    """True when *path* is a symlink or a Windows NTFS directory junction
+    (reparse mount point) that ``create_backup`` must never descend into."""
+    try:
+        if os.path.islink(path):
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if callable(isjunction):
+            return bool(isjunction(path))
+        if os.name == "nt":
+            st = os.lstat(path)
+            # 0x400 = FILE_ATTRIBUTE_REPARSE_POINT (fallback for Python < 3.12).
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+    return False
+
+
 def create_backup(
     home: Path,
     out_path: Path,
@@ -233,72 +251,156 @@ def create_backup(
     db_path = (home / _DB_NAME).resolve()
     snapshot = _consistent_db_snapshot(engine, home) if (engine is not None and db_path.exists()) else None
 
-    n = 0
+    # Pre-resolve fixed paths ONCE outside the walk (DC-P0-5) instead of
+    # calling Win32 resolve() on every file in excluded trees.
+    home_resolved = home.resolve()
+    out_resolved = out_path.resolve()
     tmp_out = out_path.with_name(out_path.name + ".tmp")
+    tmp_resolved = tmp_out.resolve()
+    snapshot_resolved = snapshot.resolve() if snapshot is not None else None
+    out_inside_home = home_resolved in out_resolved.parents or home_resolved in tmp_resolved.parents
+
+    excluded_top_dirs = {
+        os.path.normcase(name)
+        for name in (
+            BACKUP_DIRNAME,
+            "artifacts",
+            "creative-thumbs",
+            TRASH_DIRNAME,
+            "backgrounds",
+            "mcp-packages",
+            "excel-live",
+            "office-live",
+            "versions",
+            "bridge",
+            "kept-results",
+            "terminals-scrollback",
+            _CLAUDE_SETUP,
+            _JARVIS_BROWSER,
+        )
+    }
+    excluded_resolved_dirs = (
+        backups_dir,
+        *media_dirs,
+        trash_dir,
+        backgrounds_dir,
+        packages_dir,
+        excel_live_dir,
+        office_live_dir,
+        versions_dir,
+        bridge_dir,
+        kept_results_dir,
+        terminal_output_dir,
+    )
+    workspaces_norm = os.path.normcase("workspaces")
+    git_norm = os.path.normcase(".git")
+    session_prefix_norm = os.path.normcase("session_")
+
+    n = 0
     try:
         with tarfile.open(tmp_out, "w:gz") as tar:
-            for p in home.rglob("*"):
-                if claude_setup_dir == p or claude_setup_dir in p.parents:
-                    continue  # copies of the owner's own files (v1.424.0)
-                if jarvis_browser_dir == p or jarvis_browser_dir in p.parents:
-                    continue  # the Jarvis browser's sign-ins: this PC only (07-a)
-                if not p.is_file():
-                    continue
-                rp = p.resolve()
-                if rp in (out_path.resolve(), tmp_out.resolve()) or backups_dir in rp.parents:
-                    continue  # never archive the backups themselves
-                if workspaces_dir in rp.parents:
-                    # v1.504.0: gathered here, added below within the cap.
-                    # Only a RUN's own folder (``workspaces/<session id>``);
-                    # other things kept there are caches (``code-index``).
-                    parts = rp.relative_to(workspaces_dir).parts
-                    if not parts[0].startswith("session_") or ".git" in parts:
+            # DC-P0-5: os.walk with in-place dirnames[:] pruning avoids walking
+            # and resolve()-ing tens of thousands of excluded files (node_modules,
+            # artifacts, trash, backups, .git, junctions).
+            for dirpath, dirnames, filenames in os.walk(home, followlinks=False):
+                cur_dir = Path(dirpath)
+                rel_parts = cur_dir.relative_to(home).parts
+                in_workspaces = bool(rel_parts) and os.path.normcase(rel_parts[0]) == workspaces_norm
+
+                # Prune excluded subdirectories and symlinks/NTFS junctions in place.
+                kept_dirs: list[str] = []
+                for dname in dirnames:
+                    full_dir = os.path.join(dirpath, dname)
+                    dnorm = os.path.normcase(dname)
+                    if not rel_parts and dnorm in excluded_top_dirs:
                         continue
+                    if in_workspaces:
+                        if len(rel_parts) == 1 and not dnorm.startswith(session_prefix_norm):
+                            continue
+                        if dnorm == git_norm:
+                            continue
+                    # Never descend into symlinks or Windows NTFS junctions
+                    # (e.g. a legacy claude-setup junction).
+                    if _is_link_or_junction(full_dir):
+                        continue
+                    # Preserve multi-segment path guards (matched as walked).
+                    dpath = cur_dir / dname
+                    if dpath == claude_setup_dir or dpath == jarvis_browser_dir:
+                        continue
+                    kept_dirs.append(dname)
+                dirnames[:] = kept_dirs
+
+                for fname in filenames:
+                    p = cur_dir / fname
+                    if claude_setup_dir == p or claude_setup_dir in p.parents:
+                        continue  # copies of the owner's own files (v1.424.0)
+                    if jarvis_browser_dir == p or jarvis_browser_dir in p.parents:
+                        continue  # the Jarvis browser's sign-ins: this PC only (07-a)
+                    if not p.is_file():
+                        continue
+
+                    if in_workspaces:
+                        # v1.504.0: gathered here, added below within the cap.
+                        # Only a RUN's own folder (``workspaces/<session id>``);
+                        # other things kept there are caches (``code-index``).
+                        ws_parts = p.relative_to(home / "workspaces").parts
+                        if (
+                            not ws_parts
+                            or not ws_parts[0].startswith("session_")
+                            or ".git" in ws_parts
+                        ):
+                            continue
+                        if out_inside_home:
+                            rp = p.resolve()
+                            if rp in (out_resolved, tmp_resolved):
+                                continue
+                        try:
+                            st = p.stat()
+                        except OSError:
+                            continue
+                        if st.st_size <= workspace_max_file:
+                            workspace_files.append((st.st_mtime, st.st_size, p))
+                        continue
+
+                    # Resolve only when needed (top-level special files, symlinks,
+                    # or when out_path itself lives inside home).
+                    need_resolve = (
+                        not rel_parts
+                        or out_inside_home
+                        or p.is_symlink()
+                    )
+                    rp = p.resolve() if need_resolve else None
+                    if rp is not None:
+                        if rp in (out_resolved, tmp_resolved) or any(
+                            d in rp.parents for d in excluded_resolved_dirs
+                        ):
+                            continue  # never archive backups or excluded dirs via symlink
+                        if snapshot_resolved is not None and rp == snapshot_resolved:
+                            continue  # the snapshot temp is added below, not as itself
+                        if snapshot_resolved is not None and (
+                            rp == db_path or p.name in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm")
+                        ):
+                            continue  # skip live DB + sidecars; the snapshot stands in
+                        if rp in lock_files:
+                            continue  # a live process's lock; unreadable by design
+                        if rp == terminal_list_tmp:
+                            continue  # TM6: temp terminal list never goes into a backup
+                        if rp == terminal_list:
+                            if _add_terminal_list(tar, p, str(p.relative_to(home.parent))):
+                                n += 1
+                            continue
+                    if not include_keys and (
+                        p.name.startswith(".secrets.key") or p.name.startswith(".vault.key")
+                    ):
+                        continue
+                    arcname = str(p.relative_to(home.parent))
                     try:
-                        st = p.stat()
-                    except OSError:
-                        continue
-                    if st.st_size <= workspace_max_file:
-                        workspace_files.append((st.st_mtime, st.st_size, p))
-                    continue
-                if (
-                    any(m in rp.parents for m in media_dirs)
-                    or trash_dir in rp.parents
-                    or backgrounds_dir in rp.parents
-                    or packages_dir in rp.parents
-                    or excel_live_dir in rp.parents
-                    or office_live_dir in rp.parents
-                    or versions_dir in rp.parents
-                    or bridge_dir in rp.parents
-                    or kept_results_dir in rp.parents
-                ):
-                    continue  # skip regenerable media library (dwarfs the real state)
-                if snapshot is not None and rp == snapshot.resolve():
-                    continue  # the snapshot temp is added below, not as itself
-                if snapshot is not None and (
-                    rp == db_path or p.name in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm")
-                ):
-                    continue  # skip live DB + sidecars; the snapshot stands in
-                if rp in lock_files:
-                    continue  # a live process's lock; unreadable by design
-                if terminal_output_dir in rp.parents or rp == terminal_list_tmp:
-                    continue  # TM6: terminal output never goes into a backup
-                if rp == terminal_list:
-                    if _add_terminal_list(tar, p, str(p.relative_to(home.parent))):
-                        n += 1
-                    continue
-                if not include_keys and (
-                    p.name.startswith(".secrets.key") or p.name.startswith(".vault.key")
-                ):
-                    continue
-                arcname = str(p.relative_to(home.parent))
-                try:
-                    tar.add(p, arcname=arcname)
-                except OSError as exc:
-                    # A bare "[Errno 13] Permission denied" names no file, and
-                    # that is all the Overview could show. Say which one.
-                    raise type(exc)(exc.errno, exc.strerror or str(exc), arcname) from exc
-                n += 1
+                        tar.add(p, arcname=arcname)
+                    except OSError as exc:
+                        # A bare "[Errno 13] Permission denied" names no file, and
+                        # that is all the Overview could show. Say which one.
+                        raise type(exc)(exc.errno, exc.strerror or str(exc), arcname) from exc
+                    n += 1
             # v1.504.0 (plan 4.10): the runs' own folders, newest first, bounded.
             room = max(0, int(workspace_max_bytes))
             for _mtime, size, p in sorted(workspace_files, key=lambda t: t[0], reverse=True):

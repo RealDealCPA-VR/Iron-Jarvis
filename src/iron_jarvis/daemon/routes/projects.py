@@ -188,6 +188,7 @@ def create_project_record(d, body: ProjectCreate) -> dict[str, Any]:
 
         config_writer(d).apply({"active_project_id": project.id}, actor="projects", journal=False)
         activated = True
+    setattr(d, "_health_project_cache", None)
     return {**project.model_dump(), "active": activated}
 
 
@@ -266,6 +267,8 @@ def update_project_record(d, project_id: str, body: ProjectPatch) -> dict[str, A
         from .settings import config_writer
 
         config_writer(d).apply({"active_project_id": ""}, actor="projects", journal=False)
+    # DC-P1-3: invalidate cached /health active_project snapshot on mutation.
+    setattr(d, "_health_project_cache", None)
     return project.model_dump()
 
 
@@ -395,6 +398,8 @@ def delete_project_record(d, project_id: str) -> dict[str, Any]:
         from .settings import config_writer
 
         config_writer(d).apply({"active_project_id": ""}, actor="projects", journal=False)
+    # DC-P1-3: invalidate cached /health active_project snapshot on deletion.
+    setattr(d, "_health_project_cache", None)
     return {
         "deleted": project_id,
         "files_touched": 0,
@@ -531,6 +536,7 @@ def register(app: FastAPI, d) -> None:
         from .settings import config_writer
 
         config_writer(d).apply({"active_project_id": project_id}, actor="projects")
+        setattr(d, "_health_project_cache", None)
         return {"active_project_id": project_id, "name": project.name}
 
     @app.post("/projects/deactivate")
@@ -538,6 +544,7 @@ def register(app: FastAPI, d) -> None:
         from .settings import config_writer
 
         config_writer(d).apply({"active_project_id": ""}, actor="projects")
+        setattr(d, "_health_project_cache", None)
         return {"active_project_id": None}
 
     @app.post("/projects/{project_id}/knowledge")
@@ -746,13 +753,20 @@ def register(app: FastAPI, d) -> None:
         # v1.296.0: a named assignee turns the task into an ASSIGNMENT (below)
         # — validated NOW, before any project work, the way the schedule-add
         # route checks ``agent_type`` (a builtin or an existing custom name).
-        assignee = ""
-        if (body.assignee or "").strip():
-            from .assignments import resolve_assignee
+        # DC-P0-6: keep assignee lookup, Project DB read, and folder stat off loop.
+        def _load_task_prereqs():
+            who = ""
+            if (body.assignee or "").strip():
+                from .assignments import resolve_assignee
 
-            assignee = resolve_assignee(d, body.assignee)
-        with session_scope(d.platform.engine) as db:
-            project = db.get(Project, project_id)
+                who = resolve_assignee(d, body.assignee)
+            with session_scope(d.platform.engine) as db:
+                proj = db.get(Project, project_id)
+            root_path = Path(proj.root) if proj is not None and proj.root else None
+            root_is_dir = bool(root_path is not None and root_path.is_dir())
+            return who, proj, root_path, root_is_dir
+
+        assignee, project, root, root_is_dir = await _asyncio.to_thread(_load_task_prereqs)
         if project is None:
             raise HTTPException(status_code=404, detail="no such project")
         if project.status != "active":
@@ -762,8 +776,7 @@ def register(app: FastAPI, d) -> None:
             # could still spawn new work into a project the user closed out.
             # Same refusal + wording as /activate, where the rule already lived.
             raise HTTPException(status_code=400, detail="unarchive the project first")
-        root = Path(project.root) if project.root else None
-        if root is not None and root.is_dir():
+        if root_is_dir:
             # A folder that exists but the file policy refuses (a protected
             # root; outside the allowlist) is a THIRD failure: the session
             # would start in it and have every write refused as
@@ -777,7 +790,7 @@ def register(app: FastAPI, d) -> None:
                     status_code=400,
                     detail=f"This project's {problem}. Update it on the project page.",
                 )
-        if output != "chat" and (root is None or not root.is_dir()):
+        if output != "chat" and not root_is_dir:
             # A root that IS set but points at a missing/moved folder is a
             # different failure than never setting one — say so, so the user
             # fixes the right thing instead of hunting for a setting they already
@@ -794,7 +807,7 @@ def register(app: FastAPI, d) -> None:
                 )
             raise HTTPException(status_code=400, detail=detail)
 
-        in_folder = root is not None and root.is_dir()
+        in_folder = root_is_dir
         lines = [f"Task: {text}", ""]
         if in_folder:
             # The session RUNS IN this folder (it's the workspace) — the agent
@@ -964,9 +977,12 @@ def register(app: FastAPI, d) -> None:
         text = (body.text or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="text is required")
-        with session_scope(d.platform.engine) as db:
-            if db.get(Project, project_id) is None:
-                raise HTTPException(status_code=404, detail="no such project")
+        def _project_exists() -> bool:
+            with session_scope(d.platform.engine) as db:
+                return db.get(Project, project_id) is not None
+
+        if not await _asyncio.to_thread(_project_exists):
+            raise HTTPException(status_code=404, detail="no such project")
 
         # Only tools whose DEFAULT mode is 'ask' are worth bundling — allow
         # tools already run, deny tools never will. Map name -> perm_key so the

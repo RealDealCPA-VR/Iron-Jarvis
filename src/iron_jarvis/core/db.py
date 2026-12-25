@@ -11,6 +11,7 @@ import atexit
 import hashlib
 import json
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -80,17 +81,26 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
         nonlocal wal_initialized
         cur = dbapi_conn.cursor()
         try:
+            # DC-P0-4: busy_timeout MUST run FIRST so PRAGMA journal_mode=WAL
+            # waits for a contended writer instead of failing immediately with
+            # "database is locked" (default timeout=0).
+            cur.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
             if not is_memory:
                 if not wal_initialized:
                     cur.execute("PRAGMA journal_mode=WAL")
                     wal_initialized = True
-                cur.execute("PRAGMA cache_size=-32000")
+                # DC-P0-4 RAM guardrail: cache_size is PER CONNECTION (up to 28
+                # in QueuePool), so cap at -8000 (8 MB) instead of -32000 to
+                # keep daemon RSS near the ~84 MB target; skip for :memory:.
+                cur.execute("PRAGMA cache_size=-8000")
                 cur.execute("PRAGMA temp_store=MEMORY")
-                try:
-                    cur.execute("PRAGMA mmap_size=268435456")
-                except Exception:  # noqa: BLE001 — platforms/FS that disallow mmap
-                    pass
-            cur.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+                # Keep mmap_size off on Windows (avoids virtual-address bloat
+                # and Win32 file-replace/restore lock hazards).
+                if sys.platform != "win32":
+                    try:
+                        cur.execute("PRAGMA mmap_size=268435456")
+                    except Exception:  # noqa: BLE001 — platforms/FS that disallow mmap
+                        pass
             cur.execute("PRAGMA synchronous=NORMAL")
         finally:
             cur.close()
@@ -193,6 +203,34 @@ _HOT_INDEXES = (
     ("ix_eventrecord_type_created", "eventrecord", "type, created_at"),
     ("ix_chatturnrecord_status", "chatturnrecord", "status"),
     ("ix_chatturnrecord_home_started", "chatturnrecord", "home, started_at"),
+    # DC-P0-3: composite indexes for slim workflow polls, durable turn cleanup,
+    # tool-scoped queries, project-scoped session listings, and origin queries.
+    ("ix_workflowrunrecord_status_started", "workflowrunrecord", "status, started_at"),
+    ("ix_chatturnrecord_status_updated", "chatturnrecord", "status, updated_at"),
+    ("ix_toolinvocation_tool_created", "toolinvocation", "tool, created_at"),
+    ("ix_session_project_created", "session", "project_id, created_at"),
+    ("ix_session_origin_created", "session", "origin, created_at"),
+)
+
+#: Partial hot indexes (WHERE clause). Kept separate from ``_HOT_INDEXES`` so
+#: tests iterating 3-tuples over ``_HOT_INDEXES`` stay compatible.
+#: - ``ix_agentrun_parent_id_not_null`` (DC-P1-3): backs ``GET /sessions/teams``
+#:   and ``interrupted_rows`` EXISTS checks without indexing solo runs.
+#: - ``ix_session_live_status`` (DC-P0-3): backs active/queued session counts
+#:   while leaving ``status = 'FAILED'`` on ``ix_session_interrupted_at``.
+_PARTIAL_HOT_INDEXES = (
+    (
+        "ix_agentrun_parent_id_not_null",
+        "agentrun",
+        "parent_id, created_at",
+        "parent_id IS NOT NULL",
+    ),
+    (
+        "ix_session_live_status",
+        "session",
+        "status",
+        "status IN ('ACTIVE', 'QUEUED')",
+    ),
 )
 
 
@@ -203,6 +241,16 @@ def _ensure_indexes(engine: Engine) -> None:
         for name, table, column in _HOT_INDEXES:
             try:
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column})"))
+            except Exception:  # noqa: BLE001 — a missing table/column must never brick boot
+                pass
+        for name, table, column, predicate in _PARTIAL_HOT_INDEXES:
+            try:
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column}) "
+                        f"WHERE {predicate}"
+                    )
+                )
             except Exception:  # noqa: BLE001 — a missing table/column must never brick boot
                 pass
 
@@ -540,6 +588,7 @@ def _schema_fingerprint() -> str:
             for tname, tbl in sorted(SQLModel.metadata.tables.items())
         ],
         "ix": list(_HOT_INDEXES),
+        "pix": list(_PARTIAL_HOT_INDEXES),
         "fts": (_FTS_TABLE, _FTS_DDL),
     }
     raw = json.dumps(sig, separators=(",", ":"), sort_keys=True).encode("utf-8")

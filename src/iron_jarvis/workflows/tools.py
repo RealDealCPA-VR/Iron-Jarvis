@@ -209,25 +209,34 @@ class WorkflowCreateTool(Tool):
                 ok=False, error=problem, data={"refused": "step_check", "saved": False}
             )
         requested = str(args.get("project") or "").strip()
-        if requested:
-            pid, err = self._resolve_project(requested)
-            if err:
-                return ToolResult(ok=False, error=err)
-        else:
-            pid = self._own_project(ctx)
-        # pid=None flows through as KEEP (v1.200.0 store semantics): a fresh
-        # def simply stays unpinned, and a re-save of an already-pinned def by
-        # a project-less caller no longer silently unpins it.
-        _store = WorkflowStore(self.platform.engine)
-        existed = _store.get(name) is not None
-        # H-1: saved inside Local only work, every run of it is Local only,
-        # whoever starts it later (a schedule, a rule, the Run button).
         from ..providers.egress import local_only_now
 
-        rec = _store.save(
-            name, steps, args.get("description", ""), project_id=pid,
-            local_only=local_only_now(),
-        )
+        is_local = local_only_now()
+
+        def _persist_workflow():
+            if requested:
+                pid, err = self._resolve_project(requested)
+                if err:
+                    return None, None, None, err
+            else:
+                pid = self._own_project(ctx)
+            # pid=None flows through as KEEP (v1.200.0 store semantics): a fresh
+            # def simply stays unpinned, and a re-save of an already-pinned def by
+            # a project-less caller no longer silently unpins it.
+            _store = WorkflowStore(self.platform.engine)
+            existed = _store.get(name) is not None
+            # H-1: saved inside Local only work, every run of it is Local only,
+            # whoever starts it later (a schedule, a rule, the Run button).
+            rec = _store.save(
+                name, steps, args.get("description", ""), project_id=pid,
+                local_only=is_local,
+            )
+            return rec, pid, existed, None
+
+        # DC-P0-6: keep SQLite reads/writes off the asyncio event loop.
+        rec, pid, existed, err = await asyncio.to_thread(_persist_workflow)
+        if err:
+            return ToolResult(ok=False, error=err)
         # 09-b review: THE count (``validate.count_steps``), the steps inside
         # an If or a For each too, as the Workflows page says it.
         n_steps = count_steps(steps)
@@ -275,21 +284,25 @@ class WorkflowListTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        store = WorkflowStore(self.platform.engine)
-        rows = store.list()
-        pins = store.pins()
-        # Resolve pinned project ids to their NAMES (what the user calls them).
-        names: dict[str, str] = {}
-        pin_ids = {pid for pid in pins.values() if pid}
-        if pin_ids:
-            from ..core.db import session_scope
-            from ..core.models import Project
+        def _load():
+            store = WorkflowStore(self.platform.engine)
+            rows = store.list()
+            pins = store.pins()
+            # Resolve pinned project ids to their NAMES (what the user calls them).
+            names: dict[str, str] = {}
+            pin_ids = {pid for pid in pins.values() if pid}
+            if pin_ids:
+                from ..core.db import session_scope
+                from ..core.models import Project
 
-            with session_scope(self.platform.engine) as db:
-                for pid in pin_ids:
-                    proj = db.get(Project, pid)
-                    if proj is not None and (proj.name or "").strip():
-                        names[pid] = proj.name
+                with session_scope(self.platform.engine) as db:
+                    for pid in pin_ids:
+                        proj = db.get(Project, pid)
+                        if proj is not None and (proj.name or "").strip():
+                            names[pid] = proj.name
+            return rows, pins, names
+
+        rows, pins, names = await asyncio.to_thread(_load)
         entries: list[dict[str, Any]] = []
         for r in rows:
             count = count_saved(r.steps_json)
@@ -372,18 +385,23 @@ class WorkflowRunTool(Tool):
         name = str(args.get("name") or "").strip()
         if not name:
             return ToolResult(ok=False, error="name is required")
-        store = WorkflowStore(self.platform.engine)
+        def _load_wf():
+            store = WorkflowStore(self.platform.engine)
+            wf_obj = store.load_def(name)
+            known_names = [r.name for r in store.list()] if wf_obj is None else []
+            return wf_obj, known_names
+
         # load_def is the ONE stored-record -> def seam — the project pin
         # rides along for free (the same fix the reflex router got).
+        # DC-P0-6: off the asyncio event loop.
         try:
-            wf = store.load_def(name)
+            wf, known = await asyncio.to_thread(_load_wf)
         except UnknownStepKind as exc:
             # Idea 09 (09-a review 4): a stored step of a kind this version
             # does not know says its own sentence, as a rule's start and a
             # schedule's fire do, never "UnknownStepKind: …" from the registry.
             return ToolResult(ok=False, error=str(exc))
         if wf is None:
-            known = [r.name for r in store.list()]
             if known:
                 listed = ", ".join(known[:20])
                 more = f" (+{len(known) - 20} more)" if len(known) > 20 else ""

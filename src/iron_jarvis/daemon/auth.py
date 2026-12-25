@@ -31,7 +31,6 @@ import uuid
 from urllib.parse import urlparse
 
 from starlette.datastructures import MutableHeaders
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
@@ -869,10 +868,12 @@ def _is_exempt(path: str) -> bool:
     # sandboxed page can read. Exactly ``/backgrounds/<catalog id>/view``: the
     # saved, catalog-verified file under a no-network CSP; listing, download
     # and delete stay guarded.
-    from .routes.backgrounds import is_view_path
+    # DC-P0-2: avoid importing routes.backgrounds on every non-background request.
+    if path.startswith("/backgrounds/"):
+        from .routes.backgrounds import is_view_path
 
-    if is_view_path(path):
-        return True
+        if is_view_path(path):
+            return True
     return False
 
 
@@ -944,23 +945,73 @@ async def _through_its_own_door(request: Request, call_next) -> Response:
         STARTED_FROM.reset(mark)
 
 
-class TokenAuthMiddleware(BaseHTTPMiddleware):
-    """Require a bearer token on every request when one is configured.
+class TokenAuthMiddleware:
+    """Pure-ASGI middleware: require a bearer token on every HTTP request when
+    one is configured (DC-P0-2 — eliminates Starlette ``BaseHTTPMiddleware``'s
+    per-request task group & memory-stream wrapper on every request/SSE frame).
 
     The env var is read per-request (not at construction) so tests and live
-    reconfiguration both work without rebuilding the app.
+    reconfiguration both work without rebuilding the app. Non-HTTP scopes
+    (WebSocket, lifespan) pass straight through untouched.
     """
 
-    async def dispatch(self, request: Request, call_next) -> Response:
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
         token = _configured_token()
         if not token:  # auth disabled -> open to THIS PC only (local dev)
             # v1.502.0 (north-star 2.15): with no token, a request from
             # another computer's address is refused — an Iron Jarvis served
             # on the network with no token was open to anyone on it. The
             # doors that check their own token stay reachable.
-            if _from_another_computer(request) and not _exempt_for(request):
+            exempt = _exempt_for(request)
+            if _from_another_computer(request) and not exempt:
+                await JSONResponse(
+                    {"detail": NO_TOKEN_FROM_NETWORK}, status_code=401
+                )(scope, receive, send)
+                return
+            if exempt:
+                await _through_its_own_door(
+                    request, lambda _req: self.app(scope, receive, send)
+                )
+                return
+            await _as_pc_started(
+                request, lambda _req: self.app(scope, receive, send)
+            )
+            return
+
+        if _exempt_for(request):
+            await _through_its_own_door(
+                request, lambda _req: self.app(scope, receive, send)
+            )
+            return
+
+        candidate = _present_token(request)
+        if token_matches(candidate, token):
+            await _as_pc_started(
+                request, lambda _req: self.app(scope, receive, send)
+            )
+            return
+
+        await JSONResponse(
+            {"detail": "missing or invalid token"}, status_code=401
+        )(scope, receive, send)
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        """Compatibility shim for tests invoking ``mw.dispatch(Request, call_next)``
+        directly (e.g. ``test_leap11a_phone_on_its_own``)."""
+        token = _configured_token()
+        if not token:
+            exempt = _exempt_for(request)
+            if _from_another_computer(request) and not exempt:
                 return JSONResponse({"detail": NO_TOKEN_FROM_NETWORK}, status_code=401)
-            if _exempt_for(request):
+            if exempt:
                 return await _through_its_own_door(request, call_next)
             return await _as_pc_started(request, call_next)
 
@@ -993,8 +1044,10 @@ def unhandled_error_response(request: Request, exc: BaseException) -> JSONRespon
     )
 
 
-class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
-    """Turn an unhandled exception into a JSON 500 *inside* the CORS layer.
+class ErrorEnvelopeMiddleware:
+    """Pure-ASGI middleware: turn an unhandled exception into a JSON 500
+    *inside* the CORS layer (DC-P0-2 — zero ``BaseHTTPMiddleware`` task-group /
+    stream-wrapping overhead on every request and SSE frame).
 
     THE BUG THIS FIXES (v1.151.3), which cost two rounds of the wrong
     diagnosis: FastAPI's ``@app.exception_handler(Exception)`` is served by
@@ -1005,35 +1058,65 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
     that to ``ApiError(status=0)`` — which every page renders as "daemon
     offline".
 
-    The result: EVERY unhandled server error in the whole app told the user
-    their daemon was down. Measured directly — a 200 carries the CORS header, a
-    500 carries none. It sent the reporter of the @mention failure looking at
-    connectivity while the daemon was up and 500ing on a missing column.
-
     Being ordinary middleware, this sits INSIDE the CORS layer (it is added
     FIRST, and ``add_middleware`` stacks outermost-last), so the response it
     produces gets decorated on the way out and the browser can read the real
     detail. ``ServerErrorMiddleware`` stays as the backstop for anything raised
-    outside the middleware chain.
+    outside the middleware chain. Non-HTTP scopes pass straight through.
     """
 
-    async def dispatch(self, request: Request, call_next):  # noqa: ANN001
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def guarded_send(message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        async def _closed():
+            return {"type": "http.disconnect"}
+
         try:
-            return await call_next(request)
+            await self.app(scope, receive, guarded_send)
         except ClientDisconnect:
             # NOT a server error, so it must not be logged as one. The request
             # body stream ended early: either the peer really went away, or WE
             # ended it on purpose — BodyLimitMiddleware answers 413 and then
             # feeds the route an ``http.disconnect``, which is exactly what
-            # Starlette raises this for. Logging that with ``.exception()``
-            # wrote an ERROR plus a ~50-line traceback saying "unhandled error
-            # on POST /documents/upload" for a request we handled deliberately —
-            # the same wrong-diagnosis trap this class's docstring was written
-            # about, and worse: it turned the DoS guard into a log-amplifier
-            # (~2 KB of ERROR per refused upload, where before there was none).
-            # One INFO line, no traceback: reported, never silent, never a false
-            # alarm. The response below is a formality — by definition nobody is
-            # reading it (and after a 413 the guard drops it outright).
+            # Starlette raises this for. One INFO line, no traceback.
+            import logging
+
+            logging.getLogger("iron_jarvis.daemon").info(
+                "client disconnected during %s %s (request body ended early)",
+                scope.get("method", "?"),
+                scope.get("path", "?"),
+            )
+            if not response_started:
+                await JSONResponse(
+                    status_code=499,  # nginx's "client closed request"; never a 5xx
+                    content={"detail": "client disconnected"},
+                )(scope, _closed, send)
+        except Exception as exc:  # noqa: BLE001 — this IS the catch-all
+            # One envelope with app.py's backstop handler: an error id the
+            # user can quote, logged with its traceback under the app tree.
+            resp = unhandled_error_response(Request(scope), exc)
+            if response_started:
+                raise
+            await resp(scope, _closed, send)
+
+    async def dispatch(self, request: Request, call_next):  # noqa: ANN001
+        """Compatibility shim for direct ``dispatch()`` callers."""
+        try:
+            return await call_next(request)
+        except ClientDisconnect:
             import logging
 
             logging.getLogger("iron_jarvis.daemon").info(
@@ -1042,10 +1125,8 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
                 request.url.path,
             )
             return JSONResponse(
-                status_code=499,  # nginx's "client closed request"; never a 5xx
+                status_code=499,
                 content={"detail": "client disconnected"},
             )
-        except Exception as exc:  # noqa: BLE001 — this IS the catch-all
-            # One envelope with app.py's backstop handler: an error id the
-            # user can quote, logged with its traceback under the app tree.
+        except Exception as exc:  # noqa: BLE001
             return unhandled_error_response(request, exc)

@@ -48,11 +48,28 @@ _MAX_LIMIT = 5000
 
 _cache: dict[str, tuple[tuple, dict]] = {}
 _count_cache: dict[str, tuple[tuple, tuple[int, int]]] = {}
+#: DC-P1-2: path -> harness owner so ``_evict_missing`` only checks paths of
+#: the harness(es) being listed instead of scanning other harnesses on disk.
+_path_harness: dict[str, str] = {}
+#: DC-P1-2: harness -> (monotonic ts, env_key, {session_id -> discovered Path}),
+#: populated even on truncated ``limit`` scans so ``find_session`` avoids
+#: O(all transcripts) while respecting ``LISTING_TTL_S`` and home env changes.
+_id_paths: dict[str, tuple[float, str, dict[str, Path]]] = {}
 _cache_lock = threading.Lock()
 #: harness -> (monotonic time, every summary of that harness) from the last
 #: COMPLETE listing; ``find_session`` reuses it while it is this young.
 LISTING_TTL_S = 5.0
 _listing: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _harness_env_key(harness: str) -> str:
+    """Current root-override env var for *harness* so changing CLAUDE_CONFIG_DIR
+    or CODEX_HOME never serves a path cached from a different root."""
+    if harness == "claude-code":
+        return os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if harness == "codex":
+        return os.environ.get("CODEX_HOME", "")
+    return ""
 
 
 class SessionNotFound(LookupError):
@@ -145,15 +162,18 @@ def _count(path: Path, needles: tuple[bytes, ...]) -> tuple[int, int]:
     return records, tools
 
 
-def _count_cached(path: Path, needles: tuple[bytes, ...]) -> tuple[int, int]:
+def _count_cached(
+    path: Path, needles: tuple[bytes, ...], *, harness: str = ""
+) -> tuple[int, int]:
     """``_count`` for a subagent file, cached by its own (mtime, size)."""
     try:
         st = os.stat(path)
     except OSError:
         return 0, 0
     key = (st.st_mtime_ns, st.st_size)
+    sp = str(path)
     with _cache_lock:
-        hit = _count_cache.get(str(path))
+        hit = _count_cache.get(sp)
     if hit is not None and hit[0] == key:
         return hit[1]
     try:
@@ -161,7 +181,9 @@ def _count_cached(path: Path, needles: tuple[bytes, ...]) -> tuple[int, int]:
     except OSError:
         return 0, 0
     with _cache_lock:
-        _count_cache[str(path)] = (key, counts)
+        _count_cache[sp] = (key, counts)
+        if harness:
+            _path_harness[sp] = harness
     return counts
 
 
@@ -174,8 +196,9 @@ def summarize(harness: str, path: Path) -> dict | None:
         return None
     subs = _subagent_files(mod, path)
     key = _cache_key(path, st, _sub_signature(subs))
+    sp = str(path)
     with _cache_lock:
-        hit = _cache.get(str(path))
+        hit = _cache.get(sp)
     if hit is not None and hit[0] == key:
         return dict(hit[1])
     try:
@@ -186,7 +209,7 @@ def summarize(harness: str, path: Path) -> dict | None:
     sub_tools = 0
     sub_big = False
     for sub in subs:
-        sub_tools += _count_cached(sub, mod.TOOL_NEEDLES)[1]
+        sub_tools += _count_cached(sub, mod.TOOL_NEEDLES, harness=harness)[1]
         try:
             sub_big = sub_big or os.stat(sub).st_size > MAX_READ_BYTES
         except OSError:
@@ -208,29 +231,60 @@ def summarize(harness: str, path: Path) -> dict | None:
         "size": st.st_size,
         "truncated": st.st_size > MAX_READ_BYTES or sub_big,
     }
+    env_key = _harness_env_key(harness)
     with _cache_lock:
-        _cache[str(path)] = (key, summary)
+        _cache[sp] = (key, summary)
+        _path_harness[sp] = harness
+        entry = _id_paths.get(harness)
+        if entry is not None and entry[1] == env_key:
+            entry[2][summary["id"]] = path
     return dict(summary)
 
 
-def _evict_missing(seen: set[str]) -> None:
-    """Drop cached summaries/counts for files that no longer exist."""
+def _evict_missing(seen: set[str], harnesses: set[str] | None = None) -> None:
+    """Drop cached summaries/counts for files that no longer exist.
+
+    DC-P1-2: when ``harnesses`` is provided, scope eviction to those harnesses
+    so listing one harness never stats every cached file of another harness.
+    """
     with _cache_lock:
-        keys = [k for k in _cache if k not in seen] + list(_count_cache)
+        if harnesses is None:
+            keys = [k for k in _cache if k not in seen] + list(_count_cache)
+        else:
+            keys = [
+                k
+                for k in _cache
+                if k not in seen and _path_harness.get(k) in harnesses
+            ] + [
+                k
+                for k in _count_cache
+                if _path_harness.get(k) in harnesses
+            ]
     gone = [k for k in keys if not os.path.exists(k)]
+    if not gone:
+        return
+    gone_set = set(gone)
     with _cache_lock:
         for k in gone:
             _cache.pop(k, None)
             _count_cache.pop(k, None)
+            _path_harness.pop(k, None)
+        for _ts, _env, h_map in _id_paths.values():
+            dead_ids = [sid for sid, p in h_map.items() if str(p) in gone_set]
+            for sid in dead_ids:
+                h_map.pop(sid, None)
 
 
 def _all(harness: str | None, limit: int | None = None) -> list[dict]:
     """Summaries, newest first. With ``limit``, only the ``limit`` files with
     the newest mtime are summarised (one ``stat`` each decides which)."""
     mods = _modules(harness)
+    queried_harnesses = {mod.HARNESS for mod in mods}
     candidates: list[tuple[int, str, Path]] = []
     seen: set[str] = set()
+    discovered_ids: dict[str, dict[str, Path]] = {mod.HARNESS: {} for mod in mods}
     for mod in mods:
+        h_ids = discovered_ids[mod.HARNESS]
         for path in mod.discover():
             seen.add(str(path))
             try:
@@ -238,7 +292,24 @@ def _all(harness: str | None, limit: int | None = None) -> list[dict]:
             except OSError:
                 continue
             candidates.append((mtime, mod.HARNESS, path))
-    _evict_missing(seen)
+            pid = mod.id_from_path(path)
+            if pid:
+                h_ids.setdefault(pid, path)
+    _evict_missing(seen, queried_harnesses)
+    now_disc = time.monotonic()
+    with _cache_lock:
+        for h_name, h_ids in discovered_ids.items():
+            env_key = _harness_env_key(h_name)
+            prev = _id_paths.get(h_name)
+            # Keep previously summarized JSON-id aliases ONLY when they belong
+            # to the same root env and were discovered in this pass.
+            merged: dict[str, Path] = {}
+            if prev is not None and prev[1] == env_key:
+                for sid, p in prev[2].items():
+                    if str(p) in seen:
+                        merged[sid] = p
+            merged.update(h_ids)
+            _id_paths[h_name] = (now_disc, env_key, merged)
     candidates.sort(key=lambda c: c[0], reverse=True)
     complete = limit is None or len(candidates) <= limit
     if not complete:
@@ -275,23 +346,67 @@ def find_session(harness: str, session_id: str) -> dict | None:
 
     ``harness`` must name ONE harness; ``"all"`` / ``None`` raise ValueError
     (an id is only unique within its harness). A complete listing younger than
-    ``LISTING_TTL_S`` is reused (the found file is re-summarised, cheaply, so
-    the summary is current); an id it does not hold gets a fresh listing.
+    ``LISTING_TTL_S`` — or the discovered ``id -> path`` cache populated even on
+    truncated ``limit`` scans (DC-P1-2, scoped by root env + ``LISTING_TTL_S``)
+    — is reused (the found file is re-summarised cheaply via mtime/size check so
+    live transcripts stay current); on a miss, ``mod.discover()`` runs ONCE and
+    matches by ``id_from_path`` before falling back to summarizing the
+    discovered paths. Untrusted ``session_id`` is NEVER joined into a path.
     """
     if harness not in HARNESSES:
         raise ValueError(f"harness must be one of {', '.join(sorted(HARNESSES))}")
     if not isinstance(session_id, str) or not session_id or len(session_id) > 256:
         return None
+    now = time.monotonic()
+    env_key = _harness_env_key(harness)
     hit = _listing.get(harness)
-    if hit is not None and time.monotonic() - hit[0] < LISTING_TTL_S:
+    if hit is not None and now - hit[0] < LISTING_TTL_S:
         for row in hit[1]:
             if row["id"] == session_id:
                 fresh = summarize(harness, Path(row["file"]))
                 if fresh is not None and fresh["id"] == session_id:
                     return fresh
                 break
-    for summary in _all(harness):
-        if summary["id"] == session_id:
+    with _cache_lock:
+        id_entry = _id_paths.get(harness)
+    if (
+        id_entry is not None
+        and now - id_entry[0] < LISTING_TTL_S
+        and id_entry[1] == env_key
+    ):
+        cached_path = id_entry[2].get(session_id)
+        if cached_path is not None:
+            fresh = summarize(harness, cached_path)
+            if fresh is not None and fresh["id"] == session_id:
+                return fresh
+            with _cache_lock:
+                cur_entry = _id_paths.get(harness)
+                if cur_entry is not None and cur_entry[1] == env_key:
+                    cur_entry[2].pop(session_id, None)
+    # Single discovery pass: index all discovered id_from_path entries under
+    # LISTING_TTL_S, try an O(1) match first, and only summarize remaining
+    # discovered files if the id wasn't matched by filename (never calling
+    # mod.discover() a second time).
+    mod = HARNESSES[harness]
+    paths = list(mod.discover())
+    id_map: dict[str, Path] = {}
+    for p in paths:
+        pid = mod.id_from_path(p)
+        if pid:
+            id_map.setdefault(pid, p)
+    disc_ts = time.monotonic()
+    with _cache_lock:
+        _id_paths[harness] = (disc_ts, env_key, dict(id_map))
+    direct = id_map.get(session_id)
+    if direct is not None:
+        fresh = summarize(harness, direct)
+        if fresh is not None and fresh["id"] == session_id:
+            return fresh
+    for p in paths:
+        if p == direct:
+            continue
+        summary = summarize(harness, p)
+        if summary is not None and summary["id"] == session_id:
             return summary
     return None
 

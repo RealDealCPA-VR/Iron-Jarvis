@@ -996,15 +996,16 @@ class Scheduler:
         comes back stamped ``skipped`` / ``already running`` — two copies of
         the same job in the same project folder is the alternative.
         """
-        task = self.get(name)
+        # DC-P0-6: keep SQLite reads/writes off the asyncio event loop.
+        task = await asyncio.to_thread(self.get, name)
         if task is None:
             raise ValueError(f"no scheduled task named {name!r}")
         if not self._claim_inflight(name):
-            return self._stamp(name, "skipped", "already running") or task
+            return (await asyncio.to_thread(self._stamp, name, "skipped", "already running")) or task
         try:
             result = self.run_callback(task)
             if inspect.isawaitable(result):
                 await result
         finally:
             self._release_inflight(name)
-        return self._mark_ran(name) or task
+        return (await asyncio.to_thread(self._mark_ran, name)) or task

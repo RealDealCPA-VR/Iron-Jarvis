@@ -13,6 +13,7 @@ surfaced as work; they simply drop out of the seen state.
 
 from __future__ import annotations
 
+import fnmatch
 import glob as _glob
 import os
 from pathlib import Path
@@ -30,6 +31,78 @@ _MAX_FILES = 5000
 
 #: Glob metacharacters that mark a path as already being a pattern.
 _GLOB_CHARS = "*?["
+
+#: DC-P2-1: heavy VCS/dependency/cache directories pruned during recursive
+#: sentinel walks so ``**/*`` never descends into ``.git`` or ``node_modules``.
+_PRUNED_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+})
+
+
+def _pruned_dir_names() -> frozenset[str]:
+    return frozenset(os.path.normcase(d) for d in _PRUNED_DIRS)
+
+
+def _walk_pruned_glob(base: Path, pattern: str):
+    """Yield files under ``base`` matching recursive ``pattern`` while pruning
+    heavy directories (``.git``, ``node_modules``, etc.) in place."""
+    norm_pat = pattern.replace("\\", "/")
+    # Support patterns like "**/*.md", "sub/**/*.py", "**"
+    pruned = _pruned_dir_names()
+    # Pre-validate pattern syntax with Path.glob semantics (raises ValueError on
+    # absolute/empty patterns just like Path.glob does).
+    if not pattern or os.path.isabs(pattern):
+        raise ValueError(f"Unacceptable pattern: {pattern!r}")
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if os.path.normcase(d) not in pruned
+            and not os.path.islink(os.path.join(dirpath, d))
+            and not getattr(os.path, "isjunction", lambda _p: False)(os.path.join(dirpath, d))
+        ]
+        rel_dir = os.path.relpath(dirpath, base).replace("\\", "/")
+        for fname in filenames:
+            rel_posix = fname if rel_dir == "." else f"{rel_dir}/{fname}"
+            # Match both standard PurePosixPath.match-style and "**/" prefix
+            # (fnmatch alone doesn't match "**/*.md" against top-level "a.md").
+            matched = fnmatch.fnmatch(rel_posix, norm_pat)
+            if not matched and norm_pat.startswith("**/"):
+                matched = fnmatch.fnmatch(rel_posix, norm_pat[3:])
+            if not matched and "/**/" in norm_pat:
+                matched = fnmatch.fnmatch(rel_posix, norm_pat.replace("/**/", "/"))
+            if matched:
+                yield Path(dirpath) / fname
+
+
+def validate_watch_spec(path: str, pattern: str | None = None) -> None:
+    """DC-P2-1: validate a file-sentinel watch spec in O(1) without scanning
+    up to 5,000 files at add()/update() time. Mirrors ``default_scanner``'s
+    error conditions (``FileNotFoundError`` for missing root, ``ValueError`` /
+    ``NotImplementedError`` for invalid glob pattern)."""
+    if not path:
+        return
+    base = Path(path).expanduser()
+    if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
+        raise FileNotFoundError(f"watch root not found: {path}")
+    if pattern:
+        if os.path.isabs(pattern):
+            raise ValueError(f"Non-relative pattern {pattern!r}")
+        # Trigger pathlib's own pattern validation without enumerating the tree.
+        it = base.glob(pattern)
+        next(it, None)
+    elif any(ch in path for ch in _GLOB_CHARS):
+        it = _glob.iglob(os.path.expanduser(path), recursive=True)
+        next(it, None)
 
 
 def stat_scanner(path: str, pattern: str | None = None) -> dict[str, list[float]]:
@@ -86,7 +159,10 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
     if pattern:
-        matches = base.glob(pattern)
+        if "**" in pattern and base.is_dir():
+            matches = _walk_pruned_glob(base, pattern)
+        else:
+            matches = base.glob(pattern)
     elif any(ch in path for ch in _GLOB_CHARS):
         matches = (Path(p) for p in _glob.glob(os.path.expanduser(path), recursive=True))
     elif base.is_dir():

@@ -29,7 +29,7 @@ from collections.abc import Callable
 from datetime import timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlmodel import select
 
 from ...core.db import session_scope
@@ -164,6 +164,164 @@ def _count(db, stmt) -> int:
     return int(db.scalar(stmt) or 0)
 
 
+def _sum_case(cond) -> Any:
+    return func.coalesce(func.sum(case((cond, 1), else_=0)), 0)
+
+
+def _session_summary(db, since) -> dict[str, int]:
+    """DC-P1-3: compute all Session star/status metrics in ONE aggregate query
+    instead of 10 separate COUNT(*) scans."""
+    from ...core.models import Session, SessionStatus
+
+    live_cond = Session.status.in_([SessionStatus.ACTIVE, SessionStatus.QUEUED])  # type: ignore[attr-defined]
+    recent_cond = Session.created_at >= since
+    done_cond = Session.status.in_(  # type: ignore[attr-defined]
+        [SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED]
+    )
+    row = db.exec(
+        select(
+            func.count(),
+            _sum_case(live_cond),
+            _sum_case(live_cond & Session.project_id.is_not(None)),  # type: ignore[union-attr]
+            _sum_case(live_cond & (Session.origin == "job:mission")),
+            _sum_case(live_cond & Session.origin.like("schedule:%")),  # type: ignore[union-attr]
+            _sum_case(
+                live_cond
+                & (Session.origin.like("goal:%") | (Session.origin == "autonomy"))  # type: ignore[union-attr]
+            ),
+            _sum_case(recent_cond),
+            _sum_case(recent_cond & (Session.status == SessionStatus.COMPLETED)),
+            _sum_case(recent_cond & done_cond),
+            _sum_case(recent_cond & (Session.origin == "job:mission")),
+        ).select_from(Session)
+    ).one()
+    return {
+        "total": int(row[0] or 0),
+        "live": int(row[1] or 0),
+        "live_project": int(row[2] or 0),
+        "live_mission": int(row[3] or 0),
+        "live_schedule": int(row[4] or 0),
+        "live_goal": int(row[5] or 0),
+        "runs_7d": int(row[6] or 0),
+        "runs_ok_7d": int(row[7] or 0),
+        "runs_done_7d": int(row[8] or 0),
+        "missions_7d": int(row[9] or 0),
+    }
+
+
+def _event_summary(db, since_7d, since_24h) -> dict[str, int]:
+    """DC-P1-3: compute all EventRecord counts in ONE aggregate query over the
+    7-day indexed range instead of 5 separate COUNT(*) scans."""
+    from ...core.models import EventRecord
+
+    row = db.exec(
+        select(
+            func.count(),
+            _sum_case(EventRecord.type == "reflex.fired"),
+            _sum_case(EventRecord.type == "webhook.received"),
+            _sum_case(EventRecord.type == "comm.received"),
+            _sum_case(
+                (EventRecord.created_at >= since_24h)
+                & EventRecord.type.in_(("provider.failed", "provider.failover"))  # type: ignore[attr-defined]
+            ),
+        )
+        .select_from(EventRecord)
+        .where(EventRecord.created_at >= since_7d)
+    ).one()
+    return {
+        "all_7d": int(row[0] or 0),
+        "reflex_fired_7d": int(row[1] or 0),
+        "webhook_received_7d": int(row[2] or 0),
+        "comm_received_7d": int(row[3] or 0),
+        "provider_failures_24h": int(row[4] or 0),
+    }
+
+
+def _proposal_summary(db, since) -> dict[str, int]:
+    """DC-P1-3: compute all ProposalRecord counts in ONE aggregate query."""
+    from ...motivation.models import ProposalRecord
+
+    row = db.exec(
+        select(
+            _sum_case(ProposalRecord.status == "pending"),
+            _sum_case(ProposalRecord.created_at >= since),
+            _sum_case(
+                (ProposalRecord.created_at >= since)
+                & or_(ProposalRecord.source == "sentinel", ProposalRecord.kind == "new_files")
+            ),
+        ).select_from(ProposalRecord)
+    ).one()
+    return {
+        "pending": int(row[0] or 0),
+        "used_7d": int(row[1] or 0),
+        "sentinel_used_7d": int(row[2] or 0),
+    }
+
+
+def _artifact_summary(db, since) -> dict[str, int]:
+    """DC-P1-3: compute ArtifactRecord distinct-name totals (all & media, total
+    & 7d) in ONE aggregate query instead of 4 separate scans."""
+    from ...artifacts.models import ArtifactRecord
+    from ...creative.service import _MEDIA_KINDS
+
+    media_cond = ArtifactRecord.kind.in_(sorted(_MEDIA_KINDS))  # type: ignore[attr-defined]
+    recent_cond = ArtifactRecord.created_at >= since
+    row = db.exec(
+        select(
+            func.count(func.distinct(ArtifactRecord.name)),
+            func.count(func.distinct(case((recent_cond, ArtifactRecord.name)))),
+            func.count(func.distinct(case((media_cond, ArtifactRecord.name)))),
+            func.count(func.distinct(case((media_cond & recent_cond, ArtifactRecord.name)))),
+        ).select_from(ArtifactRecord)
+    ).one()
+    return {
+        "all_total": int(row[0] or 0),
+        "all_used": int(row[1] or 0),
+        "creative_total": int(row[2] or 0),
+        "creative_used": int(row[3] or 0),
+    }
+
+
+def _agentrun_summary(db, since) -> dict[str, int]:
+    """DC-P1-3: compute 7-day AgentRun usage & non-mock call counts in ONE query."""
+    from ...core.models import AgentRun
+
+    row = db.exec(
+        select(
+            func.count(),
+            func.coalesce(func.sum(AgentRun.input_tokens), 0),
+            func.coalesce(func.sum(AgentRun.output_tokens), 0),
+            _sum_case(AgentRun.provider != "mock"),
+        )
+        .select_from(AgentRun)
+        .where(AgentRun.created_at >= since)
+    ).one()
+    return {
+        "calls_7d": int(row[0] or 0),
+        "tin_7d": int(row[1] or 0),
+        "tout_7d": int(row[2] or 0),
+        "non_mock_7d": int(row[3] or 0),
+    }
+
+
+def _tool_summary(db, since) -> dict[str, int]:
+    """DC-P1-3: compute 7-day mcp__* and browser_* tool counts in ONE query."""
+    from ...core.models import ToolInvocation
+
+    row = db.exec(
+        select(
+            _sum_case(ToolInvocation.tool.like("mcp\\_\\_%", escape="\\")),  # type: ignore[attr-defined]
+            _sum_case(ToolInvocation.tool.like("browser\\_%", escape="\\")),  # type: ignore[attr-defined]
+        )
+        .select_from(ToolInvocation)
+        .where(ToolInvocation.created_at >= since)
+    ).one()
+    return {
+        "mcp_7d": int(row[0] or 0),
+        "browser_7d": int(row[1] or 0),
+    }
+
+
 def _build_replies(d) -> int:
     """Running Build coding-session replies (the durable turn registry, in
     memory; ``routes/ui.build_replies_running``). Never raises."""
@@ -198,7 +356,7 @@ def _event_count(db, types: tuple[str, ...], since) -> int:
 # --------------------------------------------------------------------- stars
 
 
-def _work(d, db, since) -> list[dict[str, Any]]:
+def _work(d, db, since, *, sess_agg: dict[str, int] | None = None, art_agg: dict[str, int] | None = None) -> list[dict[str, Any]]:
     from ...core.models import ChatThreadRecord, LiveDocRecord, Project, SavedPromptRecord, Session
 
     out: list[dict[str, Any]] = []
@@ -222,7 +380,11 @@ def _work(d, db, since) -> list[dict[str, Any]]:
                 .where(ChatThreadRecord.project_id.is_not(None))  # type: ignore[union-attr]
             )
         )
-        live = _active_session_count(db, Session.project_id.is_not(None))  # type: ignore[union-attr]
+        live = (
+            sess_agg["live_project"]
+            if sess_agg is not None
+            else _active_session_count(db, Session.project_id.is_not(None))  # type: ignore[union-attr]
+        )
         return _node(
             "projects", "page_projects", setup=total, used=len(touched), live=live, unit="project",
             detail="Folders Jarvis works in, each with its own chats, tasks and team.",
@@ -235,17 +397,16 @@ def _work(d, db, since) -> list[dict[str, Any]]:
 
         # v1.367.0: Build sessions are not chats.
         chats_only = chat_surface_only(ChatThreadRecord.surface)
-        total = _count(
-            db, select(func.count()).select_from(ChatThreadRecord).where(ChatThreadRecord.archived_at.is_(None)).where(chats_only)  # type: ignore[union-attr]
-        )
-        used = _count(
-            db,
-            select(func.count())
+        row = db.exec(
+            select(
+                func.count(),
+                _sum_case(ChatThreadRecord.updated_at >= since),
+            )
             .select_from(ChatThreadRecord)
-            .where(ChatThreadRecord.updated_at >= since)
             .where(ChatThreadRecord.archived_at.is_(None))  # type: ignore[union-attr]
-            .where(chats_only),
-        )
+            .where(chats_only)
+        ).one()
+        total, used = int(row[0] or 0), int(row[1] or 0)
         # Harness gaps (fix 1): CHAT_INFLIGHT counts every daemon-owned reply,
         # a Build coding session's too — and Build sessions are not chats
         # (v1.367.0), so theirs are taken back out and lit on the Build star.
@@ -263,11 +424,15 @@ def _work(d, db, since) -> list[dict[str, Any]]:
             custom = len(d.platform.agents_registry.list())
         except Exception:  # noqa: BLE001
             pass
-        used = _count(
-            db,
-            select(func.count()).select_from(Session).where(Session.created_at >= since).where(Session.origin == "job:mission"),
-        )
-        live = _active_session_count(db, Session.origin == "job:mission")
+        if sess_agg is not None:
+            used = sess_agg["missions_7d"]
+            live = sess_agg["live_mission"]
+        else:
+            used = _count(
+                db,
+                select(func.count()).select_from(Session).where(Session.created_at >= since).where(Session.origin == "job:mission"),
+            )
+            live = _active_session_count(db, Session.origin == "job:mission")
         return _node(
             "agents", "page_agents", setup=len(list(AgentType)) + custom, used=used, live=live, unit="agent",
             detail="Your team. Give Jarvis one objective and the team works it.",
@@ -290,10 +455,11 @@ def _work(d, db, since) -> list[dict[str, Any]]:
         )
 
     def documents() -> dict[str, Any]:
-        total = _count(db, select(func.count()).select_from(LiveDocRecord))
-        used = _count(db, select(func.count()).select_from(LiveDocRecord).where(LiveDocRecord.updated_at >= since))
+        row = db.exec(
+            select(func.count(), _sum_case(LiveDocRecord.updated_at >= since)).select_from(LiveDocRecord)
+        ).one()
         return _node(
-            "documents", "page_documents", setup=total, used=used, unit="live document",
+            "documents", "page_documents", setup=int(row[0] or 0), used=int(row[1] or 0), unit="live document",
             detail="Documents Jarvis keeps up to date for you.",
         )
 
@@ -305,15 +471,20 @@ def _work(d, db, since) -> list[dict[str, Any]]:
         )
 
     def creative() -> dict[str, Any]:
-        from ...artifacts.models import ArtifactRecord
-        from ...creative.service import _MEDIA_KINDS
+        if art_agg is not None:
+            setup_n, used_n = art_agg["creative_total"], art_agg["creative_used"]
+        else:
+            from ...artifacts.models import ArtifactRecord
+            from ...creative.service import _MEDIA_KINDS
 
-        base = select(func.count(func.distinct(ArtifactRecord.name))).where(
-            ArtifactRecord.kind.in_(sorted(_MEDIA_KINDS))  # type: ignore[attr-defined]
-        )
+            base = select(func.count(func.distinct(ArtifactRecord.name))).where(
+                ArtifactRecord.kind.in_(sorted(_MEDIA_KINDS))  # type: ignore[attr-defined]
+            )
+            setup_n = _count(db, base)
+            used_n = _count(db, base.where(ArtifactRecord.created_at >= since))
         return _node(
-            "creative", "page_creative", setup=_count(db, base),
-            used=_count(db, base.where(ArtifactRecord.created_at >= since)), unit="piece",
+            "creative", "page_creative", setup=setup_n,
+            used=used_n, unit="piece",
             detail="Images, video and audio made here.",
         )
 
@@ -350,7 +521,15 @@ def schedules_attention(failed: int, short: int) -> str | None:
     return " · ".join(parts) or None
 
 
-def _automations(d, db, since) -> list[dict[str, Any]]:
+def _automations(
+    d,
+    db,
+    since,
+    *,
+    sess_agg: dict[str, int] | None = None,
+    ev_agg: dict[str, int] | None = None,
+    prop_agg: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     from ...core.models import Session
 
     out: list[dict[str, Any]] = []
@@ -366,24 +545,25 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
 
         from ...scheduling.run_outcome import FAILED_STATUSES, NEEDS_A_LOOK_STATUSES
 
-        enabled = _count(db, select(func.count()).select_from(S).where(S.enabled == True))  # noqa: E712
-        used = _count(db, select(func.count()).select_from(S).where(S.last_run >= since))  # type: ignore[operator]
-        # v1.351.0 (readiness audit G02): this compared ``"failed"``, a value
-        # the scheduler never writes (it writes ``"error"``), so the flag
-        # could never fire. The vocabulary is ``scheduling/run_outcome`` now,
-        # and a run that FINISHED short of the job (``needs_you``/``partial``)
-        # is named too. Indexed counts on one small table, like the rest.
-        failing = _count(
-            db,
-            select(func.count()).select_from(S).where(S.enabled == True)  # noqa: E712
-            .where(S.last_status.in_(FAILED_STATUSES)),  # type: ignore[attr-defined]
+        row = db.exec(
+            select(
+                _sum_case(S.enabled == True),  # noqa: E712
+                _sum_case(S.last_run >= since),  # type: ignore[operator]
+                _sum_case((S.enabled == True) & S.last_status.in_(FAILED_STATUSES)),  # noqa: E712  # type: ignore[attr-defined]
+                _sum_case((S.enabled == True) & S.last_status.in_(NEEDS_A_LOOK_STATUSES)),  # noqa: E712  # type: ignore[attr-defined]
+            ).select_from(S)
+        ).one()
+        enabled, used, failing, short = (
+            int(row[0] or 0),
+            int(row[1] or 0),
+            int(row[2] or 0),
+            int(row[3] or 0),
         )
-        short = _count(
-            db,
-            select(func.count()).select_from(S).where(S.enabled == True)  # noqa: E712
-            .where(S.last_status.in_(NEEDS_A_LOOK_STATUSES)),  # type: ignore[attr-defined]
+        live = (
+            sess_agg["live_schedule"]
+            if sess_agg is not None
+            else _active_session_count(db, Session.origin.like("schedule:%"))  # type: ignore[union-attr]
         )
-        live = _active_session_count(db, Session.origin.like("schedule:%"))  # type: ignore[union-attr]
         return _node(
             "schedules", "page_schedules", setup=enabled, used=used, live=live, unit="schedule",
             detail="Work handed to an agent on a clock.",
@@ -391,21 +571,19 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         )
 
     def workflows() -> dict[str, Any]:
-        from ...workflows.models import LIVE_RUN_STATUSES, WorkflowRecord, WorkflowRunRecord
+        from ...workflows.models import LIVE_RUN_STATUSES, WorkflowRecord, WorkflowRunRecord, real_runs
 
         total = _count(db, select(func.count()).select_from(WorkflowRecord))
-        from ...workflows.models import real_runs
-
         # Leap 06-b review: a rehearsal's run is no use of a workflow.
-        used = _count(db, select(func.count()).select_from(WorkflowRunRecord).where(
-            WorkflowRunRecord.started_at >= since, real_runs()))
-        live = _count(
-            db,
-            select(func.count())
+        row = db.exec(
+            select(
+                _sum_case(WorkflowRunRecord.started_at >= since),
+                _sum_case(WorkflowRunRecord.status.in_(list(LIVE_RUN_STATUSES))),  # type: ignore[attr-defined]
+            )
             .select_from(WorkflowRunRecord)
-            .where(WorkflowRunRecord.status.in_(list(LIVE_RUN_STATUSES)),  # type: ignore[attr-defined]
-                   real_runs()),
-        )
+            .where(real_runs())
+        ).one()
+        used, live = int(row[0] or 0), int(row[1] or 0)
         return _node(
             "workflows", "page_workflows", setup=total, used=used, live=live, unit="workflow",
             detail="Multi-step work wired from agents.",
@@ -415,8 +593,13 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         from ...reflex.models import ReflexRule
 
         enabled = _count(db, select(func.count()).select_from(ReflexRule).where(ReflexRule.enabled == True))  # noqa: E712
+        used = (
+            ev_agg["reflex_fired_7d"]
+            if ev_agg is not None
+            else _event_count(db, ("reflex.fired",), since)
+        )
         return _node(
-            "reflexes", "page_rules", setup=enabled, used=_event_count(db, ("reflex.fired",), since),
+            "reflexes", "page_rules", setup=enabled, used=used,
             unit="rule", detail="Something happens, Jarvis acts — on its own.",
         )
 
@@ -425,28 +608,34 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         from ...sentinels.models import SentinelRecord
 
         on = bool(getattr(d.platform.config, "sentinels_enabled", True))
-        enabled = (
-            _count(db, select(func.count()).select_from(SentinelRecord).where(SentinelRecord.enabled == True))  # noqa: E712
-            if on
-            else 0
+        if on:
+            srow = db.exec(
+                select(
+                    func.count(),
+                    _sum_case(
+                        SentinelRecord.last_error.is_not(None)  # type: ignore[union-attr]
+                        & (SentinelRecord.last_error != "")
+                    ),
+                )
+                .select_from(SentinelRecord)
+                .where(SentinelRecord.enabled == True)  # noqa: E712
+            ).one()
+            enabled, erroring = int(srow[0] or 0), int(srow[1] or 0)
+        else:
+            enabled, erroring = 0, 0
+        used = (
+            prop_agg["sentinel_used_7d"]
+            if prop_agg is not None
+            else _count(
+                db,
+                select(func.count())
+                .select_from(ProposalRecord)
+                # Next leaps 03-a: a watcher's suggestion is a "notice" of kind
+                # new_files now; an older row keeps its "sentinel" source.
+                .where(or_(ProposalRecord.source == "sentinel", ProposalRecord.kind == "new_files"))
+                .where(ProposalRecord.created_at >= since),
+            )
         )
-        used = _count(
-            db,
-            select(func.count())
-            .select_from(ProposalRecord)
-            # Next leaps 03-a: a watcher's suggestion is a "notice" of kind
-            # new_files now; an older row keeps its "sentinel" source.
-            .where(or_(ProposalRecord.source == "sentinel", ProposalRecord.kind == "new_files"))
-            .where(ProposalRecord.created_at >= since),
-        )
-        erroring = _count(
-            db,
-            select(func.count())
-            .select_from(SentinelRecord)
-            .where(SentinelRecord.enabled == True)  # noqa: E712
-            .where(SentinelRecord.last_error.is_not(None))  # type: ignore[union-attr]
-            .where(SentinelRecord.last_error != ""),
-        ) if on else 0
         return _node(
             "sentinels", "page_watchers", setup=enabled, used=used, unit="watcher",
             detail="Always-on watchers that suggest, never act.",
@@ -457,13 +646,29 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         from ...goals.models import GoalContractRecord as G
         from ...motivation.models import GoalRecord
 
-        active = _count(db, select(func.count()).select_from(G).where(G.state == "active"))
-        active += _count(db, select(func.count()).select_from(GoalRecord).where(GoalRecord.status == "active"))
-        used = _count(db, select(func.count()).select_from(G).where(G.last_run_at >= since))  # type: ignore[operator]
-        used += _count(db, select(func.count()).select_from(GoalRecord).where(GoalRecord.last_acted_at >= since))  # type: ignore[operator]
-        tripped = _count(db, select(func.count()).select_from(G).where(G.state.in_(["tripped", "failed"])))  # type: ignore[attr-defined]
-        live = _active_session_count(db, Session.origin.like("goal:%")) + _active_session_count(  # type: ignore[union-attr]
-            db, Session.origin == "autonomy"
+        grow = db.exec(
+            select(
+                _sum_case(G.state == "active"),
+                _sum_case(G.last_run_at >= since),  # type: ignore[operator]
+                _sum_case(G.state.in_(["tripped", "failed"])),  # type: ignore[attr-defined]
+            ).select_from(G)
+        ).one()
+        mrow = db.exec(
+            select(
+                _sum_case(GoalRecord.status == "active"),
+                _sum_case(GoalRecord.last_acted_at >= since),  # type: ignore[operator]
+            ).select_from(GoalRecord)
+        ).one()
+        active = int(grow[0] or 0) + int(mrow[0] or 0)
+        used = int(grow[1] or 0) + int(mrow[1] or 0)
+        tripped = int(grow[2] or 0)
+        live = (
+            sess_agg["live_goal"]
+            if sess_agg is not None
+            else (
+                _active_session_count(db, Session.origin.like("goal:%"))  # type: ignore[union-attr]
+                + _active_session_count(db, Session.origin == "autonomy")
+            )
         )
         return _node(
             "goals", "page_autonomy", setup=active, used=used, live=live, unit="active goal",
@@ -475,8 +680,13 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
         from ...webhooks.models import WebhookRecord
 
         enabled = _count(db, select(func.count()).select_from(WebhookRecord).where(WebhookRecord.enabled == True))  # noqa: E712
+        used = (
+            ev_agg["webhook_received_7d"]
+            if ev_agg is not None
+            else _event_count(db, ("webhook.received",), since)
+        )
         return _node(
-            "webhooks", "page_webhooks", setup=enabled, used=_event_count(db, ("webhook.received",), since),
+            "webhooks", "page_webhooks", setup=enabled, used=used,
             unit="webhook", detail="Other apps knocking on Jarvis's door, and Jarvis knocking on theirs.",
         )
 
@@ -492,7 +702,7 @@ def _automations(d, db, since) -> list[dict[str, Any]]:
     return out
 
 
-def _knowledge(d, db, since) -> list[dict[str, Any]]:
+def _knowledge(d, db, since, *, art_agg: dict[str, int] | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     def star(fn: Callable[[], dict[str, Any]], key: str, page: str) -> None:
@@ -504,10 +714,11 @@ def _knowledge(d, db, since) -> list[dict[str, Any]]:
     def memory() -> dict[str, Any]:
         from ...memory.models import MemoryRecord
 
-        total = _count(db, select(func.count()).select_from(MemoryRecord))
-        used = _count(db, select(func.count()).select_from(MemoryRecord).where(MemoryRecord.created_at >= since))
+        row = db.exec(
+            select(func.count(), _sum_case(MemoryRecord.created_at >= since)).select_from(MemoryRecord)
+        ).one()
         return _node(
-            "memory", "page_memory", setup=total, used=used, unit="memory",
+            "memory", "page_memory", setup=int(row[0] or 0), used=int(row[1] or 0), unit="memory",
             detail="Working notes, lessons learned and long-term facts. Used = new this week.",
         )
 
@@ -528,14 +739,18 @@ def _knowledge(d, db, since) -> list[dict[str, Any]]:
         from ...artifacts.models import ArtifactRecord
         from ...codelab.models import CodeArtifactRecord
 
-        total = _count(db, select(func.count(func.distinct(ArtifactRecord.name))))
-        total += _count(db, select(func.count()).select_from(CodeArtifactRecord))
-        used = _count(
-            db, select(func.count(func.distinct(ArtifactRecord.name))).where(ArtifactRecord.created_at >= since)
-        )
-        used += _count(
-            db, select(func.count()).select_from(CodeArtifactRecord).where(CodeArtifactRecord.last_run_at >= since)  # type: ignore[operator]
-        )
+        if art_agg is not None:
+            total, used = art_agg["all_total"], art_agg["all_used"]
+        else:
+            total = _count(db, select(func.count(func.distinct(ArtifactRecord.name))))
+            used = _count(
+                db, select(func.count(func.distinct(ArtifactRecord.name))).where(ArtifactRecord.created_at >= since)
+            )
+        crow = db.exec(
+            select(func.count(), _sum_case(CodeArtifactRecord.last_run_at >= since)).select_from(CodeArtifactRecord)  # type: ignore[operator]
+        ).one()
+        total += int(crow[0] or 0)
+        used += int(crow[1] or 0)
         return _node(
             "artifacts", "page_what_agents_made", setup=total, used=used, unit="item",
             detail="Files and code your agents made.",
@@ -571,12 +786,13 @@ def _knowledge(d, db, since) -> list[dict[str, Any]]:
         # owner works for, and the names that wait for an answer.
         from ...workmap.models import CLIENT_CONFIRMED, CLIENT_PROPOSED, WorkClient
 
-        confirmed = _count(
-            db, select(func.count()).select_from(WorkClient).where(WorkClient.status == CLIENT_CONFIRMED)
-        )
-        waiting = _count(
-            db, select(func.count()).select_from(WorkClient).where(WorkClient.status == CLIENT_PROPOSED)
-        )
+        row = db.exec(
+            select(
+                _sum_case(WorkClient.status == CLIENT_CONFIRMED),
+                _sum_case(WorkClient.status == CLIENT_PROPOSED),
+            ).select_from(WorkClient)
+        ).one()
+        confirmed, waiting = int(row[0] or 0), int(row[1] or 0)
         detail = "The people and businesses you do work for, each kept to their own folders."
         if waiting:
             detail += f" {waiting} name{'s wait' if waiting != 1 else ' waits'} for your answer."
@@ -594,7 +810,16 @@ def _knowledge(d, db, since) -> list[dict[str, Any]]:
     return out
 
 
-def _system(d, db, since) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _system(
+    d,
+    db,
+    since,
+    *,
+    sess_agg: dict[str, int] | None = None,
+    ev_agg: dict[str, int] | None = None,
+    prop_agg: dict[str, int] | None = None,
+    run_agg: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     from ...core.models import AgentRun, EventRecord, Session, SessionStatus
 
     out: list[dict[str, Any]] = []
@@ -607,25 +832,34 @@ def _system(d, db, since) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             out.append(_node(key, page))
 
     def sessions() -> dict[str, Any]:
-        runs = _count(db, select(func.count()).select_from(Session).where(Session.created_at >= since))
-        ok = _count(
-            db,
-            select(func.count())
-            .select_from(Session)
-            .where(Session.created_at >= since)
-            .where(Session.status == SessionStatus.COMPLETED),
-        )
-        done = _count(
-            db,
-            select(func.count())
-            .select_from(Session)
-            .where(Session.created_at >= since)
-            .where(
-                Session.status.in_(  # type: ignore[attr-defined]
-                    [SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED]
-                )
-            ),
-        )
+        if sess_agg is not None:
+            runs = sess_agg["runs_7d"]
+            ok = sess_agg["runs_ok_7d"]
+            done = sess_agg["runs_done_7d"]
+            total_s = sess_agg["total"]
+            live_s = sess_agg["live"]
+        else:
+            runs = _count(db, select(func.count()).select_from(Session).where(Session.created_at >= since))
+            ok = _count(
+                db,
+                select(func.count())
+                .select_from(Session)
+                .where(Session.created_at >= since)
+                .where(Session.status == SessionStatus.COMPLETED),
+            )
+            done = _count(
+                db,
+                select(func.count())
+                .select_from(Session)
+                .where(Session.created_at >= since)
+                .where(
+                    Session.status.in_(  # type: ignore[attr-defined]
+                        [SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED]
+                    )
+                ),
+            )
+            total_s = _count(db, select(func.count()).select_from(Session))
+            live_s = _active_session_count(db)
         failed = done - ok
         vitals["runs_7d"] = runs
         vitals["runs_ok_7d"] = ok
@@ -633,28 +867,35 @@ def _system(d, db, since) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         # neither a success nor a failure yet.
         vitals["runs_done_7d"] = done
         return _node(
-            "sessions", "page_agent_runs", setup=_count(db, select(func.count()).select_from(Session)),
-            used=runs, live=_active_session_count(db), unit="run",
+            "sessions", "page_agent_runs", setup=total_s,
+            used=runs, live=live_s, unit="run",
             detail=f"Every agent run. This week: {runs} started, {ok} finished cleanly"
             + (f", {failed} did not." if failed > 0 else "."),
         )
 
     def activity() -> dict[str, Any]:
-        events = _count(db, select(func.count()).select_from(EventRecord).where(EventRecord.created_at >= since))
+        events = (
+            ev_agg["all_7d"]
+            if ev_agg is not None
+            else _count(db, select(func.count()).select_from(EventRecord).where(EventRecord.created_at >= since))
+        )
         return _node(
             "activity", "page_activity", setup=1, used=events,
             detail="Every action, tool and decision, replayable.",
         )
 
     def usage() -> dict[str, Any]:
-        row = db.exec(
-            select(
-                func.count(),
-                func.coalesce(func.sum(AgentRun.input_tokens), 0),
-                func.coalesce(func.sum(AgentRun.output_tokens), 0),
-            ).where(AgentRun.created_at >= since)
-        ).one()
-        calls, tin, tout = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
+        if run_agg is not None:
+            calls, tin, tout = run_agg["calls_7d"], run_agg["tin_7d"], run_agg["tout_7d"]
+        else:
+            row = db.exec(
+                select(
+                    func.count(),
+                    func.coalesce(func.sum(AgentRun.input_tokens), 0),
+                    func.coalesce(func.sum(AgentRun.output_tokens), 0),
+                ).where(AgentRun.created_at >= since)
+            ).one()
+            calls, tin, tout = int(row[0] or 0), int(row[1] or 0), int(row[2] or 0)
         tokens = tin + tout
         return _node(
             "usage", "page_usage", setup=1, used=calls,
@@ -679,12 +920,18 @@ def _system(d, db, since) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     def self_dev() -> dict[str, Any]:
         from ...motivation.models import ProposalRecord
 
-        pending = _count(
-            db, select(func.count()).select_from(ProposalRecord).where(ProposalRecord.status == "pending")
-        )
+        if prop_agg is not None:
+            pending, used = prop_agg["pending"], prop_agg["used_7d"]
+        else:
+            pending = _count(
+                db, select(func.count()).select_from(ProposalRecord).where(ProposalRecord.status == "pending")
+            )
+            used = _count(
+                db, select(func.count()).select_from(ProposalRecord).where(ProposalRecord.created_at >= since)
+            )
         return _node(
             "self-dev", "page_self_development", setup=1,
-            used=_count(db, select(func.count()).select_from(ProposalRecord).where(ProposalRecord.created_at >= since)),
+            used=used,
             detail=f"{pending} suggestion{'s' if pending != 1 else ''} waiting for your review." if pending else
             "Ideas Jarvis has for improving itself — every change review-gated.",
         )
@@ -700,7 +947,17 @@ def _system(d, db, since) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     return out, vitals
 
 
-def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, Any]]:
+def _setup(
+    d,
+    db,
+    since,
+    failing_packs: list[dict[str, str]],
+    *,
+    sess_agg: dict[str, int] | None = None,
+    ev_agg: dict[str, int] | None = None,
+    run_agg: dict[str, int] | None = None,
+    tool_agg: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     from ...core.models import ToolInvocation
 
     out: list[dict[str, Any]] = []
@@ -718,11 +975,15 @@ def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, 
         ready = [r for r in rows if r.get("available")]
         cfg = d.platform.config
         default = str(getattr(cfg, "default_provider", "") or "")
-        calls = _count(
-            db,
-            select(func.count()).select_from(AgentRun).where(AgentRun.created_at >= since).where(AgentRun.provider != "mock"),
+        calls = (
+            run_agg["non_mock_7d"]
+            if run_agg is not None
+            else _count(
+                db,
+                select(func.count()).select_from(AgentRun).where(AgentRun.created_at >= since).where(AgentRun.provider != "mock"),
+            )
         )
-        live = _active_session_count(db)  # a run in flight is a model in use
+        live = sess_agg["live"] if sess_agg is not None else _active_session_count(db)  # a run in flight is a model in use
         # v1.356.0 (G77): providers in the model menu's words ("Claude
         # Code", "Your model server"), never a raw id like "custom".
         manager = getattr(d.platform, "providers", None)
@@ -754,12 +1015,16 @@ def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, 
             custom = len(d.platform.tools_registry.list())
         except Exception:  # noqa: BLE001
             pass
-        used = _count(
-            db,
-            select(func.count())
-            .select_from(ToolInvocation)
-            .where(ToolInvocation.created_at >= since)
-            .where(ToolInvocation.tool.like("mcp\\_\\_%", escape="\\")),  # type: ignore[attr-defined]
+        used = (
+            tool_agg["mcp_7d"]
+            if tool_agg is not None
+            else _count(
+                db,
+                select(func.count())
+                .select_from(ToolInvocation)
+                .where(ToolInvocation.created_at >= since)
+                .where(ToolInvocation.tool.like("mcp\\_\\_%", escape="\\")),  # type: ignore[attr-defined]
+            )
         )
         names = ", ".join(p["name"] for p in failing_packs)
         return _node(
@@ -774,12 +1039,16 @@ def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, 
         from .system import _browser_health
 
         b = _browser_health(d) or {}
-        used = _count(
-            db,
-            select(func.count())
-            .select_from(ToolInvocation)
-            .where(ToolInvocation.created_at >= since)
-            .where(ToolInvocation.tool.like("browser\\_%", escape="\\")),  # type: ignore[attr-defined]
+        used = (
+            tool_agg["browser_7d"]
+            if tool_agg is not None
+            else _count(
+                db,
+                select(func.count())
+                .select_from(ToolInvocation)
+                .where(ToolInvocation.created_at >= since)
+                .where(ToolInvocation.tool.like("browser\\_%", escape="\\")),  # type: ignore[attr-defined]
+            )
         )
         connected = bool(b.get("connected"))
         # v1.356.0 (G77): the PAIRED browser by its own name ("Microsoft
@@ -794,8 +1063,13 @@ def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, 
     def channels() -> dict[str, Any]:
         configured = (getattr(d.platform.config, "comm", None) or {}).get("channels") or {}
         n = len(configured) if hasattr(configured, "__len__") else 0
+        used = (
+            ev_agg["comm_received_7d"]
+            if ev_agg is not None
+            else _event_count(db, ("comm.received",), since)
+        )
         return _node(
-            "channels", "page_notifications", setup=n, used=_event_count(db, ("comm.received",), since),
+            "channels", "page_notifications", setup=n, used=used,
             unit="channel", detail="Where Jarvis reaches you, and where you can reach it.",
         )
 
@@ -821,10 +1095,16 @@ def _setup(d, db, since, failing_packs: list[dict[str, str]]) -> list[dict[str, 
 # ------------------------------------------------------------------- status
 
 
-def _status(d, db) -> dict[str, Any]:
+def _status(
+    d,
+    db,
+    *,
+    sess_agg: dict[str, int] | None = None,
+    ev_agg: dict[str, int] | None = None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {"running": 0, "failing_loops": [], "failing_packs": [], "provider_failures_24h": 0}
     try:
-        out["running"] = _active_session_count(db)
+        out["running"] = sess_agg["live"] if sess_agg is not None else _active_session_count(db)
     except Exception:  # noqa: BLE001
         pass
     # Harness gaps (fix 1): "Working on N tasks" counts a Build coding
@@ -852,8 +1132,12 @@ def _status(d, db) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        out["provider_failures_24h"] = _event_count(
-            db, ("provider.failed", "provider.failover"), utcnow() - timedelta(hours=24)
+        out["provider_failures_24h"] = (
+            ev_agg["provider_failures_24h"]
+            if ev_agg is not None
+            else _event_count(
+                db, ("provider.failed", "provider.failover"), utcnow() - timedelta(hours=24)
+            )
         )
     except Exception:  # noqa: BLE001
         pass
@@ -881,24 +1165,50 @@ def heartbeat(db, now=None) -> list[int]:
 
 def system_map(d) -> dict[str, Any]:
     """The whole picture. Never raises."""
-    since = utcnow() - timedelta(days=USED_DAYS)
+    now = utcnow()
+    since = now - timedelta(days=USED_DAYS)
+    since_24h = now - timedelta(hours=24)
     result: dict[str, Any] = {"areas": [], "heartbeat": [0] * HEARTBEAT_HOURS, "vitals": {}, "status": {}}
+
+    def _safe_agg(fn: Callable[[], dict[str, int]]) -> dict[str, int] | None:
+        try:
+            return fn()
+        except Exception:  # noqa: BLE001 — preserve per-star isolation
+            return None
+
     try:
         with session_scope(d.platform.engine) as db:
-            status = _status(d, db)
+            # DC-P1-3: one aggregate query per shared table instead of ~48
+            # separate COUNT(*) queries across the stars.
+            sess_agg = _safe_agg(lambda: _session_summary(db, since))
+            ev_agg = _safe_agg(lambda: _event_summary(db, since, since_24h))
+            prop_agg = _safe_agg(lambda: _proposal_summary(db, since))
+            art_agg = _safe_agg(lambda: _artifact_summary(db, since))
+            run_agg = _safe_agg(lambda: _agentrun_summary(db, since))
+            tool_agg = _safe_agg(lambda: _tool_summary(db, since))
+
+            status = _status(d, db, sess_agg=sess_agg, ev_agg=ev_agg)
             result["status"] = status
-            system_nodes, vitals = _system(d, db, since)
+            system_nodes, vitals = _system(
+                d, db, since,
+                sess_agg=sess_agg, ev_agg=ev_agg, prop_agg=prop_agg, run_agg=run_agg,
+            )
             built = {
-                "work": _work(d, db, since),
-                "automations": _automations(d, db, since),
+                "work": _work(d, db, since, sess_agg=sess_agg, art_agg=art_agg),
+                "automations": _automations(
+                    d, db, since, sess_agg=sess_agg, ev_agg=ev_agg, prop_agg=prop_agg,
+                ),
                 "system": system_nodes,
-                "knowledge": _knowledge(d, db, since),
-                "setup": _setup(d, db, since, status.get("failing_packs") or []),
+                "knowledge": _knowledge(d, db, since, art_agg=art_agg),
+                "setup": _setup(
+                    d, db, since, status.get("failing_packs") or [],
+                    sess_agg=sess_agg, ev_agg=ev_agg, run_agg=run_agg, tool_agg=tool_agg,
+                ),
             }
             result["areas"] = [{"key": k, "label": label, "nodes": built[k]} for k, label in AREAS]
             result["vitals"].update(vitals)
             try:
-                result["heartbeat"] = heartbeat(db)
+                result["heartbeat"] = heartbeat(db, now=now)
             except Exception:  # noqa: BLE001
                 pass
     except Exception:  # noqa: BLE001 — the map is a picture; it never 500s

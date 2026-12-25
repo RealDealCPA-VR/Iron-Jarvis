@@ -19,6 +19,7 @@ so and offer the one command that would change it.
 
 from __future__ import annotations
 
+import atexit
 import ipaddress
 import math
 import re
@@ -82,6 +83,47 @@ PROBE_TOTAL_S = 10.0
 PROBE_OUT_OF_TIME = "the server took too long to answer"
 
 
+#: DC-P0-1: shared stateless pooled HTTP client on ``core.http.ssl_context()``
+#: so periodic fleet probes reuse TCP/TLS connections and never rebuild an
+#: ``SSLContext`` (~12 ms) on every probe request.
+_PROBE_HTTP_LOCK = threading.Lock()
+_PROBE_HTTP_CLIENT: Any = None
+
+
+def _probe_http_client() -> Any:
+    global _PROBE_HTTP_CLIENT
+    client = _PROBE_HTTP_CLIENT
+    if client is not None and not getattr(client, "is_closed", False):
+        return client
+    with _PROBE_HTTP_LOCK:
+        client = _PROBE_HTTP_CLIENT
+        if client is None or getattr(client, "is_closed", False):
+            import httpx
+
+            from ..core.http import client as _http_client
+
+            client = _http_client(
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+            _PROBE_HTTP_CLIENT = client
+        return client
+
+
+def _close_probe_http_client() -> None:
+    global _PROBE_HTTP_CLIENT
+    with _PROBE_HTTP_LOCK:
+        client = _PROBE_HTTP_CLIENT
+        _PROBE_HTTP_CLIENT = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_close_probe_http_client)
+
+
 def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     """Default transport. Short timeouts — probing runs on a loop and a hung
     node must never stall the sampler: each step within :data:`GET_STEP_S`,
@@ -90,7 +132,7 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     import httpx
 
     deadline = time.monotonic() + GET_TOTAL_S
-    with httpx.stream("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
+    with _probe_http_client().stream("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
         body = bytearray()
         for chunk in resp.iter_raw():
             body.extend(chunk)
@@ -125,7 +167,9 @@ def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = 
     import httpx
 
     deadline = time.monotonic() + GET_TOTAL_S
-    with httpx.stream("POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S) as resp:
+    with _probe_http_client().stream(
+        "POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S
+    ) as resp:
         body = bytearray()
         for chunk in resp.iter_raw():
             body.extend(chunk)

@@ -65,39 +65,56 @@ class CommandInterpreter:
         return _HELP
 
     async def _cmd_status(self, _rest: str) -> str:
-        from .. import __version__
-        from ..workflows.models import LIVE_RUN_STATUSES, WorkflowRunRecord
+        from sqlalchemy import case, func
         from sqlmodel import select
 
-        cfg = self.p.config
-        from ..workflows.models import real_runs
+        from .. import __version__
+        from ..workflows.models import LIVE_RUN_STATUSES, WorkflowRunRecord, real_runs
 
-        with session_scope(self.p.engine) as db:
-            # Leap 06-b review: a rehearsal's run is no live work of a workflow.
-            runs = list(db.exec(select(WorkflowRunRecord).where(real_runs())))
-        # v1.170.0: a parked (``waiting``) or just-answered (``resuming``) run
-        # is live work in flight — counting only running/cancelling made a run
-        # waiting on THIS phone invisible to the person it was waiting on.
-        live = sum(
-            1
-            for r in runs
-            if r.status in LIVE_RUN_STATUSES
-        )
-        waiting = sum(1 for r in runs if r.status == "waiting")
-        wf_line = f"Workflows: {live} live, {len(runs)} total"
+        cfg = self.p.config
+
+        def _query() -> tuple[int, int, int, int]:
+            with session_scope(self.p.engine) as db:
+                # DC-P0-6: SQL aggregate counts off the loop instead of loading
+                # every WorkflowRunRecord (with steps_json/outputs_json blobs).
+                row = db.exec(
+                    select(
+                        func.count(),
+                        func.coalesce(
+                            func.sum(
+                                case(
+                                    (WorkflowRunRecord.status.in_(list(LIVE_RUN_STATUSES)), 1),  # type: ignore[attr-defined]
+                                    else_=0,
+                                )
+                            ),
+                            0,
+                        ),
+                        func.coalesce(
+                            func.sum(
+                                case((WorkflowRunRecord.status == "waiting", 1), else_=0)
+                            ),
+                            0,
+                        ),
+                    ).where(real_runs())
+                ).one()
+            sess_count = len(self.orch.list_sessions(limit=200))
+            return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0), sess_count
+
+        total, live, waiting, sess_count = await asyncio.to_thread(_query)
+        wf_line = f"Workflows: {live} live, {total} total"
         if waiting:
             wf_line += f" ({waiting} waiting on you)"
         return (
             f"Iron Jarvis v{__version__}\n"
             f"Model: {cfg.default_provider}/{cfg.default_model}\n"
             f"{wf_line}\n"
-            f"Sessions: {len(self.orch.list_sessions(limit=200))} recent"
+            f"Sessions: {sess_count} recent"
         )
 
     async def _cmd_workflows(self, _rest: str) -> str:
         from ..workflows.store import WorkflowStore
 
-        rows = WorkflowStore(self.p.engine).list()
+        rows = await asyncio.to_thread(lambda: WorkflowStore(self.p.engine).list())
         if not rows:
             return "No saved workflows yet."
         return "Saved workflows:\n" + "\n".join(f"• {r.name}" for r in rows)
@@ -108,7 +125,7 @@ class CommandInterpreter:
             return "Usage: /run <workflow name>"
         from ..workflows.store import WorkflowStore
 
-        if WorkflowStore(self.p.engine).get(name) is None:
+        if await asyncio.to_thread(lambda: WorkflowStore(self.p.engine).get(name)) is None:
             return f"No saved workflow '{name}'. /workflows to list them."
         res = await self.router.start("workflow", target=name)
         if res.get("ok"):
@@ -119,16 +136,19 @@ class CommandInterpreter:
         from ..workflows.models import WorkflowRunRecord, real_runs
         from sqlmodel import select
 
-        with session_scope(self.p.engine) as db:
-            rows = list(
-                db.exec(
-                    select(WorkflowRunRecord)
-                    # Leap 06-b: a rehearsal's run is not a run of the workflow.
-                    .where(real_runs())
-                    .order_by(WorkflowRunRecord.started_at.desc())  # type: ignore[attr-defined]
-                    .limit(8)
+        def _query():
+            with session_scope(self.p.engine) as db:
+                return list(
+                    db.exec(
+                        select(WorkflowRunRecord)
+                        # Leap 06-b: a rehearsal's run is not a run of the workflow.
+                        .where(real_runs())
+                        .order_by(WorkflowRunRecord.started_at.desc())  # type: ignore[attr-defined]
+                        .limit(8)
+                    )
                 )
-            )
+
+        rows = await asyncio.to_thread(_query)
         if not rows:
             return "No workflow runs yet."
         return "Recent runs:\n" + "\n".join(
@@ -186,7 +206,7 @@ class CommandInterpreter:
     async def _cmd_agents(self, _rest: str) -> str:
         from ..agents.remote import RemoteAgentRegistry
 
-        rows = RemoteAgentRegistry(self.p.engine).list()
+        rows = await asyncio.to_thread(lambda: RemoteAgentRegistry(self.p.engine).list())
         if not rows:
             return "No remote agents configured."
         return "Remote agents:\n" + "\n".join(
@@ -201,7 +221,7 @@ class CommandInterpreter:
         from ..agents.remote import RemoteAgentRegistry
 
         reg = RemoteAgentRegistry(self.p.engine)
-        record = reg.get(name)
+        record = await asyncio.to_thread(reg.get, name)
         if record is None:
             return f"No remote agent '{name}'. /agents to list them."
         res = await reg.run(record, task, self.p.secrets.get)
@@ -210,7 +230,7 @@ class CommandInterpreter:
         return f"{name} couldn't answer: {res.get('detail') or 'unknown error'}"
 
     async def _cmd_sessions(self, _rest: str) -> str:
-        rows = self.orch.list_sessions(limit=6)
+        rows = await asyncio.to_thread(self.orch.list_sessions, limit=6)
         if not rows:
             return "No sessions yet."
         lines = []

@@ -880,9 +880,14 @@ class InboundPoller:
         summary = await self._with_files_line(session.id, finished=ran, summary=summary, tid=tid)
         async with self._identity_lock(name, msg.sender_id):
             if tid:
-                self._safe_append(
-                    tid, "assistant", summary,
-                    channel=name, sender_id=msg.sender_id, display=display,
+                await asyncio.to_thread(
+                    self._safe_append,
+                    tid,
+                    "assistant",
+                    summary,
+                    channel=name,
+                    sender_id=msg.sender_id,
+                    display=display,
                 )
             if chat_on:
                 await self.send_chunked(ch, summary, chat_id=msg.reply_to)
@@ -1016,13 +1021,17 @@ class InboundPoller:
                 log.exception("inbound: could not send the restart notice on %r", name)
             if sender and self._chat_ready(ch):
                 try:
-                    tid = self.thread_store.resolve(name, sender, "").id
+                    tid = (await asyncio.to_thread(self.thread_store.resolve, name, sender, "")).id
                 except Exception:  # noqa: BLE001 — no thread, no line; the phone heard
                     log.warning("comm thread resolve failed on %r", name, exc_info=True)
                     return
-                self._safe_append(
-                    tid, "assistant", INTERRUPTED_REPLY.format(task=task[:80]),
-                    channel=name, sender_id=sender,
+                await asyncio.to_thread(
+                    self._safe_append,
+                    tid,
+                    "assistant",
+                    INTERRUPTED_REPLY.format(task=task[:80]),
+                    channel=name,
+                    sender_id=sender,
                 )
 
     async def send_chunked(
@@ -1538,11 +1547,12 @@ class InboundPoller:
         raises: a single bad channel/message is logged and skipped.
         """
         results: list[dict[str, Any]] = []
-        for name, ch in self.inbound_channels():
+        channels = await asyncio.to_thread(self.inbound_channels)
+        for name, ch in channels:
             dropped = await self._recover_inflight(name, ch)
             if dropped is not None:
                 results.append(dropped)
-            offset = self._get_offset(name)
+            offset = await asyncio.to_thread(self._get_offset, name)
             try:
                 # The poll is blocking HTTP — run it off the event loop so a
                 # long-poll never stalls the daemon. ``to_thread`` of a synchronous
@@ -1573,9 +1583,10 @@ class InboundPoller:
                 # The in-flight marker rides the SAME write (AE14): a restart
                 # that lands between here and the clear below finds it on boot
                 # and tells the chat to resend — the drop stays, the silence goes.
+                # DC-P0-6: offloaded via to_thread, awaited BEFORE _handle!
                 if isinstance(msg.update_id, int):
                     offset = max(offset, msg.update_id + 1)
-                self._set_offset(name, offset, inflight=msg)
+                await asyncio.to_thread(self._set_offset, name, offset, inflight=msg)
                 try:
                     res = await self._handle(name, ch, msg)
                 except Exception as exc:  # noqa: BLE001 — keep processing the batch
@@ -1587,12 +1598,13 @@ class InboundPoller:
                     }
                 # Reached only when handling RETURNED — a CancelledError
                 # (shutdown) skips this on purpose and leaves the marker.
-                self._clear_inflight(name)
+                # NEVER move this into finally (docs/rules/messaging.md:69).
+                await asyncio.to_thread(self._clear_inflight, name)
                 results.append(res)
             # Some channels report a high-water offset even with no text messages
             # (e.g. only non-text updates); persist it so we don't refetch them.
             if next_offset > offset:
-                self._set_offset(name, next_offset)
+                await asyncio.to_thread(self._set_offset, name, next_offset)
         return results
 
     async def _handle(

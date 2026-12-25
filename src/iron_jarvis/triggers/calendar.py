@@ -28,7 +28,10 @@ the PyInstaller frozen build with no extra wheels.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import hashlib
 import re
+import threading
 from datetime import date, datetime, time as dtime, timedelta, timezone, tzinfo
 from typing import Any, Callable
 
@@ -60,6 +63,54 @@ _FETCH_TIMEOUT = 15
 _MAX_ICS_BYTES = 10 * 1024 * 1024
 
 
+#: DC-P0-1: shared stateless pooled HTTP client on ``core.http.ssl_context()``
+#: so periodic calendar polls reuse TCP/TLS connections instead of building a
+#: fresh ``SSLContext`` + urllib connection every tick.
+_CAL_HTTP_LOCK = threading.Lock()
+_CAL_HTTP_CLIENT: Any = None
+
+
+def _calendar_http_client() -> Any:
+    global _CAL_HTTP_CLIENT
+    client = _CAL_HTTP_CLIENT
+    if client is not None and not getattr(client, "is_closed", False):
+        return client
+    with _CAL_HTTP_LOCK:
+        client = _CAL_HTTP_CLIENT
+        if client is None or getattr(client, "is_closed", False):
+            from ..core.http import client as _http_client
+
+            client = _http_client(
+                timeout=_FETCH_TIMEOUT,
+                follow_redirects=True,
+            )
+            _CAL_HTTP_CLIENT = client
+        return client
+
+
+def _close_calendar_http_client() -> None:
+    global _CAL_HTTP_CLIENT
+    with _CAL_HTTP_LOCK:
+        client = _CAL_HTTP_CLIENT
+        _CAL_HTTP_CLIENT = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_close_calendar_http_client)
+
+
+def _sanitize_error(exc: BaseException, secret_url: str) -> str:
+    """Return a diagnostic message that NEVER leaks the secret ICS URL."""
+    msg = f"{type(exc).__name__}: {exc}"
+    if secret_url:
+        msg = msg.replace(secret_url, "<calendar-url>")
+    return msg[:300]
+
+
 class CalendarPoller:
     """Polls a secret ICS feed and fires ``calendar`` reflex rules for due events."""
 
@@ -75,10 +126,17 @@ class CalendarPoller:
         self.platform = platform
         self.reflex_router = reflex_router
         self.engine = engine
-        #: Injected text fetcher; when None the stdlib urllib path is used.
+        #: Injected text fetcher; when None the pooled httpx path is used.
         self.http_get = http_get
         #: Injected clock (aware UTC); tests pin "now" through it.
         self.clock = clock
+        # DC-P1-1: conditional GET cache (ETag / If-Modified-Since -> 304) so
+        # unchanged feeds skip body download and re-parsing while still firing
+        # upcoming cached events as time advances into the lead window.
+        self._etag: str = ""
+        self._last_modified: str = ""
+        self._cached_url_hash: str = ""
+        self._cached_events: list[dict[str, Any]] | None = None
 
     # -- gating ------------------------------------------------------------
     def enabled(self) -> bool:
@@ -91,42 +149,110 @@ class CalendarPoller:
             return False
         return bool(self.platform.secrets.get(ICS_SECRET_KEY))
 
-    # -- one polling pass --------------------------------------------------
-    async def poll_once(self) -> list[dict[str, Any]]:
-        """Fetch the feed once and fire rules for events coming due.
-
-        Returns a per-fired-event result list (for tests/observability). Never
-        raises: a bad feed / event is logged and skipped.
-        """
-        if not self.enabled():
+    def _fetch_due_sync(self) -> list[tuple[str, dict[str, Any], datetime]]:
+        """DC-P0-6 + DC-P1-1: run secret lookup, conditional HTTP fetch, ICS
+        parse, and RRULE expansion together on the worker thread so none of it
+        blocks the asyncio event loop. Raises sanitized errors (never leaking
+        the secret ICS URL) so ``_poll_once_checked`` reports loop health."""
+        if not bool(getattr(self.platform.config, "calendar_trigger_enabled", False)):
             return []
-
         url = self.platform.secrets.get(ICS_SECRET_KEY)
         if not url:
             return []
-        try:
-            # Fetch OFF the event loop — a slow/hanging feed must never stall the
-            # daemon. ``to_thread`` of the (test) injected callable is deterministic.
-            text = await asyncio.to_thread(self._fetch, url)
-        except Exception:  # noqa: BLE001 — a fetch failure is never fatal
-            log.exception("calendar trigger: fetch failed")
+        events = self._fetch_and_parse_events(url)
+        if not events:
             return []
+        now = self.clock() if self.clock is not None else utcnow()
+        lead = int(getattr(self.platform.config, "calendar_lead_minutes", 15) or 15)
+        window_end = now + timedelta(minutes=lead)
+        return _due_occurrences(events, now, window_end)
+
+    def _fetch_and_parse_events(self, url: str) -> list[dict[str, Any]]:
+        """Fetch + parse ICS events, honouring ETag/If-Modified-Since 304 cache
+        on the production HTTP path while keeping 1-arg ``http_get`` doubles."""
+        if self.http_get is not None:
+            try:
+                text = self.http_get(url) or ""
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(_sanitize_error(exc, url)) from None
+            if not text:
+                return []
+            try:
+                return _parse_vevents(text)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
+
+        if not url.lower().startswith(("http://", "https://")):
+            log.warning("calendar trigger: refusing non-http(s) ICS url")
+            raise ValueError("calendar feed URL must use http:// or https://")
+
+        url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        if url_hash != self._cached_url_hash:
+            self._etag = ""
+            self._last_modified = ""
+            self._cached_events = None
+            self._cached_url_hash = url_hash
+
+        headers: dict[str, str] = {"User-Agent": "IronJarvis"}
+        if self._etag and self._cached_events is not None:
+            headers["If-None-Match"] = self._etag
+        if self._last_modified and self._cached_events is not None:
+            headers["If-Modified-Since"] = self._last_modified
+
+        try:
+            with _calendar_http_client().stream(
+                "GET",
+                url,
+                headers=headers,
+                timeout=_FETCH_TIMEOUT,
+            ) as resp:
+                if resp.status_code == 304 and self._cached_events is not None:
+                    return self._cached_events
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"calendar feed returned HTTP {resp.status_code}"
+                    )
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > _MAX_ICS_BYTES:
+                        log.warning(
+                            "calendar trigger: ICS feed exceeds %d bytes — ignoring",
+                            _MAX_ICS_BYTES,
+                        )
+                        raise ValueError(
+                            f"calendar feed exceeds {_MAX_ICS_BYTES} bytes"
+                        )
+                etag = str(resp.headers.get("etag") or "").strip()
+                last_mod = str(resp.headers.get("last-modified") or "").strip()
+        except ValueError:
+            raise
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(_sanitize_error(exc, url)) from None
+
+        text = bytes(buf).decode("utf-8", "replace")
         if not text:
             return []
         try:
             events = _parse_vevents(text)
-        except Exception:  # noqa: BLE001 — a malformed feed never brings us down
-            log.exception("calendar trigger: parse failed")
-            return []
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
 
-        now = self.clock() if self.clock is not None else utcnow()
-        lead = int(getattr(self.platform.config, "calendar_lead_minutes", 15) or 15)
-        window_end = now + timedelta(minutes=lead)
+        self._etag = etag
+        self._last_modified = last_mod
+        self._cached_events = events
+        return events
 
+    # -- one polling pass --------------------------------------------------
+    async def _poll_once_checked(self) -> list[dict[str, Any]]:
+        """DC-P1-1: fetch and process due events, RAISING sanitized fetch/parse
+        errors so ``_calendar_loop`` reports real health to ``_tick("calendar")``
+        instead of false-green ``ok``."""
+        due = await asyncio.to_thread(self._fetch_due_sync)
         results: list[dict[str, Any]] = []
-        # Only occurrences coming due within [now, now + lead]; a repeating
-        # event contributes each of its occurrences (v1.499.3).
-        for key, ev, start in _due_occurrences(events, now, window_end):
+        for key, ev, start in due:
             uid = ev.get("uid")
             # AT-MOST-ONCE: mark (insert + commit) BEFORE firing. A key already
             # claimed (this pass' cursor, or a race) is skipped — never re-fired.
@@ -160,32 +286,50 @@ class CalendarPoller:
                 }
             )
 
-        await asyncio.to_thread(self._prune)  # v1.505.0: a delete, off the loop
+        if due or self._cached_events is not None:
+            await asyncio.to_thread(self._prune)  # v1.505.0: a delete, off the loop
         return results
+
+    async def poll_once(self) -> list[dict[str, Any]]:
+        """Fetch the feed once and fire rules for events coming due.
+
+        Returns a per-fired-event result list (for tests/observability). Never
+        raises: a bad feed / event is logged and skipped.
+        """
+        try:
+            return await self._poll_once_checked()
+        except Exception:  # noqa: BLE001 — never-raises public contract
+            log.exception("calendar trigger: poll failed")
+            return []
 
     # -- fetch -------------------------------------------------------------
     def _fetch(self, url: str) -> str:
-        """Return the ICS text: injected fetcher if present, else stdlib urllib."""
+        """Return the ICS text: injected fetcher if present, else pooled httpx
+        on ``core.http.ssl_context()``."""
         if self.http_get is not None:
             return self.http_get(url) or ""
-        import ssl
-        import urllib.request
-
-        # Only fetch over http(s): urlopen also speaks file://, ftp://, … and the
-        # URL is config — refuse a scheme that could read the local disk.
+        # Only fetch over http(s): refuse a scheme that could read the local disk.
         if not url.lower().startswith(("http://", "https://")):
             log.warning("calendar trigger: refusing non-http(s) ICS url")
             return ""
-        ctx = ssl.create_default_context()
-        req = urllib.request.Request(url, headers={"User-Agent": "IronJarvis"})
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT, context=ctx) as resp:
-            # Read at most _MAX_ICS_BYTES (+1 to detect truncation) — an oversized
-            # or hung-streaming feed must never OOM the daemon.
-            raw = resp.read(_MAX_ICS_BYTES + 1)
-        if len(raw) > _MAX_ICS_BYTES:
-            log.warning("calendar trigger: ICS feed exceeds %d bytes — ignoring", _MAX_ICS_BYTES)
-            return ""
-        return raw.decode("utf-8", "replace")
+        with _calendar_http_client().stream(
+            "GET",
+            url,
+            headers={"User-Agent": "IronJarvis"},
+            timeout=_FETCH_TIMEOUT,
+        ) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(f"calendar feed returned HTTP {resp.status_code}")
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > _MAX_ICS_BYTES:
+                    log.warning(
+                        "calendar trigger: ICS feed exceeds %d bytes — ignoring",
+                        _MAX_ICS_BYTES,
+                    )
+                    return ""
+        return bytes(buf).decode("utf-8", "replace")
 
     # -- durable cursor ----------------------------------------------------
     def _claim(self, uid: str) -> bool:

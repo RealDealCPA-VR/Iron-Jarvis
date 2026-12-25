@@ -9,6 +9,8 @@ returned **only** by the explicit, server-side ``get``/``get_oauth`` methods;
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -39,11 +41,30 @@ class SecretsManager:
         self.root = Path(home) / "secrets"
         self.root.mkdir(parents=True, exist_ok=True)
         self.engine = engine
+        # DC-P1-4: cache only the Fernet instance and key_valid() verdict keyed
+        # by (mtime_ns, size, ino) — NEVER plaintext secrets.
+        self._fernet_lock = threading.Lock()
+        self._fernet_cache: tuple[int, int, int, Fernet] | None = None
+        self._key_valid_cache: tuple[int, int, int, bool] | None = None
         # Reconcile a key rotation interrupted by a crash (a leftover .new file).
         try:
             self._recover_key()
         except Exception:  # noqa: BLE001 — recovery must never block boot
             _log.exception("secrets key recovery failed")
+
+    def _invalidate_key_cache(self, *, fernet: bool = True) -> None:
+        with self._fernet_lock:
+            if fernet:
+                self._fernet_cache = None
+            self._key_valid_cache = None
+
+    @staticmethod
+    def _key_stat(key_path: Path) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(key_path)
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
 
     @staticmethod
     def _atomic_write_key(path: Path, data: bytes) -> None:
@@ -98,34 +119,56 @@ class SecretsManager:
             pass  # promote already happened (or wasn't needed)
         elif self._key_file_decrypts(new_path):
             os.replace(new_path, key_path)  # commit landed; finish the promote
+            self._invalidate_key_cache()
             return
         elif bak.exists() and self._key_file_decrypts(bak):
             self._atomic_write_key(key_path, bak.read_bytes())  # commit never landed
+            self._invalidate_key_cache()
         try:
             os.unlink(new_path)
         except OSError:
             pass
 
     # -- encryption ---------------------------------------------------------
-    def _fernet(self) -> Fernet:
+    def _fernet(self, *, force_reload: bool = False) -> Fernet:
         key_path = self.root / ".secrets.key"
-        if not key_path.exists():
-            # First run (no key, no secrets) → generate. But if encrypted secrets
-            # ALREADY exist while the key is gone (e.g. a key-less restore), a new
-            # key can't decrypt them — generating silently masks the loss. We still
-            # generate so the daemon BOOTS (never brick the process the user needs
-            # to recover from), but log loudly; the lost state is then surfaced by
-            # ``key_valid()`` / the /diagnostics ``secrets_key_valid`` flag.
-            if self._has_secret_rows():
-                _log.error(
-                    "secrets key %s is MISSING but encrypted secrets exist — "
-                    "generating a new key; stored credentials cannot be decrypted "
-                    "until the original .secrets.key is restored (re-enter keys to "
-                    "fix). See /diagnostics secrets_key_valid.",
-                    key_path,
-                )
-            self._atomic_write_key(key_path, Fernet.generate_key())  # 0600, not world-readable
-        return Fernet(key_path.read_bytes())
+        with self._fernet_lock:
+            sig = self._key_stat(key_path)
+            if sig is None:
+                self._fernet_cache = None
+                self._key_valid_cache = None
+                # First run (no key, no secrets) → generate. But if encrypted secrets
+                # ALREADY exist while the key is gone (e.g. a key-less restore), a new
+                # key can't decrypt them — generating silently masks the loss. We still
+                # generate so the daemon BOOTS (never brick the process the user needs
+                # to recover from), but log loudly; the lost state is then surfaced by
+                # ``key_valid()`` / the /diagnostics ``secrets_key_valid`` flag.
+                if self._has_secret_rows():
+                    _log.error(
+                        "secrets key %s is MISSING but encrypted secrets exist — "
+                        "generating a new key; stored credentials cannot be decrypted "
+                        "until the original .secrets.key is restored (re-enter keys to "
+                        "fix). See /diagnostics secrets_key_valid.",
+                        key_path,
+                    )
+                key_bytes = Fernet.generate_key()
+                self._atomic_write_key(key_path, key_bytes)  # 0600, not world-readable
+                f = Fernet(key_bytes)
+                new_sig = self._key_stat(key_path)
+                if new_sig is not None:
+                    self._fernet_cache = (new_sig[0], new_sig[1], new_sig[2], f)
+                return f
+
+            cached = self._fernet_cache
+            if not force_reload and cached is not None and cached[:3] == sig:
+                return cached[3]
+
+            key_bytes = key_path.read_bytes()
+            f = Fernet(key_bytes)
+            if cached is not None and cached[:3] != sig:
+                self._key_valid_cache = None
+            self._fernet_cache = (sig[0], sig[1], sig[2], f)
+            return f
 
     def _has_secret_rows(self) -> bool:
         with session_scope(self.engine) as db:
@@ -138,6 +181,18 @@ class SecretsManager:
         trial-decrypt of one row catches the lost/mismatched-key condition that
         ``.secrets.key`` *existence* alone cannot — the one signal that reveals a
         key-less restore (vs. a freshly regenerated wrong key reading as present)."""
+        key_path = self.root / ".secrets.key"
+        sig = self._key_stat(key_path)
+        if sig is not None:
+            with self._fernet_lock:
+                kv = self._key_valid_cache
+                if kv is not None and kv[:3] == sig and kv[3] is True:
+                    return True
+        else:
+            # Missing key file must bust both caches immediately so a key-less
+            # restore (e.g. unlinked .secrets.key) is detected on the next call.
+            self._invalidate_key_cache()
+
         with session_scope(self.engine) as db:
             row = db.exec(select(SecretRecord).limit(1)).first()
             enc = row.enc_value if row is not None else None
@@ -145,15 +200,31 @@ class SecretsManager:
             return True
         try:
             self._decrypt(enc)
-            return True
+            valid = True
         except Exception:  # noqa: BLE001 — InvalidToken (or any decrypt failure)
-            return False
+            valid = False
+        new_sig = self._key_stat(key_path)
+        if new_sig is not None:
+            with self._fernet_lock:
+                self._key_valid_cache = (new_sig[0], new_sig[1], new_sig[2], valid)
+        return valid
 
     def _encrypt(self, value: str) -> str:
         return self._fernet().encrypt(value.encode("utf-8")).decode("utf-8")
 
     def _decrypt(self, token: str) -> str:
-        return self._fernet().decrypt(token.encode("utf-8")).decode("utf-8")
+        encoded = token.encode("utf-8")
+        try:
+            return self._fernet().decrypt(encoded).decode("utf-8")
+        except InvalidToken:
+            # DC-P1-4 Windows 15.6 ms tick guardrail: a 44-byte Fernet key
+            # overwritten in place within the same OS clock tick can share
+            # (mtime_ns, size, ino). Invalidate and re-read once before raising.
+            key_path = self.root / ".secrets.key"
+            if not key_path.exists():
+                raise
+            self._invalidate_key_cache()
+            return self._fernet(force_reload=True).decrypt(encoded).decode("utf-8")
 
     def rotate_key(self) -> int:
         """Re-encrypt every secret under a fresh Fernet key, CRASH-SAFELY.
@@ -193,6 +264,7 @@ class SecretsManager:
                 raise
         # Commit landed (DB now holds NEW ciphertext) → promote the new key atomically.
         os.replace(new_path, key_path)
+        self._invalidate_key_cache()
         return len(rows)
 
     # -- write --------------------------------------------------------------
@@ -219,6 +291,7 @@ class SecretsManager:
             db.add(row)
             db.commit()
             db.refresh(row)  # re-load expired attrs before the session closes
+            self._invalidate_key_cache(fernet=False)
             return row
 
     def set_oauth(
@@ -295,12 +368,14 @@ class SecretsManager:
                 for row in rows:
                     db.delete(row)
                 db.commit()
+                self._invalidate_key_cache(fernet=False)
                 return True
             row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
             if row is None:
                 return False
             db.delete(row)
             db.commit()
+            self._invalidate_key_cache(fernet=False)
             return True
 
     def list(self) -> list[dict]:

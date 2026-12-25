@@ -413,7 +413,7 @@ class ReflexRouter:
     # -- signal entry points ----------------------------------------------
     async def on_webhook(self, slug: str, body: Any) -> list[dict[str, Any]]:
         """Fire every enabled rule bound to this webhook slug."""
-        rules = self.store.matching_webhook(slug)
+        rules = await _off_loop(self.store.matching_webhook, slug)
         if not rules:
             return []
         context = {
@@ -431,7 +431,7 @@ class ReflexRouter:
         ``text``. The generic entry point for every text-carrying source
         (comm/email/calendar/slack) — the source-specific wrappers below just build
         a ``context`` and delegate here. Webhooks keep their own exact-slug path."""
-        rules = self.store.matching(source, context.get("text", ""))
+        rules = await _off_loop(self.store.matching, source, context.get("text", ""))
         self._remember(rules, context)
         return [await self.execute(r, context) for r in rules]
 
@@ -668,7 +668,7 @@ class ReflexRouter:
                 elif rule.action == "workflow":
                     result = await self._run_workflow(rule, context, **trust_kw)
                 elif rule.action == "remote_agent":
-                    result = self._run_remote(rule, context)
+                    result = await self._run_remote(rule, context)
                 elif rule.action == "session":
                     result = await self._run_session(rule, context, **trust_kw)
                 else:
@@ -895,7 +895,7 @@ class ReflexRouter:
         # seam — so a webhook/comm/email-triggered run keeps the def's PROJECT
         # PIN. Building the def by hand here silently dropped the pin: the same
         # workflow ran grounded from the dashboard but ungrounded from a signal.
-        wf = WorkflowStore(self.p.engine).load_def(rule.target)
+        wf = await _off_loop(WorkflowStore(self.p.engine).load_def, rule.target)
         if wf is None:
             return {"ok": False, "error": f"no saved workflow '{rule.target}'"}
         # v1.200.0 — context spine, with a precedence rule: the DEF'S OWN PIN
@@ -957,14 +957,14 @@ class ReflexRouter:
         self._launch(_kept_local(work, True) if local else work, run.id)
         return {"ok": True, "kind": "workflow", "workflow": wf.name, "run_id": run.id}
 
-    def _run_remote(self, rule: ReflexRule, context: dict[str, str]) -> dict[str, Any]:
+    async def _run_remote(self, rule: ReflexRule, context: dict[str, str]) -> dict[str, Any]:
         # Deliberately NOT project-grounded: a remote agent runs on someone
         # else's endpoint with no access to this box's project context, so
         # there is no grounding seam to thread ``rule.project_id`` through.
         from ..agents.remote import RemoteAgentRegistry
 
         reg = RemoteAgentRegistry(self.p.engine)
-        record = reg.get(rule.target)
+        record = await _off_loop(reg.get, rule.target)
         if record is None:
             return {"ok": False, "error": f"no remote agent '{rule.target}'"}
         task = _render(rule.task_template, context) or _default_task(rule, context)

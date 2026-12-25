@@ -6,9 +6,65 @@ preserving every helper re-export on ``daemon.routes.system``.
 
 from __future__ import annotations
 
+import threading
+import time
+import weakref
 from typing import Any
 
+from sqlalchemy import event as _sa_event
+from sqlalchemy.orm import Session as _SASession, object_session as _sa_object_session
+
 from ...core.db import session_scope
+
+#: DC-P1-3: cache ``PairingStore.paired()`` weakly per store instance, bumped
+#: on any ORM mutation to ``BrowserPairing`` (at flush AND commit to close the
+#: flush-before-commit window; safety TTL 15 s for out-of-band SQL writes).
+#: Zero strong references to store/engine/platform.
+_PAIRING_GEN_LOCK = threading.Lock()
+_PAIRING_GEN = 0
+_PAIRING_DIRTY_KEY = "ij_pairing_gen_dirty"
+_PAIRING_LISTENER_ATTACHED = False
+_PAIRED_CACHE: "weakref.WeakKeyDictionary[Any, tuple[int, float, bool]]" = weakref.WeakKeyDictionary()
+_PAIRED_CACHE_MAX_AGE_S = 15.0
+
+
+def _bump_pairing_gen(*_args: Any, **_kwargs: Any) -> None:
+    global _PAIRING_GEN
+    with _PAIRING_GEN_LOCK:
+        _PAIRING_GEN += 1
+
+
+def _on_pairing_write(_mapper: Any, _conn: Any, target: Any) -> None:
+    _bump_pairing_gen()
+    try:
+        sess = _sa_object_session(target)
+        if sess is not None:
+            sess.info[_PAIRING_DIRTY_KEY] = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _on_pairing_commit(session: Any) -> None:
+    if session.info.pop(_PAIRING_DIRTY_KEY, False):
+        _bump_pairing_gen()
+
+
+def _ensure_pairing_listener() -> None:
+    global _PAIRING_LISTENER_ATTACHED
+    if _PAIRING_LISTENER_ATTACHED:
+        return
+    with _PAIRING_GEN_LOCK:
+        if _PAIRING_LISTENER_ATTACHED:
+            return
+        try:
+            from ...browser.models import BrowserPairing
+
+            for ev_name in ("after_insert", "after_update", "after_delete"):
+                _sa_event.listen(BrowserPairing, ev_name, _on_pairing_write)
+            _sa_event.listen(_SASession, "after_commit", _on_pairing_commit)
+            _PAIRING_LISTENER_ATTACHED = True
+        except Exception:  # noqa: BLE001 — optional browser package
+            pass
 
 
 def _system_mod() -> Any:
@@ -60,10 +116,34 @@ def _paired_flag(runtime, browser_flag) -> bool:
     store = getattr(runtime, "pairing", None)
     if store is None:
         return False
+    # DC-P1-3: cache real PairingStore.paired() reads across 5 s /health polls,
+    # invalidated automatically via ORM listeners on BrowserPairing. Stub test
+    # doubles (or patched store.paired) bypass the cache transparently.
+    use_cache = (
+        type(store).__name__ == "PairingStore"
+        and "paired" not in getattr(store, "__dict__", {})
+    )
+    if use_cache:
+        _ensure_pairing_listener()
+        gen = _PAIRING_GEN
+        now = time.monotonic()
+        cached = _PAIRED_CACHE.get(store)
+        if (
+            cached is not None
+            and cached[0] == gen
+            and now - cached[1] < _PAIRED_CACHE_MAX_AGE_S
+        ):
+            return cached[2]
     try:
-        return bool(store.paired())
+        val = bool(store.paired())
     except Exception:  # noqa: BLE001 — a health row that throws is worse
         return False
+    if use_cache:
+        try:
+            _PAIRED_CACHE[store] = (_PAIRING_GEN, time.monotonic(), val)
+        except TypeError:  # non-weakrefable double
+            pass
+    return val
 
 
 def _replies_running(d) -> dict[str, int]:
