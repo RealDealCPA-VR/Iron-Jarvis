@@ -64,7 +64,12 @@ _SPAWNABLE_ROLES_SET: frozenset[str] = frozenset(SPAWNABLE_ROLES)
 
 #: Strict worker roster name (matches swarm worker rules).
 _WORKER_NAME_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-_RESERVED_NAMES: frozenset[str] = frozenset({"all", "coordinator", "monitor"})
+_RESERVED_NAMES: frozenset[str] = frozenset({
+    "all", "coordinator", "monitor",
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
 
 #: Default ceiling on concurrent workers in one swarm turn.
 MAX_SWARM_WORKERS = 16
@@ -161,6 +166,7 @@ class SwarmWorker:
     steps: int = 0
     step_count: int = 0
     posts_made: int = 0
+    step_posted_done: bool = False
     last_read_seq: int = 0
     mentions_only: bool = True
     merged: bool = False
@@ -426,6 +432,7 @@ class SwarmSession:
         self.board = SwarmBoard(self.home, thread_id, turn_id, title=title, clock=clock)
         self._workers: dict[str, SwarmWorker] = {}
         self._spawning: set[str] = set()
+        self._merge_lock = asyncio.Lock()
         self._rr_index = 0
         self._watcher_task: asyncio.Task[None] | None = None
         self._nudged_stalls: set[tuple[str, int]] = set()
@@ -532,6 +539,8 @@ class SwarmSession:
 
         if chosen is None:
             raise SwarmRefused("No model seat is configured on this session's team.")
+        if str(chosen.provider or "").strip().lower() == "mock":
+            raise SwarmRefused("The demo model cannot run as a Swarm worker.")
         if self.local_only and not chosen.on_this_network:
             raise SwarmRefused(
                 f"Model seat '{chosen.seat_id}' ({chosen.provider}/{chosen.model}) leaves this network, "
@@ -571,6 +580,8 @@ class SwarmSession:
         w = self._workers.get(agent)
         if w is not None:
             w.posts_made += 1
+            if msg.get("done"):
+                w.step_posted_done = True
         self._emit("swarm_message", msg)
         return msg
 
@@ -625,12 +636,15 @@ class SwarmSession:
         reserved_names = [wname for wname, _fb, _tl in specs]
         self._spawning.update(reserved_names)
         created_worktrees: list[WorkerWorktree] = []
+        worktrees_by_name: dict[str, WorkerWorktree | None] = {}
         spawned_workers: list[SwarmWorker] = []
         spawned_records: list[dict[str, Any]] = []
         try:
-            for (wname, full_brief, task_label), seat in zip(specs, resolved_seats):
+            # Phase 1: create ALL isolated worktrees BEFORE touching the board
+            # or worker registry, so any partial failure or cancellation leaves
+            # zero ghost members, zero orphaned briefs, and zero leaked worktrees.
+            for (wname, _full_brief, _task_label), _seat in zip(specs, resolved_seats):
                 wt: WorkerWorktree | None = None
-                worker_ws = self.workspace
                 if ws_mode == "worktree":
                     wt = await asyncio.to_thread(
                         create_worker_worktree,
@@ -639,10 +653,18 @@ class SwarmSession:
                         session_id=self.turn_id,
                     )
                     created_worktrees.append(wt)
-                    worker_ws = wt.path
                     if self._closed:
                         raise SwarmRefused("This Swarm session closed while starting a worker.")
+                worktrees_by_name[wname] = wt
 
+            if self._closed:
+                raise SwarmRefused("This Swarm session closed while starting a worker.")
+
+            # Phase 2: all worktrees are ready -> register board members, post
+            # briefs, and attach workers atomically.
+            for (wname, full_brief, task_label), seat in zip(specs, resolved_seats):
+                wt = worktrees_by_name[wname]
+                worker_ws = wt.path if wt is not None else self.workspace
                 child_sid = f"swarm-{self.turn_id}-{wname}"
                 self._update_member(
                     wname,
@@ -683,7 +705,7 @@ class SwarmSession:
                         "brief_seq": brief_msg["seq"],
                     }
                 )
-        except Exception:
+        except BaseException:
             for wt in created_worktrees:
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(cleanup_worker_worktree, self.workspace, wt, delete_branch=True)
@@ -757,20 +779,18 @@ class SwarmSession:
                     _mark_queued()
             cm = acquire(seat.provider, seat.model, **kwargs)
 
-        slot = await cm.__aenter__()
         try:
-            self._update_member(worker.name, state="working", stream_state="active", stream_note="")
-            self._refresh_streams()
-            yield slot
-        finally:
-            try:
-                await cm.__aexit__(None, None, None)
-            finally:
+            async with cm as slot:
+                self._update_member(worker.name, state="working", stream_state="active", stream_note="")
                 self._refresh_streams()
+                yield slot
+        finally:
+            self._refresh_streams()
 
     async def _execute_worker_step(self, worker: SwarmWorker, inbox: list[dict[str, Any]]) -> None:
         worker.step_count += 1
         posts_before = worker.posts_made
+        worker.step_posted_done = False
 
         swarm_tok = set_swarm(self)
         actor_tok = set_actor(worker.name)
@@ -826,7 +846,7 @@ class SwarmSession:
             err = clean_text(res.error or "Worker step failed.", 500)
             posted_msg = self.post_as(worker.name, f"@coordinator Worker {worker.name} failed: {err}")
 
-        is_done = bool(res.done or (posted_msg is not None and posted_msg.get("done")))
+        is_done = bool(res.done or worker.step_posted_done or (posted_msg is not None and posted_msg.get("done")))
         next_state = "done" if is_done else ("stopped" if not res.ok else "waiting")
         self._update_member(
             worker.name,
@@ -890,17 +910,21 @@ class SwarmSession:
                 if not t or t == "all" or t == sender:
                     continue
                 if t == "coordinator":
-                    if last_post_by.get("coordinator", 0) < seq:
+                    if last_post_by.get("coordinator", 0) < seq and ("coordinator", seq) not in self._nudged_stalls:
                         return ("coordinator", seq)
                     continue
                 if t in live_by_name:
                     w = live_by_name[t]
-                    if last_post_by.get(t, 0) < seq:
+                    if last_post_by.get(t, 0) < seq and (w.name, seq) not in self._nudged_stalls:
                         return (w.name, seq)
                 else:
                     # Group prefix match (e.g. @doer matching parked doer-1)
                     for wname, w in live_by_name.items():
-                        if group_prefix(wname) == t and last_post_by.get(wname, 0) < seq:
+                        if (
+                            group_prefix(wname) == t
+                            and last_post_by.get(wname, 0) < seq
+                            and (w.name, seq) not in self._nudged_stalls
+                        ):
                             return (w.name, seq)
         return None
 
@@ -932,51 +956,56 @@ class SwarmSession:
     # -- Merge, retire & close ---------------------------------------------- #
 
     async def merge_worker(self, name: str, *, message: str = "") -> dict[str, Any]:
-        """Merge a worker's isolated ``ij/swarm/...`` worktree into the session folder."""
-        if self._closed:
-            raise SwarmRefused("This Swarm session is already closed.")
-        key = str(name or "").strip().lower()
-        worker = self._workers.get(key)
-        if worker is None:
-            raise SwarmRefused(f"No worker named '{name}' in this swarm.")
-        if worker.state == "working":
-            raise SwarmRefused(f"Worker '{worker.name}' is still working; wait for it to finish before merging.")
-        if worker.worktree is None:
-            res: dict[str, Any] = {
-                "ok": True,
-                "merged": False,
-                "commit": "",
-                "branch": "",
-                "conflicts": [],
-                "excluded": [],
-                "files": [],
-                "summary": f"Worker {worker.name} worked in the shared session folder; no separate branch to merge.",
-            }
+        """Merge a worker's isolated ``ij/swarm/...`` worktree into the session folder.
+
+        Serialized by ``self._merge_lock`` so concurrent ``swarm_merge`` calls
+        never race on ``.git/index.lock`` or ``MERGE_HEAD`` in ``self.workspace``.
+        """
+        async with self._merge_lock:
+            if self._closed:
+                raise SwarmRefused("This Swarm session is already closed.")
+            key = str(name or "").strip().lower()
+            worker = self._workers.get(key)
+            if worker is None:
+                raise SwarmRefused(f"No worker named '{name}' in this swarm.")
+            if worker.state == "working":
+                raise SwarmRefused(f"Worker '{worker.name}' is still working; wait for it to finish before merging.")
+            if worker.worktree is None:
+                res: dict[str, Any] = {
+                    "ok": True,
+                    "merged": False,
+                    "commit": "",
+                    "branch": "",
+                    "conflicts": [],
+                    "excluded": [],
+                    "files": [],
+                    "summary": f"Worker {worker.name} worked in the shared session folder; no separate branch to merge.",
+                }
+                self._emit("swarm_merge", {"worker": worker.name, **res})
+                return res
+
+            try:
+                res = await asyncio.to_thread(
+                    merge_worker_worktree,
+                    self.workspace,
+                    worker.worktree,
+                    message=message,
+                )
+            except GitRefused as exc:
+                res = {
+                    "ok": False,
+                    "merged": False,
+                    "commit": "",
+                    "branch": worker.worktree.branch,
+                    "conflicts": [],
+                    "excluded": [],
+                    "files": [],
+                    "summary": str(exc),
+                }
+            if res.get("ok") and res.get("merged"):
+                worker.merged = True
             self._emit("swarm_merge", {"worker": worker.name, **res})
             return res
-
-        try:
-            res = await asyncio.to_thread(
-                merge_worker_worktree,
-                self.workspace,
-                worker.worktree,
-                message=message,
-            )
-        except GitRefused as exc:
-            res = {
-                "ok": False,
-                "merged": False,
-                "commit": "",
-                "branch": worker.worktree.branch,
-                "conflicts": [],
-                "excluded": [],
-                "files": [],
-                "summary": str(exc),
-            }
-        if res.get("ok") and res.get("merged"):
-            worker.merged = True
-        self._emit("swarm_merge", {"worker": worker.name, **res})
-        return res
 
     async def retire_worker(self, name: str, *, cleanup_worktree: bool = True) -> dict[str, Any]:
         """Stop a worker permanently and remove its temporary sub-worktree."""
@@ -988,7 +1017,7 @@ class SwarmSession:
         task = worker.task
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         if cleanup_worktree and worker.worktree is not None:
             wt = worker.worktree

@@ -280,10 +280,42 @@ class SwarmReadTool(Tool):
                 output="\n".join(lines) or "(no members)",
                 data={"members": members, "head": snap["head"], "streams": snap.get("streams", [])},
             )
-        since = int(a.get("since") or 0) if not isinstance(a.get("since"), bool) else 0
-        limit = int(a.get("limit") or 20) if not isinstance(a.get("limit"), bool) else 20
+        raw_since = a.get("since")
+        if raw_since is None:
+            since = 0
+        elif isinstance(raw_since, bool):
+            return ToolResult(ok=False, error="Pass an integer sequence number for `since`.")
+        else:
+            try:
+                since = max(0, int(raw_since))
+            except (TypeError, ValueError):
+                return ToolResult(ok=False, error="Pass an integer sequence number for `since`.")
+
+        raw_limit = a.get("limit")
+        if raw_limit is None:
+            limit = 20
+        elif isinstance(raw_limit, bool):
+            return ToolResult(ok=False, error="Pass a positive integer for `limit`.")
+        else:
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                return ToolResult(ok=False, error="Pass a positive integer for `limit`.")
+
         seqs_raw = a.get("seqs")
-        seqs = [int(s) for s in seqs_raw if isinstance(s, int) and not isinstance(s, bool)] if isinstance(seqs_raw, list) else None
+        seqs: list[int] | None = None
+        if seqs_raw is not None:
+            if not isinstance(seqs_raw, list):
+                return ToolResult(ok=False, error="`seqs` must be a list of integer sequence numbers.")
+            seqs = []
+            for item in seqs_raw:
+                if isinstance(item, bool):
+                    return ToolResult(ok=False, error="`seqs` must contain integer sequence numbers.")
+                try:
+                    seqs.append(int(item))
+                except (TypeError, ValueError):
+                    return ToolResult(ok=False, error="`seqs` must contain integer sequence numbers.")
+
         msgs = swarm.board.read_messages(since=since, limit=limit, seqs=seqs)
         if msgs:
             swarm.board.mark_read(actor, msgs[-1]["seq"])

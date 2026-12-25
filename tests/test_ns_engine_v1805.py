@@ -1048,3 +1048,349 @@ async def test_track1_endpoint_key_scheduler_contract_and_invalid_workspace_refu
         S.reset_actor(tok_a)
         S.reset_swarm(tok_s)
 
+
+# --------------------------------------------------------------------------- #
+# 6. Adversarial review regression pins (review #168)
+# --------------------------------------------------------------------------- #
+
+
+def test_cleanup_refuses_subdir_of_regular_build_session_worktree(tmp_path: Path):
+    """Defect 1 pin: a regular Build session worktree sits at
+    ``<repo>.ij-worktrees/<session-name>`` with subdirs like ``src/``.
+    ``cleanup_worker_worktree`` MUST refuse to delete ``<wt_root>/<session>/src``
+    even when given a forged ``ij/swarm/...`` branch name."""
+    repo = _init_git_repo(tmp_path, "guardrepo")
+    (repo / "src").mkdir()
+    (repo / "src" / "main.py").write_text("print('keep me')\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", "-A")
+    _git(repo, *default_identity(), "commit", "-q", "-m", "add src")
+
+    # Start a regular Build session worktree at <repo>.ij-worktrees/fix-auth-xxxx
+    session_facts = B.start(str(repo), title="fix auth")
+    session_wt = Path(session_facts["worktree"])
+    session_src = session_wt / "src"
+    assert session_src.is_dir() and (session_src / "main.py").is_file()
+
+    # Forged WorkerWorktree pointing at the regular session's ``src`` subdir.
+    forged = B.WorkerWorktree(
+        worker="src",
+        path=session_src,
+        branch=f"ij/swarm/{session_wt.name}/src",
+        base_branch="main",
+        base_commit=session_facts["base_commit"],
+    )
+    with pytest.raises(B.GitRefused):
+        B.cleanup_worker_worktree(repo, forged, delete_branch=True)
+
+    # Regular Build session worktree and its src/ directory are 100% untouched!
+    assert session_src.is_dir()
+    assert (session_src / "main.py").read_text(encoding="utf-8") == "print('keep me')\n"
+
+    # Clean up the regular Build session worktree cleanly.
+    B.remove_worktree(tmp_path / "home", session_facts)
+
+
+def test_merge_blocks_self_committed_secrets_inline_token_detached_head_dirty_session_and_noop(tmp_path: Path):
+    """Defect 2 pin: screens worker-committed branches, inline API-key tokens,
+    detached/switched HEAD, dirty session folder, and handles clean zero-change worktrees."""
+    repo = _init_git_repo(tmp_path, "secrepo")
+
+    # (a) Zero-change clean worker worktree succeeds with merged=False.
+    wt_noop = B.create_worker_worktree(repo, "doer-noop", session_id="turn-r2")
+    noop_res = B.merge_worker_worktree(repo, wt_noop)
+    assert noop_res["ok"] is True and noop_res["merged"] is False
+    B.cleanup_worker_worktree(repo, wt_noop)
+
+    # (b) Worker manually commits .env + legit.py directly inside its worktree.
+    wt_self = B.create_worker_worktree(repo, "doer-self", session_id="turn-r2")
+    (wt_self.path / "legit.py").write_text("OK = 1\n", encoding="utf-8", newline="\n")
+    (wt_self.path / ".env").write_text("SECRET_VALUE=abc1234567890xyz\n", encoding="utf-8", newline="\n")
+    _git(wt_self.path, "add", "-A")
+    _git(wt_self.path, *default_identity(), "commit", "-q", "-m", "worker self commit")
+    res_self = B.merge_worker_worktree(repo, wt_self)
+    assert res_self["ok"] is False and res_self["merged"] is False
+    assert any(x["path"] == ".env" for x in res_self["excluded"])
+    assert not (repo / ".env").exists() and not (repo / "legit.py").exists()
+    B.cleanup_worker_worktree(repo, wt_self)
+
+    # (c) Worker writes a code file containing an API-key-shaped token (built from pieces).
+    wt_tok = B.create_worker_worktree(repo, "doer-tok", session_id="turn-r2")
+    synthetic_key = "sk-" + "ant-" + "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5"
+    (wt_tok.path / "client.py").write_text(f'API_KEY = "{synthetic_key}"\n', encoding="utf-8", newline="\n")
+    res_tok = B.merge_worker_worktree(repo, wt_tok)
+    assert res_tok["ok"] is False and res_tok["merged"] is False
+    assert any(x["path"] == "client.py" for x in res_tok["excluded"])
+    assert not (repo / "client.py").exists()
+    B.cleanup_worker_worktree(repo, wt_tok)
+
+    # (d) Worker detaches HEAD and writes a file -> refused cleanly without losing changes.
+    wt_det = B.create_worker_worktree(repo, "doer-det", session_id="turn-r2")
+    _git(wt_det.path, "checkout", "-q", "--detach", "HEAD")
+    (wt_det.path / "detached.py").write_text("D = 1\n", encoding="utf-8", newline="\n")
+    res_det = B.merge_worker_worktree(repo, wt_det)
+    assert res_det["ok"] is False and res_det["merged"] is False
+    assert "detached" in res_det["summary"].lower() or wt_det.branch in res_det["summary"]
+    assert not (repo / "detached.py").exists()
+    # Re-attach branch before cleanup so git record matches.
+    _git(wt_det.path, "checkout", "-q", "-f", wt_det.branch)
+    B.cleanup_worker_worktree(repo, wt_det)
+
+    # (e) Session folder has uncommitted tracked edits -> merge refused cleanly.
+    wt_ok = B.create_worker_worktree(repo, "doer-ok", session_id="turn-r2")
+    (wt_ok.path / "clean.py").write_text("CLEAN = True\n", encoding="utf-8", newline="\n")
+    (repo / "shared.py").write_text("VALUE = 999  # dirty uncommitted\n", encoding="utf-8", newline="\n")
+    res_dirty = B.merge_worker_worktree(repo, wt_ok)
+    assert res_dirty["ok"] is False and res_dirty["merged"] is False
+    assert "uncommitted" in res_dirty["summary"].lower()
+    assert not (repo / "clean.py").exists()
+    _git(repo, "checkout", "--", "shared.py")
+    B.cleanup_worker_worktree(repo, wt_ok)
+
+
+@pytest.mark.asyncio
+async def test_windows_reserved_device_names_rejected_everywhere(tmp_path: Path):
+    """Defect 3 pin: Windows reserved names refused by branches, SwarmBoard, and SwarmSession."""
+    repo = _init_git_repo(tmp_path, "winrepo")
+    home = tmp_path / "home"
+    reserved = ("con", "CON", "nul", "aux", "prn", "com1", "com9", "lpt1", "lpt9")
+    for name in reserved:
+        assert SB.is_safe_id(name) is False, name
+        with pytest.raises(ValueError):
+            SB.swarm_dir_for(home, name, "turn-1")
+        with pytest.raises(ValueError):
+            SB.swarm_dir_for(home, "thread-1", name)
+        with pytest.raises(B.GitRefused):
+            B.create_worker_worktree(repo, name, session_id="turn-1")
+        with pytest.raises(B.GitRefused):
+            B.create_worker_worktree(repo, "doer-1", session_id=name)
+
+    team = T.SessionTeam(workers=("qwen",), reviewer="", mode="swarm")
+    sess = S.SwarmSession(
+        home=home, thread_id="th-win", turn_id="turn-win", workspace=repo, team=team,
+        seats=_make_seats(), run_worker_step=lambda req: asyncio.sleep(0, result=S.WorkerStepResult(ok=True)),
+        stall_timeout_s=None,
+    )
+    try:
+        for name in reserved:
+            with pytest.raises(S.SwarmRefused):
+                await sess.spawn_worker(name=name, role="doer", brief="test")
+    finally:
+        await sess.close()
+
+
+def test_swarm_board_keeps_truncated_flag_past_trim_and_tolerates_corrupt_updated_at(tmp_path: Path):
+    """Defect 4 pin: truncated stays True after >1,000 messages trim, and non-numeric updated_at never crashes."""
+    home = tmp_path / "home"
+    board = SB.SwarmBoard(home, "th-trunc", "turn-trunc", title="Long Swarm")
+    # Post MAX_MESSAGES * 2 + 1 messages (1,001) to trigger in-memory trim down to 500.
+    total = SB.MAX_MESSAGES * 2 + 1
+    for i in range(1, total + 1):
+        board.post("doer-1", f"msg {i}")
+    snap = board.read_snapshot(after=0)
+    assert snap["head"] == total
+    assert len(snap["messages"]) == SB.MAX_MESSAGES
+    assert snap["truncated"] is True
+
+    # Corrupt updated_at in swarm.json with non-numeric value -> read_persisted_swarm still succeeds cleanly.
+    meta_path = board.dir / "swarm.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["updated_at"] = "not-a-number"
+    meta["created_at"] = {"bad": True}
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    persisted = SB.read_persisted_swarm(home, "th-trunc")
+    assert persisted["active"] is True
+    assert isinstance(persisted["updated_at"], float) and persisted["updated_at"] > 0
+
+
+@pytest.mark.asyncio
+async def test_swarm_direct_done_post_atomic_shard_failure_stall_no_shadowing_read_validation_and_lease_release(
+    tmp_path: Path, monkeypatch
+):
+    """Defects 5 & 6 pins: direct [done] swarm_post transitions to state='done', partial sharded
+    spawn failure leaves zero ghosts/worktrees, stall watcher nudges multiple mentions without
+    shadowing or spamming, SwarmReadTool validates bad args, mock seat refused, and stream lease
+    releases cleanly on exception and cancellation."""
+    home = tmp_path / "home"
+    repo = _init_git_repo(tmp_path, "def5repo")
+    platform = build_platform(str(tmp_path / "p-home"))
+    perms = PermissionEngine(platform.config.permissions)
+    ctx = ToolContext(
+        workspace=repo, session_id="build:t-d5", agent_run_id="r-d5",
+        config=platform.config, event_bus=platform.event_bus, engine=platform.engine,
+    )
+    team = T.SessionTeam(workers=("qwen",), reviewer="", mode="swarm")
+
+    # (a) Direct [done] post via swarm_post with posted_directly=True & done=False sets state='done'!
+    worker_finished = asyncio.Event()
+
+    async def direct_done_runner(req: S.WorkerStepRequest) -> S.WorkerStepResult:
+        res = await platform.registry.invoke(
+            ST.SWARM_POST,
+            {"text": "@coordinator [done] finished via swarm_post directly"},
+            ctx,
+            perms,
+            allowed_names=frozenset(ST.SWARM_WORKER_TOOLS),
+        )
+        assert res.ok
+        return S.WorkerStepResult(ok=True, post_text="", posted_directly=True, done=False)
+
+    def on_ev_done(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "swarm_member" and payload.get("name") == "doer-1" and payload.get("state") == "done":
+            worker_finished.set()
+
+    sess_done = S.SwarmSession(
+        home=home, thread_id="th-d5", turn_id="turn-done", workspace=repo, team=team,
+        seats=_make_seats(), run_worker_step=direct_done_runner, on_event=on_ev_done, stall_timeout_s=None,
+    )
+    tok_s = S.set_swarm(sess_done)
+    tok_a = S.set_actor("coordinator")
+    try:
+        await sess_done.spawn_worker(name="doer-1", role="doer", brief="do it")
+        await asyncio.wait_for(worker_finished.wait(), timeout=5.0)
+        snap = sess_done.board.read_snapshot()
+        doer_row = next(m for m in snap["members"] if m["name"] == "doer-1")
+        assert doer_row["state"] == "done"
+
+        # Defect 6: SwarmReadTool refuses non-int since/limit/seqs cleanly (no ValueError crash).
+        for bad_args in (
+            {"since": "not-an-int"},
+            {"since": True},
+            {"limit": "bad"},
+            {"limit": False},
+            {"seqs": ["oops"]},
+        ):
+            bad_r = await ST.SwarmReadTool().execute(bad_args, ctx)
+            assert bad_r.ok is False, bad_args
+    finally:
+        await sess_done.close()
+        S.reset_actor(tok_a)
+        S.reset_swarm(tok_s)
+
+    # (b) Partial sharded spawn_worker failure leaves ZERO ghost members, ZERO briefs, ZERO worktrees!
+    real_create = S.create_worker_worktree
+    call_n = 0
+
+    def fail_on_second(session_folder: Path, worker_name: str, *, session_id: str = ""):
+        nonlocal call_n
+        call_n += 1
+        if call_n == 2:
+            raise B.GitRefused("simulated second worktree failure", 409)
+        return real_create(session_folder, worker_name, session_id=session_id)
+
+    monkeypatch.setattr(S, "create_worker_worktree", fail_on_second)
+    sess_fail = S.SwarmSession(
+        home=home, thread_id="th-d5", turn_id="turn-shard-fail", workspace=repo, team=team,
+        seats=_make_seats(), run_worker_step=lambda req: asyncio.sleep(0, result=S.WorkerStepResult(ok=True)),
+        stall_timeout_s=None,
+    )
+    try:
+        with pytest.raises(B.GitRefused, match="simulated second worktree failure"):
+            await sess_fail.spawn_worker(
+                name="doer", role="doer", brief="work", workspace="worktree", tasks=["slice 1", "slice 2"]
+            )
+        snap = sess_fail.board.read_snapshot()
+        assert [m["name"] for m in snap["members"]] == ["coordinator"]
+        assert snap["messages"] == []
+        assert sess_fail.workers == {}
+        assert "ij/swarm/turn-shard-fail/" not in _git(repo, "branch", "--list")
+    finally:
+        monkeypatch.setattr(S, "create_worker_worktree", real_create)
+        await sess_fail.close()
+
+    # (c) Stall watcher nudges MULTIPLE unanswered mentions without shadowing earlier ones or spamming!
+    sess_stall = S.SwarmSession(
+        home=home, thread_id="th-d5", turn_id="turn-noshadow", workspace=repo, team=team,
+        seats=_make_seats(),
+        run_worker_step=lambda req: asyncio.sleep(0, result=S.WorkerStepResult(ok=True, post_text="")),
+        stall_timeout_s=None,
+    )
+    try:
+        # Both doer-1 and doer-2 wake on their briefs and park without posting -> 2 unanswered mentions!
+        await sess_stall.spawn_worker(name="doer", role="doer", brief="quiet", tasks=["a", "b"])
+        # Wait until both workers have completed their silent initial step and returned to waiting.
+        for _ in range(50):
+            if all(w.step_count >= 1 and w.state == "waiting" for w in sess_stall.workers.values()):
+                break
+            await asyncio.sleep(0)
+        # First stall check nudges newest unanswered mention (doer-2), second nudges earlier (doer-1), third is None!
+        n1 = sess_stall._check_and_nudge_stall()
+        assert n1 is not None and "[stall]" in n1["text"] and "doer-2" in n1["mentions"]
+        n2 = sess_stall._check_and_nudge_stall()
+        assert n2 is not None and "[stall]" in n2["text"] and "doer-1" in n2["mentions"]
+        # Both pairs nudged -> third check does NOT spam!
+        assert sess_stall._check_and_nudge_stall() is None
+    finally:
+        await sess_stall.close()
+
+    # (d) Mock provider seat refused + stream lease releases cleanly on exception & cancellation!
+    mock_seats = [
+        S.ModelSeat(
+            seat_id="worker:demo", role_kind="worker", member_name="demo",
+            provider="mock", model="mock", label="Demo", on_this_network=True,
+        )
+    ]
+    sess_mock = S.SwarmSession(
+        home=home, thread_id="th-d5", turn_id="turn-mock", workspace=repo, team=team,
+        seats=mock_seats, run_worker_step=lambda req: asyncio.sleep(0, result=S.WorkerStepResult(ok=True)),
+        stall_timeout_s=None,
+    )
+    try:
+        with pytest.raises(S.SwarmRefused, match="demo model"):
+            await sess_mock.spawn_worker(name="doer-1", role="doer", brief="nope")
+    finally:
+        await sess_mock.close()
+
+    # Stream lease release on worker exception AND cancellation (passing real exc_type to __aexit__).
+    exit_types: list[type[BaseException] | None] = []
+
+    class _TrackingScheduler:
+        def __init__(self) -> None:
+            self.active = 0
+
+        @contextlib.asynccontextmanager
+        async def acquire(self, provider: str, model: str, *, owner: str = "", on_queued: Any = None):
+            self.active += 1
+            try:
+                yield {"owner": owner}
+            except BaseException as exc:
+                exit_types.append(type(exc))
+                raise
+            finally:
+                self.active -= 1
+
+    sched_trk = _TrackingScheduler()
+    crashed_done = asyncio.Event()
+    blocked_started = asyncio.Event()
+
+    async def crash_or_block_runner(req: S.WorkerStepRequest) -> S.WorkerStepResult:
+        if req.worker_name == "crasher":
+            raise RuntimeError("boom inside worker")
+        blocked_started.set()
+        await asyncio.Future()
+
+    def on_ev_crash(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "swarm_member" and payload.get("name") == "crasher" and payload.get("state") == "stopped":
+            crashed_done.set()
+
+    sess_lease = S.SwarmSession(
+        home=home, thread_id="th-d5", turn_id="turn-lease", workspace=repo, team=team,
+        seats=_make_seats(), run_worker_step=crash_or_block_runner,
+        stream_scheduler=sched_trk, on_event=on_ev_crash, stall_timeout_s=None,
+    )
+    try:
+        await sess_lease.spawn_worker(name="crasher", role="doer", brief="fail")
+        await asyncio.wait_for(crashed_done.wait(), timeout=5.0)
+        assert sched_trk.active == 0
+        assert RuntimeError in exit_types
+
+        await sess_lease.spawn_worker(name="blocker", role="doer", brief="hang")
+        await asyncio.wait_for(blocked_started.wait(), timeout=5.0)
+        assert sched_trk.active == 1
+        await sess_lease.retire_worker("blocker")
+        assert sched_trk.active == 0
+        assert asyncio.CancelledError in exit_types
+    finally:
+        await sess_lease.close()
+
+

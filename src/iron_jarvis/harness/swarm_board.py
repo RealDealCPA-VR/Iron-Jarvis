@@ -37,6 +37,7 @@ import asyncio
 import contextlib
 import copy
 import json
+import math
 import os
 import re
 import threading
@@ -51,6 +52,12 @@ from ..detections.redact import mask
 
 #: Strict safe identifier for thread_id and turn_id folder segments.
 SAFE_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+#: Windows reserved device names (rejected case-insensitively on all OSes).
+_WIN_RESERVED_NAMES: frozenset[str] = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
 
 #: Subdirectory under ``<home>`` holding persisted Native Swarm runs.
 SWARMS_DIRNAME = "build-swarms"
@@ -93,8 +100,13 @@ _IO_RETRY_PAUSE_S = 0.015
 
 
 def is_safe_id(value: Any) -> bool:
-    """True only when *value* is a strict safe folder segment (:data:`SAFE_ID_RX`)."""
-    return isinstance(value, str) and SAFE_ID_RX.fullmatch(value) is not None
+    """True only when *value* is a strict safe folder segment (:data:`SAFE_ID_RX`)
+    and not a Windows reserved device name."""
+    if not isinstance(value, str):
+        return False
+    if value.lower() in _WIN_RESERVED_NAMES:
+        return False
+    return SAFE_ID_RX.fullmatch(value) is not None
 
 
 def swarms_root(home: Any) -> Path:
@@ -157,6 +169,16 @@ def _nonneg_int(value: Any, default: int = 0) -> int:
     except (TypeError, ValueError):
         return default
     return n if n >= 0 else default
+
+
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 def _opt_pct(value: Any) -> float | None:
@@ -610,6 +632,7 @@ class SwarmBoard:
         self._members: dict[str, dict[str, Any]] = {}
         self._messages: list[dict[str, Any]] = []
         self._head: int = 0
+        self._truncated: bool = False
         self._streams: list[dict[str, Any]] = []
 
         self._flush_swarm_meta()
@@ -619,13 +642,14 @@ class SwarmBoard:
     @property
     def activity_event(self) -> asyncio.Event:
         """Lazily bound activity event for callers that observe board updates."""
-        if self._activity_event is None:
-            self._activity_event = asyncio.Event()
-            try:
-                self._activity_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                self._activity_loop = None
-        return self._activity_event
+        with self._lock:
+            if self._activity_event is None:
+                self._activity_event = asyncio.Event()
+                try:
+                    self._activity_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    self._activity_loop = None
+            return self._activity_event
 
     @property
     def head(self) -> int:
@@ -642,15 +666,17 @@ class SwarmBoard:
             cur_loop = asyncio.get_running_loop()
         except RuntimeError:
             cur_loop = None
-        if self._activity_event is not None:
-            ev = self._activity_event
-            aloop = self._activity_loop
-            if aloop is None or aloop is cur_loop:
-                ev.set()
-            elif not aloop.is_closed():
+        with self._lock:
+            act_ev = self._activity_event
+            act_loop = self._activity_loop
+            waiters = list(self._waiters)
+        if act_ev is not None:
+            if act_loop is None or act_loop is cur_loop:
+                act_ev.set()
+            elif not act_loop.is_closed():
                 with contextlib.suppress(RuntimeError):
-                    aloop.call_soon_threadsafe(ev.set)
-        for wloop, ev in list(self._waiters):
+                    act_loop.call_soon_threadsafe(act_ev.set)
+        for wloop, ev in waiters:
             if wloop is cur_loop:
                 ev.set()
             elif not wloop.is_closed():
@@ -875,6 +901,7 @@ class SwarmBoard:
             self._messages.append(msg)
             if len(self._messages) > MAX_MESSAGES * 2:
                 self._messages = self._messages[-MAX_MESSAGES:]
+                self._truncated = True
             self._updated_at = now
             if who in self._members:
                 self._members[who]["last_post_seq"] = seq
@@ -938,7 +965,8 @@ class SwarmBoard:
         while True:
             ev = asyncio.Event()
             entry = (loop, ev)
-            self._waiters.add(entry)
+            with self._lock:
+                self._waiters.add(entry)
             try:
                 msgs = self.unread_since(member_name, since, mentions_only=mentions_only)
                 if msgs:
@@ -953,11 +981,17 @@ class SwarmBoard:
                     try:
                         await asyncio.wait_for(ev.wait(), timeout=remaining)
                     except asyncio.TimeoutError:
+                        # Final check in case a post raced right at timeout expiry.
+                        final_msgs = self.unread_since(member_name, since, mentions_only=mentions_only)
+                        if final_msgs:
+                            self.mark_read(member_name, final_msgs[-1]["seq"])
+                            return final_msgs
                         return []
                 else:
                     await ev.wait()
             finally:
-                self._waiters.discard(entry)
+                with self._lock:
+                    self._waiters.discard(entry)
 
     async def wait_for_activity(self, *, timeout_s: float | None = None) -> bool:
         """Wait for the next board activity or close (ZERO sleeps).
@@ -969,7 +1003,8 @@ class SwarmBoard:
         loop = asyncio.get_running_loop()
         ev = asyncio.Event()
         entry = (loop, ev)
-        self._waiters.add(entry)
+        with self._lock:
+            self._waiters.add(entry)
         try:
             if self.is_closed:
                 return True
@@ -982,7 +1017,8 @@ class SwarmBoard:
             except asyncio.TimeoutError:
                 return False
         finally:
-            self._waiters.discard(entry)
+            with self._lock:
+                self._waiters.discard(entry)
 
     def close(self) -> dict[str, Any]:
         """Mark the board closed (``live=False``), flush final state, and wake all waiters."""
@@ -1004,7 +1040,7 @@ class SwarmBoard:
         plus additive Iron Jarvis fields."""
         with self._lock:
             all_messages = self._messages[-MAX_MESSAGES:]
-            truncated = len(self._messages) > MAX_MESSAGES
+            truncated = self._truncated or (len(self._messages) > MAX_MESSAGES)
             last_post: dict[str, tuple[int, str, bool]] = {}
             last_mentioned: dict[str, int] = {}
             for msg in all_messages:
@@ -1115,7 +1151,7 @@ def read_swarm_snapshot_dir(
         or (goal["title"] if goal else "")
     )
     title = clean_text(raw_title, MAX_TITLE_CHARS)
-    updated_at = float(swarm_data.get("updated_at") or 0) or _max_mtime(swarm_dir)
+    updated_at = _safe_float(swarm_data.get("updated_at"), 0.0) or _max_mtime(swarm_dir)
     now = float(clock()) if clock is not None else time.time()
     live = _compute_live(swarm_data, members, all_messages, updated_at=updated_at, now=now)
 
@@ -1150,7 +1186,7 @@ def _latest_turn_dir(thread_dir: Path) -> Path | None:
         if not is_safe_id(child.name) or not _has_swarm_files(child):
             continue
         meta = _read_json_dict(child / "swarm.json")
-        ts = float(meta.get("updated_at") or meta.get("created_at") or 0) or _max_mtime(child)
+        ts = _safe_float(meta.get("updated_at"), 0.0) or _safe_float(meta.get("created_at"), 0.0) or _max_mtime(child)
         cand = (ts, child.name, child)
         if best is None or (cand[0], cand[1]) > (best[0], best[1]):
             best = cand
