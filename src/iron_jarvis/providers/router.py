@@ -1087,6 +1087,42 @@ def think_kw_for_router(router: Any, think: bool | str | None) -> dict[str, Any]
     return think_kw_for(target, think)
 
 
+def sampling_kw_for(fn: Any, sampling: dict[str, Any] | None) -> dict[str, Any]:
+    """Return ``{"sampling": sampling}`` only when ``sampling`` is a non-empty
+    dict AND ``fn`` accepts a ``sampling`` keyword (or ``**kwargs``)."""
+    if not isinstance(sampling, dict) or not sampling or fn is None:
+        return {}
+    try:
+        import inspect
+
+        sig = inspect.signature(fn)
+        if "sampling" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return {"sampling": sampling}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def slot_kw_for(fn: Any, slot_id: int | None) -> dict[str, Any]:
+    """Return ``{"slot_id": slot_id}`` only when ``slot_id`` is a non-negative
+    int (not bool) AND ``fn`` accepts ``slot_id`` (or ``**kwargs``)."""
+    if not isinstance(slot_id, int) or isinstance(slot_id, bool) or slot_id < 0 or fn is None:
+        return {}
+    try:
+        import inspect
+
+        sig = inspect.signature(fn)
+        if "slot_id" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return {"slot_id": slot_id}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
 def _with_split_thinking(response: Any) -> Any:
     """``response`` with a leading ``<think>`` block moved out of ``text`` and
     into ``thinking`` (appended to any the adapter already set). Anything that
@@ -2901,6 +2937,55 @@ class ModelRouter:
         every other adapter and test double byte-identical."""
         return think_kw_for(getattr(adapter, "complete", None), think)
 
+    async def prewarm_prefix(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        system: str,
+        tools: list[dict[str, Any]] | None = None,
+        prefix_hash: str = "",
+        slot_id: int | None = None,
+    ) -> bool:
+        """Speculatively pre-warm the static prompt prefix on a LOCAL adapter.
+
+        Strictly local & fail-closed: returns ``False`` for cloud/mock/unavail
+        or paired-computer providers, under ``LOCAL_ONLY`` violations, or when
+        the server is busy. Never triggers failover and never raises."""
+        try:
+            if not system and not tools:
+                return False
+            prov = (provider or self.default_provider or "").strip()
+            if (
+                not prov
+                or prov in ("auto", "mock")
+                or not is_local_provider(prov)
+                or not may_pick_by_itself(prov)
+            ):
+                return False
+            if not self._safe_available(prov):
+                return False
+            adapter = self.manager.get(prov, model)
+            inner = _egress._innermost(adapter)
+            resolved_model = str(getattr(inner, "model", "") or model or "")
+            if _egress.proxy_routes_to_cloud(prov, resolved_model, self.manager):
+                return False
+            if not self._egress_ok(prov, resolved_model):
+                return False
+            fn = getattr(inner, "prewarm_prefix", None)
+            if not callable(fn):
+                return False
+            return bool(
+                await fn(
+                    system=system,
+                    tools=tools,
+                    prefix_hash=prefix_hash,
+                    slot_id=slot_id,
+                )
+            )
+        except Exception:  # noqa: BLE001 — speculative warm-up never raises
+            return False
+
     async def _timed_complete(
         self,
         adapter: LLMAdapter,
@@ -2910,6 +2995,8 @@ class ModelRouter:
         tools,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> LLMResponse:
         """Run a completion and, on SUCCESS, feed the observed latency into the
         per-(provider,model) EWMA so Auto can prefer the faster of two equally-
@@ -2919,10 +3006,13 @@ class ModelRouter:
         t0 = self._clock()
         # v1.630.0: a kept block goes only to the server it is for.
         _system, _messages = only_kept_for(adapter, system, messages, self.manager)
+        complete_fn = getattr(adapter, "complete", None)
         resp = await adapter.complete(
             system=_system, messages=_messages, tools=tools,
             **({"reasoning": reasoning} if reasoning else {}),
             **self._think_kw(adapter, think),
+            **sampling_kw_for(complete_fn, sampling),
+            **slot_kw_for(complete_fn, slot_id),
         )
         try:
             _routing.LATENCY.record(adapter.provider, adapter.model, self._clock() - t0)
@@ -2945,6 +3035,8 @@ class ModelRouter:
         self, adapter: LLMAdapter, *, system, messages, tools, deadline: float,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> LLMResponse:
         """First attempt + up to 2 SAME-ADAPTER retries on a transient blip.
 
@@ -2958,6 +3050,7 @@ class ModelRouter:
                 return await self._timed_complete(
                     adapter, system=system, messages=messages, tools=tools,
                     reasoning=reasoning, think=think,
+                    sampling=sampling, slot_id=slot_id,
                 )
             except Exception as exc:  # noqa: BLE001 — classified below
                 # Short-circuit retries on ConnectionRefusedError (dead closed
@@ -3008,6 +3101,8 @@ class ModelRouter:
         reasoning: str = "",
         pin: bool = False,
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> RouteResult:
         # AUTO ROUTING: only when the resolved provider is the "auto" pseudo-
         # provider (the user selected Auto). Any other path is byte-for-byte the
@@ -3185,7 +3280,7 @@ class ModelRouter:
         try:
             response = await self._attempt_with_retry(
                 adapter, system=system, messages=messages, tools=tools, deadline=deadline,
-                reasoning=applied, think=think,
+                reasoning=applied, think=think, sampling=sampling, slot_id=slot_id,
             )
             self.health.record_success(adapter.provider)
             # It answered: the next call within the trust window skips the
@@ -3465,6 +3560,8 @@ class ModelRouter:
         retry: bool,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream a SINGLE candidate adapter, yielding its raw frames.
 
@@ -3478,8 +3575,11 @@ class ModelRouter:
         ``retry=False`` (the failover candidates, the twin of
         :meth:`_timed_complete`) it is a single straight pass-through."""
         # v1.263.0: the level rides only when set (byte-identical otherwise).
+        stream_fn = getattr(adapter, "stream", None)
         _kw: dict[str, Any] = {"reasoning": reasoning} if reasoning else {}
-        _kw.update(think_kw_for(getattr(adapter, "stream", None), think))
+        _kw.update(think_kw_for(stream_fn, think))
+        _kw.update(sampling_kw_for(stream_fn, sampling))
+        _kw.update(slot_kw_for(stream_fn, slot_id))
         # v1.323.0: every attempt's frames go through the `<think>` splitter
         # (a fresh one per attempt), and only an ANSWER frame commits the
         # attempt — a `thinking` frame is display-only (`_is_answer_frame`).
@@ -3587,6 +3687,8 @@ class ModelRouter:
         reasoning: str = "",
         pin: bool = False,
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Token-streaming twin of :meth:`complete` (FX-01).
 
@@ -3765,6 +3867,7 @@ class ModelRouter:
             async for frame in self._stream_one(
                 adapter, system=system, messages=messages, tools=tools,
                 deadline=deadline, retry=True, reasoning=applied, think=think,
+                sampling=sampling, slot_id=slot_id,
             ):
                 # v1.323.0: a `thinking` frame is display-only and commits
                 # nothing — only an answer frame closes the failover window.

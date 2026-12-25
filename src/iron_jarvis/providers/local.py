@@ -123,3 +123,43 @@ def local_ladder(provider_manager: Any, config: Any) -> list[dict[str, Any]]:
         if hit is not None and hit not in ordered:
             ordered.append(hit)
     return ordered
+
+
+#: Thinking-phase model-family hints that prefer warmer ``temperature=0.60``
+#: exploration (Qwen3, QwQ, DeepSeek-R1 — matches upstream vendor cards).
+_WARM_THINKING_HINTS = (
+    "qwen3",
+    "qwen-3",
+    "qwen_3",
+    "qwq",
+    "deepseek-r1",
+    "deepseek_r1",
+    "deepseekr1",
+)
+_DEEPSEEK_R1_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])r1(?:[^a-z0-9]|$)")
+
+
+def coding_sampling_defaults(model: str, *, thinking: bool = False) -> dict[str, Any]:
+    """Model-family-tuned local coding sampling defaults (pure, never raises).
+
+    * Non-thinking coding / tool steps (``thinking=False``): low-temperature
+      precision (``temperature=0.15, top_p=0.90, min_p=0.05``) to prevent
+      Ollama's ``0.8`` default from drifting JSON arguments, file paths, or
+      edited code spans.
+    * Thinking phases (``thinking=True``):
+      - Qwen3 / QwQ / DeepSeek-R1 families: ``temperature=0.60, top_p=0.95,
+        min_p=0.05`` (avoids greedy reasoning repetition loops);
+      - General local families (gpt-oss, Llama, Gemma, GLM, etc.):
+        ``temperature=0.30, top_p=0.95, min_p=0.05``.
+
+    Returns a fresh dict on every call so callers may mutate safely.
+    """
+    if not thinking:
+        return {"temperature": 0.15, "top_p": 0.90, "min_p": 0.05}
+    m = str(model or "").strip().lower()
+    is_warm_thinker = any(h in m for h in _WARM_THINKING_HINTS) or (
+        "deepseek" in m and bool(_DEEPSEEK_R1_TOKEN_RE.search(m))
+    )
+    if is_warm_thinker:
+        return {"temperature": 0.60, "top_p": 0.95, "min_p": 0.05}
+    return {"temperature": 0.30, "top_p": 0.95, "min_p": 0.05}

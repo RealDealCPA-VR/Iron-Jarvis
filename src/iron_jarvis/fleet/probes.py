@@ -228,24 +228,30 @@ def _extract_ollama_show_ctx(body: Any) -> int | None:
     if isinstance(params, str) and params:
         m = _NUM_CTX_PARAM_RE.search(params)
         if m:
-            n = _int(m.group(1))
-            if n is not None and n > 0:
+            n = _pos_int(m.group(1))
+            if n is not None:
                 return n
+    for top_key in ("max_model_len", "max_context_length", "context_length"):
+        n = _pos_int(body.get(top_key))
+        if n is not None:
+            return n
     info = body.get("model_info")
     if isinstance(info, dict):
-        direct = _int(info.get("context_length"))
-        if direct is not None and direct > 0:
-            return direct
+        for info_key in ("context_length", "max_model_len", "max_context_length"):
+            direct = _pos_int(info.get(info_key))
+            if direct is not None:
+                return direct
         for key, val in info.items():
             if isinstance(key, str) and key.endswith(".context_length"):
-                n = _int(val)
-                if n is not None and n > 0:
+                n = _pos_int(val)
+                if n is not None:
                     return n
     details = body.get("details")
     if isinstance(details, dict):
-        n = _int(details.get("context_length"))
-        if n is not None and n > 0:
-            return n
+        for d_key in ("context_length", "max_model_len", "max_context_length"):
+            n = _pos_int(details.get(d_key))
+            if n is not None:
+                return n
     return None
 
 
@@ -773,6 +779,15 @@ def _elapsed_ms(started: float) -> float:
 # --------------------------------------------------------------------------- #
 # per-kind probes
 # --------------------------------------------------------------------------- #
+def _v1_model_windows(m: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Read ``(max_model_len, context_length)`` uniformly from a ``/v1/models``
+    entry across vLLM, oMLX, TensorFold, Strata, LM Studio, and generic
+    OpenAI-compatible servers."""
+    max_len = _pos_int(m.get("max_model_len")) or _pos_int(m.get("max_context_length"))
+    ctx_len = _pos_int(m.get("context_length")) or _pos_int(m.get("loaded_context_length"))
+    return max_len, ctx_len
+
+
 def _probe_ollama(
     node: FleetNode,
     root: str,
@@ -781,34 +796,56 @@ def _probe_ollama(
     *,
     cache_show: bool = False,
 ) -> NodeSnapshot:
-    """``/api/ps`` (what is resident in VRAM right now) unioned with
-    ``/api/tags`` (what is installed). For cold models, optionally probes
-    ``/api/show`` (bounded) to record their max context length. No Prometheus
-    anywhere — that is stated, not hidden behind zeros."""
+    """``/api/ps`` (what is resident in VRAM right now, including VRAM-spill
+    telemetry ``size_vram`` vs ``size``) unioned with ``/api/tags`` (what is
+    installed). Optionally probes ``/api/show`` (bounded) to record each
+    model's max context length. No Prometheus anywhere — that is stated, not
+    hidden behind zeros."""
+    from ..providers.reply_budget import sync_vram_telemetry
+    from .windows import vram_spill_telemetry
+
     ps = _payload(_fetch(get, f"{root}/api/ps"))
     models: dict[str, ModelEntry] = {}
+    vram_pass: dict[str, tuple[int | None, int | None]] = {}
+    shown_this_pass = 0
     for m in ps.get("models") or []:
         name = str((m.get("name") or m.get("model") or "")).strip()
         if not name:
             continue
         details = m.get("details") or {}
+        size_b = _int(m.get("size"))
+        raw_vram = m.get("size_vram")
+        vram_b = None if isinstance(raw_vram, bool) else _int(raw_vram)
+        if vram_b is not None and vram_b < 0:
+            vram_b = None
+        spilled, ratio = vram_spill_telemetry(size_b, vram_b)
+        if ratio is not None:
+            vram_pass[name] = (size_b, vram_b)
+        show_max: int | None = None
+        if post is not None and shown_this_pass < _OLLAMA_SHOW_MAX_PER_PASS:
+            show_max = _ollama_show_ctx(root, name, post, use_cache=cache_show)
+            shown_this_pass += 1
         models[name] = ModelEntry(
             id=name,
             loaded=True,
-            size_bytes=_int(m.get("size")),
-            vram_bytes=_int(m.get("size_vram")),
+            size_bytes=size_b,
+            vram_bytes=vram_b,
             context_length=_int(m.get("context_length")),
             parameter_size=str(details.get("parameter_size") or ""),
             quantization=str(details.get("quantization_level") or ""),
             expires_at=str(m.get("expires_at") or ""),
+            max_model_len=show_max,
+            vram_spilled=spilled,
+            vram_ratio=ratio,
         )
+    if cache_show:
+        sync_vram_telemetry(root, vram_pass)
     # /api/tags is a bonus (installed-but-cold models). Its failure must not
     # sink a node whose /api/ps already answered.
     try:
         tags = _payload(_fetch(get, f"{root}/api/tags"))
     except ProbeUnreachable:
         tags = {}
-    shown_this_pass = 0
     for m in tags.get("models") or []:
         name = str((m.get("name") or m.get("model") or "")).strip()
         if not name or name in models:
@@ -864,14 +901,18 @@ def _probe_vllm(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     except ProbeUnreachable:
         listing = {}  # metrics already prove the node is up; model list is extra
     for m in listing.get("data") or []:
+        if not isinstance(m, dict):
+            continue
         mid = str(m.get("id") or "").strip()
         if not mid:
             continue
+        max_len, ctx_len = _v1_model_windows(m)
         models.append(
             ModelEntry(
                 id=mid,
                 loaded=True,  # vLLM serves exactly what it has loaded
-                max_model_len=_int(m.get("max_model_len")),
+                max_model_len=max_len,
+                context_length=ctx_len,
                 hf_id=str(m.get("root") or ""),
             )
         )
@@ -1108,15 +1149,97 @@ def _native_snapshot(node: FleetNode, models: list[ModelEntry]) -> NodeSnapshot:
     )
 
 
+def lmstudio_v0_models(payload: dict[str, Any]) -> list[ModelEntry]:
+    """LM Studio's ``/api/v0/models`` REST endpoint: lists models under
+    ``data`` (or ``models``) with ``state``, ``loaded_context_length``, and
+    ``max_context_length``. Honors loaded room before theoretical max."""
+    out: list[ModelEntry] = []
+    rows = payload.get("data") if isinstance(payload.get("data"), list) else payload.get("models")
+    for m in rows or []:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or m.get("key") or "").strip()
+        if not mid:
+            continue
+        raw_state = m.get("state")
+        if isinstance(raw_state, str) and raw_state.strip():
+            loaded: bool | None = raw_state.strip().lower() == "loaded"
+        elif isinstance(m.get("loaded"), bool):
+            loaded = bool(m["loaded"])
+        else:
+            loaded = None
+        loaded_ctx = _pos_int(m.get("loaded_context_length"))
+        max_ctx = _pos_int(m.get("max_context_length")) or _pos_int(m.get("max_model_len"))
+        effective_max = (
+            min(max_ctx, loaded_ctx)
+            if (loaded_ctx and max_ctx)
+            else (loaded_ctx if loaded_ctx else max_ctx)
+        )
+        quant = m.get("quantization")
+        quant_name = (
+            str(quant.get("name") or "") if isinstance(quant, dict) else str(quant or "")
+        )
+        out.append(
+            ModelEntry(
+                id=mid,
+                loaded=loaded,
+                size_bytes=_pos_int(m.get("size_bytes")),
+                context_length=loaded_ctx,
+                quantization=quant_name,
+                max_model_len=effective_max,
+            )
+        )
+    return out
+
+
+def _lmstudio_v0_fallback(root: str, get: Getter) -> dict[str, ModelEntry]:
+    """Best-effort ``GET /api/v0/models`` lookup (LM Studio 0.3.x / compat).
+    Never raises; returns ``{}`` on 404/error."""
+    try:
+        entries = lmstudio_v0_models(_payload(_fetch(get, f"{root}/api/v0/models")))
+        return {e.id: e for e in entries if e.id}
+    except Exception:  # noqa: BLE001 — optional endpoint
+        return {}
+
+
 def _probe_lmstudio(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
-    return _native_snapshot(node, lmstudio_models(_payload(_fetch(get, f"{root}/api/v1/models"))))
+    """LM Studio: ``/api/v1/models`` (0.4+), falling back to ``/api/v0/models``
+    (``loaded_context_length`` / ``max_context_length``) and finally
+    ``/v1/models``."""
+    try:
+        return _native_snapshot(node, lmstudio_models(_payload(_fetch(get, f"{root}/api/v1/models"))))
+    except ProbeUnreachable as exc_v1:
+        try:
+            v0_models = lmstudio_v0_models(_payload(_fetch(get, f"{root}/api/v0/models")))
+            if v0_models:
+                return _native_snapshot(node, v0_models)
+        except ProbeUnreachable:
+            pass
+        try:
+            listing = _payload(_fetch(get, f"{root}/v1/models"))
+        except ProbeUnreachable:
+            raise exc_v1 from None
+        models: list[ModelEntry] = []
+        for m in listing.get("data") or []:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            max_len, ctx_len = _v1_model_windows(m)
+            models.append(
+                ModelEntry(
+                    id=str(m.get("id")).strip(),
+                    max_model_len=max_len,
+                    context_length=ctx_len,
+                    hf_id=str(m.get("root") or ""),
+                )
+            )
+        return _native_snapshot(node, models)
 
 
 def _llamacpp_props_ctx(root: str, get: Getter) -> int | None:
     """Best-effort read of ``GET /props`` (llama.cpp / Strata) to discover the
     loaded server context size (``default_generation_settings.n_ctx``,
-    ``n_ctx``, or ``context_length``). Never raises; returns ``None`` if absent
-    or unparseable."""
+    ``n_ctx``, ``context_length``, or ``slots[0].n_ctx``). Never raises;
+    returns ``None`` if absent or unparseable."""
     try:
         body = _payload(_fetch(get, f"{root}/props"))
         if not isinstance(body, dict):
@@ -1130,6 +1253,13 @@ def _llamacpp_props_ctx(root: str, get: Getter) -> int | None:
             ctx = _pos_int(body.get(key))
             if ctx is not None:
                 return ctx
+        slots = body.get("slots")
+        if isinstance(slots, list):
+            for slot in slots:
+                if isinstance(slot, dict):
+                    ctx = _pos_int(slot.get("n_ctx"))
+                    if ctx is not None:
+                        return ctx
         return None
     except Exception:  # noqa: BLE001 — optional probe
         return None
@@ -1167,10 +1297,11 @@ def _probe_omlx(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
         mid = str(m.get("id") or "").strip()
         if not mid:
             continue
+        max_len, ctx_len = _v1_model_windows(m)
         by_id[mid] = ModelEntry(
             id=mid,
-            max_model_len=_pos_int(m.get("max_model_len")),
-            context_length=_pos_int(m.get("context_length")),
+            max_model_len=max_len,
+            context_length=ctx_len,
             hf_id=str(m.get("root") or ""),
         )
     status_rows: list[dict[str, Any]] = []
@@ -1202,8 +1333,10 @@ def _probe_omlx(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
         row_ctx = _pos_int(row.get("context_length"))
         row_max = (
             _pos_int(row.get("max_model_len"))
+            or _pos_int(row.get("max_context_length"))
             or _pos_int(row.get("max_context_window"))
             or _pos_int(settings.get("max_context_window"))
+            or _pos_int(settings.get("max_context_length"))
             or _pos_int(settings.get("context_length"))
         )
         row_root = str(row.get("root") or "")
@@ -1249,17 +1382,20 @@ def _probe_tensorfold(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     ``/v1/metrics``) ``tensorfold_*`` Prometheus counters. Unreadable fields
     stay ``None``, never fabricated as ``0``."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
-    models = [
-        ModelEntry(
-            id=str(m.get("id")).strip(),
-            loaded=True,
-            max_model_len=_pos_int(m.get("max_model_len")),
-            context_length=_pos_int(m.get("context_length")),
-            hf_id=str(m.get("root") or ""),
+    models: list[ModelEntry] = []
+    for m in listing.get("data") or []:
+        if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+            continue
+        max_len, ctx_len = _v1_model_windows(m)
+        models.append(
+            ModelEntry(
+                id=str(m.get("id")).strip(),
+                loaded=True,
+                max_model_len=max_len,
+                context_length=ctx_len,
+                hf_id=str(m.get("root") or ""),
+            )
         )
-        for m in (listing.get("data") or [])
-        if isinstance(m, dict) and str(m.get("id") or "").strip()
-    ]
     req_running: float | None = None
     req_waiting: float | None = None
     kv_usage: float | None = None
@@ -1409,16 +1545,19 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     active loaded model ``loaded=True``) and ``GET /props`` context fallback
     when any model lacks both ``max_model_len`` and ``context_length``."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
-    models = [
-        ModelEntry(
-            id=str(m.get("id")).strip(),
-            max_model_len=_pos_int(m.get("max_model_len")),
-            context_length=_pos_int(m.get("context_length")),
-            hf_id=str(m.get("root") or ""),
+    models: list[ModelEntry] = []
+    for m in listing.get("data") or []:
+        if not isinstance(m, dict) or not str(m.get("id") or "").strip():
+            continue
+        max_len, ctx_len = _v1_model_windows(m)
+        models.append(
+            ModelEntry(
+                id=str(m.get("id")).strip(),
+                max_model_len=max_len,
+                context_length=ctx_len,
+                hf_id=str(m.get("root") or ""),
+            )
         )
-        for m in (listing.get("data") or [])
-        if isinstance(m, dict) and str(m.get("id") or "").strip()
-    ]
     health_loaded: bool | None = None
     health_model = ""
     try:
@@ -1470,8 +1609,33 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 
 
 def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
-    models = llamacpp_models(_payload(_fetch(get, f"{root}/models")))
-    if models and any(m.loaded and m.context_length is None for m in models):
+    fallback_v1 = False
+    try:
+        models = llamacpp_models(_payload(_fetch(get, f"{root}/models")))
+    except ProbeUnreachable as exc_models:
+        try:
+            listing = _payload(_fetch(get, f"{root}/v1/models"))
+        except ProbeUnreachable:
+            raise exc_models from None
+        fallback_v1 = True
+        models = []
+        for m in listing.get("data") or []:
+            if not isinstance(m, dict) or not m.get("id"):
+                continue
+            max_len, ctx_len = _v1_model_windows(m)
+            models.append(
+                ModelEntry(
+                    id=str(m.get("id")).strip(),
+                    loaded=True,
+                    max_model_len=max_len,
+                    context_length=ctx_len,
+                    hf_id=str(m.get("root") or ""),
+                )
+            )
+    needs_props = bool(models) and any(
+        (m.loaded or fallback_v1) and m.context_length is None for m in models
+    )
+    if needs_props:
         n_ctx = _llamacpp_props_ctx(root, get)
         if n_ctx is not None:
             models = [
@@ -1479,7 +1643,7 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                     id=m.id,
                     loaded=m.loaded,
                     size_bytes=m.size_bytes,
-                    context_length=n_ctx if (m.loaded and m.context_length is None) else m.context_length,
+                    context_length=n_ctx if ((m.loaded or fallback_v1) and m.context_length is None) else m.context_length,
                     parameter_size=m.parameter_size,
                     quantization=m.quantization,
                     max_model_len=m.max_model_len,
@@ -1493,18 +1657,23 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     """``/v1/models`` is all a generic OpenAI-compatible server owes us. When
     models report neither ``max_model_len`` nor ``context_length`` (e.g.
-    single-model ``llama-server``), best-effort probe ``/props`` for ``n_ctx``."""
+    single-model ``llama-server`` or LM Studio 0.3.x), best-effort probe
+    ``/props`` for ``n_ctx`` and then ``/api/v0/models`` for LM Studio's
+    ``loaded_context_length`` / ``max_context_length``."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
-    models = [
-        ModelEntry(
-            id=str(m.get("id")),
-            max_model_len=_int(m.get("max_model_len")),
-            context_length=_int(m.get("context_length")),
-            hf_id=str(m.get("root") or ""),
+    models: list[ModelEntry] = []
+    for m in listing.get("data") or []:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        max_len, ctx_len = _v1_model_windows(m)
+        models.append(
+            ModelEntry(
+                id=str(m.get("id")),
+                max_model_len=max_len,
+                context_length=ctx_len,
+                hf_id=str(m.get("root") or ""),
+            )
         )
-        for m in (listing.get("data") or [])
-        if isinstance(m, dict) and m.get("id")
-    ]
     if models and all(m.max_model_len is None and m.context_length is None for m in models):
         n_ctx = _llamacpp_props_ctx(root, get)
         if n_ctx is not None:
@@ -1521,6 +1690,28 @@ def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapsho
                 )
                 for m in models
             ]
+        else:
+            v0_map = _lmstudio_v0_fallback(root, get)
+            if v0_map:
+                merged: list[ModelEntry] = []
+                for m in models:
+                    v0 = v0_map.get(m.id)
+                    if v0 is not None:
+                        merged.append(
+                            ModelEntry(
+                                id=m.id,
+                                loaded=v0.loaded if v0.loaded is not None else m.loaded,
+                                size_bytes=v0.size_bytes if v0.size_bytes is not None else m.size_bytes,
+                                context_length=v0.context_length if v0.context_length is not None else m.context_length,
+                                parameter_size=m.parameter_size,
+                                quantization=v0.quantization or m.quantization,
+                                max_model_len=v0.max_model_len if v0.max_model_len is not None else m.max_model_len,
+                                hf_id=m.hf_id,
+                            )
+                        )
+                    else:
+                        merged.append(m)
+                models = merged
     return NodeSnapshot(
         node=node,
         status="online",

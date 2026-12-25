@@ -27,6 +27,11 @@ _CACHE_TTL = 600.0  # 10 min — model lists move slowly; pickers load often
 #: invisible for ten minutes.
 _NEGATIVE_TTL = 60.0
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+#: Cached context-window hints harvested from ``/v1/models`` listings:
+#: ``(normalized_root, model_id) -> positive_window_tokens``. Bounded and
+#: cleared alongside ``_cache``.
+_window_hints: dict[tuple[str, str], int] = {}
+_WINDOW_HINTS_MAX = 512
 _lock = threading.Lock()
 #: Keys with a background refresh in flight (one refresh per key at a time).
 _refreshing: set[str] = set()
@@ -102,6 +107,64 @@ def _ollama_models(base_url: str) -> list[str]:
     return [str(m.get("name")) for m in data.get("models", []) if m.get("name")]
 
 
+def _positive_window(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _record_window_hints(base_url: str, rows: Any) -> None:
+    """Harvest optional ``max_model_len`` / ``context_length`` /
+    ``max_context_length`` / ``loaded_context_length`` from ``/v1/models``
+    rows into :data:`_window_hints`. Never raises."""
+    if not isinstance(rows, list) or not base_url:
+        return
+    root = _ollama_host(base_url).lower()
+    if not root:
+        return
+    parsed: list[tuple[str, int]] = []
+    for m in rows:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        win = (
+            _positive_window(m.get("loaded_context_length"))
+            or _positive_window(m.get("max_model_len"))
+            or _positive_window(m.get("max_context_length"))
+            or _positive_window(m.get("context_length"))
+        )
+        if win is not None:
+            parsed.append((mid, win))
+    if not parsed:
+        return
+    with _lock:
+        if len(_window_hints) + len(parsed) > _WINDOW_HINTS_MAX:
+            _window_hints.clear()
+        for mid, win in parsed:
+            _window_hints[(root, mid)] = win
+
+
+def discovered_window(base_url: str, model: str) -> int | None:
+    """Cached context window observed during ``/v1/models`` discovery for
+    ``(base_url, model)``, or ``None`` when none was reported. Pure cached
+    read; zero network calls; never raises."""
+    try:
+        root = _ollama_host(base_url).lower()
+        mid = str(model or "").strip()
+        if not root or not mid:
+            return None
+        with _lock:
+            return _window_hints.get((root, mid))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _openai_compatible_models(base_url: str, key: str = "") -> list[str]:
     """``GET <base>/v1/models`` on ANY OpenAI-compatible server (LM Studio,
     vLLM, LocalAI, llama.cpp, Ollama's /v1 shim, private gateways). Accepts a
@@ -114,7 +177,9 @@ def _openai_compatible_models(base_url: str, key: str = "") -> list[str]:
         u += "/v1"
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     data = _get_json(f"{u}/models", headers)
-    return [str(m.get("id")) for m in data.get("data", []) if m.get("id")]
+    rows = data.get("data", []) if isinstance(data, dict) else []
+    _record_window_hints(base_url, rows)
+    return [str(m.get("id")) for m in rows if isinstance(m, dict) and m.get("id")]
 
 
 def _status_of(exc: BaseException) -> int:
@@ -348,6 +413,7 @@ def clear(provider: str = "") -> None:
                 del _cache[key]
         else:
             _cache.clear()
+            _window_hints.clear()
         _generation += 1
 
 

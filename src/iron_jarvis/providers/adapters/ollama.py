@@ -42,13 +42,27 @@ from .base import (
     provider_error_from_response,
     scrub_sent_credentials,
 )
-from .openai import OpenAIAdapter, _error_detail
+from .openai import (
+    PREWARM_TIMEOUT_S,
+    OpenAIAdapter,
+    _claim_prewarm,
+    _error_detail,
+    _finite_number,
+    _finish_prewarm,
+    _prewarm_hash,
+)
+from .prompted_tools import repair_args_schema_format as repair_args_schema_format
 
 #: Safe default ``options.num_ctx`` requested when Ollama is cold/unknown or
-#: stuck at its 4,096 default. Large enough for real coding turns without
-#: blowing up KV-cache VRAM on consumer GPUs (clamped to probed ``/api/show``
-#: context length when smaller).
+#: its model max is ``<= 65_536``. Clamped to probed ``/api/show``
+#: ``max_model_len`` when smaller.
 DEFAULT_OLLAMA_NUM_CTX = 32_768
+#: VRAM-safe cold auto ``options.num_ctx`` for 128K-class Ollama models
+#: (``max_model_len >= 131_072``) when no VRAM spill or refusal is recorded.
+AUTO_MEDIUM_OLLAMA_NUM_CTX = 65_536
+#: VRAM-safe cold auto ``options.num_ctx`` for 256K–1M Ollama models
+#: (``max_model_len >= 262_144``) when no VRAM spill or refusal is recorded.
+AUTO_LARGE_OLLAMA_NUM_CTX = 131_072
 #: Ollama's well-known silent default context size that truncates coding prompts.
 OLLAMA_SILENT_DEFAULT_CTX = 4_096
 #: Never request smaller than this floor.
@@ -61,6 +75,20 @@ DEFAULT_OLLAMA_KEEP_ALIVE = "30m"
 _NO_NATIVE_CHAT_ENDPOINTS: set[str] = set()
 #: ``(native_endpoint, model)`` pairs where Ollama returned 400 rejecting ``think``.
 _NO_THINK_MODELS: set[tuple[str, str]] = set()
+#: ``(native_endpoint, model)`` pairs where Ollama returned 400 rejecting ``format``.
+_NO_FORMAT_MODELS: set[tuple[str, str]] = set()
+
+#: Sampling options forwarded into Ollama ``options`` when ``sampling`` is given.
+_OLLAMA_SAMPLING_KEYS: frozenset[str] = frozenset({
+    "temperature",
+    "top_p",
+    "min_p",
+    "top_k",
+    "repeat_penalty",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+})
 
 #: Model name fragments that support Ollama's native ``think`` flag.
 _THINKING_MODEL_HINTS = (
@@ -149,6 +177,161 @@ def _map_think_value(
             return False
         return True
     return None
+
+
+def _rejects_format(detail: str) -> bool:
+    d = str(detail or "").lower()
+    if "format" not in d and "schema" not in d:
+        return False
+    return any(
+        w in d
+        for w in (
+            "unknown",
+            "unsupported",
+            "not supported",
+            "does not support",
+            "invalid",
+            "unrecognized",
+            "cannot",
+            "json",
+            "schema",
+        )
+    )
+
+
+def _format_to_openai_response_format(fmt: Any) -> dict[str, Any] | None:
+    """Translate native Ollama ``format`` to OpenAI ``response_format`` when
+    falling back from ``/api/chat`` to ``/v1/chat/completions``."""
+    if fmt == "json":
+        return {"type": "json_object"}
+    if isinstance(fmt, dict) and fmt:
+        return {
+            "type": "json_schema",
+            "json_schema": {"name": "ollama_format", "strict": False, "schema": fmt},
+        }
+    return None
+
+
+def _downgrade_ollama_format(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Step down native Ollama ``format`` on a 400 rejection: schema dict ->
+    ``"json"``, ``"json"`` -> removed. Returns ``(new_body, removed)``."""
+    out = dict(body)
+    fmt = out.get("format")
+    if isinstance(fmt, dict):
+        out["format"] = "json"
+        return out, False
+    out.pop("format", None)
+    return out, True
+
+
+def _is_vram_spilled(facts: dict[str, Any]) -> bool:
+    """True when probe/reply facts indicate Ollama spilled off VRAM to RAM."""
+    if facts.get("vram_spilled") is True:
+        return True
+    ratio = facts.get("vram_ratio")
+    if (
+        isinstance(ratio, (int, float))
+        and not isinstance(ratio, bool)
+        and 0.0 <= float(ratio) < 1.0
+    ):
+        return True
+    size_b = _positive_int(facts.get("size_bytes", facts.get("size")))
+    raw_vram = facts.get("vram_bytes", facts.get("size_vram"))
+    if size_b is not None and raw_vram is not None and not isinstance(raw_vram, bool):
+        try:
+            vb = int(raw_vram)
+        except (TypeError, ValueError):
+            vb = None
+        if vb is not None and 0 <= vb < size_b:
+            return True
+    return False
+
+
+def auto_ollama_num_ctx(
+    *,
+    show_max: int | None = None,
+    window: int | None = None,
+    loaded_ctx: int | None = None,
+    window_source: str = "",
+    vram_spilled: bool = False,
+    vram_safe_ctx: int | None = None,
+    learned_ctx: int | None = None,
+) -> int:
+    """Compute the VRAM-safe ``options.num_ctx`` for Ollama.
+
+    Priority:
+      1. User-pinned or measured window (``window_source`` in ``"pin"``,
+         ``"measured"``);
+      2. VRAM-spill guard (``size_vram < size``): NEVER ask for more than
+         ``loaded_ctx`` (or :data:`DEFAULT_OLLAMA_NUM_CTX` when ``loaded_ctx``
+         is unknown) to prevent 60->4 tok/s CPU offload cliffs;
+      3. Active loaded ``/api/ps`` ``loaded_ctx`` (> 4,096) — preserves warm
+         KV cache without forcing a reload;
+      4. Cold / unloaded (or stuck at Ollama's silent 4,096 default): scale
+         cleanly by model max (:data:`AUTO_LARGE_OLLAMA_NUM_CTX` = 131,072
+         when ``>= 262_144``, :data:`AUTO_MEDIUM_OLLAMA_NUM_CTX` = 65,536
+         when ``>= 131_072``, else :data:`DEFAULT_OLLAMA_NUM_CTX` = 32,768),
+         clamped by ``show_max``, ``vram_safe_ctx`` if known, and
+         ``learned_ctx``, floored at :data:`OLLAMA_MIN_NUM_CTX`.
+    """
+    source = str(window_source or "").strip().lower()
+    win = _positive_int(window)
+    loaded = _positive_int(loaded_ctx)
+    s_max = _positive_int(show_max)
+    v_safe = _positive_int(vram_safe_ctx)
+    l_ctx = _positive_int(learned_ctx)
+
+    if source in ("pin", "measured") and win is not None:
+        chosen = win
+    elif vram_spilled:
+        if loaded is not None:
+            chosen = loaded
+        else:
+            chosen = DEFAULT_OLLAMA_NUM_CTX
+            if s_max is not None:
+                chosen = min(chosen, s_max)
+            elif win is not None and win > OLLAMA_SILENT_DEFAULT_CTX:
+                chosen = min(chosen, win)
+        if v_safe is not None:
+            chosen = min(chosen, v_safe)
+    elif loaded is not None and loaded > OLLAMA_SILENT_DEFAULT_CTX:
+        chosen = loaded
+    else:
+        # Cold / unloaded or stuck at Ollama's silent 4,096 default.
+        if s_max is not None:
+            if (
+                loaded is None
+                and win is not None
+                and win > OLLAMA_SILENT_DEFAULT_CTX
+                and source in ("endpoint", "envelope", "proxy")
+            ):
+                model_max: int | None = min(win, s_max)
+            else:
+                model_max = s_max
+        elif win is not None and win > OLLAMA_SILENT_DEFAULT_CTX:
+            model_max = win
+        else:
+            model_max = None
+
+        if model_max is None:
+            chosen = DEFAULT_OLLAMA_NUM_CTX
+        elif model_max >= 262_144:
+            chosen = AUTO_LARGE_OLLAMA_NUM_CTX
+        elif model_max >= 131_072:
+            chosen = AUTO_MEDIUM_OLLAMA_NUM_CTX
+        else:
+            chosen = min(DEFAULT_OLLAMA_NUM_CTX, model_max)
+
+        if s_max is not None:
+            chosen = min(chosen, s_max)
+        if v_safe is not None:
+            chosen = min(chosen, v_safe)
+
+    if source == "learned" and win is not None and win < chosen:
+        chosen = win
+    if l_ctx is not None and l_ctx < chosen:
+        chosen = l_ctx
+    return max(OLLAMA_MIN_NUM_CTX, chosen)
 
 
 def _ollama_format(response_format: dict[str, Any] | None) -> Any:
@@ -303,25 +486,17 @@ class OllamaAdapter(OpenAIAdapter):
         win = _positive_int(resolved_facts.get("window"))
         loaded_ctx = _positive_int(resolved_facts.get("loaded_ctx"))
         show_max = _positive_int(resolved_facts.get("max_model_len"))
-
-        if source in ("pin", "measured") and win is not None:
-            chosen = win
-        elif loaded_ctx is not None and loaded_ctx > OLLAMA_SILENT_DEFAULT_CTX:
-            chosen = loaded_ctx
-        elif loaded_ctx is None and win is not None and win > OLLAMA_SILENT_DEFAULT_CTX and source in ("endpoint", "envelope", "proxy"):
-            # If the server/proxy already reported a loaded/active window > 4k,
-            # clamp to our safe default unless show_max says smaller.
-            chosen = min(win, DEFAULT_OLLAMA_NUM_CTX) if show_max is None else min(win, show_max, DEFAULT_OLLAMA_NUM_CTX)
-        else:
-            chosen = DEFAULT_OLLAMA_NUM_CTX
-            if show_max is not None:
-                chosen = min(chosen, show_max)
-            elif win is not None and win > OLLAMA_SILENT_DEFAULT_CTX:
-                chosen = min(chosen, win)
-
-        if learned_ctx is not None and learned_ctx < chosen:
-            chosen = learned_ctx
-        return max(OLLAMA_MIN_NUM_CTX, chosen)
+        vram_safe_ctx = _positive_int(resolved_facts.get("vram_safe_ctx"))
+        spilled = _is_vram_spilled(resolved_facts)
+        return auto_ollama_num_ctx(
+            show_max=show_max,
+            window=win,
+            loaded_ctx=loaded_ctx,
+            window_source=source,
+            vram_spilled=spilled,
+            vram_safe_ctx=vram_safe_ctx,
+            learned_ctx=learned_ctx,
+        )
 
     def _use_native(self) -> bool:
         if not self._native_endpoint:
@@ -387,6 +562,8 @@ class OllamaAdapter(OpenAIAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], int, int]:
         wire = self._to_ollama_messages(system, messages)
         tools_wire = self._to_openai_tools(tools) if tools else None
@@ -399,6 +576,13 @@ class OllamaAdapter(OpenAIAdapter):
             "num_ctx": num_ctx,
             "num_predict": limit,
         }
+        if isinstance(sampling, dict) and sampling:
+            for k, raw_v in sampling.items():
+                if k not in _OLLAMA_SAMPLING_KEYS:
+                    continue
+                val = _finite_number(raw_v)
+                if val is not None:
+                    options[k] = val
         body: dict[str, Any] = {
             "model": self.model,
             "messages": wire,
@@ -408,8 +592,8 @@ class OllamaAdapter(OpenAIAdapter):
         }
         if tools_wire:
             body["tools"] = tools_wire
-        fmt = _ollama_format(response_format)
-        if fmt is not None:
+        fmt = format if format is not None else _ollama_format(response_format)
+        if fmt is not None and (self._native_endpoint, self.model) not in _NO_FORMAT_MODELS:
             body["format"] = fmt
         think_val = _map_think_value(self.model, think=think, reasoning=reasoning)
         if think_val is not None and (self._native_endpoint, self.model) not in _NO_THINK_MODELS:
@@ -421,6 +605,92 @@ class OllamaAdapter(OpenAIAdapter):
                 else:
                     body[k] = v
         return body, num_ctx, limit
+
+    async def prewarm_prefix(
+        self,
+        *,
+        system: str,
+        tools: list[dict[str, Any]] | None = None,
+        prefix_hash: str = "",
+        slot_id: int | None = None,
+    ) -> bool:
+        """Speculatively warm Ollama's VRAM + KV cache for ``system`` + ``tools``
+        via native ``/api/chat`` (1-token prefill with ``keep_alive`` and
+        ``requested_num_ctx()``), falling back to OpenAI-compat on 404/405.
+
+        Bounded, single-flight, idempotent (60 s cooldown), strictly no-op
+        returning ``False`` for cloud/mock endpoints or while an active local
+        turn holds the GPU. Never raises."""
+        if not system and not tools:
+            return False
+        if not self._use_native():
+            return await super().prewarm_prefix(
+                system=system, tools=tools, prefix_hash=prefix_hash, slot_id=slot_id
+            )
+        if not self._can_prewarm(self._native_endpoint):
+            return False
+        key = (self._native_endpoint, self.model, _prewarm_hash(system, tools, prefix_hash), None)
+        if not _claim_prewarm(key):
+            return False
+        succeeded = False
+        fallback_compat = False
+        try:
+            if not self._can_prewarm(self._native_endpoint):
+                return False
+            key_val = await asyncio.to_thread(self._resolve_key)
+            headers: dict[str, str] = {"Content-Type": "application/json"}
+            if key_val:
+                headers["Authorization"] = f"Bearer {key_val}"
+            wire: list[dict[str, Any]] = []
+            if system:
+                wire.append({"role": "system", "content": system})
+            else:
+                wire.append({"role": "user", "content": " "})
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": wire,
+                "stream": False,
+                "keep_alive": self._keep_alive,
+                "options": {
+                    "num_ctx": self.requested_num_ctx(),
+                    "num_predict": 1,
+                },
+            }
+            if tools:
+                body["tools"] = self._to_openai_tools(tools)
+            think_val = _map_think_value(self.model, think=False)
+            if think_val is not None and (self._native_endpoint, self.model) not in _NO_THINK_MODELS:
+                body["think"] = think_val
+            resp = await asyncio.wait_for(
+                self._client().post(self._native_endpoint, headers=headers, json=body),
+                timeout=PREWARM_TIMEOUT_S,
+            )
+            status = getattr(resp, "status_code", 200)
+            if status in (404, 405):
+                if self._should_memo_compat():
+                    _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
+                fallback_compat = True
+            elif status == 400 and "think" in body and _rejects_think(_error_detail(resp)):
+                if self._should_memo_compat():
+                    _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != "think"}
+                resp = await asyncio.wait_for(
+                    self._client().post(self._native_endpoint, headers=headers, json=body),
+                    timeout=PREWARM_TIMEOUT_S,
+                )
+                status = getattr(resp, "status_code", 200)
+                succeeded = 200 <= int(status or 0) < 300
+            else:
+                succeeded = 200 <= int(status or 0) < 300
+        except Exception:  # noqa: BLE001 — speculative warm-up never raises
+            return False
+        finally:
+            _finish_prewarm(key, succeeded)
+        if fallback_compat:
+            return await super().prewarm_prefix(
+                system=system, tools=tools, prefix_hash=prefix_hash, slot_id=slot_id
+            )
+        return succeeded
 
     def _parse_ollama(
         self, data: dict[str, Any], *, num_ctx: int, limit: int, repetition_aborted: bool = False
@@ -462,18 +732,28 @@ class OllamaAdapter(OpenAIAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> LLMResponse:
         with self._own_work():
             if not self._use_native():
+                compat_rf = (
+                    response_format
+                    if response_format is not None
+                    else _format_to_openai_response_format(format)
+                )
                 return await super()._complete_once(
                     system=system,
                     messages=messages,
                     tools=tools,
-                    response_format=response_format,
+                    response_format=compat_rf,
                     tool_choice=tool_choice,
                     extra_body=extra_body,
                     reasoning=reasoning,
                     think=think,
+                    sampling=sampling,
+                    slot_id=slot_id,
                 )
             return await self._complete_native(
                 system=system,
@@ -484,6 +764,9 @@ class OllamaAdapter(OpenAIAdapter):
                 extra_body=extra_body,
                 reasoning=reasoning,
                 think=think,
+                sampling=sampling,
+                slot_id=slot_id,
+                format=format,
             )
 
     async def _complete_native(
@@ -497,6 +780,9 @@ class OllamaAdapter(OpenAIAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> LLMResponse:
         key = await asyncio.to_thread(self._resolve_key)
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -511,36 +797,56 @@ class OllamaAdapter(OpenAIAdapter):
             extra_body=extra_body,
             reasoning=reasoning,
             think=think,
+            sampling=sampling,
+            format=format,
         )
-        resp = await self._client().post(
-            self._native_endpoint,
-            headers=headers,
-            json=body,
-        )
-        status = getattr(resp, "status_code", 200)
-        if status in (404, 405):
-            if self._should_memo_compat():
-                _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
-            return await super()._complete_once(
-                system=system,
-                messages=messages,
-                tools=tools,
-                response_format=response_format,
-                tool_choice=tool_choice,
-                extra_body=extra_body,
-                reasoning=reasoning,
-                think=think,
-            )
-        if status == 400 and "think" in body and _rejects_think(_error_detail(resp)):
-            if self._should_memo_compat():
-                _NO_THINK_MODELS.add((self._native_endpoint, self.model))
-            body = {k: v for k, v in body.items() if k != "think"}
+        think_retried = False
+        fmt_retries = 0
+        resp: Any = None
+        status = 200
+        for _ in range(4):
             resp = await self._client().post(
                 self._native_endpoint,
                 headers=headers,
                 json=body,
             )
             status = getattr(resp, "status_code", 200)
+            if status in (404, 405):
+                if self._should_memo_compat():
+                    _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
+                compat_rf = (
+                    response_format
+                    if response_format is not None
+                    else _format_to_openai_response_format(format)
+                )
+                return await super()._complete_once(
+                    system=system,
+                    messages=messages,
+                    tools=tools,
+                    response_format=compat_rf,
+                    tool_choice=tool_choice,
+                    extra_body=extra_body,
+                    reasoning=reasoning,
+                    think=think,
+                    sampling=sampling,
+                    slot_id=slot_id,
+                )
+            if status != 400:
+                break
+            detail_short = _error_detail(resp)
+            if not think_retried and "think" in body and _rejects_think(detail_short):
+                if self._should_memo_compat():
+                    _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != "think"}
+                think_retried = True
+                continue
+            if fmt_retries < 2 and "format" in body and _rejects_format(detail_short):
+                fmt_retries += 1
+                body, removed = _downgrade_ollama_format(body)
+                if removed and self._should_memo_compat():
+                    _NO_FORMAT_MODELS.add((self._native_endpoint, self.model))
+                continue
+            break
         if status >= 400:
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
         data = resp.json()
@@ -564,19 +870,29 @@ class OllamaAdapter(OpenAIAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         with self._own_work():
             if not self._use_native():
+                compat_rf = (
+                    response_format
+                    if response_format is not None
+                    else _format_to_openai_response_format(format)
+                )
                 async with contextlib.aclosing(
                     super()._stream_once(
                         system=system,
                         messages=messages,
                         tools=tools,
-                        response_format=response_format,
+                        response_format=compat_rf,
                         tool_choice=tool_choice,
                         extra_body=extra_body,
                         reasoning=reasoning,
                         think=think,
+                        sampling=sampling,
+                        slot_id=slot_id,
                     )
                 ) as frames:
                     async for frame in frames:
@@ -592,6 +908,9 @@ class OllamaAdapter(OpenAIAdapter):
                     extra_body=extra_body,
                     reasoning=reasoning,
                     think=think,
+                    sampling=sampling,
+                    slot_id=slot_id,
+                    format=format,
                 )
             ) as frames:
                 async for frame in frames:
@@ -608,6 +927,9 @@ class OllamaAdapter(OpenAIAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
+        format: str | dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         key = await asyncio.to_thread(self._resolve_key)
         headers: dict[str, str] = {"Content-Type": "application/json"}
@@ -622,12 +944,16 @@ class OllamaAdapter(OpenAIAdapter):
             extra_body=extra_body,
             reasoning=reasoning,
             think=think,
+            sampling=sampling,
+            format=format,
         )
         attempts: list[dict[str, Any]] = [body]
-        if "think" in body:
-            attempts.append({k: v for k, v in body.items() if k != "think"})
         fallback_compat = False
-        for idx, attempt_body in enumerate(attempts):
+        think_retried = False
+        fmt_retries = 0
+        idx = 0
+        while idx < len(attempts):
+            attempt_body = attempts[idx]
             async with self._client().stream(
                 "POST",
                 self._native_endpoint,
@@ -648,26 +974,49 @@ class OllamaAdapter(OpenAIAdapter):
                     if (
                         status == 400
                         and "think" in attempt_body
-                        and idx + 1 < len(attempts)
+                        and not think_retried
                         and _rejects_think(detail)
                     ):
                         if self._should_memo_compat():
                             _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                        think_retried = True
+                        attempts.append({k: v for k, v in attempt_body.items() if k != "think"})
+                        idx += 1
+                        continue
+                    if (
+                        status == 400
+                        and "format" in attempt_body
+                        and fmt_retries < 2
+                        and _rejects_format(detail)
+                    ):
+                        fmt_retries += 1
+                        next_body, removed = _downgrade_ollama_format(attempt_body)
+                        if removed and self._should_memo_compat():
+                            _NO_FORMAT_MODELS.add((self._native_endpoint, self.model))
+                        attempts.append(next_body)
+                        idx += 1
                         continue
                     raise provider_error_from_response(self.provider, resp, detail)
                 async for frame in self._consume_ollama_stream(resp, num_ctx=num_ctx, limit=limit):
                     yield frame
                 return
         if fallback_compat:
+            compat_rf = (
+                response_format
+                if response_format is not None
+                else _format_to_openai_response_format(format)
+            )
             async for frame in super()._stream_once(
                 system=system,
                 messages=messages,
                 tools=tools,
-                response_format=response_format,
+                response_format=compat_rf,
                 tool_choice=tool_choice,
                 extra_body=extra_body,
                 reasoning=reasoning,
                 think=think,
+                sampling=sampling,
+                slot_id=slot_id,
             ):
                 yield frame
 

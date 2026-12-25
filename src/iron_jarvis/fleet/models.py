@@ -158,6 +158,12 @@ class ModelEntry(BaseModel):
     #: The upstream/HuggingFace id behind an alias (vLLM ``root``, LiteLLM
     #: ``litellm_params.model``).
     hf_id: str = ""
+    #: VRAM-spill telemetry derived from ``size_vram`` vs ``size`` (Ollama
+    #: ``/api/ps``): ``vram_spilled=True`` when a loaded model partially or
+    #: wholly spilled into system RAM (``size_vram < size``); ``vram_ratio``
+    #: stays ``None`` whenever the server did not report both sizes.
+    vram_spilled: bool = False
+    vram_ratio: float | None = None
 
 
 class NodeMetrics(BaseModel):

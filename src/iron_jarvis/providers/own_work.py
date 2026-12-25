@@ -29,12 +29,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from typing import Iterator
+import time
+from typing import Callable, Iterator
 from urllib.parse import urlsplit
 
 _LOCK = threading.Lock()
 #: server root -> the desk's own calls in flight there.
 _OWN: dict[str, int] = {}
+#: server root (or "*" when unscoped) -> active interactive local coding turns.
+_INTERACTIVE: dict[str, int] = {}
 #: (server root, paired computer id) pairs with a relayed request running.
 _PEERS: set[str] = set()
 #: Waiters to wake on any release: (their loop, their event).
@@ -109,6 +112,88 @@ def own_calls(url: str) -> int:
         return _OWN.get(root, 0) if root else 0
 
 
+@contextlib.contextmanager
+def interactive_local_turn(url: str = "") -> Iterator[None]:
+    """Mark an interactive local coding turn as actively using the GPU on
+    *url*'s server (or globally via ``"*"`` when *url* is empty). Low-priority
+    background utility calls consult :func:`interactive_local_busy` or
+    :func:`yield_to_interactive` so they wait briefly or defer instead of
+    contending for local VRAM / KV slots. Event-driven wakeup on release;
+    never raises on its own account."""
+    key = server_root(url) or "*"
+    with _LOCK:
+        _INTERACTIVE[key] = _INTERACTIVE.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _LOCK:
+            left = _INTERACTIVE.get(key, 0) - 1
+            if left > 0:
+                _INTERACTIVE[key] = left
+            else:
+                _INTERACTIVE.pop(key, None)
+        if left <= 0:
+            _wake()
+
+
+def interactive_local_busy(url: str = "") -> bool:
+    """True while an interactive local coding turn is active on *url*'s server
+    (or on any local server when *url* is empty). Never raises."""
+    root = server_root(url)
+    with _LOCK:
+        if not root:
+            return any(count > 0 for count in _INTERACTIVE.values())
+        return _INTERACTIVE.get(root, 0) > 0 or _INTERACTIVE.get("*", 0) > 0
+
+
+async def yield_to_interactive(
+    url: str = "",
+    timeout_s: float = 2.0,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Wait (event-driven, zero polling) for an active interactive local coding
+    turn on *url* (or any server when *url* is empty) to finish, up to
+    *timeout_s* seconds.
+
+    Returns ``True`` when the interactive lane is clear and the background
+    utility call may proceed, or ``False`` if an interactive turn is still
+    holding the GPU after *timeout_s* (caller should defer/skip)."""
+    if not interactive_local_busy(url):
+        return True
+    budget = max(0.0, float(timeout_s))
+    if budget <= 0.0:
+        return not interactive_local_busy(url)
+    deadline = clock() + budget
+    while interactive_local_busy(url):
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            return False
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        entry = (loop, event)
+        with _LOCK:
+            # Re-check under the lock so a release racing registration is never missed.
+            if not (
+                any(c > 0 for c in _INTERACTIVE.values())
+                if not server_root(url)
+                else (_INTERACTIVE.get(server_root(url), 0) > 0 or _INTERACTIVE.get("*", 0) > 0)
+            ):
+                return True
+            _WAITERS.append(entry)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=remaining)
+        except (asyncio.TimeoutError, TimeoutError):
+            return not interactive_local_busy(url)
+        finally:
+            with _LOCK:
+                try:
+                    _WAITERS.remove(entry)
+                except ValueError:
+                    pass
+    return True
+
+
 def _peer_key(url: str, peer_id: str) -> str:
     return f"{server_root(url)}|{peer_id}"
 
@@ -157,11 +242,21 @@ def reset_for_tests() -> None:
     """Forget everything (tests only)."""
     with _LOCK:
         _OWN.clear()
+        _INTERACTIVE.clear()
         _PEERS.clear()
         _WAITERS.clear()
 
 
 __all__ = [
-    "give_back", "own_call", "own_calls", "reset_for_tests", "server_root", "try_take", "wait_change",
+    "give_back",
+    "interactive_local_busy",
+    "interactive_local_turn",
+    "own_call",
+    "own_calls",
+    "reset_for_tests",
+    "server_root",
+    "try_take",
+    "wait_change",
     "wake_all",
+    "yield_to_interactive",
 ]

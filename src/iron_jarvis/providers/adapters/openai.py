@@ -21,8 +21,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import math
+import threading
+import time
 from collections.abc import AsyncIterator
 from typing import Any, Callable
 
@@ -181,6 +184,162 @@ _COMPLETION_TOKENS_MODELS: set[tuple[str, str]] = set()
 _NO_STREAM_OPTIONS_ENDPOINTS: set[str] = set()
 _NO_REASONING_MODELS: set[tuple[str, str]] = set()
 _NO_CHAT_TEMPLATE_KWARGS_MODELS: set[tuple[str, str]] = set()
+#: Process-level memos for strict OpenAI-compat gateways that 400 on ``min_p``,
+#: llama.cpp ``id_slot``/``cache_prompt``, or ``response_format``.
+_NO_MIN_P_MODELS: set[tuple[str, str]] = set()
+_NO_SLOT_MODELS: set[tuple[str, str]] = set()
+_NO_RESPONSE_FORMAT_MODELS: set[tuple[str, str]] = set()
+
+#: Sampling parameters forwarded when a caller supplies ``sampling={...}``.
+_SAMPLING_KEYS: frozenset[str] = frozenset({
+    "temperature",
+    "top_p",
+    "min_p",
+    "top_k",
+    "presence_penalty",
+    "frequency_penalty",
+    "seed",
+})
+#: Engine kinds known NOT to speak llama.cpp's ``id_slot`` / ``cache_prompt``.
+_NON_LLAMACPP_SLOT_KINDS: frozenset[str] = frozenset({
+    "vllm",
+    "omlx",
+    "tensorfold",
+    "strata",
+    "ollama",
+    "lmstudio",
+    "litellm",
+})
+
+#: Pre-warm cooldown per ``(endpoint, model, prefix_hash, slot_id)`` and hard
+#: request timeout so speculative KV warm-ups stay bounded and idempotent.
+PREWARM_COOLDOWN_S = 60.0
+PREWARM_TIMEOUT_S = 10.0
+_PREWARM_MAX_ENTRIES = 256
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_LAST: dict[tuple[str, str, str, int | None], float] = {}
+_PREWARM_INFLIGHT: set[tuple[str, str, str, int | None]] = set()
+_PREWARM_CLOCK: Callable[[], float] = time.monotonic
+
+
+def reset_prewarm_for_tests() -> None:
+    """Forget pre-warm cooldown and in-flight state (tests only)."""
+    with _PREWARM_LOCK:
+        _PREWARM_LAST.clear()
+        _PREWARM_INFLIGHT.clear()
+
+
+def _prewarm_hash(
+    system: str, tools: list[dict[str, Any]] | None, prefix_hash: str
+) -> str:
+    given = str(prefix_hash or "").strip()
+    if given:
+        return given
+    h = hashlib.sha256()
+    h.update((system or "").encode("utf-8", errors="replace"))
+    h.update(b"\x00")
+    if tools:
+        h.update(
+            json.dumps(tools, sort_keys=True, separators=(",", ":"), default=str).encode(
+                "utf-8", errors="replace"
+            )
+        )
+    return h.hexdigest()[:24]
+
+
+def _claim_prewarm(key: tuple[str, str, str, int | None]) -> bool:
+    """Single-flight + cooldown gate for :meth:`OpenAIAdapter.prewarm_prefix`."""
+    now = _PREWARM_CLOCK()
+    with _PREWARM_LOCK:
+        if key in _PREWARM_INFLIGHT:
+            return False
+        last = _PREWARM_LAST.get(key)
+        if last is not None and (now - last) < PREWARM_COOLDOWN_S:
+            return False
+        _PREWARM_INFLIGHT.add(key)
+        return True
+
+
+def _finish_prewarm(key: tuple[str, str, str, int | None], succeeded: bool) -> None:
+    now = _PREWARM_CLOCK()
+    with _PREWARM_LOCK:
+        _PREWARM_INFLIGHT.discard(key)
+        if succeeded:
+            if len(_PREWARM_LAST) >= _PREWARM_MAX_ENTRIES:
+                _PREWARM_LAST.clear()
+            _PREWARM_LAST[key] = now
+
+
+def _rejects_min_p(detail: str) -> bool:
+    """True when a 400 body is the server refusing ``min_p``."""
+    low = (detail or "").lower()
+    if "min_p" not in low:
+        return False
+    return any(
+        w in low
+        for w in (
+            "unknown",
+            "unsupported",
+            "extra",
+            "forbidden",
+            "not permitted",
+            "unexpected",
+            "unrecognized",
+            "invalid",
+            "not allowed",
+            "additional properties",
+            "parameter",
+            "field",
+            "argument",
+        )
+    )
+
+
+def _rejects_slot_fields(detail: str) -> bool:
+    """True when a 400 body is the server refusing ``id_slot`` or ``cache_prompt``."""
+    low = (detail or "").lower()
+    return "id_slot" in low or "cache_prompt" in low
+
+
+def _rejects_response_format(detail: str) -> bool:
+    """True when a 400 body is a local server refusing ``response_format``."""
+    low = (detail or "").lower()
+    if not any(k in low for k in ("response_format", "json_object", "json_schema")):
+        return False
+    return any(
+        w in low
+        for w in (
+            "unknown",
+            "unsupported",
+            "extra",
+            "forbidden",
+            "not permitted",
+            "unexpected",
+            "unrecognized",
+            "invalid",
+            "not supported",
+            "does not support",
+            "cannot",
+            "grammar",
+            "schema",
+        )
+    )
+
+
+def _strip_slot_fields(body: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in body.items() if k not in ("id_slot", "cache_prompt")}
+
+
+def _downgrade_response_format(body: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Step down ``response_format`` on a local 400: ``json_schema`` ->
+    ``json_object``, ``json_object`` -> removed. Returns ``(new_body, removed)``."""
+    out = dict(body)
+    rf = out.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") == "json_schema":
+        out["response_format"] = {"type": "json_object"}
+        return out, False
+    out.pop("response_format", None)
+    return out, True
 
 
 def _wants_completion_tokens(detail: str) -> bool:
@@ -375,6 +534,7 @@ class OpenAIAdapter(LLMAdapter):
         provider_name: str | None = None,
         reply_budget: Any = None,
         complete_timeout_s: float | None = None,
+        slot_id: int | None = None,
     ) -> None:
         self.model = model
         self._api_key = api_key
@@ -397,6 +557,13 @@ class OpenAIAdapter(LLMAdapter):
             and not isinstance(complete_timeout_s, bool)
             and math.isfinite(float(complete_timeout_s))
             and float(complete_timeout_s) > 0
+            else None
+        )
+        #: Optional llama.cpp KV-cache slot pin (``id_slot`` + ``cache_prompt``),
+        #: strictly gated to llama.cpp-compatible local servers.
+        self._slot_id: int | None = (
+            slot_id
+            if isinstance(slot_id, int) and not isinstance(slot_id, bool) and slot_id >= 0
             else None
         )
         #: Chat-completions endpoint — defaults to OpenAI's hosted API, but can be
@@ -479,6 +646,278 @@ class OpenAIAdapter(LLMAdapter):
         if smaller is None:
             return None
         return {**body, field: smaller}
+
+    def _is_local_non_cloud(self) -> bool:
+        """True when this adapter targets a local-network non-cloud budgeted
+        endpoint (never hosted OpenAI, public custom URLs, Ollama ``:cloud``
+        models, or cloud aliases behind a local proxy)."""
+        if self._endpoint == _ENDPOINT or self._reply_budget is None:
+            return False
+        try:
+            from ...fleet.library import is_cloud_name
+            from .. import egress as _egress
+            from ..local import is_local_provider
+
+            if not is_local_provider(self.provider):
+                return False
+            if not _egress.private_host(self._endpoint):
+                return False
+            if is_cloud_name(self.model):
+                return False
+            if bool((self._reply_budget.facts(self.model) or {}).get("cloud")):
+                return False
+        except Exception:  # noqa: BLE001 — fail closed on unreadable facts
+            return False
+        return True
+
+    def _apply_sampling(
+        self, body: dict[str, Any], sampling: dict[str, Any] | None
+    ) -> bool:
+        """Merge optional sampling knobs into ``body`` without overriding
+        explicit caller keys. Strips ``min_p`` when targeting hosted OpenAI or
+        memoized unsupported. Returns True iff this call injected ``min_p``."""
+        if not isinstance(sampling, dict) or not sampling:
+            return False
+        injected_min_p = False
+        for k, raw_v in sampling.items():
+            if k not in _SAMPLING_KEYS or k in body:
+                continue
+            val = _finite_number(raw_v)
+            if val is None:
+                continue
+            if k == "min_p":
+                if (
+                    self._endpoint == _ENDPOINT
+                    or (self._endpoint, self.model) in _NO_MIN_P_MODELS
+                ):
+                    continue
+                body[k] = val
+                injected_min_p = True
+            else:
+                body[k] = val
+        return injected_min_p
+
+    def _is_local_server(self) -> bool:
+        """True when this adapter targets a local-network non-cloud model
+        server (budgeted or standalone), rejecting public URLs, hosted APIs,
+        and Ollama ``:cloud`` models."""
+        if self._endpoint == _ENDPOINT:
+            return False
+        if self._reply_budget is not None:
+            return self._is_local_non_cloud()
+        try:
+            from ...fleet.library import is_cloud_name
+            from .. import egress as _egress
+            from ..local import is_local_provider
+
+            return (
+                is_local_provider(self.provider)
+                and _egress.private_host(self._endpoint)
+                and not is_cloud_name(self.model)
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _supports_llamacpp_slot(self) -> bool:
+        """True when ``id_slot`` + ``cache_prompt`` may be sent to this server.
+
+        Strictly gated to this computer/network's own non-cloud servers that
+        are NOT Ollama, NOT paired-computer peers, and NOT known non-llama.cpp
+        engines (vLLM, oMLX, TensorFold, Strata, LM Studio, LiteLLM)."""
+        if not self._is_local_server():
+            return False
+        if "_native_endpoint" in self.__dict__:
+            return False
+        if str(self.provider or "").strip().lower() == "ollama":
+            return False
+        try:
+            from ...fleet.registry import may_pick_by_itself
+
+            if not may_pick_by_itself(self.provider):
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        node = getattr(self, "node", None)
+        if node is not None:
+            if getattr(node, "source", "") == "peer":
+                return False
+            if getattr(node, "kind", "") in _NON_LLAMACPP_SLOT_KINDS:
+                return False
+        if (self._endpoint, self.model) in _NO_SLOT_MODELS:
+            return False
+        return True
+
+    def _apply_slot_id(
+        self,
+        body: dict[str, Any],
+        slot_id: int | None,
+        *,
+        explicit_extra_keys: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Inject ``cache_prompt: True`` + ``id_slot`` when explicitly
+        requested on a llama.cpp-compatible local server. An explicit per-call
+        ``slot_id`` overrides the constructor default (unless ``id_slot`` was
+        explicitly passed in ``extra_body``). Returns True if ``id_slot`` or
+        ``cache_prompt`` is present in ``body`` so a 400 rejection can strip
+        and memoize."""
+        has_slot = "id_slot" in body or "cache_prompt" in body
+        has_call_slot = (
+            isinstance(slot_id, int) and not isinstance(slot_id, bool) and slot_id >= 0
+        )
+        eff_slot = slot_id if has_call_slot else self._slot_id
+        if eff_slot is None:
+            return has_slot
+        if not self._supports_llamacpp_slot():
+            return has_slot
+        body.setdefault("cache_prompt", True)
+        if has_call_slot and "id_slot" not in explicit_extra_keys:
+            body["id_slot"] = eff_slot
+        else:
+            body.setdefault("id_slot", eff_slot)
+        return True
+
+    def _can_prewarm(self, target_url: str) -> bool:
+        """Strictly fail-closed gate for :meth:`prewarm_prefix`.
+
+        Returns True ONLY for idle local-network non-cloud models owned by this
+        daemon (never hosted APIs, public URLs, Ollama ``:cloud``, paired
+        computers' shared servers, unverified LiteLLM proxies, or busy GPUs)."""
+        if not target_url or self._endpoint == _ENDPOINT:
+            return False
+        try:
+            from ...fleet.library import is_cloud_name
+            from ...fleet.registry import may_pick_by_itself
+            from .. import egress as _egress
+            from .. import own_work as _own_work
+            from ..local import is_local_provider
+
+            if not is_local_provider(self.provider):
+                return False
+            if not may_pick_by_itself(self.provider):
+                return False
+            node = getattr(self, "node", None)
+            if node is not None and getattr(node, "source", "") == "peer":
+                return False
+            is_litellm = node is not None and getattr(node, "kind", "") == "litellm"
+            if not _egress.private_host(target_url):
+                return False
+            if is_cloud_name(self.model):
+                return False
+            if self._reply_budget is not None:
+                facts = self._reply_budget.facts(self.model) or {}
+                if bool(facts.get("cloud")):
+                    return False
+                if is_litellm and facts.get("cloud") is not False:
+                    return False
+            elif is_litellm:
+                return False
+            if _own_work.own_calls(target_url) > 0 or _own_work.interactive_local_busy(target_url):
+                return False
+            return True
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+
+    async def prewarm_prefix(
+        self,
+        *,
+        system: str,
+        tools: list[dict[str, Any]] | None = None,
+        prefix_hash: str = "",
+        slot_id: int | None = None,
+    ) -> bool:
+        """Speculatively warm the server's KV cache for ``system`` + ``tools``.
+
+        Bounded, single-flight, idempotent (60 s cooldown per
+        ``(endpoint, model, prefix_hash, slot_id)``), strictly no-op returning
+        ``False`` for cloud/mock/non-local endpoints or while an active local
+        turn holds the GPU. Never raises."""
+        if not system and not tools:
+            return False
+        if not self._can_prewarm(self._endpoint):
+            return False
+        has_call_slot = (
+            isinstance(slot_id, int) and not isinstance(slot_id, bool) and slot_id >= 0
+        )
+        eff_slot = slot_id if has_call_slot else self._slot_id
+        key_slot = eff_slot if self._supports_llamacpp_slot() else None
+        key = (self._endpoint, self.model, _prewarm_hash(system, tools, prefix_hash), key_slot)
+        if not _claim_prewarm(key):
+            return False
+        succeeded = False
+        try:
+            # Re-check active GPU work after claiming single-flight.
+            if not self._can_prewarm(self._endpoint):
+                return False
+            key_val = await asyncio.to_thread(self._resolve_key)
+            headers: dict[str, str] = {"Content-Type": "application/json"}
+            if key_val:
+                headers["Authorization"] = f"Bearer {key_val}"
+            wire: list[dict[str, Any]] = []
+            if system:
+                wire.append({"role": "system", "content": system})
+            wire.append({"role": "user", "content": " "})
+            body: dict[str, Any] = {
+                "model": self.model,
+                self._token_limit_field(): 1,
+                "messages": wire,
+                "stream": False,
+            }
+            if tools:
+                body["tools"] = self._to_openai_tools(tools)
+            defaults = self._extra_body_defaults()
+            if defaults:
+                body.update(defaults)
+            injected_slot = self._apply_slot_id(body, eff_slot)
+            injected_ctk = self._apply_think_kw(body, False)
+            swapped_tokens = False
+            stripped_ctk = False
+            stripped_slot = False
+            status = 0
+            for _ in range(4):
+                resp = await asyncio.wait_for(
+                    self._client().post(self._endpoint, headers=headers, json=body),
+                    timeout=PREWARM_TIMEOUT_S,
+                )
+                status = getattr(resp, "status_code", 200)
+                if status != 400:
+                    break
+                detail_short = _error_detail(resp)
+                if (
+                    not swapped_tokens
+                    and _MAX_TOKENS_FIELD in body
+                    and _wants_completion_tokens(detail_short)
+                ):
+                    self._remember_completion_tokens()
+                    body = _swap_token_limit(body)
+                    swapped_tokens = True
+                    continue
+                if (
+                    not stripped_ctk
+                    and injected_ctk
+                    and _rejects_chat_template_kwargs(detail_short)
+                ):
+                    if self._should_memo_compat():
+                        _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
+                    body = _strip_enable_thinking(body)
+                    stripped_ctk = True
+                    continue
+                if (
+                    not stripped_slot
+                    and injected_slot
+                    and _rejects_slot_fields(detail_short)
+                ):
+                    if self._should_memo_compat():
+                        _NO_SLOT_MODELS.add((self._endpoint, self.model))
+                    body = _strip_slot_fields(body)
+                    stripped_slot = True
+                    continue
+                break
+            succeeded = 200 <= int(status or 0) < 300
+            return succeeded
+        except Exception:  # noqa: BLE001 — speculative warm-up never raises
+            return False
+        finally:
+            _finish_prewarm(key, succeeded)
 
     def _apply_think_kw(self, body: dict[str, Any], think: bool | str | None) -> bool:
         """Inject ``chat_template_kwargs: {"enable_thinking": <bool>}`` on
@@ -1072,11 +1511,14 @@ class OpenAIAdapter(LLMAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> LLMResponse:
         with self._own_work():
             return await self._complete_once(
                 system=system, messages=messages, tools=tools, response_format=response_format,
                 tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning, think=think,
+                sampling=sampling, slot_id=slot_id,
             )
 
     async def _complete_once(
@@ -1090,6 +1532,8 @@ class OpenAIAdapter(LLMAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> LLMResponse:
         # Resolve the credential off the loop — for an OAuth provider this may
         # trigger a blocking token refresh that must not stall the event loop.
@@ -1138,8 +1582,10 @@ class OpenAIAdapter(LLMAdapter):
         # guided_json/guided_grammar, llama.cpp grammar) and is applied last,
         # so it wins any key clash. Defaults (None) add NOTHING — the wire
         # payload stays byte-identical (pinned).
+        local_non_cloud = self._is_local_server()
         if response_format is not None:
-            body["response_format"] = response_format
+            if not (local_non_cloud and (self._endpoint, self.model) in _NO_RESPONSE_FORMAT_MODELS):
+                body["response_format"] = response_format
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
         defaults = self._extra_body_defaults()
@@ -1147,6 +1593,9 @@ class OpenAIAdapter(LLMAdapter):
             body.update(defaults)
         if extra_body:
             body.update(extra_body)
+        explicit_extra = frozenset(extra_body.keys()) if isinstance(extra_body, dict) else frozenset()
+        injected_min_p = self._apply_sampling(body, sampling)
+        injected_slot = self._apply_slot_id(body, slot_id, explicit_extra_keys=explicit_extra)
         # THE REASONING LEVEL (v1.263.0): the chat-completions spelling. Only
         # when the user picked one and this (endpoint, model) has not already
         # rejected it (matching _stream_once); a server that refuses it gets
@@ -1155,26 +1604,19 @@ class OpenAIAdapter(LLMAdapter):
             body[_REASONING_FIELD] = reasoning
         injected_ctk = self._apply_think_kw(body, think)
         complete_kw = self._complete_kw()
-        resp = await self._client().post(
-            self._endpoint,
-            headers=headers,
-            json=body,
-            **complete_kw,
-        )
-        # Fail LOUDLY on an HTTP error instead of parsing it into a blank success:
-        # a wrong key / bad model / rate-limit / expired token must raise so the
-        # router emits provider.failed + falls back (never a silent empty reply).
-        status = getattr(resp, "status_code", 200)
-        if (
-            status == 400
-            and _MAX_TOKENS_FIELD in body
-            and _wants_completion_tokens(_error_detail(resp))
-        ):
-            # The reasoning families (o-series/gpt-5…) refuse `max_tokens` and
-            # name the field they want. Swap it, remember it, retry ONCE — no
-            # model list to keep current.
-            self._remember_completion_tokens()
-            body = _swap_token_limit(body)
+        swapped_tokens = False
+        stripped_reasoning = False
+        stripped_ctk = False
+        stripped_min_p = False
+        stripped_slot = False
+        rf_retries = 0
+        budget_retried = False
+        resp: Any = None
+        status = 200
+        # Order-independent bounded 400 compatibility retry loop (mirrors
+        # _stream_once) so servers validating injected fields in any order
+        # recover cleanly without wasting retries or looping.
+        for _ in range(8):
             resp = await self._client().post(
                 self._endpoint,
                 headers=headers,
@@ -1182,58 +1624,78 @@ class OpenAIAdapter(LLMAdapter):
                 **complete_kw,
             )
             status = getattr(resp, "status_code", 200)
-        if (
-            status == 400
-            and _REASONING_FIELD in body
-            and _rejects_reasoning(_error_detail(resp))
-        ):
-            # A model that matched a reasoning family by NAME but takes no
-            # effort parameter (or an older gateway): remember and retry once.
-            if self._should_memo_compat():
-                _NO_REASONING_MODELS.add((self._endpoint, self.model))
-            body = {k: v for k, v in body.items() if k != _REASONING_FIELD}
-            resp = await self._client().post(
-                self._endpoint,
-                headers=headers,
-                json=body,
-                **complete_kw,
-            )
-            status = getattr(resp, "status_code", 200)
-        if (
-            status == 400
-            and injected_ctk
-            and _rejects_chat_template_kwargs(_error_detail(resp))
-        ):
-            # v1.795.0: server rejected `chat_template_kwargs` / `enable_thinking`
-            # — memoize and retry cleanly without our injected field.
-            if self._should_memo_compat():
-                _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
-            body = _strip_enable_thinking(body)
-            injected_ctk = False
-            resp = await self._client().post(
-                self._endpoint,
-                headers=headers,
-                json=body,
-                **complete_kw,
-            )
-            status = getattr(resp, "status_code", 200)
-        if status == 400:
-            # v1.387.0: an OpenAI-compatible server (vLLM, SGLang, TGI…)
-            # REFUSES a request whose budget plus prompt overflows the model's
-            # window ("This model's maximum context length is …"). Retry ONCE
-            # with the budget it says fits, and remember what it said.
-            smaller = self._budget_retry_body(
-                body, _error_detail(resp, _BUDGET_DETAIL_CHARS), raw_prompt
-            )
-            if smaller is not None:
-                body = smaller
-                resp = await self._client().post(
-                    self._endpoint,
-                    headers=headers,
-                    json=body,
-                    **complete_kw,
+            if status != 400:
+                break
+            detail_short = _error_detail(resp)
+            if (
+                not swapped_tokens
+                and _MAX_TOKENS_FIELD in body
+                and _wants_completion_tokens(detail_short)
+            ):
+                self._remember_completion_tokens()
+                body = _swap_token_limit(body)
+                swapped_tokens = True
+                continue
+            if (
+                not stripped_reasoning
+                and _REASONING_FIELD in body
+                and _rejects_reasoning(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_REASONING_MODELS.add((self._endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != _REASONING_FIELD}
+                stripped_reasoning = True
+                continue
+            if (
+                not stripped_ctk
+                and injected_ctk
+                and _rejects_chat_template_kwargs(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
+                body = _strip_enable_thinking(body)
+                stripped_ctk = True
+                continue
+            if (
+                not stripped_min_p
+                and injected_min_p
+                and _rejects_min_p(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_MIN_P_MODELS.add((self._endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != "min_p"}
+                stripped_min_p = True
+                continue
+            if (
+                not stripped_slot
+                and injected_slot
+                and _rejects_slot_fields(detail_short)
+            ):
+                if self._should_memo_compat():
+                    _NO_SLOT_MODELS.add((self._endpoint, self.model))
+                body = _strip_slot_fields(body)
+                stripped_slot = True
+                continue
+            if (
+                rf_retries < 2
+                and local_non_cloud
+                and "response_format" in body
+                and _rejects_response_format(detail_short)
+            ):
+                rf_retries += 1
+                body, removed = _downgrade_response_format(body)
+                if removed and self._should_memo_compat():
+                    _NO_RESPONSE_FORMAT_MODELS.add((self._endpoint, self.model))
+                continue
+            if not budget_retried:
+                smaller = self._budget_retry_body(
+                    body, _error_detail(resp, _BUDGET_DETAIL_CHARS), raw_prompt
                 )
-                status = getattr(resp, "status_code", 200)
+                if smaller is not None:
+                    body = smaller
+                    budget_retried = True
+                    continue
+            break
         if status >= 400:
             # Typed error (status + Retry-After) so the router fails over on a
             # transient 429/5xx and raises honestly on a permanent 4xx — never a
@@ -1296,6 +1758,8 @@ class OpenAIAdapter(LLMAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """:meth:`_stream_once`, held as this computer's own work while it
         runs (next leaps 42-a, D-42.1: :meth:`_own_work`)."""
@@ -1303,6 +1767,7 @@ class OpenAIAdapter(LLMAdapter):
             async with contextlib.aclosing(self._stream_once(
                 system=system, messages=messages, tools=tools, response_format=response_format,
                 tool_choice=tool_choice, extra_body=extra_body, reasoning=reasoning, think=think,
+                sampling=sampling, slot_id=slot_id,
             )) as frames:
                 async for frame in frames:
                     yield frame
@@ -1318,6 +1783,8 @@ class OpenAIAdapter(LLMAdapter):
         extra_body: dict | None = None,
         reasoning: str = "",
         think: bool | str | None = None,
+        sampling: dict[str, Any] | None = None,
+        slot_id: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Real token streaming for every backend this adapter serves.
 
@@ -1375,8 +1842,10 @@ class OpenAIAdapter(LLMAdapter):
         # server-specific keys (vLLM guided_json/guided_grammar, llama.cpp
         # grammar) and is applied last, so it wins any key clash. None adds
         # nothing (byte-identical wire payload, pinned).
+        local_non_cloud = self._is_local_server()
         if response_format is not None:
-            body["response_format"] = response_format
+            if not (local_non_cloud and (self._endpoint, self.model) in _NO_RESPONSE_FORMAT_MODELS):
+                body["response_format"] = response_format
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
         defaults = self._extra_body_defaults()
@@ -1384,6 +1853,9 @@ class OpenAIAdapter(LLMAdapter):
             body.update(defaults)
         if extra_body:
             body.update(extra_body)
+        explicit_extra = frozenset(extra_body.keys()) if isinstance(extra_body, dict) else frozenset()
+        injected_min_p = self._apply_sampling(body, sampling)
+        injected_slot = self._apply_slot_id(body, slot_id, explicit_extra_keys=explicit_extra)
         # THE REASONING LEVEL (v1.263.0) — same contract as complete().
         if reasoning and (self._endpoint, self.model) not in _NO_REASONING_MODELS:
             body[_REASONING_FIELD] = reasoning
@@ -1411,6 +1883,9 @@ class OpenAIAdapter(LLMAdapter):
         i = 0
         budget_retried = False  # v1.387.0: the budget retry happens ONCE
         ctk_retried = False  # v1.795.0: chat_template_kwargs strip happens ONCE
+        min_p_retried = False
+        slot_retried = False
+        rf_retries = 0
         while i < len(attempts):
             attempt_body = attempts[i]
             async with self._client().stream(
@@ -1424,10 +1899,11 @@ class OpenAIAdapter(LLMAdapter):
                     # transient 429/5xx and raises honestly on a permanent 4xx
                     # — never a blank reply.
                     await resp.aread()
+                    detail_short = _error_detail(resp)
                     if (
                         status == 400
                         and _MAX_TOKENS_FIELD in attempt_body
-                        and _wants_completion_tokens(_error_detail(resp))
+                        and _wants_completion_tokens(detail_short)
                     ):
                         self._remember_completion_tokens()
                         attempts[i + 1 :] = [
@@ -1438,7 +1914,7 @@ class OpenAIAdapter(LLMAdapter):
                         status == 400
                         and injected_ctk
                         and not ctk_retried
-                        and _rejects_chat_template_kwargs(_error_detail(resp))
+                        and _rejects_chat_template_kwargs(detail_short)
                     ):
                         if self._should_memo_compat():
                             _NO_CHAT_TEMPLATE_KWARGS_MODELS.add((self._endpoint, self.model))
@@ -1446,6 +1922,46 @@ class OpenAIAdapter(LLMAdapter):
                         attempts[i + 1 :] = [
                             _strip_enable_thinking(b)
                             for b in (attempt_body, *attempts[i + 1 :])
+                        ]
+                    elif (
+                        status == 400
+                        and injected_min_p
+                        and not min_p_retried
+                        and _rejects_min_p(detail_short)
+                    ):
+                        if self._should_memo_compat():
+                            _NO_MIN_P_MODELS.add((self._endpoint, self.model))
+                        min_p_retried = True
+                        attempts[i + 1 :] = [
+                            {k: v for k, v in b.items() if k != "min_p"}
+                            for b in (attempt_body, *attempts[i + 1 :])
+                        ]
+                    elif (
+                        status == 400
+                        and injected_slot
+                        and not slot_retried
+                        and _rejects_slot_fields(detail_short)
+                    ):
+                        if self._should_memo_compat():
+                            _NO_SLOT_MODELS.add((self._endpoint, self.model))
+                        slot_retried = True
+                        attempts[i + 1 :] = [
+                            _strip_slot_fields(b)
+                            for b in (attempt_body, *attempts[i + 1 :])
+                        ]
+                    elif (
+                        status == 400
+                        and local_non_cloud
+                        and "response_format" in attempt_body
+                        and rf_retries < 2
+                        and _rejects_response_format(detail_short)
+                    ):
+                        rf_retries += 1
+                        next_body, removed = _downgrade_response_format(attempt_body)
+                        if removed and self._should_memo_compat():
+                            _NO_RESPONSE_FORMAT_MODELS.add((self._endpoint, self.model))
+                        attempts[i + 1 :] = [next_body] + [
+                            _downgrade_response_format(b)[0] for b in attempts[i + 1 :]
                         ]
                     elif status == 400 and not budget_retried:
                         # v1.387.0 — the stream half of complete()'s retry:
@@ -1468,7 +1984,7 @@ class OpenAIAdapter(LLMAdapter):
                         i += 1
                         continue  # retry (swapped field / without stream_options)
                     raise provider_error_from_response(
-                        self.provider, resp, _error_detail(resp)
+                        self.provider, resp, detail_short
                     )
                 if i > 0 and self._endpoint != _ENDPOINT and self._should_memo_compat():
                     if "stream_options" not in attempt_body and "stream_options" in body:
