@@ -31,6 +31,7 @@ TOML authoring shape (matches SPEC §24's example flavour)::
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import json
 import re
@@ -1857,7 +1858,9 @@ class WorkflowEngine:
                     # Idea 09 (09-c): PARK on a "Wait until". Nothing is asked
                     # and nothing is delivered; ``workflows/waits`` carries it
                     # on. A cancel that lands first wins (compare-and-set).
-                    if await self._park_wait(run_id, workflow.name, ask, outputs):
+                    if await self._park_wait(
+                        run_id, workflow.name, ask, outputs, person_started=person_started
+                    ):
                         refreshed = await asyncio.to_thread(self._get_record, run_id)
                         return refreshed if refreshed is not None else record
                     final_status = "cancelled"
@@ -2285,7 +2288,13 @@ class WorkflowEngine:
     # ------------------------------------------------------------------ #
 
     async def _park_wait(
-        self, run_id: str, workflow_name: str, park: "_WaitPark", outputs: dict
+        self,
+        run_id: str,
+        workflow_name: str,
+        park: "_WaitPark",
+        outputs: dict,
+        *,
+        person_started: bool = False,
     ) -> bool:
         """Park the run on its "Wait until": the step reads "Waiting until
         ...", the run ``models.WAITING_UNTIL`` with the wait's plan in
@@ -2304,9 +2313,10 @@ class WorkflowEngine:
             "line": park.question,
             **({"at": park.at} if park.at else {}),
         }
+        waiting_s = dumps(waiting)
         seq = next(_WRITE_SEQ)
         parked = await asyncio.to_thread(
-            self._park_cas, run_id, seq, WAITING_UNTIL, dumps(dict(outputs)), dumps(waiting)
+            self._park_cas, run_id, seq, WAITING_UNTIL, dumps(dict(outputs)), waiting_s
         )
         if not parked:
             return False
@@ -2318,7 +2328,20 @@ class WorkflowEngine:
         keeper = getattr(self.platform, "wait_keeper", None)
         if keeper is not None:
             try:
-                keeper.note_parked(run_id)
+                note_parked = keeper.note_parked
+                params = inspect.signature(note_parked).parameters
+                if "waiting" in params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                ):
+                    note_parked(
+                        run_id,
+                        waiting=json.loads(waiting_s),
+                        outputs=dict(outputs),
+                        person=person_started,
+                    )
+                else:
+                    # Backwards-compatible fallback for 1-arg test doubles.
+                    note_parked(run_id)
             except Exception:  # noqa: BLE001 — the keeper's boot pass finds it anyway
                 log.warning("workflow run %s: the wait keeper was not told", run_id, exc_info=True)
         return True

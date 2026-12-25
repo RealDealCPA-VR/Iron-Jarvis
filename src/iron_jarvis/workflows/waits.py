@@ -1292,25 +1292,63 @@ class WaitKeeper:
         self._kick()
         return len(rows)
 
-    def note_parked(self, run_id: str) -> None:
-        """The engine parked *run_id* (any thread: a schedule's fire runs on
-        its own loop). Armed on the keeper's loop."""
-        loop = self._loop
-        if loop is None or self._stopped:
+    def _arm_and_kick(self, row: dict) -> None:
+        if self._stopped:
             return
+        self._arm_row(row)
+        self._kick()
+
+    def _schedule_arm_run(self, run_id: str) -> None:
+        if self._stopped:
+            return
+        fut = asyncio.ensure_future(self.arm_run(run_id))
+        self._jobs.add(fut)
+        fut.add_done_callback(self._jobs.discard)
+
+    def note_parked(
+        self,
+        run_id: str,
+        *,
+        waiting: "dict | None" = None,
+        outputs: "dict | None" = None,
+        person: "bool | None" = None,
+    ) -> None:
+        """The engine parked *run_id* (any thread: a schedule's fire runs on
+        its own loop). Armed on the keeper's loop — synchronously when the
+        caller already holds the parked plan and runs on the keeper's loop,
+        avoiding a post-park DB re-read and arming race."""
+        loop = self._loop
+        if loop is None or self._stopped or loop.is_closed():
+            return
+        row = (
+            {
+                "id": run_id,
+                "waiting": dict(waiting),
+                "outputs": dict(outputs or {}),
+                "person": bool(person),
+            }
+            if waiting is not None
+            else None
+        )
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
         if running is loop:
-            fut = asyncio.ensure_future(self.arm_run(run_id))
-            self._jobs.add(fut)
-            fut.add_done_callback(self._jobs.discard)
+            if row is not None:
+                self._arm_and_kick(row)
+                return
+            self._schedule_arm_run(run_id)
         else:
-            asyncio.run_coroutine_threadsafe(self.arm_run(run_id), loop)
+            if row is not None:
+                loop.call_soon_threadsafe(self._arm_and_kick, row)
+            else:
+                loop.call_soon_threadsafe(self._schedule_arm_run, run_id)
 
     async def arm_run(self, run_id: str) -> bool:
         rows = await asyncio.to_thread(_waiting_rows, self.platform.engine, [run_id])
+        if self._stopped:
+            return False
         for row in rows:
             self._arm_row(row)
         self._kick()

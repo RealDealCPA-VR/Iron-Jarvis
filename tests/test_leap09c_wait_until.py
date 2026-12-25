@@ -1180,8 +1180,9 @@ def test_a_scheduled_workflow_that_waits_reads_waiting_then_its_end(tmp_path, cl
         ), body
         assert _schedule_messages(mock, before, "later") == [], "a wait is quiet"
         assert note.calls == []
-        clock[0] = T0 + timedelta(minutes=31)
         keeper = platform.wait_keeper
+        assert len(keeper.armed()) == 1, "a parked scheduled wait is armed before run returns"
+        clock[0] = T0 + timedelta(minutes=31)
         moved = _on_app_loop(platform, keeper.tick())
         assert len(moved) == 1
         _on_app_loop(platform, keeper.settle())
@@ -1195,6 +1196,97 @@ def test_a_scheduled_workflow_that_waits_reads_waiting_then_its_end(tmp_path, cl
             _on_app_loop(platform, asyncio.sleep(0.01))
         assert got.last_status == ro.STATUS_OK, got.last_detail
         assert got.last_detail == "Your workflow “wait-then-note” finished after its wait."
+
+
+def test_parking_arms_the_wait_keeper_and_hub_synchronously_without_db_reread(tmp_path, clock, monkeypatch):
+    """A run that parks on a Wait until is armed in WaitKeeper and subscribed on
+    StartHub BEFORE run() / POST /schedules/{name}/run returns — without firing
+    an unawaited background DB re-read that could race tick() or an immediate
+    signal. Also checks 1-arg duck-typed keeper doubles."""
+    with _app(tmp_path) as client:
+        platform = client.app.state.platform
+        note = Note()
+        platform.registry.register(note)
+        _listen(platform)
+        hub = StartHub(None)
+        platform.start_hub = hub
+        keeper = platform.wait_keeper
+        _on_app_loop(platform, keeper.settle())  # finish boot arm_all()
+
+        real_arm_run = keeper.arm_run
+
+        async def fail_on_arm_run(run_id: str) -> bool:
+            raise AssertionError(f"direct park arming must not call arm_run({run_id!r})")
+
+        monkeypatch.setattr(keeper, "arm_run", fail_on_arm_run)
+
+        # 1. Scheduled time wait: armed before POST /schedules/{name}/run returns.
+        wf = _wf({"time": {"after_minutes": 30}})
+        wf["name"] = "sync-arm-wf"
+        assert client.post("/workflows", json=wf).status_code < 300
+        r = client.post(
+            "/schedules",
+            json={
+                "name": "sync-arm",
+                "cron": "0 3 * * *",
+                "kind": "workflow",
+                "payload": {"workflow": "sync-arm-wf"},
+            },
+        )
+        assert r.status_code == 200, r.text
+        body = client.post("/schedules/sync-arm/run").json()
+        assert body["last_status"] == "waiting", body
+        assert len(keeper.armed()) == 1
+
+        clock[0] = T0 + timedelta(minutes=31)
+        moved = _on_app_loop(platform, keeper.tick())
+        assert len(moved) == 1
+        _on_app_loop(platform, keeper.settle())
+        assert len(note.calls) == 1
+
+        # 2. Start wait: armed + StartHub subscribed immediately, zero settle(),
+        #    so an immediate hub signal resumes the run without missing it.
+        rec = _on_app_loop(
+            platform,
+            WorkflowEngine(platform).run(
+                load_workflow(_wf({"start": {"kind": "email", "match": "invoice"}}))
+            ),
+        )
+        assert rec.status == WAITING_UNTIL
+        assert rec.id in keeper.armed()
+        assert [k for k, _fn in hub._waiters] == ["email"]
+        _on_app_loop(
+            platform,
+            hub.signal("email", fields={"sender": "a@example.test", "subject": "Invoice 7", "body": "ok"}),
+        )
+        _on_app_loop(platform, keeper.settle())
+        assert _row(platform, rec.id).status == "completed"
+        assert len(note.calls) == 2
+        assert keeper.armed() == []
+
+        # 3. Backwards-compatible fallback for a 1-arg duck-typed keeper double.
+        seen_ids: list[str] = []
+
+        class _OneArgKeeper:
+            def note_parked(self, run_id: str) -> None:
+                seen_ids.append(run_id)
+
+        platform.wait_keeper = _OneArgKeeper()
+        try:
+            rec2 = asyncio.run_coroutine_threadsafe(
+                WorkflowEngine(platform).run(load_workflow(_wf({"time": {"after_minutes": 30}}))),
+                keeper._loop,
+            ).result(20.0)
+            assert rec2.status == WAITING_UNTIL
+            assert seen_ids == [rec2.id]
+        finally:
+            platform.wait_keeper = keeper
+
+        # 4. Cross-thread 1-arg note_parked tracks its arm_run task in _jobs so settle() waits.
+        monkeypatch.setattr(keeper, "arm_run", real_arm_run)
+        keeper.note_parked(rec2.id)
+        _on_app_loop(platform, keeper.settle())
+        assert rec2.id in keeper.armed()
 
 
 def test_a_waiting_run_ends_nothing_for_a_rule_and_no_reader_keeps_its_own_live_list():
