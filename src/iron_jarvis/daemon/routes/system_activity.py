@@ -123,11 +123,13 @@ def _paired_flag(runtime, browser_flag) -> bool:
         type(store).__name__ == "PairingStore"
         and "paired" not in getattr(store, "__dict__", {})
     )
+    gen = 0
     if use_cache:
         _ensure_pairing_listener()
-        gen = _PAIRING_GEN
         now = time.monotonic()
-        cached = _PAIRED_CACHE.get(store)
+        with _PAIRING_GEN_LOCK:
+            gen = _PAIRING_GEN
+            cached = _PAIRED_CACHE.get(store)
         if (
             cached is not None
             and cached[0] == gen
@@ -140,7 +142,11 @@ def _paired_flag(runtime, browser_flag) -> bool:
         return False
     if use_cache:
         try:
-            _PAIRED_CACHE[store] = (_PAIRING_GEN, time.monotonic(), val)
+            with _PAIRING_GEN_LOCK:
+                # Store the PRE-query generation so a concurrent commit during
+                # store.paired() forces the next reader to refresh instead of
+                # poisoning the cache with a stale value under the new gen.
+                _PAIRED_CACHE[store] = (gen, time.monotonic(), val)
         except TypeError:  # non-weakrefable double
             pass
     return val

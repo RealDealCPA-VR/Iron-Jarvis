@@ -103,11 +103,26 @@ def _close_calendar_http_client() -> None:
 atexit.register(_close_calendar_http_client)
 
 
+_URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+", re.IGNORECASE)
+
+
 def _sanitize_error(exc: BaseException, secret_url: str) -> str:
-    """Return a diagnostic message that NEVER leaks the secret ICS URL."""
+    """Return a diagnostic message that NEVER leaks the secret ICS URL,
+    normalized URLs (lowercase host / stripped :443), or redirected URLs."""
+    from urllib.parse import urlsplit
+
     msg = f"{type(exc).__name__}: {exc}"
     if secret_url:
         msg = msg.replace(secret_url, "<calendar-url>")
+        try:
+            parts = urlsplit(secret_url)
+            if parts.path and len(parts.path) > 1:
+                msg = msg.replace(parts.path, "/<redacted>")
+            if parts.query:
+                msg = msg.replace(parts.query, "<redacted>")
+        except Exception:  # noqa: BLE001
+            pass
+    msg = _URL_RE.sub("<calendar-url>", msg)
     return msg[:300]
 
 
@@ -149,16 +164,17 @@ class CalendarPoller:
             return False
         return bool(self.platform.secrets.get(ICS_SECRET_KEY))
 
-    def _fetch_due_sync(self) -> list[tuple[str, dict[str, Any], datetime]]:
+    def _fetch_due_sync(self) -> list[tuple[str, dict[str, Any], datetime]] | None:
         """DC-P0-6 + DC-P1-1: run secret lookup, conditional HTTP fetch, ICS
         parse, and RRULE expansion together on the worker thread so none of it
-        blocks the asyncio event loop. Raises sanitized errors (never leaking
-        the secret ICS URL) so ``_poll_once_checked`` reports loop health."""
+        blocks the asyncio event loop. Returns ``None`` when disabled (so
+        ``_poll_once_checked`` skips pruning), or a list (possibly empty) when
+        enabled. Raises sanitized errors (never leaking the secret ICS URL)."""
         if not bool(getattr(self.platform.config, "calendar_trigger_enabled", False)):
-            return []
+            return None
         url = self.platform.secrets.get(ICS_SECRET_KEY)
         if not url:
-            return []
+            return None
         events = self._fetch_and_parse_events(url)
         if not events:
             return []
@@ -234,6 +250,9 @@ class CalendarPoller:
 
         text = bytes(buf).decode("utf-8", "replace")
         if not text:
+            self._etag = etag
+            self._last_modified = last_mod
+            self._cached_events = []
             return []
         try:
             events = _parse_vevents(text)
@@ -251,6 +270,8 @@ class CalendarPoller:
         errors so ``_calendar_loop`` reports real health to ``_tick("calendar")``
         instead of false-green ``ok``."""
         due = await asyncio.to_thread(self._fetch_due_sync)
+        if due is None:
+            return []
         results: list[dict[str, Any]] = []
         for key, ev, start in due:
             uid = ev.get("uid")
@@ -286,8 +307,7 @@ class CalendarPoller:
                 }
             )
 
-        if due or self._cached_events is not None:
-            await asyncio.to_thread(self._prune)  # v1.505.0: a delete, off the loop
+        await asyncio.to_thread(self._prune)  # v1.505.0: a delete, off the loop
         return results
 
     async def poll_once(self) -> list[dict[str, Any]]:

@@ -52,57 +52,110 @@ def _pruned_dir_names() -> frozenset[str]:
     return frozenset(os.path.normcase(d) for d in _PRUNED_DIRS)
 
 
+def _is_link_or_junction(path: str) -> bool:
+    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions."""
+    if os.path.islink(path):
+        return True
+    isj = getattr(os.path, "isjunction", None)
+    if isj is not None:
+        try:
+            if isj(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+        if getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _match_segments(rel_parts: tuple[str, ...], pat_parts: tuple[str, ...]) -> bool:
+    """Match *rel_parts* against *pat_parts* with ``Path.glob`` segment semantics:
+    ``*`` / ``?`` / ``[...]`` match within ONE path segment (never crossing ``/``),
+    while a standalone ``**`` segment matches 0 or more path segments."""
+    n = len(rel_parts)
+    m = len(pat_parts)
+    # Small DP over segment indices (paths are shallow, typically <= 12 segments).
+    dp = [False] * (m + 1)
+    dp[m] = True
+    for j in range(m - 1, -1, -1):
+        if pat_parts[j] == "**":
+            dp[j] = dp[j + 1]
+    for i in range(n - 1, -1, -1):
+        nxt = [False] * (m + 1)
+        seg = rel_parts[i]
+        for j in range(m - 1, -1, -1):
+            p = pat_parts[j]
+            if p == "**":
+                # Match 0 segments (nxt[j + 1]) OR consume seg (dp[j]).
+                nxt[j] = nxt[j + 1] or dp[j]
+            elif fnmatch.fnmatch(seg, p):
+                nxt[j] = dp[j + 1]
+        dp = nxt
+    return dp[0]
+
+
+def _split_glob_path(path: str) -> tuple[Path, str] | None:
+    """Split a glob path like ``/dir/sub/**/*.py`` into ``(base_dir, rel_pattern)``
+    at the first segment containing a glob metacharacter."""
+    expanded = os.path.expanduser(path)
+    parts = Path(expanded).parts
+    if not parts:
+        return None
+    first_glob = next(
+        (i for i, part in enumerate(parts) if any(ch in part for ch in _GLOB_CHARS)),
+        None,
+    )
+    if first_glob is None:
+        return None
+    base = Path(".") if first_glob == 0 else Path(*parts[:first_glob])
+    rel_pat = "/".join(parts[first_glob:])
+    return base, rel_pat
+
+
 def _walk_pruned_glob(base: Path, pattern: str):
     """Yield files under ``base`` matching recursive ``pattern`` while pruning
-    heavy directories (``.git``, ``node_modules``, etc.) in place."""
-    norm_pat = pattern.replace("\\", "/")
-    # Support patterns like "**/*.md", "sub/**/*.py", "**"
-    pruned = _pruned_dir_names()
-    # Pre-validate pattern syntax with Path.glob semantics (raises ValueError on
-    # absolute/empty patterns just like Path.glob does).
-    if not pattern or os.path.isabs(pattern):
+    heavy directories (``.git``, ``node_modules``, etc.) and symlinks/junctions
+    in place, preserving ``Path.glob`` segment-matching semantics."""
+    if not pattern or os.path.isabs(pattern) or Path(pattern).is_absolute():
         raise ValueError(f"Unacceptable pattern: {pattern!r}")
+    norm_pat = pattern.replace("\\", "/")
+    if norm_pat.endswith("/"):
+        return  # directory-only pattern matches no regular files
+    pat_parts = tuple(p for p in norm_pat.split("/") if p and p != ".")
+    if not pat_parts:
+        return
+    pruned = _pruned_dir_names()
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         dirnames[:] = [
             d
             for d in dirnames
             if os.path.normcase(d) not in pruned
-            and not os.path.islink(os.path.join(dirpath, d))
-            and not getattr(os.path, "isjunction", lambda _p: False)(os.path.join(dirpath, d))
+            and not _is_link_or_junction(os.path.join(dirpath, d))
         ]
         rel_dir = os.path.relpath(dirpath, base).replace("\\", "/")
+        dir_parts = () if rel_dir == "." else tuple(rel_dir.split("/"))
         for fname in filenames:
-            rel_posix = fname if rel_dir == "." else f"{rel_dir}/{fname}"
-            # Match both standard PurePosixPath.match-style and "**/" prefix
-            # (fnmatch alone doesn't match "**/*.md" against top-level "a.md").
-            matched = fnmatch.fnmatch(rel_posix, norm_pat)
-            if not matched and norm_pat.startswith("**/"):
-                matched = fnmatch.fnmatch(rel_posix, norm_pat[3:])
-            if not matched and "/**/" in norm_pat:
-                matched = fnmatch.fnmatch(rel_posix, norm_pat.replace("/**/", "/"))
-            if matched:
+            if _match_segments((*dir_parts, fname), pat_parts):
                 yield Path(dirpath) / fname
 
 
 def validate_watch_spec(path: str, pattern: str | None = None) -> None:
-    """DC-P2-1: validate a file-sentinel watch spec in O(1) without scanning
-    up to 5,000 files at add()/update() time. Mirrors ``default_scanner``'s
-    error conditions (``FileNotFoundError`` for missing root, ``ValueError`` /
-    ``NotImplementedError`` for invalid glob pattern)."""
+    """DC-P2-1: validate a file-sentinel watch spec in pure O(1) without
+    enumerating ``base`` or descending into subdirectories. Mirrors
+    ``default_scanner``'s error conditions (``FileNotFoundError`` for missing
+    root, ``ValueError`` for non-relative pattern)."""
     if not path:
         return
     base = Path(path).expanduser()
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
     if pattern:
-        if os.path.isabs(pattern):
+        if os.path.isabs(pattern) or Path(pattern).is_absolute():
             raise ValueError(f"Non-relative pattern {pattern!r}")
-        # Trigger pathlib's own pattern validation without enumerating the tree.
-        it = base.glob(pattern)
-        next(it, None)
-    elif any(ch in path for ch in _GLOB_CHARS):
-        it = _glob.iglob(os.path.expanduser(path), recursive=True)
-        next(it, None)
 
 
 def stat_scanner(path: str, pattern: str | None = None) -> dict[str, list[float]]:
@@ -164,7 +217,14 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
         else:
             matches = base.glob(pattern)
     elif any(ch in path for ch in _GLOB_CHARS):
-        matches = (Path(p) for p in _glob.glob(os.path.expanduser(path), recursive=True))
+        if "**" in path:
+            split = _split_glob_path(path)
+            if split is not None and split[0].is_dir():
+                matches = _walk_pruned_glob(split[0], split[1])
+            else:
+                matches = []
+        else:
+            matches = (Path(p) for p in _glob.glob(os.path.expanduser(path), recursive=True))
     elif base.is_dir():
         matches = base.iterdir()
     elif base.is_file():

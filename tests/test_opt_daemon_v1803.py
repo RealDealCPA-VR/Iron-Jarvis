@@ -335,7 +335,8 @@ def test_dc_p0_3_workflow_runs_slim_omits_json_blobs_in_sql(tmp_path):
     route_slim_sqls = [s for s in slim_sqls if "order by workflowrunrecord.started_at" in s]
     assert route_slim_sqls, f"expected route SELECT against workflowrunrecord, saw: {slim_sqls}"
     assert not any("steps_json" in s or "outputs_json" in s for s in route_slim_sqls), route_slim_sqls
-    assert "steps" not in slim_row and "outputs" not in slim_row
+    assert "steps_json" not in slim_row and "outputs_json" not in slim_row
+    assert "steps_json" in full_row and "outputs_json" in full_row
     for k, v in slim_row.items():
         assert full_row[k] == v, f"mismatch on key {k}: {v!r} vs {full_row[k]!r}"
 
@@ -567,6 +568,27 @@ def test_dc_p0_5_create_backup_prunes_excluded_trees_and_junctions(tmp_path, mon
 
     monkeypatch.setattr(os, "walk", _spy_walk)
 
+    # Also verify a symlink inside workspaces/session_abc pointing into an
+    # excluded directory (artifacts/vid/big.mp4) is skipped by create_backup.
+    escape_link = home / "workspaces" / "session_abc" / "escape_to_artifact.bin"
+    real_is_symlink = Path.is_symlink
+    real_resolve = Path.resolve
+    escape_link.write_text("placeholder", encoding="utf-8")
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: self.name == "escape_to_artifact.bin" or real_is_symlink(self),
+    )
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda self, strict=False: (
+            real_resolve(home / "artifacts" / "vid" / "big.mp4", strict=False)
+            if self.name == "escape_to_artifact.bin"
+            else real_resolve(self, strict=strict)
+        ),
+    )
+
     out_arc = home / "self_backup.tar.gz"
     written_path, count = create_backup(home, out_arc)
     assert written_path == out_arc and out_arc.is_file() and count >= 3
@@ -584,6 +606,7 @@ def test_dc_p0_5_create_backup_prunes_excluded_trees_and_junctions(tmp_path, mon
     assert "home/workspaces/session_abc/keep.txt" in names
     assert "home/terminals.json" in names
     assert "home/self_backup.tar.gz" not in names
+    assert "home/workspaces/session_abc/escape_to_artifact.bin" not in names
     assert not any("junction_dir" in n or ".git" in n or "node_modules" in n for n in names)
 
 
@@ -858,12 +881,15 @@ async def test_dc_p1_1_calendar_etag_304_still_fires_and_checked_poll_sanitizes_
             "END:VEVENT\r\n"
             "END:VCALENDAR\r\n"
         )
-        secret_url = "https://calendar.example.test/private-cal-feed-opaque-99/basic.ics"
+        # Mixed-case host + explicit :443 port (httpx normalizes URLs, so naive
+        # exact-string replace would leak the secret path verbatim).
+        secret_url = "https://Calendar.Example.Test:443/private-cal-feed-opaque-99/basic.ics"
         fetch_calls: list[dict[str, Any]] = []
         fired: list[tuple[str, dict[str, Any]]] = []
         loop_tid = threading.get_ident()
         fetch_tids: list[int] = []
         fail_mode = [False]
+        empty_200_mode = [False]
 
         def _handler(request: httpx.Request) -> httpx.Response:
             fetch_tids.append(threading.get_ident())
@@ -871,6 +897,8 @@ async def test_dc_p1_1_calendar_etag_304_still_fires_and_checked_poll_sanitizes_
             fetch_calls.append({"url": str(request.url), "etag": inm})
             if fail_mode[0]:
                 raise httpx.ConnectError(f"GET {request.url} failed with 503")
+            if empty_200_mode[0]:
+                return httpx.Response(200, content=b"", headers={"ETag": '"etag-empty"'})
             if inm == '"etag-v1"':
                 return httpx.Response(304, headers={"ETag": '"etag-v1"'})
             return httpx.Response(
@@ -916,13 +944,36 @@ async def test_dc_p1_1_calendar_etag_304_still_fires_and_checked_poll_sanitizes_
             assert fetch_calls[1]["etag"] == '"etag-v1"'
             assert len(fired) == 1 and fired[0][1]["title"] == "Design Sync"
 
-            # Checked poll raises sanitized RuntimeError (NEVER leaks secret URL),
-            # while poll_once() remains never-raising.
+            # Empty 200 OK MUST overwrite cached events (never leave stale cache).
+            empty_200_mode[0] = True
+            assert await poller._poll_once_checked() == []
+            assert poller._cached_events == []
+            assert poller._etag == '"etag-empty"'
+            empty_200_mode[0] = False
+
+            # Checked poll raises sanitized RuntimeError (NEVER leaks normalized
+            # host or secret path even with mixed-case + :443), while poll_once()
+            # remains never-raising.
             fail_mode[0] = True
             with pytest.raises(RuntimeError) as excinfo:
                 await poller._poll_once_checked()
-            assert "private-cal-feed-opaque-99" not in str(excinfo.value)
+            err_msg = str(excinfo.value)
+            assert "private-cal-feed-opaque-99" not in err_msg, err_msg
+            assert "calendar.example.test" not in err_msg.lower(), err_msg
             assert await poller.poll_once() == []
+
+            # Enabled injected http_get returning 0 due events MUST still run _prune().
+            prune_calls = [0]
+            injected = CalendarPoller(
+                platform_cal,
+                reflex_cal,
+                eng,
+                http_get=lambda _u: "",
+                clock=lambda: now_box[0],
+            )
+            monkeypatch.setattr(injected, "_prune", lambda: prune_calls.__setitem__(0, prune_calls[0] + 1))
+            assert await injected._poll_once_checked() == []
+            assert prune_calls[0] == 1
 
             # Verify _calendar_loop in daemon/app.py wires _poll_once_checked.
             app_src = Path(app_mod.__file__).read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -1125,6 +1176,43 @@ def test_dc_p1_3_etagged_json_fidelity_and_teams_etag_and_health_cache_and_syste
             assert r3.status_code == 200
             assert r3.json()["active_project"]["name"] == "Beta"
 
+            # Real HTTP PATCH (rename), archive (status="archived"), re-activate,
+            # and DELETE /projects/{id} all invalidate /health active_project!
+            rp_rename = client.patch("/projects/proj_h1", json={"name": "Gamma"})
+            assert rp_rename.status_code == 200
+            assert client.get("/health").json()["active_project"]["name"] == "Gamma"
+
+            rp_arch = client.patch("/projects/proj_h1", json={"status": "archived"})
+            assert rp_arch.status_code == 200
+            assert client.get("/health").json()["active_project"] is None
+
+            assert client.patch("/projects/proj_h1", json={"status": "active"}).status_code == 200
+            assert client.post("/projects/proj_h1/activate").status_code == 200
+            assert client.get("/health").json()["active_project"]["name"] == "Gamma"
+
+            assert client.delete("/projects/proj_h1").status_code == 200
+            assert client.get("/health").json()["active_project"] is None
+
+            # PairingStore pre-query generation snapshot: if _PAIRING_GEN bumps
+            # DURING store.paired(), the stale False result MUST NOT be stored
+            # under the new generation (next reader must refresh to True).
+            class PairingStore:
+                def __init__(self):
+                    self.calls = 0
+
+                def paired(self):
+                    self.calls += 1
+                    if self.calls == 1:
+                        system_activity._bump_pairing_gen()
+                        return False
+                    return True
+
+            fake_store = PairingStore()
+            rt = SimpleNamespace(pairing=fake_store)
+            assert system_activity._paired_flag(rt, lambda _r, _f: False) is False
+            assert system_activity._paired_flag(rt, lambda _r, _f: False) is True
+            assert fake_store.calls == 2
+
             # 3) /ui/system-map batches its 6 core aggregate tables down to 1-2 queries each
             #    (down from ~33+ separate COUNT/SUM scans across these 6 tables)
             sqls.clear()
@@ -1273,13 +1361,18 @@ def test_dc_p2_1_sentinels_unchanged_skip_o1_config_and_pruned_glob(tmp_path, mo
         watch_dir = tmp_path / "inbox"
         watch_dir.mkdir()
         (watch_dir / "note.txt").write_text("hi", encoding="utf-8")
+        (watch_dir / "sub").mkdir()
+        (watch_dir / "sub" / "b.py").write_text("x=1", encoding="utf-8")
+        (watch_dir / "sub" / "nested" / "deep").mkdir(parents=True)
+        (watch_dir / "sub" / "nested" / "deep" / "a.py").write_text("x=2", encoding="utf-8")
         # Heavy ignored dirs under watch_dir
         (watch_dir / ".git" / "objects").mkdir(parents=True)
         (watch_dir / ".git" / "objects" / "a").write_text("x", encoding="utf-8")
         (watch_dir / "node_modules" / "pkg").mkdir(parents=True)
         (watch_dir / "node_modules" / "pkg" / "index.js").write_text("x", encoding="utf-8")
 
-        # 1) default_scanner with **/* prunes .git and node_modules
+        # 1) default_scanner prunes .git and node_modules in BOTH forms:
+        #    (a) path + pattern="**/*", and (b) path=f"{watch_dir}/**/*" (pattern=None).
         visited: list[str] = []
         real_walk = os.walk
 
@@ -1289,13 +1382,42 @@ def test_dc_p2_1_sentinels_unchanged_skip_o1_config_and_pruned_glob(tmp_path, mo
                 yield dp, dn, fn
 
         monkeypatch.setattr(os, "walk", _spy_walk)
-        snap = default_scanner(f"{watch_dir}/**/*")
-        assert any(k.endswith("note.txt") for k in snap)
-        assert not any(".git" in d or "node_modules" in d for d in visited), visited
+        for scan_path, scan_pat in (
+            (str(watch_dir), "**/*"),
+            (f"{watch_dir}/**/*", None),
+        ):
+            visited.clear()
+            snap = default_scanner(scan_path, scan_pat)
+            assert visited, f"expected _walk_pruned_glob to call os.walk for {(scan_path, scan_pat)}"
+            assert any(k.endswith("note.txt") for k in snap)
+            assert not any(".git" in d or "node_modules" in d for d in visited), visited
+            assert not any(".git" in k or "node_modules" in k for k in snap), snap
         monkeypatch.setattr(os, "walk", real_walk)
 
-        # 2) _check_config uses O(1) validate_watch_spec without calling default_scanner
-        assert validate_watch_spec(f"{watch_dir}/*.txt") is None
+        # Path.glob segment parity: "**/sub/*.py" must match sub/b.py ONLY
+        # (never cross '/' into sub/nested/deep/a.py!).
+        expected_sub_py = {str(p) for p in watch_dir.glob("**/sub/*.py") if p.is_file()}
+        actual_sub_py = set(default_scanner(str(watch_dir), "**/sub/*.py").keys())
+        assert actual_sub_py == expected_sub_py
+        assert any(k.endswith("b.py") for k in actual_sub_py)
+        assert not any(k.endswith("a.py") for k in actual_sub_py)
+
+        # 2) validate_watch_spec is pure O(1): never calls os.scandir on subdirs
+        #    even when pattern matches 0 files!
+        scandir_calls: list[str] = []
+        real_scandir = os.scandir
+
+        def _spy_scandir(p="."):
+            scandir_calls.append(str(p))
+            return real_scandir(p)
+
+        monkeypatch.setattr(os, "scandir", _spy_scandir)
+        assert validate_watch_spec(str(watch_dir), "**/*.nevermatches") is None
+        assert validate_watch_spec(f"{watch_dir}/**/*.nevermatches") is None
+        assert scandir_calls == [], f"validate_watch_spec scanned filesystem: {scandir_calls}"
+        monkeypatch.setattr(os, "scandir", real_scandir)
+
+        # _check_config uses O(1) validate_watch_spec without calling default_scanner
         svc = SentinelService(eng)
         scanner_called = [False]
         monkeypatch.setattr(

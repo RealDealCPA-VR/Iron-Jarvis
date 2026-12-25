@@ -254,6 +254,7 @@ def create_backup(
     # Pre-resolve fixed paths ONCE outside the walk (DC-P0-5) instead of
     # calling Win32 resolve() on every file in excluded trees.
     home_resolved = home.resolve()
+    workspaces_resolved = (home / "workspaces").resolve()
     out_resolved = out_path.resolve()
     tmp_out = out_path.with_name(out_path.name + ".tmp")
     tmp_resolved = tmp_out.resolve()
@@ -350,10 +351,24 @@ def create_backup(
                             or ".git" in ws_parts
                         ):
                             continue
-                        if out_inside_home:
+                        is_sym = p.is_symlink()
+                        if is_sym or out_inside_home:
                             rp = p.resolve()
                             if rp in (out_resolved, tmp_resolved):
                                 continue
+                            if is_sym:
+                                if any(d in rp.parents for d in excluded_resolved_dirs):
+                                    continue
+                                try:
+                                    rp_ws = rp.relative_to(workspaces_resolved).parts
+                                except ValueError:
+                                    continue  # symlink escapes workspaces/
+                                if (
+                                    not rp_ws
+                                    or not rp_ws[0].startswith("session_")
+                                    or ".git" in rp_ws
+                                ):
+                                    continue
                         try:
                             st = p.stat()
                         except OSError:

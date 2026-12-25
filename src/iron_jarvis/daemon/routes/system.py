@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -31,6 +32,8 @@ from . import system_schedules as _system_schedules
 _PROJECT_GEN_LOCK = threading.Lock()
 _PROJECT_GEN = 0
 _PROJECT_DIRTY_KEY = "ij_project_gen_dirty"
+#: Safety TTL so raw SQL / out-of-band updates never pin stale project metadata.
+_HEALTH_PROJECT_CACHE_MAX_AGE_S = 15.0
 
 
 def _bump_project_gen(*_args: Any, **_kwargs: Any) -> None:
@@ -111,17 +114,24 @@ def register(app: FastAPI, d) -> None:
         active_project = None
         pid = getattr(d.platform.config, "active_project_id", None)
         if pid:
+            now = time.monotonic()
             gen = _PROJECT_GEN
             cached = getattr(d, "_health_project_cache", None)
-            if isinstance(cached, tuple) and len(cached) == 3 and cached[0] == gen and cached[1] == pid:
-                active_project = cached[2]
+            if (
+                isinstance(cached, tuple)
+                and len(cached) == 4
+                and cached[0] == gen
+                and cached[1] == pid
+                and now - cached[2] < _HEALTH_PROJECT_CACHE_MAX_AGE_S
+            ):
+                active_project = cached[3]
             else:
                 try:
                     with session_scope(d.platform.engine) as db:
                         p = db.get(_ProjectModel, pid)
                     if p is not None:
                         active_project = {"id": p.id, "name": p.name, "root": p.root}
-                    setattr(d, "_health_project_cache", (gen, pid, active_project))
+                    setattr(d, "_health_project_cache", (gen, pid, time.monotonic(), active_project))
                 except Exception:  # noqa: BLE001 — health must never fail
                     pass
         return {
