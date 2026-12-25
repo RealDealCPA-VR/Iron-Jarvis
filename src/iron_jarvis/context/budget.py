@@ -33,6 +33,7 @@ tells the user.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -119,6 +120,68 @@ _CJK_RANGES = (
 _CJK_RUN = re.compile(
     "[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in _CJK_RANGES) + "]+"
 )
+
+
+#: Per-image token estimate (aligned with ``providers.reply_budget.IMAGE_TOKENS``)
+#: so messages carrying images are priced honestly without counting base64 text.
+IMAGE_TOKENS = 2_048
+
+
+def message_tokens(m: Any, chars_per_token: float | None = None) -> int:
+    """Estimate tokens for one message (object or dict), including serialized
+    ``tool_calls`` arguments and ``images`` (:data:`IMAGE_TOKENS` each), plus
+    the 4-token per-message framing overhead.
+
+    For plain text messages with no ``tool_calls`` or ``images``, this returns
+    ``estimate_tokens(content or "", chars_per_token) + 4`` — byte-identical to
+    the historical calculation.
+    """
+    is_dict = isinstance(m, dict)
+    content = m.get("content") if is_dict else getattr(m, "content", "")
+    images = m.get("images") if is_dict else getattr(m, "images", None)
+    tool_calls = m.get("tool_calls") if is_dict else getattr(m, "tool_calls", None)
+
+    total = 4
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                btype = block.get("type")
+                if btype in ("image", "image_url", "input_image"):
+                    total += IMAGE_TOKENS
+                else:
+                    text = block.get("text")
+                    if text:
+                        total += estimate_tokens(str(text), chars_per_token)
+            elif isinstance(block, str) and block:
+                total += estimate_tokens(block, chars_per_token)
+    elif content:
+        total += estimate_tokens(str(content), chars_per_token)
+
+    if images:
+        try:
+            total += len(images) * IMAGE_TOKENS
+        except TypeError:
+            pass
+
+    if tool_calls:
+        serialized: list[Any] = []
+        for tc in tool_calls:
+            if isinstance(tc, dict):
+                serialized.append(tc)
+            else:
+                serialized.append(
+                    {
+                        "name": getattr(tc, "name", "") or "",
+                        "arguments": getattr(tc, "arguments", None),
+                    }
+                )
+        try:
+            tc_blob = json.dumps(serialized, ensure_ascii=False, default=str)
+        except Exception:  # noqa: BLE001
+            tc_blob = str(serialized)
+        total += estimate_tokens(tc_blob, chars_per_token)
+
+    return total
 
 
 def _is_cjk(ch: str) -> bool:

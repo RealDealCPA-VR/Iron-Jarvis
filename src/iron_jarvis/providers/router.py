@@ -231,6 +231,38 @@ def _session_held(auto_selected: bool) -> bool:
         return False
 
 
+def _is_connection_refused(exc: BaseException) -> bool:
+    """True when *exc* (or its direct cause chain) is a TCP connection refusal
+    against an immediately unreachable closed port.
+
+    Used ONLY to short-circuit same-adapter retry sleeps inside
+    :meth:`ModelRouter._attempt_with_retry` and :meth:`ModelRouter._stream_one`
+    — NEVER in :func:`is_transient_error`, which MUST keep returning ``True``
+    so Auto-mode sideways failover still replaces a refused local server.
+    """
+    import errno as _errno
+
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    for _ in range(5):
+        if cur is None or id(cur) in seen:
+            break
+        seen.add(id(cur))
+        if isinstance(cur, ConnectionRefusedError):
+            return True
+        if isinstance(cur, OSError) and getattr(cur, "errno", None) in (
+            _errno.ECONNREFUSED,
+            10061,  # WinSock WSAECONNREFUSED
+        ):
+            return True
+        if _httpx is not None and isinstance(cur, _httpx.ConnectError):
+            msg = str(cur).lower()
+            if "connection refused" in msg or "actively refused" in msg:
+                return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def is_transient_error(exc: Exception) -> bool:
     """Classify a provider failure as transient (retry / fail over) or permanent.
 
@@ -1392,6 +1424,9 @@ class ModelRouter:
         #: behind it answered (a probe, or a real answer). Read by
         #: :meth:`_local_liveness`; cleared on every failure (v1.332.0).
         self._answered_at: dict[str, float] = {}
+        #: Per-(event loop, models URL) single-flight in-flight liveness probes
+        #: so concurrent calls to the same local box share one GET /v1/models.
+        self._liveness_inflight: dict[tuple[int, str], asyncio.Future[str | None]] = {}
         # Overall per-request budget: bounds the same-adapter retry backoff so a
         # sticky provider fails over promptly instead of burning the whole turn.
         self._deadline_s = deadline_s
@@ -2282,45 +2317,78 @@ class ModelRouter:
         make_client = getattr(inner, "_client", None)
         if not callable(make_client):
             return None
-        try:
-            client = make_client()
-            get = getattr(client, "get", None)
-            if not callable(get):
+
+        loop = asyncio.get_running_loop()
+        for k, fut in list(self._liveness_inflight.items()):
+            try:
+                fut_loop = fut.get_loop()
+            except Exception:  # noqa: BLE001
+                fut_loop = None
+            if fut.done() or fut_loop is None or fut_loop.is_closed():
+                self._liveness_inflight.pop(k, None)
+        inflight_key = (id(loop), url)
+        existing = self._liveness_inflight.get(inflight_key)
+        if existing is not None and not existing.done():
+            try:
+                same_loop = existing.get_loop() is loop
+            except Exception:  # noqa: BLE001
+                same_loop = False
+            if same_loop:
+                return await asyncio.shield(existing)
+            self._liveness_inflight.pop(inflight_key, None)
+
+        async def _probe() -> str | None:
+            try:
+                client = make_client()
+                get = getattr(client, "get", None)
+                if not callable(get):
+                    return None
+                # THE GATEWAY-KEY FIX: the probe carries the adapter's OWN key
+                # (``probe_headers`` — the credential its chat calls send). It
+                # used to go out bare, so a keyed gateway logged a 401 for every
+                # turn's first call. Headers are passed only when there are some,
+                # so a keyless box (and a test's fake client) sees the same call.
+                headers: dict[str, str] = {}
+                probe_headers = getattr(inner, "probe_headers", None)
+                if callable(probe_headers):
+                    try:
+                        headers = dict(await asyncio.to_thread(probe_headers) or {})
+                    except Exception:  # noqa: BLE001 — no key: probe as before
+                        headers = {}
+                call = (
+                    get(url, timeout=_LIVENESS_TIMEOUT_S, headers=headers)
+                    if headers
+                    else get(url, timeout=_LIVENESS_TIMEOUT_S)
+                )
+                await asyncio.wait_for(call, timeout=_LIVENESS_TIMEOUT_S + 0.5)
+                self._answered_at[url] = self._clock()
                 return None
-            # THE GATEWAY-KEY FIX: the probe carries the adapter's OWN key
-            # (``probe_headers`` — the credential its chat calls send). It
-            # used to go out bare, so a keyed gateway logged a 401 for every
-            # turn's first call. Headers are passed only when there are some,
-            # so a keyless box (and a test's fake client) sees the same call.
-            headers: dict[str, str] = {}
-            probe_headers = getattr(inner, "probe_headers", None)
-            if callable(probe_headers):
-                try:
-                    headers = dict(await asyncio.to_thread(probe_headers) or {})
-                except Exception:  # noqa: BLE001 — no key: probe as before
-                    headers = {}
-            call = (
-                get(url, timeout=_LIVENESS_TIMEOUT_S, headers=headers)
-                if headers
-                else get(url, timeout=_LIVENESS_TIMEOUT_S)
-            )
-            await asyncio.wait_for(call, timeout=_LIVENESS_TIMEOUT_S + 0.5)
-            self._answered_at[url] = self._clock()
-            return None
-        except (asyncio.TimeoutError, TimeoutError):
-            dead = "timeout"
-        except ConnectionError:
-            dead = "unreachable"
-        except Exception as exc:  # noqa: BLE001 — classified by type below
-            dead = None
-            if _httpx is not None:
-                if isinstance(exc, (_httpx.ConnectError, _httpx.ConnectTimeout)):
-                    dead = "unreachable"
-                elif isinstance(exc, _httpx.TimeoutException):
-                    dead = "timeout"
-        if dead:
-            self._answered_at.pop(url, None)
-        return dead
+            except (asyncio.TimeoutError, TimeoutError):
+                dead: str | None = "timeout"
+            except ConnectionError:
+                dead = "unreachable"
+            except Exception as exc:  # noqa: BLE001 — classified by type below
+                dead = None
+                if _httpx is not None:
+                    if isinstance(exc, (_httpx.ConnectError, _httpx.ConnectTimeout)):
+                        dead = "unreachable"
+                    elif isinstance(exc, _httpx.TimeoutException):
+                        dead = "timeout"
+            if dead:
+                self._answered_at.pop(url, None)
+            return dead
+
+        task: asyncio.Future[str | None] = asyncio.ensure_future(_probe())
+        self._liveness_inflight[inflight_key] = task
+
+        def _cleanup(done_task: Any) -> None:
+            if self._liveness_inflight.get(inflight_key) is done_task:
+                self._liveness_inflight.pop(inflight_key, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_cleanup)
+        return await asyncio.shield(task)
 
     async def _refuse_if_dead(
         self, adapter: LLMAdapter, *, auto_selected: bool, pinned: bool, session_id
@@ -2642,7 +2710,8 @@ class ModelRouter:
         return vision_fallback
 
     def _enforce_capabilities(
-        self, adapter: LLMAdapter, need_tools: bool, need_vision: bool, avail: set[str],
+        self, adapter: LLMAdapter, need_tools: bool, need_vision: bool,
+        avail: set[str] | Callable[[], set[str]],
         pay_ok: bool = True, explicit: bool = False,
     ) -> LLMAdapter | None:
         """Return a replacement adapter when the primary can't satisfy the
@@ -2670,18 +2739,23 @@ class ModelRouter:
         by name, only a model on this network may take the picture
         (:meth:`_picture_stays`); a default-route cloud primary still moves
         to another connected cloud model, under the money rule."""
+        lack_tools = need_tools and not _supports_tools(adapter)
+        lack_vision = need_vision and not _supports_vision(adapter)
+        if not lack_tools and not lack_vision:
+            return None
+        resolved_avail = avail() if callable(avail) else avail
         if _egress.current_scope().on:
-            return self._enforce_capabilities_local(adapter, need_tools, need_vision, avail)
-        if need_tools and not _supports_tools(adapter):
+            return self._enforce_capabilities_local(adapter, need_tools, need_vision, resolved_avail)
+        if lack_tools:
             return self._first_capable(
-                need_tools=True, need_vision=need_vision, exclude=adapter, avail=avail,
+                need_tools=True, need_vision=need_vision, exclude=adapter, avail=resolved_avail,
                 pay_ok=pay_ok,
             )
-        if need_vision and not _supports_vision(adapter):
+        if lack_vision:
             if explicit or is_local_provider(adapter.provider):
-                return self._picture_stays(adapter, need_tools, avail, pay_ok=pay_ok)
+                return self._picture_stays(adapter, need_tools, resolved_avail, pay_ok=pay_ok)
             return self._first_capable(
-                need_tools=need_tools, need_vision=True, exclude=adapter, avail=avail,
+                need_tools=need_tools, need_vision=True, exclude=adapter, avail=resolved_avail,
                 pay_ok=pay_ok,
             )
         return None
@@ -2882,7 +2956,10 @@ class ModelRouter:
                     reasoning=reasoning, think=think,
                 )
             except Exception as exc:  # noqa: BLE001 — classified below
-                if not is_transient_error(exc) or attempt >= 2:
+                # Short-circuit retries on ConnectionRefusedError (dead closed
+                # port) without modifying is_transient_error so Auto-mode
+                # sideways failover still catches it cleanly.
+                if _is_connection_refused(exc) or not is_transient_error(exc) or attempt >= 2:
                     raise
                 retry_after = getattr(exc, "retry_after", None) if isinstance(
                     exc, ProviderError
@@ -2952,7 +3029,13 @@ class ModelRouter:
 
         need_tools = bool(tools)
         need_vision = _wants_images(messages)
-        avail = self._snapshot()
+        _avail_cache: set[str] | None = None
+
+        def _get_avail() -> set[str]:
+            nonlocal _avail_cache
+            if _avail_cache is None:
+                _avail_cache = self._snapshot()
+            return _avail_cache
         # MONEY (v1.424.0, the owner's decision D1): was the call's OWN pick
         # pay per use? Read once, before the capability reroute (itself a
         # failover). When it was not, nothing below moves the call to a
@@ -3025,7 +3108,7 @@ class ModelRouter:
             repl = (
                 None if session_held
                 else self._enforce_capabilities(
-                    adapter, need_tools, need_vision, avail, pay_ok=pick_pays,
+                    adapter, need_tools, need_vision, _get_avail, pay_ok=pick_pays,
                     # D1 (v1.502.0): a picture on a pick by name stays.
                     explicit=bool(provider) and not auto_selected,
                 )
@@ -3277,6 +3360,7 @@ class ModelRouter:
             # snapshot, the circuit breaker, capability (tools ⇒ skip text-only
             # CLIs), and resolved-adapter identity dedup.
             if transient:
+                avail = _get_avail()
                 for p in self._candidate_order():
                     if p in tried_providers or p == "mock" or p not in avail:
                         continue
@@ -3427,9 +3511,9 @@ class ModelRouter:
                     yield frame
                 return
             except Exception as exc:  # noqa: BLE001 — classified below
-                # Committed (a frame already went out), permanent, or budget spent
-                # → propagate; a live stream is never retried.
-                if yielded or not is_transient_error(exc) or attempt >= 2:
+                # Committed (a frame already went out), permanent, refused port,
+                # or budget spent → propagate; a live stream is never retried.
+                if yielded or _is_connection_refused(exc) or not is_transient_error(exc) or attempt >= 2:
                     raise
                 retry_after = getattr(exc, "retry_after", None) if isinstance(
                     exc, ProviderError
@@ -3537,7 +3621,13 @@ class ModelRouter:
 
         need_tools = bool(tools)
         need_vision = _wants_images(messages)
-        avail = self._snapshot()
+        _avail_cache: set[str] | None = None
+
+        def _get_avail() -> set[str]:
+            nonlocal _avail_cache
+            if _avail_cache is None:
+                _avail_cache = self._snapshot()
+            return _avail_cache
         # MONEY (v1.424.0, the owner's decision D1): was the call's OWN pick
         # pay per use? Read once, before the capability reroute (itself a
         # failover). When it was not, nothing below moves the call to a
@@ -3602,7 +3692,7 @@ class ModelRouter:
             repl = (
                 None if session_held
                 else self._enforce_capabilities(
-                    adapter, need_tools, need_vision, avail, pay_ok=pick_pays,
+                    adapter, need_tools, need_vision, _get_avail, pay_ok=pick_pays,
                     # D1 (v1.502.0): a picture on a pick by name stays.
                     explicit=bool(provider) and not auto_selected,
                 )
@@ -3844,6 +3934,7 @@ class ModelRouter:
         # (B) SIDEWAYS FAILOVER — TRANSIENT only (rate-limit arbitrage across the
         # OTHER connected providers), same filters complete() applies.
         if transient:
+            avail = _get_avail()
             for p in self._candidate_order():
                 if p in tried_providers or p == "mock" or p not in avail:
                     continue

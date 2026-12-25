@@ -283,11 +283,7 @@ class GrokCliAdapter(LLMAdapter):
 
     # -- transport ----------------------------------------------------------
     def _client(self) -> Any:
-        if self._http is None:
-            import httpx  # lazy: keep import cost off the offline path
-
-            self._http = httpx.AsyncClient(timeout=30.0)
-        return self._http
+        return self._loop_http_client(timeout=30.0, follow_redirects=False)
 
     # -- request shaping (Responses API, string content) --------------------
     @staticmethod

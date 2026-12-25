@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import inspect
 import json
 import logging
@@ -874,7 +875,7 @@ async def _bounded_frames(router, *, timeout_s: "float | None", **kwargs):
     honest fallback takes over exactly as it did when the nudge was one
     ``complete()`` under ``asyncio.timeout``.
     """
-    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=32)
     end = object()
 
     async def _pump() -> None:
@@ -892,20 +893,23 @@ async def _bounded_frames(router, *, timeout_s: "float | None", **kwargs):
     got = None
     try:
         while True:
-            got = asyncio.ensure_future(queue.get())
-            await asyncio.wait({got, pump}, return_when=asyncio.FIRST_COMPLETED)
-            if not got.done():
-                # The pump ended first: normally its end marker is on the
-                # queue and `got` resolves next tick; a pump that died on a
-                # BaseException put nothing there — say so, never park.
-                if pump.cancelled() or pump.exception() is not None:
-                    cause = None if pump.cancelled() else pump.exception()
-                    raise RuntimeError(
-                        "the model's stream ended without a result"
-                    ) from cause
-                await got
-            frame, exc = got.result()
-            got = None
+            try:
+                frame, exc = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                got = asyncio.ensure_future(queue.get())
+                await asyncio.wait({got, pump}, return_when=asyncio.FIRST_COMPLETED)
+                if not got.done():
+                    # The pump ended first: normally its end marker is on the
+                    # queue and `got` resolves next tick; a pump that died on a
+                    # BaseException put nothing there — say so, never park.
+                    if pump.cancelled() or pump.exception() is not None:
+                        cause = None if pump.cancelled() else pump.exception()
+                        raise RuntimeError(
+                            "the model's stream ended without a result"
+                        ) from cause
+                    await got
+                frame, exc = got.result()
+                got = None
             if frame is end:
                 if exc is not None:
                     raise exc
@@ -968,7 +972,7 @@ async def _frames_until_stop(frames, handle):
             async for frame in frames:
                 yield frame
         return
-    queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=32)
     end = object()
 
     async def _pump() -> None:
@@ -986,27 +990,35 @@ async def _frames_until_stop(frames, handle):
     got = None
     try:
         while True:
-            got = asyncio.ensure_future(queue.get())
-            await asyncio.wait({got, stopped, pump}, return_when=asyncio.FIRST_COMPLETED)
-            if not got.done():
-                if stopped.done():
-                    # Stop, while the model is still working. The `finally`
-                    # below cancels that work before the lane ends the turn.
-                    yield {"type": _STOP_FRAME_TYPE}
-                    return
-                # The pump ended first. Normally its end marker is already on
-                # the queue and `got` resolves on the next tick; but a pump
-                # that died on a BaseException (a stray CancelledError from an
-                # adapter) put nothing there, and waiting on `got` would park
-                # the turn forever. Say so instead.
-                if pump.cancelled() or pump.exception() is not None:
-                    cause = None if pump.cancelled() else pump.exception()
-                    raise RuntimeError(
-                        "the model's stream ended without a result"
-                    ) from cause
-                await got
-            frame, exc = got.result()
-            got = None
+            # Always check Stop BEFORE queue.get_nowait() so Stop preempts
+            # buffered frames immediately with zero extra token emissions.
+            if getattr(handle, "stopped", False) or stopped.done():
+                yield {"type": _STOP_FRAME_TYPE}
+                return
+            try:
+                frame, exc = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                got = asyncio.ensure_future(queue.get())
+                await asyncio.wait({got, stopped, pump}, return_when=asyncio.FIRST_COMPLETED)
+                if not got.done():
+                    if stopped.done():
+                        # Stop, while the model is still working. The `finally`
+                        # below cancels that work before the lane ends the turn.
+                        yield {"type": _STOP_FRAME_TYPE}
+                        return
+                    # The pump ended first. Normally its end marker is already on
+                    # the queue and `got` resolves on the next tick; but a pump
+                    # that died on a BaseException (a stray CancelledError from an
+                    # adapter) put nothing there, and waiting on `got` would park
+                    # the turn forever. Say so instead.
+                    if pump.cancelled() or pump.exception() is not None:
+                        cause = None if pump.cancelled() else pump.exception()
+                        raise RuntimeError(
+                            "the model's stream ended without a result"
+                        ) from cause
+                    await got
+                frame, exc = got.result()
+                got = None
             if frame is end:
                 if exc is not None:
                     raise exc
@@ -4336,6 +4348,7 @@ async def stream_chat_turn(
     plan_mode: bool = False,
     reply_record=None,
     reply_cap=None,
+    pre_skill=None,
 ):
     """Streaming twin of :func:`chat_complete` (FX-01) — the turn itself.
 
@@ -4508,12 +4521,17 @@ async def stream_chat_turn(
     ONLY, like ``reply_record`` (the POST lane has no coding session).
     """
     _eager_checks(platform, body)
-    if (body.skill or "").strip() and platform.skills.get(body.skill.strip()) is None:
-        # v1.417.0: a skill of the turn's FOLDER is a folder read — off the
-        # loop, still before the response opens, so an unknown "/" skill is
-        # the same 404 it always was.
-        if await _chat_turn.turn_skill_async(platform, body) is None:
-            raise HTTPException(status_code=404, detail=f"no such skill: {body.skill}")
+    _pre_skill = None
+    if (body.skill or "").strip():
+        _pre_skill = platform.skills.get(body.skill.strip())
+        if _pre_skill is None:
+            # v1.417.0: a skill of the turn's FOLDER is a folder read — off the
+            # loop, still before the response opens, so an unknown "/" skill is
+            # the same 404 it always was. Keep the resolved skill so chat_stream
+            # does not re-walk the folder a second time.
+            _pre_skill = await _chat_turn.turn_skill_async(platform, body)
+            if _pre_skill is None:
+                raise HTTPException(status_code=404, detail=f"no such skill: {body.skill}")
     round_budget = _chat_turn.turn_round_budget(round_budget)
     # v1.366.0 (IJ harness): checked eagerly, like the budget. MIRROR NOTE
     # (lock-step): chat_turn.run_chat_turn does the same.
@@ -4593,6 +4611,7 @@ async def stream_chat_turn(
             # v1.392.0: passed only when set (a lane double that predates the
             # cap sees the call it always saw).
             **({"reply_cap": reply_cap} if reply_cap is not None else {}),
+            **({"pre_skill": _pre_skill} if _pre_skill is not None else {}),
         ), _prep), _lo_scope), _turn_wall), _owner_words), handle=handle)
     inner = _chat_turn.project_cached_frames(inner, _proj_cache)
     # Release 8 of the intelligence plan: the turn is ONE reply; what a plain
@@ -4796,6 +4815,32 @@ async def _honest_failures(frames, handle=None):
         yield _sse("error", _with_unread_steers(payload, handle))
 
 
+def _settles_stream_prep(stream_fn):
+    """Ensure direct ``chat_stream(..., prep=None)`` callers always close their
+    owned :class:`_PrepGroup` on every early return, Stop, exception, or
+    ``aclose()``, without re-indenting ``chat_stream`` (``inspect.getsource``
+    and ``inspect.signature`` follow ``__wrapped__``)."""
+
+    @functools.wraps(stream_fn)
+    async def settled(*args, **kwargs):
+        if kwargs.get("prep") is not None:
+            async with contextlib.aclosing(stream_fn(*args, **kwargs)) as inner:
+                async for frame in inner:
+                    yield frame
+            return
+        own = _chat_turn._PrepGroup()
+        call_kw = dict(kwargs)
+        call_kw["prep"] = own
+        async with contextlib.aclosing(
+            _chat_turn._prep_settled_frames(stream_fn(*args, **call_kw), own)
+        ) as inner:
+            async for frame in inner:
+                yield frame
+
+    return settled
+
+
+@_settles_stream_prep
 async def chat_stream(
     platform, personas: dict, body, *, should_stop=None, steer_source=None,
     handle=None, tool_ceiling: "frozenset[str] | None" = None,
@@ -4812,6 +4857,7 @@ async def chat_stream(
     plan_mode: bool = False,
     reply_record=None,
     reply_cap=None,
+    pre_skill=None,
 ):
     """THE STREAMING CHAT LANE — the lifted route body itself.
 
@@ -4915,6 +4961,25 @@ async def chat_stream(
         if inspect.isawaitable(res):
             res = await res
         return bool(res)
+
+    _last_disconnect_check = 0.0
+    _is_req_disconnect = (
+        handle is None
+        and should_stop is not None
+        and getattr(should_stop, "__name__", "") == "is_disconnected"
+    )
+
+    async def _stop_on_frame(frame_type: Any) -> bool:
+        """Per-frame stop check: always immediate for named handles and custom
+        predicates; throttles Starlette ``request.is_disconnected`` on unnamed
+        turns during high-rate token bursts (still unthrottled on ``final``)."""
+        nonlocal _last_disconnect_check
+        if _is_req_disconnect and frame_type in ("text", "thinking"):
+            now = time.monotonic()
+            if now - _last_disconnect_check < 0.05:
+                return False
+            _last_disconnect_check = now
+        return await _stop()
 
     async def _steer() -> str:
         """The note a second window queued for this turn, or "" (v1.242.0).
@@ -5078,6 +5143,74 @@ async def chat_stream(
     )
     # (`pid` / `resolved_proj` are read above the Environment line — v1.351.0.)
 
+    # Routing choice & attachment budgets depend ONLY on body + resolved_proj
+    # (never on `_grounding`), so hoist them ahead of `_ground()` to overlap
+    # grounding-independent `_PrepGroup` tasks concurrently with `_ground()`.
+    # MIRROR NOTE (lock-step): chat_turn.run_chat_turn does the same at the same seam.
+    provider_choice = (body.provider or "").strip() or (
+        (resolved_proj.default_provider or "").strip() if resolved_proj else ""
+    )
+    model_choice = (body.model or "").strip() or (
+        (resolved_proj.default_model or "").strip() if resolved_proj else ""
+    )
+    _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
+        d,
+        provider_choice or d.platform.config.default_provider,
+        model_choice or d.platform.config.default_model,
+    )
+    _prep_group = prep if prep is not None else _chat_turn._PrepGroup()
+    from ...documents.sources import SourceTurn
+
+    _fig_turn = SourceTurn(
+        thread_id=str(getattr(body, "thread_id", "") or ""),
+        turn_id=str(getattr(body, "turn_id", "") or ""),
+        engine=d.platform.engine,
+    )
+    if await _stop():
+        return
+    # Reuse the folder skill pre-resolved by stream_chat_turn when present.
+    _skill_early = (
+        pre_skill
+        if pre_skill is not None
+        else (await _chat_turn.turn_skill_async(d.platform, body) if (getattr(body, "skill", "") or "").strip() else None)
+    )
+    _skill_turn_id = _chat_turn.skill_turn_key(body)
+    # Overlap grounding-independent prep steps with `_ground()`, preserving
+    # the strict zero-LLM-call Stop guarantee during `recalling` (only start
+    # `_prepare_attachments` early when `body.attachments` is empty — carried
+    # thread files only — so new attachments never call OCR/embedder/promptguard
+    # during `recalling` or before `reading_files`; `resources` stays after
+    # `wait_for_starting_packs`; `arming` and `start_route_first` stay after
+    # `_ground()` & `await _stop()`).
+    if not getattr(body, "attachments", None):
+        _prep_group.start("attachments", _prepare_attachments(
+            d, body,
+            inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
+            provider_choice=provider_choice, model_choice=model_choice,
+            project_root=(
+                (resolved_proj.root or "") if resolved_proj is not None else ""
+            ),
+            sources=_fig_turn,
+        ))
+    if wants_page_section(body):
+        _prep_group.start("page", _page_context_section(d, body))
+    if getattr(body, "thread_refs", None):
+        _prep_group.start("refs", read_thread_refs(
+            d, body, provider=provider_choice or d.platform.config.default_provider,
+        ))
+    if _skill_early is not None:
+        _prep_group.start("skill", asyncio.to_thread(
+            _chat_turn.skill_playbook, d.platform, body, _skill_early,
+            _chat_turn._context_window(d, provider_choice, model_choice),
+        ))
+    if (getattr(body, "workspace_dir", "") or "").strip():
+        _prep_group.start("workspace", _chat_turn._none_on_error(asyncio.to_thread(
+            _resolve_tool_workspace,
+            d.platform.config.home / "uploads",
+            body.workspace_dir or "",
+            (resolved_proj.root or "") if resolved_proj is not None else "",
+        )))
+
     # GROUNDING (v1.311.0) — the ONE helper chat_turn.run_chat_turn calls at
     # the same seam: the project block, lessons, memory index, fabric,
     # connector memory, roster and saved workflows run at ONCE and off the
@@ -5122,14 +5255,6 @@ async def chat_stream(
     # stay, in their order (``keep_conn``). MIRROR NOTE (lock-step).
     conn_tools = _stable.keep_conn(d, _grounding.conn_tools, _chat_turn._MAX_CONNECTOR_TOOLS)
 
-    # Routing choice (hoisted, mirrors chat_complete) — attachment budgets
-    # scale to the model that will actually answer.
-    provider_choice = (body.provider or "").strip() or (
-        (resolved_proj.default_provider or "").strip() if resolved_proj else ""
-    )
-    model_choice = (body.model or "").strip() or (
-        (resolved_proj.default_model or "").strip() if resolved_proj else ""
-    )
     # TEXT-ONLY PICK (v1.125.0), decided HERE (v1.330.0) — the lock-step copy
     # of chat_turn's: before the roster and the exit lines are final, so a
     # turn that cannot use tools is never offered a hand-off it cannot make.
@@ -5166,74 +5291,24 @@ async def chat_stream(
     # model, coding session) → rules that name none.
     if text_only_pick or _harness is not None:
         _prompt.brain_without_tools(_brain)
-    _inline_budget, _rag_budget, _rag_k = _attachment_budgets(
-        d,
-        provider_choice or d.platform.config.default_provider,
-        model_choice or d.platform.config.default_model,
-    )
 
-    # PREPARATION AT THE SAME TIME (v1.332.0, speed S2) — the lock-step copy
-    # of chat_turn's: every step that needs only the body and the project
-    # STARTS here as a task (`_PrepGroup`, closed by `stream_chat_turn`
-    # however the stream ends) and is AWAITED below at its old place, raced
-    # against Stop exactly as before, so the prompt, the phase frames and
-    # their order are unchanged. A Stop abandons the step it lands in and the
-    # group cancels the rest. MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-    _prep = prep if prep is not None else _chat_turn._PrepGroup()
-    # v1.549.0 (idea 30-a): what this turn READS, figure by figure (the
-    # attachments below and every reader through the tool context), so the
-    # reply's figures link to their page, line or cell. MIRROR NOTE
-    # (lock-step): chat_turn.run_chat_turn makes the same at the same seam.
-    from ...documents.sources import SourceTurn
-
-    _fig_turn = SourceTurn(
-        thread_id=str(getattr(body, "thread_id", "") or ""),
-        turn_id=str(getattr(body, "turn_id", "") or ""),
-        engine=d.platform.engine,
-    )
-    _prep.start("attachments", _prepare_attachments(
-        d, body,
-        inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
-        provider_choice=provider_choice, model_choice=model_choice,
-        # MIRROR NOTE (lock-step): same argument in chat_turn.run_chat_turn.
-        # The grounded project's folder, which the preparer needs to decide
-        # whether an IN-PLACE edit of an attachment can actually reach it —
-        # everything else about the live-file handoff lives INSIDE
-        # `_prepare_attachments`, so this lane inherits it (v1.196.0).
-        project_root=(
-            (resolved_proj.root or "") if resolved_proj is not None else ""
-        ),
-        sources=_fig_turn,  # v1.549.0 (lock-step)
-    ))
-    # v1.400.9: the dashboard page AND the element the user pointed at — the
-    # ONE question chat_turn's lane asks too (MIRROR NOTE, lock-step).
-    if wants_page_section(body):
-        _prep.start("page", _page_context_section(d, body))
+    # PREPARATION AT THE SAME TIME (v1.332.0, speed S2) — start the remaining
+    # grounding-dependent steps (`attachments` when present, `resources` after
+    # `wait_for_starting_packs`, `arming` with `_grounding.apps_on`, and
+    # `start_route_first` after `await _stop()`). MIRROR NOTE (lock-step):
+    # chat_turn.run_chat_turn.
+    if not _prep_group.has("attachments"):
+        _prep_group.start("attachments", _prepare_attachments(
+            d, body,
+            inline_budget=_inline_budget, rag_budget=_rag_budget, rag_k=_rag_k,
+            provider_choice=provider_choice, model_choice=model_choice,
+            project_root=(
+                (resolved_proj.root or "") if resolved_proj is not None else ""
+            ),
+            sources=_fig_turn,
+        ))
     if getattr(body, "resources", None):
-        _prep.start("resources", read_turn_resources(d, body))
-    if getattr(body, "thread_refs", None):
-        # v1.332.0: the turn's chosen provider decides whether a LOCAL-ONLY
-        # chat it points to keeps its text home. MIRROR NOTE (lock-step).
-        _prep.start("refs", read_thread_refs(
-            d, body, provider=provider_choice or d.platform.config.default_provider,
-        ))
-    # v1.417.0 (skill parity): the registry's skill, else the bound folder's
-    # own (``chat_turn.turn_skill_async``). MIRROR NOTE (lock-step).
-    _skill_early = await _chat_turn.turn_skill_async(d.platform, body)
-    _skill_turn_id = _chat_turn.skill_turn_key(body)
-    if _skill_early is not None:
-        # v1.417.0: Claude Code's own invocation (``skill_playbook``).
-        _prep.start("skill", asyncio.to_thread(
-            _chat_turn.skill_playbook, d.platform, body, _skill_early,
-            _chat_turn._context_window(d, provider_choice, model_choice),
-        ))
-    if (getattr(body, "workspace_dir", "") or "").strip():
-        _prep.start("workspace", _chat_turn._none_on_error(asyncio.to_thread(
-            _resolve_tool_workspace,
-            d.platform.config.home / "uploads",
-            body.workspace_dir or "",
-            (resolved_proj.root or "") if resolved_proj is not None else "",
-        )))
+        _prep_group.start("resources", read_turn_resources(d, body))
     # A harness turn arms its own set (v1.366.0) — the sentence pass is not run.
     if not text_only_pick and _harness is None:
         # ENVELOPE TOOL CAP (v1.202.0) — the lock-step twin of the consult
@@ -5264,7 +5339,7 @@ async def chat_stream(
         # v1.358.0: the named apps that are connected ride along so only a
         # connected app takes a search over from the web. MIRROR NOTE
         # (lock-step): chat_turn.run_chat_turn passes the same `arming_kw`.
-        _prep.start("arming", asyncio.to_thread(
+        _prep_group.start("arming", asyncio.to_thread(
             _resolve_armed_tools, d, body, _tool_cap, **_chat_turn.arming_kw(_grounding)
         ))
     # v1.489.0: Iron Jarvis looks the message up itself, beside the rest of
@@ -5275,7 +5350,7 @@ async def chat_stream(
 
     _understood = _Understood()
     _route = _chat_turn.start_route_first(
-        _prep, d, body, provider_choice, model_choice,
+        _prep_group, d, body, provider_choice, model_choice,
         low_trust=normalize_trust(trust) == TRUST_LOW,
         plain_chat=_harness is None and not text_only_pick,
         record=_understood,
@@ -5298,7 +5373,7 @@ async def chat_stream(
     # Raced against Stop: a scanned PDF's OCR stops between pages.
     if getattr(body, "attachments", None):
         yield _sse("phase", {"phase": "reading_files"})
-    _attached = await _prep_step(_prep.take("attachments"))
+    _attached = await _prep_step(_prep_group.take("attachments"))
     if _attached is _PREP_STOPPED or await _stop():
         return
     images, attach_block = _attached
@@ -5309,8 +5384,8 @@ async def chat_stream(
     # THE PAGE THE USER IS ASKING ABOUT (v1.325.0) — the lock-step copy of
     # chat_turn's: the ONE helper, at the attachments seam, under an
     # attachment's policy, raced against Stop like the attachments.
-    if _prep.has("page"):
-        _page = await _prep_step(_prep.take("page"))
+    if _prep_group.has("page"):
+        _page = await _prep_step(_prep_group.take("page"))
         if _page is _PREP_STOPPED:
             return
         _prompt.page(_page)  # release 7: it carries its own fence
@@ -5318,8 +5393,8 @@ async def chat_stream(
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries resources pays anything.
     resources_receipt: list[dict[str, Any]] = []
-    if _prep.has("resources"):
-        _res = await _prep_step(_prep.take("resources"))
+    if _prep_group.has("resources"):
+        _res = await _prep_step(_prep_group.take("resources"))
         if _res is _PREP_STOPPED:
             return
         _res_block, resources_receipt = _res
@@ -5328,8 +5403,8 @@ async def chat_stream(
     # chat_turn's: the ONE helper, at the attachments seam, raced against Stop
     # like the attachments. Only a turn that carries thread_refs pays anything.
     thread_refs_receipt: list[dict[str, Any]] = []
-    if _prep.has("refs"):
-        _refs = await _prep_step(_prep.take("refs"))
+    if _prep_group.has("refs"):
+        _refs = await _prep_step(_prep_group.take("refs"))
         if _refs is _PREP_STOPPED:
             return
         _refs_block, thread_refs_receipt = _refs
@@ -5375,7 +5450,7 @@ async def chat_stream(
         # v1.332.0: started with the other prep steps above; read inline only
         # when the registry gained the skill since then.
         _playbook = await (
-            _prep.take("skill") if _prep.has("skill") else asyncio.to_thread(
+            _prep_group.take("skill") if _prep_group.has("skill") else asyncio.to_thread(
                 _chat_turn.skill_playbook, d.platform, body, sk,
                 _chat_turn._context_window(d, provider_choice, model_choice),
             )
@@ -5417,12 +5492,12 @@ async def chat_stream(
     # v1.495.0: the plain chat reply's check-again loop. MIRROR NOTE
     # (lock-step): chat_turn.run_chat_turn.
     _until = _chat_turn.until_done_for_turn(_harness, text_only_pick)
-    if _prep.has("workspace"):
+    if _prep_group.has("workspace"):
         # Started with the other prep steps above (v1.332.0). Resolution
         # MKDIRs a folder the user picked; that can fail, and None
         # (`_none_on_error`) renders the honest "not accessible" wording
         # rather than a grounding claim tools cannot back.
-        _ws_resolved = await _prep.take("workspace")
+        _ws_resolved = await _prep_group.take("workspace")
         if _harness is None and not text_only_pick:
             _deliv = await _chat_turn.TurnDeliverables.start(body.messages, _ws_resolved)
             if _deliv is not None:
@@ -5612,7 +5687,7 @@ async def chat_stream(
         # The envelope's tool cap and the arming pass (off the event loop,
         # v1.196.0) were started with the other prep steps above (v1.332.0).
         # MIRROR NOTE (lock-step): chat_turn.run_chat_turn.
-        _selection = await _prep.take("arming")
+        _selection = await _prep_group.take("arming")
         armed, auto_armed = _selection
         # v1.473.0: the skills this message fits (for the Tools seam below).
         _skills_offered = list(getattr(_selection, "skills", ()) or ())
@@ -6858,7 +6933,7 @@ async def chat_stream(
                     first_call=completions == 0,
                 ), handle)) as _frames:
                     async for frame in _frames:
-                        if await _stop():
+                        if await _stop_on_frame(frame.get("type")):
                             # STOP MID-ANSWER (v1.241.0). The round-TOP check
                             # above only comes round at a tool-round boundary, so
                             # a Stop pressed while the model was writing did
@@ -9371,9 +9446,11 @@ async def chat_stream(
                             _finish.observe(tc, result, refused=_fin_refused)
                         # v1.481.0: a program that answered ok but PRINTED an
                         # error is a failed step (lock-step: chat_turn).
+                        # Appended ONLY to model-facing `_tool_content` (never
+                        # user-visible `content`, already yielded on tool_call).
                         _dv_step = _chat_turn.deliverables_step_note(tc.name, result)
                         if _dv_step:
-                            content = str(content) + _dv_step
+                            _tool_content = str(_tool_content) + _dv_step
                         if _deliv is not None:
                             _deliv.observe(tc.name, tc.arguments, result)
                         msgs.append(LLMMessage(role="tool", tool_call_id=tc.id,

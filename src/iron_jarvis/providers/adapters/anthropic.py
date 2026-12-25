@@ -91,6 +91,56 @@ def _cut_last_call(content: Any, stop_reason: Any) -> int | None:
     return len(blocks) - 1 if getattr(blocks[-1], "type", None) == "tool_use" else None
 
 
+def _pos_tok(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _anthropic_usage(usage: Any) -> dict[str, int]:
+    """Canonical ``LLMResponse.usage`` from an Anthropic Messages ``usage``.
+
+    Per ``base.py``: Anthropic's ``usage.input_tokens`` excludes cached tokens,
+    so we sum ``cache_read_input_tokens`` and ``cache_creation_input_tokens``
+    into ``input_tokens`` and emit each cache key ONLY when ``> 0``.
+    """
+    base_in = _pos_tok(getattr(usage, "input_tokens", 0))
+    out = _pos_tok(getattr(usage, "output_tokens", 0))
+    cache_read = _pos_tok(getattr(usage, "cache_read_input_tokens", 0))
+    cache_create = _pos_tok(getattr(usage, "cache_creation_input_tokens", 0))
+    result: dict[str, int] = {
+        "input_tokens": base_in + cache_read + cache_create,
+        "output_tokens": out,
+    }
+    if cache_read > 0:
+        result["cache_read_input_tokens"] = cache_read
+    if cache_create > 0:
+        result["cache_creation_input_tokens"] = cache_create
+    return result
+
+
+def _system_param(system: Any) -> Any:
+    """Build Anthropic's ``system`` parameter with a cache breakpoint on the
+    stable prefix. When *system* carries a ``stable_chars`` split (e.g.
+    ``CachedSystem`` on a coding session), emit 2 blocks so only the stable
+    head is marked ``ephemeral`` and the volatile tail rides uncached after it."""
+    if not system:
+        return ""
+    text = str(system)
+    cut = getattr(system, "stable_chars", 0)
+    if isinstance(cut, int) and 0 < cut < len(text):
+        head, tail = text[:cut], text[cut:]
+        if head.strip() and tail.strip():
+            return [
+                {"type": "text", "text": head, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": tail},
+            ]
+    return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
 def _finish(stop_reason: Any) -> str:
     """The provider-neutral finish reason (v1.323.0): ``tool_use``, ``max_tokens``
     when Anthropic stopped the answer for running out of output tokens (or of
@@ -346,19 +396,25 @@ class AnthropicAdapter(LLMAdapter):
                     if isinstance(img, dict) and str(img.get("media_type") or "").startswith("image/")
                     and img.get("data_b64")
                 ]
-                out.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": m.tool_call_id,
-                                "content": ([{"type": "text", "text": m.content or "(no output)"}, *pictures]
-                                            if pictures else m.content),
-                            }
-                        ],
-                    }
-                )
+                tool_block = {
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id,
+                    "content": ([{"type": "text", "text": m.content or "(no output)"}, *pictures]
+                                if pictures else m.content),
+                }
+                if (
+                    out
+                    and out[-1].get("role") == "user"
+                    and isinstance(out[-1].get("content"), list)
+                    and out[-1]["content"]
+                    and all(
+                        isinstance(b, dict) and b.get("type") == "tool_result"
+                        for b in out[-1]["content"]
+                    )
+                ):
+                    out[-1]["content"].append(tool_block)
+                else:
+                    out.append({"role": "user", "content": [tool_block]})
             elif m.role == "assistant" and _own_blocks(m):
                 # v1.263.0: an assistant turn produced with extended thinking
                 # is replayed VERBATIM — thinking blocks (with signatures) ahead
@@ -440,11 +496,7 @@ class AnthropicAdapter(LLMAdapter):
         # step after the first, instead of re-billing the full ~5k-token prefix each
         # turn of a multi-step agent loop. Cache_control on a too-small prefix is a
         # silent no-op, so this is always safe.
-        system_param: Any = system or ""
-        if system:
-            system_param = [
-                {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
-            ]
+        system_param = _system_param(system)
         if tool_defs:
             tool_defs[-1] = {**tool_defs[-1], "cache_control": {"type": "ephemeral"}}
         anthropic_messages = self._to_anthropic_messages(messages)
@@ -490,11 +542,7 @@ class AnthropicAdapter(LLMAdapter):
                     ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
                 )
         finish = _finish(resp.stop_reason)
-        usage = getattr(resp, "usage", None)
-        usage_dict = {
-            "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
-            "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
-        }
+        usage_dict = _anthropic_usage(getattr(resp, "usage", None))
         return LLMResponse(
             text="".join(text_parts),
             tool_calls=tool_calls,
@@ -586,11 +634,7 @@ class AnthropicAdapter(LLMAdapter):
         # step after the first, instead of re-billing the full ~5k-token prefix each
         # turn of a multi-step agent loop. Cache_control on a too-small prefix is a
         # silent no-op, so this is always safe.
-        system_param: Any = system or ""
-        if system:
-            system_param = [
-                {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
-            ]
+        system_param = _system_param(system)
         if tool_defs:
             tool_defs[-1] = {**tool_defs[-1], "cache_control": {"type": "ephemeral"}}
         anthropic_messages = self._to_anthropic_messages(messages)
@@ -661,11 +705,7 @@ class AnthropicAdapter(LLMAdapter):
                     ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
                 )
         finish = _finish(final.stop_reason)
-        usage = getattr(final, "usage", None)
-        usage_dict = {
-            "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
-            "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
-        }
+        usage_dict = _anthropic_usage(getattr(final, "usage", None))
         yield {
             "type": "final",
             "response": LLMResponse(

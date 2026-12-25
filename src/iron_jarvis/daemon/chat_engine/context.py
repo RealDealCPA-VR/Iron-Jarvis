@@ -6,9 +6,11 @@ Extracted from :mod:`iron_jarvis.daemon.chat_turn` and re-exported there for
 
 from __future__ import annotations
 
+import copy as _copy
 import json as _json
 import re as _re
 import threading as _threading
+from collections import OrderedDict as _OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +96,19 @@ def _keep_spec_order(before, after) -> list:
         return list(after or ())
 
 
+_TOOL_SPEC_CACHE_LOCK = _threading.Lock()
+_TOOL_SPEC_CACHE_MAX = 32
+_TOOL_SPEC_CACHE: "_OrderedDict[tuple[Any, ...], tuple[list[Any], int]]" = _OrderedDict()
+
+
+def _tool_spec_cache_key(specs: list[Any], ratio: "float | None") -> tuple[Any, ...]:
+    names = tuple(
+        s.get("name") if isinstance(s, dict) else getattr(s, "name", None)
+        for s in specs
+    )
+    return (len(specs), names, ratio)
+
+
 def _tool_spec_tokens(tools, ratio: "float | None" = None) -> int:
     """What the tool definitions sent beside a completion cost, in tokens
     (v1.499.3) — the agent loop's estimate (``agents/runtime``: the specs as
@@ -103,8 +118,28 @@ def _tool_spec_tokens(tools, ratio: "float | None" = None) -> int:
     try:
         from ...context.budget import estimate_tokens
 
-        blob = _json.dumps(list(tools), ensure_ascii=False, sort_keys=True, default=str)
-        return estimate_tokens(blob, ratio)
+        specs = list(tools)
+        if not specs:
+            return 0
+        key = _tool_spec_cache_key(specs, ratio)
+        with _TOOL_SPEC_CACHE_LOCK:
+            hit = _TOOL_SPEC_CACHE.get(key)
+            if hit is not None and hit[0] == specs:
+                _TOOL_SPEC_CACHE.move_to_end(key)
+                return hit[1]
+        blob = _json.dumps(specs, ensure_ascii=False, sort_keys=True, default=str)
+        toks = estimate_tokens(blob, ratio)
+        try:
+            snap = _copy.deepcopy(specs)
+        except Exception:  # noqa: BLE001 — uncopyable test double: skip cache
+            snap = None
+        if snap is not None:
+            with _TOOL_SPEC_CACHE_LOCK:
+                _TOOL_SPEC_CACHE[key] = (snap, toks)
+                _TOOL_SPEC_CACHE.move_to_end(key)
+                while len(_TOOL_SPEC_CACHE) > _TOOL_SPEC_CACHE_MAX:
+                    _TOOL_SPEC_CACHE.popitem(last=False)
+        return toks
     except Exception:  # noqa: BLE001 — an estimate never breaks a turn
         return 0
 
@@ -287,17 +322,37 @@ def _fit_turn_transcript(
             return sent, sent_system
         system2 = system + "\n\n" + OVERFLOW_NOTE
         keep_from = 0
-        while keep_from < q:
-            keep_from += 1
-            while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+        use_fast = (
+            ct._tokens_of is _tokens_of
+            and ct._fit_rounds is _fit_rounds
+            and len(msgs) <= head
+        )
+        if use_fast:
+            from ...context.budget import estimate_tokens, message_tokens
+
+            sys2_toks = estimate_tokens(system2 or "", ratio)
+            n_msgs = len(msgs)
+            suffix = [0] * (n_msgs + 1)
+            for idx in range(n_msgs - 1, -1, -1):
+                suffix[idx] = suffix[idx + 1] + message_tokens(msgs[idx], ratio)
+            while keep_from < q:
                 keep_from += 1
-            kept = msgs[keep_from:]
-            sent2, system3 = ct._fit_rounds(
-                d, kept, system2, provider, model, head=head - keep_from,
-                window=window, fixed=fixed,
-            )
-            if ct._tokens_of(sent2, system3, d, provider, model) <= budget:
-                return sent2, system3
+                while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+                    keep_from += 1
+                if sys2_toks + suffix[keep_from] <= budget:
+                    return msgs[keep_from:], system2
+        else:
+            while keep_from < q:
+                keep_from += 1
+                while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+                    keep_from += 1
+                kept = msgs[keep_from:]
+                sent2, system3 = ct._fit_rounds(
+                    d, kept, system2, provider, model, head=head - keep_from,
+                    window=window, fixed=fixed,
+                )
+                if ct._tokens_of(sent2, system3, d, provider, model) <= budget:
+                    return sent2, system3
         # Even the question and this turn's rounds alone do not fit: send what
         # was sent before (the provider's refusal is shrunk and retried once).
         return sent, sent_system
@@ -467,12 +522,12 @@ def learn_window(d, provider: str, model: str, window: int) -> None:
 
 
 def _tokens_of(msgs, system: str, d, provider: str, model: str) -> int:
-    from ...context.budget import estimate_tokens
+    from ...context.budget import estimate_tokens, message_tokens
 
     ratio = _ct()._history_ratio(d, provider, model)
     total = estimate_tokens(system or "", ratio)
     for m in msgs or []:
-        total += estimate_tokens(getattr(m, "content", "") or "", ratio) + 4
+        total += message_tokens(m, ratio)
     return total
 
 
@@ -485,7 +540,7 @@ def _shrink_to_window(
     first (never the question, never the newest round), starting the kept
     history on a user message, then lets :func:`_fit_turn_transcript` trim
     older tool rounds against the (now learned) window."""
-    from ...context.budget import output_reserve
+    from ...context.budget import estimate_tokens, message_tokens, output_reserve
 
     q = min(head, len(msgs)) - 1
     while q >= 0 and getattr(msgs[q], "role", "") != "user":
@@ -497,16 +552,28 @@ def _shrink_to_window(
     _reserve = _ct()._answer_reserve(d, provider, model, window)
     # v1.499.3: the tool definitions ride every request and no shrink can
     # make them smaller — they come off the budget first.
-    _fixed = _tool_spec_tokens(tools, _ct()._history_ratio(d, provider, model))
+    _ratio = _ct()._history_ratio(d, provider, model)
+    _fixed = _tool_spec_tokens(tools, _ratio)
     budget = (
         int(window * 0.9) - (output_reserve(window) if _reserve is None else _reserve) - _fixed
     )
     system2 = system + "\n\n" + OVERFLOW_NOTE
     keep_from = 0
-    while keep_from < q and _ct()._tokens_of(msgs[keep_from:], system2, d, provider, model) > budget:
-        keep_from += 1
-        while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+    if _ct()._tokens_of is _tokens_of:
+        sys2_toks = estimate_tokens(system2 or "", _ratio)
+        n_msgs = len(msgs)
+        suffix = [0] * (n_msgs + 1)
+        for idx in range(n_msgs - 1, -1, -1):
+            suffix[idx] = suffix[idx + 1] + message_tokens(msgs[idx], _ratio)
+        while keep_from < q and (sys2_toks + suffix[keep_from]) > budget:
             keep_from += 1
+            while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+                keep_from += 1
+    else:
+        while keep_from < q and _ct()._tokens_of(msgs[keep_from:], system2, d, provider, model) > budget:
+            keep_from += 1
+            while keep_from < q and getattr(msgs[keep_from], "role", "") != "user":
+                keep_from += 1
     kept = list(msgs[keep_from:])
     new_head = head - keep_from
     # v1.355.0 integrate (lane 5A's note): the model is told older messages

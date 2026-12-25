@@ -543,7 +543,16 @@ def build(platform: Any, *, phrasings: bool = True) -> CapabilityIndex:
 def _signature(platform: Any) -> tuple:
     registry = getattr(platform, "registry", None)
     try:
-        base = (tuple(sorted(registry.names())), tuple(sorted(registry.custom_names())))
+        # Exclude NOT_FOR_CHAT (never indexed) and mcp__* tools (tracked
+        # directly by extensions.signature below) so MCP reconnects or
+        # internal-only registrations do not spuriously rebuild the catalog.
+        builtin_names = tuple(
+            sorted(
+                n for n in registry.names()
+                if n not in NOT_FOR_CHAT and not str(n).startswith("mcp__")
+            )
+        )
+        base = (builtin_names, tuple(sorted(registry.custom_names())))
     except Exception:  # noqa: BLE001
         return ()
     # Next leaps 20-b: an extension reloaded with other words for its tools,

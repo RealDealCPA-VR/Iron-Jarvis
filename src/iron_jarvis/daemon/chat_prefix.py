@@ -612,7 +612,7 @@ class StableTurn:
         pointed-to chat, an app's resources), so this message's block is
         never held for a later reply. True unless the lane says otherwise."""
         if not self.active:
-            return system + tail, msgs, plan
+            return P.cached_system(system, str(tail or "")), msgs, plan
         try:
             return await self._place(
                 d, body, system=system, tail=tail, plan=plan, images=images, tool_specs=tool_specs,

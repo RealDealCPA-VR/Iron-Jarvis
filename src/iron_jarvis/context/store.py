@@ -22,8 +22,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import datetime
 
+from sqlalchemy import event as _sa_event
+from sqlalchemy import inspect as _sa_inspect
+from sqlalchemy.orm import Session as _SASession
 from sqlmodel import Field, Session, SQLModel, select
 
 from ..core.ids import utcnow
@@ -74,18 +78,89 @@ class CompactionRecord(SQLModel, table=True):
         return [c for c in out if isinstance(c, str)] if isinstance(out, list) else []
 
 
+_EPOCH_LOCK = threading.Lock()
+_COMPACTION_EPOCH = 0
+
+
+def _bump_compaction_epoch(session: object | None = None) -> None:
+    global _COMPACTION_EPOCH
+    with _EPOCH_LOCK:
+        _COMPACTION_EPOCH += 1
+    if session is not None:
+        info = getattr(session, "info", None)
+        if isinstance(info, dict) and "_compaction_self_bumps" in info:
+            info["_compaction_self_bumps"] = int(info["_compaction_self_bumps"]) + 1
+
+
+def _on_compaction_dml(_mapper, _connection, target) -> None:
+    sess = None
+    try:
+        sess = _sa_inspect(target).session
+    except Exception:  # noqa: BLE001
+        sess = None
+    if sess is not None:
+        sess.info["_compaction_dirty"] = True
+    _bump_compaction_epoch(sess)
+
+
+def _on_session_after_commit(session) -> None:
+    if session.info.pop("_compaction_dirty", False):
+        _bump_compaction_epoch(session)
+
+
+def _on_session_after_rollback(session) -> None:
+    session.info.pop("_compaction_dirty", None)
+
+
+_sa_event.listen(CompactionRecord, "after_insert", _on_compaction_dml)
+_sa_event.listen(CompactionRecord, "after_delete", _on_compaction_dml)
+_sa_event.listen(CompactionRecord, "after_update", _on_compaction_dml)
+_sa_event.listen(_SASession, "after_commit", _on_session_after_commit)
+_sa_event.listen(_SASession, "after_rollback", _on_session_after_rollback)
+
+
 class CompactionStore:
     """Read/write compactions. Never raises on the read path."""
 
     def __init__(self, engine) -> None:
         self.engine = engine
+        self._lock = threading.Lock()
+        self._known_ids: set[str] | None = None
+        self._known_epoch: int = -1
         try:
             CompactionRecord.__table__.create(engine, checkfirst=True)
         except Exception:  # noqa: BLE001 — a missing cache must not break boot
             pass
 
+    def invalidate(self) -> None:
+        """Drop the in-memory id set (e.g. after an out-of-band DB restore)."""
+        with self._lock:
+            self._known_ids = None
+            self._known_epoch = -1
+
+    def _ensure_known_ids(self) -> set[str] | None:
+        """Return a snapshot of stored compaction IDs, synced against ORM writes.
+        Returns ``None`` if the table could not be read."""
+        with _EPOCH_LOCK:
+            cur_epoch = _COMPACTION_EPOCH
+        with self._lock:
+            if self._known_ids is not None and self._known_epoch == cur_epoch:
+                return set(self._known_ids)
+        try:
+            with Session(self.engine) as db:
+                ids = set(db.exec(select(CompactionRecord.id)).all())  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 — degrade to "no compaction yet"
+            return None
+        with self._lock:
+            self._known_ids = ids
+            self._known_epoch = cur_epoch
+            return set(ids)
+
     def get(self, key: str) -> CompactionRecord | None:
         if not key:
+            return None
+        known = self._ensure_known_ids()
+        if known is not None and key not in known:
             return None
         try:
             with Session(self.engine) as db:
@@ -130,12 +205,26 @@ class CompactionStore:
             model=model,
             session_id=session_id,
         )
+        with _EPOCH_LOCK:
+            epoch_before = _COMPACTION_EPOCH
         try:
             with Session(self.engine) as db:
+                db.info["_compaction_self_bumps"] = 0
                 db.merge(rec)  # content-addressed: re-writing is a no-op update
                 db.commit()
+                self_bumps = int(db.info.get("_compaction_self_bumps", 0))
         except Exception:  # noqa: BLE001 — losing the cache costs a recompute
             return None
+        with _EPOCH_LOCK:
+            cur_epoch = _COMPACTION_EPOCH
+        with self._lock:
+            if (
+                self._known_ids is not None
+                and self._known_epoch == epoch_before
+                and cur_epoch == epoch_before + self_bumps
+            ):
+                self._known_ids.add(key)
+                self._known_epoch = cur_epoch
         return rec
 
     def standing(self, messages: list) -> CompactionRecord | None:
@@ -167,6 +256,9 @@ class CompactionStore:
         attribute-style ones (``ChatMessageBody``), read the same defaulted way
         the live turn reads them. Never raises — same contract as :meth:`get`.
         """
+        known = self._ensure_known_ids()
+        if known is not None and not known:
+            return None
         keys: dict[str, int] = {}  # prefix key -> prefix length (messages)
         h = hashlib.sha256()
         try:
@@ -183,6 +275,22 @@ class CompactionStore:
         except Exception:  # noqa: BLE001 — degrade to "no compaction yet"
             return None
         if not keys:
+            return None
+        if known is not None:
+            matched = [k for k in keys if k in known]
+            if not matched:
+                return None
+            # Check candidates longest-first so we fetch at most one row on the
+            # common case where the longest summary is non-empty.
+            matched.sort(key=lambda k: keys[k], reverse=True)
+            try:
+                with Session(self.engine) as db:
+                    for k in matched:
+                        row = db.get(CompactionRecord, k)
+                        if row is not None and row.summary.strip():
+                            return row
+            except Exception:  # noqa: BLE001 — degrade to "no compaction yet"
+                return None
             return None
         try:
             with Session(self.engine) as db:
