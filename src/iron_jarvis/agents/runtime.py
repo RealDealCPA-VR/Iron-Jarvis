@@ -6788,13 +6788,14 @@ class AgentRuntime:
             # Release 6: this run's facts, and the model time before this step.
             _facts = _reply_facts.current()
             _ms_before = float(getattr(_facts, "model_ms", 0.0) or 0.0)
-            _rt_prov = str(session.provider or getattr(self.p.config, "default_provider", "") or "")
-            _rt_mod = str(session.model or getattr(self.p.config, "default_model", "") or "")
+            _rt_local_ok, _rt_prov, _rt_mod = _local_tuning.is_verified_local_coding_target(
+                self.p, str(session.provider or ""), str(session.model or "")
+            )
             _rt_tuning = _local_tuning.select_local_step_tuning(
                 provider=_rt_prov,
                 model=_rt_mod,
                 round_index=int(run.steps),
-                harness_active=_rt_is_coding,
+                harness_active=_rt_is_coding and _rt_local_ok,
                 plan_mode=False,
                 prev_rounds=_rt_round_summaries,
                 slot_id=0,

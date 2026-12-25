@@ -20,16 +20,22 @@ const api = vi.hoisted(() => {
   return {
     ApiError,
     gets: {} as Record<string, unknown | ((path: string) => unknown)>,
-    calls: [] as { method: string; path: string; body?: unknown }[],
+    calls: [] as { method: string; path: string; body?: unknown; signal?: AbortSignal }[],
     postAnswers: {} as Record<string, unknown>,
   };
 });
 
 vi.mock("@/lib/api", () => {
-  const answer = (method: string, path: string, body?: unknown) => {
-    api.calls.push({ method, path, body });
+  const answer = (
+    method: string,
+    path: string,
+    body?: unknown,
+    opts?: { signal?: AbortSignal },
+  ) => {
+    api.calls.push({ method, path, body, signal: opts?.signal });
     const hit = method === "GET" ? api.gets[path] : api.postAnswers[`${method} ${path}`];
-    const value = typeof hit === "function" ? (hit as (p: string) => unknown)(path) : hit;
+    const value = typeof hit === "function" ? (hit as (p: string, o?: { signal?: AbortSignal }) => unknown)(path, opts) : hit;
+    if (value instanceof Promise) return value;
     if (value instanceof Error) return Promise.reject(value);
     if (value === undefined && method === "GET") return Promise.reject(new api.ApiError(`unmocked ${path}`, 404));
     return Promise.resolve(value ?? {});
@@ -39,11 +45,11 @@ vi.mock("@/lib/api", () => {
     API_BASE: "http://d",
     ijToken: () => "",
     flattenDetail: (d: unknown) => String(d),
-    get: (p: string) => answer("GET", p),
-    post: (p: string, b?: unknown) => answer("POST", p, b),
-    put: (p: string, b?: unknown) => answer("PUT", p, b),
-    patch: (p: string, b?: unknown) => answer("PATCH", p, b),
-    del: (p: string) => answer("DELETE", p),
+    get: (p: string, o?: { signal?: AbortSignal }) => answer("GET", p, undefined, o),
+    post: (p: string, b?: unknown, o?: { signal?: AbortSignal }) => answer("POST", p, b, o),
+    put: (p: string, b?: unknown, o?: { signal?: AbortSignal }) => answer("PUT", p, b, o),
+    patch: (p: string, b?: unknown, o?: { signal?: AbortSignal }) => answer("PATCH", p, b, o),
+    del: (p: string, o?: { signal?: AbortSignal }) => answer("DELETE", p, undefined, o),
   };
 });
 
@@ -170,5 +176,72 @@ describe("HarnessSession silent prewarm (v1.804.0)", () => {
       await Promise.resolve();
     });
     expect(api.calls.filter((c) => c.method === "POST" && c.path === "/build/sessions/s2/prewarm")).toHaveLength(1);
+  });
+
+  it("cancels pending debounce on rapid switch/unmount, aborts in-flight prewarm, and ignores stale viewRef", async () => {
+    // 1) Rapid switch (<200ms) cancels s1's timer; only s2 prewarms.
+    const { rerender, unmount } = render(
+      <HarnessSession threadId="s1" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    rerender(<HarnessSession threadId="s2" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />);
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+      await Promise.resolve();
+    });
+    expect(api.calls.filter((c) => c.path === "/build/sessions/s1/prewarm")).toHaveLength(0);
+    expect(api.calls.filter((c) => c.path === "/build/sessions/s2/prewarm")).toHaveLength(1);
+    unmount();
+
+    // 2) Unmount before 200ms cancels cleanly with 0 prewarm calls.
+    api.calls.length = 0;
+    const u2 = render(
+      <HarnessSession threadId="s1" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    u2.unmount();
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(api.calls.filter((c) => c.path.endsWith("/prewarm"))).toHaveLength(0);
+
+    // 3) Switching from an archived session to an idle session whose GET hasn't resolved yet
+    // must NOT be blocked by stale viewRef.current, and unmounting mid-request aborts AbortSignal.
+    api.calls.length = 0;
+    api.gets["/build/sessions/s_arch"] = { ...makeView("s_arch"), archived: true };
+    api.gets["/build/sessions/s_arch/git"] = { repo: false };
+    api.gets["/build/sessions/s_arch/programs"] = { programs: [] };
+    api.gets["/build/sessions/s_arch/skills"] = { skills: [] };
+    // Hold GET /build/sessions/s_idle pending so viewRef still points to s_arch at 200ms.
+    api.gets["/build/sessions/s_idle"] = () => new Promise(() => {});
+    api.postAnswers["POST /build/sessions/s_idle/prewarm"] = () => new Promise(() => {});
+
+    const u3 = render(
+      <HarnessSession threadId="s_arch" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    u3.rerender(
+      <HarnessSession threadId="s_idle" terminal={terminal} listRunning={false} onChanged={() => {}} onGone={() => {}} />,
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+      await Promise.resolve();
+    });
+    const idleCalls = api.calls.filter((c) => c.method === "POST" && c.path === "/build/sessions/s_idle/prewarm");
+    expect(idleCalls).toHaveLength(1);
+    expect(idleCalls[0].signal).toBeDefined();
+    expect(idleCalls[0].signal?.aborted).toBe(false);
+
+    // Unmount mid-request aborts the signal cleanly.
+    u3.unmount();
+    expect(idleCalls[0].signal?.aborted).toBe(true);
   });
 });

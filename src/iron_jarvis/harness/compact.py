@@ -565,7 +565,7 @@ async def compact(platform: Any, thread_id: str, *, focus: str = "") -> dict[str
                 messages=[LLMMessage(role="user", content=user)], tools=[],
                 session_id=None, pin=True,
                 **think_kw_for(router.complete, False),
-                **background_slot_kw(router.complete, provider, model),
+                **background_slot_kw(router.complete, provider, model, platform=platform),
             )
         except BaseException as exc:
             got["error"] = exc

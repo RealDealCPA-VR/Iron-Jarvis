@@ -1299,7 +1299,7 @@ async def _complete(platform: Any, evidence: Evidence, prompt: str,
                     provider=provider, model=model or None, system=REFLECT_SYSTEM,
                     messages=[LLMMessage(role="user", content=prompt)], tools=[],
                     session_id=None, pin=True,
-                    **background_slot_kw(router.complete, provider, model),
+                    **background_slot_kw(router.complete, provider, model, platform=platform),
                 )
     except Exception:  # noqa: BLE001 — a failed reflection is a reason, never a crash
         log.info("Build library reflection failed", exc_info=True)

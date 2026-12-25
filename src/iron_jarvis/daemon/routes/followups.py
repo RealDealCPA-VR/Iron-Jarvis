@@ -354,7 +354,7 @@ def register(app: FastAPI, d) -> None:
                         # sees the call it always saw).
                         **({"pin": True} if local_only else {}),
                         **think_kw_for(router.complete, False),
-                        **background_slot_kw(router.complete, provider, model),
+                        **background_slot_kw(router.complete, provider, model, platform=d.platform),
                     )
         except asyncio.CancelledError:
             raise

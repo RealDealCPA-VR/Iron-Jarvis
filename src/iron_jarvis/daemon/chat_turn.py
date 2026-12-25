@@ -2545,13 +2545,17 @@ def start_route_first(prep: Any, d: Any, body: Any, provider: str, model: str, *
     _set_chat_step(None)
     try:
         from ..capability_search import route as _route
-        from ..harness.local_tuning import is_local_coding_model as _is_local_coding
+        from ..harness.local_tuning import is_verified_local_coding_target as _is_verified_local
 
         asked = provider or str(getattr(d.platform.config, "default_provider", "") or "")
         # v1.804.0: Local coding harness turns already arm the coding tool set
         # deterministically; skip the redundant routing LLM round-trip so Turn 1
         # never pays an extra local GPU queue turn.
-        if harness is not None and _is_local_coding(asked, model):
+        if (
+            harness is not None
+            and bool(getattr(harness, "is_local", True))
+            and _is_verified_local(d.platform, provider, model)[0]
+        ):
             if record is not None:
                 record.off = _route.OFF_NOT_PLAIN
             return None
@@ -8739,6 +8743,11 @@ async def _build_harness(
         vision_capable=_vision_capable,
         has_team=_has_team,
     )
+    if turn.is_local:
+        from ..harness.local_tuning import is_verified_local_coding_target as _is_verified_local
+
+        if not _is_verified_local(d.platform, prov, mod)[0]:
+            turn.is_local = False
     if _session_team is not None and turn.full_plan is not None:
         # The team's own brief stands where the model team's list stood (one
         # source of a member's line: the roster), BEFORE the planner — its
@@ -14684,9 +14693,10 @@ async def run_chat_turn(
     from ..harness import local_tuning as _local_tuning_mod
 
     _understood = _Understood()
-    _route_prov = provider_choice or str(getattr(d.platform.config, "default_provider", "") or "")
-    _route_mod = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
-    if _harness is not None and _local_tuning_mod.is_local_coding_model(_route_prov, _route_mod):
+    _is_route_local, _, _ = _local_tuning_mod.is_verified_local_coding_target(
+        d.platform, provider_choice, model_choice
+    )
+    if _harness is not None and bool(getattr(_harness, "is_local", True)) and _is_route_local:
         # v1.804.0: skip redundant capability_search.route_request LLM round-trip
         # on local coding harness turns (lock-step: routes/chat.py).
         _set_chat_step(None)
@@ -15470,14 +15480,20 @@ async def run_chat_turn(
     from ..harness import local_tuning as _local_tuning
     from ..providers import own_work as _own_work
 
-    _eff_model_tuning = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
-    _is_local_coding = _harness is not None and _local_tuning.is_local_coding_model(
-        _active_prov, _eff_model_tuning
+    _is_local_target, _eff_prov_tuning, _eff_model_tuning = (
+        _local_tuning.is_verified_local_coding_target(
+            d.platform, provider_choice, model_choice
+        )
+    )
+    _is_local_coding = (
+        _harness is not None
+        and bool(getattr(_harness, "is_local", True))
+        and _is_local_target
     )
     _round_summaries: list[_local_tuning.StepRoundSummary] = []
     _interactive_cm = (
         _own_work.interactive_local_turn(
-            _local_tuning.local_server_url(d.platform, _active_prov, _eff_model_tuning)
+            _local_tuning.local_server_url(d.platform, _eff_prov_tuning, _eff_model_tuning)
         )
         if _is_local_coding
         else None
@@ -15525,10 +15541,10 @@ async def run_chat_turn(
             from ..harness import patience as _patience
 
             _step_tuning = _local_tuning.select_local_step_tuning(
-                provider=_active_prov,
+                provider=_eff_prov_tuning,
                 model=_eff_model_tuning,
                 round_index=_round,
-                harness_active=_harness is not None,
+                harness_active=_is_local_coding,
                 plan_mode=bool(getattr(_harness, "plan_mode", False)),
                 explicit_think=getattr(body, "think", None),
                 reasoning_level=str(getattr(body, "reasoning", "") or ""),
@@ -16397,6 +16413,21 @@ async def run_chat_turn(
                                 ),
                             )
                             attach_check(msgs, _cks.target(tc), _ck_text, getattr(_harness, "tool_message_chars", None))
+                            if _is_local_coding:
+                                _ck_last = (getattr(_cks, "runs", None) or [None])[-1]
+                                _ck_verdict = (
+                                    str(_ck_last.get("verdict") or "")
+                                    if isinstance(_ck_last, dict)
+                                    else ""
+                                )
+                                _ck_ok = bool(ran) and _ck_verdict in ("clean", "excluded", "")
+                                _round_tool_outcomes.append((
+                                    tc.name,
+                                    _ck_ok,
+                                    str(_ck_text or content or ""),
+                                    tc.arguments,
+                                    result,
+                                ))
                             continue
                         _cks.note(tc, ran=ran)
                     # v1.344.0 (P1): what this call was and answered, for the

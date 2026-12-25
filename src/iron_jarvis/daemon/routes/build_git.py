@@ -1004,7 +1004,7 @@ async def draft_message(d: Any, thread_id: str) -> Any:
                     messages=[LLMMessage(role="user", content=user)], tools=[],
                     session_id=None, pin=True,
                     **think_kw_for(platform.router.complete, False),
-                    **background_slot_kw(platform.router.complete, provider, model),
+                    **background_slot_kw(platform.router.complete, provider, model, platform=platform),
                 )
     except _egress.LocalOnlyRefused:
         raise

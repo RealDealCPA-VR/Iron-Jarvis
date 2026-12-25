@@ -109,7 +109,7 @@ async def suggest(platform: Any, thread_id: str, *, running: bool = False) -> di
                     messages=[LLMMessage(role="user", content=F.build_prompt(window))],
                     tools=[], task_class="chat", pin=True,
                     **think_kw_for(router.complete, False),
-                    **background_slot_kw(router.complete, provider, model),
+                    **background_slot_kw(router.complete, provider, model, platform=platform),
                 )
     except asyncio.CancelledError:
         raise

@@ -4342,7 +4342,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         tools=[],
                         task_class="one_shot",
                         pin=router_pin,
-                        **background_slot_kw(router.complete, primary, adapter_model),
+                        **background_slot_kw(router.complete, primary, adapter_model, platform=platform),
                     )
                 if not (
                     router_complete_patched

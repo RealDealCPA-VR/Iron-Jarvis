@@ -1015,6 +1015,25 @@ async def test_8_build_session_prewarm_endpoint_gates_and_clean_shutdown(tmp_pat
         async def prewarm_prefix(self, **kw) -> bool:
             return True
 
+    class _FakeLiteLLMAdapter:
+        provider = "fleet-litellm"
+        model = "qwen3:32b"
+        _endpoint = "http://127.0.0.1:4000/v1/chat/completions"
+        node = SimpleNamespace(source="user", peer_id="", kind="litellm")
+
+        async def prewarm_prefix(self, **kw) -> bool:
+            return True
+
+    class _FakeNoUrlAdapter:
+        provider = "fleet-nourl"
+        model = "qwen3:32b"
+        _endpoint = ""
+        _native_endpoint = ""
+        base_url = ""
+
+        async def prewarm_prefix(self, **kw) -> bool:
+            return True
+
     router = _RecordingRouter([LLMResponse(text="ok")])
     platform.router = router
     platform.providers._ollama_base_url = "http://127.0.0.1:11434"
@@ -1023,15 +1042,19 @@ async def test_8_build_session_prewarm_endpoint_gates_and_clean_shutdown(tmp_pat
     platform.providers.register("ollama", lambda m=None: _FakeLocalAdapter(m))
     platform.providers.register("custom", lambda _m=None: _FakePublicAdapter())
     platform.providers.register("fleet-peer-box", lambda _m=None: _FakePeerAdapter())
+    platform.providers.register("fleet-litellm", lambda _m=None: _FakeLiteLLMAdapter())
+    platform.providers.register("fleet-nourl", lambda _m=None: _FakeNoUrlAdapter())
     assert platform.providers.available("ollama") is True
     assert platform.providers.available("custom") is True
     assert platform.providers.available("fleet-peer-box") is True
+    assert platform.providers.available("fleet-litellm") is True
+    assert platform.providers.available("fleet-nourl") is True
 
     app = FastAPI()
-    d = SimpleNamespace(platform=platform, turn_logs=None)
+    d = SimpleNamespace(platform=platform, turn_logs=None, _PERSONAS=BUILTIN_PERSONAS)
     build_routes.register(app, d)
 
-    # Create sessions for different providers
+    # Create sessions for different providers & fail-closed cases
     s_local = harness_sessions.create(
         platform.engine, folder=str(ws), title="Local", setup={"provider": "ollama", "model": "qwen3:32b"},
     )
@@ -1050,6 +1073,24 @@ async def test_8_build_session_prewarm_endpoint_gates_and_clean_shutdown(tmp_pat
     s_peer = harness_sessions.create(
         platform.engine, folder=str(ws), title="Peer", setup={"provider": "fleet-peer-box", "model": "qwen3:32b"},
     )
+    s_litellm = harness_sessions.create(
+        platform.engine, folder=str(ws), title="UnverifiedLiteLLM", setup={"provider": "fleet-litellm", "model": "qwen3:32b"},
+    )
+    s_nourl = harness_sessions.create(
+        platform.engine, folder=str(ws), title="EmptyUrl", setup={"provider": "fleet-nourl", "model": "qwen3:32b"},
+    )
+    s_nofolder = harness_sessions.create(
+        platform.engine,
+        folder="",
+        title="NoFolder",
+        setup={harness_sessions.NO_FOLDER_KEY: True, "provider": "ollama", "model": "qwen3:32b"},
+    )
+    deleted_ws = tmp_path / "gone_repo"
+    deleted_ws.mkdir()
+    s_deleted_ws = harness_sessions.create(
+        platform.engine, folder=str(deleted_ws), title="DeletedWorkspace", setup={"provider": "ollama", "model": "qwen3:32b"},
+    )
+    deleted_ws.rmdir()
     s_archived = harness_sessions.create(
         platform.engine, folder=str(ws), title="Archived", setup={"provider": "ollama", "model": "qwen3:32b"},
     )
@@ -1069,13 +1110,27 @@ async def test_8_build_session_prewarm_endpoint_gates_and_clean_shutdown(tmp_pat
         # Unknown session -> 404
         assert (await client.post("/build/sessions/does-not-exist/prewarm")).status_code == 404
 
-        # Strict 0-call no-op for cloud, mock, Ollama :cloud, public URL, peer node, archived
-        for sess in (s_cloud, s_mock, s_ollama_cloud, s_public, s_peer, s_archived):
+        # Strict 0-call no-op for cloud, mock, Ollama :cloud, public URL, peer,
+        # unverified LiteLLM, empty URL, missing/deleted workspace, archived
+        for sess in (
+            s_cloud, s_mock, s_ollama_cloud, s_public, s_peer,
+            s_litellm, s_nourl, s_nofolder, s_deleted_ws, s_archived,
+        ):
             r = await client.post(f"/build/sessions/{sess.id}/prewarm")
             assert r.status_code == 200
             assert r.json() == {"ok": True, "warmed": False}, f"expected warmed=False for {sess.title}"
         assert router.prewarm_calls == []
         assert build_routes._PREWARM_TASKS == {}
+
+        # _DELETING guard -> 0-call no-op
+        build_routes._DELETING.add(s_local.id)
+        try:
+            r_del = await client.post(f"/build/sessions/{s_local.id}/prewarm")
+            assert r_del.status_code == 200
+            assert r_del.json() == {"ok": True, "warmed": False}
+        finally:
+            build_routes._DELETING.discard(s_local.id)
+        assert router.prewarm_calls == []
 
         # Busy interactive local turn -> 0-call no-op
         with own_work.interactive_local_turn("http://127.0.0.1:11434/api/chat"):
@@ -1106,3 +1161,217 @@ async def test_8_build_session_prewarm_endpoint_gates_and_clean_shutdown(tmp_pat
     # Local hashline specs are included in the prewarmed tools so hash matches Turn 1!
     tool_map = {t["name"]: t for t in pw["tools"]}
     assert "hashed" in tool_map["read_file"]["input_schema"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_8b_prewarm_exact_kv_prefix_parity_with_start_build_turn(tmp_path: Path):
+    """Falsifiable KV-prefix parity proof: the (system, tools, prefix_hash)
+    warmed by POST /build/sessions/{id}/prewarm MUST be 100% byte-for-byte
+    identical to what start_build_turn -> stream_chat_turn sends on Turn 1."""
+    from iron_jarvis.daemon.app import create_app
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("# Project rules\nAlways use strict typing.\n", encoding="utf-8")
+    (ws / "app.py").write_text("def greet(name: str) -> str:\n    return f'hello {name}'\n", encoding="utf-8")
+
+    app = create_app(str(tmp_path))
+    platform = app.state.platform
+    platform.config.default_provider = "ollama"
+    platform.config.default_model = "qwen3:32b"
+    platform.config.capability_search = False
+    platform.config.capability_route = False
+    platform.config.capability_look_first = False
+    platform.config.chat_folder_rules = True
+
+    class _FakeLocalAdapter:
+        provider = "ollama"
+        _endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+        _native_endpoint = "http://127.0.0.1:11434/api/chat"
+
+        def __init__(self, model: str | None = None) -> None:
+            self.model = model or "qwen3:32b"
+
+        def _can_prewarm(self, url: str) -> bool:
+            return not own_work.interactive_local_busy(url)
+
+        async def prewarm_prefix(self, **kw) -> bool:
+            return True
+
+    router = _RecordingRouter([LLMResponse(text="Looks good.", usage={"input_tokens": 20, "output_tokens": 6})])
+    platform.router = router
+    platform.providers._ollama_base_url = "http://127.0.0.1:11434"
+    platform.providers._dynamic_available = None
+    platform.providers.register("ollama", lambda m=None: _FakeLocalAdapter(m))
+
+    sess = harness_sessions.create(
+        platform.engine,
+        folder=str(ws),
+        title="Parity",
+        setup={"provider": "ollama", "model": "qwen3:32b"},
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8787") as client:
+        r_ok = await client.post(f"/build/sessions/{sess.id}/prewarm")
+        assert r_ok.status_code == 200
+        assert r_ok.json() == {"ok": True, "warmed": True}
+        pending = list(build_routes._PREWARM_TASKS.values())
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=5.0)
+
+    assert len(router.prewarm_calls) == 1
+    pw = router.prewarm_calls[0]
+
+    # Now run actual Build Turn 1 via start_build_turn -> stream_chat_turn
+    lg = await build_routes.start_build_turn(app.state.d, sess.id, "Review app.py", "bt_parity_1")
+    async for _ in lg.follow():
+        pass
+
+    assert len(router.calls) >= 1
+    t1 = router.calls[0]
+    t1_hash = prefix_cache.static_prefix_digest(t1["system"], t1["tools"])
+    assert "Always use strict typing." in pw["system"]
+    assert "app.py" in pw["system"]
+    assert pw["system"] == t1["system"], "prewarm system prompt diverged from Build Turn 1"
+    assert pw["tools"] == t1["tools"], "prewarm tool specs diverged from Build Turn 1"
+    assert pw["prefix_hash"] == t1_hash
+
+
+@pytest.mark.asyncio
+async def test_9_model_resolution_cloud_proxy_and_checker_error_recovery(tmp_path: Path, monkeypatch):
+    """Covers review Finding 4:
+    - explicit local provider with empty model resolves via config.<prov>_model /
+      providers.default_model(prov), NEVER borrowing config.default_model;
+    - Ollama :cloud and cloud-proxied endpoints NEVER get CheckpointCompactor,
+      stabilize_local_coding_prompt, slot_id, sampling, or interactive priority;
+    - background utilities resolve empty provider via config.default_provider
+      and never leak slot_id=1 onto :cloud or cloud-proxied models;
+    - failed post-edit project checkers (_harness.checkers) trigger
+      error_recovery (full thinking) in BOTH chat lanes instead of dialing down.
+    """
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    # 9a: config.default_provider='anthropic', default_model='claude-opus-4-8',
+    # ollama_model='deepseek-v3:cloud' -> provider='ollama', model='' is NOT local coding!
+    plat_cloud_alias = _make_platform(tmp_path / "oc", default_provider="anthropic", default_model="claude-opus-4-8")
+    plat_cloud_alias.config.ollama_model = "deepseek-v3:cloud"
+    ok_oc, prov_oc, mod_oc = local_tuning.is_verified_local_coding_target(plat_cloud_alias, "ollama", "")
+    assert ok_oc is False
+    assert (prov_oc, mod_oc) == ("ollama", "deepseek-v3:cloud")
+
+    # Background slot_id=1 MUST NOT leak onto Ollama :cloud with model=""
+    async def _stub_complete(*, slot_id=None):
+        return slot_id
+
+    assert local_tuning.background_slot_kw(_stub_complete, "ollama", "", platform=plat_cloud_alias) == {}
+
+    # prep.finalize_context_placement leaves Ollama :cloud untouched (no compactor, no prefix stabilization)
+    d_oc = SimpleNamespace(platform=plat_cloud_alias)
+
+    class _FakeStable:
+        async def place(self, _d, _body, *, system, tail, plan, msgs, **_kw):
+            return system, list(msgs), plan
+
+    ctx_oc = ToolContext(
+        workspace=ws, session_id="build:oc", agent_run_id="build:oc",
+        config=plat_cloud_alias.config, event_bus=plat_cloud_alias.event_bus, engine=plat_cloud_alias.engine,
+    )
+    prep_oc = await chat_prep.finalize_context_placement(
+        d_oc, _body(ws, "Inspect app.py", provider="ollama", model=""),
+        prompt=SimpleNamespace(system="SYS", tail="", outside=False),
+        stable=_FakeStable(), plan=None, msgs=[LLMMessage(role="user", content="Inspect app.py")],
+        images=[], tool_specs=[], provider_choice="ollama", model_choice="",
+        ctx_messages=[], harness=SimpleNamespace(is_local=False, layer=SimpleNamespace(root=ws), today="", project_map=None),
+        tool_session="build:oc", ctx=ctx_oc, loop_guard_cls=chat_turn.TurnLoopGuard,
+    )
+    assert prep_oc.compactor is None
+    assert prep_oc.local_prefix_active is False
+
+    # 9b: config.default_model='claude-opus-4-8', ollama_model='qwen3:32b' ->
+    # provider='ollama', model='' resolves to ('ollama', 'qwen3:32b') so Qwen tuning activates!
+    plat_qwen = _make_platform(tmp_path / "qw", default_provider="anthropic", default_model="claude-opus-4-8")
+    plat_qwen.config.ollama_model = "qwen3:32b"
+    ok_qw, prov_qw, mod_qw = local_tuning.is_verified_local_coding_target(plat_qwen, "ollama", "")
+    assert ok_qw is True
+    assert (prov_qw, mod_qw) == ("ollama", "qwen3:32b")
+    assert local_tuning.is_thinking_capable_local_model(prov_qw, mod_qw) is True
+
+    # Background utility with provider="" and local default_provider='ollama' DOES pin slot_id=1!
+    plat_bg = _make_platform(tmp_path / "bg", default_provider="ollama", default_model="qwen3:32b")
+    assert local_tuning.background_slot_kw(_stub_complete, "", "", platform=plat_bg) == {"slot_id": 1}
+
+    # Cloud-proxied local provider (upstream_place == 'cloud') -> NOT local coding!
+    plat_proxy = _make_platform(tmp_path / "px", default_provider="ollama", default_model="qwen3:32b")
+    plat_proxy.providers._upstream_place = lambda _p, _m: "cloud"
+    assert local_tuning.is_verified_local_coding_target(plat_proxy, "ollama", "qwen3:32b")[0] is False
+    assert local_tuning.background_slot_kw(_stub_complete, "ollama", "qwen3:32b", platform=plat_proxy) == {}
+
+    # 9c: Failed post-edit project checker (REAL ProjectCheckers in finish round)
+    # triggers error_recovery (full thinking) in BOTH chat lanes!
+    from iron_jarvis.harness import checkers as checkers_mod
+
+    for lane in ("post", "stream"):
+        (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+        plat_ck = _make_platform(tmp_path / f"ck_{lane}")
+        plat_ck.permissions._base["shell"] = "allow"
+        plat_ck.config.permissions["shell"] = "allow"
+        router_ck = _RecordingRouter([
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "app.py"})],
+                usage={"input_tokens": 15, "output_tokens": 6},
+            ),
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCall(id="c2", name="edit", arguments={"path": "app.py", "old_string": "x = 1", "new_string": "x = 2"})],
+                usage={"input_tokens": 15, "output_tokens": 6},
+            ),
+            LLMResponse(text="Updated app.py.", usage={"input_tokens": 15, "output_tokens": 6}),
+            LLMResponse(text="Fixed lint error.", usage={"input_tokens": 15, "output_tokens": 6}),
+        ])
+        plat_ck.router = router_ck
+        created_checkers: list[Any] = []
+
+        async def _fake_for_turn(folder, *, harness_turn=None, **_kw: Any):
+            ck = checkers_mod.ProjectCheckers(
+                Path(folder),
+                [checkers_mod.Checker(
+                    name="ruff",
+                    program="ruff",
+                    where="path",
+                    config="pyproject.toml",
+                    suffixes=checkers_mod.PY_SUFFIXES,
+                )],
+                "shell",
+                harness_turn=harness_turn,
+            )
+            created_checkers.append(ck)
+            return ck
+
+        monkeypatch.setattr(checkers_mod, "for_turn", _fake_for_turn)
+        monkeypatch.setattr(
+            NativeSandbox, "run",
+            lambda self, cmd, *, cwd, timeout=None, **kw: SandboxResult(
+                stdout="app.py:1:1: F821 Undefined name `bad`\n", stderr="", returncode=1, timed_out=False, duration_s=0.1,
+            ),
+        )
+        body_ck = _body(ws, "Edit app.py", approval_mode="yolo", granted_tools=["shell"])
+        if lane == "post":
+            await chat_turn.run_chat_turn(plat_ck, BUILTIN_PERSONAS, body_ck, harness=True, session_id="build:ck1")
+        else:
+            await _collect_stream(plat_ck, body_ck, harness=True, session_id="build:ck1")
+
+        # Confirm the finish-round ProjectCheckers ACTUALLY ran and returned problems!
+        assert created_checkers and created_checkers[-1].runs
+        assert created_checkers[-1].runs[-1]["verdict"] == "problems"
+        # Round 0: read_file -> Round 1: clean edit (`x = 2`, 0 inline lint issues)
+        # -> Round 2: "Updated app.py." (dialed down: think=False)
+        # -> finish round runs ProjectCheckers -> FAILS (verdict="findings")
+        # -> Round 3 MUST enter error_recovery with full thinking + warm sampling!
+        assert len(router_ck.calls) == 4, f"expected 4 rounds in {lane}, got {len(router_ck.calls)}"
+        assert router_ck.calls[2]["think"] is False
+        assert router_ck.calls[3]["think"] is None, f"{lane} dialed thinking down despite failed project checker!"
+        assert router_ck.calls[3]["sampling"]["temperature"] == pytest.approx(0.60)

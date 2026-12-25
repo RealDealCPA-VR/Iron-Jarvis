@@ -104,6 +104,44 @@ _SHELL_FAIL_RE = re.compile(
 LOCAL_CODING_AGENT_TYPES = frozenset({"builder", "maintainer", "reviewer"})
 
 
+def resolve_effective_pair(platform: Any, provider: str = "", model: str = "") -> tuple[str, str]:
+    """Resolve the effective ``(provider, model)`` for a call without ever
+    borrowing ``config.default_model`` (which may belong to another provider,
+    e.g. ``claude-opus-4-8``) when an explicit local provider was named with
+    ``model=""``.
+
+    Order:
+      1. Explicit ``provider`` or ``config.default_provider``.
+      2. Explicit ``model``; if empty:
+         - when ``provider`` was explicit: ``config.<prov>_model``, else
+           ``providers.default_model(prov)``;
+         - when ``provider`` was empty: ``config.default_model``, else
+           ``config.<prov>_model``, else ``providers.default_model(prov)``.
+    Pure cached lookup; never makes network calls; never raises."""
+    cfg = getattr(platform, "config", None)
+    explicit_prov = str(provider or "").strip()
+    prov = explicit_prov or str(getattr(cfg, "default_provider", "") or "").strip()
+    mod = str(model or "").strip()
+    if not mod and prov:
+        prov_attr = f"{prov.replace('-', '_')}_model"
+        if explicit_prov:
+            mod = str(getattr(cfg, prov_attr, "") or "").strip()
+        else:
+            mod = (
+                str(getattr(cfg, "default_model", "") or "").strip()
+                or str(getattr(cfg, prov_attr, "") or "").strip()
+            )
+        if not mod:
+            providers = getattr(platform, "providers", None)
+            default_fn = getattr(providers, "default_model", None) if providers is not None else None
+            if callable(default_fn):
+                try:
+                    mod = str(default_fn(prov) or "").strip()
+                except Exception:  # noqa: BLE001
+                    mod = ""
+    return prov, mod
+
+
 def is_local_coding_model(provider: str, model: str = "") -> bool:
     """True iff ``(provider, model)`` targets genuine local hardware (never
     cloud providers, subscription CLIs, ``mock``, or Ollama ``:cloud`` aliases)."""
@@ -115,6 +153,33 @@ def is_local_coding_model(provider: str, model: str = "") -> bool:
     if model and is_cloud_name(model):
         return False
     return True
+
+
+def is_verified_local_coding_target(
+    platform: Any,
+    provider: str = "",
+    model: str = "",
+) -> tuple[bool, str, str]:
+    """Resolve ``(provider, model)`` and return ``(ok, resolved_prov, resolved_mod)``
+    where ``ok`` is True iff the resolved target is genuine local hardware:
+    not cloud/CLI/mock/Ollama-``:cloud``, not routed to cloud by a model proxy
+    (``egress.proxy_routes_to_cloud``), and not targeting a public host when
+    an endpoint URL is known. Never raises; zero network I/O."""
+    prov, mod = resolve_effective_pair(platform, provider, model)
+    if not is_local_coding_model(prov, mod):
+        return False, prov, mod
+    try:
+        from ..providers import egress as _egress
+
+        providers = getattr(platform, "providers", None)
+        if providers is not None and _egress.proxy_routes_to_cloud(prov, mod, providers):
+            return False, prov, mod
+        ep = local_server_url(platform, prov, mod)
+        if ep and not _egress.private_host(ep):
+            return False, prov, mod
+    except Exception:  # noqa: BLE001 — fail closed on egress error
+        return False, prov, mod
+    return True, prov, mod
 
 
 def is_thinking_capable_local_model(provider: str, model: str) -> bool:
@@ -147,15 +212,43 @@ def local_server_url(platform: Any, provider: str, model: str = "") -> str:
                 if url:
                     return url
         providers = getattr(platform, "providers", None)
+        cfg = getattr(platform, "config", None)
+        p_low = prov.lower()
+        if p_low == "ollama":
+            slot_url = str(
+                getattr(providers, "_ollama_base_url", None)
+                or getattr(cfg, "ollama_base_url", None)
+                or ""
+            ).strip()
+            if slot_url:
+                return slot_url
+        elif p_low == "custom":
+            slot_url = str(
+                getattr(providers, "_custom_base_url", None)
+                or getattr(cfg, "custom_base_url", None)
+                or ""
+            ).strip()
+            if slot_url:
+                return slot_url
         if providers is not None and callable(getattr(providers, "get", None)):
             adapter = providers.get(prov, model or None)
             from ..providers import egress as _egress
 
             inner = _egress._innermost(adapter)
-            for attr in ("_endpoint", "_native_endpoint", "base_url"):
+            for attr in ("_native_endpoint", "base_url", "_endpoint"):
                 val = str(getattr(inner, attr, "") or "").strip()
-                if val:
-                    return val
+                if not val:
+                    continue
+                # An unconfigured OllamaAdapter/CustomAdapter inherits
+                # OpenAIAdapter's hosted fallback endpoint when base_url=None;
+                # never mistake that placeholder for a configured public URL.
+                if (
+                    attr == "_endpoint"
+                    and p_low in ("ollama", "custom")
+                    and val == "https://api.openai.com/v1/chat/completions"
+                ):
+                    continue
+                return val
             node = getattr(inner, "node", None)
             val = str(getattr(node, "base_url", "") or "").strip()
             if val:
@@ -172,22 +265,36 @@ async def yield_if_local_background(
     *,
     timeout_s: float = 2.0,
 ) -> bool:
-    """Gracefully yield to an active interactive local coding turn when
-    ``provider`` is a local model server. Returns ``True`` immediately when
-    idle or non-local. Never raises."""
-    if not is_local_coding_model(provider, model):
+    """Gracefully yield to an active interactive local coding turn when the
+    resolved ``(provider, model)`` targets a genuine local model server.
+    Returns ``True`` immediately when idle, cloud, Ollama ``:cloud``,
+    cloud-proxied, or public. Never raises."""
+    ok, eff_prov, eff_mod = is_verified_local_coding_target(platform, provider, model)
+    if not ok:
         return True
     try:
-        url = local_server_url(platform, provider, model)
+        url = local_server_url(platform, eff_prov, eff_mod)
         return await _own_work.yield_to_interactive(url, timeout_s=timeout_s)
     except Exception:  # noqa: BLE001
         return True
 
 
-def background_slot_kw(fn: Any, provider: str, model: str = "", *, slot_id: int = 1) -> dict[str, Any]:
+def background_slot_kw(
+    fn: Any,
+    provider: str,
+    model: str = "",
+    *,
+    slot_id: int = 1,
+    platform: Any = None,
+) -> dict[str, Any]:
     """Return ``{"slot_id": 1}`` for background local utility calls when ``fn``
-    accepts ``slot_id``; empty dict for cloud/mock or legacy router doubles."""
-    if not is_local_coding_model(provider, model):
+    accepts ``slot_id`` and the resolved target is genuinely local; empty dict
+    for cloud/mock/Ollama-``:cloud``/cloud-proxied/public or legacy router doubles."""
+    if platform is not None:
+        ok, _eff_prov, _eff_mod = is_verified_local_coding_target(platform, provider, model)
+    else:
+        ok = is_local_coding_model(provider, model)
+    if not ok:
         return {}
     return slot_kw_for(fn, slot_id)
 

@@ -110,13 +110,14 @@ async def finalize_context_placement(
         ctx_messages=ctx_messages,
         outside=prompt.outside,
     )
-    active_prov = provider_choice or d.platform.config.default_provider
-    active_model = model_choice or getattr(getattr(d, "platform", None), "config", None)
-    if not isinstance(active_model, str):
-        active_model = str(getattr(active_model, "default_model", "") or "")
-    is_local = _local_mod.is_local_provider(active_prov)
-    is_local_coding = harness is not None and _local_tuning.is_local_coding_model(
-        active_prov, active_model
+    _verified_local, active_prov, active_model = _local_tuning.is_verified_local_coding_target(
+        getattr(d, "platform", None), provider_choice, model_choice
+    )
+    is_local = _verified_local
+    is_local_coding = (
+        harness is not None
+        and bool(getattr(harness, "is_local", True))
+        and _verified_local
     )
     eff_window = (
         int(window_tokens)
@@ -149,8 +150,8 @@ async def finalize_context_placement(
     system, placed_msgs, local_prefix_active = _prefix_cache.stabilize_local_coding_prompt(
         system=system,
         messages=placed_msgs,
-        harness=harness,
-        provider=active_prov,
+        harness=harness if is_local_coding else None,
+        provider=active_prov if is_local_coding else "",
         session_key=str(getattr(body, "thread_id", "") or tool_session or ""),
         query_tail=prompt.tail,
         hydrated_block=hydrated_text,
@@ -165,12 +166,12 @@ async def finalize_context_placement(
             window_tokens=eff_window,
             soft_ceiling_tokens=soft_ceiling,
         )
-        if (harness is not None and is_local)
+        if is_local_coding
         else None
     )
     loop_guard = loop_guard_cls(
         workspace=getattr(ctx, "workspace", None),
-        enable_read_dedup=is_local,
+        enable_read_dedup=is_local_coding if harness is not None else is_local,
     )
     return TurnPrepState(
         system=system,

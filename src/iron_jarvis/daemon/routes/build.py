@@ -5910,11 +5910,12 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
     BLOCKING (DB project lookup + cached adapter checks); never makes network
     calls; never raises."""
     try:
+        from pathlib import Path
         from types import SimpleNamespace as _NS
 
         from ...fleet.library import is_cloud_name
         from ...fleet.registry import may_pick_by_itself
-        from ...harness.local_tuning import local_server_url
+        from ...harness.local_tuning import local_server_url, resolve_effective_pair
         from ...projects.locate import project_for_path
         from ...providers import egress as _egress
         from ...providers import own_work as _own_work
@@ -5923,6 +5924,8 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
 
         setup = S._setup(row)
         folder = S.folder_of(row)
+        if not folder or not Path(folder).is_dir():
+            return None
         home_folder = S.checkout_of(row) or folder
         engine = getattr(platform, "engine", None)
         project = project_for_path(engine, home_folder) if (home_folder and engine is not None) else None
@@ -5932,6 +5935,7 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
             project,
         )
         prov, mod = _harness_model(platform, prov, mod)
+        prov, mod = resolve_effective_pair(platform, prov, mod)
         p_low = str(prov or "").strip().lower()
         if (
             not p_low
@@ -5940,6 +5944,7 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
             or not may_pick_by_itself(p_low)
         ):
             return None
+        fnode = None
         fleet_reg = getattr(platform, "fleet", None)
         if fleet_reg is not None and p_low.startswith("fleet-"):
             fnode = fleet_reg.get(p_low[len("fleet-"):])
@@ -5973,14 +5978,27 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
             return None
         if _egress.proxy_routes_to_cloud(prov, resolved_model, providers):
             return None
+        # Fail closed on unverified LiteLLM proxies: never rely solely on
+        # adapter._can_prewarm when upstream routing is unknown/non-local.
+        node_kind = str(
+            getattr(fnode, "kind", "")
+            or getattr(inner_node, "kind", "")
+            or getattr(inner, "kind", "")
+            or ""
+        ).strip().lower()
+        if node_kind == "litellm":
+            up_fn = getattr(providers, "upstream_place", None)
+            if not callable(up_fn) or up_fn(prov, resolved_model) != "local":
+                return None
         if not callable(getattr(inner, "prewarm_prefix", None)):
             return None
         target_url = (
             str(getattr(inner, "_native_endpoint", "") or "").strip()
             or str(getattr(inner, "_endpoint", "") or "").strip()
+            or str(getattr(inner, "base_url", "") or "").strip()
             or local_server_url(platform, prov, resolved_model)
         )
-        if target_url and not _egress.private_host(target_url):
+        if not target_url or not _egress.private_host(target_url):
             return None
         if _own_work.interactive_local_busy(target_url) or _own_work.own_calls(target_url) > 0:
             return None
@@ -5992,115 +6010,162 @@ def _resolve_prewarm_target(platform: Any, row: Any) -> "tuple[str, str] | None"
         return None
 
 
-def _build_static_prewarm_prefix(
-    platform: Any, row: Any, prov: str, mod: str
+async def _build_static_prewarm_prefix(
+    d: Any, row: Any, prov: str, mod: str
 ) -> "tuple[str, list[dict[str, Any]], str]":
-    """Build the exact static ``(system, tools, prefix_hash)`` for a local Build
-    session so speculative VRAM/KV pre-warm primes the identical prefix that
-    Turn 1 will send. BLOCKING; never makes network calls; never raises."""
-    from types import SimpleNamespace as _NS
-
-    from ...harness import components as C
-    from ...harness import mode as M
+    """Build the EXACT static ``(system, tools, prefix_hash)`` for a local Build
+    session using the identical prompt/harness assembly path as
+    ``start_build_turn -> stream_chat_turn`` (0 LLM calls, 0 DB writes, 0
+    side-effects), so speculative VRAM/KV pre-warm hits Turn 1's KV prefix
+    byte-for-byte."""
+    from ...harness import branches as _branches
+    from ...harness import compact as _compact
     from ...harness import prefix_cache as _prefix_cache
-    from ...harness.library import library_lines
-    from ...projects.folder_rules import chat_folder_rules_block, chat_folder_rules_enabled
+    from ...harness import team as _team
+    from ...harness.preview import local_address, reset_preview, set_preview
+    from ...personas import PersonaStore
+    from ...projects.locate import project_for_path
+    from ...providers import egress as _egress
+    from .. import chat_turn as _chat_turn
+    from ..chat_prefix import begin as _stable_begin
+    from ..chat_prompt import ChatPrompt as _ChatPrompt
+    from ..chat_prompt import holds_little as _holds_little
     from ..chat_turn import (
-        _local_effective_window,
-        _model_has_vision,
+        _gather_grounding,
+        _load_project,
+        _profile_section,
+        _resolve_persona,
+        _resolve_tool_workspace,
+        _workspace_grounding_block,
         normalize_approval_mode,
     )
+    from ..schemas import ChatBody, ChatMessageBody
 
-    setup = S._setup(row)
+    platform = d.platform
+    setup = _setup_of(row)
     thread_id = str(getattr(row, "id", "") or "")
     folder = S.folder_of(row)
-    home_folder = S.checkout_of(row) or folder
     plan_mode = S.mode_of(row) == S.MODE_PLAN
-    engine = getattr(platform, "engine", None)
-    layer = C.EMPTY_LAYER
-    rule_files: list[str] = []
-    library: list[str] = []
-    if folder:
-        try:
-            known = set(platform.registry.names())
-        except Exception:  # noqa: BLE001
-            known = None
-        layer = C.read_project_layer(S.layer_folder_of(row), known_tools=known, event_bus=None)
-        if chat_folder_rules_enabled(getattr(platform, "config", None)):
-            kw = {"fallback_root": home_folder} if home_folder != folder else {}
-            _sec, rule_files = chat_folder_rules_block(folder, event_bus=None, **kw)
-        library = library_lines(engine, home_folder, event_bus=None)
-    lead = False
-    if not plan_mode:
-        from ...harness import team as T
-
-        team = T.from_setup(setup)
-        lead = team is not None and T.resolve(platform, team) is not None
-    d_ns = _NS(platform=platform)
-    window = _local_effective_window(d_ns, prov, mod)
-    vision_capable = _model_has_vision(platform, prov, mod)
-    turn = M.build(
-        registry=platform.registry,
-        permissions=platform.permissions,
-        requested="auto",
+    project = await asyncio.to_thread(project_for_path, platform.engine, S.checkout_of(row))
+    pid = project.id if project is not None else ""
+    _history, _summary = await asyncio.to_thread(_compact.history_for_turn, row)
+    effective_local = await _egress.effective_local_only(
+        platform.engine, setup.get("local_only") is True, thread_id
+    )
+    preview_url = local_address(str(setup.get("preview_url") or ""))
+    body = ChatBody(
+        messages=[ChatMessageBody(role="user", content="")],
         provider=prov,
         model=mod,
-        stream=True,
-        layer=layer,
-        rule_files=rule_files,
+        reasoning=str(setup.get("reasoning") or ""),
+        approval_mode=str(setup.get("approval_mode") or ""),
+        workspace_dir=folder,
+        project_id=pid,
+        thread_id=thread_id,
+        mcp_cards=True,
         local_only=setup.get("local_only") is True,
-        approval_mode=normalize_approval_mode(str(setup.get("approval_mode") or "")),
-        today="",
-        plan_mode=plan_mode,
-        ask_user=True,
-        library=library,
-        lead=lead,
-        window=window,
-        vision_capable=vision_capable,
     )
-    raw_harness = turn.block()
-    raw_system = raw_harness.lstrip("\n")
+    personas = getattr(d, "_PERSONAS", {})
+    preview_token = set_preview(preview_url)
+    summary_token = _compact.set_summary(_summary)
+    branch_token = _branches.set_turn_branch(_branches.facts_of(setup), folder)
+    team_token = _team.set_team(_team.from_setup(setup))
     try:
-        from ...personas import BUILTIN_PERSONAS, PersonaStore
-        from ..chat_prompt import ChatPrompt as _ChatPrompt
-        from ..chat_prompt import holds_little as _holds_little
-        from ..chat_turn import (
-            _ENV_EXIT_LINES,
-            _profile_section,
-            _resolve_persona,
-            model_where_line,
-        )
+        with _egress.local_only_scope(effective_local):
+            persona_coro = asyncio.to_thread(
+                lambda: _resolve_persona(
+                    PersonaStore(platform.engine),
+                    personas,
+                    "",
+                    getattr(platform.config, "default_persona", ""),
+                )
+            )
+            profile_coro = asyncio.to_thread(_profile_section, platform)
+            if pid:
+                persona, profile_text, resolved_proj = await asyncio.gather(
+                    persona_coro,
+                    profile_coro,
+                    asyncio.to_thread(_load_project, platform, pid),
+                )
+            else:
+                persona, profile_text = await asyncio.gather(persona_coro, profile_coro)
+                resolved_proj = None
 
-        persona = _resolve_persona(
-            PersonaStore(engine) if engine is not None else None,
-            BUILTIN_PERSONAS,
-            str(setup.get("persona") or ""),
-            getattr(getattr(platform, "config", None), "default_persona", ""),
-        )
-        profile_text = _profile_section(platform)
-        where_line = model_where_line(platform, prov, mod)
-        prompt_builder = _ChatPrompt(short=_holds_little(platform, prov, mod))
-        prompt_builder.head(
-            persona=persona,
-            where_line=where_line,
-            profile=profile_text,
-            coding=True,
-            browser="",
-        )
-        head_sys = turn.system_without_exits(prompt_builder.system, _ENV_EXIT_LINES)
-        raw_system = head_sys + raw_harness
-    except Exception:  # noqa: BLE001 — minimal test double falls back to harness block
-        raw_system = raw_harness.lstrip("\n")
-    stable_sys, _msgs, _active = _prefix_cache.stabilize_local_coding_prompt(
-        system=raw_system,
-        messages=[],
-        harness=turn,
-        provider=prov,
-        session_key=thread_id,
-    )
-    tools = turn.specs(platform.registry)
-    digest = _prefix_cache.static_prefix_digest(stable_sys, tools)
-    return stable_sys, tools, digest
+            where_line = _chat_turn.model_where_line(platform, prov, mod)
+            prompt = _ChatPrompt(
+                short=await asyncio.to_thread(_holds_little, platform, prov, mod),
+            )
+            prompt.head(
+                persona=persona,
+                where_line=where_line,
+                profile=profile_text,
+                coding=True,
+                browser="",
+            )
+            ws_task = (
+                _chat_turn._none_on_error(asyncio.to_thread(
+                    _resolve_tool_workspace,
+                    platform.config.home / "uploads",
+                    folder,
+                    (resolved_proj.root or "") if resolved_proj is not None else "",
+                ))
+                if folder
+                else None
+            )
+            grounding, brain = await asyncio.gather(
+                _gather_grounding(d, body, pid=pid or None, resolved_proj=resolved_proj, recall_query=""),
+                _chat_turn.brain_turn(d, pid or None, "", writers=True),
+            )
+            grounding.live_beside = False
+            prompt.grounding(grounding, brain, body, platform)
+            harness, harness_rules = await _chat_turn._build_harness(
+                d,
+                body,
+                "auto",
+                provider=prov,
+                model=mod,
+                resolved_proj=resolved_proj,
+                grounding=grounding,
+                stream=True,
+                low_trust=False,
+                approval_mode=normalize_approval_mode(getattr(body, "approval_mode", "")),
+                text_only=False,
+                plan_mode=plan_mode,
+                ask_user=True,
+                session_id=S.session_id_for(thread_id),
+            )
+            prompt.coding_exits(harness)
+            grounding.harness = True
+            prompt.brain_without_tools(brain)
+            prompt.roster(grounding)
+            if ws_task is not None:
+                ws_resolved = await ws_task
+                prompt.folder(_workspace_grounding_block(folder, ws_resolved))
+            prompt.coding(harness_rules, harness)
+            armed = list(harness.plan.armed)
+            ask_armed = list(harness.plan.ask)
+            tools = harness.specs(platform.registry)
+            stable = await _stable_begin(d, body, harness="auto", low_trust=False)
+            prompt.briefs(stable, {*armed, *ask_armed}, platform, "")
+            if armed or ask_armed:
+                prompt.app_notes(
+                    await asyncio.to_thread(_chat_turn.app_instructions, [*armed, *ask_armed])
+                )
+            stable_sys, _msgs, _active = _prefix_cache.stabilize_local_coding_prompt(
+                system=prompt.system + prompt.tail,
+                messages=[],
+                harness=harness,
+                provider=prov,
+                session_key=thread_id,
+                query_tail=prompt.tail,
+            )
+            digest = _prefix_cache.static_prefix_digest(stable_sys, tools)
+            return stable_sys, tools, digest
+    finally:
+        _team.reset_team(team_token)
+        _branches.reset_turn_branch(branch_token)
+        _compact.reset_summary(summary_token)
+        reset_preview(preview_token)
 
 
 def register(app: FastAPI, d: Any) -> None:
@@ -7156,6 +7221,7 @@ def register(app: FastAPI, d: Any) -> None:
             getattr(row, "archived_at", None) is not None
             or thread_id in _STARTING
             or thread_id in _COMPACTING
+            or thread_id in _DELETING
             or _running_turn(d, thread_id)
         ):
             return {"ok": True, "warmed": False}
@@ -7172,8 +7238,8 @@ def register(app: FastAPI, d: Any) -> None:
 
         async def _run_prewarm() -> bool:
             try:
-                system_text, tools_specs, digest = await asyncio.to_thread(
-                    _build_static_prewarm_prefix, d.platform, row, prov, mod
+                system_text, tools_specs, digest = await _build_static_prewarm_prefix(
+                    d, row, prov, mod
                 )
                 if not system_text and not tools_specs:
                     return False

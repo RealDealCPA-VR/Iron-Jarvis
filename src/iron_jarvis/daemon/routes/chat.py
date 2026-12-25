@@ -5360,9 +5360,10 @@ async def chat_stream(
     from ...harness import local_tuning as _local_tuning_mod
 
     _understood = _Understood()
-    _route_prov = provider_choice or str(getattr(d.platform.config, "default_provider", "") or "")
-    _route_mod = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
-    if _harness is not None and _local_tuning_mod.is_local_coding_model(_route_prov, _route_mod):
+    _is_route_local, _, _ = _local_tuning_mod.is_verified_local_coding_target(
+        d.platform, provider_choice, model_choice
+    )
+    if _harness is not None and bool(getattr(_harness, "is_local", True)) and _is_route_local:
         # v1.804.0: skip redundant capability_search.route_request LLM round-trip
         # on local coding harness turns (lock-step: chat_turn.py).
         _chat_turn._set_chat_step(None)
@@ -6754,9 +6755,15 @@ async def chat_stream(
         from ...harness import local_tuning as _local_tuning
         from ...providers import own_work as _own_work
 
-        _eff_model_tuning = model_choice or str(getattr(d.platform.config, "default_model", "") or "")
-        _is_local_coding = _harness is not None and _local_tuning.is_local_coding_model(
-            _active_prov, _eff_model_tuning
+        _is_local_target, _eff_prov_tuning, _eff_model_tuning = (
+            _local_tuning.is_verified_local_coding_target(
+                d.platform, provider_choice, model_choice
+            )
+        )
+        _is_local_coding = (
+            _harness is not None
+            and bool(getattr(_harness, "is_local", True))
+            and _is_local_target
         )
         _round_summaries: list[_local_tuning.StepRoundSummary] = []
 
@@ -6792,7 +6799,7 @@ async def chat_stream(
         )
         _interactive_cm = (
             _own_work.interactive_local_turn(
-                _local_tuning.local_server_url(d.platform, _active_prov, _eff_model_tuning)
+                _local_tuning.local_server_url(d.platform, _eff_prov_tuning, _eff_model_tuning)
             )
             if _is_local_coding
             else None
@@ -6924,10 +6931,10 @@ async def chat_stream(
                     _loop_guard.on_compaction()
                 _call_t0 = time.perf_counter()  # v1.390.0: this call's start (Timeline)
                 _step_tuning = _local_tuning.select_local_step_tuning(
-                    provider=_active_prov,
+                    provider=_eff_prov_tuning,
                     model=_eff_model_tuning,
                     round_index=_round,
-                    harness_active=_harness is not None,
+                    harness_active=_is_local_coding,
                     plan_mode=bool(getattr(_harness, "plan_mode", False)),
                     explicit_think=getattr(body, "think", None),
                     reasoning_level=str(getattr(body, "reasoning", "") or ""),
@@ -9315,6 +9322,21 @@ async def chat_stream(
                                 _chat_turn.attach_check(
                                     msgs, _cks.target(tc), _ck_text, getattr(_harness, "tool_message_chars", None),
                                 )
+                                if _is_local_coding:
+                                    _ck_last = (getattr(_cks, "runs", None) or [None])[-1]
+                                    _ck_verdict = (
+                                        str(_ck_last.get("verdict") or "")
+                                        if isinstance(_ck_last, dict)
+                                        else ""
+                                    )
+                                    _ck_ok = bool(ran) and _ck_verdict in ("clean", "excluded", "")
+                                    _round_tool_outcomes.append((
+                                        tc.name,
+                                        _ck_ok,
+                                        str(_ck_text or content or ""),
+                                        tc.arguments,
+                                        result,
+                                    ))
                                 continue
                             _cks.note(tc, ran=ran)
                         if _plans[_i]["refused"]:

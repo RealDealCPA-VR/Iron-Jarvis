@@ -3178,14 +3178,19 @@ export function HarnessSession({
   useEffect(() => {
     if (!onScreen || offline || !threadId) return;
     const id = threadId;
+    const ac = new AbortController();
     const timer = window.setTimeout(() => {
+      if (ac.signal.aborted) return;
       const cur = viewRef.current;
-      if (cur && (cur.archived || cur.running)) return;
+      if (cur && cur.id === id && (cur.archived || cur.running)) return;
       prewarmAtRef.current[id] = Date.now();
-      void post<unknown>(`/build/sessions/${encodeURIComponent(id)}/prewarm`).catch(() => {});
+      void post<unknown>(`/build/sessions/${encodeURIComponent(id)}/prewarm`, undefined, {
+        signal: ac.signal,
+      }).catch(() => {});
     }, 200);
     return () => {
       window.clearTimeout(timer);
+      ac.abort();
     };
   }, [threadId, onScreen, offline]);
   const menuState = { text: input, caret, slashDismissed, atDismissed };

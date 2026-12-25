@@ -244,6 +244,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/build/sessions/{thread_id}/pr-comments/quiet'),
     ('POST', '/build/sessions/{thread_id}/pr-comments/send'),
     ('POST', '/build/sessions/{thread_id}/pr-comments/{comment_id}/set-aside'),
+    ('POST', '/build/sessions/{thread_id}/prewarm'),
     ('GET', '/build/sessions/{thread_id}/programs'),
     ('POST', '/build/sessions/{thread_id}/programs/{program_id}/stop'),
     ('POST', '/build/sessions/{thread_id}/reflect'),
