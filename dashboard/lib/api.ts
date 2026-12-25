@@ -230,6 +230,26 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   }
   const controller = timeoutMs ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  // FE-P1-8: never drop a caller-supplied AbortSignal when `timeoutMs` is set.
+  let onCallerAbort: (() => void) | null = null;
+  let signal: AbortSignal | undefined = rest.signal ?? undefined;
+  if (controller) {
+    if (rest.signal) {
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+        signal = AbortSignal.any([rest.signal, controller.signal]);
+      } else {
+        if (rest.signal.aborted) {
+          controller.abort();
+        } else {
+          onCallerAbort = () => controller.abort();
+          rest.signal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+        signal = controller.signal;
+      }
+    } else {
+      signal = controller.signal;
+    }
+  }
   let res: Response;
   try {
     // v1.230.0 (FP1): NO `cache: "no-store"` here. It made Chromium bypass its
@@ -248,7 +268,7 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
         ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}),
         ...(rest.headers || {}),
       },
-      ...(controller ? { signal: controller.signal } : {}),
+      ...(signal ? { signal } : {}),
     });
   } catch {
     // v1.230.0 (FP5): the CALLER's own abort (the command palette supersedes a
@@ -263,6 +283,9 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
     throw new ApiError(OFFLINE_WORDS, 0);
   } finally {
     if (timer) clearTimeout(timer);
+    if (onCallerAbort && rest.signal) {
+      rest.signal.removeEventListener("abort", onCallerAbort);
+    }
   }
   // v1.230.0 (FP3): the daemon confirmed the caller's copy is current. Reachable
   // and authorised, so the data signals clear like any 2xx; no body to parse.
@@ -317,8 +340,11 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
   return data;
 }
 
-export const get = <T>(path: string, opts?: { timeoutMs?: number; ifNoneMatch?: string }): Promise<T> => {
-  if (!opts?.ifNoneMatch && !opts?.timeoutMs && path !== "/health" && !isFreshGet(path)) {
+export const get = <T>(
+  path: string,
+  opts?: { timeoutMs?: number; ifNoneMatch?: string; signal?: AbortSignal },
+): Promise<T> => {
+  if (!opts?.ifNoneMatch && !opts?.timeoutMs && !opts?.signal && path !== "/health" && !isFreshGet(path)) {
     const now = Date.now();
     const existing = inflightPlainGets.get(path);
     if (

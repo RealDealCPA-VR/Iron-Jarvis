@@ -622,8 +622,17 @@ export function DocPreview({
     }
   }
 
+  // FE-P1-8: in-flight generation & abort guard for load() (mirroring compareGen)
+  // so a slow preview for a previous file/sheet/page can never overwrite a newer one.
+  const loadGenRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(
     async (wantSheet: string, start = 1) => {
+      const gen = ++loadGenRef.current;
+      loadAbortRef.current?.abort();
+      const ac = new AbortController();
+      loadAbortRef.current = ac;
       setLoading(true);
       setError(null);
       // A fresh load is a fresh attempt for the <img> too: without this,
@@ -636,7 +645,9 @@ export function DocPreview({
           (start > 1 ? `&start=${start}` : "");
         const d = await get<PreviewData>(
           `/documents/preview?path=${encodeURIComponent(path)}${q}`,
+          { signal: ac.signal },
         );
+        if (gen !== loadGenRef.current) return;
         setData(d);
         setSheet(d.sheet ?? "");
         // Snapshot bookkeeping (v1.166.0): compare against the last payload
@@ -666,10 +677,15 @@ export function DocPreview({
         setCompare(null);
         setShowCompare(false);
       } catch (e) {
+        if (gen !== loadGenRef.current) return;
+        if (e instanceof ApiError && e.cancelled) return;
         setError(e instanceof ApiError ? e.message : String(e));
         setData(null);
       } finally {
-        setLoading(false);
+        if (gen === loadGenRef.current) {
+          if (loadAbortRef.current === ac) loadAbortRef.current = null;
+          setLoading(false);
+        }
       }
     },
     [path],
@@ -690,6 +706,11 @@ export function DocPreview({
     setShowWhole(false);
     const place = firstAt.current;
     void load(place?.sheet ?? "", startFor(place, path));
+    return () => {
+      loadGenRef.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
   }, [path, load]);
   // The lit cell or line, into view once it is drawn.
   useEffect(() => {

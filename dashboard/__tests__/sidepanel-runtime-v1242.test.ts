@@ -98,6 +98,14 @@ function turns(): HTMLElement[] {
   return Array.from(el("transcript").querySelectorAll<HTMLElement>("p.turn"));
 }
 
+/** Wait one animation frame so rAF-batched streaming delta writes flush (FE-P1-9). */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 0);
+  });
+}
+
 /**
  * Load the real HTML into this document, then EXECUTE the real bundle over it.
  *
@@ -347,6 +355,7 @@ if (absent.length) {
       });
       h.emit("delta", { text: "Reading " });
       h.emit("delta", { text: "the page" });
+      await nextFrame();
       expect(document.body.dataset.turn).toBe("running");
       // ONE node, appended to — not two turns for two deltas.
       const answers = turns().filter((t) => t.dataset["who"] === "jarvis");
@@ -366,6 +375,7 @@ if (absent.length) {
       h.emit("delta", { text: "First" });
       h.emit("tool", { name: "read_page", text: "Reading the page" });
       h.emit("delta", { text: "Second" });
+      await nextFrame();
       const said = turns().map((t) => `${t.dataset["who"]}:${t.textContent}`);
       // v1.270.0: the step is not a bubble; it sits inside the folded block.
       expect(said).toEqual(["jarvis:First", "jarvis:Second"]);
@@ -413,6 +423,7 @@ if (absent.length) {
       h.emit("delta", { text: "<tool_call>" });
       h.emit("reset", { reason: "language" });
       h.emit("delta", { text: "Hello, here it is." });
+      await nextFrame();
       const said = turns().map((t) => `${t.dataset["who"]}:${t.textContent}`);
       expect(said).toEqual(["jarvis:Hello, here it is."]);
       expect(transcript()).not.toContain("Bonjour");
@@ -421,6 +432,7 @@ if (absent.length) {
       h.emit("tool", { name: "browser_read_page", text: "Reading the page" });
       h.emit("reset", { reason: "failover" });
       h.emit("delta", { text: "Second." });
+      await nextFrame();
       expect(turns().map((t) => t.textContent)).toEqual(["Hello, here it is.", "Second."]);
       expect(transcript()).not.toContain("does not understand");
     });
@@ -461,6 +473,7 @@ if (absent.length) {
       ]);
       // The reply's next words start a new answer under the line, not glued above it.
       h.emit("delta", { text: "Found it." });
+      await nextFrame();
       const said = turns().map((t) => `${t.dataset["who"]}:${t.textContent}`);
       expect(said.at(-1)).toBe("jarvis:Found it.");
       expect(said.filter((s) => s.startsWith("jarvis:"))).toEqual([
@@ -651,6 +664,7 @@ if (absent.length) {
         live: { question: "what was the number?", answer: "It was " },
       });
       h.emit("delta", { text: "41." });
+      await nextFrame();
       const said = turns().map((t) => `${t.dataset["who"]}:${t.textContent}`);
       // ONE answer bubble, under its question — not a bare "41." with no question.
       expect(said).toEqual([
@@ -665,6 +679,7 @@ if (absent.length) {
       const h = await panelReady(READY);
       h.emit("history", { turns: [], live: { question: "summarise this page", answer: "" } });
       h.emit("delta", { text: "This page is about tax forms." });
+      await nextFrame();
       const said = turns().map((t) => `${t.dataset["who"]}:${t.textContent}`);
       expect(said).toEqual(["you:summarise this page", "jarvis:This page is about tax forms."]);
     });
@@ -1597,6 +1612,7 @@ if (absent.length) {
       expect((el("approval") as HTMLElement).hidden).toBe(false);
       // The rest of the answer extends the live one.
       h.emit("delta", { text: " Part two." });
+      await nextFrame();
       expect(said().at(-1)).toBe("jarvis:Part one. Part two.");
     });
 

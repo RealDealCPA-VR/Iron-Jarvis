@@ -2683,12 +2683,35 @@ export function NotificationBell() {
     background_loops?: Record<string, LoopHealth>;
   }>("/diagnostics", pollMs);
   const polledReviews = diag.data?.pending_reviews ?? 0;
-  // v1.229.0: a background loop that has been failing for 5+ minutes is
-  // something only the user can fix (a dead fleet box, a revoked Slack
-  // token) — it rides the same poll and is named with its last error.
+  // v1.229.0 / FE-P0-2: a background loop that has been failing for 5+ minutes
+  // is something only the user can fix (a dead fleet box, a revoked Slack
+  // token). Because usePolledApi preserves diag.data identity on equal JSON,
+  // schedule a single one-shot setTimeout for the earliest un-matured failing
+  // loop so it surfaces right at LOOP_FAILING_AFTER_MS (0 timers when healthy).
+  const [loopTick, setLoopTick] = useState(0);
+  useEffect(() => {
+    const loops = diag.data?.background_loops;
+    if (!loops) return;
+    const now = Date.now();
+    let earliestWait = Infinity;
+    for (const v of Object.values(loops)) {
+      const started = v?.since ?? v?.at;
+      if (!v || v.ok !== false || !started) continue;
+      const at = new Date(started).getTime();
+      if (Number.isNaN(at)) continue;
+      const age = now - at;
+      if (age < LOOP_FAILING_AFTER_MS) {
+        const wait = Math.max(1, LOOP_FAILING_AFTER_MS - age);
+        if (wait < earliestWait) earliestWait = wait;
+      }
+    }
+    if (!Number.isFinite(earliestWait)) return;
+    const id = setTimeout(() => setLoopTick((n) => n + 1), earliestWait);
+    return () => clearTimeout(id);
+  }, [diag.data, loopTick]);
   const failingLoops = useMemo(
     () => staleFailingLoops(diag.data?.background_loops, Date.now()),
-    [diag.data],
+    [diag.data, loopTick],
   );
   // v1.355.0 (G32): the desktop ping's words for them — one failing task is
   // named in the row's words, more are counted (the rows name each one).

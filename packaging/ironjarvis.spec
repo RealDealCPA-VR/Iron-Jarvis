@@ -91,8 +91,34 @@ for pkg in (
     _collect(pkg)
 
 # numpy (MockEmbedder) — binaries are handled by PyInstaller's built-in hook;
-# make sure every submodule is importable too.
-hiddenimports += collect_submodules("numpy")
+# collect runtime submodules while excluding numpy/**/tests and numpy.f2py
+# (unused test suites and Fortran wrapper generator).
+_EXCLUDED_SQLA_DIALECTS = (
+    "sqlalchemy.dialects.postgresql",
+    "sqlalchemy.dialects.mysql",
+    "sqlalchemy.dialects.oracle",
+    "sqlalchemy.dialects.mssql",
+)
+
+
+def _keep_numpy_submodule(name: str) -> bool:
+    parts = name.split(".")
+    if "tests" in parts:
+        return False
+    if name == "numpy.f2py" or name.startswith("numpy.f2py."):
+        return False
+    return True
+
+
+def _keep_hiddenimport(name: str) -> bool:
+    if any(name == p or name.startswith(p + ".") for p in _EXCLUDED_SQLA_DIALECTS):
+        return False
+    if name.startswith("numpy.") and not _keep_numpy_submodule(name):
+        return False
+    return True
+
+
+hiddenimports += collect_submodules("numpy", filter=_keep_numpy_submodule)
 hiddenimports += ["greenlet"]  # SQLAlchemy's optional C-accel dependency
 
 # anthropic SDK — the headline Claude provider (AnthropicAdapter imports it).
@@ -113,7 +139,7 @@ hiddenimports += [
     "uvicorn.protocols.websockets.websockets_impl",
     "uvicorn.protocols.websockets.wsproto_impl",
 ]
-hiddenimports += collect_submodules("websockets")
+# Note: websockets submodules/datas/binaries are already collected via _collect("websockets") above.
 hiddenimports += ["httptools"]  # optional fast HTTP parser (uvicorn standard)
 # Next leaps 11-a: the QR code of the phone's pairing address (pure Python,
 # imported inside routes/phone._qr_svg).
@@ -335,7 +361,27 @@ excludes = [
     "pytest",
     "IPython",
     "notebook",
+    # Unused numpy test suites / Fortran wrapper generator (~150 submodules).
+    "numpy.f2py",
+    "numpy.tests",
+    "numpy._core.tests",
+    "numpy.linalg.tests",
+    "numpy.random.tests",
+    "numpy.fft.tests",
+    "numpy.ma.tests",
+    "numpy.polynomial.tests",
+    "numpy.lib.tests",
+    "numpy.typing.tests",
+    "numpy.matrixlib.tests",
+    "numpy._pyinstaller.tests",
+    # Unused SQLAlchemy non-SQLite database dialects (daemon is SQLite-only).
+    "sqlalchemy.dialects.postgresql",
+    "sqlalchemy.dialects.mysql",
+    "sqlalchemy.dialects.oracle",
+    "sqlalchemy.dialects.mssql",
 ]
+
+hiddenimports = [h for h in hiddenimports if _keep_hiddenimport(h)]
 
 a = Analysis(
     [ENTRY],

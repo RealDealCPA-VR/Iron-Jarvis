@@ -77,6 +77,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
   // subscriber notifications are published at most once per animation frame.
   const listenersRef = useRef<Set<() => void>>(new Set());
   const frameRef = useRef<number | null>(null);
+  const frameKindRef = useRef<"raf" | "timeout" | null>(null);
   const storeRef = useRef<TextStore | null>(null);
   if (storeRef.current === null) {
     storeRef.current = {
@@ -87,6 +88,16 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       },
     };
   }
+  const cancelFrame = useCallback(() => {
+    if (frameRef.current === null) return;
+    const id = frameRef.current;
+    const kind = frameKindRef.current;
+    frameRef.current = null;
+    frameKindRef.current = null;
+    if (kind === "timeout") clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+    else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    else clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+  }, []);
   const publish = useCallback(() => {
     if (textInState) setText(accRef.current);
     for (const cb of [...listenersRef.current]) cb();
@@ -95,24 +106,26 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
    *  frame would be cancelled by teardown and the final token would never be
    *  shown — the reply would stop one word short of what the agent said. */
   const flushText = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
+    cancelFrame();
     publish();
-  }, [publish]);
+  }, [cancelFrame, publish]);
   const scheduleText = useCallback(() => {
     if (frameRef.current !== null) return; // a publish is already queued
-    frameRef.current =
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            frameRef.current = null;
-            publish();
-          })
-        : (setTimeout(() => {
-            frameRef.current = null;
-            publish();
-          }, 16) as unknown as number);
+    if (typeof requestAnimationFrame === "function") {
+      frameKindRef.current = "raf";
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null;
+        frameKindRef.current = null;
+        publish();
+      });
+    } else {
+      frameKindRef.current = "timeout";
+      frameRef.current = setTimeout(() => {
+        frameRef.current = null;
+        frameKindRef.current = null;
+        publish();
+      }, 16) as unknown as number;
+    }
   }, [publish]);
 
   const closeSource = useCallback(() => {
@@ -127,17 +140,15 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
   }, []);
 
   const stop = useCallback(() => {
+    cancelFrame();
     closeSource();
     setActive(false);
-  }, [closeSource]);
+  }, [cancelFrame, closeSource]);
 
   const start = useCallback(
     (sessionId: string) => {
       closeSource();
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
+      cancelFrame();
       accRef.current = "";
       setText("");
       for (const cb of [...listenersRef.current]) cb(); // subscribers see the reset
@@ -191,11 +202,17 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
         stop();
       });
     },
-    [closeSource, stop, scheduleText, flushText],
+    [closeSource, cancelFrame, stop, scheduleText, flushText],
   );
 
-  // Close the stream if the component unmounts mid-run.
-  useEffect(() => () => closeSource(), [closeSource]);
+  // Close the stream and cancel any queued frame/timer if the component unmounts mid-run (FE-P2-2).
+  useEffect(
+    () => () => {
+      cancelFrame();
+      closeSource();
+    },
+    [cancelFrame, closeSource],
+  );
 
   return { text, tools, phase, active, start, stop, textStore: storeRef.current ?? undefined };
 }

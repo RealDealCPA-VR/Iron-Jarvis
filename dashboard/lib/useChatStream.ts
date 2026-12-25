@@ -34,7 +34,7 @@
 // React component (`useChatStream`). It is purely additive — the non-streaming
 // POST /chat path is untouched.
 
-import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { decodeProviderWait, dropCodePoints } from "@/lib/buildPatience";
 import { API_BASE, ApiError, flattenDetail, ijToken } from "./api";
 // v1.354.0 (G30): a chat bubble says "Iron Jarvis", never "the daemon".
@@ -1891,6 +1891,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
   const textRef = useRef(seed0?.text ?? "");
   const listenersRef = useRef<Set<() => void>>(new Set());
   const frameRef = useRef<number | null>(null);
+  const frameKindRef = useRef<"raf" | "timeout" | null>(null);
   const storeRef = useRef<TextStore | null>(null);
   if (storeRef.current === null) {
     storeRef.current = {
@@ -1916,35 +1917,47 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       },
     };
   }
+  const cancelFrame = useCallback(() => {
+    if (frameRef.current === null) return;
+    const id = frameRef.current;
+    const kind = frameKindRef.current;
+    frameRef.current = null;
+    frameKindRef.current = null;
+    if (kind === "timeout") clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+    else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    else clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+  }, []);
   const notifyThinking = useCallback(() => {
     if (textInState) setThinking(thinkingRef.current);
     for (const cb of [...thinkingListenersRef.current]) cb();
   }, [textInState]);
   const flushText = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
+    cancelFrame();
     if (textInState) setText(textRef.current);
     for (const cb of [...listenersRef.current]) cb();
     notifyThinking();
-  }, [textInState, notifyThinking]);
+  }, [cancelFrame, textInState, notifyThinking]);
   const scheduleText = useCallback(() => {
     if (frameRef.current !== null) return; // a flush is already queued
-    frameRef.current =
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            frameRef.current = null;
-            if (textInState) setText(textRef.current);
-            for (const cb of [...listenersRef.current]) cb();
-            notifyThinking();
-          })
-        : (setTimeout(() => {
-            frameRef.current = null;
-            if (textInState) setText(textRef.current);
-            for (const cb of [...listenersRef.current]) cb();
-            notifyThinking();
-          }, 16) as unknown as number);
+    if (typeof requestAnimationFrame === "function") {
+      frameKindRef.current = "raf";
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null;
+        frameKindRef.current = null;
+        if (textInState) setText(textRef.current);
+        for (const cb of [...listenersRef.current]) cb();
+        notifyThinking();
+      });
+    } else {
+      frameKindRef.current = "timeout";
+      frameRef.current = setTimeout(() => {
+        frameRef.current = null;
+        frameKindRef.current = null;
+        if (textInState) setText(textRef.current);
+        for (const cb of [...listenersRef.current]) cb();
+        notifyThinking();
+      }, 16) as unknown as number;
+    }
   }, [textInState, notifyThinking]);
   const [tools, setTools] = useState<ToolCard[]>(seed0?.tools ?? []);
   const [approval, setApproval] = useState<PendingApproval | null>(seed0?.approval ?? null);
@@ -1960,8 +1973,14 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
   );
   // v1.417.0 (C2.1): the clock's truth and its readers — a caller that keeps
   // it out of state is never re-rendered by a token.
+  // FE-P0-1: throttle store notifications to >= 500 ms with a trailing flush
+  // so QuietNote / leaf subscribers don't re-render on every SSE token while
+  // lastEventRef.current stays synchronously exact for `.get()`.
+  const LAST_EVENT_THROTTLE_MS = 500;
   const lastEventRef = useRef<number | null>(seed0 ? Date.now() : null);
   const lastEventListenersRef = useRef<Set<() => void>>(new Set());
+  const lastEventNotifiedRef = useRef<number>(0);
+  const lastEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEventStoreRef = useRef<ValueStore<number | null> | null>(null);
   if (lastEventStoreRef.current === null) {
     lastEventStoreRef.current = {
@@ -1972,13 +1991,49 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       },
     };
   }
+  const clearLastEventTimer = useCallback(() => {
+    if (lastEventTimerRef.current !== null) {
+      clearTimeout(lastEventTimerRef.current);
+      lastEventTimerRef.current = null;
+    }
+  }, []);
+  const notifyLastEvent = useCallback((at: number | null) => {
+    lastEventNotifiedRef.current = at ?? 0;
+    for (const cb of [...lastEventListenersRef.current]) cb();
+  }, []);
   const noteEvent = useCallback(
     (at: number | null) => {
       lastEventRef.current = at;
       if (clockInState) setLastEventAt(at);
-      for (const cb of [...lastEventListenersRef.current]) cb();
+      if (at === null) {
+        clearLastEventTimer();
+        notifyLastEvent(null);
+        return;
+      }
+      if (lastEventListenersRef.current.size === 0) return;
+      const prev = lastEventNotifiedRef.current;
+      const elapsed = prev > 0 ? at - prev : LAST_EVENT_THROTTLE_MS;
+      if (prev === 0 || elapsed < 0 || elapsed >= LAST_EVENT_THROTTLE_MS) {
+        clearLastEventTimer();
+        notifyLastEvent(at);
+        return;
+      }
+      if (lastEventTimerRef.current === null) {
+        lastEventTimerRef.current = setTimeout(() => {
+          lastEventTimerRef.current = null;
+          notifyLastEvent(lastEventRef.current);
+        }, Math.min(LAST_EVENT_THROTTLE_MS, Math.max(1, LAST_EVENT_THROTTLE_MS - elapsed)));
+      }
     },
-    [clockInState],
+    [clockInState, clearLastEventTimer, notifyLastEvent],
+  );
+  // FE-P2-2: cancel any queued animation frame or trailing throttle timer on unmount.
+  useEffect(
+    () => () => {
+      cancelFrame();
+      clearLastEventTimer();
+    },
+    [cancelFrame, clearLastEventTimer],
   );
   // v1.417.0 (C2.4): the finish check's round, as its own small store.
   const finishRef = useRef<LiveFinish | null>(seed0?.finish ?? null);
@@ -1999,8 +2054,10 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
     for (const cb of [...finishListenersRef.current]) cb();
   }, []);
   const abortRef = useRef<AbortController | null>(null);
-  // v1.384.0: the running reply's folded state, as `run` holds it (seedOf).
+  // v1.384.0 / FE-P2-2: the running reply's folded state, built lazily on
+  // demand in `seedOf()` instead of cloning arrays on every SSE frame.
   const liveRef = useRef<StreamSeed | null>(seed0);
+  const liveSnapshotRef = useRef<(() => StreamSeed) | null>(null);
 
   const abort = useCallback(() => {
     abortRef.current?.abort();
@@ -2011,7 +2068,10 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
     setApproval(null);
   }, []);
 
-  const seedOf = useCallback(() => liveRef.current, []);
+  const seedOf = useCallback(
+    () => (liveSnapshotRef.current ? liveSnapshotRef.current() : liveRef.current),
+    [],
+  );
 
   const run = useCallback(
     async (
@@ -2118,27 +2178,26 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       // every frame as it comes, exactly as before.
       let replaying = false;
       let first = true;
-      const keep = () => {
-        liveRef.current = {
-          text: acc,
-          thinking: thought,
-          tools: cards,
-          approval: pending,
-          mcpAsks: asks,
-          phase: "working",
-          prepStep: prep,
-          startedAt: t0,
-          committed,
-          steered: [...steered],
-          askIds: [...askIds],
-          thinkingMs,
-          firstTokenAt,
-          truncated,
-          ...(provider ? { provider } : {}),
-          ...(model ? { model } : {}),
-          finish: fin,
-        };
-      };
+      const buildSnapshot = (): StreamSeed => ({
+        text: acc,
+        thinking: thought,
+        tools: cards,
+        approval: pending,
+        mcpAsks: asks,
+        phase: "working",
+        prepStep: prep,
+        startedAt: t0,
+        committed,
+        steered: [...steered],
+        askIds: [...askIds],
+        thinkingMs,
+        firstTokenAt,
+        truncated,
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        finish: fin,
+      });
+      liveSnapshotRef.current = buildSnapshot;
       const drawAll = () => {
         textRef.current = acc;
         thinkingRef.current = thought;
@@ -2167,7 +2226,6 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
         truncated = false;
         fin = null;
       };
-      if (from) keep();
 
       const query = runOpts.rejoin
         ? runOpts.resume?.after
@@ -2214,7 +2272,6 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
               t0 = Math.min(ev.startedAt, Date.now());
               setStartedAt(t0);
             }
-            keep();
             continue;
           }
           if (ev.type === "caught_up") {
@@ -2262,7 +2319,6 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
             if (!was.running || test !== was.test) fin = { ...was, running: true, test };
             if (!replaying) publishFinish(fin);
             if (ev.type === "round" && ev.steer) steered.push(ev.steer);
-            keep();
             continue;
           }
           switch (ev.type) {
@@ -2496,7 +2552,6 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
             default:
               break; // round / unknown — nothing to accumulate
           }
-          keep();
         }
       } finally {
         // Readiness 12B (G05): this page no longer follows the turn.
@@ -2516,6 +2571,10 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
         // A NEWER turn owns the status line — this one must not blank it.
         const superseded =
           abortRef.current !== null && abortRef.current !== controller;
+        if (!superseded) {
+          liveRef.current = buildSnapshot();
+          if (liveSnapshotRef.current === buildSnapshot) liveSnapshotRef.current = null;
+        }
         if (abortRef.current === controller) abortRef.current = null;
         setStreaming(false);
         // A turn that ends however it ends leaves no live question behind.

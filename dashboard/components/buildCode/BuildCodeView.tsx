@@ -84,6 +84,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
+import { clearDraft, readDraft, writeDraft } from "@/lib/chatDrafts";
 import { statusWords } from "@/lib/statusWords";
 import { ConfirmButton } from "@/components/ui";
 import { streamSSE } from "@/lib/useChatStream";
@@ -3663,12 +3664,60 @@ export function BuildCodeView({
   // parking without leaking across unit tests).
   const sessionCacheRef = useRef<Map<string, SessionCacheEntry>>(new Map());
   const draftsRef = useRef<Map<string, SessionDraft>>(new Map());
+  // FE-P2-1: debounced localStorage persistence ("code:" + sessionId) so
+  // Build › Code drafts survive reload/navigation; timers are cancelled on
+  // clear/send/delete and flushed on pagehide/unmount.
+  const draftTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const draftPendingTextRef = useRef<Map<string, string>>(new Map());
   const cacheSessionView = useCallback((id: string, entry: SessionCacheEntry) => {
     lruSet(sessionCacheRef.current, id, entry);
   }, []);
-  const saveSessionDraft = useCallback((id: string, draft: SessionDraft | null) => {
-    if (draft) draftsRef.current.set(id, draft);
-    else draftsRef.current.delete(id);
+  const cancelCodeDraftTimer = useCallback((id: string) => {
+    const t = draftTimersRef.current.get(id);
+    if (t !== undefined) {
+      clearTimeout(t);
+      draftTimersRef.current.delete(id);
+    }
+    draftPendingTextRef.current.delete(id);
+  }, []);
+  const saveSessionDraft = useCallback(
+    (id: string, draft: SessionDraft | null) => {
+      cancelCodeDraftTimer(id);
+      if (draft) {
+        draftsRef.current.set(id, draft);
+        if (draft.text.trim()) {
+          draftPendingTextRef.current.set(id, draft.text);
+          const timer = setTimeout(() => {
+            draftTimersRef.current.delete(id);
+            draftPendingTextRef.current.delete(id);
+            writeDraft(`code:${id}`, draft.text);
+          }, 500);
+          draftTimersRef.current.set(id, timer);
+        } else {
+          clearDraft(`code:${id}`);
+        }
+      } else {
+        draftsRef.current.delete(id);
+        clearDraft(`code:${id}`);
+      }
+    },
+    [cancelCodeDraftTimer],
+  );
+  useEffect(() => {
+    const flushAll = () => {
+      for (const [id, timer] of draftTimersRef.current) {
+        clearTimeout(timer);
+        const text = draftPendingTextRef.current.get(id);
+        if (text !== undefined) writeDraft(`code:${id}`, text);
+      }
+      draftTimersRef.current.clear();
+      draftPendingTextRef.current.clear();
+    };
+    window.addEventListener("pagehide", flushAll);
+    return () => {
+      window.removeEventListener("pagehide", flushAll);
+      flushAll();
+    };
   }, []);
   // v1.500.0 (ONE sidebar): the session list lives in the app sidebar
   // (lib/sidebarSlot, the slot Chat's list uses), never in a second column
@@ -4137,6 +4186,8 @@ export function BuildCodeView({
         clearComments(buildCodeCommentsKey(id));
         sessionCacheRef.current.delete(id);
         draftsRef.current.delete(id);
+        cancelCodeDraftTimer(id);
+        clearDraft(`code:${id}`);
         setRowMenu(null);
         setSessions((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
         setArchivedRows((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
@@ -4725,10 +4776,13 @@ export function BuildCodeView({
     () => (openId ? lruGet(sessionCacheRef.current, openId) ?? null : null),
     [openId],
   );
-  const initialOpenDraft = useMemo(
-    () => (openId ? draftsRef.current.get(openId) ?? null : null),
-    [openId],
-  );
+  const initialOpenDraft = useMemo(() => {
+    if (!openId) return null;
+    const mem = draftsRef.current.get(openId);
+    if (mem) return mem;
+    const persisted = readDraft(`code:${openId}`);
+    return persisted ? { text: persisted, files: [], attFiles: [] } : null;
+  }, [openId]);
   const openListRow = useMemo(
     () => (openId ? sessions?.find((s) => s.id === openId) ?? null : null),
     [openId, sessions],

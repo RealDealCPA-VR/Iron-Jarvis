@@ -105,6 +105,8 @@ import { isProviderDefaultModel, machineName, modelGroupName, providerDisplay, p
 import { reasoningDefaultOf } from "@/lib/reasoningChip";
 import type { ModelOption } from "@/lib/types";
 import { Markdown, MemoMarkdown } from "@/components/Markdown";
+import { MediaGroup } from "@/components/MediaLightbox";
+import { settledSplit } from "@/lib/streamSplit";
 import { cutsOf, keepReplyShape, liveOffsetsFor, liveReplyItems } from "@/lib/replyItems";
 import type { ToolCard } from "@/lib/useChatStream";
 import { LiveToolRows, StepDiffProvider, StepRun, liveSteps } from "@/components/chat/WorkLine";
@@ -539,9 +541,22 @@ function LiveText({
             <StepRun key={`run-${i}`} steps={liveSteps(it.steps)} />
           )
         ) : i === lastText ? (
-          <div key={`text-${i}`} data-testid="harness-live-text" className={HARNESS_REPLY_PROSE}>
-            <Markdown content={it.text} />
-          </div>
+          (() => {
+            // FE-P1-2: split the active streaming block at the last blank line
+            // outside a code fence so settled paragraphs parse once via
+            // MemoMarkdown while only the trailing tail re-parses, inside ONE
+            // MediaGroup to preserve lightbox navigation across the boundary.
+            const cut = settledSplit(it.text);
+            const tail = cut > 0 ? it.text.slice(cut) : it.text;
+            return (
+              <div key={`text-${i}`} data-testid="harness-live-text" className={HARNESS_REPLY_PROSE}>
+                <MediaGroup>
+                  {cut > 0 && <MemoMarkdown content={it.text.slice(0, cut)} />}
+                  {tail && <Markdown content={tail} />}
+                </MediaGroup>
+              </div>
+            );
+          })()
         ) : (
           <div key={`text-${i}`} data-testid="harness-live-text-part" className={HARNESS_REPLY_PROSE}>
             <MemoMarkdown content={it.text} />
