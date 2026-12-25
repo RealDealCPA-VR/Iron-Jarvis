@@ -1382,7 +1382,7 @@ class AgentThreads:
         return cls.chat_transcript(history, round_entries, participants, budget)
 
     @staticmethod
-    def _own_provider(p: dict[str, str], d: Any) -> str:
+    def _own_provider(p: dict[str, str], d: Any, *, row: Any = None) -> str:
         """The provider a LOCAL seat is pinned to by ITSELF — the seat's own
         pin, else a dynamic record's — ``""`` when it has none (then the
         project's default, or the configured default, decides). Never raises."""
@@ -1390,10 +1390,11 @@ class AgentThreads:
         if provider:
             return provider
         if p.get("source") == "dynamic":
-            try:
-                row = d.platform.agents_registry.get(p["name"])
-            except Exception:  # noqa: BLE001 — no record = no pin of its own
-                row = None
+            if row is None:
+                try:
+                    row = d.platform.agents_registry.get(p["name"])
+                except Exception:  # noqa: BLE001 — no record = no pin of its own
+                    row = None
             if row is not None:
                 return str(getattr(row, "provider", "") or "").strip()
         return ""
@@ -1437,17 +1438,18 @@ class AgentThreads:
         return LOCAL_ONLY_SAT_OUT.format(agent=name, where=where)
 
     @staticmethod
-    def _provider_model_for(p: dict[str, str], d: Any) -> tuple[str, str]:
+    def _provider_model_for(p: dict[str, str], d: Any, *, row: Any = None) -> tuple[str, str]:
         """The (provider, model) a LOCAL seat answers with: the seat's own pin,
         else a dynamic record's, else the configured defaults. One resolver for
         the speaker and for its transcript budget, so they cannot disagree."""
         provider = str(p.get("provider") or "")
         model = str(p.get("model") or "")
         if p.get("source") == "dynamic" and (not provider or not model):
-            try:
-                row = d.platform.agents_registry.get(p["name"])
-            except Exception:  # noqa: BLE001 — the defaults still answer
-                row = None
+            if row is None:
+                try:
+                    row = d.platform.agents_registry.get(p["name"])
+                except Exception:  # noqa: BLE001 — the defaults still answer
+                    row = None
             if row is not None:
                 provider = provider or str(getattr(row, "provider", "") or "")
                 model = model or str(getattr(row, "model", "") or "")
@@ -1549,7 +1551,17 @@ class AgentThreads:
         it.
         """
         try:
-            definition = registry.definition(name)
+            from .dynamic import DynamicAgentRegistry
+
+            defn_for = getattr(registry, "definition_for", None)
+            if (
+                row is not None
+                and callable(defn_for)
+                and getattr(type(registry), "definition", None) is DynamicAgentRegistry.definition
+            ):
+                definition = defn_for(row)
+            else:
+                definition = registry.definition(name)
         except Exception:  # noqa: BLE001 — fall through to the hand-composed anchor
             definition = None
         prompt = (getattr(definition, "system_prompt", "") or "").strip()
@@ -1671,7 +1683,7 @@ class AgentThreads:
         if chat_history is None:
             rec, older_at = await asyncio.to_thread(self._get_with_older, thread_id)
         else:
-            rec = self.get(thread_id)
+            rec = await asyncio.to_thread(self.get, thread_id)
         if rec is None:
             raise KeyError(thread_id)
         participants = json.loads(rec.participants_json or "[]")
@@ -1746,7 +1758,7 @@ class AgentThreads:
             withheld = ""
             restricted = bool(room_project) and p["source"] == "remote"
             if room_project and p["source"] != "remote":
-                own_provider = self._own_provider(p, d)
+                own_provider = await asyncio.to_thread(self._own_provider, p, d)
                 if not own_provider and proj_provider:
                     # No pin of its own: the seat runs on the PROJECT's model,
                     # as a project task does.
@@ -1795,7 +1807,7 @@ class AgentThreads:
                 entry["ungrounded_reason"] = withheld
             remote_record = None
             if p["source"] == "remote":
-                remote_record = self._remote_record(p["name"], d)
+                remote_record = await asyncio.to_thread(self._remote_record, p["name"], d)
                 if remote_record is None or not remote_record.enabled:
                     # Offline fast-path: an honest skip beats a doomed call.
                     state = "disabled" if remote_record is not None else "not registered"
@@ -1811,7 +1823,9 @@ class AgentThreads:
             # runs off this network does not speak — no adapter call, no
             # network hop — and says so in one plain line instead. A remote
             # seat speaks only when its machine's address is on this network.
-            sat_out = self._local_only_sat_out(p, seat, d, remote_record)
+            sat_out = await asyncio.to_thread(
+                self._local_only_sat_out, p, seat, d, remote_record
+            )
             if sat_out:
                 entry["content"] = sat_out
                 entry["sat_out"] = "local_only"
@@ -1919,26 +1933,35 @@ class AgentThreads:
         (and :meth:`run_round` then passes nothing at all, so a caller or a
         test double with the old four-argument shape keeps working)."""
         base_prompt = ""
+        dyn_row: Any = None
         if p["source"] == "dynamic":
             registry = d.platform.agents_registry
-            row = registry.get(p["name"])
-            if row is None:
-                raise RuntimeError(f"dynamic agent {p['name']!r} no longer exists")
-            # THE DAY OFF (v1.295.0): a paused custom agent's seat answers
-            # with the pause sentence as its line — no model call, no spend.
-            from .allowance import paused_sentence
 
-            paused = paused_sentence(row)
+            def _load_dynamic() -> tuple[Any, str, str]:
+                row = registry.get(p["name"])
+                if row is None:
+                    return None, "", ""
+                # THE DAY OFF (v1.295.0): a paused custom agent's seat answers
+                # with the pause sentence as its line — no model call, no spend.
+                from .allowance import paused_sentence
+
+                paused = paused_sentence(row)
+                if paused:
+                    return row, paused, ""
+                # The COMPOSED definition, not the raw row — the identity anchor is
+                # applied at composition time (v1.193.0). The pinned provider/model
+                # (which the definition does not carry) come from the ONE resolver
+                # the transcript budget also uses (v1.284.0).
+                return row, "", self._dynamic_prompt(registry, p["name"], row)
+
+            dyn_row, paused, base_prompt = await asyncio.to_thread(_load_dynamic)
+            if dyn_row is None:
+                raise RuntimeError(f"dynamic agent {p['name']!r} no longer exists")
             if paused:
                 return paused
-            # The COMPOSED definition, not the raw row — the identity anchor is
-            # applied at composition time (v1.193.0). The pinned provider/model
-            # (which the definition does not carry) come from the ONE resolver
-            # the transcript budget also uses (v1.284.0).
-            base_prompt = self._dynamic_prompt(registry, p["name"], row)
         else:
             base_prompt = self._builtin_prompt(p["name"])
-        provider, model = self._provider_model_for(p, d)
+        provider, model = self._provider_model_for(p, d, row=dyn_row)
         adapter = d.platform.providers.get(provider, model)
         from ..providers.adapters.base import LLMMessage
 
@@ -2003,7 +2026,7 @@ class AgentThreads:
         # hold ``_one_shot_complete`` raises instead of moving
         # (``_pin_armed``), and the room line says the seat's model did not
         # answer. A seat on the configured default keeps its failover.
-        own = self._own_provider(p, d)
+        own = self._own_provider(p, d, row=dyn_row)
         held = bool(own) and own != "auto"
         token = None
         if held:

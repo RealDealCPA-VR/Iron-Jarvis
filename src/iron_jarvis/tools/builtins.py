@@ -33,8 +33,8 @@ _IN_MEMORY_CHECK_SUFFIXES = _CHECK_PY_SUFFIXES | _CHECK_JSON_SUFFIXES | _CHECK_T
 _OWN_SOURCE_ROOT_TTL_S = 5.0
 _OWN_SOURCE_ROOT_CACHE_MAX = 128
 _own_source_root_lock = threading.Lock()
-#: (normcase(root), coding_workspace) -> (monotonic_ts, is_git, has_manifest)
-_own_source_root_cache: dict[tuple[str, bool], tuple[float, bool, bool]] = {}
+#: normcase(root) -> (root_mtime_ns, monotonic_ts, manifest_name)
+_own_source_root_cache: dict[str, tuple[int, float, str]] = {}
 from .base import (
     Reversibility,
     Tool,
@@ -776,40 +776,58 @@ _CODING_OWN_SOURCE_SUFFIXES: frozenset[str] = frozenset({
 })
 
 
-def _has_code_project_manifest(root: Path) -> bool:
-    """True when ``root`` contains an explicit code-project manifest file."""
+def _find_code_project_manifest(root: Path) -> str:
+    """Return the first recognized code-project manifest filename in ``root``, or ``""``."""
     try:
         for entry in root.iterdir():
             name_low = entry.name.lower()
             if name_low in _CODE_PROJECT_MANIFESTS:
-                return True
+                return entry.name
             if entry.suffix.lower() in _CODE_PROJECT_SUFFIXES:
-                return True
+                return entry.name
     except OSError:
-        return False
-    return False
+        return ""
+    return ""
+
+
+def _has_code_project_manifest(root: Path) -> bool:
+    """True when ``root`` contains an explicit code-project manifest file."""
+    return bool(_find_code_project_manifest(root))
 
 
 def _workspace_own_source_flags(root: Path, coding_workspace: bool) -> tuple[bool, bool]:
-    """Short-TTL cache for workspace-level ``.git`` / code-manifest checks.
+    """Directory-mtime-validated short-TTL cache for workspace code-manifest checks.
 
-    Symlink-safe: callers still resolve both ``root`` and ``target`` and check
-    containment (``is_relative_to``), ``.git`` path segments, and file suffix
-    per target on every call.
+    ``is_git`` (``(root / ".git").exists()``) is always checked live (1 stat)
+    so creating or deleting ``.git`` takes effect immediately even within one
+    15.6ms Windows NTFS clock tick. For non-git coding roots, manifest presence
+    is keyed by ``root.stat().st_mtime_ns`` and positive hits re-stat the
+    matched manifest file (1 stat) so deleting a manifest revokes trust
+    immediately without running ``root.iterdir()`` on unchanged roots.
     """
-    key = (os.path.normcase(str(root)), bool(coding_workspace))
+    is_git = (root / ".git").exists()
+    if is_git or not coding_workspace:
+        return is_git, False
+    try:
+        root_mtime_ns = root.stat().st_mtime_ns
+    except OSError:
+        return False, False
+    key = os.path.normcase(str(root))
     now = time.monotonic()
     with _own_source_root_lock:
         hit = _own_source_root_cache.get(key)
-        if hit is not None and (now - hit[0]) < _OWN_SOURCE_ROOT_TTL_S:
-            return hit[1], hit[2]
-    is_git = (root / ".git").exists()
-    has_manifest = False if (is_git or not coding_workspace) else _has_code_project_manifest(root)
+    if hit is not None and hit[0] == root_mtime_ns and (now - hit[1]) < _OWN_SOURCE_ROOT_TTL_S:
+        manifest_name = hit[2]
+        if not manifest_name:
+            return False, False
+        if (root / manifest_name).exists():
+            return False, True
+    manifest_name = _find_code_project_manifest(root)
     with _own_source_root_lock:
-        if len(_own_source_root_cache) >= _OWN_SOURCE_ROOT_CACHE_MAX:
-            _own_source_root_cache.clear()
-        _own_source_root_cache[key] = (now, is_git, has_manifest)
-    return is_git, has_manifest
+        if len(_own_source_root_cache) >= _OWN_SOURCE_ROOT_CACHE_MAX and key not in _own_source_root_cache:
+            _own_source_root_cache.pop(next(iter(_own_source_root_cache)), None)
+        _own_source_root_cache[key] = (root_mtime_ns, now, manifest_name)
+    return False, bool(manifest_name)
 
 
 def own_source_path(workspace: Path, target: Path, coding_workspace: bool = False) -> bool:
@@ -1303,7 +1321,9 @@ class EditFileTool(Tool):
         "required": ["path", "new"],
     }
 
-    def _preimage_store(self) -> dict[tuple[int, str], tuple[int, int, Any]]:
+    _preimage_lock = threading.Lock()
+
+    def _preimage_store(self) -> dict[tuple[int, str], tuple[int, int, int, int, Any]]:
         store = getattr(self, "_captured_preimages", None)
         if store is None:
             store = {}
@@ -1326,8 +1346,8 @@ class EditFileTool(Tool):
             return None
 
         # Offloaded: safe_path + stat + pre-image read happen in one thread hop.
-        # Stash the verified (mtime_ns, size, TextFile) preimage for immediate
-        # reuse+eviction in `execute` so `edit_file` avoids re-reading the file.
+        # Stash the verified (mtime_ns, size, ino, ctime_ns, TextFile) preimage
+        # under `_preimage_lock` for immediate reuse+eviction in `execute`.
         def _capture() -> "dict[str, Any] | None":
             try:
                 target = safe_path(ctx.workspace, args["path"])
@@ -1341,10 +1361,13 @@ class EditFileTool(Tool):
                 new_text = apply_request(tf.text, req).text
             except (OSError, TextFileError, EditError):
                 return None
-            store = self._preimage_store()
-            if len(store) >= 16:
-                store.clear()
-            store[(id(ctx), os.path.normcase(str(target)))] = (st.st_mtime_ns, st.st_size, tf)
+            pkey = (id(ctx), os.path.normcase(str(target)))
+            entry = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns, tf)
+            with self._preimage_lock:
+                store = self._preimage_store()
+                if len(store) >= 16 and pkey not in store:
+                    store.pop(next(iter(store)), None)
+                store[pkey] = entry
             return make_file_descriptor(
                 ctx.config.home,
                 kind="file_restore",
@@ -1375,8 +1398,9 @@ class EditFileTool(Tool):
         def _edit_all() -> tuple[str, Any]:
             path = safe_path(ctx.workspace, args["path"])
             pkey = (id(ctx), os.path.normcase(str(path)))
-            # Always pop immediately so preimages never linger (tools.md:1271).
-            cached = self._preimage_store().pop(pkey, None)
+            # Always pop immediately under lock so preimages never linger (tools.md:1271).
+            with self._preimage_lock:
+                cached = self._preimage_store().pop(pkey, None)
             reason = missing_file_reason(path, where, ctx.workspace)
             if reason is not None:
                 return ("error", ToolResult(ok=False, error=reason))
@@ -1392,8 +1416,16 @@ class EditFileTool(Tool):
                 if cached is not None:
                     try:
                         st = path.stat()
-                        if st.st_mtime_ns == cached[0] and st.st_size == cached[1]:
-                            tf = cached[2]
+                        # Check (mtime_ns, size, ino, ctime_ns): `st_ino` changes
+                        # on every `atomic_write_bytes`/`os.replace`, preventing
+                        # false hits inside a 15.625ms Windows NTFS mtime tick.
+                        if (
+                            st.st_mtime_ns == cached[0]
+                            and st.st_size == cached[1]
+                            and st.st_ino == cached[2]
+                            and st.st_ctime_ns == cached[3]
+                        ):
+                            tf = cached[4]
                     except OSError:
                         tf = None
                 if tf is None:

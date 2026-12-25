@@ -143,6 +143,14 @@ class DockerSandbox(Sandbox):
             eng = st.engine
             folder = R.check_workspace(Path(cwd).resolve())
             if not R.image_present(self.image):
+                # On a real engine that died mid-TTL, `docker image inspect`
+                # exits non-zero and `image_present` returns False before
+                # `procs.run` ever runs. Re-probe immediately so a dead daemon
+                # invalidates the cache and reports UNAVAILABLE (allowing
+                # non-isolated fallback while keeping low-trust fail-closed).
+                st_now = R.container_status(refresh=True)
+                if not st_now.ready or st_now.engine is None:
+                    return _nothing(UNAVAILABLE, st_now.reason or R.NO_ENGINE, 127)
                 return _nothing(RUN_FAILED, (
                     f"the image {self.image} is not on this PC, and Iron Jarvis does not download one without "
                     "your yes"), 1)

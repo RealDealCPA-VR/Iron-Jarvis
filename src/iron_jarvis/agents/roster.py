@@ -659,7 +659,7 @@ def _dynamic_entries(
         from . import allowance as _allowance
 
         roster_names = [
-            f"custom:{str(getattr(r, 'name', '') or '')}"
+            _allowance.roster_name_for(r)
             for r in records
             if getattr(r, "name", "")
         ]
@@ -737,7 +737,7 @@ def _dynamic_entries(
 
                 if batched_spends is not None:
                     allowance_state = _allowance.allowance_state(
-                        record, batched_spends.get(entry_name)
+                        record, batched_spends.get(_allowance.roster_name_for(record))
                     )
                 else:
                     allowance_state = _allowance.state_for(

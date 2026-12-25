@@ -6860,8 +6860,16 @@ class AgentRuntime:
                     run.output_tokens,
                     run.cost_usd,
                     run.result,
-                    getattr(run, "usage_json", None),
-                    getattr(run, "finished_at", None),
+                    run.cost_source,
+                    run.tools_sent_json,
+                    run.tool_spec_tokens,
+                    run.parts_json,
+                    run.model_ms,
+                    run.model_calls,
+                    run.first_word_ms,
+                    run.cache_read_input_tokens,
+                    run.cache_creation_input_tokens,
+                    run.finished_at,
                 )
 
             _step_used = await asyncio.to_thread(

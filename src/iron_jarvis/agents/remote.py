@@ -88,7 +88,7 @@ _REMOTE_CLIENT_POOLS: "WeakKeyDictionary[asyncio.AbstractEventLoop, dict[bool, A
 )
 
 
-def _pooled_remote_client(*, follow_redirects: bool = True) -> Any | None:
+def _pooled_remote_client(*, follow_redirects: bool = False) -> Any | None:
     """Return a bounded, loop-scoped ``httpx.AsyncClient`` backed by the shared
     TLS context (``core.http.ssl_context``), or ``None`` when ``httpx.AsyncClient``
     has been monkeypatched (callers fall back to ``async with httpx.AsyncClient(...)``
@@ -715,7 +715,7 @@ class RemoteAgentRegistry:
         deadline = asyncio.timeout(timeout)
         try:
             async with deadline:
-                pooled = _pooled_remote_client(follow_redirects=True)
+                pooled = _pooled_remote_client(follow_redirects=False)
                 if pooled is not None:
                     resp = await pooled.post(url, json=payload, headers=headers, timeout=timeout)
                 else:
@@ -876,7 +876,7 @@ class RemoteAgentRegistry:
         timeout = min(record.timeout_s or 120, 15)
         try:
             async with asyncio.timeout(timeout):
-                pooled = _pooled_remote_client(follow_redirects=True)
+                pooled = _pooled_remote_client(follow_redirects=False)
                 if pooled is not None:
                     resp = await pooled.get(door_address(record.base_url), headers=headers, timeout=timeout)
                 else:
@@ -1133,7 +1133,7 @@ class DelegateRemoteTool(Tool):
 
         async def _fetch(url: str) -> bytes:
             file_timeout = min(record.timeout_s or 120, 60)
-            pooled = _pooled_remote_client(follow_redirects=True)
+            pooled = _pooled_remote_client(follow_redirects=False)
             if pooled is not None:
                 r = await pooled.get(url, timeout=file_timeout)
                 r.raise_for_status()

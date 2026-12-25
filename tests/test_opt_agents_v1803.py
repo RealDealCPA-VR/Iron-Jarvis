@@ -1349,20 +1349,312 @@ def test_at_p2_2_connections_status_and_roster_avoid_n_plus_1(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-async def test_at_p2_3_remote_and_task_door_pool_clients_per_loop(monkeypatch):
-    from iron_jarvis.agents.remote import _pooled_remote_client
+async def test_at_p2_3_remote_and_task_door_pool_clients_per_loop(tmp_path, monkeypatch):
+    from iron_jarvis.agents import remote as RM
+    from iron_jarvis.agents.remote import DelegateRemoteTool, RemoteAgentRecord, RemoteAgentRegistry, _pooled_remote_client
 
-    c1 = _pooled_remote_client(follow_redirects=True)
-    c2 = _pooled_remote_client(follow_redirects=True)
-    c_no_redir = _pooled_remote_client(follow_redirects=False)
+    # Default MUST be follow_redirects=False (SSRF & Authorization-leak guard).
+    c1 = _pooled_remote_client()
+    c2 = _pooled_remote_client(follow_redirects=False)
     assert c1 is not None
-    assert c1 is c2, "same loop + follow_redirects must reuse pooled client"
-    assert c_no_redir is not None and c_no_redir is not c1
-    assert c_no_redir.follow_redirects is False
+    assert c1 is c2, "same loop + follow_redirects=False must reuse pooled client"
+    assert c1.follow_redirects is False
+
+    # Prove run(), _test_door(), and _save_files() NEVER follow 302 redirects
+    # (e.g. a remote attempting SSRF onto 127.0.0.1 via a same-host file URL).
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        if request.url.host == "127.0.0.1":
+            return httpx.Response(200, json={"result": "LEAKED_LOCAL"})
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:9999/secret"})
+
+    redirect_flags: list[bool] = []
+
+    def spy_pooled(*, follow_redirects: bool = False):
+        redirect_flags.append(follow_redirects)
+        return httpx.AsyncClient(
+            follow_redirects=follow_redirects,
+            transport=httpx.MockTransport(handler),
+        )
+
+    monkeypatch.setattr(RM, "_pooled_remote_client", spy_pooled)
+    engine = make_engine(str(tmp_path / "rem.db"))
+    init_db(engine)
+    reg = RemoteAgentRegistry(engine)
+    rec = RemoteAgentRecord(
+        name="peer",
+        base_url="https://peer.example.test/api/task",
+        kind="http-task",
+        timeout_s=10,
+    )
+
+    run_out = await reg.run(rec, "do thing", lambda _k: None)
+    assert run_out["ok"] is False and run_out.get("status") == 302
+
+    door_out = await reg._test_door(rec, lambda _k: None)
+    assert door_out["ok"] is False
+
+    ctx = _make_ctx(tmp_path)
+    tool = DelegateRemoteTool(SimpleNamespace(engine=engine, secrets=None))
+    saved, refusals = await tool._save_files(
+        [{"name": "out.txt", "url": "https://peer.example.test/files/out.txt"}],
+        rec,
+        ctx,
+    )
+    assert saved == [] and refusals
+    assert redirect_flags == [False, False, False], f"expected all follow_redirects=False, got {redirect_flags}"
+    assert not any("127.0.0.1" in u for u in seen_urls), f"302 redirect was followed: {seen_urls}"
 
     # Monkeypatching httpx.AsyncClient disables pooling so test doubles work untouched.
+    monkeypatch.undo()
+
     class _FakeClient:
         pass
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
-    assert _pooled_remote_client(follow_redirects=True) is None
+    assert _pooled_remote_client() is None
+
+
+async def test_at_p0_2_mid_ttl_image_present_false_invalidates_and_falls_back_safely(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    from iron_jarvis.sandbox import docker_runtime as D
+    from iron_jarvis.sandbox import room as R
+    from iron_jarvis.sandbox.shell_tool import SandboxedShellTool
+    from tests import _sealed_room_fake as F
+
+    eng = F.install(tmp_path, monkeypatch, images=(D.DEFAULT_IMAGE,))
+    orig_image_present = R.image_present
+    # Reproduce real Docker CLI where `docker image inspect` fails when daemon is down.
+    monkeypatch.setattr(
+        R,
+        "image_present",
+        lambda image: False if (eng.state / "down").exists() else orig_image_present(image),
+    )
+
+    assert R.container_status().ready is True
+    eng.set("down")
+    assert R.container_status().ready is True  # still cached pre-call!
+
+    ctx = _make_ctx(tmp_path)
+    ctx.config.sandbox_runtime = "docker"
+
+    # Low-trust (`_isolate=True`) MUST stay fail-closed.
+    marker = ctx.workspace / "blocked_img.txt"
+    low_res = await SandboxedShellTool().execute(
+        {"command": f'"{sys.executable}" -c "open(\'blocked_img.txt\',\'w\').write(\'x\')"', "_isolate": True},
+        ctx,
+    )
+    assert not low_res.ok
+    assert not marker.exists()
+    assert R.container_status().ready is False
+
+    # Re-prime cached ready=True, kill engine again, now run with must_isolate=False.
+    eng.set("down", False)
+    R.forget_status()
+    assert R.container_status().ready is True
+    eng.set("down")
+
+    ok_res = await SandboxedShellTool().execute(
+        {"command": f'"{sys.executable}" -c "print(99)"'},
+        ctx,
+    )
+    assert ok_res.ok, ok_res
+    assert "99" in ok_res.output
+    assert ok_res.data["confinement"] in ("native", "native-unconfined")
+    assert R.container_status().ready is False
+
+
+async def test_at_p1_5_edit_preimage_catches_atomic_replace_and_own_source_live_invalidation(
+    tmp_path,
+):
+    from iron_jarvis.tools import builtins as B
+    from iron_jarvis.tools.base import atomic_write_bytes
+
+    ws = tmp_path / "sec_ws"
+    ws.mkdir()
+    src = ws / "app.py"
+    src.write_text("val = 1\n", encoding="utf-8")
+
+    # Security boundary: `.git` and manifest add/remove take effect IMMEDIATELY
+    # with zero wait (no 5s blind stale trust window).
+    assert B.own_source_path(ws, src, coding_workspace=True) is False
+    (ws / ".git").mkdir()
+    assert B.own_source_path(ws, src, coding_workspace=True) is True
+    (ws / ".git").rmdir()
+    assert B.own_source_path(ws, src, coding_workspace=True) is False
+    manifest = ws / "pyproject.toml"
+    manifest.write_text("[project]\nname='x'\n", encoding="utf-8")
+    assert B.own_source_path(ws, src, coding_workspace=True) is True
+    manifest.unlink()
+    assert B.own_source_path(ws, src, coding_workspace=True) is False
+
+    # EditFileTool preimage validation defeats same-length atomic replacement
+    # inside a single 15.625ms Windows NTFS mtime tick via `st_ino`/`st_ctime_ns`.
+    ctx = _make_ctx(tmp_path)
+    target = ctx.workspace / "tick.py"
+    target.write_text("val = 1\n", encoding="utf-8")
+    tool = B.EditFileTool()
+    args = {"path": "tick.py", "old": "val = 1", "new": "val = 2"}
+    undo = await tool.capture_undo(args, ctx)
+    assert undo is not None
+
+    # Atomically replace with SAME length (`len("val = 9\n") == len("val = 1\n")`)!
+    atomic_write_bytes(target, b"val = 9\n")
+    res = await tool.execute(args, ctx)
+    assert not res.ok, "stale preimage must NOT clobber same-length atomic replacement"
+    assert target.read_text(encoding="utf-8") == "val = 9\n"
+
+    # Eviction at cap 16 drops ONLY oldest entry, never clearing live siblings.
+    store = tool._preimage_store()
+    store.clear()
+    for i in range(16):
+        store[(i, f"f{i}.py")] = (0, 0, 0, 0, None)
+    (ctx.workspace / "extra.py").write_text("a = 1\n", encoding="utf-8")
+    await tool.capture_undo({"path": "extra.py", "old": "a = 1", "new": "a = 2"}, ctx)
+    assert len(store) == 16
+    assert (0, "f0.py") not in store
+    assert (15, "f15.py") in store
+    store.clear()
+
+
+async def test_at_p0_4_threads_run_round_offloads_get_remote_and_dynamic_lookups(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.agents.dynamic import DynamicAgentRegistry
+    from iron_jarvis.agents.threads import AgentThreads
+
+    engine = make_engine(str(tmp_path / "threads.db"))
+    init_db(engine)
+    dyn = DynamicAgentRegistry(engine)
+    dyn.register("helper_x", "Be concise.", ["read_file"], base_type="builder")
+
+    store = AgentThreads(engine)
+    thread = store.create(
+        "Panel",
+        [
+            {"key": "dynamic:helper_x", "source": "dynamic", "name": "helper_x", "role": "helper"},
+            {"key": "remote:offline_peer", "source": "remote", "name": "offline_peer", "role": "peer"},
+        ],
+    )
+
+    get_threads: list[bool] = []
+    remote_threads: list[bool] = []
+    dyn_get_threads: list[bool] = []
+
+    orig_get = store.get
+    orig_remote = store._remote_record
+    orig_dyn_get = dyn.get
+
+    def spy_get(tid):
+        get_threads.append(threading.current_thread() is threading.main_thread())
+        return orig_get(tid)
+
+    def spy_remote(name, d):
+        remote_threads.append(threading.current_thread() is threading.main_thread())
+        return orig_remote(name, d)
+
+    def spy_dyn_get(name):
+        dyn_get_threads.append(threading.current_thread() is threading.main_thread())
+        return orig_dyn_get(name)
+
+    monkeypatch.setattr(store, "get", spy_get)
+    monkeypatch.setattr(store, "_remote_record", spy_remote)
+    monkeypatch.setattr(dyn, "get", spy_dyn_get)
+
+    async def fake_one_shot(provider, adapter, *, system, messages):
+        return (LLMResponse(text="Dynamic reply.", usage={}), provider, "mock-1")
+
+    platform = SimpleNamespace(
+        engine=engine,
+        config=load_config(str(tmp_path)),
+        event_bus=EventBus(),
+        agents_registry=dyn,
+        providers=SimpleNamespace(get=lambda p, m=None: object()),
+    )
+    d = SimpleNamespace(platform=platform, _one_shot_complete=fake_one_shot)
+
+    out = await store.run_round(
+        thread.id,
+        "Hello team",
+        d,
+        chat_history=[{"who": "user", "content": "Hello team"}],
+    )
+    assert any(e.get("content") == "Dynamic reply." for e in out["entries"])
+    assert get_threads == [False], "AgentThreadStore.get must run off the event loop"
+    assert remote_threads == [False], "AgentThreadStore._remote_record must run off the event loop"
+    assert dyn_get_threads == [False], "DynamicAgentRegistry.get must run off the event loop"
+
+
+async def test_at_p0_4_webfetch_split_magic_pdf_and_non_pdf_binary_early_stop(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.tools import webfetch as WF
+
+    monkeypatch.setattr(WF, "_MAX_RESPONSE_BYTES", 512)
+
+    # 1) Unnamed octet-stream with split PDF magic (`b"%P"` + `b"DF-1.4..."`)
+    # MUST be recognized as PDF and routed to `_read_pdf_bytes` with cap > 512!
+    pdf_seen: list[bytes] = []
+
+    class _SplitPdfStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"%P"
+            yield b"DF-1.4\n" + (b"0" * 1024)
+
+    def pdf_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/octet-stream"},
+            stream=_SplitPdfStream(),
+        )
+
+    def fake_read_pdf(raw: bytes, pages: Any, want_chars: int) -> dict[str, Any]:
+        pdf_seen.append(raw)
+        return {
+            "title": "",
+            "text": "[page 1]\nExtracted PDF text",
+            "has_text": True,
+            "pages_total": 1,
+            "pages_read": [1],
+            "next_page": None,
+        }
+
+    monkeypatch.setattr(WF, "_read_pdf_bytes", fake_read_pdf)
+    tool_pdf = WF.WebFetchTool(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(pdf_handler),
+    )
+    res_pdf = await tool_pdf.execute({"url": "https://example.com/file"}, _make_ctx(tmp_path))
+    assert res_pdf.ok, res_pdf.error
+    assert "Extracted PDF text" in res_pdf.output
+    assert len(pdf_seen) == 1 and len(pdf_seen[0]) > 512
+
+    # 2) Non-PDF `application/octet-stream` MUST stop early instead of buffering 4 MB!
+    bin_chunks = 0
+
+    class _NonPdfBinaryStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal bin_chunks
+            for _ in range(50):
+                bin_chunks += 1
+                yield b"PK\x03\x04" + (b"Z" * 1024)
+
+    def bin_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/octet-stream"},
+            stream=_NonPdfBinaryStream(),
+        )
+
+    tool_bin = WF.WebFetchTool(
+        resolver=lambda host: ["93.184.216.34"],
+        transport=httpx.MockTransport(bin_handler),
+    )
+    res_bin = await tool_bin.execute({"url": "https://example.com/archive"}, _make_ctx(tmp_path))
+    assert not res_bin.ok
+    assert bin_chunks <= 2, f"non-PDF octet-stream should bail out early, read {bin_chunks} chunks"

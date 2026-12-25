@@ -729,15 +729,26 @@ class WebFetchTool(Tool):
                 cap = (_MAX_PDF_BYTES + 1) if is_pdf_header else _MAX_RESPONSE_BYTES
                 buf = bytearray()
                 body_truncated = False
+                sniffed = not is_unnamed
                 for chunk in resp.iter_bytes():
                     if not chunk:
                         continue
-                    # Sniff unnamed binary stream on the first bytes: allow PDF
-                    # up to `_MAX_PDF_BYTES + 1` so `_read_pdf_bytes` enforces
-                    # its own PDF cap and error wording.
-                    if is_unnamed and not buf and chunk.startswith(b"%PDF-"):
-                        cap = _MAX_PDF_BYTES + 1
-                        is_pdf_header = True
+                    # Sniff unnamed binary streams over the first 1024 bytes
+                    # (matching `_is_pdf` and handling split chunks like
+                    # b"%P" + b"DF-1.4..."): raise cap to `_MAX_PDF_BYTES + 1`
+                    # on PDF magic, or bail out at 1 KB for non-PDF explicit
+                    # binary types instead of buffering 4 MB.
+                    if not sniffed:
+                        probe = (bytes(buf) + chunk)[:1024]
+                        if b"%PDF-" in probe:
+                            sniffed = True
+                            cap = _MAX_PDF_BYTES + 1
+                            is_pdf_header = True
+                        elif len(probe) >= 1024:
+                            sniffed = True
+                            if ctype:
+                                buf.extend(chunk[: max(0, 1024 - len(buf))])
+                                break
                     remaining = cap - len(buf)
                     if len(chunk) > remaining:
                         if remaining > 0:
