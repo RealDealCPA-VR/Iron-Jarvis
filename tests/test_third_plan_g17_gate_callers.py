@@ -284,6 +284,14 @@ SITES: dict[tuple[str, str], Site] = {
         must_call=(("handle_screen_ask", "_screen_own_check_refusal"),),
         cards=(NO_GRANT,),
     ),
+    # v1.805.0 (Native Swarm): headless worker tool execution reads spend_checks_for
+    # (blocking protected .git/Iron Jarvis writes & spend checks) via
+    # _worker_own_check_refusal and passes card_allow=frozenset() (PG3).
+    ("harness/swarm_runtime.py", "make_worker_step_runner.run_worker_step"): Site(
+        (READS,), lanes=("_worker_own_check_refusal",),
+        must_call=(("make_worker_step_runner.run_worker_step", "_worker_own_check_refusal"),),
+        cards=(CARD,),
+    ),
 }
 
 #: ``X.invoke(`` calls that are NOT a tool registry: (file, function) -> why.
@@ -346,8 +354,10 @@ def test_every_registry_invoke_is_in_the_table_and_no_entry_is_stale():
     # 16 and 17 since a folder plan's Confirm and its "Sort it into
     # documents" (idea 31-b); 18 since a schedule's saved desktop task (next
     # leaps 35-c, ``desktop/replay.fire``); 19 since a sealed screen's
-    # ``jarvis:ask`` (plug-in plan P5, ``kits/screens.handle_screen_ask``).
-    assert sum(registry_sites.values()) == 19
+    # ``jarvis:ask`` (plug-in plan P5, ``kits/screens.handle_screen_ask``);
+    # 20 since Native Swarm's headless worker runner (v1.805.0,
+    # ``harness/swarm_runtime.make_worker_step_runner.run_worker_step``).
+    assert sum(registry_sites.values()) == 20
 
 
 @pytest.mark.parametrize("key", sorted(SITES), ids=lambda k: f"{k[0]}::{k[1]}")

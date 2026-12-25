@@ -37,7 +37,7 @@ export const SWARM_ROLE_SPECS: Readonly<Record<SwarmRoleKind, SwarmRoleVisualSpe
     accent: "#34d399",
     highlight: "#fbbf24",
     fill: "rgba(16, 185, 129, 0.20)",
-    pillClass: "border-emerald-400/35 bg-emerald-400/12 text-emerald-300",
+    pillClass: "border-tone-success/35 bg-tone-success/12 text-tone-success",
   },
   doer: {
     role: "doer",

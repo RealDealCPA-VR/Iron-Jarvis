@@ -678,6 +678,30 @@ def _worker_allowed_tools(
     return allowed, worker_overrides
 
 
+async def _worker_own_check_refusal(
+    platform: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    ctx: Any,
+) -> str:
+    """Honour a tool's own ``spend_check`` and the guard for writes into
+    Git's (``.git/``) and Iron Jarvis's own files before a headless Swarm
+    worker invokes it: any call whose own check asks is refused."""
+    from types import SimpleNamespace
+
+    from ..tools.base import spend_checks_for
+
+    call = SimpleNamespace(name=tool_name, arguments=args)
+    checks = await spend_checks_for(platform.registry, [call], ctx)
+    check = checks.get(id(call))
+    if check is None or not getattr(check, "ask", False):
+        return ""
+    reason = str(
+        getattr(check, "reason", "") or getattr(check, "question", "") or "needs your approval"
+    ).strip()
+    return f"`{tool_name}` requires your direct approval ({reason}) — not run by a Swarm worker."
+
+
 def make_worker_step_runner(
     *,
     platform: Any,
@@ -702,6 +726,7 @@ def make_worker_step_runner(
     from ..core.ids import utcnow
     from ..iron_proxy.pin import AccountPin, current as current_pin, reset_pin, set_pin
     from ..mcp.interact import MCP_SCOPE
+    from ..providers.failure_words import peer_gone_words
     from ..tools.base import ToolContext
     from ..tools.permissions import PermissionMode
 
@@ -711,6 +736,14 @@ def make_worker_step_runner(
             return WorkerStepResult(
                 ok=False,
                 error="The demo model cannot execute as a Swarm worker.",
+                steps=0,
+            )
+
+        gone = _egress.peer_gone_name(seat.provider, getattr(platform, "providers", None))
+        if gone:
+            return WorkerStepResult(
+                ok=False,
+                error=peer_gone_words(gone),
                 steps=0,
             )
 
@@ -975,9 +1008,21 @@ def make_worker_step_runner(
                             and _egress.reaches_outside(t_obj, platform.registry)
                         )
 
+                        # Honour each tool's own spend_check + Git/Iron Jarvis
+                        # protected-file guard before invoking headless.
+                        own_refusal = await _worker_own_check_refusal(
+                            platform,
+                            tc.name,
+                            tc.arguments or {},
+                            worker_ctx,
+                        )
+                        if own_refusal:
+                            deny_kw["deny_reason"] = own_refusal
+
                         # Evaluate auto_approve rules for ask-tier tools when not already granted.
                         if (
-                            tc.name in allowed_set
+                            not deny_kw
+                            and tc.name in allowed_set
                             and tc.name not in call_allow
                             and pk not in call_allow
                             and approval_mode in _auto.EASED_MODES
@@ -1009,6 +1054,7 @@ def make_worker_step_runner(
                                 allowed_names=allowed_set,
                                 agent_overrides=worker_overrides,
                                 session_allow=call_allow,
+                                card_allow=frozenset(),
                                 **deny_kw,
                             )
                             if tc.name == "swarm_post" and getattr(res, "ok", False):

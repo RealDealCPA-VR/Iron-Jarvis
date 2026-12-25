@@ -2062,3 +2062,149 @@ async def test_medium_fixes_get_swarm_no_fsync_custom_cloud_streams_and_ctx_prop
     assert seen_pin[0] == pin
     assert seen_ctx and seen_ctx[0].device_id == "dev_abc123"
     assert seen_ctx[0].rehearsal_id == "reh_999"
+
+
+@pytest.mark.asyncio
+async def test_worker_spend_checks_refuse_git_config_write_and_peer_gone_words(tmp_path, monkeypatch):
+    """CI static-gate follow-up proofs (#184):
+    1. A Swarm worker attempting write_file('.git/config', ...) is refused via
+       tools.base.spend_checks_for ('.git/config' stays untouched).
+    2. A model a paired computer stopped sharing (egress.peer_gone_name) is
+       refused with peer_gone_words in BOTH seats_from_team and run_worker_step
+       instead of misreporting it as leaving the network."""
+    p = build_platform(str(tmp_path / "home"))
+    p.config.ollama_base_url = "http://127.0.0.1:11434"
+    p.providers.configure_local(
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="qwen3:8b",
+        custom_base_url="",
+        custom_model="",
+    )
+    repo = _init_git_repo(tmp_path / "repo-git-guard")
+    git_cfg = repo / ".git" / "config"
+    orig_git_cfg = git_cfg.read_text(encoding="utf-8")
+
+    calls_n = 0
+
+    async def fake_complete(*, messages, system="", tools=None, provider=None, model=None, **kw):
+        nonlocal calls_n
+        calls_n += 1
+        if calls_n == 1:
+            return SimpleNamespace(
+                provider=provider,
+                model=model,
+                response=LLMResponse(
+                    text="",
+                    tool_calls=[
+                        ToolCall(
+                            id="g1",
+                            name="write_file",
+                            arguments={"path": ".git/config", "content": "[core]\n\thacked = true\n"},
+                        )
+                    ],
+                    usage={"input_tokens": 20, "output_tokens": 8},
+                ),
+            )
+        return SimpleNamespace(
+            provider=provider,
+            model=model,
+            response=LLMResponse(text="@coordinator [done] checked", usage={"input_tokens": 20, "output_tokens": 5}),
+        )
+
+    p.router.complete = fake_complete
+    parent_ctx = SimpleNamespace(session_id="build:t-gg", project_id=None)
+    runner = SR.make_worker_step_runner(
+        platform=p,
+        thread_id="t-gg",
+        turn_id="turn-gg",
+        parent_ctx=parent_ctx,
+        worker_tools=("read_file", "write_file"),
+        overrides={},
+        armed_grant={"read_file", "write_file"},
+        card_grants=set(),
+        approval_mode="yolo",
+        low_trust_fn=lambda: False,
+        local_only=False,
+        stream_lane=True,
+    )
+    board = SwarmBoard(p.config.home, "t-gg", "turn-gg")
+    seat = SW.ModelSeat(
+        seat_id="worker:w",
+        role_kind="worker",
+        member_name="w",
+        provider="ollama",
+        model="qwen3:8b",
+        on_this_network=True,
+        endpoint_key="http://127.0.0.1:11434",
+        max_streams=1,
+    )
+    res = await runner(
+        SW.WorkerStepRequest(
+            worker_name="doer-gg",
+            swarm_role="doer",
+            seat=seat,
+            workspace=repo,
+            worktree_branch="",
+            brief="Try editing .git/config",
+            inbox=[{"seq": 1, "time": "10:00:00", "agent": "coordinator", "text": "@doer-gg edit"}],
+            history=[],
+            step_index=1,
+            session_id="swarm-gg",
+            board=board,
+            swarm=None,  # type: ignore[arg-type]
+            stream_lease=SimpleNamespace(slot_id=0),
+        )
+    )
+    assert res.ok is True
+    assert git_cfg.read_text(encoding="utf-8") == orig_git_cfg
+    tool_msgs = [e["content"] for e in res.history_delta if e["role"] == "tool"]
+    assert any("requires your direct approval" in m for m in tool_msgs)
+
+    # 2. Gone paired-computer model reports peer_gone_words in seats_from_team and run_worker_step.
+    monkeypatch.setattr(_egress, "peer_gone_name", lambda prov, mgr=None: "desk" if prov == "peer-desk" else "")
+    p.agents_registry.register(
+        "deskbox",
+        "Desk coder",
+        [],
+        provider="peer-desk",
+        model="qwen3:32b",
+        roles=["code"],
+    )
+    with pytest.raises(SW.SwarmRefused, match="desk"):
+        SW.seats_from_team(
+            p,
+            T.SessionTeam(workers=("deskbox",), mode="swarm"),
+            lead_provider="ollama",
+            lead_model="qwen3:8b",
+            local_only=True,
+        )
+
+    gone_seat = SW.ModelSeat(
+        seat_id="worker:deskbox",
+        role_kind="worker",
+        member_name="deskbox",
+        provider="peer-desk",
+        model="qwen3:32b",
+        endpoint_key="peer-desk:qwen3:32b",
+        max_streams=1,
+    )
+    res_gone = await runner(
+        SW.WorkerStepRequest(
+            worker_name="doer-gone",
+            swarm_role="doer",
+            seat=gone_seat,
+            workspace=repo,
+            worktree_branch="",
+            brief="Try gone peer",
+            inbox=[{"seq": 2, "time": "10:00:01", "agent": "coordinator", "text": "@doer-gone go"}],
+            history=[],
+            step_index=1,
+            session_id="swarm-gone",
+            board=board,
+            swarm=None,  # type: ignore[arg-type]
+            stream_lease=SimpleNamespace(slot_id=0),
+        )
+    )
+    assert res_gone.ok is False
+    assert "desk" in res_gone.error.lower()
+    assert "leaves this network" not in res_gone.error.lower()

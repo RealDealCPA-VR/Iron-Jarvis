@@ -75,6 +75,9 @@ NOT_FOR_CHAT = frozenset({
     "ask_sender",
     "worklist_add", "worklist_done", "worklist_next", "worklist_status",
     "blackboard_post", "blackboard_read", "message_agent", "consult", "ask_lead", "tell_team",
+    # v1.805.0 (Native Swarm): armed ONLY inside Chat > Code turns with
+    # team.mode == "swarm"; refuse outside an active Swarm session.
+    "swarm_plan", "swarm_spawn", "swarm_post", "swarm_read", "swarm_wait", "swarm_merge", "swarm_retire",
     "capability_propose", "memory_propose", "secret_set",
     # Next leaps 12-a: coding work from the phone — armed only in the phone's
     # own chat turn by its door (``harness/phone_code.door_open``); anywhere

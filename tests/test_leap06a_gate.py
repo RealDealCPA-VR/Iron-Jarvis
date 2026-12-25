@@ -444,6 +444,13 @@ LETS_RUN: dict[str, str] = {
         "it is held)"
     ),
     "suggestion_list": _RECORDS,
+    # v1.805.0 (Native Swarm): turn-local Swarm board plan/message/read/wait
+    # tools; refuse outside an active Swarm session and change nothing outside
+    # the turn (swarm_spawn, swarm_merge, and swarm_retire are REVERSIBLE and held).
+    "swarm_plan": "updates the active Swarm turn's shared board plan; refuses outside a Swarm turn and changes nothing outside it",
+    "swarm_post": "posts a message to the active Swarm turn's board; refuses outside a Swarm turn and swarm_spawn/swarm_merge are held",
+    "swarm_read": "reads messages from the active Swarm turn's board; writes nothing and refuses outside a Swarm turn",
+    "swarm_wait": "waits for new messages on the active Swarm turn's board; writes nothing and refuses outside a Swarm turn",
     "symbol_info": _FILES,
     "tool_list": _RECORDS,
     "tool_script": (

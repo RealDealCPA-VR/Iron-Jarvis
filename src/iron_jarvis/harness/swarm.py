@@ -174,7 +174,7 @@ class SwarmWorker:
     mentions_only: bool = True
     merged: bool = False
     retired: bool = False
-    task: asyncio.Task[None] | None = None
+    worker_task: asyncio.Task[None] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -235,49 +235,26 @@ def seats_from_team(
     local_only: bool = False,
 ) -> list[ModelSeat]:
     """Resolve the user's :class:`SessionTeam` into strict :class:`ModelSeat`
-    entries. Refuses the demo model (``mock``) and any off-network model when
-    ``local_only=True``. BLOCKING (registry reads)."""
+    entries. Refuses the demo model (``mock``), any peer model no longer shared
+    by a paired computer (``egress.peer_gone_name``), and any off-network model
+    when ``local_only=True``. BLOCKING (registry reads)."""
     from ..agents import model_team as MT
     from ..providers import egress
+    from ..providers.failure_words import peer_gone_words
     from . import swarm_runtime as SR
     from . import team as T
 
-    def _on_net(prov: str, mod: str) -> bool:
-        try:
-            return bool(
-                egress.stays_on_this_network(
-                    prov,
-                    getattr(platform, "providers", None),
-                    getattr(platform, "config", None),
-                    mod,
-                )
-            )
-        except Exception:  # noqa: BLE001
-            return False
-
+    provs = getattr(platform, "providers", None)
+    cfg = getattr(platform, "config", None)
     seats: list[ModelSeat] = []
+
+    raw_entries: list[tuple[str, str, str, str, str, str]] = []
     lp = str(lead_provider or "").strip()
     lm = str(lead_model or "").strip()
     if lp:
         if lp.lower() == "mock":
             raise SwarmRefused("The demo model cannot lead a Swarm session.")
-        lead_on_net = _on_net(lp, lm)
-        if local_only and not lead_on_net:
-            raise SwarmRefused(f"Lead model {lp}/{lm} leaves this network, which Local only refuses.")
-        lead_ep, lead_streams = SR.resolve_seat_streams(platform, lp, lm, on_this_network=lead_on_net)
-        seats.append(
-            ModelSeat(
-                seat_id="lead",
-                role_kind="lead",
-                member_name="coordinator",
-                provider=lp,
-                model=lm,
-                label=T.label_of(platform, lp, lm),
-                on_this_network=lead_on_net,
-                endpoint_key=lead_ep,
-                max_streams=lead_streams,
-            )
-        )
+        raw_entries.append(("lead", "lead", "coordinator", lp, lm, ""))
 
     reg = getattr(platform, "agents_registry", None)
     for wname in team.workers:
@@ -288,26 +265,8 @@ def seats_from_team(
         mod = str(MT.pinned_model(platform, rec) or "").strip()
         if not prov or prov.lower() == "mock":
             raise SwarmRefused(f"Team worker '{wname}' has no real provider configured.")
-        on_net = _on_net(prov, mod)
-        if local_only and not on_net:
-            raise SwarmRefused(
-                f"Team worker '{wname}' ({prov}/{mod}) leaves this network, which Local only refuses."
-            )
-        ep_key, max_st = SR.resolve_seat_streams(platform, prov, mod, on_this_network=on_net)
-        seats.append(
-            ModelSeat(
-                seat_id=f"worker:{wname}",
-                role_kind="worker",
-                member_name=wname,
-                provider=prov,
-                model=mod,
-                label=T.label_of(platform, prov, mod),
-                on_this_network=on_net,
-                account=str(getattr(rec, "account", "") or "").strip(),
-                endpoint_key=ep_key,
-                max_streams=max_st,
-            )
-        )
+        acct = str(getattr(rec, "account", "") or "").strip()
+        raw_entries.append((f"worker:{wname}", "worker", wname, prov, mod, acct))
 
     if team.reviewer:
         rec = reg.get(team.reviewer) if reg is not None else None
@@ -317,22 +276,34 @@ def seats_from_team(
         mod = str(MT.pinned_model(platform, rec) or "").strip()
         if not prov or prov.lower() == "mock":
             raise SwarmRefused(f"Team reviewer '{team.reviewer}' has no real provider configured.")
-        on_net = _on_net(prov, mod)
+        acct = str(getattr(rec, "account", "") or "").strip()
+        raw_entries.append((f"reviewer:{team.reviewer}", "reviewer", team.reviewer, prov, mod, acct))
+
+    for seat_id, role_kind, member_name, prov, mod, acct in raw_entries:
+        gone = egress.peer_gone_name(prov, provs)
+        if gone:
+            raise SwarmRefused(peer_gone_words(gone))
+        try:
+            on_net = bool(egress.stays_on_this_network(prov, provs, cfg, mod))
+        except Exception:  # noqa: BLE001
+            on_net = False
         if local_only and not on_net:
+            if role_kind == "lead":
+                raise SwarmRefused(f"Lead model {prov}/{mod} leaves this network, which Local only refuses.")
             raise SwarmRefused(
-                f"Team reviewer '{team.reviewer}' ({prov}/{mod}) leaves this network, which Local only refuses."
+                f"Team {role_kind} '{member_name}' ({prov}/{mod}) leaves this network, which Local only refuses."
             )
         ep_key, max_st = SR.resolve_seat_streams(platform, prov, mod, on_this_network=on_net)
         seats.append(
             ModelSeat(
-                seat_id=f"reviewer:{team.reviewer}",
-                role_kind="reviewer",
-                member_name=team.reviewer,
+                seat_id=seat_id,
+                role_kind=role_kind,
+                member_name=member_name,
                 provider=prov,
                 model=mod,
                 label=T.label_of(platform, prov, mod),
                 on_this_network=on_net,
-                account=str(getattr(rec, "account", "") or "").strip(),
+                account=acct,
                 endpoint_key=ep_key,
                 max_streams=max_st,
             )
@@ -799,7 +770,7 @@ class SwarmSession:
 
         self._ensure_watcher()
         for worker in spawned_workers:
-            worker.task = asyncio.create_task(
+            worker.worker_task = asyncio.create_task(
                 self._worker_loop(worker),
                 name=f"swarm-worker-{self.turn_id}-{worker.name}",
             )
@@ -1156,11 +1127,11 @@ class SwarmSession:
         if worker is None:
             raise SwarmRefused(f"No worker named '{name}' in this swarm.")
         worker.retired = True
-        task = worker.task
-        if task is not None and not task.done():
-            task.cancel()
+        wtask = worker.worker_task
+        if wtask is not None and not wtask.done():
+            wtask.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+                await wtask
         if cleanup_worktree and worker.worktree is not None:
             wt = worker.worktree
             worker.worktree = None
@@ -1194,9 +1165,9 @@ class SwarmSession:
         # Cancel all live worker tasks cleanly.
         tasks: list[asyncio.Task[None]] = []
         for w in self._workers.values():
-            if w.task is not None and not w.task.done():
-                w.task.cancel()
-                tasks.append(w.task)
+            if w.worker_task is not None and not w.worker_task.done():
+                w.worker_task.cancel()
+                tasks.append(w.worker_task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
