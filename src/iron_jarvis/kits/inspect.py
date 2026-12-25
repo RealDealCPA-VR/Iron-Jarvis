@@ -460,22 +460,69 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
                 }
 
     if suffix in SCRIPT_EXTENSIONS:
+        from .script_tools import inspect_script
+
         raw = path.read_bytes()[:MAX_TEXT_READ]
         text = raw.decode("utf-8", errors="replace")
         kit_id = _safe_id(path.stem)
         fingerprint = _sha256_bytes(raw)
         runtime = "Python" if suffix == ".py" else ("Node.js" if suffix in (".js", ".mjs", ".cjs", ".ts") else "Shell")
-        manifest = {
-            "contract": CONTRACT,
-            "id": kit_id,
-            "name": path.stem,
-            "version": "1.0.0",
-            "description": f"Sandboxed script tool ({path.name}).",
-            "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
-            "reach": {"pc": "sealed"},
-            "logins": "none",
-            "units": [{"kind": "tool", "name": kit_id, "path": f"tools/{kit_id}.json"}],
-        }
+        script_insp = inspect_script(path)
+        if script_insp.get("refusals"):
+            return {
+                "target": str(path),
+                "detected_kind": "script_tool",
+                "supported": False,
+                "id": kit_id,
+                "name": path.stem,
+                "what_it_is": f"Custom {runtime} script tool ({path.name}) refused by safety checks.",
+                "gives": [],
+                "needs": [runtime],
+                "installs_packages": 0,
+                "reach": {"level": "sealed", "hosts": []},
+                "logins": "none",
+                "warnings": _scan_untrusted(text) + list(script_insp["refusals"]),
+                "refusal_reason": "; ".join(script_insp["refusals"]),
+                "manifest": None,
+                "fingerprint": fingerprint,
+            }
+        if script_insp.get("tools"):
+            reach_hosts = list(script_insp.get("reach_hosts") or [])
+            reach_obj: dict[str, Any] = {"pc": "sealed", "places": reach_hosts} if reach_hosts else {"pc": "sealed"}
+            tool_names = [str(t["name"]) for t in script_insp["tools"]]
+            manifest = {
+                "contract": CONTRACT,
+                "id": kit_id,
+                "name": path.stem,
+                "version": "1.0.0",
+                "description": f"Isolated {runtime} script tool ({path.name}): {', '.join(tool_names)}.",
+                "source": {"kind": "file", "address": path.name, "fingerprint": fingerprint},
+                "reach": reach_obj,
+                "logins": "none",
+                "units": [{"kind": "tool", "name": kit_id, "path": f"tools/{kit_id}.json"}],
+            }
+            return {
+                "target": str(path),
+                "detected_kind": "script_tool",
+                "supported": True,
+                "id": kit_id,
+                "name": path.stem,
+                "what_it_is": (
+                    f"Isolated {runtime} script tool ({path.name}) providing "
+                    f"{len(tool_names)} tool(s): {', '.join(tool_names)}."
+                ),
+                "gives": [f"Custom tool: {t['name']} — {t['description']}" for t in script_insp["tools"]],
+                "needs": [runtime],
+                "installs_packages": 0,
+                "reach": {"level": "may_reach" if reach_hosts else "sealed", "hosts": reach_hosts},
+                "logins": "none",
+                "warnings": _scan_untrusted(text) + list(script_insp.get("warnings") or []),
+                "script_tools": script_insp["tools"],
+                "has_sidecar": bool(script_insp.get("has_sidecar")),
+                "sidecar_path": script_insp.get("sidecar_path"),
+                "manifest": manifest,
+                "fingerprint": fingerprint,
+            }
         return {
             "target": str(path),
             "detected_kind": "cli_script",
@@ -490,7 +537,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
             "logins": "none",
             "warnings": _scan_untrusted(text),
             "proposed_commands": [{"name": kit_id, "label": f"Run {path.name}", "runtime": runtime, "entrypoint": path.name}],
-            "refusal_reason": f"Standalone {runtime} scripts cannot be plugged in as sealed tools yet. Add it as a custom tool on Tools or run it from Build.",
+            "refusal_reason": f"Standalone {runtime} scripts need @jarvis_tool / @tool annotations or a .tool.json sidecar to be added automatically.",
             "manifest": None,
             "fingerprint": fingerprint,
         }
@@ -646,6 +693,49 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
             "warnings": warnings,
             "refusal_reason": "" if start_cmd else "Could not work out how to start this extension from package.json or pyproject.toml.",
             "manifest": manifest if start_cmd else None,
+        }
+
+    # Read-only project introspector for local projects with OpenAPI specs,
+    # @tool scripts, or HTML screens (executes nothing).
+    try:
+        from .scaffold import scaffold_project_plugin
+
+        scaf = scaffold_project_plugin(folder)
+    except Exception:  # noqa: BLE001
+        scaf = None
+    if isinstance(scaf, dict) and scaf.get("has_rich_surfaces") and scaf.get("valid"):
+        scaf_manifest = scaf["manifest"]
+        scaf_reach = scaf_manifest.get("reach") or {}
+        scaf_hosts = list(scaf_reach.get("places") or [])
+        scaf_level = "may_reach" if scaf_hosts else str(scaf_reach.get("pc") or "sealed")
+        gives_list: list[str] = []
+        det = scaf.get("detected") or {}
+        if det.get("openapi"):
+            gives_list.append(f"{len(det['openapi'])} OpenAPI web service(s)")
+        if det.get("script_tools"):
+            t_count = sum(len(s.get("tools") or []) for s in det["script_tools"])
+            gives_list.append(f"{t_count} custom script tool(s)")
+        if det.get("mcp"):
+            gives_list.append(f"{len(det['mcp'])} MCP extension(s)")
+        if det.get("screens"):
+            gives_list.append(f"{len(det['screens'])} saved HTML screen(s)")
+        if det.get("skills"):
+            gives_list.append(f"{len(det['skills'])} skill(s)")
+        return {
+            "target": str(folder),
+            "detected_kind": "project_plugin",
+            "supported": True,
+            "id": str(scaf["id"]),
+            "name": str(scaf["name"]),
+            "what_it_is": str(scaf["summary"]),
+            "gives": gives_list or [f"{len(scaf_manifest.get('units') or [])} detected part(s)"],
+            "needs": needs,
+            "installs_packages": installs_packages,
+            "reach": {"level": scaf_level, "hosts": scaf_hosts},
+            "logins": str(scaf_manifest.get("logins") or "none"),
+            "warnings": warnings + list(scaf.get("warnings") or []),
+            "scaffold": scaf,
+            "manifest": scaf_manifest,
         }
 
     if pkg_json.is_file() or pyproject.is_file():
