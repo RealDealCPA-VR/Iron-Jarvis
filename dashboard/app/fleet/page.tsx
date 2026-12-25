@@ -549,6 +549,7 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
         initialLabel={node.label || ""}
         initialBaseUrl={node.base_url || ""}
         existingKeyName={node.api_key_name || ""}
+        initialMaxStreams={node.max_streams ?? null}
         onSaved={onChanged}
         onCancel={() => setEditing(false)}
       />

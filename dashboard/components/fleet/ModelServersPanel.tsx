@@ -48,6 +48,7 @@ export interface EndpointRow {
   vision: boolean | null;
   caps: CapView;
   protocol: EndpointProtocol;
+  max_streams: number | null;
 }
 
 export interface EndpointNodeDump {
@@ -61,6 +62,23 @@ export interface EndpointNodeDump {
   tool_use?: boolean | null;
   vision?: boolean | null;
   protocol?: string;
+  max_streams?: number | null;
+  model_streams?: Record<string, number> | null;
+}
+
+const MAX_STREAMS_MIN = 1;
+const MAX_STREAMS_MAX = 128;
+const MAX_STREAMS_ERROR = "Max parallel streams must be a whole number from 1 to 128.";
+
+function parseOptionalMaxStreams(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!/^\d+$/.test(trimmed)) return { ok: false, error: MAX_STREAMS_ERROR };
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < MAX_STREAMS_MIN || n > MAX_STREAMS_MAX) {
+    return { ok: false, error: MAX_STREAMS_ERROR };
+  }
+  return { ok: true, value: n };
 }
 
 interface EndpointFleetRow {
@@ -101,6 +119,7 @@ export function ModelServerAddForm({
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
   const [key, setKey] = useState("");
+  const [maxStreams, setMaxStreams] = useState("");
   const [protocol, setProtocol] = useState<EndpointProtocol>("openai");
   const [protocolTold, setProtocolTold] = useState<boolean | null>(null);
   const [protocolOpen, setProtocolOpen] = useState(false);
@@ -122,18 +141,28 @@ export function ModelServerAddForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!baseUrl.trim() || busy) return;
+    const parsedStreams = parseOptionalMaxStreams(maxStreams);
+    if (!parsedStreams.ok) {
+      setLocalError(parsedStreams.error);
+      onFeedback?.({ error: parsedStreams.error });
+      return;
+    }
     setBusy(true);
     setLocalError(null);
     onFeedback?.({ test: null, warn: null, error: null });
     try {
       const address = baseUrl.trim();
-      const created = await post<{ node?: { id?: string; label?: string } }>("/fleet/nodes", {
+      const postBody: Record<string, unknown> = {
         base_url: address,
         label: epName.trim(),
         routable: true,
         default_model: model.trim(),
         protocol,
-      });
+      };
+      if (parsedStreams.value !== null) {
+        postBody.max_streams = parsedStreams.value;
+      }
+      const created = await post<{ node?: { id?: string; label?: string } }>("/fleet/nodes", postBody);
       const nodeId = created.node?.id ?? "";
       if (key.trim() && nodeId) {
         const secretName = `endpoint_${nodeId}_key`;
@@ -185,6 +214,7 @@ export function ModelServerAddForm({
       setBaseUrl("");
       setModel("");
       setKey("");
+      setMaxStreams("");
       setProtocol("openai");
       setProtocolOpen(false);
       await onSaved();
@@ -198,7 +228,7 @@ export function ModelServerAddForm({
   }
 
   return (
-    <form ref={formRef} onSubmit={(e) => void submit(e)} className="space-y-2.5" data-testid="model-server-add-form">
+    <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-2.5" data-testid="model-server-add-form">
       <LocalServerChips onPick={pickLocalServer} />
       <label className="block space-y-1">
         <span className="text-[11px] font-medium text-zinc-400">
@@ -268,6 +298,24 @@ export function ModelServerAddForm({
       <p className="text-[11px] leading-relaxed text-zinc-500">
         The key is optional. Local servers usually don&apos;t need one. If you set it, it is stored encrypted.
       </p>
+      <label className="block space-y-1">
+        <span className="text-[11px] font-medium text-zinc-400">
+          Max parallel streams <span className="font-normal text-zinc-600">(optional, 1–128)</span>
+        </span>
+        <input
+          type="number"
+          min={MAX_STREAMS_MIN}
+          max={MAX_STREAMS_MAX}
+          step={1}
+          inputMode="numeric"
+          value={maxStreams}
+          onChange={(e) => setMaxStreams(e.target.value)}
+          placeholder="Auto"
+          aria-label="Max parallel streams"
+          data-testid="model-server-add-max-streams"
+          className="field font-mono text-xs"
+        />
+      </label>
       {localError && !onFeedback && <ErrorNote>{localError}</ErrorNote>}
       <div className="flex flex-wrap items-center gap-2">
         <button
@@ -312,6 +360,7 @@ export function ModelServerEditForm({
   initialLabel,
   initialBaseUrl,
   existingKeyName = "",
+  initialMaxStreams = null,
   onSaved,
   onCancel,
   compact = false,
@@ -320,13 +369,16 @@ export function ModelServerEditForm({
   initialLabel: string;
   initialBaseUrl: string;
   existingKeyName?: string;
+  initialMaxStreams?: number | null;
   onSaved: () => Promise<void> | void;
   onCancel: () => void;
   compact?: boolean;
 }) {
+  const initialStreamsText = initialMaxStreams != null ? String(initialMaxStreams) : "";
   const [label, setLabel] = useState(initialLabel);
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [apiKey, setApiKey] = useState("");
+  const [maxStreams, setMaxStreams] = useState(initialStreamsText);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -334,6 +386,7 @@ export function ModelServerEditForm({
     setLabel(initialLabel);
     setBaseUrl(initialBaseUrl);
     setApiKey("");
+    setMaxStreams(initialMaxStreams != null ? String(initialMaxStreams) : "");
     setErr(null);
     // Reset draft/error when switching edited servers, never on background poll ticks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,22 +398,34 @@ export function ModelServerEditForm({
     const nextLabel = label.trim();
     const nextUrl = baseUrl.trim();
     const nextKey = apiKey.trim();
+    const nextStreamsText = maxStreams.trim();
     if (!nextUrl) {
       setErr("Server address is required.");
       return;
     }
     const labelChanged = Boolean(nextLabel) && nextLabel !== initialLabel;
     const urlChanged = nextUrl !== initialBaseUrl;
-    if (!labelChanged && !urlChanged && !nextKey) {
+    const streamsChanged = nextStreamsText !== initialStreamsText;
+    let parsedStreams: number | null = null;
+    if (streamsChanged) {
+      const parsed = parseOptionalMaxStreams(nextStreamsText);
+      if (!parsed.ok) {
+        setErr(parsed.error);
+        return;
+      }
+      parsedStreams = parsed.value;
+    }
+    if (!labelChanged && !urlChanged && !nextKey && !streamsChanged) {
       onCancel();
       return;
     }
     setBusy(true);
     setErr(null);
     try {
-      const body: Record<string, string> = {};
+      const body: Record<string, string | number | null> = {};
       if (labelChanged) body.label = nextLabel;
       if (urlChanged) body.base_url = nextUrl;
+      if (streamsChanged) body.max_streams = parsedStreams;
       const secretName = nextKey ? existingKeyName || `endpoint_${nodeId}_key` : "";
       const keyNameChanged = Boolean(secretName) && secretName !== existingKeyName;
       if (secretName) {
@@ -402,6 +467,7 @@ export function ModelServerEditForm({
 
   return (
     <form
+      noValidate
       onSubmit={(e) => void save(e)}
       data-testid={`model-server-edit-form-${nodeId}`}
       className={
@@ -458,6 +524,49 @@ export function ModelServerEditForm({
             : "field font-mono text-xs"
         }
       />
+      {compact ? (
+        <input
+          type="number"
+          min={MAX_STREAMS_MIN}
+          max={MAX_STREAMS_MAX}
+          step={1}
+          inputMode="numeric"
+          value={maxStreams}
+          onChange={(e) => setMaxStreams(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") onCancel();
+          }}
+          disabled={busy}
+          aria-label="Max parallel streams"
+          placeholder="Auto"
+          title="Max parallel streams (1–128, leave blank for Auto)"
+          data-testid={`model-server-edit-max-streams-${nodeId}`}
+          className="w-24 rounded-md border border-white/10 bg-ink-950 px-2 py-1 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+        />
+      ) : (
+        <label className="block space-y-1">
+          <span className="text-[11px] font-medium text-zinc-400">
+            Max parallel streams <span className="font-normal text-zinc-600">(blank = Auto)</span>
+          </span>
+          <input
+            type="number"
+            min={MAX_STREAMS_MIN}
+            max={MAX_STREAMS_MAX}
+            step={1}
+            inputMode="numeric"
+            value={maxStreams}
+            onChange={(e) => setMaxStreams(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") onCancel();
+            }}
+            disabled={busy}
+            aria-label="Max parallel streams"
+            placeholder="Auto"
+            data-testid={`model-server-edit-max-streams-${nodeId}`}
+            className="field font-mono text-xs"
+          />
+        </label>
+      )}
       <div className="flex items-center gap-1.5">
         <button
           type="submit"
@@ -677,6 +786,7 @@ function ConnectionsServersPanel({
               vision: caps.vision ?? null,
               caps,
               protocol: (n.protocol === "anthropic" ? "anthropic" : "openai") as EndpointProtocol,
+              max_streams: typeof n.max_streams === "number" ? n.max_streams : null,
             };
           }),
       );
@@ -847,6 +957,15 @@ function ConnectionsServersPanel({
                         {ep.default_model}
                       </span>
                     )}
+                    {ep.max_streams != null && (
+                      <span
+                        data-testid="endpoint-row-streams"
+                        className={ENDPOINT_CHIP}
+                        title={`Up to ${ep.max_streams} parallel ${ep.max_streams === 1 ? "stream" : "streams"}`}
+                      >
+                        {ep.max_streams} {ep.max_streams === 1 ? "stream" : "streams"}
+                      </span>
+                    )}
                     {ep.vision !== null && (
                       <span
                         data-testid="endpoint-row-vision"
@@ -924,6 +1043,7 @@ function ConnectionsServersPanel({
                           initialLabel={ep.label}
                           initialBaseUrl={ep.base_url}
                           existingKeyName={ep.api_key_name}
+                          initialMaxStreams={ep.max_streams}
                           onSaved={async () => {
                             await reloadEndpoints();
                             onChanged();
