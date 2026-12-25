@@ -17,6 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from .office_audit import (
+    OfficeAuditReport,
+    _format_formula_error_for_summary,
+    audit_office_deliverables,
+    is_office_file,
+)
 from .scope import TaskScope, _inside, snapshot
 
 #: Past this size a file is not opened (it exists and is not empty: that is
@@ -257,21 +263,89 @@ def _state_line(s: FileState) -> str:
     return f"- {'done' if s.done else 'NOT DONE'}: {s.rel} ({s.detail})"
 
 
-def missing_note(states: list[FileState], scope: TaskScope, *, rounds_left: "int | None" = None) -> str:
-    """The note that asks the model, once, to finish what is missing. "" when
-    every required file is done."""
+def _office_paths_for(
+    scope: TaskScope,
+    states: list[FileState],
+    extra_paths: Iterable[Path] = (),
+) -> list[Path]:
+    """Existing Office deliverables (required or changed) to audit; ``[]`` for non-office turns."""
+    out: list[Path] = []
+    seen: set[str] = set()
+    for s in states:
+        if s.done and is_office_file(s.path):
+            try:
+                key = os.path.normcase(str(s.path.resolve()))
+            except OSError:
+                key = os.path.normcase(str(s.path))
+            if key not in seen:
+                seen.add(key)
+                out.append(s.path)
+    for raw in extra_paths or ():
+        p = Path(raw)
+        if not is_office_file(p):
+            continue
+        try:
+            if not p.is_file():
+                continue
+            key = os.path.normcase(str(p.resolve()))
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def _office_problem_lines(report: OfficeAuditReport) -> list[str]:
+    """Exact actionable office diagnostics for notes fed back to the model."""
+    lines: list[str] = []
+    if report.formula_errors:
+        lines.append(
+            "- Formula errors: "
+            + _named([_format_formula_error_for_summary(e) for e in report.formula_errors])
+        )
+    if report.structural_issues:
+        lines.append("- Office structure issues: " + _named(report.structural_issues))
+    if report.leak_warnings:
+        lines.append("- Office safety warnings: " + _named(report.leak_warnings))
+    return lines
+
+
+def missing_note(
+    states: list[FileState],
+    scope: TaskScope,
+    *,
+    rounds_left: "int | None" = None,
+    office_report: "OfficeAuditReport | None" = None,
+) -> str:
+    """The note that asks the model, once, to finish what is missing or fix
+    Office deliverable defects. "" when every required file is done and clean."""
     bad = [s for s in states if not s.done]
-    if not bad:
+    office_bad = office_report is not None and not office_report.ok
+    if not bad and not office_bad:
         return ""
     head = "From Iron Jarvis, not from the user: "
     if rounds_left is not None:
         head += f"only {rounds_left} steps are left in this reply. "
-    head += "Iron Jarvis looked for this task's required files on disk:"
-    lines = [head, *(_state_line(s) for s in states)]
+    if bad:
+        head += "Iron Jarvis looked for this task's required files on disk:"
+        lines = [head, *(_state_line(s) for s in states)]
+        if office_bad and office_report is not None:
+            lines.append(f"Office audit also found problems ({office_report.summary_line}):")
+            lines.extend(_office_problem_lines(office_report))
+        lines.append(
+            "Write the missing ones now, directly (not through a script), in the folder the "
+            "task allows. Then check they exist. If one cannot be done, say so plainly in your "
+            "answer and in any report: do not call the task complete."
+        )
+        return "\n".join(lines)
+    # Every required file exists and opens, but Office audit found defects.
+    assert office_report is not None
+    head += f"Iron Jarvis checked this task's Office deliverables on disk ({office_report.summary_line}):"
+    lines = [head, *_office_problem_lines(office_report)]
     lines.append(
-        "Write the missing ones now, directly (not through a script), in the folder the "
-        "task allows. Then check they exist. If one cannot be done, say so plainly in your "
-        "answer and in any report: do not call the task complete."
+        "Fix these Office deliverable issues now before finishing, then verify the files are clean. "
+        "If an issue cannot be fixed, report it plainly in your answer."
     )
     return "\n".join(lines)
 
@@ -284,6 +358,7 @@ def final_note(
     refused: "list[tuple[str, str]] | None" = None,
     never_run: "list[str] | None" = None,
     changes: "list[str] | None" = None,
+    office_report: "OfficeAuditReport | None" = None,
 ) -> str:
     """The note under the reply: drawn from the check, never from the plan."""
     failed = list(failed or [])
@@ -293,8 +368,9 @@ def final_note(
     done = [s for s in states if s.done]
     bad = [s for s in states if not s.done]
     total = len(states)
+    office_bad = office_report is not None and not office_report.ok
     quiet = (
-        not bad and not failed and not never_run and not changes
+        not bad and not failed and not never_run and not changes and not office_bad
         and (total < 2 and not scope.enforced)
     )
     if quiet:
@@ -312,41 +388,87 @@ def final_note(
         lines.append("- Writes Iron Jarvis refused: " + _named([label for label, _why in refused]))
     if changes:
         lines.append("- Changed outside the folders this task may write: " + _named(changes))
+    if office_report is not None and office_report.files_checked > 0:
+        if office_report.ok:
+            lines.append(f"- {office_report.summary_line}")
+        else:
+            lines.extend(_office_problem_lines(office_report))
     if bad:
         lines.append(f"_The task is NOT complete: {len(bad)} of {total} required file{'s' if total != 1 else ''} "
                      f"{'is' if len(bad) == 1 else 'are'} not done._")
+    elif office_bad and office_report is not None:
+        lines.append(f"_{office_report.summary_line}_")
     elif total:
         lines.append(f"_All {total} required file{'s are' if total != 1 else ' is'} on disk and open._")
     return "\n".join(lines)
 
 
-def turn_note(scope: TaskScope, steplog: Any, states_out: "list[FileState] | None" = None) -> str:
+def turn_note(
+    scope: TaskScope,
+    steplog: Any,
+    states_out: "list[FileState] | None" = None,
+    *,
+    extra_office_paths: Iterable[Path] = (),
+    office_out: "list[OfficeAuditReport] | None" = None,
+    client_wall: Any = None,
+) -> str:
     """The whole note for a finished turn (BLOCKING; never raises).
 
     *states_out* (the intelligence plan, release 5): when given, it is
     filled with each required file's state as this look found it, so the one
     record of checks holds a row per file (``checks/existing``) without a
-    second look on disk. The note is the same either way."""
+    second look on disk. The note is the same either way.
+
+    When required or changed files include Office formats
+    (``.xlsx``/``.xlsm``/``.docx``/``.pptx``/``.pdf``), runs
+    :func:`audit_office_deliverables` and records the report in *office_out*.
+    Non-office turns skip the Office audit completely and stay byte-identical."""
     try:
         states = check_deliverables(scope)
         if states_out is not None:
             states_out[:] = states
         changes = outside_changes(scope)
+        office_report: "OfficeAuditReport | None" = None
+        office_paths = _office_paths_for(scope, states, extra_office_paths)
+        if office_paths:
+            office_report = audit_office_deliverables(
+                office_paths, workspace=scope.root, client_wall=client_wall,
+            )
+            if office_out is not None:
+                office_out[:] = [office_report]
         return final_note(
             scope, states,
             failed=steplog.failed_steps() if steplog is not None else [],
             refused=list(getattr(steplog, "refused", []) or []),
             never_run=steplog.never_run() if steplog is not None else [],
             changes=changes,
+            office_report=office_report,
         )
     except Exception:  # noqa: BLE001 - a note that cannot be built is no note
         return ""
 
 
-def missing_now(scope: TaskScope, rounds_left: "int | None" = None) -> str:
-    """The ask-to-finish note if anything is missing now, else "" (BLOCKING)."""
+def missing_now(
+    scope: TaskScope,
+    rounds_left: "int | None" = None,
+    *,
+    extra_office_paths: Iterable[Path] = (),
+    office_out: "list[OfficeAuditReport] | None" = None,
+    client_wall: Any = None,
+) -> str:
+    """The ask-to-finish note if anything is missing or an Office deliverable
+    has audit defects right now, else "" (BLOCKING)."""
     try:
-        return missing_note(check_deliverables(scope), scope, rounds_left=rounds_left)
+        states = check_deliverables(scope)
+        office_report: "OfficeAuditReport | None" = None
+        office_paths = _office_paths_for(scope, states, extra_office_paths)
+        if office_paths:
+            office_report = audit_office_deliverables(
+                office_paths, workspace=scope.root, client_wall=client_wall,
+            )
+            if office_out is not None:
+                office_out[:] = [office_report]
+        return missing_note(states, scope, rounds_left=rounds_left, office_report=office_report)
     except Exception:  # noqa: BLE001
         return ""
 

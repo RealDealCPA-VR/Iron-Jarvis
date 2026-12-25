@@ -19,6 +19,7 @@ Public surface:
 
 from __future__ import annotations
 
+from .data_sandbox import DataSandboxResult, DataSandboxTool, OutputFileInfo, run_data_script
 from .markdown import Block, parse_markdown
 from .pdf_markdown import document_to_markdown, pdf_to_markdown
 from .readers import SUPPORTED_READ, extract_text
@@ -45,4 +46,8 @@ __all__ = [
     "WriteDocumentTool",
     "ExtractPdfTool",
     "ConvertDocumentTool",
+    "DataSandboxTool",
+    "DataSandboxResult",
+    "OutputFileInfo",
+    "run_data_script",
 ]

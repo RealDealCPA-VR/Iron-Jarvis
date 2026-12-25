@@ -2413,6 +2413,7 @@ def document_tools(router_resolver: "Any | None" = None) -> list[Tool]:
     picked). Without it the tools behave exactly as before (no platform
     dependency)."""
     from .calculate_tool import CalculateTool
+    from .data_sandbox import DataSandboxTool
     from .excel_live import excel_live_tools
     from .excel_reconcile import ExcelReconcileTool
     from .excel_trace import ExcelTraceTool
@@ -2449,4 +2450,5 @@ def document_tools(router_resolver: "Any | None" = None) -> list[Tool]:
         # pdf_form_fill. A tool that is not in THIS list is registered nowhere,
         # however complete its module is (the v1.218.0 lesson).
         *office_tools(),
+        DataSandboxTool(),
     ]

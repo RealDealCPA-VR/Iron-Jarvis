@@ -15,12 +15,28 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from .check import missing_now, scope_block, turn_note
-from .scope import TaskScope, scope_for_turn
+from .check import (
+    _office_paths_for,
+    _office_problem_lines,
+    missing_now,
+    scope_block,
+    turn_note,
+)
+from .office_audit import OfficeAuditReport, audit_office_deliverables, is_office_file
+from .scope import TaskScope, _inside, scope_for_turn
 from .steps import StepLog, failed_step_note
 
 #: Steps left in the reply when Iron Jarvis says what is still missing (once).
 RESERVE_ROUNDS = 3
+
+#: Tools that may create or modify Office files on disk during a turn.
+_OFFICE_WRITE_TOOLS = frozenset({
+    "write_document", "write_file", "convert_document", "excel_edit",
+    "excel_apply_spec", "excel_reconcile", "docx_edit", "pptx_edit",
+    "pdf_arrange", "pdf_split", "pdf_form_fill", "redact_pii",
+    "restore_document_version", "run_data_script", "rename_file",
+})
+_OFFICE_WRITE_ARG_KEYS = ("path", "target", "output", "output_path", "new_path", "save_as")
 
 
 class TurnDeliverables:
@@ -36,6 +52,14 @@ class TurnDeliverables:
         #: Each required file's state as the END check found it
         #: (:meth:`final`), for the record of checks (``checks/existing``).
         self.states: list[Any] = []
+        #: Deterministic Office audit report when the turn involves Office
+        #: deliverables (``.xlsx``/``.xlsm``/``.docx``/``.pptx``/``.pdf``);
+        #: ``None`` for non-office turns.
+        self.office_audit: "OfficeAuditReport | None" = None
+        #: Office files written or modified during this turn (tracked from
+        #: :meth:`observe` so audits cover changed Office outputs too).
+        self._changed_office: list[Path] = []
+        self._changed_office_keys: set[str] = set()
 
     @classmethod
     async def start(cls, messages: Any, ws_resolved: "tuple[Path, bool] | None") -> "TurnDeliverables | None":
@@ -56,49 +80,137 @@ class TurnDeliverables:
     def prompt(self, armed: Any = None) -> str:
         return scope_block(self.scope, armed or ())
 
+    def _note_office_path(self, raw: Any) -> None:
+        if not isinstance(raw, (str, Path)) or not str(raw).strip():
+            return
+        p = Path(str(raw).strip())
+        if not p.is_absolute():
+            p = self.scope.root / p
+        if not is_office_file(p):
+            return
+        if not _inside(p, self.scope.root):
+            return
+        key = str(p).lower()
+        if key not in self._changed_office_keys:
+            self._changed_office_keys.add(key)
+            self._changed_office.append(p)
+
     async def reserve_note(self, round_index: int, rounds: int) -> str:
         """ONCE, when only :data:`RESERVE_ROUNDS` steps are left and a
-        required file is still missing: what is missing (a user-role note)."""
+        required file is still missing (or an Office deliverable has defects):
+        what is missing or broken (a user-role note)."""
         left = rounds - round_index
         if self.declined or self.warned or round_index == 0 or left > RESERVE_ROUNDS or left < 2:
             return ""
         self.warned = True
-        return await asyncio.to_thread(missing_now, self.scope, left)
+        office_out: list[OfficeAuditReport] = []
+        note = await asyncio.to_thread(
+            missing_now,
+            self.scope,
+            left,
+            extra_office_paths=tuple(self._changed_office),
+            office_out=office_out,
+        )
+        if office_out:
+            self.office_audit = office_out[0]
+        return note
 
     async def end_note(self, round_index: int, rounds: int) -> str:
         """ONCE, when the model ends on words with a step left: the files still
-        missing, for one more try. "" = let the reply end."""
+        missing or Office defects to fix, for one more try. "" = let the reply end."""
         if self.declined or self.nudged or rounds - round_index < 2:
             return ""
         self.nudged = True
-        return await asyncio.to_thread(missing_now, self.scope, None)
+        office_out: list[OfficeAuditReport] = []
+        note = await asyncio.to_thread(
+            missing_now,
+            self.scope,
+            None,
+            extra_office_paths=tuple(self._changed_office),
+            office_out=office_out,
+        )
+        if office_out:
+            self.office_audit = office_out[0]
+        return note
 
     def open_now(self) -> "tuple[str, str]":
         """BLOCKING. ``(words, signature)`` of the required files that are not
-        done right now: the words for the check-again note
-        (``daemon/until_done``, v1.495.0), and a signature that changes when
-        any file's state or size does (a try that changed nothing has the
-        same one). ``("", "")`` when every required file is done."""
+        done right now (or Office deliverables with audit defects): the words
+        for the check-again note (``daemon/until_done``, v1.495.0), and a
+        signature that changes when any file's state, size, or audit issues do
+        (a try that changed nothing has the same one). ``("", "")`` when every
+        required file is done and clean."""
         from .check import _state_line, check_deliverables
 
         states = check_deliverables(self.scope)
         bad = [s for s in states if not s.done]
-        if not bad:
+        office_paths = _office_paths_for(self.scope, states, self._changed_office)
+        office_report: "OfficeAuditReport | None" = None
+        if office_paths:
+            office_report = audit_office_deliverables(office_paths, workspace=self.scope.root)
+            self.office_audit = office_report
+        office_bad = office_report is not None and not office_report.ok
+        if not bad and not office_bad:
             return "", ""
-        lines = ["Iron Jarvis looked for this task's required files on disk:"]
-        lines += [_state_line(s) for s in states]
-        lines.append(
-            "Write the missing ones now, directly (not through a script), in the folder the "
-            "task allows, then check they exist."
-        )
+        lines: list[str] = []
+        if bad:
+            lines.append("Iron Jarvis looked for this task's required files on disk:")
+            lines += [_state_line(s) for s in states]
+        if office_bad and office_report is not None:
+            lines.append(f"Office audit found issues ({office_report.summary_line}):")
+            lines += _office_problem_lines(office_report)
+        if bad:
+            lines.append(
+                "Write the missing ones now, directly (not through a script), in the folder the "
+                "task allows, then check they exist."
+            )
+        else:
+            lines.append(
+                "Fix the Office deliverable issues now before finishing, then verify they are clean."
+            )
         sig = ";".join(f"{s.rel}={s.status}/{s.size}" for s in states)
+        if office_bad and office_report is not None:
+            sig += "|office:" + ";".join([
+                *office_report.formula_errors,
+                *office_report.structural_issues,
+                *office_report.leak_warnings,
+            ])
         return "\n  ".join(lines), sig
 
     def observe(self, name: str, args: Any, result: Any) -> None:
         self.steps.note(name, args, result)
+        if result is None or not getattr(result, "ok", False):
+            return
+        try:
+            for p in getattr(result, "created_paths", None) or ():
+                self._note_office_path(p)
+            data = getattr(result, "data", None)
+            if isinstance(data, dict):
+                if data.get("abs_path"):
+                    self._note_office_path(data["abs_path"])
+                for entry in data.get("output_files") or ():
+                    if isinstance(entry, dict) and entry.get("path"):
+                        self._note_office_path(entry["path"])
+            if name in _OFFICE_WRITE_TOOLS and isinstance(args, dict):
+                for key in _OFFICE_WRITE_ARG_KEYS:
+                    if key in args:
+                        self._note_office_path(args[key])
+        except Exception:  # noqa: BLE001 — observation never breaks a turn
+            pass
 
     async def final(self) -> str:
-        return await asyncio.to_thread(turn_note, self.scope, self.steps, self.states)
+        office_out: list[OfficeAuditReport] = []
+        note = await asyncio.to_thread(
+            turn_note,
+            self.scope,
+            self.steps,
+            self.states,
+            extra_office_paths=tuple(self._changed_office),
+            office_out=office_out,
+        )
+        if office_out:
+            self.office_audit = office_out[0]
+        return note
 
 
 def step_note(name: str, result: Any) -> str:
