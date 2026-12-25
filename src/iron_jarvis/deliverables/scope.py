@@ -516,38 +516,45 @@ def snapshot(root: Path, skip: "tuple[Path, ...]") -> "tuple[dict, bool]":
     ``complete`` False when it stopped early."""
     found: dict = {}
     skip_keys = {_key(p) for p in skip}
+    root_key = _key(root)
+    root_str = str(root)
     complete = True
-    stack: list[tuple[Path, int]] = [(root, 0)]
+    # Carry the resolved case-normalized parent key down the walk so non-link
+    # children compute their skip key in pure string ops with ZERO per-file
+    # Path.resolve() syscalls (MD-P2-1), while links still resolve via _key().
+    stack: list[tuple[Path, str, int]] = [(root, root_key, 0)]
     while stack:
-        folder, depth = stack.pop()
+        folder, folder_key, depth = stack.pop()
         try:
-            entries = list(os.scandir(folder))
+            with os.scandir(folder) as it:
+                entries = list(it)
         except OSError:
             continue
         for entry in entries:
             if len(found) >= MAX_WATCH_ENTRIES:
                 return found, False
-            path = Path(entry.path)
-            try:
-                is_link = entry.is_symlink() or bool(
-                    getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400
-                )
-            except OSError:
-                continue
-            if _key(path) in skip_keys:
-                continue
             try:
                 st = entry.stat(follow_symlinks=False)
+                is_link = entry.is_symlink() or bool(
+                    getattr(st, "st_file_attributes", 0) & 0x400
+                )
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
-            rel = os.path.relpath(entry.path, root)
+            entry_key = (
+                _key(Path(entry.path))
+                if is_link
+                else os.path.join(folder_key, os.path.normcase(entry.name))
+            )
+            if entry_key in skip_keys:
+                continue
+            rel = os.path.relpath(entry.path, root_str)
             found[rel] = (is_dir, 0 if is_dir else st.st_size, 0 if is_dir else st.st_mtime_ns)
             if is_dir and not is_link and entry.name not in _WATCH_PRUNE:
                 if depth + 1 >= MAX_WATCH_DEPTH:
                     complete = False
                 else:
-                    stack.append((path, depth + 1))
+                    stack.append((Path(entry.path), entry_key, depth + 1))
     return found, complete
 
 

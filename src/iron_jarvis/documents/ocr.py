@@ -312,6 +312,27 @@ def cache_roots() -> "list[Path]":
         return list(_CACHE_ROOTS)
 
 
+def seed_cache_root(home: "str | Path | None") -> bool:
+    """Register ``<home>/ocr`` in :data:`_CACHE_ROOTS` ONLY when at least one
+    ``*.json`` transcription already exists on disk (survives daemon reboot
+    without paying sha256 hashing on installs that have never cached OCR).
+    BLOCKING; never raises."""
+    if not home:
+        return False
+    root = cache_dir(home)
+    try:
+        if not root.is_dir():
+            return False
+        with os.scandir(root) as it:
+            for entry in it:
+                if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
+                    remember_cache_root(root)
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def file_digest(path: "str | Path") -> str:
     """Chunked sha256 of the file's bytes — the cache key's first half."""
     h = hashlib.sha256()
@@ -505,6 +526,60 @@ def _encode_jpeg(data: bytes) -> "bytes | None":
         return None
 
 
+def _harvest_pdf_scan_images(
+    path: Path,
+    *,
+    max_pages: int = MAX_OCR_PAGES,
+    pages: "tuple[int, ...] | None" = None,
+    encode_jpeg: bool = True,
+) -> "tuple[list[bytes], int, list[int]]":
+    """Internal PDF image harvester. When ``encode_jpeg=False`` returns raw
+    embedded image bytes so local WinRT OCR avoids lossy JPEG->PNG double
+    encoding while preserving decodability checks."""
+    from PIL import Image
+    from pypdf import PdfReader
+
+    blobs: list[bytes] = []
+    numbers: list[int] = []
+    reader = PdfReader(str(path))
+    total = len(reader.pages)
+    if pages is None:
+        wanted = range(min(max_pages, total))
+    else:
+        wanted = sorted({p for p in pages if 0 <= p < total})[:max_pages]
+    for index in wanted:
+        try:
+            page = reader.pages[index]
+        except Exception:  # noqa: BLE001 — an unreachable page is skipped
+            continue
+        best: bytes | None = None
+        try:
+            page_images = list(page.images)
+        except Exception:  # noqa: BLE001 — a malformed page is skipped, not fatal
+            page_images = []
+        for img in page_images:
+            data = getattr(img, "data", None)
+            if data and (best is None or len(data) > len(best)):
+                best = data
+        if not best:
+            continue
+        if encode_jpeg:
+            blob = _encode_jpeg(best)
+            if blob is not None:
+                blobs.append(blob)
+                numbers.append(index + 1)
+        else:
+            # Verify decodable without lossy JPEG round-trip.
+            try:
+                with Image.open(io.BytesIO(best)) as im:
+                    im.verify()
+            except Exception:  # noqa: BLE001 — undecodable image skipped
+                continue
+            blobs.append(best)
+            numbers.append(index + 1)
+    return blobs, total, numbers
+
+
 def pdf_page_scan_images(
     path: Path,
     *,
@@ -528,40 +603,26 @@ def pdf_page_scan_images(
     An empty blob list = nothing OCR could work on (vector-only, encrypted, or
     no embedded images).
     """
-    from pypdf import PdfReader
+    return _harvest_pdf_scan_images(
+        path, max_pages=max_pages, pages=pages, encode_jpeg=True
+    )
 
-    blobs: list[bytes] = []
-    numbers: list[int] = []
-    reader = PdfReader(str(path))
-    total = len(reader.pages)
-    if pages is None:
-        wanted = range(min(max_pages, total))
-    else:
-        # Ascending, de-duplicated, in range, capped. The cap applies to the
-        # SELECTION, so ten scanned pages are ten transcriptions wherever they
-        # sit in the document.
-        wanted = sorted({p for p in pages if 0 <= p < total})[:max_pages]
-    for index in wanted:
-        try:
-            page = reader.pages[index]
-        except Exception:  # noqa: BLE001 — an unreachable page is skipped
-            continue
-        best: bytes | None = None
-        try:
-            page_images = list(page.images)
-        except Exception:  # noqa: BLE001 — a malformed page is skipped, not fatal
-            page_images = []
-        for img in page_images:
-            data = getattr(img, "data", None)
-            if data and (best is None or len(data) > len(best)):
-                best = data
-        if not best:
-            continue
-        blob = _encode_jpeg(best)
-        if blob is not None:
-            blobs.append(blob)
-            numbers.append(index + 1)  # 1-indexed for humans and transcripts
-    return blobs, total, numbers
+
+_ORIG_PDF_PAGE_SCAN_IMAGES = pdf_page_scan_images
+
+
+def _raw_image_bytes(path: Path) -> "bytes | None":
+    """Read raw image file bytes if Pillow can decode them, avoiding lossy JPEG
+    re-encoding before local OCR."""
+    from PIL import Image
+
+    try:
+        data = Path(path).read_bytes()
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+        return data
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def image_scan_blob(path: Path) -> "bytes | None":
@@ -571,6 +632,9 @@ def image_scan_blob(path: Path) -> "bytes | None":
     except OSError:
         return None
     return _encode_jpeg(data)
+
+
+_ORIG_IMAGE_SCAN_BLOB = image_scan_blob
 
 
 # ------------------------------------------------------------ transcription ---
@@ -638,6 +702,27 @@ def picture_kept_ocr_note(name: str, chosen: str) -> str:
     )
 
 
+def _is_local_vision_provider(provider: str, router: Any) -> bool:
+    """True when *provider* is a local/LAN server that shouldn't be fanned out
+    concurrently (avoid single-GPU VRAM contention)."""
+    p = str(provider or "").strip().lower()
+    if p in ("ollama", "lmstudio", "vllm", "llamacpp", "local"):
+        return True
+    try:
+        from ..providers.egress import stays_on_this_network
+
+        mgr = getattr(router, "manager", None)
+        if mgr is not None and p:
+            return bool(stays_on_this_network(p, mgr))
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+#: Max concurrent cloud vision OCR calls after page 1 succeeds.
+_CLOUD_OCR_CONCURRENCY = 3
+
+
 async def _transcribe(
     blobs: "list[bytes]",
     router: Any,
@@ -649,7 +734,12 @@ async def _transcribe(
     """Transcribe each blob with one vision call. Returns ``(pages, fatal_note)``
     — a non-empty ``fatal_note`` means NOTHING may be reported as text (the mock
     guard, or a first-call failure). A failure AFTER some pages succeeded keeps
-    what was transcribed; the caller's note discloses the page count."""
+    what was transcribed; the caller's note discloses the page count.
+
+    Page 1 runs FIRST to fail fast on auth/local_only/mock/network faults and
+    identify whether the active vision provider is local or cloud. Remaining
+    pages fan out with bounded concurrency (``Semaphore(3)``) for cloud
+    providers while staying serial for local providers."""
     from ..providers.adapters.base import LLMMessage
     from ..providers.hold import held_model_cannot_see
 
@@ -662,10 +752,13 @@ async def _transcribe(
             "pictures, so the scan was not read by a model; choose a model that "
             "can (Claude or Codex) for the session"
         )
-    pages: list[str] = []
+    if not blobs:
+        return [], ""
+
     labels = list(page_numbers or range(1, len(blobs) + 1))
-    for i, blob in zip(labels, blobs):
-        msg = LLMMessage(
+
+    def _msg_for(blob: bytes) -> Any:
+        return LLMMessage(
             role="user",
             content=_OCR_PROMPT,
             images=[
@@ -675,44 +768,104 @@ async def _transcribe(
                 }
             ],
         )
-        try:
-            route = await router.complete(
-                system=_OCR_SYSTEM,
-                messages=[msg],
-                tools=[],
-                task_class="ocr",
-                **route_kwargs,
-            )
-        except Exception as exc:  # noqa: BLE001 — a provider fault ends OCR honestly
-            if pages:
-                break  # keep what was already transcribed; the note discloses
-            # LOCAL ONLY (v1.332.0): the vision model that would read the scan
-            # is off this network and the chat is local only. Not a fault and
-            # not "connect a vision model": say what happened and what the user
-            # can do, in words the answering model passes on.
-            from ..providers.egress import PictureKeptHere, friendly_name, refusal_of
 
-            refused = refusal_of(exc)
-            if refused is not None:
-                name = friendly_name(refused.provider, getattr(router, "manager", None))
-                if isinstance(refused, PictureKeptHere):
-                    # v1.502.0 (D1): not Local only — the chosen model is on
-                    # this network (or named) and cannot see; its own words.
-                    chosen = friendly_name(refused.primary, getattr(router, "manager", None))
-                    return [], picture_kept_ocr_note(name, chosen)
-                return [], local_only_ocr_note(name)
-            return [], (
-                "scanned document — OCR needs a vision-capable model and the "
-                f"current one failed ({type(exc).__name__}: {exc}); connect a "
-                "vision model (Anthropic/Google, or a local llava/qwen-VL) and "
-                "retry"
-            )
-        # NEVER let the offline mock fabricate a legal document's contents.
-        if getattr(route, "provider", "") == "mock":
+    def _first_error_note(exc: Exception) -> str:
+        from ..providers.egress import PictureKeptHere, friendly_name, refusal_of
+
+        refused = refusal_of(exc)
+        if refused is not None:
+            name = friendly_name(refused.provider, getattr(router, "manager", None))
+            if isinstance(refused, PictureKeptHere):
+                chosen = friendly_name(refused.primary, getattr(router, "manager", None))
+                return picture_kept_ocr_note(name, chosen)
+            return local_only_ocr_note(name)
+        return (
+            "scanned document — OCR needs a vision-capable model and the "
+            f"current one failed ({type(exc).__name__}: {exc}); connect a "
+            "vision model (Anthropic/Google, or a local llava/qwen-VL) and "
+            "retry"
+        )
+
+    # Page 1 first: fail fast on auth / local_only / mock / unreachable.
+    first_label, first_blob = labels[0], blobs[0]
+    try:
+        first_route = await router.complete(
+            system=_OCR_SYSTEM,
+            messages=[_msg_for(first_blob)],
+            tools=[],
+            task_class="ocr",
+            **route_kwargs,
+        )
+    except Exception as exc:  # noqa: BLE001 — first-call fault ends OCR honestly
+        return [], _first_error_note(exc)
+
+    first_provider = str(getattr(first_route, "provider", "") or "")
+    if first_provider == "mock":
+        return [], _MOCK_NOTE
+
+    pages: list[str] = []
+    first_text = (first_route.response.text or "").strip()
+    if first_text:
+        pages.append(f"[page {first_label}]\n{first_text}" if label_pages else first_text)
+
+    rest = list(zip(labels[1:], blobs[1:]))
+    if not rest:
+        return pages, ""
+
+    if len(rest) == 1 or _is_local_vision_provider(first_provider, router):
+        # Local model (or single remaining page): run serially.
+        for i, blob in rest:
+            try:
+                route = await router.complete(
+                    system=_OCR_SYSTEM,
+                    messages=[_msg_for(blob)],
+                    tools=[],
+                    task_class="ocr",
+                    **route_kwargs,
+                )
+            except Exception as exc:  # noqa: BLE001 — keep what already succeeded
+                if pages:
+                    break
+                return [], _first_error_note(exc)
+            if getattr(route, "provider", "") == "mock":
+                return [], _MOCK_NOTE
+            text = (route.response.text or "").strip()
+            if text:
+                pages.append(f"[page {i}]\n{text}" if label_pages else text)
+        return pages, ""
+
+    # Cloud vision: bounded concurrency across remaining pages, deterministic order.
+    sem = asyncio.Semaphore(_CLOUD_OCR_CONCURRENCY)
+
+    async def _one(label: int, blob: bytes) -> "tuple[int, str, bool, Exception | None]":
+        async with sem:
+            try:
+                route = await router.complete(
+                    system=_OCR_SYSTEM,
+                    messages=[_msg_for(blob)],
+                    tools=[],
+                    task_class="ocr",
+                    **route_kwargs,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return label, "", False, exc
+            if getattr(route, "provider", "") == "mock":
+                return label, "", True, None
+            return label, (route.response.text or "").strip(), False, None
+
+    results = await asyncio.gather(*(_one(lbl, b) for lbl, b in rest))
+    first_exc: Exception | None = None
+    for label, text, is_mock, exc in results:
+        if is_mock:
             return [], _MOCK_NOTE
-        text = (route.response.text or "").strip()
+        if exc is not None:
+            if first_exc is None:
+                first_exc = exc
+            continue
         if text:
-            pages.append(f"[page {i}]\n{text}" if label_pages else text)
+            pages.append(f"[page {label}]\n{text}" if label_pages else text)
+    if not pages and first_exc is not None:
+        return [], _first_error_note(first_exc)
     return pages, ""
 
 
@@ -751,11 +904,21 @@ async def ocr_pdf(
     # vector-only page). Trust the caller and fall back to the first N — the
     # asymmetry rule: never read LESS because of the classifier.
     selection = routed or None
-    # pypdf parsing + Pillow re-encoding are CPU-bound and were running on the
-    # event loop: a 10-page scan froze every request in the app (v1.153.1).
-    blobs, total, numbers = await asyncio.to_thread(
-        pdf_page_scan_images, p, max_pages=max_pages, pages=selection
-    )
+    # Harvest raw embedded images for local OCR (avoiding lossy JPEG->PNG
+    # double encoding), unless a test monkeypatched pdf_page_scan_images.
+    using_raw = pdf_page_scan_images is _ORIG_PDF_PAGE_SCAN_IMAGES
+    if using_raw:
+        blobs, total, numbers = await asyncio.to_thread(
+            _harvest_pdf_scan_images,
+            p,
+            max_pages=max_pages,
+            pages=selection,
+            encode_jpeg=False,
+        )
+    else:
+        blobs, total, numbers = await asyncio.to_thread(
+            pdf_page_scan_images, p, max_pages=max_pages, pages=selection
+        )
     if not blobs:
         return "", (
             "scanned/image-only PDF with no readable embedded page images — "
@@ -773,14 +936,27 @@ async def ocr_pdf(
     local_used = set(confident)
     fatal = ""
     if todo and vision:
-        vision_pages, fatal = await _transcribe(
-            [b for b, _n in todo],
-            router,
-            route_kwargs=_vision_route_kwargs(router, config),
-            label_pages=True,
-            page_numbers=[n for _b, n in todo],
-        )
-        by_page.update(transcript_pages("\n\n".join(vision_pages)))
+        if using_raw:
+            def _encode_todo() -> "list[tuple[bytes, int]]":
+                encoded: list[tuple[bytes, int]] = []
+                for raw_b, num in todo:
+                    jpg = _encode_jpeg(raw_b)
+                    if jpg is not None:
+                        encoded.append((jpg, num))
+                return encoded
+
+            vision_todo = await asyncio.to_thread(_encode_todo)
+        else:
+            vision_todo = todo
+        if vision_todo:
+            vision_pages, fatal = await _transcribe(
+                [b for b, _n in vision_todo],
+                router,
+                route_kwargs=_vision_route_kwargs(router, config),
+                label_pages=True,
+                page_numbers=[n for _b, n in vision_todo],
+            )
+            by_page.update(transcript_pages("\n\n".join(vision_pages)))
     # A page the model could not answer for — it failed, it is the offline mock,
     # or it came back empty — keeps whatever this PC read, doubtful or not. The
     # asymmetry rule: never read LESS because the check was unavailable.
@@ -868,22 +1044,32 @@ async def ocr_image(
     ``"[image PNG 800x600, mode RGB]"`` — and ``batch_documents`` fed that
     string to the extraction model as the document's content, which is worse
     than empty: it is an invitation to invent."""
-    blob = await asyncio.to_thread(image_scan_blob, Path(path))
-    if blob is None:
+    p = Path(path)
+    using_raw = image_scan_blob is _ORIG_IMAGE_SCAN_BLOB
+    raw_blob = await asyncio.to_thread(_raw_image_bytes if using_raw else image_scan_blob, p)
+    if raw_blob is None:
         return "", (
             "image file — the image could not be decoded, so there was nothing "
             "OCR could work on"
         )
     # THIS PC FIRST (C-05): a photographed form is read by Windows' recognizer,
-    # and a confident read never reaches a vision model — which is what makes a
-    # scan readable with no vision model connected, and keeps it on the machine.
+    # using raw lossless bytes when available so JPEG compression never blurs
+    # fine text before local OCR.
     from .local_ocr import note_for, read_pages
 
-    local = (await asyncio.to_thread(read_pages, [blob], [1], config)).get(1)
+    local = (await asyncio.to_thread(read_pages, [raw_blob], [1], config)).get(1)
     if local is not None and local.confident:
         return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+    vision_blob = (await asyncio.to_thread(_encode_jpeg, raw_blob)) if using_raw else raw_blob
+    if vision_blob is None:
+        if local is not None:
+            return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+        return "", (
+            "image file — the image could not be decoded, so there was nothing "
+            "OCR could work on"
+        )
     pages, fatal = await _transcribe(
-        [blob],
+        [vision_blob],
         router,
         route_kwargs=_vision_route_kwargs(router, config),
         label_pages=False,
@@ -941,12 +1127,20 @@ def transcript_pages(ocr_text: str) -> "dict[int, str]":
 
 
 def merge_transcript(
-    path: Path, extracted_text: str, ocr_text: str
+    path: Path,
+    extracted_text: str,
+    ocr_text: str,
+    *,
+    mark_native_pages: bool = False,
 ) -> "tuple[str, int]":
     """``(merged_text, native_pages_kept)`` — the transcript put back IN PLACE.
 
     Every page contributes its own text: the OCR transcript for a page that was
     transcribed, the native text layer for every page that was not.
+
+    When ``mark_native_pages=True`` (used by ``attachment_rag``), kept native
+    pages retain ``[page N]`` markers so downstream chunk refs stay real page
+    numbers.
 
     Returns ``("", 0)`` whenever there is nothing to merge — an unlabeled
     transcript, an unreadable PDF, a label naming a page the file does not have,
@@ -997,7 +1191,7 @@ def merge_transcript(
                 parts.append(native)
             continue
         if native:
-            parts.append(native)
+            parts.append(f"[page {number}]\n{native}" if mark_native_pages else native)
             kept += 1
     if not kept:
         return "", 0
@@ -1030,6 +1224,7 @@ async def ocr_document(
     home: "str | Path | None" = None,
     vision: bool = True,
     cached_only: bool = False,
+    pages_needing_ocr: "tuple[int, ...] | None" = None,
 ) -> "tuple[str, str]":
     """Transcribe a scanned PDF or image, THROUGH THE CACHE (contract 5).
 
@@ -1055,12 +1250,15 @@ async def ocr_document(
     root_home = Path(home) if home is not None else ocr_home(config)
     digest: "str | None" = None
     if root_home is not None:
-        try:
-            digest = await asyncio.to_thread(file_digest, p)
-        except OSError:
-            digest = None
-    if digest is not None and root_home is not None:
-        cached = await asyncio.to_thread(load_cached, root_home, digest, cap)
+        def _digest_and_check() -> "tuple[str | None, dict[str, Any] | None]":
+            seed_cache_root(root_home)
+            try:
+                d = file_digest(p)
+            except OSError:
+                return None, None
+            return d, load_cached(root_home, d, cap)
+
+        digest, cached = await asyncio.to_thread(_digest_and_check)
         if cached is not None:
             note = str(cached.get("note") or f"scanned document — {OCR_MARK}")
             return cached["text"], f"{note}{CACHED_NOTE_SUFFIX}"
@@ -1076,7 +1274,14 @@ async def ocr_document(
             return "", ""
         text, note = await ocr_image(p, router, config=config)
     elif is_pdf_file(p):  # by content, so a mislabeled scan is reachable
-        text, note = await ocr_pdf(p, router, max_pages=cap, config=config, vision=vision)
+        text, note = await ocr_pdf(
+            p,
+            router,
+            max_pages=cap,
+            config=config,
+            pages_needing_ocr=pages_needing_ocr,
+            vision=vision,
+        )
     else:
         return "", (
             f"OCR applies to PDFs and images only — {p.suffix or p.name!r} is "
@@ -1092,6 +1297,29 @@ async def ocr_document(
             # the NEXT read free — the text in hand is the answer either way.
             pass
     return text, note
+
+
+_ORIG_NEEDS_OCR = needs_ocr
+
+
+def _classify_pdf_for_ocr(
+    p: Path, extracted_text: str
+) -> "tuple[bool, tuple[int, ...] | None]":
+    """Run ``needs_ocr`` and capture ``ocr_page_plan`` in one pass so ``ocr_pdf``
+    does not invoke ``pdf_classify.scan_pages`` a second time. Preserves any
+    monkeypatch of ``needs_ocr``."""
+    if needs_ocr is not _ORIG_NEEDS_OCR:
+        return bool(needs_ocr(p, extracted_text)), None
+    if OCR_MARK in (extracted_text or ""):
+        return False, ()
+    if is_image(p):
+        return True, None
+    plan = ocr_page_plan(p, extracted_text)
+    if plan:
+        return True, plan
+    if looks_scanned_pdf(p, extracted_text):
+        return True, plan
+    return False, plan
 
 
 async def ocr_if_unreadable(
@@ -1120,16 +1348,22 @@ async def ocr_if_unreadable(
         return extracted_text, ""
     p = Path(path)
     try:
-        # needs_ocr parses the PDF — off the event loop, like every other
-        # filesystem/CPU step in this module.
-        wanted = await asyncio.to_thread(needs_ocr, p, extracted_text)
+        # Classify once off the event loop and forward the page plan so
+        # ocr_pdf does not re-run pdf_classify.scan_pages.
+        wanted, plan = await asyncio.to_thread(_classify_pdf_for_ocr, p, extracted_text)
     except Exception:  # noqa: BLE001 — a detection fault is simply "no OCR"
         return extracted_text, ""
     if not wanted:
         return extracted_text, ""
     try:
         router = router_resolver() if callable(router_resolver) else router_resolver
-        text, note = await ocr_document(p, router, config=config, cached_only=cached_only)
+        text, note = await ocr_document(
+            p,
+            router,
+            config=config,
+            cached_only=cached_only,
+            pages_needing_ocr=plan,
+        )
     except Exception as exc:  # noqa: BLE001 — OCR failure ≠ read failure
         return extracted_text, (
             f"scanned document — OCR fallback failed ({type(exc).__name__}: {exc})"

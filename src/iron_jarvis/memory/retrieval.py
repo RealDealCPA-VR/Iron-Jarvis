@@ -38,7 +38,7 @@ from sqlmodel import select
 
 from ..core.db import session_scope
 from ..core.logging import get_logger
-from .embeddings import Embedder, embed_with_model
+from .embeddings import Embedder, embed_query_with_model, embed_with_model
 from .models import MemoryRecord
 
 _log = get_logger("retrieval")
@@ -181,6 +181,16 @@ class Retriever(ABC):
 
 #: Maximum cached pre-normalized vector matrices per retriever instance.
 _MATRIX_CACHE_MAX = 16
+#: Monotonic retriever instance counter (pure int, zero object refs).
+_RETRIEVER_SEQ_LOCK = threading.Lock()
+_RETRIEVER_SEQ = 0
+
+
+def _next_retriever_id() -> int:
+    global _RETRIEVER_SEQ
+    with _RETRIEVER_SEQ_LOCK:
+        _RETRIEVER_SEQ += 1
+        return _RETRIEVER_SEQ
 
 
 class SqliteVectorRetriever(Retriever):
@@ -190,15 +200,57 @@ class SqliteVectorRetriever(Retriever):
         self.engine = engine
         self.embedder = embedder
         self._cache_lock = threading.Lock()
-        # (layer, scope_id, q_model, q_dim) -> (sig, total_rows, keep, normed_f32_or_None, orphans)
+        self._write_epoch = 0
+        self._conn_seq = 0
+        self._conn_info_key = f"_ij_vec_cid_{_next_retriever_id()}"
+        # (layer, scope_id, q_model, q_dim) ->
+        #   (fast_token, sig, total_rows, keep, normed_f32_or_None, orphans)
         self._matrix_cache: OrderedDict[
             tuple[str | None, str | None, str, int],
-            tuple[tuple[object, ...], int, list[MemoryRecord], np.ndarray | None, list[tuple[MemoryRecord, str]]],
+            tuple[
+                tuple[int, int, int, int] | None,
+                tuple[object, ...],
+                int,
+                list[MemoryRecord],
+                np.ndarray | None,
+                list[tuple[MemoryRecord, str]],
+            ],
         ] = OrderedDict()
 
     def _invalidate_cache(self) -> None:
         with self._cache_lock:
+            self._write_epoch += 1
             self._matrix_cache.clear()
+
+    def _db_fast_token(self, db: Any) -> tuple[int, int, int, int] | None:
+        """O(1) SQLite change stamp combining instance write-epoch, monotonic
+        per-connection tag in ``sa_conn.connection.info`` (immune to recycled
+        ``id(driver)`` across ``NullPool``/``engine.dispose()``),
+        ``sqlite3.Connection.total_changes``, and ``PRAGMA data_version``.
+        Catches writes from this instance, direct SQL on the same connection
+        (including `:memory:`), AND cross-connection/cross-process writes with
+        zero table scans or blob reads."""
+        try:
+            sa_conn = db.connection()
+            raw = sa_conn.connection
+            driver = getattr(raw, "driver_connection", None) or raw
+            total_changes = getattr(driver, "total_changes", None)
+            if total_changes is None:
+                return None
+            info = getattr(raw, "info", None)
+            if not isinstance(info, dict):
+                return None
+            cid = info.get(self._conn_info_key)
+            if cid is None:
+                with self._cache_lock:
+                    self._conn_seq += 1
+                    cid = self._conn_seq
+                info[self._conn_info_key] = cid
+            dv_row = sa_conn.exec_driver_sql("PRAGMA data_version").first()
+            dv = int(dv_row[0]) if dv_row is not None else 0
+            return (self._write_epoch, int(cid), int(total_changes), dv)
+        except Exception:  # noqa: BLE001
+            return None
 
     def _scope_signature(
         self, db: Any, layer: str | None, scope_id: str | None
@@ -255,7 +307,7 @@ class SqliteVectorRetriever(Retriever):
         keyword fallback rescued — so a caller can tell the user "12 memories are
         here but unrankable" instead of showing them an empty result.
         """
-        q_vec, q_model = embed_with_model(self.embedder, query)
+        q_vec, q_model = embed_query_with_model(self.embedder, query)
         q = np.asarray(q_vec, dtype=np.float32)
         qn = float(np.linalg.norm(q))
         if qn == 0.0:
@@ -265,53 +317,78 @@ class SqliteVectorRetriever(Retriever):
         q_dim = int(q.size)
         cache_key = (layer, scope_id, q_model, q_dim)
         with session_scope(self.engine) as db:
-            sig = self._scope_signature(db, layer, scope_id)
-            if sig[0] == 0:
-                return [], ""
+            fast_tok = self._db_fast_token(db)
             cached = None
+            entry_for_sig = None
             with self._cache_lock:
                 entry = self._matrix_cache.get(cache_key)
-                if entry is not None and entry[0] == sig:
-                    self._matrix_cache.move_to_end(cache_key)
-                    cached = entry
-            if cached is not None:
-                _sig, total_rows, keep, normed, orphans = cached
-            else:
-                stmt = select(MemoryRecord)
-                if layer is not None:
-                    stmt = stmt.where(MemoryRecord.layer == layer)
-                if scope_id is not None:
-                    stmt = stmt.where(MemoryRecord.scope_id == scope_id)
-                stmt = stmt.order_by(MemoryRecord.created_at.desc()).limit(_MAX_RECALL_CANDIDATES)
-                rows = list(db.exec(stmt))
-                total_rows = len(rows)
-                if not rows:
-                    return [], ""
-                # Vectorized cosine: pre-stack and L2-normalize once per scope
-                # signature so repeated recall turns run one float32 matvec
-                # without re-parsing JSON embeddings on every query.
-                keep = []
-                vecs: list[np.ndarray] = []
-                orphans = []
-                for row in rows:
-                    vec, model = decode_embedding(row.embedding_json)
-                    if vector_comparable(vec, model, q_dim=q_dim, q_model=q_model):
-                        keep.append(row)
-                        vecs.append(np.asarray(vec, dtype=np.float32))
+                if entry is not None:
+                    if fast_tok is not None and entry[0] == fast_tok:
+                        self._matrix_cache.move_to_end(cache_key)
+                        cached = entry
                     else:
-                        orphans.append((row, _identity_label(model, len(vec))))
-                if vecs:
-                    matrix = np.vstack(vecs)
-                    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-                    norms[norms == 0.0] = 1.0
-                    normed = matrix / norms
+                        entry_for_sig = entry
+            if cached is not None:
+                _ft, _sig, total_rows, keep, normed, orphans = cached
+            else:
+                sig = self._scope_signature(db, layer, scope_id)
+                if sig[0] == 0:
+                    return [], ""
+                if entry_for_sig is not None and entry_for_sig[1] == sig:
+                    _old_ft, _sig, total_rows, keep, normed, orphans = entry_for_sig
+                    with self._cache_lock:
+                        self._matrix_cache[cache_key] = (
+                            fast_tok,
+                            sig,
+                            total_rows,
+                            keep,
+                            normed,
+                            orphans,
+                        )
+                        self._matrix_cache.move_to_end(cache_key)
                 else:
-                    normed = None
-                with self._cache_lock:
-                    self._matrix_cache[cache_key] = (sig, total_rows, keep, normed, orphans)
-                    self._matrix_cache.move_to_end(cache_key)
-                    while len(self._matrix_cache) > _MATRIX_CACHE_MAX:
-                        self._matrix_cache.popitem(last=False)
+                    stmt = select(MemoryRecord)
+                    if layer is not None:
+                        stmt = stmt.where(MemoryRecord.layer == layer)
+                    if scope_id is not None:
+                        stmt = stmt.where(MemoryRecord.scope_id == scope_id)
+                    stmt = stmt.order_by(MemoryRecord.created_at.desc()).limit(_MAX_RECALL_CANDIDATES)
+                    rows = list(db.exec(stmt))
+                    total_rows = len(rows)
+                    if not rows:
+                        return [], ""
+                    # Vectorized cosine: pre-stack and L2-normalize once per scope
+                    # signature so repeated recall turns run one float32 matvec
+                    # without re-parsing JSON embeddings on every query.
+                    keep = []
+                    vecs: list[np.ndarray] = []
+                    orphans = []
+                    for row in rows:
+                        vec, model = decode_embedding(row.embedding_json)
+                        if vector_comparable(vec, model, q_dim=q_dim, q_model=q_model):
+                            keep.append(row)
+                            vecs.append(np.asarray(vec, dtype=np.float32))
+                        else:
+                            orphans.append((row, _identity_label(model, len(vec))))
+                    if vecs:
+                        matrix = np.vstack(vecs)
+                        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+                        norms[norms == 0.0] = 1.0
+                        normed = matrix / norms
+                    else:
+                        normed = None
+                    with self._cache_lock:
+                        self._matrix_cache[cache_key] = (
+                            fast_tok,
+                            sig,
+                            total_rows,
+                            keep,
+                            normed,
+                            orphans,
+                        )
+                        self._matrix_cache.move_to_end(cache_key)
+                        while len(self._matrix_cache) > _MATRIX_CACHE_MAX:
+                            self._matrix_cache.popitem(last=False)
         scored: list[tuple[MemoryRecord, float]] = []
         if normed is not None and keep:
             q_unit = q / qn

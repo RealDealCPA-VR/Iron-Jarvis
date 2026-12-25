@@ -204,7 +204,10 @@ class SkillCreateTool(Tool):
         self._registry = registry
         self._config = config
 
-    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    def _create_sync(
+        self, args: dict[str, Any], session_id: str
+    ) -> ToolResult:
+        from .client_only import hidden_dir
         from .loader import SKILL_FILE, save_skill, slugify
         from .saved_scripts import check_code, with_run_note, write_script
 
@@ -216,9 +219,7 @@ class SkillCreateTool(Tool):
         # anything is written, pointing to ``skill_update``, which keeps the
         # version before the change in ``.history``.
         if name.strip() and (skills_root / slugify(name) / SKILL_FILE).exists():
-            from .client_only import hidden_dir
-
-            if await asyncio.to_thread(hidden_dir, skills_root / slugify(name)):
+            if hidden_dir(skills_root / slugify(name)):
                 # Next leaps 19-c: another client's skill holds this name.
                 # Never written over, and never confirmed as a skill to this
                 # chat: the name is refused in words that say neither.
@@ -252,7 +253,7 @@ class SkillCreateTool(Tool):
         if not (skills_root / slugify(name) / SKILL_FILE).is_file():
             provenance = {
                 "created_by": "agent",
-                "created_session": str(getattr(ctx, "session_id", "") or ""),
+                "created_session": session_id,
             }
             # v1.470.0: a skill made in CHAT was asked for by the user and
             # approved on a card, so it is pinned: the curator's sweep never
@@ -273,9 +274,7 @@ class SkillCreateTool(Tool):
         saved_script = ""
         if script:
             try:
-                saved_script = str(
-                    await asyncio.to_thread(write_script, skills_root, name, script)
-                )
+                saved_script = str(write_script(skills_root, name, script))
             except (ValueError, OSError) as exc:
                 return ToolResult(
                     ok=False,
@@ -300,6 +299,11 @@ class SkillCreateTool(Tool):
             )
             data["script"] = saved_script
         return ToolResult(ok=True, output=output, data=data)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        return await asyncio.to_thread(
+            self._create_sync, args, str(getattr(ctx, "session_id", "") or "")
+        )
 
 
 #: How many earlier versions of a skill an update keeps beside it.

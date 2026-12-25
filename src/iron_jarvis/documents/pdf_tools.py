@@ -240,34 +240,38 @@ class PdfArrangeTool(Tool):
                 ok=False,
                 error="inputs must be a non-empty list of {path, pages?, password?}",
             )
-        sources: list[tuple[Path, dict[str, Any]]] = []
-        for item in raw_inputs:
-            if not isinstance(item, dict) or not str(item.get("path") or "").strip():
-                return ToolResult(ok=False, error="each input needs a path")
-            src = _resolve_read_path(str(item["path"]), ctx)
-            allowed, reason = fs_read_ok(str(src))
-            if not allowed:
-                return ToolResult(ok=False, error=f"read denied: {reason}")
-            if not src.is_file():
-                return ToolResult(ok=False, error=f"not a file: {item['path']}")
-            sources.append((src, item))
-        try:
-            target = safe_path(ctx.workspace, str(args.get("output") or ""))
-        except Exception as exc:
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        if target.suffix.lower() != ".pdf":
-            return ToolResult(
-                ok=False, error=f"output must end in .pdf: {args.get('output')!r}"
-            )
-        for src, _ in sources:
-            if target == src.resolve():
-                return ToolResult(
-                    ok=False,
-                    error=(
+
+        def _prepare() -> "tuple[list[tuple[Path, dict[str, Any]]], Path] | str":
+            srcs: list[tuple[Path, dict[str, Any]]] = []
+            for item in raw_inputs:
+                if not isinstance(item, dict) or not str(item.get("path") or "").strip():
+                    return "each input needs a path"
+                src = _resolve_read_path(str(item["path"]), ctx)
+                allowed, reason = fs_read_ok(str(src))
+                if not allowed:
+                    return f"read denied: {reason}"
+                if not src.is_file():
+                    return f"not a file: {item['path']}"
+                srcs.append((src, item))
+            try:
+                tgt = safe_path(ctx.workspace, str(args.get("output") or ""))
+            except Exception as exc:
+                return f"{type(exc).__name__}: {exc}"
+            if tgt.suffix.lower() != ".pdf":
+                return f"output must end in .pdf: {args.get('output')!r}"
+            tgt_res = tgt.resolve()
+            for src, _ in srcs:
+                if tgt_res == src.resolve():
+                    return (
                         "output must differ from every input — the originals "
                         "are never overwritten"
-                    ),
-                )
+                    )
+            return srcs, tgt
+
+        prepared = await asyncio.to_thread(_prepare)
+        if isinstance(prepared, str):
+            return ToolResult(ok=False, error=prepared)
+        sources, target = prepared
         engine_inputs = [
             _pages.ArrangeInput(
                 path=str(src),
@@ -282,15 +286,17 @@ class PdfArrangeTool(Tool):
         )
         encrypt = str(args.get("encrypt_password") or "") or None
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            report = await asyncio.to_thread(  # CPU-bound page work off the loop
-                _pages.arrange,
-                engine_inputs,
-                target,
-                crop=crop,
-                encrypt_password=encrypt,
-                metadata=metadata,
-            )
+            def _run_arrange():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                return _pages.arrange(
+                    engine_inputs,
+                    target,
+                    crop=crop,
+                    encrypt_password=encrypt,
+                    metadata=metadata,
+                )
+
+            report = await asyncio.to_thread(_run_arrange)  # CPU-bound page work off the loop
             # Engine-computed honesty: every count below comes from the
             # engine's report, which re-opened the written file.
             pages = int(_report_field(report, "pages", "page_count"))
@@ -298,16 +304,23 @@ class PdfArrangeTool(Tool):
         except Exception as exc:  # engine errors are specific — pass them through
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         rel = _workspace_rel(target, ctx)
+        abs_path = str(target.resolve())
         return ToolResult(
             ok=True,
             output=(
                 f"wrote {rel}: {pages} page(s), verified by re-opening, from "
-                f"{len(in_entries)} input PDF(s) — originals untouched"
+                f"{len(in_entries)} input PDF(s) — originals untouched\n"
+                f"Saved to: {abs_path}"
             ),
-            data={"path": rel, "pages": pages, "inputs": in_entries},
+            data={
+                "path": rel,
+                "abs_path": abs_path,
+                "pages": pages,
+                "inputs": in_entries,
+            },
             # v1.166.0: safe again — registry._record skips post-hoc journaling
             # when capture_undo already owns this invocation's UndoJournal slot.
-            created_paths=[str(target.resolve())],
+            created_paths=[abs_path],
         )
 
 
@@ -535,15 +548,9 @@ class PdfSplitTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import pdf_pages as _pages  # lazy: pure engine, heavy import
 
-        # Claim the descriptor captured for THIS args object up front so a
-        # failed run never leaves a stale pending entry behind.
+        # Claim the descriptor captured for THIS args object up front ON THE LOOP
+        # so a failed run never leaves a stale pending entry behind.
         undo_desc = self._pending.pop(id(args), None)
-        src = _resolve_read_path(str(args.get("path") or ""), ctx)
-        allowed, reason = fs_read_ok(str(src))
-        if not allowed:
-            return ToolResult(ok=False, error=f"read denied: {reason}")
-        if not src.is_file():
-            return ToolResult(ok=False, error=f"not a file: {args.get('path')}")
         modes: dict[str, Any] = {}
         if args.get("ranges"):
             modes["ranges"] = [str(r) for r in args["ranges"]]
@@ -551,49 +558,64 @@ class PdfSplitTool(Tool):
             modes["every"] = int(args["every"])
         if args.get("per_page"):
             modes["per_page"] = True
-        if len(modes) != 1:
-            return ToolResult(
-                ok=False,
-                error=(
+
+        def _prepare() -> "tuple[Path, Path] | str":
+            s = _resolve_read_path(str(args.get("path") or ""), ctx)
+            allowed, reason = fs_read_ok(str(s))
+            if not allowed:
+                return f"read denied: {reason}"
+            if not s.is_file():
+                return f"not a file: {args.get('path')}"
+            if len(modes) != 1:
+                return (
                     "pick exactly one split mode: ranges, every, or per_page "
                     f"(got {sorted(modes) or 'none'})"
-                ),
-            )
-        try:
-            out_dir = self._out_dir(args, ctx)
-        except Exception as exc:
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+                )
+            try:
+                od = self._out_dir(args, ctx)
+            except Exception as exc:
+                return f"{type(exc).__name__}: {exc}"
+            return s, od
+
+        prepared = await asyncio.to_thread(_prepare)
+        if isinstance(prepared, str):
+            return ToolResult(ok=False, error=prepared)
+        src, out_dir = prepared
         password = str(args["password"]) if args.get("password") else None
         try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            report = await asyncio.to_thread(  # CPU-bound page work off the loop
-                _pages.split, src, out_dir, mode=modes, password=password
-            )
-            # Engine-computed honesty: per-output counts come from the engine
-            # re-opening each written file.
-            outputs = [_entry(e) for e in _report_field(report, "outputs")]
+            def _run_split() -> "tuple[list[dict[str, Any]], list[dict[str, Any]]]":
+                out_dir.mkdir(parents=True, exist_ok=True)
+                report = _pages.split(src, out_dir, mode=modes, password=password)
+                outs = [_entry(e) for e in _report_field(report, "outputs")]
+                self._record_outputs(undo_desc, outs)
+                shown_rows = [
+                    {
+                        "path": _workspace_rel(Path(o["path"]), ctx),
+                        "abs_path": str(Path(o["path"]).resolve()),
+                        "pages": o["pages"],
+                    }
+                    for o in outs
+                ]
+                return outs, shown_rows
+
+            outputs, shown = await asyncio.to_thread(_run_split)
         except Exception as exc:  # engine errors are specific — pass them through
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        # Record the run's actual outputs (+ hashes) into the undo descriptor —
-        # the registry journals it AFTER this return, so the envelope revert
-        # reads always carries the per-run scope.
-        self._record_outputs(undo_desc, outputs)
-        shown = [
-            {"path": _workspace_rel(Path(o["path"]), ctx), "pages": o["pages"]}
-            for o in outputs
-        ]
         lines = [
             f"split {src.name} into {len(shown)} file(s) "
             "(page counts verified by re-opening; original untouched):"
-        ] + [f"- {o['path']} — {o['pages']} page(s)" for o in shown]
+        ] + [f"- {o['path']} — {o['pages']} page(s) ({o['abs_path']})" for o in shown]
         return ToolResult(
             ok=True,
             output="\n".join(lines),
-            data={"outputs": shown},
+            data={
+                "outputs": shown,
+                "abs_paths": [o["abs_path"] for o in shown],
+            },
             # v1.166.0: safe again — registry._record skips post-hoc journaling
             # under a capture_undo, and collapses multi-path creations into one
             # `files_delete` envelope row when there is no capture.
-            created_paths=[str(Path(o["path"]).resolve()) for o in outputs],
+            created_paths=[o["abs_path"] for o in shown],
         )
 
 

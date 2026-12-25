@@ -9,14 +9,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func
 from sqlmodel import select
 
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from .embeddings import Embedder, MockEmbedder, embed_with_model
 from .models import MemoryRecord
-from .retrieval import SqliteVectorRetriever, encode_embedding
+from .retrieval import SqliteVectorRetriever, decode_embedding, encode_embedding
 
 if TYPE_CHECKING:
     from ..core.config import Config
@@ -71,23 +71,37 @@ class MemoryLayers:
         from ..detections.redact import mask
 
         text = mask(text) if isinstance(text, str) else text
-        existing = self._find(layer, key, scope_id)
-        if existing is not None:
-            with session_scope(self.engine) as db:
-                row = db.get(MemoryRecord, existing.id)
+        conds = [MemoryRecord.layer == layer, MemoryRecord.key == key]
+        if scope_id is None:
+            conds.append(MemoryRecord.scope_id.is_(None))
+        else:
+            conds.append(MemoryRecord.scope_id == scope_id)
+        with session_scope(self.engine) as db:
+            row = db.exec(select(MemoryRecord).where(*conds)).first()
+            if row is not None:
+                cur_model = str(getattr(self.embedder, "model", "") or "")
+                old_vec, old_model = decode_embedding(row.embedding_json)
+                unchanged_vec = (
+                    row.text == text
+                    and bool(old_vec)
+                    and bool(cur_model)
+                    and old_model == cur_model
+                )
                 row.text = text
-                # 16-a: tagged with the model that made it (as a new row is),
-                # so a change of search model can tell this row needs reading
-                # again (memory/meaning.reread_pass) instead of ranking it
-                # against another model's vectors of the same length.
-                vec, made_by = embed_with_model(self.embedder, text)
-                row.embedding_json = encode_embedding(vec, made_by)
+                if not unchanged_vec:
+                    # 16-a: tagged with the model that made it (as a new row is),
+                    # so a change of search model can tell this row needs reading
+                    # again (memory/meaning.reread_pass) instead of ranking it
+                    # against another model's vectors of the same length.
+                    vec, made_by = embed_with_model(self.embedder, text)
+                    row.embedding_json = encode_embedding(vec, made_by)
                 row.created_at = utcnow()
                 if origin is not None:
                     row.origin_session, row.origin_folder = origin
                 db.add(row)
                 db.commit()
                 db.refresh(row)  # re-load expired attrs before the session closes
+                self.retriever._invalidate_cache()
                 return row
         # new record -> let the retriever embed + persist it
         record = MemoryRecord(layer=layer, scope_id=scope_id, key=key, text=text)
@@ -106,13 +120,35 @@ class MemoryLayers:
         record = self._find(layer, key, scope_id)
         return record.text if record is not None else None
 
-    def list(self, layer: str, scope_id: str | None = None) -> list[MemoryRecord]:
+    def list(
+        self,
+        layer: str,
+        scope_id: str | None = None,
+        *,
+        limit: int | None = None,
+    ) -> list[MemoryRecord]:
         """List records in a layer; scope_id filters by scope when given."""
         stmt = select(MemoryRecord).where(MemoryRecord.layer == layer)
         if scope_id is not None:
             stmt = stmt.where(MemoryRecord.scope_id == scope_id)
+        if limit is not None:
+            stmt = stmt.limit(max(0, int(limit)))
         with session_scope(self.engine) as db:
             return list(db.exec(stmt))
+
+    def counts_by_layer(self) -> dict[str, int]:
+        """Row count per layer in ONE SQL ``GROUP BY`` query — avoids loading
+        every ``MemoryRecord`` and its 15-20 KB ``embedding_json`` blob."""
+        counts: dict[str, int] = {layer: 0 for layer in self.LAYERS}
+        with session_scope(self.engine) as db:
+            rows = db.exec(
+                select(MemoryRecord.layer, func.count(MemoryRecord.id)).group_by(
+                    MemoryRecord.layer
+                )
+            ).all()
+        for layer, n in rows:
+            counts[str(layer)] = int(n or 0)
+        return counts
 
     def search(
         self,
@@ -140,7 +176,8 @@ class MemoryLayers:
                 return False
             db.delete(r)
             db.commit()
-            return True
+        self.retriever._invalidate_cache()
+        return True
 
     def _find(
         self, layer: str, key: str, scope_id: str | None

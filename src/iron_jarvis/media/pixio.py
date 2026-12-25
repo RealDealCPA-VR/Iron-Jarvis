@@ -42,6 +42,7 @@ module encodes (the pixio-skill, mirrored 2026-10-07):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -270,6 +271,10 @@ class PixioProvider(MediaProvider):
         self._clock = clock
         self._models_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._models_lock = asyncio.Lock()
+        # MD-P2-3(h): API-key-scoped TTL cache for GET /api/v1/pricing
+        # (account-specific `yourCredits`, invalidated immediately on key change).
+        self._pricing_cache: tuple[str, float, list[dict[str, Any]]] | None = None
+        self._pricing_lock = asyncio.Lock()
 
     # -- key -------------------------------------------------------------------
     def _key(self) -> str | None:
@@ -353,6 +358,22 @@ class PixioProvider(MediaProvider):
             )
         return ranked[0]
 
+    async def _all_pricing(self) -> list[dict[str, Any]]:
+        key = self._need_key()
+        key_fp = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        now = self._clock()
+        cached = self._pricing_cache
+        if cached and cached[0] == key_fp and now - cached[1] < MODELS_CACHE_S:
+            return cached[2]
+        async with self._pricing_lock:
+            cached = self._pricing_cache
+            if cached and cached[0] == key_fp and self._clock() - cached[1] < MODELS_CACHE_S:
+                return cached[2]
+            payload, _ = await self._api("GET", "/api/v1/pricing")
+            rows = _model_rows(payload)
+            self._pricing_cache = (key_fp, self._clock(), rows)
+            return rows
+
     async def _working_models(self, kind: str) -> list[str]:
         """The ids of ``kind`` that work from a prompt alone, cheapest first
         by THIS account's price (``/pricing`` ``yourCredits``, else
@@ -360,15 +381,15 @@ class PixioProvider(MediaProvider):
         failure keeps catalog order."""
         of_kind = [r for r in await self.models(kind) if prompt_only(r) and _model_id(r)]
         ids = [_model_id(r) for r in of_kind]
+        id_set = set(ids)
         prices: dict[str, float] = {}
         try:
-            pricing, _ = await self._api("GET", "/api/v1/pricing")
-            for row in _model_rows(pricing):
+            for row in await self._all_pricing():
                 mid = _model_id(row)
                 price = _num(row.get("yourCredits"))
                 if price is None:
                     price = _num(row.get("listCredits"))
-                if mid in ids and price is not None and mid not in prices:
+                if mid in id_set and price is not None and mid not in prices:
                     prices[mid] = price
         except MediaError:
             prices = {}

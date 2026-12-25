@@ -12,13 +12,21 @@ This module also ships the shared, fully-offline markdown-folder implementation
 from __future__ import annotations
 
 import math
+import os
 import re
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
+from ..core._numpy import np  # one-thread BLAS (v1.333.0)
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SNIPPET_LEN = 200
+#: Minimum cosine similarity for a purely semantic hit (zero lexical overlap)
+#: in :class:`MarkdownDirConnector`. Calibrated so unrelated notes don't flood
+#: top-k while genuine semantic matches still surface.
+_MIN_SEMANTIC_COSINE = 0.25
 
 
 class LTMWriteRefused(ValueError):
@@ -110,6 +118,34 @@ class LTMConnector(ABC):
         )
 
 
+def _embed_query_tagged(embedder: Any, text: str) -> tuple[list[float], str]:
+    """Duck-typed ``embed_query`` + model identity without importing ``memory``."""
+    tagged = getattr(embedder, "embed_query_tagged", None)
+    if callable(tagged):
+        vec, model = tagged(text)
+        return list(vec), str(model or "")
+    current = getattr(embedder, "current", None)
+    base = current() if callable(current) else embedder
+    eq = getattr(base, "embed_query", None)
+    vec = eq(text) if callable(eq) else base.embed(text)
+    return list(vec), str(getattr(base, "model", "") or "")
+
+
+def _embed_many_tagged(embedder: Any, texts: list[str]) -> tuple[list[list[float]], str]:
+    """Duck-typed batched ``embed_many`` + model identity without importing ``memory``."""
+    if not texts:
+        return [], str(getattr(embedder, "model", "") or "")
+    tagged = getattr(embedder, "embed_many_tagged", None)
+    if callable(tagged):
+        vecs, model = tagged(texts)
+        return [list(v) for v in vecs], str(model or "")
+    current = getattr(embedder, "current", None)
+    base = current() if callable(current) else embedder
+    em = getattr(base, "embed_many", None)
+    vecs = list(em(texts)) if callable(em) else [base.embed(t) for t in texts]
+    return [list(v) for v in vecs], str(getattr(base, "model", "") or "")
+
+
 class NoteOpUnsupported(RuntimeError):
     """A memory base that has no way to do a note operation (v1.406.0)."""
 
@@ -149,6 +185,16 @@ class MarkdownDirConnector(LTMConnector):
         self.create = bool(create)
         if self.create:
             self.dir.mkdir(parents=True, exist_ok=True)
+        # Instance-level (mtime_ns, size) cache for note text + normalized
+        # float32 embedding matrix so repeated search / _expanded_search passes
+        # avoid re-reading and re-embedding the whole vault.
+        self._cache_lock = threading.Lock()
+        # path_str -> (mtime_ns, size, title, text, title_lower, text_lower)
+        self._doc_cache: dict[str, tuple[int, int, str, str, str, str]] = {}
+        # (path_str, model) -> (mtime_ns, size, unit_f32_vec)
+        self._vec_cache: dict[tuple[str, str], tuple[int, int, np.ndarray]] = {}
+        # (model, dim, docs_sig=(path, mtime_ns, size)..., matrix_f32)
+        self._matrix_cache: tuple[str, int, tuple[tuple[str, int, int], ...], np.ndarray] | None = None
 
     @property
     def missing(self) -> bool:
@@ -174,15 +220,36 @@ class MarkdownDirConnector(LTMConnector):
         }
 
     # -- helpers ----------------------------------------------------------
-    def _files(self) -> list[Path]:
-        if not self.dir.exists():
+    def _scan_files(self) -> list[tuple[str, Path, int, int]]:
+        """Fast ``os.scandir`` pass returning sorted ``(path_str, Path, mtime_ns, size)``
+        for every ``.md`` note, pruning ``.trash`` in place."""
+        if not self.dir.is_dir():
             return []
-        pattern = "**/*.md" if self.recursive else "*.md"
-        # A note moved to the folder's trash (v1.406.0 ``change``) is gone.
-        return sorted(
-            p for p in self.dir.glob(pattern)
-            if p.is_file() and ".trash" not in p.relative_to(self.dir).parts
-        )
+        found: list[tuple[str, Path, int, int]] = []
+        stack: list[Path] = [self.dir]
+        while stack:
+            folder = stack.pop()
+            try:
+                it = os.scandir(folder)
+            except OSError:
+                continue
+            with it:
+                for entry in it:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if self.recursive and name != ".trash":
+                                stack.append(Path(entry.path))
+                        elif name.lower().endswith(".md") and entry.is_file():
+                            st = entry.stat()
+                            found.append((entry.path, Path(entry.path), st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        continue
+        found.sort(key=lambda item: item[1])
+        return found
+
+    def _files(self) -> list[Path]:
+        return [item[1] for item in self._scan_files()]
 
     @staticmethod
     def _read(path: Path) -> str:
@@ -196,29 +263,143 @@ class MarkdownDirConnector(LTMConnector):
         q = query.lower().strip()
         if not q:
             return 0.0
-        name_l = name.lower()
-        text_l = text.lower()
+        return MarkdownDirConnector._lexical_score_lower(name.lower(), text.lower(), q, set(_tokens(q)))
+
+    @staticmethod
+    def _lexical_score_lower(
+        name_l: str, text_l: str, q: str, q_tokens: set[str]
+    ) -> float:
+        if not q:
+            return 0.0
         # whole-query substring matches (filename weighted highest)
         score = name_l.count(q) * 5.0 + text_l.count(q) * 2.0
         # per-token matches
-        for tok in set(_tokens(q)):
+        for tok in q_tokens:
             score += name_l.count(tok) * 3.0
             score += float(text_l.count(tok))
         return score
 
+    def _load_docs(
+        self, scanned: list[tuple[str, Path, int, int]]
+    ) -> list[tuple[str, str, str, str, str, int, int]]:
+        """Refresh changed/added files from disk and prune deleted ones."""
+        live_keys = {pstr for pstr, _p, _m, _s in scanned}
+        out: list[tuple[str, str, str, str, str, int, int]] = []
+        to_read: list[tuple[int, str, Path, int, int]] = []
+        with self._cache_lock:
+            stale = [k for k in self._doc_cache if k not in live_keys]
+            for k in stale:
+                self._doc_cache.pop(k, None)
+            if stale:
+                self._vec_cache = {
+                    vk: vv for vk, vv in self._vec_cache.items() if vk[0] in live_keys
+                }
+                self._matrix_cache = None
+            for idx, (pstr, path, mtime_ns, size) in enumerate(scanned):
+                hit = self._doc_cache.get(pstr)
+                if hit is not None and hit[0] == mtime_ns and hit[1] == size:
+                    out.append((pstr, hit[2], hit[3], hit[4], hit[5], mtime_ns, size))
+                else:
+                    out.append((pstr, path.stem, "", path.stem.lower(), "", mtime_ns, size))
+                    to_read.append((idx, pstr, path, mtime_ns, size))
+        if to_read:
+            fresh: list[tuple[int, str, int, int, str, str, str, str]] = []
+            for idx, pstr, path, mtime_ns, size in to_read:
+                text = self._read(path)
+                title = path.stem
+                title_l = title.lower()
+                text_l = text.lower()
+                fresh.append((idx, pstr, mtime_ns, size, title, text, title_l, text_l))
+            with self._cache_lock:
+                for idx, pstr, mtime_ns, size, title, text, title_l, text_l in fresh:
+                    self._doc_cache[pstr] = (mtime_ns, size, title, text, title_l, text_l)
+                    out[idx] = (pstr, title, text, title_l, text_l, mtime_ns, size)
+                self._matrix_cache = None
+        return out
+
+    def _semantic_scores(
+        self,
+        docs: list[tuple[str, str, str, str, str, int, int]],
+        query: str,
+    ) -> list[float] | None:
+        """Vectorized cosine similarities against cached normalized float32 rows."""
+        if self.embedder is None or not query.strip() or not docs:
+            return None
+
+        q_raw, q_model = _embed_query_tagged(self.embedder, query)
+        qv = np.asarray(q_raw, dtype=np.float32)
+        qn = float(np.linalg.norm(qv))
+        if qn == 0.0:
+            return None
+        q_unit = qv / qn
+        q_dim = int(q_unit.size)
+        docs_sig = tuple((d[0], d[5], d[6]) for d in docs)
+
+        with self._cache_lock:
+            mc = self._matrix_cache
+            if (
+                mc is not None
+                and mc[0] == q_model
+                and mc[1] == q_dim
+                and mc[2] == docs_sig
+            ):
+                return (mc[3] @ q_unit).tolist()
+            missing: list[tuple[int, str, int, int, str]] = []
+            cached_vecs: list[np.ndarray | None] = [None] * len(docs)
+            for idx, (pstr, title, text, _tl, _xl, mtime_ns, size) in enumerate(docs):
+                vhit = self._vec_cache.get((pstr, q_model))
+                if vhit is not None and vhit[0] == mtime_ns and vhit[1] == size:
+                    cached_vecs[idx] = vhit[2]
+                else:
+                    missing.append((idx, pstr, mtime_ns, size, f"{title}\n{text}"))
+
+        if missing:
+            raw_vecs, made_by = _embed_many_tagged(
+                self.embedder, [m[4] for m in missing]
+            )
+            eff_model = made_by or q_model
+            with self._cache_lock:
+                for (idx, pstr, mtime_ns, size, _body), raw_v in zip(missing, raw_vecs):
+                    arr = np.asarray(raw_v, dtype=np.float32)
+                    nrm = float(np.linalg.norm(arr))
+                    unit = (arr / nrm) if nrm > 0.0 else arr
+                    self._vec_cache[(pstr, eff_model)] = (mtime_ns, size, unit)
+                    if eff_model == q_model:
+                        cached_vecs[idx] = unit
+
+        rows: list[np.ndarray] = []
+        valid_mask: list[bool] = []
+        for vec in cached_vecs:
+            if vec is not None and int(vec.size) == q_dim:
+                rows.append(vec)
+                valid_mask.append(True)
+            else:
+                rows.append(np.zeros(q_dim, dtype=np.float32))
+                valid_mask.append(False)
+        matrix = np.vstack(rows)
+        if all(valid_mask):
+            with self._cache_lock:
+                self._matrix_cache = (q_model, q_dim, docs_sig, matrix)
+        return (matrix @ q_unit).tolist()
+
     # -- LTMConnector -----------------------------------------------------
     def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
-        q_emb = None
-        if self.embedder is not None and query.strip():
-            q_emb = self.embedder.embed(query)
+        scanned = self._scan_files()
+        if not scanned:
+            return []
+        docs = self._load_docs(scanned)
+        q_low = (query or "").lower().strip()
+        q_tokens = set(_tokens(q_low)) if q_low else set()
+        cos_scores = self._semantic_scores(docs, query)
         scored: list[tuple[float, dict[str, Any]]] = []
-        for path in self._files():
-            text = self._read(path)
-            title = path.stem
-            score = self._lexical_score(title, text, query)
-            if q_emb is not None:
-                score += _cosine(q_emb, self.embedder.embed(f"{title}\n{text}")) * 10.0
-            if score <= 0.0:
+        for idx, (pstr, title, text, title_l, text_l, _m, _s) in enumerate(docs):
+            lex = self._lexical_score_lower(title_l, text_l, q_low, q_tokens)
+            cos = float(cos_scores[idx]) if cos_scores is not None else 0.0
+            if lex > 0.0:
+                score = lex + max(0.0, cos) * 10.0
+            elif cos >= _MIN_SEMANTIC_COSINE:
+                score = cos * 10.0
+            else:
                 continue
             scored.append(
                 (
@@ -226,7 +407,7 @@ class MarkdownDirConnector(LTMConnector):
                     {
                         "title": title,
                         "snippet": _snippet(text, query),
-                        "ref": str(path),
+                        "ref": pstr,
                         "source": self.name,
                     },
                 )

@@ -22,6 +22,7 @@ from typing import Any
 
 from sqlmodel import select
 
+from ..core._numpy import np  # one-thread BLAS (v1.333.0)
 from ..core.db import session_scope
 from .models import MemoryLinkRecord
 
@@ -69,8 +70,16 @@ def _lesson_nodes(platform) -> list[dict[str, Any]]:
 
 def _working_memory_nodes(platform) -> list[dict[str, Any]]:
     out = []
-    for layer in platform.memory.LAYERS:
-        for r in platform.memory.list(layer):
+    mem = platform.memory
+    for layer in mem.LAYERS:
+        remaining = MAX_NODES_PER_GROUP - len(out)
+        if remaining <= 0:
+            return out
+        try:
+            rows = mem.list(layer, limit=remaining)
+        except TypeError:
+            rows = mem.list(layer)
+        for r in rows:
             if len(out) >= MAX_NODES_PER_GROUP:
                 return out
             scope = r.scope_id or "-"
@@ -151,10 +160,19 @@ def _embed_all(platform, nodes: list[dict[str, Any]]) -> tuple[list[list[float]]
     when connected, mock offline); memory's own embedder is the last resort."""
     embedder = getattr(platform, "embedder", None) or platform.memory.embedder
     name = str(getattr(embedder, "model", type(embedder).__name__))
-    vectors: list[list[float]] = []
-    for node in nodes:
+    texts = [node["_text"][:2000] for node in nodes]
+    em = getattr(embedder, "embed_many", None)
+    if callable(em) and texts:
         try:
-            vectors.append(list(embedder.embed(node["_text"][:2000])))
+            raw = em(texts)
+            if isinstance(raw, list) and len(raw) == len(nodes):
+                return [list(v) if v is not None else [] for v in raw], name
+        except Exception:  # noqa: BLE001 — fall back to per-node embed
+            pass
+    vectors: list[list[float]] = []
+    for t in texts:
+        try:
+            vectors.append(list(embedder.embed(t)))
         except Exception:  # noqa: BLE001 — an embed failure = an isolated node
             vectors.append([])
     return vectors, name
@@ -184,15 +202,32 @@ def build_memory_graph(
             edges.append({"a": link.a, "b": link.b, "weight": 1.0, "kind": "manual"})
 
     vectors, embedder_name = _embed_all(platform, nodes)
-    # Per-node strongest neighbours above the threshold, minus blocked pairs.
+    # Vectorized pairwise cosine (M @ M.T) grouped by vector dimension so
+    # dim-mismatched nodes stay isolated cleanly while replacing the O(N^2)
+    # pure-Python cosine loop.
     candidates: dict[int, list[tuple[float, int]]] = {}
-    for i in range(len(nodes)):
-        for j in range(i + 1, len(nodes)):
-            sim = _cosine(vectors[i], vectors[j])
-            if sim < threshold:
-                continue
+    by_dim: dict[int, list[tuple[int, np.ndarray]]] = {}
+    for idx, vec in enumerate(vectors):
+        if not vec:
+            continue
+        arr = np.asarray(vec, dtype=np.float32)
+        nrm = float(np.linalg.norm(arr))
+        if nrm == 0.0:
+            continue
+        by_dim.setdefault(int(arr.size), []).append((idx, arr / nrm))
+
+    for group in by_dim.values():
+        if len(group) < 2:
+            continue
+        orig_indices = [g[0] for g in group]
+        mat = np.vstack([g[1] for g in group])
+        sims = mat @ mat.T
+        gi_arr, gj_arr = np.where(np.triu(sims >= threshold, k=1))
+        for gi, gj in zip(gi_arr.tolist(), gj_arr.tolist()):
+            i, j = orig_indices[gi], orig_indices[gj]
             if canonical_pair(nodes[i]["id"], nodes[j]["id"]) in blocked:
                 continue
+            sim = float(sims[gi, gj])
             candidates.setdefault(i, []).append((sim, j))
             candidates.setdefault(j, []).append((sim, i))
     for i, neigh in candidates.items():

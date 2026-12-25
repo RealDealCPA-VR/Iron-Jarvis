@@ -225,29 +225,37 @@ class HistorySearchTool(Tool):
                 ok=False, error="history_search: 'query' is required"
             )
         try:
-            hits = self.index.search(
-                query,
-                kinds=_kinds(args.get("kind")),
-                project_id=(str(args.get("project_id") or "").strip() or None),
-                after=(args.get("after") or None),
-                before=(args.get("before") or None),
-                limit=_int(args.get("limit"), 20),
-            )
-            mode = self.index.mode
+            want = _int(args.get("limit"), 20)
+            kinds_arg = _kinds(args.get("kind"))
+            project_arg = str(args.get("project_id") or "").strip() or None
+            after_arg = args.get("after") or None
+            before_arg = args.get("before") or None
+
+            def _run_index_search():
+                found = self.index.search(
+                    query,
+                    kinds=kinds_arg,
+                    project_id=project_arg,
+                    after=after_arg,
+                    before=before_arg,
+                    limit=want,
+                )
+                return found, self.index.mode
+
+            hits, mode = await asyncio.to_thread(_run_index_search)
             # 16-c: a conversation is also found by what it was about, while
             # search by meaning is on; merged BEFORE the Local only rule and
             # the client wall below, which every hit still passes.
             from ..memory.meaning_history import blend, down_words, similar_history
 
-            want = _int(args.get("limit"), 20)
             # H-21: the search model that did not answer is named, and the
             # answer said to be by words (``meaning_down``), found or not.
             down: list[str] = []
             extra = await asyncio.to_thread(
                 similar_history, getattr(self.index, "engine", None), self.embedder, query,
-                _kinds(args.get("kind")),
-                project_id=(str(args.get("project_id") or "").strip() or None),
-                after=(args.get("after") or None), before=(args.get("before") or None), limit=want,
+                kinds_arg,
+                project_id=project_arg,
+                after=after_arg, before=before_arg, limit=want,
                 notes=down,
             )
             down_said = down_words(down)

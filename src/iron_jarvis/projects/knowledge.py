@@ -145,7 +145,13 @@ def list_knowledge(platform, project_id: str) -> list[dict[str, Any]]:
     with session_scope(platform.engine) as db:
         rows = list(
             db.exec(
-                select(ProjectKnowledge)
+                select(
+                    ProjectKnowledge.id,
+                    ProjectKnowledge.name,
+                    ProjectKnowledge.kind,
+                    ProjectKnowledge.size,
+                    ProjectKnowledge.created_at,
+                )
                 .where(ProjectKnowledge.project_id == project_id)
                 # v1.292.0: rowid breaks a created_at tie — two items added
                 # inside one 15.6 ms Windows clock tick listed in coin-flip
@@ -158,13 +164,13 @@ def list_knowledge(platform, project_id: str) -> list[dict[str, Any]]:
         )
     return [
         {
-            "id": r.id,
-            "name": r.name,
-            "kind": r.kind,
-            "size": r.size,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "id": rid,
+            "name": name,
+            "kind": kind,
+            "size": size,
+            "created_at": created_at.isoformat() if created_at else None,
         }
-        for r in rows
+        for rid, name, kind, size, created_at in rows
     ]
 
 

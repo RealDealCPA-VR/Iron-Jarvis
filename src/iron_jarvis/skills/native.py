@@ -44,8 +44,10 @@ callers run it off the loop.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -353,6 +355,65 @@ def _skill_files(base: Path, parts: tuple[str, ...], how: str, budget: list[int]
     return take
 
 
+#: Bounded mtime-keyed cache for parsed project ``SKILL.md`` files (MD-P1-7).
+#: Keyed on ``(loader_id, norm_path, md_mtime_ns, md_size, yaml_mtime_ns,
+#: yaml_size, dir_mtime_ns)`` -> pure ``Skill`` value. Avoids re-opening and
+#: YAML-parsing unchanged project skills on every turn while immediately seeing
+#: any file edit or ``agents/openai.yaml`` change.
+_PROJECT_SKILL_CACHE_LOCK = threading.Lock()
+_PROJECT_SKILL_CACHE: "OrderedDict[tuple[Any, ...], Skill]" = OrderedDict()
+_PROJECT_SKILL_CACHE_MAX = 256
+
+#: Pure-string bounded LRU cache for ``shown_entry`` promptguard scans
+#: (MD-P1-7). Stores ONLY primitive strings/None (never ``Skill`` or
+#: ``Platform`` refs) and keys on ``id(scan_context)`` so monkeypatches in tests
+#: are never bypassed.
+_SHOWN_SCAN_LOCK = threading.Lock()
+_SHOWN_SCAN_CACHE: "OrderedDict[tuple[int, str, str], tuple[str, str] | None]" = OrderedDict()
+_SHOWN_SCAN_MAX = 512
+
+
+def _skill_file_sig(md: Path) -> "tuple[Any, ...] | None":
+    try:
+        st_md = md.stat()
+        st_dir = md.parent.stat()
+    except OSError:
+        return None
+    yaml_path = md.parent / "agents" / "openai.yaml"
+    try:
+        st_y = yaml_path.stat()
+        y_sig: tuple[int, int] = (st_y.st_mtime_ns, st_y.st_size)
+    except OSError:
+        y_sig = (0, -1)
+    return (
+        id(load_skill),
+        os.path.normcase(str(md)),
+        st_md.st_mtime_ns,
+        st_md.st_size,
+        y_sig[0],
+        y_sig[1],
+        st_dir.st_mtime_ns,
+    )
+
+
+def _load_project_skill_cached(md: Path) -> Skill:
+    sig = _skill_file_sig(md)
+    if sig is not None:
+        with _PROJECT_SKILL_CACHE_LOCK:
+            cached = _PROJECT_SKILL_CACHE.get(sig)
+            if cached is not None:
+                _PROJECT_SKILL_CACHE.move_to_end(sig)
+                return cached
+    skill = load_skill(md.parent, source=SOURCE_PROJECT)
+    if sig is not None:
+        with _PROJECT_SKILL_CACHE_LOCK:
+            _PROJECT_SKILL_CACHE[sig] = skill
+            _PROJECT_SKILL_CACHE.move_to_end(sig)
+            while len(_PROJECT_SKILL_CACHE) > _PROJECT_SKILL_CACHE_MAX:
+                _PROJECT_SKILL_CACHE.popitem(last=False)
+    return skill
+
+
 def project_skills(folder: Any) -> list[Skill]:
     """The skills a session FOLDER brings with it (Claude Code's
     ``.claude/skills``, the Agent Skills ``.agents/skills``, Grok's, Pi's,
@@ -370,7 +431,7 @@ def project_skills(folder: Any) -> list[Skill]:
             for parts, how in PROJECT_SKILL_DIRS:
                 for md in _skill_files(base, parts, how, budget):
                     try:
-                        skill = load_skill(md.parent, source=SOURCE_PROJECT)
+                        skill = _load_project_skill_cached(md)
                     except Exception:  # noqa: BLE001 — a bad SKILL.md is skipped
                         continue
                     key = skill.name.lower()
@@ -543,11 +604,29 @@ def shown_entry(skill: Skill, extra: str = "") -> "tuple[str, str] | None":
         return name, desc
     from ..core.promptguard import scan_context
 
+    cache_key = (id(scan_context), name, desc)
+    with _SHOWN_SCAN_LOCK:
+        if cache_key in _SHOWN_SCAN_CACHE:
+            _SHOWN_SCAN_CACHE.move_to_end(cache_key)
+            return _SHOWN_SCAN_CACHE[cache_key]
+
+    result: "tuple[str, str] | None"
     if scan_context(name, source="a skill's name", cap=None).blocked:
-        return None
-    if desc:
-        desc = " ".join(scan_context(desc, source="a skill's description", cap=None).text.split())
-    return name, desc
+        result = None
+    else:
+        scanned_desc = (
+            " ".join(scan_context(desc, source="a skill's description", cap=None).text.split())
+            if desc
+            else ""
+        )
+        result = (name, scanned_desc)
+
+    with _SHOWN_SCAN_LOCK:
+        _SHOWN_SCAN_CACHE[cache_key] = result
+        _SHOWN_SCAN_CACHE.move_to_end(cache_key)
+        while len(_SHOWN_SCAN_CACHE) > _SHOWN_SCAN_MAX:
+            _SHOWN_SCAN_CACHE.popitem(last=False)
+    return result
 
 
 def listable(skills: Iterable[Skill]) -> list[Skill]:

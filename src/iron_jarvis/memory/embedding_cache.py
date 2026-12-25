@@ -217,3 +217,113 @@ class EmbeddingStore:
         except Exception:
             pass  # caching is best-effort; the live vector is what matters
         return vec
+
+    def get_many(
+        self, texts: list[str], *, model: str, source: str = ""
+    ) -> list[list[float] | None]:
+        """Batch lookup for plain (content-hashed) texts in ONE SQL query per
+        400 misses. Returns a list aligned with *texts* (``None`` on miss)."""
+        if not texts:
+            return []
+        hashes = [text_hash(t) for t in texts]
+        out: list[list[float] | None] = [None] * len(texts)
+        missing_by_cid: dict[str, list[int]] = {}
+        for i, h in enumerate(hashes):
+            mem_key = (source, h, model)
+            cached = self._mem_get(mem_key, h)
+            if cached is not None:
+                out[i] = cached
+            else:
+                missing_by_cid.setdefault(h, []).append(i)
+        if not missing_by_cid:
+            return out
+        cids = list(missing_by_cid.keys())
+        with Session(self.engine) as db:
+            for start in range(0, len(cids), 400):
+                batch_cids = cids[start : start + 400]
+                rows = db.exec(
+                    select(EmbeddingRecord).where(
+                        EmbeddingRecord.source == source,
+                        EmbeddingRecord.model == model,
+                        EmbeddingRecord.chunk_id.in_(batch_cids),  # type: ignore[attr-defined]
+                    )
+                ).all()
+                for row in rows:
+                    if row.text_hash != row.chunk_id:
+                        continue
+                    try:
+                        vec = [float(x) for x in json.loads(row.vector_json)]
+                    except (ValueError, TypeError):
+                        continue
+                    self._mem_put((source, row.chunk_id, model), row.text_hash, vec)
+                    for idx in missing_by_cid.get(row.chunk_id, ()):
+                        out[idx] = list(vec)
+        return out
+
+    def put_many(
+        self,
+        texts: list[str],
+        vectors: list[list[float]],
+        *,
+        model: str,
+        source: str = "",
+    ) -> None:
+        """Batch upsert for plain (content-hashed) texts in one transaction."""
+        if not texts or len(texts) != len(vectors):
+            return
+        # Deduplicate by hash within the batch so UNIQUE(source, chunk_id, model)
+        # cannot collide inside a single transaction.
+        by_hash: dict[str, tuple[str, list[float]]] = {}
+        for t, v in zip(texts, vectors):
+            h = text_hash(t)
+            by_hash[h] = (t, v)
+        if not by_hash:
+            return
+        from sqlalchemy.exc import IntegrityError
+
+        cids = list(by_hash.keys())
+        try:
+            with Session(self.engine) as db:
+                existing: dict[str, EmbeddingRecord] = {}
+                for start in range(0, len(cids), 400):
+                    batch_cids = cids[start : start + 400]
+                    for row in db.exec(
+                        select(EmbeddingRecord).where(
+                            EmbeddingRecord.source == source,
+                            EmbeddingRecord.model == model,
+                            EmbeddingRecord.chunk_id.in_(batch_cids),  # type: ignore[attr-defined]
+                        )
+                    ).all():
+                        existing[row.chunk_id] = row
+                now = utcnow()
+                for h, (_t, vec) in by_hash.items():
+                    payload = json.dumps([float(x) for x in vec])
+                    row = existing.get(h)
+                    if row is None:
+                        row = EmbeddingRecord(
+                            source=source,
+                            chunk_id=h,
+                            model=model,
+                            text_hash=h,
+                            vector_json=payload,
+                            created_at=now,
+                        )
+                    else:
+                        row.text_hash = h
+                        row.vector_json = payload
+                        row.created_at = now
+                    db.add(row)
+                db.commit()
+                for h, (_t, vec) in by_hash.items():
+                    self._mem_put((source, h, model), h, vec)
+                prev_bucket = self._put_count // _PRUNE_EVERY
+                self._put_count += len(by_hash)
+                if self._put_count // _PRUNE_EVERY > prev_bucket:
+                    try:
+                        self._prune(db)
+                    except Exception:
+                        pass
+        except IntegrityError:
+            # Concurrent race on a batch insert: converge cleanly per item.
+            for _h, (t, vec) in by_hash.items():
+                self.put(t, vec, model=model, source=source)

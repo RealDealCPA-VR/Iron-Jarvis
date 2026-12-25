@@ -447,6 +447,105 @@ def _basic_snippet(text: str, tokens: Sequence[str]) -> str:
     return out
 
 
+def _pick_title_rowids(rows: Sequence[tuple[Any, ...]]) -> dict[str, int]:
+    """Choose the single rowid per non-empty ``thread_id`` that carries the
+    title in ``searchdoc_fts`` so a title-only match returns ONE hit per thread
+    instead of repeating every message in the thread.
+
+    Prefers the lowest ``seq >= 0`` row (typically ``seq == 0``), falling back
+    to the lowest ``n`` when only archived ``seq < 0`` rows exist.
+    """
+    best_live: dict[str, tuple[int, int]] = {}
+    best_any: dict[str, int] = {}
+    for r in rows:
+        n, tid, seq = r[0], str(r[1] or ""), int(r[2] or 0)
+        if not tid or n is None:
+            continue
+        n_int = int(n)
+        if tid not in best_any or n_int < best_any[tid]:
+            best_any[tid] = n_int
+        if seq >= 0:
+            cand = (seq, n_int)
+            prev = best_live.get(tid)
+            if prev is None or cand < prev:
+                best_live[tid] = cand
+    return {
+        tid: (best_live[tid][1] if tid in best_live else min_n)
+        for tid, min_n in best_any.items()
+    }
+
+
+def ensure_fts_schema(engine: Engine) -> bool:
+    """Create or migrate ``searchdoc_fts`` to the 2-column ``(text, title)``
+    FTS5 schema in one atomic transaction, repopulating from ``searchdocrecord``.
+
+    Intended to be called at startup (e.g. from ``core.db._ensure_fts`` /
+    ``init_db``), NEVER from :meth:`SearchIndex._probe` (which must stay
+    read-only in steady state per DECISION 4). Idempotent and never raises.
+    """
+    try:
+        with engine.connect() as conn:
+            exists = conn.execute(
+                sa_text(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :n"
+                ),
+                {"n": FTS_TABLE},
+            ).first()
+            if exists is not None:
+                cols = [
+                    r[1]
+                    for r in conn.exec_driver_sql(f"PRAGMA table_info({FTS_TABLE})").fetchall()
+                ]
+                if "title" in cols:
+                    return True
+    except Exception:  # noqa: BLE001
+        log.debug("ensure_fts_schema pre-check failed", exc_info=True)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(f"DROP TABLE IF EXISTS {FTS_TABLE}")
+            conn.exec_driver_sql(
+                f"CREATE VIRTUAL TABLE {FTS_TABLE} "
+                "USING fts5(text, title, tokenize='porter unicode61')"
+            )
+            has_docs = conn.execute(
+                sa_text(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :n"
+                ),
+                {"n": DOC_TABLE},
+            ).first()
+            if has_docs is not None:
+                rows = conn.execute(
+                    sa_text(
+                        f"SELECT n, thread_id, seq, text, title FROM {DOC_TABLE} ORDER BY n"
+                    )
+                ).all()
+                if rows:
+                    title_rows = _pick_title_rowids(rows)
+                    payload = [
+                        {
+                            "rowid": r[0],
+                            "text": r[3] or "",
+                            "title": (
+                                (r[4] or "")
+                                if (not r[1] or title_rows.get(r[1]) == r[0])
+                                else ""
+                            ),
+                        }
+                        for r in rows
+                    ]
+                    conn.execute(
+                        sa_text(
+                            f"INSERT INTO {FTS_TABLE}(rowid, text, title) "
+                            "VALUES (:rowid, :text, :title)"
+                        ),
+                        payload,
+                    )
+        return True
+    except Exception:  # noqa: BLE001 — no FTS5 build, degrade cleanly
+        log.warning("ensure_fts_schema failed; keeping existing search mode", exc_info=True)
+        return False
+
+
 class SearchIndex:
     """Ranked full-text search over Iron Jarvis' conversation history.
 
@@ -509,6 +608,7 @@ class SearchIndex:
         # behind the write lock.
         self._probe_lock = threading.Lock()
         self._available: bool | None = None
+        self._has_title_col: bool = False
 
     # ------------------------------------------------------------ capability -
     def available(self) -> bool:
@@ -541,6 +641,11 @@ class SearchIndex:
         try:
             with self.engine.connect() as conn:
                 conn.exec_driver_sql(self._PROBE_SQL).fetchall()
+                cols = [
+                    r[1]
+                    for r in conn.exec_driver_sql(f"PRAGMA table_info({FTS_TABLE})").fetchall()
+                ]
+            self._has_title_col = "title" in cols
             return True
         except Exception:  # noqa: BLE001 — table missing, or no FTS5 at all
             log.debug("FTS5 read probe failed; trying to create the table", exc_info=True)
@@ -548,13 +653,35 @@ class SearchIndex:
             with self.engine.begin() as conn:
                 conn.exec_driver_sql(
                     f"CREATE VIRTUAL TABLE IF NOT EXISTS {FTS_TABLE} "
-                    "USING fts5(text, tokenize='porter unicode61')"
+                    "USING fts5(text, title, tokenize='porter unicode61')"
                 )
                 conn.exec_driver_sql(self._PROBE_SQL).fetchall()
+                cols = [
+                    r[1]
+                    for r in conn.exec_driver_sql(f"PRAGMA table_info({FTS_TABLE})").fetchall()
+                ]
+            self._has_title_col = "title" in cols
             return True
         except Exception:  # noqa: BLE001 — no FTS5 here; degrade, never raise
             log.warning("FTS5 unavailable — history search degrades to LIKE", exc_info=True)
+            self._has_title_col = False
             return False
+
+    def ensure_schema(self) -> bool:
+        """Ensure ``searchdoc_fts`` has the 2-column ``(text, title)`` schema.
+
+        Safe to call at startup (e.g. from ``core.db.init_db`` / ``_ensure_fts``)
+        and NEVER called from :meth:`_probe` (which must stay read-only in
+        steady state per DECISION 4). Migrates an existing 1-column FTS5 table
+        atomically in one transaction and repopulates titles on the first live
+        doc of each thread. Returns True when FTS5 is ready with ``title``.
+        """
+        ok = ensure_fts_schema(self.engine)
+        with self._probe_lock:
+            self._available = None
+            self._has_title_col = False
+        self.available()
+        return ok and self._has_title_col
 
     @property
     def mode(self) -> str:
@@ -599,24 +726,61 @@ class SearchIndex:
                 return 0
             rows = self._docs_for_thread(thread_id, kind, title, project_id, entries, ref)
             with self._scope(db) as (session, owns):
-                # v1.499.3: a chat's OLDER messages (negative ``seq``, see
-                # :meth:`add_older`) are not part of the live array this call
-                # mirrors — they stay, and follow a rename or a project
-                # (un)tag so a filter never shows them under the old label.
-                self._replace(
-                    session,
-                    "thread_id = :tid AND seq >= 0",
-                    {"tid": thread_id},
-                    rows,
-                )
-                session.execute(
+                # MD-P2-3(a): incremental tail append — when existing live
+                # (seq >= 0) docs are an exact prefix of ``rows``, keep their
+                # rowids intact and only insert newly appended tail entries
+                # instead of deleting and re-indexing up to 200 rows on every
+                # chat autosave.
+                existing = session.execute(
                     sa_text(
-                        f"UPDATE {DOC_TABLE} SET title = :title, project_id = :pid "
-                        "WHERE thread_id = :tid AND seq < 0"
+                        f"SELECT n, kind, ref, title, project_id, seq, role, text "
+                        f"FROM {DOC_TABLE} WHERE thread_id = :tid AND seq >= 0 "
+                        "ORDER BY seq ASC, n ASC"
                     ),
-                    {"title": _clip(str(title or ""), 120), "pid": str(project_id or ""),
-                     "tid": thread_id},
+                    {"tid": thread_id},
+                ).all()
+                is_prefix = (
+                    bool(existing)
+                    and len(rows) >= len(existing)
+                    and all(
+                        (
+                            ex[1] == r.kind
+                            and ex[2] == r.ref
+                            and ex[3] == r.title
+                            and ex[4] == r.project_id
+                            and ex[5] == r.seq
+                            and ex[6] == r.role
+                            and ex[7] == r.text
+                        )
+                        for ex, r in zip(existing, rows)
+                    )
                 )
+                if is_prefix:
+                    tail = rows[len(existing):]
+                    if tail:
+                        session.add_all(tail)
+                        session.flush()
+                        if self.available():
+                            self._fts_insert(session, tail, carry_title=False)
+                else:
+                    # v1.499.3: a chat's OLDER messages (negative ``seq``, see
+                    # :meth:`add_older`) are not part of the live array this call
+                    # mirrors — they stay, and follow a rename or a project
+                    # (un)tag so a filter never shows them under the old label.
+                    self._replace(
+                        session,
+                        "thread_id = :tid AND seq >= 0",
+                        {"tid": thread_id},
+                        rows,
+                    )
+                    session.execute(
+                        sa_text(
+                            f"UPDATE {DOC_TABLE} SET title = :title, project_id = :pid "
+                            "WHERE thread_id = :tid AND seq < 0"
+                        ),
+                        {"title": _clip(str(title or ""), 120), "pid": str(project_id or ""),
+                         "tid": thread_id},
+                    )
                 if owns:
                     session.commit()
             return len(rows)
@@ -658,7 +822,7 @@ class SearchIndex:
                     thread_id, kind, title, project_id, tagged[at : at + MAX_ENTRIES], None,
                 )
             with self._scope(db) as (session, owns):
-                self._replace(session, "1 = 0", {}, rows)
+                self._replace(session, "1 = 0", {}, rows, carry_title=False)
                 if owns:
                     session.commit()
             return len(rows)
@@ -721,6 +885,7 @@ class SearchIndex:
                         "thread_id = :tid AND seq < 0 AND seq >= :lo AND seq <= :hi",
                         {"tid": thread_id, "lo": -(hi + 1), "hi": -(lo + 1)},
                         rows,
+                        carry_title=False,
                     )
                     session.commit()
                 written += len(rows)
@@ -847,14 +1012,33 @@ class SearchIndex:
             with self._scope(db) as (session, owns):
                 session.execute(sa_text(f"DELETE FROM {FTS_TABLE}"))
                 rows = session.execute(
-                    sa_text(f"SELECT n, text FROM {DOC_TABLE} ORDER BY n")
+                    sa_text(f"SELECT n, thread_id, seq, text, title FROM {DOC_TABLE} ORDER BY n")
                 ).all()
-                payload = [{"rowid": r[0], "text": r[1] or ""} for r in rows]
-                if payload:
-                    session.execute(
-                        sa_text(f"INSERT INTO {FTS_TABLE}(rowid, text) VALUES (:rowid, :text)"),
-                        payload,
-                    )
+                if self._has_title_col:
+                    title_rows = _pick_title_rowids(rows)
+                    payload = [
+                        {
+                            "rowid": r[0],
+                            "text": r[3] or "",
+                            "title": (r[4] or "") if (not r[1] or title_rows.get(r[1]) == r[0]) else "",
+                        }
+                        for r in rows
+                    ]
+                    if payload:
+                        session.execute(
+                            sa_text(
+                                f"INSERT INTO {FTS_TABLE}(rowid, text, title) "
+                                "VALUES (:rowid, :text, :title)"
+                            ),
+                            payload,
+                        )
+                else:
+                    payload = [{"rowid": r[0], "text": r[3] or ""} for r in rows]
+                    if payload:
+                        session.execute(
+                            sa_text(f"INSERT INTO {FTS_TABLE}(rowid, text) VALUES (:rowid, :text)"),
+                            payload,
+                        )
                 if owns:
                     session.commit()
             return len(payload)
@@ -1106,12 +1290,54 @@ class SearchIndex:
             log.exception("search drop failed (%s=%s)", clause, value)
             return 0
 
+    def _fts_insert(
+        self,
+        db: DBSession,
+        rows: list[SearchDocRecord],
+        *,
+        carry_title: bool = True,
+    ) -> None:
+        if not rows:
+            return
+        if self._has_title_col:
+            title_rowids: dict[str, int] = {}
+            if carry_title:
+                title_rowids = _pick_title_rowids(
+                    [(r.n, r.thread_id, r.seq, r.text, r.title) for r in rows]
+                )
+            payload = [
+                {
+                    "rowid": r.n,
+                    "text": r.text,
+                    "title": (
+                        (r.title or "")
+                        if carry_title and (not r.thread_id or title_rowids.get(r.thread_id) == r.n)
+                        else ""
+                    ),
+                }
+                for r in rows
+            ]
+            db.execute(
+                sa_text(
+                    f"INSERT INTO {FTS_TABLE}(rowid, text, title) "
+                    "VALUES (:rowid, :text, :title)"
+                ),
+                payload,
+            )
+        else:
+            db.execute(
+                sa_text(f"INSERT INTO {FTS_TABLE}(rowid, text) VALUES (:rowid, :text)"),
+                [{"rowid": r.n, "text": r.text} for r in rows],
+            )
+
     def _replace(
         self,
         db: DBSession,
         clause: str,
         params: dict[str, Any],
         rows: list[SearchDocRecord],
+        *,
+        carry_title: bool = True,
     ) -> int:
         """Delete the docs matching *clause*, then insert *rows* — mapped table
         and FTS shadow together, in ONE transaction.
@@ -1134,10 +1360,7 @@ class SearchIndex:
             db.add_all(rows)
             db.flush()  # assigns SearchDocRecord.n == the FTS rowid
             if self.available():
-                db.execute(
-                    sa_text(f"INSERT INTO {FTS_TABLE}(rowid, text) VALUES (:rowid, :text)"),
-                    [{"rowid": r.n, "text": r.text} for r in rows],
-                )
+                self._fts_insert(db, rows, carry_title=carry_title)
         return len(doomed)
 
     @staticmethod
@@ -1184,7 +1407,11 @@ class SearchIndex:
             words = _content_words(query)
             loose = _loose_expr(words)
             if loose:
-                found = self._match(loose, kinds, project_id, after, before, limit) or []
+                # MD-P0-8: overscan Tier-4 loose OR hits before _damp_widened's
+                # overlap filter so 1-term BM25 noise cannot crowd out valid
+                # multi-term hits, then trim back to ``limit``.
+                tier4_limit = min(MAX_LIMIT, max(limit * 4, 40))
+                found = self._match(loose, kinds, project_id, after, before, tier4_limit) or []
                 if found:
                     rows, widened_on = found, words
         rows = rows or []
@@ -1206,7 +1433,7 @@ class SearchIndex:
                     seq=int(row[7] or 0),
                 )
             )
-        return _damp_widened(hits, widened_on) if widened_on else hits
+        return _damp_widened(hits, widened_on)[:limit] if widened_on else hits
 
     def _match(
         self,
@@ -1225,9 +1452,10 @@ class SearchIndex:
         params: dict[str, Any] = {"q": expr, "lim": limit}
         binds = []
         self._filters(where, params, binds, kinds, project_id, after, before)
+        snip_col = -1 if self._has_title_col else 0
         sql = (
             "SELECT d.kind, d.ref, d.thread_id, d.title, d.role, d.at, d.project_id, "
-            f"d.seq, snippet({FTS_TABLE}, 0, '[', ']', '…', {SNIPPET_TOKENS}) AS snip, "
+            f"d.seq, snippet({FTS_TABLE}, {snip_col}, '[', ']', '…', {SNIPPET_TOKENS}) AS snip, "
             f"bm25({FTS_TABLE}) AS bm "
             f"FROM {FTS_TABLE} JOIN {DOC_TABLE} AS d ON d.n = {FTS_TABLE}.rowid "
             f"WHERE {' AND '.join(where)} "
@@ -1300,7 +1528,7 @@ class SearchIndex:
         params: dict[str, Any] = {"lim": scan}
         binds: list[Any] = []
         for i, tok in enumerate(tokens):
-            where.append(f"d.text LIKE :t{i} ESCAPE '\\'")
+            where.append(f"(d.text LIKE :t{i} ESCAPE '\\' OR d.title LIKE :t{i} ESCAPE '\\')")
             params[f"t{i}"] = f"%{_like_escape(tok)}%"
         self._filters(where, params, binds, kinds, project_id, after, before)
         sql = (
@@ -1313,29 +1541,43 @@ class SearchIndex:
             stmt = stmt.bindparams(*binds)
         with self.engine.connect() as conn:
             rows = list(conn.execute(stmt, params).all())
-        scored: list[tuple[float, Any]] = []
+        scored: list[tuple[float, Any, bool]] = []
+        seen_title_only_threads: set[str] = set()
         for row in rows:
+            title_txt = str(row[3] or "")
             body = str(row[8] or "")
-            low = body.lower()
+            body_low = body.lower()
+            text_has_all = all(tok in body_low for tok in tokens)
+            tid = str(row[2] or "")
+            if not text_has_all and tid:
+                # Match came from the thread's title: emit one hit per thread
+                # rather than repeating every message in that thread.
+                if tid in seen_title_only_threads:
+                    continue
+                seen_title_only_threads.add(tid)
+            low = f"{title_txt} {body}".lower()
             rel = 0.0
             for tok in tokens:
                 if re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", low):
                     rel += 1.0
                 elif tok in low:
                     rel += 0.5
-            scored.append((rel / len(tokens), row))
+            scored.append((rel / len(tokens), row, text_has_all))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         scored = scored[:limit]
-        scores = _normalize_scores([s for s, _ in scored])
+        scores = _normalize_scores([s for s, _, _ in scored])
         hits: list[SearchHit] = []
-        for (_, row), score in zip(scored, scores):
+        for (_, row, text_has_all), score in zip(scored, scores):
+            snip_src = str(row[8] or "")
+            if not text_has_all and str(row[3] or ""):
+                snip_src = f"{row[3]} — {snip_src}" if snip_src else str(row[3])
             hits.append(
                 SearchHit(
                     kind=str(row[0] or ""),
                     ref=str(row[1] or ""),
                     thread_id=str(row[2] or ""),
                     title=str(row[3] or ""),
-                    snippet=_clip(_basic_snippet(str(row[8] or ""), tokens)),
+                    snippet=_clip(_basic_snippet(snip_src, tokens)),
                     role=str(row[4] or ""),
                     at=_coerce_dt(row[5]),
                     project_id=str(row[6] or ""),

@@ -47,8 +47,11 @@ exactly what they were.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from functools import lru_cache
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -126,8 +129,55 @@ def _stem(word: str) -> str:
     return word
 
 
+@lru_cache(maxsize=2048)
+def _telling_frozen(text: str) -> "frozenset[str]":
+    return frozenset(_stem(w) for w in _words(text) if w not in _COMMON)
+
+
 def _telling(text: str) -> "set[str]":
-    return {_stem(w) for w in _words(text) if w not in _COMMON}
+    return set(_telling_frozen(text))
+
+
+#: Pure-data bounded LRU cache for per-offered-set tokenized parts & DF counts
+#: (MD-P1-7). Stores ONLY primitive strings/frozensets/dicts (zero ``Skill`` or
+#: ``SkillRegistry`` references) so it cannot leak objects or outlive a registry.
+_OFFER_DF_LOCK = threading.Lock()
+_OFFER_DF_CACHE: "OrderedDict[tuple[Any, ...], tuple[tuple[tuple[frozenset[str], frozenset[str]], ...], dict[str, int]]]" = OrderedDict()
+_OFFER_DF_MAX = 64
+
+
+def _tokenized_and_df(
+    skills: list[Any], generation: int
+) -> "tuple[tuple[tuple[frozenset[str], frozenset[str]], ...], dict[str, int]]":
+    meta = tuple(
+        (
+            str(s.name),
+            str(getattr(s, "description", "") or ""),
+            str(getattr(s, "when_to_use", "") or ""),
+        )
+        for s in skills
+    )
+    key = (generation, meta)
+    with _OFFER_DF_LOCK:
+        cached = _OFFER_DF_CACHE.get(key)
+        if cached is not None:
+            _OFFER_DF_CACHE.move_to_end(key)
+            return cached
+    tokens: list[tuple[frozenset[str], frozenset[str]]] = []
+    seen: dict[str, int] = {}
+    for s_name, s_desc, s_when in meta:
+        name = _telling_frozen(s_name.replace("-", " ").replace("_", " "))
+        body = _telling_frozen(f"{s_desc} {s_when}")
+        tokens.append((name, body))
+        for word in name | body:
+            seen[word] = seen.get(word, 0) + 1
+    result = (tuple(tokens), seen)
+    with _OFFER_DF_LOCK:
+        _OFFER_DF_CACHE[key] = result
+        _OFFER_DF_CACHE.move_to_end(key)
+        while len(_OFFER_DF_CACHE) > _OFFER_DF_MAX:
+            _OFFER_DF_CACHE.popitem(last=False)
+    return result
 
 
 def _norm(path: Any) -> str:
@@ -211,20 +261,12 @@ def fitting_skills(registry: Any, text: str, home: Any = None, k: int = OFFER_MA
         ]
         if not skills:
             return []
-        parts: list[tuple[Any, set[str], set[str]]] = []
-        seen: dict[str, int] = {}
-        for skill in skills:
-            name = _telling(str(skill.name).replace("-", " ").replace("_", " "))
-            body = _telling(
-                f"{getattr(skill, 'description', '')} {getattr(skill, 'when_to_use', '')}"
-            )
-            parts.append((skill, name, body))
-            for word in name | body:
-                seen[word] = seen.get(word, 0) + 1
+        gen = int(getattr(registry, "_generation", -1) or -1)
+        token_pairs, seen = _tokenized_and_df(skills, gen)
         # A word most skills here use tells them apart no better than "the".
         crowd = max(3, len(skills) // 3)
         scored: list[tuple[int, int, str, Any]] = []
-        for skill, name, body in parts:
+        for skill, (name, body) in zip(skills, token_pairs):
             name_hits = {w for w in said & name if seen.get(w, 0) <= crowd}
             body_hits = {w for w in (said & body) - name_hits if seen.get(w, 0) <= crowd}
             if not (name_hits or body_hits):

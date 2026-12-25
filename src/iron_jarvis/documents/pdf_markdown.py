@@ -33,11 +33,14 @@ Public surface:
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 from .readers import extract_text
 
 logger = logging.getLogger("iron_jarvis.documents.pdf_markdown")
+
+_MD_LOCAL = threading.local()
 
 #: Suffixes we route through markitdown for structure-preserving Markdown.
 #: PDF and HTML work with the installed ``markitdown[pdf]`` extra; the office
@@ -50,16 +53,21 @@ MARKITDOWN_SUFFIXES: frozenset[str] = frozenset(
 def _markitdown_convert(path: Path) -> str:
     """Convert ``path`` via markitdown, passing an explicit extension hint.
 
-    Raises whatever markitdown raises (missing optional dep, parse error) so
-    the callers can decide to fall back. Returns the Markdown text content.
+    Reuses one ``MarkItDown(enable_plugins=False)`` instance per thread so
+    repeated conversions avoid re-instantiating the converter registry while
+    remaining thread-safe. Raises whatever markitdown raises so the callers
+    can decide to fall back. Returns the Markdown text content.
     """
     from markitdown import MarkItDown, StreamInfo
 
     # Extension-only hint => type detection is by suffix, not the magika model.
     stream_info = StreamInfo(extension=path.suffix.lower())
-    result = MarkItDown(enable_plugins=False).convert(
-        str(path), stream_info=stream_info
-    )
+    md = getattr(_MD_LOCAL, "instance", None)
+    if md is None or getattr(_MD_LOCAL, "cls", None) is not MarkItDown:
+        md = MarkItDown(enable_plugins=False)
+        _MD_LOCAL.instance = md
+        _MD_LOCAL.cls = MarkItDown
+    result = md.convert(str(path), stream_info=stream_info)
     return result.text_content or ""
 
 

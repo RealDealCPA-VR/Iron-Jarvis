@@ -63,6 +63,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import func
 from sqlmodel import Field, SQLModel, select
 
 from ..core.db import session_scope
@@ -493,18 +494,30 @@ class MemoryProposalStore:
         }
         try:
             with session_scope(self.engine) as db:
-                rows = list(db.exec(select(MemoryProposalRecord)))
+                rows = list(
+                    db.exec(
+                        select(
+                            MemoryProposalRecord.status,
+                            MemoryProposalRecord.kind,
+                            func.count(),
+                        ).group_by(
+                            MemoryProposalRecord.status,
+                            MemoryProposalRecord.kind,
+                        )
+                    )
+                )
         except Exception:  # noqa: BLE001
             log.exception("memory-proposal stats failed")
             return empty
         out = dict(empty)
         by_kind: dict[str, int] = {}
-        for r in rows:
-            out["total"] += 1
-            if r.status in out:
-                out[r.status] += 1
-            if r.status == "pending":
-                by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+        for status, kind, cnt in rows:
+            n = int(cnt or 0)
+            out["total"] += n
+            if status in out:
+                out[status] += n
+            if status == "pending":
+                by_kind[kind] = by_kind.get(kind, 0) + n
         out["by_kind"] = by_kind
         return out
 
@@ -659,6 +672,9 @@ class MemoryProposalStore:
                 # notes were untouched while a rewrite and a deletion stood.
                 detail = f"could not remove “{victim.stem}”: {exc}"
                 if changed:
+                    from ..ltm.manager import bump_append_epoch
+
+                    bump_append_epoch()
                     detail += (
                         ". Part of this was already done: "
                         + "; ".join(changed)
@@ -700,6 +716,9 @@ class MemoryProposalStore:
                 ),
                 skipped=skipped,
             )
+        from ..ltm.manager import bump_append_epoch
+
+        bump_append_epoch()
         return ApplyResult(
             ok=True,
             detail="; ".join(changed + skipped),

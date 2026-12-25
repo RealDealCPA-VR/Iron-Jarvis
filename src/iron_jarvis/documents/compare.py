@@ -199,9 +199,17 @@ def _load_sheets(path: Path) -> dict[str, list[list[Any]]]:
                     break
                 rows.append(list(row[:MAX_COLS]))
             out[ws.title] = rows
-        return out
     finally:
         wb.close()
+    # Work out unsaved formula results (workbooks never opened in Excel have
+    # None cached values, which would produce false diffs against saved values).
+    from .excel_recalc import fill_rows, has_formulas
+
+    if any(c is None for rows in out.values() for r in rows for c in r) and has_formulas(path):
+        for title, rows in out.items():
+            if any(c is None for r in rows for c in r):
+                fill_rows(path, title, rows, first_row=1, first_col=1)
+    return out
 
 
 def _norm(v: Any) -> Any:

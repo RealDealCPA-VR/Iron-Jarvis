@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
+from collections import OrderedDict
 from typing import Any, Protocol, runtime_checkable
 
 from ..core._numpy import np  # one-thread BLAS (v1.333.0)
@@ -82,6 +84,9 @@ class MockEmbedder:
             vec /= norm
         return vec.tolist()
 
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed(t) for t in texts]
+
 
 #: Ollama hosts proven to lack the modern ``/api/embed`` endpoint (older
 #: Ollama releases before 0.2.x); remembered per process so we fall back to
@@ -116,13 +121,25 @@ class OllamaEmbedder:
         self.model = model
         self.timeout = timeout
         self._http = http  # injectable httpx.Client-like object
+        self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
         if self._http is None:
-            import httpx  # lazy: keep the import cost off the offline path
+            with self._client_lock:
+                if self._http is None:
+                    import httpx  # lazy: keep the import cost off the offline path
 
-            self._http = httpx.Client(timeout=self.timeout)
+                    self._http = httpx.Client(timeout=self.timeout)
         return self._http
+
+    def _check_egress(self) -> None:
+        from ..providers import egress as _egress
+
+        if _egress.current_scope().on and not _egress.private_host(self.base_url):
+            raise EmbedderError(
+                "this chat is local only and the embedding server is not on this"
+                " network, so nothing was sent to it"
+            )
 
     def embed(self, text: str) -> list[float]:
         # LOCAL ONLY (v1.332.0): an embedding request carries the text itself
@@ -132,13 +149,7 @@ class OllamaEmbedder:
         # EmbedderError, so every grounding caller takes its existing no-vector
         # path (lexical scoring, or that store answers nothing). A cached
         # vector (CachingEmbedder) still serves: it never leaves the PC.
-        from ..providers import egress as _egress
-
-        if _egress.current_scope().on and not _egress.private_host(self.base_url):
-            raise EmbedderError(
-                "this chat is local only and the embedding server is not on this"
-                " network, so nothing was sent to it"
-            )
+        self._check_egress()
         use_legacy = self.base_url in _LEGACY_OLLAMA_EMBED_HOSTS
         url = f"{self.base_url}/api/embeddings" if use_legacy else f"{self.base_url}/api/embed"
         body = {"model": self.model, "prompt": text} if use_legacy else {"model": self.model, "input": text}
@@ -183,6 +194,56 @@ class OllamaEmbedder:
         except (TypeError, ValueError) as exc:
             raise EmbedderError(f"ollama embeddings: non-numeric vector: {exc}") from exc
 
+    def embed_many(self, texts: list[str], *, batch_size: int = 32) -> list[list[float]]:
+        """Batch embed texts via Ollama's ``/api/embed`` (array ``input``) in
+        chunks of ``batch_size``, falling back to legacy ``/api/embeddings`` on
+        404/405. Enforces the same Local-only egress check before any POST."""
+        if not texts:
+            return []
+        if len(texts) == 1:
+            return [self.embed(texts[0])]
+        self._check_egress()
+        if self.base_url in _LEGACY_OLLAMA_EMBED_HOSTS:
+            return [self.embed(t) for t in texts]
+        out: list[list[float]] = []
+        step = max(1, int(batch_size))
+        for start in range(0, len(texts), step):
+            chunk = texts[start : start + step]
+            try:
+                resp = self._client().post(
+                    f"{self.base_url}/api/embed",
+                    json={"model": self.model, "input": chunk},
+                )
+            except Exception as exc:
+                raise EmbedderError(f"ollama embeddings request failed: {exc}") from exc
+            status = getattr(resp, "status_code", 0)
+            if status in (404, 405):
+                # Older Ollama without /api/embed: probe first item on legacy endpoint.
+                first_vec = self.embed(chunk[0])
+                out.append(first_vec)
+                for t in chunk[1:]:
+                    out.append(self.embed(t))
+                for t in texts[start + step :]:
+                    out.append(self.embed(t))
+                return out
+            if status != 200:
+                raise EmbedderError(f"ollama embeddings returned HTTP {status}")
+            try:
+                data = resp.json()
+            except Exception as exc:
+                raise EmbedderError(f"ollama embeddings: bad JSON: {exc}") from exc
+            vecs = data.get("embeddings")
+            if not isinstance(vecs, list) or len(vecs) != len(chunk):
+                raise EmbedderError("ollama embeddings: unexpected batch response")
+            for vec in vecs:
+                if not isinstance(vec, list) or not vec:
+                    raise EmbedderError("ollama embeddings: empty vector in batch")
+                try:
+                    out.append([float(x) for x in vec])
+                except (TypeError, ValueError) as exc:
+                    raise EmbedderError(f"ollama embeddings: non-numeric vector: {exc}") from exc
+        return out
+
 
 class OpenAICompatEmbedder:
     """A search model on a model server that is not Ollama (next leaps 16-a):
@@ -210,15 +271,20 @@ class OpenAICompatEmbedder:
         self.timeout = timeout
         self._headers = dict(headers or {})
         self._http = http
+        self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
         if self._http is None:
-            from ..core import http as _http
+            with self._client_lock:
+                if self._http is None:
+                    from ..core import http as _http
 
-            self._http = _http.client(timeout=self.timeout, follow_redirects=False, trust_env=False)
+                    self._http = _http.client(
+                        timeout=self.timeout, follow_redirects=False, trust_env=False
+                    )
         return self._http
 
-    def embed(self, text: str) -> list[float]:
+    def _check_egress(self) -> None:
         from ..providers import egress as _egress
 
         if _egress.current_scope().on and not _egress.private_host(self.base_url):
@@ -226,6 +292,9 @@ class OpenAICompatEmbedder:
                 "this chat is local only and the search model's server is not on this"
                 " network, so nothing was sent to it"
             )
+
+    def embed(self, text: str) -> list[float]:
+        self._check_egress()
         url = f"{self.base_url}/v1/embeddings"
         try:
             resp = self._client().post(
@@ -247,6 +316,47 @@ class OpenAICompatEmbedder:
             return [float(x) for x in vec]
         except (TypeError, ValueError) as exc:
             raise EmbedderError("the search model's server sent a vector that is not numbers") from exc
+
+    def embed_many(self, texts: list[str], *, batch_size: int = 32) -> list[list[float]]:
+        if not texts:
+            return []
+        if len(texts) == 1:
+            return [self.embed(texts[0])]
+        self._check_egress()
+        url = f"{self.base_url}/v1/embeddings"
+        out: list[list[float]] = []
+        step = max(1, int(batch_size))
+        for start in range(0, len(texts), step):
+            chunk = texts[start : start + step]
+            try:
+                resp = self._client().post(
+                    url, json={"model": self.model, "input": chunk}, headers=self._headers
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise EmbedderError(
+                    f"the search model's server did not answer: {type(exc).__name__}"
+                ) from exc
+            status = getattr(resp, "status_code", 0)
+            if status != 200:
+                raise EmbedderError(f"the search model's server answered HTTP {status}")
+            try:
+                rows = resp.json().get("data") or []
+            except Exception as exc:  # noqa: BLE001
+                raise EmbedderError("the search model's server sent an answer it could not read") from exc
+            if not isinstance(rows, list) or len(rows) != len(chunk):
+                raise EmbedderError("the search model's server sent an unexpected batch size")
+            rows = sorted(rows, key=lambda r: int(r.get("index", 0)))
+            for row in rows:
+                vec = row.get("embedding")
+                if not isinstance(vec, list) or not vec:
+                    raise EmbedderError("the search model's server sent no vector")
+                try:
+                    out.append([float(x) for x in vec])
+                except (TypeError, ValueError) as exc:
+                    raise EmbedderError(
+                        "the search model's server sent a vector that is not numbers"
+                    ) from exc
+        return out
 
 
 def _openai_root(base_url: str) -> str:
@@ -317,6 +427,21 @@ class SwitchableEmbedder:
     def embed(self, text: str) -> list[float]:
         return self.current().embed(text)
 
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        base = self.current()
+        em = getattr(base, "embed_many", None)
+        if callable(em):
+            return list(em(texts))
+        return [base.embed(t) for t in texts]
+
+    def embed_many_tagged(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        base = self.current()
+        model = str(getattr(base, "model", "") or "")
+        em = getattr(base, "embed_many", None)
+        if callable(em):
+            return [list(v) for v in em(texts)], model
+        return [list(base.embed(t)) for t in texts], model
+
 
 def embed_with_model(embedder: Any, text: str) -> tuple[list[float], str]:
     """``(vector, the model that made it)`` from ONE base (16-a). An embedder
@@ -333,6 +458,54 @@ def embed_with_model(embedder: Any, text: str) -> tuple[list[float], str]:
     return list(embedder.embed(text)), str(getattr(embedder, "model", "") or "")
 
 
+def embed_query_with_model(embedder: Any, text: str) -> tuple[list[float], str]:
+    """Embed a transient search QUERY via single-flight in-memory LRU when
+    supported (``persist=False`` — never pollutes durable ``EmbeddingRecord``),
+    falling back transparently to :func:`embed_with_model`."""
+    qt = getattr(embedder, "embed_query_tagged", None)
+    if callable(qt):
+        vec, model = qt(text)
+        return list(vec), str(model or "")
+    eq = getattr(embedder, "embed_query", None)
+    if callable(eq):
+        return list(eq(text)), str(getattr(embedder, "model", "") or "")
+    return embed_with_model(embedder, text)
+
+
+def embed_many_with_model(
+    embedder: Any, texts: list[str]
+) -> tuple[list[list[float]], str]:
+    """Batch-embed *texts* from ONE base, returning ``(vectors, model)``."""
+    if not texts:
+        return [], str(getattr(embedder, "model", "") or "")
+    emt = getattr(embedder, "embed_many_tagged", None)
+    if callable(emt):
+        vecs, model = emt(texts)
+        return [list(v) for v in vecs], str(model or "")
+    current = getattr(embedder, "current", None)
+    if callable(current):
+        base = current()
+        em = getattr(base, "embed_many", None)
+        vecs = list(em(texts)) if callable(em) else [base.embed(t) for t in texts]
+        return [list(v) for v in vecs], str(getattr(base, "model", "") or "")
+    em = getattr(embedder, "embed_many", None)
+    vecs = list(em(texts)) if callable(em) else [embedder.embed(t) for t in texts]
+    return [list(v) for v in vecs], str(getattr(embedder, "model", "") or "")
+
+
+#: Bounded per-instance query LRU size (never written to SQLite EmbeddingRecord).
+_QUERY_LRU_MAX = 256
+
+
+class _InFlightQuery:
+    __slots__ = ("event", "vec", "error")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.vec: tuple[float, ...] | None = None
+        self.error: BaseException | None = None
+
+
 class CachingEmbedder:
     """Wrap a base embedder with the persistent :class:`EmbeddingStore`.
 
@@ -345,6 +518,11 @@ class CachingEmbedder:
     reads the name and embeds through the SAME base, so the cache keeps two
     models' vectors apart even while a switch happens. An explicit ``model``
     still pins the name (a caller that wants one fixed identity).
+
+    ``embed_query`` / ``embed_query_tagged`` (``persist=False``): single-flight
+    instance-level LRU for transient search queries so parallel fan-out never
+    stampedes Ollama and conversational queries never pollute the durable
+    ``EmbeddingRecord`` table (leaving ``embed()`` durable for files/vaults).
     """
 
     def __init__(self, base: Embedder, engine: Any, *, model: str | None = None) -> None:
@@ -352,6 +530,11 @@ class CachingEmbedder:
         self.engine = engine
         self._model = model or ""
         self.store = EmbeddingStore(engine)
+        self._q_lock = threading.Lock()
+        self._q_cache: OrderedDict[tuple[str, str], tuple[float, ...]] = OrderedDict()
+        # In-flight coalescing is scoped by (model, text, local_only_on) so a
+        # LOCAL_ONLY refusal never poisons a concurrent non-local caller.
+        self._q_inflight: dict[tuple[str, str, bool], _InFlightQuery] = {}
 
     def _base_now(self) -> Embedder:
         current = getattr(self.base, "current", None)
@@ -377,6 +560,97 @@ class CachingEmbedder:
 
     def embed(self, text: str) -> list[float]:
         return self.embed_tagged(text)[0]
+
+    def embed_many_tagged(self, texts: list[str]) -> tuple[list[list[float]], str]:
+        base = self._base_now()
+        model = self._model or str(getattr(base, "model", "mock") or "mock")
+        if not texts:
+            return [], model
+        try:
+            hits = self.store.get_many(texts, model=model)
+        except Exception:
+            hits = [None] * len(texts)
+        miss_indices = [i for i, v in enumerate(hits) if v is None]
+        if miss_indices:
+            # Deduplicate identical missing texts before calling the embedder.
+            unique_texts: list[str] = []
+            text_to_pos: dict[str, int] = {}
+            for i in miss_indices:
+                t = texts[i]
+                if t not in text_to_pos:
+                    text_to_pos[t] = len(unique_texts)
+                    unique_texts.append(t)
+            em = getattr(base, "embed_many", None)
+            computed = (
+                list(em(unique_texts))
+                if callable(em)
+                else [base.embed(t) for t in unique_texts]
+            )
+            try:
+                self.store.put_many(unique_texts, computed, model=model)
+            except Exception:
+                pass
+            for i in miss_indices:
+                hits[i] = list(computed[text_to_pos[texts[i]]])
+        return [list(v) for v in hits], model  # type: ignore[arg-type]
+
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        return self.embed_many_tagged(texts)[0]
+
+    def embed_query_tagged(self, text: str) -> tuple[list[float], str]:
+        """Single-flight instance LRU for transient search queries (``persist=False``).
+
+        Never writes ephemeral queries to SQLite ``EmbeddingRecord``, preventing
+        durable file/doc/vault vectors from being evicted. Concurrent threads
+        asking for the same ``(model, text)`` coalesce onto ONE embedder call."""
+        base = self._base_now()
+        model = self._model or str(getattr(base, "model", "mock") or "mock")
+        from ..providers import egress as _egress
+
+        try:
+            local_only_on = bool(_egress.current_scope().on)
+        except Exception:  # noqa: BLE001
+            local_only_on = False
+        key = (model, text)
+        inflight_key = (model, text, local_only_on)
+        waiter: _InFlightQuery | None = None
+        leader: _InFlightQuery | None = None
+        with self._q_lock:
+            hit = self._q_cache.get(key)
+            if hit is not None:
+                self._q_cache.move_to_end(key)
+                return list(hit), model
+            waiter = self._q_inflight.get(inflight_key)
+            if waiter is None:
+                leader = _InFlightQuery()
+                self._q_inflight[inflight_key] = leader
+        if waiter is not None:
+            waiter.event.wait()
+            if waiter.error is not None:
+                raise waiter.error
+            return list(waiter.vec or ()), model
+        assert leader is not None
+        try:
+            vec = [float(x) for x in base.embed(text)]
+            frozen = tuple(vec)
+            leader.vec = frozen
+            with self._q_lock:
+                self._q_cache[key] = frozen
+                self._q_cache.move_to_end(key)
+                while len(self._q_cache) > _QUERY_LRU_MAX:
+                    self._q_cache.popitem(last=False)
+                self._q_inflight.pop(inflight_key, None)
+            leader.event.set()
+            return vec, model
+        except BaseException as exc:
+            leader.error = exc
+            with self._q_lock:
+                self._q_inflight.pop(inflight_key, None)
+            leader.event.set()
+            raise
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_query_tagged(text)[0]
 
 
 def _ollama_host_root(base_url: str) -> str:

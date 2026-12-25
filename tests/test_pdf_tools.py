@@ -140,9 +140,11 @@ async def test_arrange_writes_workspace_output_with_engine_counts(ws, fake_engin
     # engine's fixed report values, verbatim.
     assert res.data == {
         "path": "out/new.pdf",
+        "abs_path": str((ws / "out" / "new.pdf").resolve()),
         "pages": 7,
         "inputs": [{"path": str(src), "pages": 3}],
     }
+    assert str((ws / "out" / "new.pdf").resolve()) in res.output
     assert "7 page(s)" in res.output
     # The page spec and defaults reached the engine via the pinned API.
     sent = fake_engine.calls["arrange"]["inputs"]
@@ -265,12 +267,16 @@ async def test_split_outputs_and_engine_counts(ws, fake_engine):
     )
     assert res.ok, res.error
     # data {outputs:[{path, pages}]} — counts verbatim from the engine report.
+    p1 = str((ws / "parts" / "book-part01.pdf").resolve())
+    p2 = str((ws / "parts" / "book-part02.pdf").resolve())
     assert res.data == {
         "outputs": [
-            {"path": "parts/book-part01.pdf", "pages": 1},
-            {"path": "parts/book-part02.pdf", "pages": 2},
-        ]
+            {"path": "parts/book-part01.pdf", "abs_path": p1, "pages": 1},
+            {"path": "parts/book-part02.pdf", "abs_path": p2, "pages": 2},
+        ],
+        "abs_paths": [p1, p2],
     }
+    assert p1 in res.output and p2 in res.output
     assert fake_engine.calls["split"]["mode"] == {"every": 2}
     assert (ws / "parts" / "book-part01.pdf").is_file()
 
