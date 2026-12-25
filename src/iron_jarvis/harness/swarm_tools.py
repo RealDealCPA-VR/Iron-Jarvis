@@ -317,7 +317,7 @@ class SwarmReadTool(Tool):
                     return ToolResult(ok=False, error="`seqs` must contain integer sequence numbers.")
 
         msgs = swarm.board.read_messages(since=since, limit=limit, seqs=seqs)
-        if msgs:
+        if msgs and not getattr(ctx, "rehearsal_id", ""):
             swarm.board.mark_read(actor, msgs[-1]["seq"])
         return ToolResult(
             ok=True,

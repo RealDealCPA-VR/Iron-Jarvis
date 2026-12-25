@@ -69,7 +69,9 @@ REHEARSAL_HELPERS = frozenset({"delegate", "spawn_agent"})
 #: :data:`SIDE_DOORS` ``excel_show``), so the read still runs.
 #: ``ask_sender`` (next leaps 41-b) declares READONLY (it changes nothing
 #: here), yet it sends a question to another computer and waits for a person.
-REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender"})
+#: ``swarm_plan`` and ``swarm_post`` (v1.805.0) write the Swarm board to disk
+#: and wake workers / emit SSE, so a rehearsal holds them too.
+REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender", "swarm_plan", "swarm_post"})
 
 
 def _reads_only() -> frozenset[str]:
@@ -295,7 +297,7 @@ _CHANGES = frozenset({
     "pptx_edit",  # idea 32-c: a saved deck
 })
 _SENDS = frozenset({
-    "notify", "message_agent", "rest_call", "blackboard_post",
+    "notify", "message_agent", "rest_call", "blackboard_post", "swarm_post",
 })
 _COMMANDS = frozenset({
     "shell", "process_start", "process_write", "run_code", "code_run", "repl", "pane_send",

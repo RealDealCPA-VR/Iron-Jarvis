@@ -2159,8 +2159,37 @@ async def test_worker_spend_checks_refuse_git_config_write_and_peer_gone_words(t
     assert git_cfg.read_text(encoding="utf-8") == orig_git_cfg
     tool_msgs = [e["content"] for e in res.history_delta if e["role"] == "tool"]
     assert any("requires your direct approval" in m for m in tool_msgs)
+    # Check.words (rich human-readable reason, not bare "guarded" / fallback) surfaced:
+    assert any("git" in m.lower() for m in tool_msgs)
 
-    # 2. Gone paired-computer model reports peer_gone_words in seats_from_team and run_worker_step.
+    # 1b. An UNARMED call (e.g. read-only reviewer hallucinating write_file('.git/config'))
+    # MUST NOT run spend_checks_for and MUST receive ToolRegistry's canonical "not armed" refusal.
+    calls_n = 0
+    res_unarmed = await runner(
+        SW.WorkerStepRequest(
+            worker_name="rev-unarmed",
+            swarm_role="reviewer",
+            seat=seat,
+            workspace=repo,
+            worktree_branch="",
+            brief="Read-only review",
+            inbox=[{"seq": 2, "time": "10:00:01", "agent": "coordinator", "text": "@rev-unarmed check"}],
+            history=[],
+            step_index=1,
+            session_id="swarm-gg-rev",
+            board=board,
+            swarm=None,  # type: ignore[arg-type]
+            stream_lease=SimpleNamespace(slot_id=0),
+        )
+    )
+    assert res_unarmed.ok is True
+    assert git_cfg.read_text(encoding="utf-8") == orig_git_cfg
+    unarmed_msgs = [e["content"] for e in res_unarmed.history_delta if e["role"] == "tool"]
+    assert any("is not one of this agent's tools" in m for m in unarmed_msgs)
+    assert not any("requires your direct approval" in m for m in unarmed_msgs)
+
+    # 2. Gone paired-computer model reports peer_gone_words BEFORE Local-only check
+    # in BOTH seats_from_team(local_only=True) AND run_worker_step(local_only=True)!
     monkeypatch.setattr(_egress, "peer_gone_name", lambda prov, mgr=None: "desk" if prov == "peer-desk" else "")
     p.agents_registry.register(
         "deskbox",
@@ -2179,6 +2208,20 @@ async def test_worker_spend_checks_refuse_git_config_write_and_peer_gone_words(t
             local_only=True,
         )
 
+    runner_local_only = SR.make_worker_step_runner(
+        platform=p,
+        thread_id="t-gg",
+        turn_id="turn-gg",
+        parent_ctx=parent_ctx,
+        worker_tools=("read_file",),
+        overrides={},
+        armed_grant={"read_file"},
+        card_grants=set(),
+        approval_mode="ask_first",
+        low_trust_fn=lambda: False,
+        local_only=True,
+        stream_lane=True,
+    )
     gone_seat = SW.ModelSeat(
         seat_id="worker:deskbox",
         role_kind="worker",
@@ -2188,15 +2231,15 @@ async def test_worker_spend_checks_refuse_git_config_write_and_peer_gone_words(t
         endpoint_key="peer-desk:qwen3:32b",
         max_streams=1,
     )
-    res_gone = await runner(
+    res_gone = await runner_local_only(
         SW.WorkerStepRequest(
             worker_name="doer-gone",
             swarm_role="doer",
             seat=gone_seat,
             workspace=repo,
             worktree_branch="",
-            brief="Try gone peer",
-            inbox=[{"seq": 2, "time": "10:00:01", "agent": "coordinator", "text": "@doer-gone go"}],
+            brief="Try gone peer under local_only=True",
+            inbox=[{"seq": 3, "time": "10:00:02", "agent": "coordinator", "text": "@doer-gone go"}],
             history=[],
             step_index=1,
             session_id="swarm-gone",
@@ -2208,3 +2251,55 @@ async def test_worker_spend_checks_refuse_git_config_write_and_peer_gone_words(t
     assert res_gone.ok is False
     assert "desk" in res_gone.error.lower()
     assert "leaves this network" not in res_gone.error.lower()
+
+    # 3. Rehearsal gate holds swarm_plan & swarm_post, and swarm_read skips mark_read during rehearsal.
+    from iron_jarvis.tools import rehearsal as _reh
+    from iron_jarvis.tools.base import ToolContext
+
+    assert _reh.holds(p.registry.get("swarm_plan")) is True
+    assert _reh.holds(p.registry.get("swarm_post")) is True
+    assert _reh.holds(p.registry.get("swarm_read")) is False
+    assert _reh.holds(p.registry.get("swarm_wait")) is False
+
+    async def _noop_step(req):
+        return SW.WorkerStepResult(ok=True)
+
+    sw_reh = SW.SwarmSession(
+        home=p.config.home,
+        thread_id="t-reh",
+        turn_id="turn-reh",
+        workspace=repo,
+        team=T.SessionTeam(workers=("deskbox",), mode="swarm"),
+        seats=[seat],
+        run_worker_step=_noop_step,
+        stall_timeout_s=None,
+    )
+    sw_reh.post_as("coordinator", "Hello board")
+    mark_read_called = []
+    sw_reh.board.mark_read = lambda *a, **kw: mark_read_called.append((a, kw))  # type: ignore[method-assign]
+    stok = SW.set_swarm(sw_reh)
+    atok = SW.set_actor("coordinator")
+    try:
+        reh_ctx = ToolContext(
+            workspace=repo,
+            session_id="build:t-reh",
+            agent_run_id="run-reh",
+            config=p.config,
+            event_bus=p.event_bus,
+            engine=p.engine,
+            rehearsal_id="reh_test_1",
+        )
+        r_read = await p.registry.invoke(
+            "swarm_read",
+            {"since": 0},
+            reh_ctx,
+            p.permissions,
+            allowed_names={"swarm_read"},
+        )
+        assert r_read.ok is True
+        assert "Hello board" in r_read.output
+        assert mark_read_called == []
+    finally:
+        SW.reset_actor(atok)
+        SW.reset_swarm(stok)
+        await sw_reh.close()

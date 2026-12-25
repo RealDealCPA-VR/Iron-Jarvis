@@ -683,21 +683,25 @@ async def _worker_own_check_refusal(
     tool_name: str,
     args: dict[str, Any],
     ctx: Any,
+    *,
+    allowed_names: set[str] | None = None,
 ) -> str:
     """Honour a tool's own ``spend_check`` and the guard for writes into
     Git's (``.git/``) and Iron Jarvis's own files before a headless Swarm
-    worker invokes it: any call whose own check asks is refused."""
+    worker invokes it: any armed call whose own check asks is refused.
+    Unarmed calls are skipped here so ``spend_checks_for`` never quotes them
+    and ``ToolRegistry.invoke`` records their canonical ``not armed`` refusal."""
     from types import SimpleNamespace
 
     from ..tools.base import spend_checks_for
 
     call = SimpleNamespace(name=tool_name, arguments=args)
-    checks = await spend_checks_for(platform.registry, [call], ctx)
+    checks = await spend_checks_for(platform.registry, [call], ctx, allowed_names)
     check = checks.get(id(call))
     if check is None or not getattr(check, "ask", False):
         return ""
     reason = str(
-        getattr(check, "reason", "") or getattr(check, "question", "") or "needs your approval"
+        getattr(check, "words", "") or getattr(check, "reason", "") or "needs your approval"
     ).strip()
     return f"`{tool_name}` requires your direct approval ({reason}) — not run by a Swarm worker."
 
@@ -1008,13 +1012,14 @@ def make_worker_step_runner(
                             and _egress.reaches_outside(t_obj, platform.registry)
                         )
 
-                        # Honour each tool's own spend_check + Git/Iron Jarvis
+                        # Honour each armed tool's own spend_check + Git/Iron Jarvis
                         # protected-file guard before invoking headless.
                         own_refusal = await _worker_own_check_refusal(
                             platform,
                             tc.name,
                             tc.arguments or {},
                             worker_ctx,
+                            allowed_names=allowed_set,
                         )
                         if own_refusal:
                             deny_kw["deny_reason"] = own_refusal
