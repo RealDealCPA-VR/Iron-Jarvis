@@ -289,6 +289,15 @@ def default_permissions() -> dict[str, str]:
         # v1.606.0: a worker's short note for the rest of its team; kept in
         # memory for the reply, calls no model (harness/team_talk).
         "tell_team": "allow",
+        # v1.805.0 (Native Swarm): armed ONLY when team.mode == "swarm";
+        # each worker's own writes/commands still pass the session's approvals.
+        "swarm_plan": "allow",
+        "swarm_spawn": "allow",
+        "swarm_post": "allow",
+        "swarm_read": "allow",
+        "swarm_wait": "allow",
+        "swarm_merge": "allow",
+        "swarm_retire": "allow",
         # Agents authoring their own reusable tools. Listing is read-only; creating
         # or deleting a tool (it runs commands) asks for approval like create_agent.
         # Each created tool runs under "custom:<name>", which defaults to ASK.

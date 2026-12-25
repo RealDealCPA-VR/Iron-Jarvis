@@ -1088,6 +1088,34 @@
       "ok": "listed the waiting suggestions",
       "failed": "tried a suggestion list and it failed"
     },
+    "swarm_merge": {
+      "ok": "merged a swarm worker's changes",
+      "failed": "tried a swarm merge and it failed"
+    },
+    "swarm_plan": {
+      "ok": "updated the swarm plan",
+      "failed": "tried a swarm plan update and it failed"
+    },
+    "swarm_post": {
+      "ok": "posted a message on the swarm board",
+      "failed": "tried a swarm board message and it failed"
+    },
+    "swarm_read": {
+      "ok": "read the swarm board",
+      "failed": "tried a swarm board read and it failed"
+    },
+    "swarm_retire": {
+      "ok": "stopped a swarm worker",
+      "failed": "tried a swarm worker stop and it failed"
+    },
+    "swarm_spawn": {
+      "ok": "started a swarm worker",
+      "failed": "tried a swarm worker start and it failed"
+    },
+    "swarm_wait": {
+      "ok": "waited for the swarm board",
+      "failed": "tried a swarm board wait and it failed"
+    },
     "symbol_info": {
       "ok": "looked up a symbol in code",
       "failed": "tried a symbol lookup and it failed"

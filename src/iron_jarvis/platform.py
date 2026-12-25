@@ -2237,6 +2237,12 @@ def build_platform(
     platform.registry.register(TellTeamTool())
     platform.permissions._base.setdefault(TELL_TEAM, "allow")
     platform.config.permissions.setdefault(TELL_TEAM, "allow")
+    # Native Swarm (v1.805.0): registered via ToolRegistry.register_swarm_tools(),
+    # armed ONLY in Chat › Code turns when team.mode == "swarm" (never in plain
+    # chat, Solo, or Standard Team turns).
+    for _swarm_tool_name in platform.registry.register_swarm_tools():
+        platform.permissions._base.setdefault(_swarm_tool_name, "allow")
+        platform.config.permissions.setdefault(_swarm_tool_name, "allow")
     # Declared beside the registration exactly as the worklist keys are below,
     # and for the identical fail-closed reason: the permission engine resolves
     # an unknown key to "ask", and a headless "ask" (no resolver) is a DENY, so

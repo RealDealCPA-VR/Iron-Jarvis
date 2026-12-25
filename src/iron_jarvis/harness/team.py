@@ -60,7 +60,7 @@ import json
 import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +93,33 @@ STATE_READY, STATE_BUSY, STATE_LIMIT, STATE_UNAVAILABLE, STATE_UNKNOWN = (
     "ready", "busy", "limit", "unavailable", "unknown",
 )
 
+#: Team orchestration modes (v1.805.0 Native Swarm).
+#: ``"standard"`` is omitted on disk and in views for 100% legacy compatibility;
+#: ``"swarm"`` enables the persistent multi-worker Swarm board and tools.
+MODE_STANDARD: Literal["standard"] = "standard"
+MODE_SWARM: Literal["swarm"] = "swarm"
+TEAM_MODES: tuple[str, ...] = (MODE_STANDARD, MODE_SWARM)
+TeamMode = Literal["standard", "swarm"]
+
+
+def _clean_mode(raw: Any) -> TeamMode:
+    if isinstance(raw, str) and raw.strip().lower() == MODE_SWARM:
+        return MODE_SWARM
+    return MODE_STANDARD
+
+
+def _validate_mode(raw: Any) -> TeamMode:
+    if raw is None:
+        return MODE_STANDARD
+    if not isinstance(raw, str):
+        raise TeamRefused("A team's mode must be 'standard' or 'swarm'.")
+    val = raw.strip().lower()
+    if not val or val == MODE_STANDARD:
+        return MODE_STANDARD
+    if val == MODE_SWARM:
+        return MODE_SWARM
+    raise TeamRefused(f"Unknown team mode '{raw.strip()[:40]}'. Choose 'standard' or 'swarm'.")
+
 
 # --------------------------------------------------------------------------- #
 # the stored record
@@ -124,7 +151,10 @@ def clean_record(raw: Any) -> "dict[str, Any] | None":
     reviewer = _name(raw.get("reviewer"))
     if reviewer.casefold() in seen:
         reviewer = ""
-    return {"workers": workers, "reviewer": reviewer}
+    out: dict[str, Any] = {"workers": workers, "reviewer": reviewer}
+    if _clean_mode(raw.get("mode")) == MODE_SWARM:
+        out["mode"] = MODE_SWARM
+    return out
 
 
 class TeamRefused(ValueError):
@@ -166,6 +196,7 @@ def validate(platform: Any, raw: Any, *, pending: "frozenset[str]" = frozenset()
         return None
     if not isinstance(raw, dict):
         raise TeamRefused("A team is a list of workers and, optionally, a reviewer.")
+    mode = _validate_mode(raw.get("mode"))
     items = raw.get("workers")
     if items is None:
         items = []
@@ -205,7 +236,10 @@ def validate(platform: Any, raw: Any, *, pending: "frozenset[str]" = frozenset()
             raise TeamRefused(f"There is no member of your model team named {reviewer}.")
         if rec is not None and REVIEWER_ROLE not in MT.roles_of(rec):
             raise TeamRefused(f"{reviewer} cannot be the reviewer: it does not hold the Reviewing a change role.")
-    return {"workers": workers, "reviewer": reviewer}
+    out: dict[str, Any] = {"workers": workers, "reviewer": reviewer}
+    if mode == MODE_SWARM:
+        out["mode"] = MODE_SWARM
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -219,13 +253,19 @@ class SessionTeam:
 
     workers: tuple[str, ...]
     reviewer: str = ""
+    mode: TeamMode = MODE_STANDARD
+
+    @property
+    def is_swarm(self) -> bool:
+        return self.mode == MODE_SWARM
 
     @classmethod
     def of(cls, record: "dict[str, Any] | None") -> "SessionTeam | None":
         clean = clean_record(record)
         if clean is None:
             return None
-        return cls(workers=tuple(clean["workers"]), reviewer=str(clean.get("reviewer") or ""))
+        mode: TeamMode = MODE_SWARM if clean.get("mode") == MODE_SWARM else MODE_STANDARD
+        return cls(workers=tuple(clean["workers"]), reviewer=str(clean.get("reviewer") or ""), mode=mode)
 
     def members(self) -> list[str]:
         return [*self.workers, *([self.reviewer] if self.reviewer else [])]
@@ -320,7 +360,7 @@ def resolve(platform: Any, team: "SessionTeam | None") -> "SessionTeam | None":
             rec = _record(platform, reviewer)
             if rec is None or REVIEWER_ROLE not in MT.roles_of(rec):
                 reviewer = ""
-        return SessionTeam(workers=workers, reviewer=reviewer)
+        return SessionTeam(workers=workers, reviewer=reviewer, mode=team.mode)
     except Exception:  # noqa: BLE001 — unreadable: solo, never a half lock
         log.debug("coding-session team could not be read", exc_info=True)
         return None
@@ -332,8 +372,14 @@ def resolve(platform: Any, team: "SessionTeam | None") -> "SessionTeam | None":
 
 #: The helper doors the lead KEEPS (the registry counts ``delegate`` /
 #: ``spawn_agent`` as mutating — a hand-off can write — but they are exactly
-#: how the lead gets the work done).
-LEAD_KEEPS: frozenset[str] = frozenset({"delegate", "spawn_agent", "list_agents"})
+#: how the lead gets the work done). Swarm lead tools are kept here too so a
+#: Swarm lead retains them when ``mode == "swarm"`` (they are never armed in
+#: standard or solo sessions).
+LEAD_KEEPS: frozenset[str] = frozenset({
+    "delegate", "spawn_agent", "list_agents",
+    "swarm_plan", "swarm_spawn", "swarm_post", "swarm_read", "swarm_wait",
+    "swarm_merge", "swarm_retire",
+})
 #: Beside the registry's mutating tools and the chat's file-changing ones:
 #: what stops a program, acts on a page or types into a terminal.
 _LEAD_ALSO_LOCKED: frozenset[str] = frozenset({
@@ -676,13 +722,16 @@ class TeamTurn:
 
     def record(self) -> dict[str, Any]:
         """The turn record's ``team`` (the contract's shape)."""
-        return {
+        out: dict[str, Any] = {
             "lead": self.lead_label,
             "workers": list(self.worker_labels),
             "reviewer": self.reviewer_label,
             "pieces": int(self.pieces),
             "lead_did": [dict(e) for e in self.lead_did],
         }
+        if self.team.is_swarm:
+            out["mode"] = MODE_SWARM
+        return out
 
 
 def label_of(platform: Any, provider: str, model: str) -> str:
@@ -738,13 +787,16 @@ def saved_record(raw: Any) -> "dict[str, Any] | None":
         if isinstance(e, dict) and isinstance(e.get("reason"), str) and e["reason"].strip():
             did.append({"reason": " ".join(e["reason"].split())[:REASON_CHARS]})
     reviewer = raw.get("reviewer")
-    return {
+    out: dict[str, Any] = {
         "lead": " ".join(lead.split())[:120],
         "workers": [" ".join(str(w).split())[:120] for w in workers if isinstance(w, str)][:MAX_WORKERS],
         "reviewer": " ".join(reviewer.split())[:120] if isinstance(reviewer, str) else "",
         "pieces": int(pieces) if isinstance(pieces, int) and not isinstance(pieces, bool) and pieces >= 0 else 0,
         "lead_did": did[:MAX_LEAD_DID],
     }
+    if _clean_mode(raw.get("mode")) == MODE_SWARM:
+        out["mode"] = MODE_SWARM
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -820,20 +872,26 @@ def session_view(platform: Any, setup: Any) -> "dict[str, Any] | None":
 
         prov, mod = _harness_model(platform, str(setup.get("provider") or ""), str(setup.get("model") or ""))
         with cached_verdicts(), never_probe():
-            return {
+            out: dict[str, Any] = {
                 "lead": {"provider": prov, "model": mod, "label": label_of(platform, prov, mod)},
                 "workers": [_member_view(platform, w) for w in team.workers],
                 "reviewer": _member_view(platform, team.reviewer) if team.reviewer else None,
             }
+            if team.is_swarm:
+                out["mode"] = MODE_SWARM
+            return out
     except Exception:  # noqa: BLE001 — the names alone, never a broken view
         log.debug("team view failed", exc_info=True)
-        return {
+        out = {
             "lead": {"provider": "", "model": "", "label": ""},
             "workers": [{"name": w, "provider": "", "model": "", "label": w, "state": STATE_UNKNOWN}
                         for w in team.workers],
             "reviewer": ({"name": team.reviewer, "provider": "", "model": "", "label": team.reviewer,
                           "state": STATE_UNKNOWN} if team.reviewer else None),
         }
+        if team.is_swarm:
+            out["mode"] = MODE_SWARM
+        return out
 
 
 # --------------------------------------------------------------------------- #
@@ -986,9 +1044,10 @@ def member_from_model(platform: Any, catalog: list[dict[str, Any]], *, provider:
 
 
 __all__ = [
-    "FROM_MODEL_ROLES", "LEAD_KEEPS", "MAX_WORKERS", "OFF_TEAM", "REVIEWER_ROLE", "SESSION_TEAM",
-    "SETUP_KEY", "SessionTeam", "TEAM_BRIEF_HEADER", "TEAM_WORDS", "TeamRefused", "TeamTurn",
-    "UNLOCK_NOTE", "WORKER_ROLE", "WORKER_ROLES", "WORKER_RULES",
+    "FROM_MODEL_ROLES", "LEAD_KEEPS", "MAX_WORKERS", "MODE_STANDARD", "MODE_SWARM", "OFF_TEAM",
+    "REVIEWER_ROLE", "SESSION_TEAM", "SETUP_KEY", "SessionTeam", "TEAM_BRIEF_HEADER", "TEAM_MODES",
+    "TEAM_WORDS", "TeamMode", "TeamRefused", "TeamTurn", "UNLOCK_NOTE", "WORKER_ROLE",
+    "WORKER_ROLES", "WORKER_RULES",
     "brief", "clean_record", "current", "folder_team", "from_setup", "lead_locked", "lead_reason",
     "lead_tools", "member_from_model", "member_state", "reset_team", "resolve", "saved_record",
     "session_view", "set_folder_team", "set_team", "tool_sentence", "turn_for", "validate",
