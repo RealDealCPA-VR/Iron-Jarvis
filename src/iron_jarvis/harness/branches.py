@@ -2317,18 +2317,647 @@ def proof_copy(main: str, sha: str, name: str) -> Path:
     return path
 
 
+# --------------------------------------------------------------------------- #
+# Native Swarm (v1.805.0): per-worker isolated sub-worktrees
+# --------------------------------------------------------------------------- #
+
+#: Branch prefix for temporary parallel Swarm worker worktrees.
+#: Cleanup helpers ONLY delete branches matching :data:`_SWARM_BRANCH_RX` and
+#: NEVER touch user branches.
+SWARM_BRANCH_PREFIX = "ij/swarm/"
+_SWARM_SLUG_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_SWARM_BRANCH_RX = re.compile(r"^ij/swarm/([a-z0-9][a-z0-9_-]{0,47})/([a-z0-9][a-z0-9_-]{0,47})$")
+_WIN_RESERVED_NAMES: frozenset[str] = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+
+
+@dataclass(frozen=True)
+class WorkerWorktree:
+    """One temporary isolated git worktree owned by a Swarm author worker."""
+
+    worker: str
+    path: Path
+    branch: str
+    base_branch: str
+    base_commit: str
+
+
+def _validate_swarm_slug(raw: Any, *, label: str) -> str:
+    """Validate a strict lowercase slug (``[a-z0-9][a-z0-9_-]{0,47}``) that can
+    never escape ``<repo>.ij-worktrees``, collide with Windows reserved device
+    names, or inject git ref/path traversal."""
+    text = str(raw or "").strip()
+    if label == "session id" and text.startswith("build:"):
+        text = text[len("build:"):]
+    low = text.lower()
+    if (
+        not low
+        or low in _WIN_RESERVED_NAMES
+        or "/" in low
+        or "\\" in low
+        or ".." in low
+        or "\x00" in low
+        or _SWARM_SLUG_RX.fullmatch(low) is None
+    ):
+        raise GitRefused(
+            f"Invalid {label} '{str(raw or '')[:40]}': use lowercase letters, digits, hyphens, or underscores.",
+            400,
+        )
+    return low
+
+
+def _is_valid_swarm_branch(branch: Any) -> bool:
+    """True only when *branch* matches ``^ij/swarm/<slug>/<slug>$`` with safe non-reserved slugs."""
+    if not isinstance(branch, str):
+        return False
+    m = _SWARM_BRANCH_RX.fullmatch(branch)
+    if m is None:
+        return False
+    return m.group(1) not in _WIN_RESERVED_NAMES and m.group(2) not in _WIN_RESERVED_NAMES
+
+
+def _is_swarm_worktree_path(wt_path: Path, wt_root: Path) -> bool:
+    """True only when *wt_path* sits strictly at ``<wt_root>/<session>/<worker>``
+    where ``wt_root`` ends with :data:`WORKTREES_SUFFIX`, neither ``wt_path``
+    nor its parent is a link/junction, and its parent is NOT itself a git
+    worktree (preventing a subdir inside a regular Build session worktree from
+    ever matching)."""
+    try:
+        if wt_path.is_symlink() or os.path.isjunction(wt_path):
+            return False
+        if wt_path.parent.is_symlink() or os.path.isjunction(wt_path.parent):
+            return False
+        if (wt_path.parent / ".git").exists():
+            return False
+        resolved_root = wt_root.resolve()
+        resolved_wt = wt_path.resolve()
+        if not resolved_root.name.endswith(WORKTREES_SUFFIX):
+            return False
+        if not resolved_wt.is_relative_to(resolved_root):
+            return False
+        rel = resolved_wt.relative_to(resolved_root)
+        return (
+            len(rel.parts) == 2
+            and all(
+                _SWARM_SLUG_RX.fullmatch(p) is not None and p not in _WIN_RESERVED_NAMES
+                for p in rel.parts
+            )
+        )
+    except OSError:
+        return False
+
+
+def create_worker_worktree(
+    session_folder: Path,
+    worker_name: str,
+    *,
+    session_id: str = "",
+) -> WorkerWorktree:
+    """Create an isolated sub-worktree for one parallel Swarm worker.
+
+    Creates ``<repo-parent>/<repo>.ij-worktrees/<session-slug>/<worker-slug>``
+    on branch ``ij/swarm/<session-slug>/<worker-slug>`` branched off
+    ``session_folder``'s current HEAD. Validates safe slug characters and
+    strictly enforces containment inside :data:`WORKTREES_SUFFIX`.
+
+    BLOCKING: callers on the event loop MUST run via ``asyncio.to_thread``.
+    """
+    folder = Path(session_folder)
+    if not git_path():
+        raise GitRefused(NO_GIT, 400)
+    if not folder.is_dir():
+        raise GitRefused(NOT_A_REPO, 400)
+    top = _g(["rev-parse", "--show-toplevel"], folder, reads=True)
+    if not top.ok or not top.out.strip():
+        raise GitRefused(NOT_A_REPO, 400)
+    root = _norm(top.out.strip())
+    sup = _g(["rev-parse", "--show-superproject-working-tree"], root, reads=True)
+    if sup.ok and sup.out.strip():
+        raise GitRefused(SUBMODULE, 400)
+    main, bare = _main_checkout(root)
+    if bare and _norm(main) == root:
+        raise GitRefused(BARE_REPO, 400)
+    wt_root_str = worktrees_dir_for(main)
+    if not wt_root_str:
+        raise GitRefused(DRIVE_ROOT, 400)
+    wt_root = Path(wt_root_str)
+
+    worker_slug = _validate_swarm_slug(worker_name, label="worker name")
+    session_slug = (
+        _validate_swarm_slug(session_id, label="session id")
+        if str(session_id or "").strip()
+        else f"swarm-{secrets.token_hex(3)}"
+    )
+
+    base_commit = _ref_sha(folder, "HEAD")
+    if not base_commit:
+        raise GitRefused(NO_COMMITS, 400)
+    head_sym = _g(["symbolic-ref", "--short", "-q", "HEAD"], folder, reads=True)
+    base_branch = head_sym.out.strip() if head_sym.ok else ""
+
+    branch = f"{SWARM_BRANCH_PREFIX}{session_slug}/{worker_slug}"
+    session_dir = wt_root / session_slug
+    if (session_dir / ".git").exists():
+        raise GitRefused(f"Session worktree folder '{session_slug}' collides with an existing git worktree.", 409)
+    wt_path = session_dir / worker_slug
+    if not _is_swarm_worktree_path(wt_path, wt_root):
+        raise GitRefused("Worker folder path is outside the session worktrees directory.", 400)
+
+    if wt_path.exists() or _g(["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], main, reads=True).ok:
+        raise GitRefused(f"Worker copy for '{worker_slug}' already exists on branch {branch}.", 409)
+
+    try:
+        session_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise GitRefused(
+            f"Could not create worker folder beside the repository ({session_dir}).",
+            400,
+            _masked(str(exc)),
+        ) from None
+
+    got = _g([*_guarded(), "worktree", "add", "-b", branch, str(wt_path), base_commit], main, timeout=START_S)
+    if not got.ok or not (wt_path / ".git").is_file():
+        _undo_start(main, wt_path, branch, base_commit)
+        with contextlib.suppress(OSError):
+            session_dir.rmdir()
+        raise GitRefused(
+            f"Git could not create the worker copy for '{worker_slug}'.",
+            409,
+            _masked(got.err or got.out),
+        )
+    return WorkerWorktree(
+        worker=worker_slug,
+        path=wt_path,
+        branch=branch,
+        base_branch=base_branch,
+        base_commit=base_commit,
+    )
+
+
+def _merge_conflicts(cwd: Path) -> list[str]:
+    """Read conflicted paths while a failed merge is still active (before abort)."""
+    seen: list[str] = []
+    got = _g(["diff", "--name-only", "--diff-filter=U"], cwd, reads=True)
+    if got.ok:
+        for ln in got.out.splitlines():
+            p = ln.strip()
+            if p and p not in seen:
+                seen.append(p)
+    if not seen:
+        porc = _g(["status", "--porcelain"], cwd, reads=True)
+        if porc.ok:
+            for ln in porc.out.splitlines():
+                if len(ln) >= 4 and ln[:2] in ("UU", "AA", "DD", "AU", "UA", "DU", "UD"):
+                    p = ln[3:].strip()
+                    if p and p not in seen:
+                        seen.append(p)
+    return seen
+
+
+def _screen_branch_commits(wt_path: Path, base_sha: str, head_sha: str) -> list[dict[str, str]]:
+    """Screen EVERY change introduced by ``head_sha`` ahead of ``merge-base(base_sha, head_sha)``
+    reading committed blobs directly from git (so a worker that ran ``git add && git commit``
+    manually with ``.env``, ``*.pem``, ``*.key``, ``secrets.*``, or secret-shaped literals
+    can NEVER bypass secret screening). Fail-closed on read errors. BLOCKING."""
+    from .night_commit import (
+        DEPENDENCY,
+        LARGE,
+        MAX_COMMIT_FILE_BYTES,
+        SECRET,
+        _heavy,
+        _old_blobs,
+        _text,
+        parse_diff_raw,
+        secret_name,
+        secrets_in,
+    )
+
+    mb_res = _g(["merge-base", base_sha, head_sha], wt_path, reads=True)
+    mb = mb_res.out.strip() if (mb_res.ok and mb_res.out.strip()) else base_sha
+    diff_res = _g(
+        ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=dirty", mb, head_sha],
+        wt_path,
+        reads=True,
+    )
+    if not diff_res.ok:
+        raise GitRefused("Could not inspect commits on the worker branch before merging.", 409)
+    entries = parse_diff_raw(diff_res.out)
+    left: dict[str, str] = {}
+    to_inspect: list[tuple[str, str]] = []
+    for status, mode, rel in entries:
+        if status == "D":
+            continue
+        if secret_name(rel):
+            left[rel] = SECRET
+            continue
+        if status == "A" and _heavy(rel, wt_path):
+            left[rel] = DEPENDENCY
+            continue
+        if mode in ("120000", "160000"):
+            continue
+        to_inspect.append((status, rel))
+
+    if to_inspect:
+        new_blobs = _old_blobs(wt_path, [rel for _st, rel in to_inspect], head_sha)
+        old_blobs = _old_blobs(wt_path, [rel for st, rel in to_inspect if st != "A"], mb)
+        for status, rel in to_inspect:
+            data = new_blobs.get(rel)
+            if data is None:
+                continue
+            if len(data) > MAX_COMMIT_FILE_BYTES:
+                left[rel] = LARGE
+                continue
+            text = _text(data)
+            if text is None:
+                continue
+            found = secrets_in(text)
+            if found and status != "A" and rel in old_blobs:
+                before = _text(old_blobs[rel]) or ""
+                found -= secrets_in(before)
+            if found:
+                left[rel] = SECRET
+    return [{"path": rel, "why": left[rel]} for rel in sorted(left)]
+
+
+def merge_worker_worktree(
+    session_folder: Path,
+    wt: WorkerWorktree,
+    *,
+    message: str = "",
+) -> dict[str, Any]:
+    """Commit clean changes in *wt* (refusing/excluding secret files via
+    :func:`night_commit.screen`), screen all worker branch commits, and merge
+    ``--no-ff`` into *session_folder*.
+
+    On any merge conflict, runs ``git merge --abort`` cleanly so *session_folder*
+    is NEVER left dirty or half-merged, and returns
+    ``{"ok": False, "conflicts": [...], "summary": ...}``.
+
+    BLOCKING: callers on the event loop MUST run via ``asyncio.to_thread``.
+    """
+    from .night_commit import check_commit, screen
+
+    folder = Path(session_folder)
+    if not _is_valid_swarm_branch(wt.branch):
+        raise GitRefused("Refusing to merge a branch outside ij/swarm/<session>/<worker>.", 400)
+    if not wt.path.is_dir() or not (wt.path / ".git").is_file():
+        raise GitRefused(f"Worker copy for '{wt.worker}' is no longer present.", 409)
+    if not folder.is_dir():
+        raise GitRefused(NOT_A_REPO, 400)
+
+    safe = _guarded()
+
+    # Verify worker worktree is still checked out on its own ij/swarm/ branch
+    # (never committing onto a detached HEAD or a switched user branch).
+    wt_head_sym = _g(["symbolic-ref", "-q", "HEAD"], wt.path, reads=True)
+    if not wt_head_sym.ok or wt_head_sym.out.strip() != f"refs/heads/{wt.branch}":
+        where = wt_head_sym.out.strip() if wt_head_sym.ok else "a detached commit"
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": [],
+            "files": [],
+            "summary": (
+                f"Worker {wt.worker}'s folder is on {where} instead of {wt.branch}; "
+                "refusing to commit or merge."
+            ),
+        }
+
+    left_out: list[dict[str, str]] = []
+    committed_on_worker = False
+
+    # 1. Stage and screen any uncommitted worker edits (never auto-committing
+    #    .env, *.pem, *.key, secrets.*, secret-shaped values, heavy deps, >50 MB).
+    if _porcelain(wt.path):
+        added = _g([*safe, "add", "-A"], wt.path, timeout=START_S)
+        if not added.ok:
+            _g([*safe, "reset", "-q"], wt.path)
+            return {
+                "ok": False,
+                "merged": False,
+                "commit": "",
+                "branch": wt.branch,
+                "conflicts": [],
+                "excluded": [],
+                "files": [],
+                "summary": f"Could not stage changes from {wt.worker}: {_masked(added.err or added.out, 300)}",
+            }
+        try:
+            left_out = list(screen(wt.path) or [])
+        except GitRefused as exc:
+            _g([*safe, "reset", "-q"], wt.path)
+            return {
+                "ok": False,
+                "merged": False,
+                "commit": "",
+                "branch": wt.branch,
+                "conflicts": [],
+                "excluded": [],
+                "files": [],
+                "summary": str(exc),
+            }
+        except Exception as exc:  # noqa: BLE001 — unscreened files are never committed
+            _g([*safe, "reset", "-q"], wt.path)
+            return {
+                "ok": False,
+                "merged": False,
+                "commit": "",
+                "branch": wt.branch,
+                "conflicts": [],
+                "excluded": [],
+                "files": [],
+                "summary": f"Could not check files before commit ({type(exc).__name__}); nothing was committed.",
+            }
+        if _g([*safe, "diff", "--cached", "--quiet"], wt.path, reads=True).code != 0:
+            commit_msg = clean_message(message) or f"Swarm worker {wt.worker}: apply changes"
+            ident = [] if has_identity(wt.path, git_env()) else default_identity()
+            got = None
+            for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+                got = _g(
+                    [*safe, *ident, "commit", "-q", "--no-verify", "-F", "-"],
+                    wt.path,
+                    timeout=START_S,
+                    input=(commit_msg + "\n").encode("utf-8"),
+                )
+                if got.ok or not _is_transient_git_lock(got) or attempt >= COMMIT_LOCK_TRIES - 1:
+                    break
+                time.sleep(COMMIT_LOCK_RETRY_S)
+            if got is None or not got.ok:
+                _g([*safe, "reset", "-q"], wt.path)
+                return {
+                    "ok": False,
+                    "merged": False,
+                    "commit": "",
+                    "branch": wt.branch,
+                    "conflicts": [],
+                    "excluded": left_out,
+                    "files": [],
+                    "summary": f"Could not commit changes for {wt.worker}.",
+                }
+            # Belt-and-suspenders post-commit screen (fail closed on error).
+            try:
+                bad = list(check_commit(wt.path) or [])
+            except Exception as exc:  # noqa: BLE001 — an unchecked commit is never kept
+                bad = [{"path": "?", "why": f"could not be checked ({type(exc).__name__})"}]
+            if bad:
+                _g([*safe, "reset", "-q", "--soft", "HEAD~1"], wt.path)
+                _g([*safe, "reset", "-q"], wt.path)
+                names = ", ".join(str(b.get("path") or "") for b in bad[:5])
+                return {
+                    "ok": False,
+                    "merged": False,
+                    "commit": "",
+                    "branch": wt.branch,
+                    "conflicts": [],
+                    "excluded": left_out or bad,
+                    "files": [],
+                    "summary": f"Refused to commit disallowed files ({names}); nothing was merged.",
+                }
+            committed_on_worker = True
+
+    wt_head = _ref_sha(wt.path, f"refs/heads/{wt.branch}")
+    session_before = _ref_sha(folder, "HEAD")
+    if not wt_head or not session_before:
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": left_out,
+            "files": [],
+            "summary": "Could not resolve commit state before merging.",
+        }
+
+    # Nothing ahead of session_folder HEAD.
+    if _g(["merge-base", "--is-ancestor", wt_head, session_before], folder, reads=True).ok:
+        if left_out and not committed_on_worker:
+            names = ", ".join(str(x.get("path") or "") for x in left_out[:5])
+            return {
+                "ok": False,
+                "merged": False,
+                "commit": "",
+                "branch": wt.branch,
+                "conflicts": [],
+                "excluded": left_out,
+                "files": [],
+                "summary": f"Refused to commit excluded secret or disallowed files ({names}); nothing was merged.",
+            }
+        return {
+            "ok": True,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": left_out,
+            "files": [],
+            "summary": f"No new changes to merge from {wt.worker}.",
+        }
+
+    # Screen ALL commits on wt.branch ahead of merge-base (catches secrets the
+    # worker manually committed directly via git commit!).
+    try:
+        branch_bad = _screen_branch_commits(wt.path, session_before, wt_head)
+    except Exception as exc:  # noqa: BLE001 — unscreened branch is never merged
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": left_out,
+            "files": [],
+            "summary": f"Could not screen commits on {wt.branch} ({type(exc).__name__}); nothing was merged.",
+        }
+    if branch_bad:
+        names = ", ".join(str(x.get("path") or "") for x in branch_bad[:5])
+        merged_excluded = [*left_out, *[x for x in branch_bad if x not in left_out]]
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": merged_excluded,
+            "files": [],
+            "summary": f"Refused to merge {wt.worker}: committed disallowed or secret files ({names}).",
+        }
+
+    # Never merge into a session folder that already has a merge in progress or
+    # uncommitted tracked edits (never abort a user's pre-existing merge!).
+    if _ref_sha(folder, "MERGE_HEAD"):
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": left_out,
+            "files": [],
+            "summary": "Session folder already has a merge in progress; finish or abort it before merging.",
+        }
+    if _porcelain(folder, untracked=False):
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": [],
+            "excluded": left_out,
+            "files": [],
+            "summary": "Session folder has uncommitted changes; commit or settle them before merging.",
+        }
+
+    merge_msg = clean_message(message) or f"Merge swarm worker '{wt.worker}' ({wt.branch})"
+    ident = [] if has_identity(folder, git_env()) else default_identity()
+    got = _g(
+        [*safe, *ident, "merge", "--no-ff", "--no-edit", "--no-verify", "-m", merge_msg, wt.branch],
+        folder,
+        timeout=START_S,
+    )
+    if not got.ok:
+        conflicts = _merge_conflicts(folder)
+        if _ref_sha(folder, "MERGE_HEAD") or conflicts:
+            _g([*safe, "merge", "--abort"], folder)
+        clean_after = not _ref_sha(folder, "MERGE_HEAD") and _ref_sha(folder, "HEAD") == session_before
+        if conflicts:
+            listed = ", ".join(conflicts[:8])
+            more = "" if len(conflicts) <= 8 else f" and {len(conflicts) - 8} more"
+            summary = (
+                f"Merging {wt.worker} clashed in {listed}{more}; merge aborted cleanly so the session folder is unchanged."
+                if clean_after
+                else f"Merging {wt.worker} clashed in {listed}{more}."
+            )
+        else:
+            summary = (
+                f"Merging {wt.worker} did not go through; the session folder was left unchanged."
+                if clean_after
+                else f"Merging {wt.worker} did not go through."
+            )
+        return {
+            "ok": False,
+            "merged": False,
+            "commit": "",
+            "branch": wt.branch,
+            "conflicts": conflicts,
+            "excluded": left_out,
+            "files": [],
+            "summary": summary,
+        }
+
+    merge_sha = _ref_sha(folder, "HEAD")
+    diff_files = _g(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", merge_sha], folder, reads=True)
+    merged_files = [ln.strip() for ln in diff_files.out.splitlines() if ln.strip()] if diff_files.ok else []
+    note = ""
+    if left_out:
+        note = f" (excluded {len(left_out)} disallowed file{'s' if len(left_out) != 1 else ''})"
+    return {
+        "ok": True,
+        "merged": True,
+        "commit": merge_sha[:12],
+        "branch": wt.branch,
+        "conflicts": [],
+        "excluded": left_out,
+        "files": merged_files,
+        "summary": f"Merged {wt.worker} ({len(merged_files)} file{'s' if len(merged_files) != 1 else ''} changed, commit {merge_sha[:12]}){note}.",
+    }
+
+
+def cleanup_worker_worktree(
+    session_folder: Path,
+    wt: WorkerWorktree,
+    *,
+    delete_branch: bool = True,
+) -> None:
+    """Remove ONLY a temporary Swarm worker worktree and its ``ij/swarm/...``
+    branch. Verifies ``wt.branch`` matches ``^ij/swarm/<slug>/<slug>$``,
+    confirms path containment under ``<repo>.ij-worktrees/<session>/<worker>``,
+    and requires a matching linked-worktree record in ``git worktree list``
+    before deleting anything on disk so a subdir of another session's worktree
+    or user checkout can NEVER be touched.
+
+    BLOCKING: callers on the event loop MUST run via ``asyncio.to_thread``.
+    """
+    if not _is_valid_swarm_branch(wt.branch):
+        raise GitRefused("Refusing to clean up a branch outside ij/swarm/<session>/<worker>.", 400)
+    folder = Path(session_folder)
+    top = _g(["rev-parse", "--show-toplevel"], folder, reads=True)
+    if not top.ok or not top.out.strip():
+        raise GitRefused(NOT_A_REPO, 400)
+    root = _norm(top.out.strip())
+    main, _bare = _main_checkout(root)
+    wt_root_str = worktrees_dir_for(main)
+    if not wt_root_str:
+        raise GitRefused(DRIVE_ROOT, 400)
+    wt_root = Path(wt_root_str)
+    if not _is_swarm_worktree_path(wt.path, wt_root):
+        raise GitRefused("Refusing to remove a folder outside the temporary swarm worktrees directory.", 400)
+    if _same_place(wt.path) in (_same_place(main), _same_place(folder)):
+        raise GitRefused("Refusing to remove the active checkout.", 400)
+
+    safe = _guarded()
+    if wt.path.exists():
+        # Match drop_proof_copy: git's own out-of-tree record MUST name wt.path
+        # as a linked worktree on a swarm branch (never a subdir of another
+        # Build session's worktree or an unrelated directory).
+        rec = git_record_of(main, wt.path)
+        if rec is None:
+            raise GitRefused(
+                "Refusing to remove a folder that is not registered as a linked swarm worktree.",
+                409,
+            )
+        rec_branch = str(rec.get("branch") or "")
+        if rec_branch and rec_branch != f"refs/heads/{wt.branch}" and not rec_branch.startswith(
+            f"refs/heads/{SWARM_BRANCH_PREFIX}"
+        ):
+            raise GitRefused(
+                f"Refusing to remove a worktree checked out on non-swarm branch '{rec_branch}'.",
+                409,
+            )
+        _g([*safe, "worktree", "remove", "--force", str(wt.path)], main, timeout=START_S)
+        if wt.path.exists():
+            for attempt in range(max(1, COMMIT_LOCK_TRIES)):
+                try:
+                    _cut_link(wt.path)
+                    shutil.rmtree(wt.path, onexc=_writable_again)
+                    break
+                except OSError:
+                    if attempt >= COMMIT_LOCK_TRIES - 1:
+                        raise
+                    time.sleep(COMMIT_LOCK_RETRY_S)
+    _forget_worktree(main, wt.path)
+
+    with contextlib.suppress(OSError):
+        wt.path.parent.rmdir()
+
+    if delete_branch and _is_valid_swarm_branch(wt.branch):
+        if not _worktree_of_branch(Path(main), wt.branch):
+            if _g(["show-ref", "--verify", "--quiet", f"refs/heads/{wt.branch}"], main, reads=True).ok:
+                _g([*safe, "branch", "-D", wt.branch], main, timeout=QUICK_S)
+
+
 __all__ = [
     "BRANCH_PREFIX",
     "GitRefused",
+    "SWARM_BRANCH_PREFIX",
     "TURN_BRANCH",
     "TurnBranch",
+    "WorkerWorktree",
     "branch_changes",
     "branch_point",
     "clean_git_record",
+    "cleanup_worker_worktree",
     "commit",
     "commit_files",
     "compare_url",
     "create_pr",
+    "create_worker_worktree",
     "current",
     "facts_of",
     "gh_path",
@@ -2338,6 +2967,7 @@ __all__ = [
     "inspect_folder",
     "merge",
     "merge_check",
+    "merge_worker_worktree",
     "pr_status",
     "prompt_line",
     "push",

@@ -106,6 +106,17 @@ _LOCAL_PREVIEW_PLAN_TOOLS: tuple[str, ...] = (
     "page_screenshot", "page_open", "page_read",
 )
 _LOCAL_TEAM_TOOLS: tuple[str, ...] = ("delegate", "spawn_agent", "list_agents")
+#: Native Swarm (v1.805.0) tool tuples — exported as constants ONLY here and
+#: armed exclusively when ``team.mode == "swarm"`` (NEVER included in
+#: :data:`CODING_TOOLS` or :data:`LOCAL_CODING_TOOLS` so Solo and Standard
+#: Team sessions remain 100% byte-identical).
+SWARM_LEAD_TOOLS: tuple[str, ...] = (
+    "swarm_plan", "swarm_spawn", "swarm_post", "swarm_read", "swarm_wait",
+    "swarm_merge", "swarm_retire",
+)
+SWARM_WORKER_TOOLS: tuple[str, ...] = (
+    "swarm_post", "swarm_read", "swarm_wait",
+)
 #: Maximum text-tool-call nudges for a local model when leaked calls cannot be
 #: parsed cleanly (cloud models stay at 1).
 _MAX_LOCAL_NUDGES = 3

@@ -143,6 +143,9 @@ EXTRA_READERS: frozenset[str] = frozenset({
 #: opens a page, or waits. A script has nobody to show anything to.
 NOT_FROM_A_SCRIPT: frozenset[str] = frozenset({
     "ask_user", "exit_plan_mode", "consult", "ask_lead", "ask_sender", "tell_team", "config_secret",
+    # Native Swarm (v1.805.0): board messaging, worker lifecycle, and waits
+    # run directly as model steps, never hidden inside a tool script.
+    "swarm_plan", "swarm_spawn", "swarm_post", "swarm_read", "swarm_wait", "swarm_merge", "swarm_retire",
     # Next leaps 41-c: it shows a card every time it is called.
     "send_to_computer",
     # 10-c: so does a file sent to the phone (on the phone, a card follows).

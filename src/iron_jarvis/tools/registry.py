@@ -970,6 +970,8 @@ _MUTATING_TOOLS: frozenset[str] = frozenset({
     "multi_edit", "apply_patch", "notebook_edit", "process_start", "process_write",
     # anything that hands the work to something else that can write
     "delegate", "delegate_remote", "spawn_agent", "workflow_run",
+    # Native Swarm (v1.805.0): worker spawns and branch merges can mutate the workspace
+    "swarm_spawn", "swarm_merge",
     # next leaps 35-b: another program, which can save a file (an Export)
     "desktop_press", "desktop_type", "desktop_choose", "desktop_key",
 })
@@ -1034,6 +1036,20 @@ class ToolRegistry:
         self._custom.discard(name)
         self._mcp.discard(name)
         return self._tools.pop(name, None) is not None
+
+    def register_swarm_tools(self) -> list[str]:
+        """Register the Native Swarm built-in tools (v1.805.0).
+
+        They stay unarmed by default in plain chat, Solo, and Standard Team
+        coding sessions, and are armed ONLY when ``team.mode == "swarm"``.
+        """
+        from ..harness.swarm_tools import swarm_tools
+
+        registered: list[str] = []
+        for tool in swarm_tools():
+            self.register(tool)
+            registered.append(tool.name)
+        return registered
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)

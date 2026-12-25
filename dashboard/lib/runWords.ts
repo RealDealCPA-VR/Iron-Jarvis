@@ -86,6 +86,14 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   ask_sender: { did: "Asked the computer that sent the task a question", noun: "question to the computer that sent the task", nouns: "questions to the computer that sent the task" },
   // v1.606.0: a worker's note for the rest of its team.
   tell_team: { did: "Added a note for the team", noun: "note for the team", nouns: "notes for the team" },
+  // v1.805.0 (Native Swarm): twin agents/mission.py _RUN_TOOL_WORDS.
+  swarm_plan: { did: "Updated the swarm plan", noun: "swarm plan update" },
+  swarm_spawn: { did: "Started a swarm worker", noun: "swarm worker start" },
+  swarm_post: { did: "Posted a message on the swarm board", noun: "swarm board message" },
+  swarm_read: { did: "Read the swarm board", noun: "swarm board read" },
+  swarm_wait: { did: "Waited for the swarm board", noun: "swarm board wait" },
+  swarm_merge: { did: "Merged a swarm worker's changes", noun: "swarm merge" },
+  swarm_retire: { did: "Stopped a swarm worker", noun: "swarm worker stop" },
   delegate: { did: "Handed work to a teammate", noun: "hand-off" },
   spawn_agent: { did: "Started a helper agent", noun: "helper agent start" },
   message_agent: { did: "Messaged a teammate", noun: "message to a teammate", nouns: "messages to a teammate" },

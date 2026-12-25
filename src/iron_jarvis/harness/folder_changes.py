@@ -99,6 +99,9 @@ log = logging.getLogger(__name__)
 UNJOURNALED_TOOLS = frozenset({
     "shell", "process_start", "process_write", "run_code", "code_run", "repl",
     "delegate", "delegate_remote", "spawn_agent", "workflow_run",
+    # Native Swarm (v1.805.0): spawning parallel workers or merging a worker
+    # branch into the session folder changes files without an undo journal row.
+    "swarm_spawn", "swarm_merge",
     # Next leaps 35-b: a press, a value or a key in another program's window
     # (an Export or a Save there writes a file into the chat's folder, the
     # path checked by desktop/acting.check_save_path; no journal row).

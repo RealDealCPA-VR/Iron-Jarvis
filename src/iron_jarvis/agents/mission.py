@@ -541,6 +541,14 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     # Next leaps 41-b: twin lib/runWords.ts AGENT_TOOLS.
     "ask_sender": ("asked the computer that sent the task a question", "question to the computer that sent the task"),
     "tell_team": ("added a note for the team", "note for the team"),
+    # Native Swarm (v1.805.0): twin lib/runWords.ts AGENT_TOOLS.
+    "swarm_plan": ("updated the swarm plan", "swarm plan update"),
+    "swarm_spawn": ("started a swarm worker", "swarm worker start"),
+    "swarm_post": ("posted a message on the swarm board", "swarm board message"),
+    "swarm_read": ("read the swarm board", "swarm board read"),
+    "swarm_wait": ("waited for the swarm board", "swarm board wait"),
+    "swarm_merge": ("merged a swarm worker's changes", "swarm merge"),
+    "swarm_retire": ("stopped a swarm worker", "swarm worker stop"),
     "delegate": ("handed work to a teammate", "hand-off"),
     "spawn_agent": ("started a helper agent", "helper agent start"),
     # v1.474.0 (Hand off): a Build › Code session's tool and its helper.

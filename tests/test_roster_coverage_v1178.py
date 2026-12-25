@@ -429,6 +429,12 @@ _OFF_ROSTER_BY_DESIGN = {
     # v1.606.0: a worker's note for its team; the same arming
     # (tests/test_team_talk_v1606.py pins that).
     "tell_team",
+    # v1.805.0 (Native Swarm): armed ONLY in Chat › Code turns when
+    # team.mode == "swarm" (lead gets all 7, workers get post/read/wait);
+    # never armed in plain chat, Solo, Standard Team, or agent rosters.
+    # Pinned by tests/test_ns_engine_v1805.py.
+    "swarm_plan", "swarm_spawn", "swarm_post", "swarm_read", "swarm_wait",
+    "swarm_merge", "swarm_retire",
     # v1.499.0 (leap 3 Phase 3): the owner's clients from chat, where the
     # owner is present (the card names the client; the Undo is on it); chat
     # arms them (settings.records_clients.clients_tools_for). Pinned by
