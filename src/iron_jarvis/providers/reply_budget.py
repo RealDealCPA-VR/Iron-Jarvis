@@ -358,6 +358,34 @@ def record_vram_telemetry(
     return spilled, ratio
 
 
+def sync_vram_telemetry(
+    endpoint: str,
+    active_counts: dict[str, tuple[int | None, int | None]],
+) -> None:
+    """Reconcile recorded VRAM telemetry for ``endpoint`` with the current
+    live ``/api/ps`` snapshot, dropping stale entries for unloaded models so a
+    past transient spill never permanently traps future cold starts. Never
+    raises."""
+    root = _norm_root(endpoint)
+    if not root:
+        return
+    fresh: list[tuple[str, tuple[bool, float | None]]] = []
+    for model, pair in (active_counts or {}).items():
+        mid = str(model or "").strip()
+        if not mid or not isinstance(pair, tuple) or len(pair) != 2:
+            continue
+        spilled, ratio = vram_spill_from(pair[0], pair[1])
+        if ratio is not None:
+            fresh.append((mid, (spilled, ratio)))
+    with _LOCK:
+        for key in [k for k in _VRAM_TELEMETRY if k[0] == root]:
+            del _VRAM_TELEMETRY[key]
+        if len(_VRAM_TELEMETRY) + len(fresh) > _VRAM_TELEMETRY_MAX:
+            _VRAM_TELEMETRY.clear()
+        for mid, val in fresh:
+            _VRAM_TELEMETRY[(root, mid)] = val
+
+
 def vram_telemetry(endpoint: str, model: str) -> tuple[bool, float | None] | None:
     """Look up recorded ``(vram_spilled, vram_ratio)`` for ``(endpoint, model)``
     (matching Ollama's implicit ``:latest`` suffix), or ``None`` when none was

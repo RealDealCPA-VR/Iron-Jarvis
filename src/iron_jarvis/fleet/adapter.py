@@ -180,13 +180,12 @@ class FleetAdapter(OpenAIAdapter):
 
     def _extra_body_defaults(self) -> dict[str, Any]:
         """Strictly gated llama.cpp KV-cache reuse knobs (``cache_prompt``,
-        optional ``id_slot``). Empty for every other node kind so hosted OpenAI,
-        vLLM, LiteLLM, LM Studio, and generic endpoints stay untouched."""
-        from ..providers.adapters.openai import _NO_SLOT_MODELS
-
+        optional ``id_slot``). Empty for every other node kind, peer nodes,
+        and memoized rejections so hosted OpenAI, vLLM, LiteLLM, LM Studio,
+        peers, and generic endpoints stay untouched."""
         if getattr(self.node, "kind", "") != "llamacpp":
             return {}
-        if (self._endpoint, self.model) in _NO_SLOT_MODELS:
+        if not self._supports_llamacpp_slot():
             return {}
         out: dict[str, Any] = {"cache_prompt": True}
         if isinstance(self._id_slot, int) and not isinstance(self._id_slot, bool) and self._id_slot >= 0:

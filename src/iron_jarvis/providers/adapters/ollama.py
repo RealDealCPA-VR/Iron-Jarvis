@@ -290,6 +290,8 @@ def auto_ollama_num_ctx(
             chosen = DEFAULT_OLLAMA_NUM_CTX
             if s_max is not None:
                 chosen = min(chosen, s_max)
+            elif win is not None and win > OLLAMA_SILENT_DEFAULT_CTX:
+                chosen = min(chosen, win)
         if v_safe is not None:
             chosen = min(chosen, v_safe)
     elif loaded is not None and loaded > OLLAMA_SILENT_DEFAULT_CTX:
@@ -325,6 +327,8 @@ def auto_ollama_num_ctx(
         if v_safe is not None:
             chosen = min(chosen, v_safe)
 
+    if source == "learned" and win is not None and win < chosen:
+        chosen = win
     if l_ctx is not None and l_ctx < chosen:
         chosen = l_ctx
     return max(OLLAMA_MIN_NUM_CTX, chosen)
@@ -796,54 +800,53 @@ class OllamaAdapter(OpenAIAdapter):
             sampling=sampling,
             format=format,
         )
-        resp = await self._client().post(
-            self._native_endpoint,
-            headers=headers,
-            json=body,
-        )
-        status = getattr(resp, "status_code", 200)
-        if status in (404, 405):
-            if self._should_memo_compat():
-                _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
-            compat_rf = (
-                response_format
-                if response_format is not None
-                else _format_to_openai_response_format(format)
-            )
-            return await super()._complete_once(
-                system=system,
-                messages=messages,
-                tools=tools,
-                response_format=compat_rf,
-                tool_choice=tool_choice,
-                extra_body=extra_body,
-                reasoning=reasoning,
-                think=think,
-                sampling=sampling,
-                slot_id=slot_id,
-            )
-        if status == 400 and "think" in body and _rejects_think(_error_detail(resp)):
-            if self._should_memo_compat():
-                _NO_THINK_MODELS.add((self._native_endpoint, self.model))
-            body = {k: v for k, v in body.items() if k != "think"}
+        think_retried = False
+        fmt_retries = 0
+        resp: Any = None
+        status = 200
+        for _ in range(4):
             resp = await self._client().post(
                 self._native_endpoint,
                 headers=headers,
                 json=body,
             )
             status = getattr(resp, "status_code", 200)
-        for _ in range(2):
-            if not (status == 400 and "format" in body and _rejects_format(_error_detail(resp))):
+            if status in (404, 405):
+                if self._should_memo_compat():
+                    _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
+                compat_rf = (
+                    response_format
+                    if response_format is not None
+                    else _format_to_openai_response_format(format)
+                )
+                return await super()._complete_once(
+                    system=system,
+                    messages=messages,
+                    tools=tools,
+                    response_format=compat_rf,
+                    tool_choice=tool_choice,
+                    extra_body=extra_body,
+                    reasoning=reasoning,
+                    think=think,
+                    sampling=sampling,
+                    slot_id=slot_id,
+                )
+            if status != 400:
                 break
-            body, removed = _downgrade_ollama_format(body)
-            if removed and self._should_memo_compat():
-                _NO_FORMAT_MODELS.add((self._native_endpoint, self.model))
-            resp = await self._client().post(
-                self._native_endpoint,
-                headers=headers,
-                json=body,
-            )
-            status = getattr(resp, "status_code", 200)
+            detail_short = _error_detail(resp)
+            if not think_retried and "think" in body and _rejects_think(detail_short):
+                if self._should_memo_compat():
+                    _NO_THINK_MODELS.add((self._native_endpoint, self.model))
+                body = {k: v for k, v in body.items() if k != "think"}
+                think_retried = True
+                continue
+            if fmt_retries < 2 and "format" in body and _rejects_format(detail_short):
+                fmt_retries += 1
+                body, removed = _downgrade_ollama_format(body)
+                if removed and self._should_memo_compat():
+                    _NO_FORMAT_MODELS.add((self._native_endpoint, self.model))
+                continue
+            break
         if status >= 400:
             raise provider_error_from_response(self.provider, resp, _error_detail(resp))
         data = resp.json()

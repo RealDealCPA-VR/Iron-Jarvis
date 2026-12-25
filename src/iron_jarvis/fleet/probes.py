@@ -801,11 +801,12 @@ def _probe_ollama(
     installed). Optionally probes ``/api/show`` (bounded) to record each
     model's max context length. No Prometheus anywhere — that is stated, not
     hidden behind zeros."""
-    from ..providers.reply_budget import record_vram_telemetry
+    from ..providers.reply_budget import sync_vram_telemetry
     from .windows import vram_spill_telemetry
 
     ps = _payload(_fetch(get, f"{root}/api/ps"))
     models: dict[str, ModelEntry] = {}
+    vram_pass: dict[str, tuple[int | None, int | None]] = {}
     shown_this_pass = 0
     for m in ps.get("models") or []:
         name = str((m.get("name") or m.get("model") or "")).strip()
@@ -818,8 +819,8 @@ def _probe_ollama(
         if vram_b is not None and vram_b < 0:
             vram_b = None
         spilled, ratio = vram_spill_telemetry(size_b, vram_b)
-        if cache_show and ratio is not None:
-            record_vram_telemetry(root, name, size_b, vram_b)
+        if ratio is not None:
+            vram_pass[name] = (size_b, vram_b)
         show_max: int | None = None
         if post is not None and shown_this_pass < _OLLAMA_SHOW_MAX_PER_PASS:
             show_max = _ollama_show_ctx(root, name, post, use_cache=cache_show)
@@ -837,6 +838,8 @@ def _probe_ollama(
             vram_spilled=spilled,
             vram_ratio=ratio,
         )
+    if cache_show:
+        sync_vram_telemetry(root, vram_pass)
     # /api/tags is a bonus (installed-but-cold models). Its failure must not
     # sink a node whose /api/ps already answered.
     try:

@@ -1206,3 +1206,466 @@ class TestJsonConstrainedLocalToolRepair:
         assert slot_kw_for(OpenAIAdapter.complete, True) == {}
         assert slot_kw_for(OpenAIAdapter.complete, -1) == {}
         assert slot_kw_for(OpenAIAdapter.complete, 0) == {"slot_id": 0}
+
+
+# =========================================================================
+# 5. Adversarial Review Regression Proofs (R1 Findings 1-8)
+# =========================================================================
+
+
+class TestAdversarialReviewRegressions:
+    def test_vram_telemetry_cleared_when_spilled_ollama_model_unloads(self):
+        node = FleetNode(
+            id="ollama",
+            label="Ollama",
+            kind="ollama",
+            base_url="http://127.0.0.1:19501",
+            default_model="qwen3:70b",
+        )
+        loaded_state = {"spilled": True}
+
+        def fake_get(url: str, headers=None):
+            if url.endswith("/api/ps"):
+                if loaded_state["spilled"]:
+                    return _FakeResp(
+                        200,
+                        json_body={
+                            "models": [
+                                {
+                                    "name": "qwen3:70b",
+                                    "size": 40_000_000_000,
+                                    "size_vram": 20_000_000_000,
+                                    "context_length": 4_096,
+                                }
+                            ]
+                        },
+                    )
+                return _FakeResp(200, json_body={"models": []})
+            if url.endswith("/api/tags"):
+                return _FakeResp(200, json_body={"models": [{"name": "qwen3:70b"}]})
+            return _FakeResp(404)
+
+        probes._probe_ollama(node, "http://127.0.0.1:19501", fake_get, cache_show=True)
+        assert reply_budget.vram_telemetry("http://127.0.0.1:19501", "qwen3:70b") == (True, 0.5)
+
+        rb = ReplyBudget(
+            "ollama",
+            "http://127.0.0.1:19501/v1/chat/completions",
+            facts=lambda _p, _m: {"window": 262_144, "window_source": "endpoint", "max_model_len": 262_144},
+        )
+        ad = OllamaAdapter("qwen3:70b", base_url="http://127.0.0.1:19501/v1", reply_budget=rb)
+        # While spilled telemetry is live, cold request stays capped at DEFAULT_OLLAMA_NUM_CTX
+        assert ad.requested_num_ctx() == DEFAULT_OLLAMA_NUM_CTX
+
+        # Model unloads from /api/ps -> stale telemetry MUST be cleared!
+        loaded_state["spilled"] = False
+        probes._probe_ollama(node, "http://127.0.0.1:19501", fake_get, cache_show=True)
+        assert reply_budget.vram_telemetry("http://127.0.0.1:19501", "qwen3:70b") is None
+        assert rb.facts("qwen3:70b")["vram_spilled"] is False
+        assert rb.facts("qwen3:70b")["vram_ratio"] is None
+        assert ad.requested_num_ctx() == AUTO_LARGE_OLLAMA_NUM_CTX
+
+    def test_ollama_requested_num_ctx_preserves_loaded_256k_1m_and_edge_cases(self):
+        # Already-loaded /api/ps 256K and 1M rooms MUST be preserved verbatim (never shrunk to 131K!)
+        ad = OllamaAdapter("qwen3:32b", base_url="http://127.0.0.1:19502/v1")
+        assert (
+            ad.requested_num_ctx(
+                facts={
+                    "window": 262_144,
+                    "window_source": "endpoint",
+                    "loaded_ctx": 262_144,
+                    "max_model_len": 262_144,
+                }
+            )
+            == 262_144
+        )
+        assert (
+            ad.requested_num_ctx(
+                facts={
+                    "window": 1_048_576,
+                    "window_source": "endpoint",
+                    "loaded_ctx": 1_048_576,
+                    "max_model_len": 1_048_576,
+                }
+            )
+            == 1_048_576
+        )
+
+        # Unloaded spill with smaller known window clamps to window (never raises to 32K)
+        assert auto_ollama_num_ctx(window=16_384, vram_spilled=True) == 16_384
+        # window_source="learned" acts as an upper bound just like learned_ctx
+        assert (
+            auto_ollama_num_ctx(show_max=262_144, window=49_152, window_source="learned")
+            == 49_152
+        )
+
+    @pytest.mark.asyncio
+    async def test_slot_id_exclusions_per_call_override_and_out_of_order_400_retries(
+        self, monkeypatch
+    ):
+        seen: list[tuple[str, dict[str, Any]]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            body = json.loads(request.content.decode("utf-8"))
+            seen.append((url, body))
+            # Out-of-order OpenAI complete: reject id_slot FIRST, then min_p SECOND
+            if "19510" in url:
+                if "id_slot" in body or "cache_prompt" in body:
+                    return httpx.Response(400, json={"error": {"message": "Unknown field: id_slot"}})
+                if "min_p" in body:
+                    return httpx.Response(400, json={"error": {"message": "Extra inputs are not permitted: min_p"}})
+            # Out-of-order OpenAI prewarm: reject id_slot FIRST, then chat_template_kwargs SECOND
+            if "19511" in url:
+                if "id_slot" in body or "cache_prompt" in body:
+                    return httpx.Response(400, json={"error": {"message": "Unknown field: id_slot"}})
+                if "chat_template_kwargs" in body:
+                    return httpx.Response(400, json={"error": {"message": "Extra inputs are not permitted: chat_template_kwargs"}})
+            # Out-of-order Ollama complete: reject format FIRST (schema + json), then think SECOND
+            if "19512" in url and url.endswith("/api/chat"):
+                if "format" in body:
+                    return httpx.Response(400, json={"error": "unsupported format schema"})
+                if "think" in body:
+                    return httpx.Response(400, json={"error": "unknown field: think"})
+                return httpx.Response(200, json=_OK_OLLAMA)
+            if url.endswith("/api/chat"):
+                return httpx.Response(200, json=_OK_OLLAMA)
+            return httpx.Response(200, json=_OK_OPENAI)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # 1. Exclusions: tensorfold, lmstudio, litellm, plain OpenAI(provider="ollama"),
+            #    native OllamaAdapter, fleet-peer-*, peer-source node, public custom+budget,
+            #    Ollama :cloud+budget MUST NEVER send id_slot or cache_prompt!
+            excluded_adapters = [
+                adapter_for(FleetNode(id="tf", label="TF", kind="tensorfold", base_url="http://127.0.0.1:19520", default_model="m")),
+                adapter_for(FleetNode(id="lms", label="LMS", kind="lmstudio", base_url="http://127.0.0.1:19521", default_model="m")),
+                adapter_for(FleetNode(id="lproxy", label="LiteLLM", kind="litellm", base_url="http://127.0.0.1:19522", default_model="m")),
+                adapter_for(FleetNode(id="p1", label="Peer", kind="llamacpp", source="peer", base_url="http://192.168.1.50:8080", default_model="m")),
+                OpenAIAdapter(
+                    "qwen3:32b",
+                    base_url="http://127.0.0.1:19523/v1/chat/completions",
+                    provider_name="ollama",
+                    reply_budget=ReplyBudget("ollama", "http://127.0.0.1:19523/v1"),
+                    http=client,
+                ),
+                OpenAIAdapter(
+                    "m",
+                    base_url="http://192.168.1.50:8080/v1/chat/completions",
+                    provider_name="fleet-peer-0123456789",
+                    reply_budget=ReplyBudget("fleet-peer-0123456789", "http://192.168.1.50:8080/v1"),
+                    http=client,
+                ),
+                OpenAIAdapter(
+                    "m",
+                    base_url="https://api.together.xyz/v1/chat/completions",
+                    provider_name="custom",
+                    reply_budget=ReplyBudget("custom", "https://api.together.xyz/v1"),
+                    http=client,
+                ),
+                OpenAIAdapter(
+                    "gpt-oss:120b-cloud",
+                    base_url="http://127.0.0.1:19524/v1/chat/completions",
+                    provider_name="custom",
+                    reply_budget=ReplyBudget("custom", "http://127.0.0.1:19524/v1"),
+                    http=client,
+                ),
+                OllamaAdapter("qwen3:32b", base_url="http://127.0.0.1:19525/v1", http=client),
+            ]
+            for ad in excluded_adapters:
+                ad._http = client
+                await ad.complete(system="s", messages=_MSG, tools=[], slot_id=0)
+
+            for idx, (_u, body) in enumerate(seen):
+                assert "id_slot" not in body, f"adapter {idx} leaked id_slot"
+                assert "cache_prompt" not in body, f"adapter {idx} leaked cache_prompt"
+
+            # 2. Per-call slot_id overrides constructor id_slot on FleetAdapter(kind="llamacpp"),
+            #    while explicit extra_body["id_slot"] wins over per-call slot_id.
+            seen.clear()
+            lc_ad = adapter_for(
+                FleetNode(id="lc", label="LC", kind="llamacpp", base_url="http://127.0.0.1:19526", default_model="m"),
+                id_slot=1,
+            )
+            lc_ad._http = client
+            await lc_ad.complete(system="s", messages=_MSG, tools=[], slot_id=2)
+            await lc_ad.complete(system="s", messages=_MSG, tools=[], slot_id=2, extra_body={"id_slot": 5})
+            await lc_ad.complete(system="s", messages=_MSG, tools=[])
+            assert seen[0][1]["id_slot"] == 2 and seen[0][1]["cache_prompt"] is True
+            assert seen[1][1]["id_slot"] == 5 and seen[1][1]["cache_prompt"] is True
+            assert seen[2][1]["id_slot"] == 1 and seen[2][1]["cache_prompt"] is True
+
+            # 3. Out-of-order 400 retries: complete(slot -> min_p), prewarm(slot -> ctk), ollama(format -> think)
+            seen.clear()
+            ad_oo = OpenAIAdapter(
+                "strict-oo",
+                base_url="http://127.0.0.1:19510/v1/chat/completions",
+                provider_name="custom",
+                reply_budget=ReplyBudget("custom", "http://127.0.0.1:19510/v1"),
+                http=client,
+            )
+            monkeypatch.setattr(ad_oo, "_should_memo_compat", lambda: True)
+            r_oo = await ad_oo.complete(
+                system="s",
+                messages=_MSG,
+                tools=[],
+                sampling={"temperature": 0.15, "min_p": 0.05},
+                slot_id=0,
+            )
+            assert r_oo.text == "ok"
+            assert ("http://127.0.0.1:19510/v1/chat/completions", "strict-oo") in openai_mod._NO_SLOT_MODELS
+            assert ("http://127.0.0.1:19510/v1/chat/completions", "strict-oo") in openai_mod._NO_MIN_P_MODELS
+
+            ad_pw = OpenAIAdapter(
+                "strict-pw",
+                base_url="http://127.0.0.1:19511/v1/chat/completions",
+                provider_name="custom",
+                reply_budget=ReplyBudget("custom", "http://127.0.0.1:19511/v1"),
+                http=client,
+            )
+            monkeypatch.setattr(ad_pw, "_should_memo_compat", lambda: True)
+            assert await ad_pw.prewarm_prefix(system="sys", prefix_hash="oo-pw", slot_id=0) is True
+            assert ("http://127.0.0.1:19511/v1/chat/completions", "strict-pw") in openai_mod._NO_SLOT_MODELS
+            assert ("http://127.0.0.1:19511/v1/chat/completions", "strict-pw") in openai_mod._NO_CHAT_TEMPLATE_KWARGS_MODELS
+
+            ol_oo = OllamaAdapter("qwen3:32b", base_url="http://127.0.0.1:19512/v1", http=client)
+            monkeypatch.setattr(ol_oo, "_should_memo_compat", lambda: True)
+            r_ol_oo = await ol_oo.complete(
+                system="s",
+                messages=_MSG,
+                tools=[],
+                think=False,
+                format={"type": "object", "properties": {"a": {"type": "string"}}},
+            )
+            assert r_ol_oo.text == "ok"
+            assert ("http://127.0.0.1:19512/api/chat", "qwen3:32b") in ollama_mod._NO_FORMAT_MODELS
+            assert ("http://127.0.0.1:19512/api/chat", "qwen3:32b") in ollama_mod._NO_THINK_MODELS
+
+    @pytest.mark.asyncio
+    async def test_prewarm_blocks_peer_and_unverified_litellm_and_recovers_after_exception(self):
+        hits: list[str] = []
+        fail_first = {"boom": True}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            hits.append(url)
+            if "19530" in url and fail_first["boom"]:
+                fail_first["boom"] = False
+                raise httpx.ReadTimeout("simulated timeout")
+            return httpx.Response(200, json=_OK_OPENAI)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            peer_prov = OpenAIAdapter(
+                "m",
+                base_url="http://192.168.1.50:8080/v1/chat/completions",
+                provider_name="fleet-peer-0123456789",
+                reply_budget=ReplyBudget("fleet-peer-0123456789", "http://192.168.1.50:8080/v1"),
+                http=client,
+            )
+            peer_node = adapter_for(
+                FleetNode(id="pnode", label="Desk", kind="llamacpp", source="peer", base_url="http://192.168.1.50:8080", default_model="m")
+            )
+            peer_node._http = client
+            litellm_unverified = adapter_for(
+                FleetNode(id="proxy", label="LiteLLM", kind="litellm", base_url="http://127.0.0.1:4000", default_model="gpt-4o")
+            )
+            litellm_unverified._http = client
+            litellm_cloud = adapter_for(
+                FleetNode(id="proxy2", label="LiteLLM", kind="litellm", base_url="http://127.0.0.1:4000", default_model="gpt-4o"),
+                reply_facts=lambda _p, _m: {"cloud": True},
+            )
+            litellm_cloud._http = client
+
+            assert await peer_prov.prewarm_prefix(system="sys", prefix_hash="p1") is False
+            assert await peer_node.prewarm_prefix(system="sys", prefix_hash="p2") is False
+            assert await litellm_unverified.prewarm_prefix(system="sys", prefix_hash="p3") is False
+            assert await litellm_cloud.prewarm_prefix(system="sys", prefix_hash="p4") is False
+            assert hits == []
+
+            # Exception/timeout cleanup releases _PREWARM_INFLIGHT so immediate retry succeeds!
+            local_ad = OpenAIAdapter(
+                "local-m",
+                base_url="http://127.0.0.1:19530/v1/chat/completions",
+                provider_name="custom",
+                reply_budget=ReplyBudget("custom", "http://127.0.0.1:19530/v1"),
+                http=client,
+            )
+            assert await local_ad.prewarm_prefix(system="sys", prefix_hash="retry-key") is False
+            assert not openai_mod._PREWARM_INFLIGHT
+            assert await local_ad.prewarm_prefix(system="sys", prefix_hash="retry-key") is True
+            assert len(hits) == 2
+
+    @pytest.mark.asyncio
+    async def test_own_work_interactive_nested_refcount_and_exception_cleanup(self):
+        url = "http://127.0.0.1:11434/v1/chat/completions"
+
+        # Nested turns stay busy until outermost exits
+        with own_work.interactive_local_turn(url):
+            assert own_work.interactive_local_busy(url) is True
+            with own_work.interactive_local_turn(url):
+                assert own_work.interactive_local_busy(url) is True
+            # Inner exited, outer still active -> MUST stay busy!
+            assert own_work.interactive_local_busy(url) is True
+            assert await own_work.yield_to_interactive(url, timeout_s=0.0) is False
+        assert own_work.interactive_local_busy(url) is False
+
+        # Exception inside interactive_local_turn cleans up refcount cleanly
+        with pytest.raises(RuntimeError, match="boom"):
+            with own_work.interactive_local_turn(url):
+                assert own_work.interactive_local_busy(url) is True
+                raise RuntimeError("boom")
+        assert own_work.interactive_local_busy(url) is False
+        assert await own_work.yield_to_interactive(url, timeout_s=0.0) is True
+
+    @pytest.mark.asyncio
+    async def test_local_vs_hosted_response_format_400_and_ollama_stream_format_downgrade(
+        self, monkeypatch
+    ):
+        seen: list[tuple[str, dict[str, Any]]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            body = json.loads(request.content.decode("utf-8"))
+            seen.append((url, body))
+            if "19540" in url or "19541" in url or "api.openai.com" in url or "api.together.xyz" in url:
+                if "response_format" in body:
+                    return httpx.Response(400, json={"error": {"message": "unsupported response_format json_schema"}})
+                if body.get("stream"):
+                    return httpx.Response(200, text=_OK_SSE, headers={"content-type": "text/event-stream"})
+                return httpx.Response(200, json=_OK_OPENAI)
+            if "19542" in url and url.endswith("/api/chat"):
+                if "format" in body:
+                    return httpx.Response(400, json={"error": "invalid format schema"})
+                return httpx.Response(200, content=_OK_OLLAMA_NDJSON.encode("utf-8"))
+            return httpx.Response(200, json=_OK_OPENAI)
+
+        schema_rf = repair_args_schema_format("read_file", {"type": "object", "properties": {"path": {"type": "string"}}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            # 1. Local OpenAI complete: json_schema -> json_object -> stripped + memoized
+            ad_c = OpenAIAdapter(
+                "local-rf-c",
+                base_url="http://127.0.0.1:19540/v1/chat/completions",
+                provider_name="fleet-local",
+                reply_budget=ReplyBudget("fleet-local", "http://127.0.0.1:19540/v1"),
+                http=client,
+            )
+            monkeypatch.setattr(ad_c, "_should_memo_compat", lambda: True)
+            rc = await ad_c.complete(system="s", messages=_MSG, tools=[], response_format=schema_rf)
+            assert rc.text == "ok"
+            assert ("http://127.0.0.1:19540/v1/chat/completions", "local-rf-c") in openai_mod._NO_RESPONSE_FORMAT_MODELS
+
+            # 2. Local OpenAI stream: json_schema -> json_object -> stripped + memoized
+            ad_s = OpenAIAdapter(
+                "local-rf-s",
+                base_url="http://127.0.0.1:19541/v1/chat/completions",
+                provider_name="fleet-local",
+                reply_budget=ReplyBudget("fleet-local", "http://127.0.0.1:19541/v1"),
+                http=client,
+            )
+            monkeypatch.setattr(ad_s, "_should_memo_compat", lambda: True)
+            frames = [f async for f in ad_s.stream(system="s", messages=_MSG, tools=[], response_format=schema_rf)]
+            assert frames[-1]["response"].text == "ok"
+            assert ("http://127.0.0.1:19541/v1/chat/completions", "local-rf-s") in openai_mod._NO_RESPONSE_FORMAT_MODELS
+
+            # 3. Hosted OpenAI AND public-URL custom+budget MUST still raise 400 honestly!
+            hosted = OpenAIAdapter("gpt-4o-mini", api_key="demo-key-placeholder", http=client)
+            with pytest.raises(ProviderError) as exc_h:
+                await hosted.complete(system="s", messages=_MSG, tools=[], response_format=schema_rf)
+            assert exc_h.value.status_code == 400
+
+            public_custom = OpenAIAdapter(
+                "remote-m",
+                base_url="https://api.together.xyz/v1/chat/completions",
+                provider_name="custom",
+                reply_budget=ReplyBudget("custom", "https://api.together.xyz/v1"),
+                http=client,
+            )
+            with pytest.raises(ProviderError) as exc_p:
+                await public_custom.complete(system="s", messages=_MSG, tools=[], response_format=schema_rf)
+            assert exc_p.value.status_code == 400
+
+            # 4. OllamaAdapter.stream() 400 format downgrade: schema -> "json" -> stripped + memoized
+            ol_s = OllamaAdapter("old-ollama-s", base_url="http://127.0.0.1:19542/v1", http=client)
+            monkeypatch.setattr(ol_s, "_should_memo_compat", lambda: True)
+            ol_frames = [
+                f
+                async for f in ol_s.stream(
+                    system="s",
+                    messages=_MSG,
+                    tools=[],
+                    format={"type": "object", "properties": {"path": {"type": "string"}}},
+                )
+            ]
+            assert ol_frames[-1]["response"].text == "ok"
+            assert ("http://127.0.0.1:19542/api/chat", "old-ollama-s") in ollama_mod._NO_FORMAT_MODELS
+
+        b_c = [b for u, b in seen if "19540" in u]
+        assert [b.get("response_format", {}).get("type") if "response_format" in b else None for b in b_c] == [
+            "json_schema",
+            "json_object",
+            None,
+        ]
+        b_s = [b for u, b in seen if "19541" in u]
+        assert [b.get("response_format", {}).get("type") if "response_format" in b else None for b in b_s] == [
+            "json_schema",
+            "json_object",
+            None,
+        ]
+        b_ol = [b for u, b in seen if "19542" in u]
+        assert len(b_ol) == 3
+        assert isinstance(b_ol[0]["format"], dict)
+        assert b_ol[1]["format"] == "json"
+        assert "format" not in b_ol[2]
+
+    @pytest.mark.asyncio
+    async def test_prompted_tools_never_treats_public_custom_or_ollama_cloud_as_local(self):
+        tools = [
+            {
+                "name": "read_file",
+                "description": "Read a file.",
+                "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
+            }
+        ]
+        seen: list[tuple[str, dict[str, Any]]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            seen.append((str(request.url), body))
+            is_first = sum(1 for u, _ in seen if u == str(request.url)) == 1
+            content = (
+                '```tool_call\n{"name": "read_file", bad}\n```'
+                if is_first
+                else '```tool_call\n{"name": "read_file", "arguments": {"path": "x.py"}}\n```'
+            )
+            if str(request.url).endswith("/api/chat"):
+                return httpx.Response(
+                    200,
+                    json={"model": "gpt-oss:120b-cloud", "message": {"role": "assistant", "content": content}, "done": True},
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            pub_custom = OpenAIAdapter(
+                "remote-m",
+                base_url="https://api.together.xyz/v1/chat/completions",
+                provider_name="custom",
+                http=client,
+            )
+            ol_cloud = OllamaAdapter(
+                "gpt-oss:120b-cloud",
+                base_url="http://127.0.0.1:19545/v1",
+                http=client,
+            )
+            r1 = await PromptedToolsAdapter(pub_custom).complete(system="s", messages=_MSG, tools=tools)
+            r2 = await PromptedToolsAdapter(ol_cloud).complete(system="s", messages=_MSG, tools=tools)
+            assert r1.tool_calls[0].arguments == {"path": "x.py"}
+            assert r2.tool_calls[0].arguments == {"path": "x.py"}
+
+        # Neither public custom nor Ollama :cloud received response_format/format on repair round!
+        for _u, body in seen:
+            assert "response_format" not in body
+            assert "format" not in body
+

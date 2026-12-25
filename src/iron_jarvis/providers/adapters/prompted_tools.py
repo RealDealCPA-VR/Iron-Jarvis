@@ -682,19 +682,35 @@ def _accepts_kw(fn: Any, kw: str) -> bool:
 
 
 def _is_local_adapter(inner: Any) -> bool:
-    """True when *inner* targets a local non-cloud model server."""
+    """True when *inner* targets a local-network non-cloud model server."""
     if inner is None:
         return False
     prov = str(getattr(inner, "provider", "") or "")
     if not is_local_provider(prov):
         return False
-    endpoint = str(getattr(inner, "_endpoint", "") or "")
-    if endpoint == "https://api.openai.com/v1/chat/completions":
+    model = str(getattr(inner, "model", "") or "")
+    try:
+        from ...fleet.library import is_cloud_name
+
+        if is_cloud_name(model):
+            return False
+    except Exception:  # noqa: BLE001 — fail closed
         return False
+    endpoint = str(getattr(inner, "_endpoint", "") or "")
+    if endpoint:
+        if endpoint == "https://api.openai.com/v1/chat/completions":
+            return False
+        try:
+            from .. import egress as _egress
+
+            if not _egress.private_host(endpoint):
+                return False
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
     rb = getattr(inner, "_reply_budget", None)
     if rb is not None and callable(getattr(rb, "facts", None)):
         try:
-            facts = rb.facts(str(getattr(inner, "model", "") or "")) or {}
+            facts = rb.facts(model) or {}
             if isinstance(facts, dict) and facts.get("cloud"):
                 return False
         except Exception:  # noqa: BLE001
