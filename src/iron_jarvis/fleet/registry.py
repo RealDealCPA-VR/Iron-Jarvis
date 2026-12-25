@@ -108,6 +108,10 @@ def _check_protocol(value: object) -> None:
 DEFAULT_LOCAL_MAX_STREAMS = 1
 DEFAULT_CLOUD_MAX_STREAMS = 4
 
+#: Bounds on ``FleetNode.model_streams`` to keep config.toml bounded and safe.
+MAX_MODEL_STREAMS_ENTRIES = 64
+MAX_MODEL_STREAM_KEY_LEN = 200
+
 #: Live backpressure thresholds on Prometheus/telemetry gauges.
 KV_PRESSURE_HIGH = 0.85
 KV_PRESSURE_CRITICAL = 0.95
@@ -132,26 +136,39 @@ def validate_max_streams(value: Any) -> int | None:
 
 def validate_model_streams(value: Any) -> dict[str, int]:
     """Validate optional per-model stream concurrency overrides
-    (``dict[str, int]`` with values in ``1..128``)."""
+    (``dict[str, int]`` with values in ``1..128``, bounded count & key length,
+    no control characters)."""
     if value is None:
         return {}
     if not isinstance(value, dict):
         raise ValueError(
             f"Per-model stream limits must be a mapping of model names to whole numbers from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
         )
+    if len(value) > MAX_MODEL_STREAMS_ENTRIES:
+        raise ValueError(
+            f"Per-model stream limits may include at most {MAX_MODEL_STREAMS_ENTRIES} models per server."
+        )
     cleaned: dict[str, int] = {}
     for raw_key, raw_val in value.items():
         if not isinstance(raw_key, str) or not raw_key.strip():
             raise ValueError("Each per-model stream limit needs a non-empty model name.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
+            raise ValueError("Per-model stream model names cannot contain control characters.")
+        key = raw_key.strip()
+        if len(key) > MAX_MODEL_STREAM_KEY_LEN:
+            raise ValueError(
+                f"Per-model stream model names must be at most {MAX_MODEL_STREAM_KEY_LEN} characters."
+            )
+        safe_name = " ".join(key.split())[:60]
         if isinstance(raw_val, bool) or not isinstance(raw_val, int):
             raise ValueError(
-                f"Per-model stream limit for {raw_key.strip()} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+                f"Per-model stream limit for {safe_name} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
             )
         if not (MAX_STREAMS_MIN <= raw_val <= MAX_STREAMS_MAX):
             raise ValueError(
-                f"Per-model stream limit for {raw_key.strip()} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+                f"Per-model stream limit for {safe_name} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
             )
-        cleaned[raw_key.strip()] = int(raw_val)
+        cleaned[key] = int(raw_val)
     return cleaned
 
 

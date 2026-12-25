@@ -392,7 +392,7 @@ def _int(value: Any) -> int | None:
     """``None`` for anything we cannot read as an int — NOT 0."""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -402,6 +402,14 @@ def _pos_int(value: Any) -> int | None:
         return None
     n = _int(value)
     return n if n is not None and n > 0 else None
+
+
+def _strict_pos_int(value: Any) -> int | None:
+    """Strict positive ``int`` (rejects ``bool``, ``float`` including ``1.5`` /
+    ``inf`` / ``nan``, strings, and non-positive values)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
 
 
 def _nonneg_float(value: Any) -> float | None:
@@ -1265,7 +1273,7 @@ def _extract_llamacpp_props(body: Any) -> tuple[int | None, int | None]:
                     n_ctx = ctx
                     break
 
-    total_slots = _pos_int(body.get("total_slots"))
+    total_slots = _strict_pos_int(body.get("total_slots"))
     if total_slots is None and isinstance(slots, list) and slots and all(isinstance(s, dict) for s in slots):
         total_slots = len(slots)
 

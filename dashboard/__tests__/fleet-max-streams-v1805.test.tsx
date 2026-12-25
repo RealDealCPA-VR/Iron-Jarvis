@@ -95,17 +95,19 @@ describe("Fleet Max parallel streams input (v1.805.0)", () => {
       target: { value: "http://192.168.1.50:8080/v1" },
     });
 
-    // Out-of-range (200) is rejected locally without POSTing.
-    fireEvent.change(within(form).getByTestId("model-server-add-max-streams"), {
-      target: { value: "200" },
-    });
-    await act(async () => {
-      fireEvent.submit(form);
-    });
-    expect(H.posts).toEqual([]);
-    expect(onFeedback).toHaveBeenCalledWith(
-      expect.objectContaining({ error: expect.stringMatching(/1 to 128/) }),
-    );
+    // Out-of-range / non-integer values are rejected locally without POSTing.
+    for (const bad of ["0", "-1", "1.5", "200", "999"]) {
+      fireEvent.change(within(form).getByTestId("model-server-add-max-streams"), {
+        target: { value: bad },
+      });
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+      expect(H.posts, `unexpected POST for bad value ${bad}`).toEqual([]);
+      expect(onFeedback).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.stringMatching(/1 to 128/) }),
+      );
+    }
 
     // Valid value (32) sends max_streams: 32.
     fireEvent.change(within(form).getByTestId("model-server-add-max-streams"), {
@@ -185,7 +187,7 @@ describe("Fleet Max parallel streams input (v1.805.0)", () => {
     expect(H.patches).toEqual([{ path: "/fleet/nodes/studio", body: { max_streams: null } }]);
     r3.unmount();
 
-    // 4. Out-of-range (0) shows validation alert and does NOT PATCH.
+    // 4. Out-of-range / non-integer values show validation alert and do NOT PATCH.
     H.patches = [];
     render(
       <ModelServerEditForm
@@ -196,13 +198,15 @@ describe("Fleet Max parallel streams input (v1.805.0)", () => {
         onCancel={onCancel}
       />,
     );
-    fireEvent.change(screen.getByTestId("model-server-edit-max-streams-studio"), {
-      target: { value: "0" },
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("model-server-edit-save-studio"));
-    });
-    expect(H.patches).toEqual([]);
-    expect(screen.getByRole("alert").textContent).toMatch(/1 to 128/);
+    for (const bad of ["0", "-1", "1.5", "129", "999"]) {
+      fireEvent.change(screen.getByTestId("model-server-edit-max-streams-studio"), {
+        target: { value: bad },
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("model-server-edit-save-studio"));
+      });
+      expect(H.patches, `unexpected PATCH for bad value ${bad}`).toEqual([]);
+      expect(screen.getByRole("alert").textContent).toMatch(/1 to 128/);
+    }
   });
 });

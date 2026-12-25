@@ -92,6 +92,19 @@ class _EndpointPool:
     last_seq: int = 0
 
 
+def _strip_userinfo(url: str) -> str:
+    """Remove any ``user:pass@`` authority prefix from a URL string so
+    credentials can never leak into endpoint keys or snapshots even when URL
+    parsing falls back on a malformed port."""
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    authority, sep, tail = rest.partition("/")
+    if "@" in authority:
+        authority = authority.rsplit("@", 1)[1]
+    return f"{scheme}://{authority}{sep}{tail}"
+
+
 def normalize_endpoint_key(
     endpoint_url: str = "",
     *,
@@ -109,7 +122,7 @@ def normalize_endpoint_key(
     raw = (endpoint_url or "").strip()
     if raw:
         if "://" in raw:
-            u = raw.rstrip("/")
+            u = _strip_userinfo(raw.rstrip("/"))
             for suffix in ("/chat/completions", "/messages"):
                 if u.lower().endswith(suffix):
                     u = u[: -len(suffix)].rstrip("/")

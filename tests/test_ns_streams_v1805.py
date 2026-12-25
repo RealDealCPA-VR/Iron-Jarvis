@@ -27,9 +27,12 @@ from iron_jarvis.daemon.app import create_app
 from iron_jarvis.fleet import probes
 from iron_jarvis.fleet.models import FleetNode, NodeMetrics, NodeSnapshot
 from iron_jarvis.fleet.registry import (
+    MAX_MODEL_STREAM_KEY_LEN,
+    MAX_MODEL_STREAMS_ENTRIES,
     FleetRegistry,
     backpressure_cap,
     effective_max_streams,
+    validate_model_streams,
 )
 from iron_jarvis.providers.stream_scheduler import (
     PRIORITY_ACTIVE_DOER,
@@ -190,11 +193,14 @@ class TestLlamacppTotalSlotsProbe:
         assert snap_b.total_slots == 4
         assert snap_b.models[0].context_length == 65_536
 
-        # Case C: unknown / zero / empty slots stays None — NEVER invented 0!
+        # Case C: unknown / zero / empty / float / inf / nan stays None — NEVER invented 0 or truncated!
         for bad_props in (
             {"total_slots": 0, "slots": []},
             {"total_slots": -2},
             {"total_slots": True, "slots": ["not-a-dict"]},
+            {"total_slots": 1.5},
+            {"total_slots": float("inf"), "n_ctx": float("inf")},
+            {"total_slots": float("nan"), "n_ctx": float("nan")},
             {},
         ):
             def _mk(body):
@@ -212,6 +218,11 @@ class TestLlamacppTotalSlotsProbe:
 
             snap_c, _ = probes.probe_node(node, get=_mk(bad_props))
             assert snap_c.total_slots is None, f"expected None for {bad_props}"
+
+        # Direct _extract_llamacpp_props check on floats/inf/nan (never raises OverflowError).
+        assert probes._extract_llamacpp_props({"total_slots": 1.5}) == (None, None)
+        assert probes._extract_llamacpp_props({"total_slots": float("inf"), "n_ctx": float("inf")}) == (None, None)
+        assert probes._extract_llamacpp_props({"total_slots": float("nan")}) == (None, None)
 
     def test_openai_compat_reads_props_total_slots_and_never_calls_api_routes(self):
         node = FleetNode(
@@ -422,14 +433,22 @@ class TestFleetRoutesStreamValidation:
             {"m": True},
             {"m": "4"},
             {"m": 2.5},
+            {"bad\nkey": 4},
+            {"bad\rkey": 4},
+            {"bad\x00key": 4},
+            {"a" * (MAX_MODEL_STREAM_KEY_LEN + 1): 4},
+            {f"model-{i}": 4 for i in range(MAX_MODEL_STREAMS_ENTRIES + 1)},
         ],
     )
     def test_invalid_model_streams_returns_400_on_post_and_patch(self, client, bad_models):
+        with pytest.raises(ValueError):
+            validate_model_streams(bad_models)
+
         r_post = client.post(
             "/fleet/nodes",
             json={"base_url": "http://192.168.1.53:8080/v1", "model_streams": bad_models},
         )
-        assert r_post.status_code == 400, f"expected 400 for POST model_streams={bad_models!r}, got {r_post.status_code}"
+        assert r_post.status_code == 400, f"expected 400 for POST model_streams, got {r_post.status_code}"
 
         ok = client.post(
             "/fleet/nodes",
@@ -438,7 +457,14 @@ class TestFleetRoutesStreamValidation:
         assert ok.status_code == 200
         nid = ok.json()["node"]["id"]
         r_patch = client.patch(f"/fleet/nodes/{nid}", json={"model_streams": bad_models})
-        assert r_patch.status_code == 400, f"expected 400 for PATCH model_streams={bad_models!r}, got {r_patch.status_code}"
+        assert r_patch.status_code == 400, f"expected 400 for PATCH model_streams, got {r_patch.status_code}"
+
+    def test_invalid_model_streams_error_truncates_long_key_and_rejects_control_chars(self):
+        long_key = "m" * 180
+        with pytest.raises(ValueError) as exc_info:
+            validate_model_streams({long_key: 999})
+        assert long_key not in str(exc_info.value)
+        assert len(str(exc_info.value)) < 160
 
 
 # =========================================================================
@@ -470,6 +496,15 @@ class TestStreamScheduler:
             != normalize_endpoint_key("http://studio.local:8081/v1")
         )
         assert normalize_endpoint_key("", provider="Anthropic", model="Claude-Opus-4-6") == "anthropic:claude-opus-4-6"
+
+        # Credentials are stripped on both valid and malformed URLs (never leaked into endpoint_key/snapshot).
+        assert normalize_endpoint_key("http://user:pass@studio.local:8080/v1") == "http://studio.local:8080"
+        malformed = normalize_endpoint_key("http://user:pass@studio.local:badport/v1")
+        assert "user" not in malformed and "pass" not in malformed and "@" not in malformed
+        assert malformed == "http://studio.local:badport"
+        tricky = normalize_endpoint_key("http://u:p@ss@studio.local:badport/v1")
+        assert "u:" not in tricky and "ss@" not in tricky and "@" not in tricky
+        assert tricky == "http://studio.local:badport"
 
         s1 = get_stream_scheduler()
         s2 = get_stream_scheduler()
@@ -874,6 +909,199 @@ class TestStreamScheduler:
         await asyncio.wait_for(asyncio.gather(hs[2], hs[3]), 5.0)
         assert sched.snapshot()[0]["active"] == 0
         assert sched.snapshot()[0]["queued"] == 0
+
+    @pytest.mark.asyncio
+    async def test_dynamic_resize_1_to_4_wakes_all_parked_and_4_to_1_clamps_sticky_slot(self):
+        sched = StreamScheduler()
+
+        # 1. Raising 1 -> 4 while 3 waiters are parked wakes all 3 immediately (4 concurrent).
+        ep_up = "http://192.168.1.81:8000/v1"
+        h_in = asyncio.Event()
+        all_four = asyncio.Event()
+        rel_all = asyncio.Event()
+        active_cnt = 0
+
+        async def hold_one():
+            nonlocal active_cnt
+            async with sched.acquire(ep_up, max_streams=1, worker_name="lead"):
+                active_cnt += 1
+                h_in.set()
+                await rel_all.wait()
+                active_cnt -= 1
+
+        t_hold = asyncio.create_task(hold_one())
+        await asyncio.wait_for(h_in.wait(), 5.0)
+
+        w_tasks: list[asyncio.Task[Any]] = []
+        for idx in range(3):
+            q_ev = asyncio.Event()
+
+            async def _park(i=idx, ev=q_ev):
+                nonlocal active_cnt
+                async with sched.acquire(ep_up, max_streams=1, worker_name=f"w-{i}", on_queued=lambda *_, e=ev: e.set()):
+                    active_cnt += 1
+                    if active_cnt == 4:
+                        all_four.set()
+                    await rel_all.wait()
+                    active_cnt -= 1
+
+            w_tasks.append(asyncio.create_task(_park()))
+            await asyncio.wait_for(q_ev.wait(), 5.0)
+
+        assert sched.snapshot()[0]["queued"] == 3
+        sched.set_max_streams(ep_up, 4)
+        await asyncio.wait_for(all_four.wait(), 5.0)
+        assert active_cnt == 4
+        rel_all.set()
+        await asyncio.wait_for(asyncio.gather(t_hold, *w_tasks), 5.0)
+
+        # 2. Lowering 4 -> 1 while 3 are active clamps sticky slot_id (3 -> 0) without deadlock.
+        ep_dn = "http://192.168.1.82:8000/v1"
+        # Give worker "sticky-w" preferred slot 3 on a 4-slot pool.
+        got_four = asyncio.Event()
+        rel_four = [asyncio.Event() for _ in range(4)]
+        slots_seen: dict[str, int] = {}
+
+        async def grab(name: str, idx: int):
+            async with sched.acquire(ep_dn, max_streams=4, worker_name=name) as lease:
+                slots_seen[name] = lease.slot_id
+                if len(slots_seen) == 4:
+                    got_four.set()
+                await rel_four[idx].wait()
+
+        t_four = [
+            asyncio.create_task(grab(nm, i))
+            for i, nm in enumerate(("k0", "k1", "k2", "sticky-w"))
+        ]
+        await asyncio.wait_for(got_four.wait(), 5.0)
+        assert slots_seen["sticky-w"] == 3
+
+        # Release sticky-w so 3 remain active, then lower cap 4 -> 1 and re-queue sticky-w.
+        rel_four[3].set()
+        await asyncio.wait_for(t_four[3], 5.0)
+        sched.set_max_streams(ep_dn, 1)
+
+        re_q = asyncio.Event()
+        clamped_slot: list[int] = []
+
+        async def sticky_again():
+            async with sched.acquire(
+                ep_dn, max_streams=1, worker_name="sticky-w", on_queued=lambda *_: re_q.set()
+            ) as lease:
+                clamped_slot.append(lease.slot_id)
+
+        t_sticky = asyncio.create_task(sticky_again())
+        await asyncio.wait_for(re_q.wait(), 5.0)
+        for ev in rel_four[:3]:
+            ev.set()
+        await asyncio.wait_for(asyncio.gather(*t_four[:3], t_sticky), 5.0)
+        assert clamped_slot == [0]
+        assert all(row["active"] == 0 and row["queued"] == 0 for row in sched.snapshot())
+
+    @pytest.mark.asyncio
+    async def test_async_callback_exceptions_and_bounded_ephemeral_pools(self):
+        sched = StreamScheduler()
+        ep = "http://192.168.1.95:8080/v1"
+
+        # 1. Async on_queued raising AFTER another task grants the slot while on_queued awaits!
+        h_in = asyncio.Event()
+        h_rel = asyncio.Event()
+        oq_entered = asyncio.Event()
+        oq_resume = asyncio.Event()
+        next_q = asyncio.Event()
+        next_ran = asyncio.Event()
+
+        async def hold():
+            async with sched.acquire(ep, max_streams=1, worker_name="h"):
+                h_in.set()
+                await h_rel.wait()
+
+        async def bad_async_on_queued(_a: int, _c: int, _q: int):
+            oq_entered.set()
+            await oq_resume.wait()
+            raise RuntimeError("boom-async-on-queued")
+
+        async def failing_queued_caller():
+            async with sched.acquire(
+                ep, max_streams=1, priority=PRIORITY_LEAD, on_queued=bad_async_on_queued
+            ):
+                raise AssertionError("must not enter body after on_queued raised")
+
+        async def waiter_after():
+            async with sched.acquire(
+                ep, max_streams=1, priority=PRIORITY_ACTIVE_DOER, on_queued=lambda *_: next_q.set()
+            ):
+                next_ran.set()
+
+        th = asyncio.create_task(hold())
+        await asyncio.wait_for(h_in.wait(), 5.0)
+        tf = asyncio.create_task(failing_queued_caller())
+        await asyncio.wait_for(oq_entered.wait(), 5.0)
+        tw = asyncio.create_task(waiter_after())
+        await asyncio.wait_for(next_q.wait(), 5.0)
+
+        # Holder releases while tf is still paused inside async on_queued -> slot is granted to tf!
+        h_rel.set()
+        await asyncio.wait_for(th, 5.0)
+        # Now let on_queued raise -> tf MUST hand the granted slot cleanly to tw!
+        oq_resume.set()
+        with pytest.raises(RuntimeError, match="boom-async-on-queued"):
+            await tf
+        await asyncio.wait_for(tw, 5.0)
+        assert next_ran.is_set()
+        assert sched.snapshot()[0]["active"] == 0 and sched.snapshot()[0]["queued"] == 0
+
+        # 2. Async on_acquired raising on a woken waiter releases its slot to the next waiter!
+        h2_in = asyncio.Event()
+        h2_rel = asyncio.Event()
+        a1_q = asyncio.Event()
+        a2_q = asyncio.Event()
+        a2_ran = asyncio.Event()
+
+        async def hold2():
+            async with sched.acquire(ep, max_streams=1):
+                h2_in.set()
+                await h2_rel.wait()
+
+        async def bad_async_on_acquired(_lease: StreamLease):
+            raise RuntimeError("boom-async-on-acquired")
+
+        async def waking_failer():
+            async with sched.acquire(
+                ep,
+                max_streams=1,
+                priority=PRIORITY_LEAD,
+                on_queued=lambda *_: a1_q.set(),
+                on_acquired=bad_async_on_acquired,
+            ):
+                raise AssertionError("must not enter body after on_acquired raised")
+
+        async def second_waiter():
+            async with sched.acquire(
+                ep, max_streams=1, priority=PRIORITY_ACTIVE_DOER, on_queued=lambda *_: a2_q.set()
+            ):
+                a2_ran.set()
+
+        th2 = asyncio.create_task(hold2())
+        await asyncio.wait_for(h2_in.wait(), 5.0)
+        ta1 = asyncio.create_task(waking_failer())
+        await asyncio.wait_for(a1_q.wait(), 5.0)
+        ta2 = asyncio.create_task(second_waiter())
+        await asyncio.wait_for(a2_q.wait(), 5.0)
+
+        h2_rel.set()
+        await asyncio.wait_for(th2, 5.0)
+        with pytest.raises(RuntimeError, match="boom-async-on-acquired"):
+            await ta1
+        await asyncio.wait_for(ta2, 5.0)
+        assert a2_ran.is_set()
+        assert sched.snapshot()[0]["active"] == 0 and sched.snapshot()[0]["queued"] == 0
+
+        # 3. Bounded pool memory under >128 ephemeral keys.
+        for i in range(200):
+            async with sched.acquire(f"http://192.168.2.{i % 250}:{8000 + i}/v1", max_streams=2):
+                pass
+        assert len(sched._pools) <= 128
 
     @pytest.mark.asyncio
     async def test_cancellation_exception_and_handoff_race_safety(self):
