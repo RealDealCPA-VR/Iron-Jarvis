@@ -256,7 +256,7 @@ def card_kind(ask: Any) -> str:
 
 def _ask_edit_paths(ask_or_ev: Any) -> list[str]:
     """Return every non-empty file path referenced by an edit approval's event
-    or driver ``ask.data`` (including multi-file patches and ACP locations)."""
+    or driver ``ask.data`` (including multi-file patches and tool-call locations)."""
     out: list[str] = []
     sources: list[dict[str, Any]] = []
     if isinstance(ask_or_ev, dict):
@@ -1433,7 +1433,7 @@ class LiveSession:
         self.cli_updated_to = ""
         #: v1.802.0: in-memory session-scoped live approval policy bridge
         #: ("" | "edits" | "full") and session-scoped "Allow all commands"
-        #: toggle for ACP coding tools; cleared on downgrade, stop or retool.
+        #: toggle for agent-protocol coding tools; cleared on downgrade, stop or retool.
         self.live_auto_mode = ""
         self.allow_all_commands = False
         #: True for helper/team sessions (handed_from non-empty): never widened
