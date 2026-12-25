@@ -41,10 +41,21 @@ vi.mock("framer-motion", async () => {
     "whileFocus",
     "drag",
   ]);
-  const tagFor = (tag: string) => (props: Record<string, unknown>) => {
-    const rest: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(props)) if (!MOTION_ONLY.has(k)) rest[k] = v;
-    return createElement(tag, rest);
+  // Memoize per HTML tag so `motion.div === motion.div` across renders; a fresh
+  // component per property lookup would unmount/remount `<Reveal>` subtrees on
+  // every parent re-render and detach active inputs mid-test.
+  const tagCache = new Map<string, (props: Record<string, unknown>) => unknown>();
+  const tagFor = (tag: string) => {
+    let comp = tagCache.get(tag);
+    if (!comp) {
+      comp = (props: Record<string, unknown>) => {
+        const rest: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(props)) if (!MOTION_ONLY.has(k)) rest[k] = v;
+        return createElement(tag, rest);
+      };
+      tagCache.set(tag, comp);
+    }
+    return comp;
   };
   return {
     get m() {

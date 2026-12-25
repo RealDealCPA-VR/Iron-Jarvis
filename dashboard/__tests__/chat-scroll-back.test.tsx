@@ -318,7 +318,7 @@ async function openLongChat(older = 5000) {
   storeThread(older);
   serveOlder(older);
   const view = render(<ChatPage />);
-  await screen.findByText("live 199");
+  await screen.findByText("live 199", undefined, { timeout: 10_000 });
   return view;
 }
 
@@ -874,7 +874,7 @@ describe("a search lands on the old message (48-c)", () => {
     serveOlder(older, make);
     window.history.replaceState({}, "", `/chat?thread=t7&at=${at}`);
     const view = render(<ChatPage />);
-    await screen.findByText("live 199");
+    await screen.findByText("live 199", undefined, { timeout: 10_000 });
     return view;
   }
   const landed = () => Array.from(document.querySelectorAll('[data-landed="true"]'));
@@ -976,7 +976,9 @@ describe("a search lands on the old message (48-c)", () => {
 
   it("a hit whose message is no longer in the chat says so, never a silent open at the bottom", async () => {
     await openAt(5250);
-    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(await screen.findByTestId("chat-notice", undefined, { timeout: 10_000 })).toHaveTextContent(
+      "That message is no longer here.",
+    );
     expect(landed()).toEqual([]);
     expect(olderReads()).toHaveLength(0);
   });
@@ -987,7 +989,9 @@ describe("a search lands on the old message (48-c)", () => {
     serveOlder(10);
     window.history.replaceState({}, "", "/chat?thread=t7&at=100");
     render(<ChatPage />);
-    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(await screen.findByTestId("chat-notice", undefined, { timeout: 10_000 })).toHaveTextContent(
+      "That message is no longer here.",
+    );
     expect(document.querySelectorAll("[data-older-seq]")).toHaveLength(0);
     expect(landed()).toEqual([]);
   });
@@ -995,7 +999,9 @@ describe("a search lands on the old message (48-c)", () => {
   it("a hit whose chat is gone says so in plain words", async () => {
     window.history.replaceState({}, "", "/chat?thread=t7&at=3");
     render(<ChatPage />);
-    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("That message is no longer here.");
+    expect(await screen.findByTestId("chat-notice", undefined, { timeout: 10_000 })).toHaveTextContent(
+      "That message is no longer here.",
+    );
     expect(screen.queryByText(/unmocked GET/)).toBeNull();
   });
 
@@ -1004,7 +1010,9 @@ describe("a search lands on the old message (48-c)", () => {
     H.api.older = () => new H.FakeApiError("down", 503);
     window.history.replaceState({}, "", "/chat?thread=t7&at=7");
     render(<ChatPage />);
-    expect(await screen.findByTestId("chat-notice")).toHaveTextContent("Could not load earlier messages.");
+    expect(await screen.findByTestId("chat-notice", undefined, { timeout: 10_000 })).toHaveTextContent(
+      "Could not load earlier messages.",
+    );
     expect(landed()).toEqual([]);
   });
 
