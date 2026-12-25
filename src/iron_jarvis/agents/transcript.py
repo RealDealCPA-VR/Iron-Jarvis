@@ -105,17 +105,27 @@ def _write(engine: Any, run_id: str, session_id: str, text: str) -> None:
         log.warning("could not save the conversation of run %s", run_id, exc_info=True)
 
 
-async def save(engine: Any, run_id: str, session_id: str, messages: list[Any]) -> None:
-    """Keep ``messages`` as run ``run_id``'s conversation (off the loop)."""
-    import asyncio
-
+def _encode_and_write(engine: Any, run_id: str, session_id: str, snapshot: list[Any]) -> None:
     try:
-        text = json.dumps(_encode(messages))
+        text = json.dumps(_encode(snapshot))
     except Exception:  # noqa: BLE001
         return
     if len(text) > MAX_TRANSCRIPT_CHARS:
         return
-    await asyncio.to_thread(_write, engine, run_id, session_id, text)
+    _write(engine, run_id, session_id, text)
+
+
+async def save(engine: Any, run_id: str, session_id: str, messages: list[Any]) -> None:
+    """Keep ``messages`` as run ``run_id``'s conversation (off the loop).
+
+    Snapshots the list on the loop and runs both encoding/JSON serialization
+    and the SQLite write inside the worker thread so large multi-step
+    transcripts never stall the event loop.
+    """
+    import asyncio
+
+    snapshot = list(messages)
+    await asyncio.to_thread(_encode_and_write, engine, run_id, session_id, snapshot)
 
 
 #: Next leaps 44-a: the ``RunTranscript.run_id`` a DECOMPOSED run keeps its

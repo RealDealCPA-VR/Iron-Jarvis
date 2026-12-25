@@ -551,6 +551,13 @@ class ExtensionBackend:
         #: and nothing about what an approval is.
         self.on_tab_removed: Any = None
         self.on_browser_session: Any = None
+        #: ``(event_name: str, payload: dict) -> None`` installed by
+        #: ``BrowserRuntime`` to maintain/invalidate its live tab metadata cache.
+        self.on_tab_event: Any = None
+        #: Signals to ``BrowserRuntime`` that this backend pushes live tab
+        #: lifecycle events (activated / navigated / removed / reconnect) so
+        #: explicit-tab metadata caching is safe. Stub backends omit this flag.
+        self.supports_live_tab_events: bool = True
         self._conn: ExtensionConnection | None = None
         self._lock = asyncio.Lock()
         self._seq = itertools.count(1)
@@ -1593,6 +1600,7 @@ class ExtensionBackend:
             return
         if name == P.EVENT_TAB_ACTIVATED:
             self.active_tab = payload or None
+            self._notify_tab_event(name, payload)
         elif name == P.EVENT_NAVIGATION_COMPLETED:
             if self.active_tab and (
                 payload.get("tab_id") == self.active_tab.get("id")
@@ -1622,6 +1630,7 @@ class ExtensionBackend:
             # cached snapshot rather than none: one unnecessary re-read is cheap, and
             # a kept snapshot of a page that has been replaced is a wrong answer.
             self._invalidate_snapshots(payload.get("tab_id"))
+            self._notify_tab_event(name, payload)
         elif name == P.EVENT_TAB_REMOVED:
             # THE TAB IS GONE (v1.266.0). Its approval grant ends (the runtime's
             # hook), its snapshot is dropped (the element ids in it resolve to
@@ -1650,6 +1659,15 @@ class ExtensionBackend:
             # as verified.
             payload = self.record_download(payload)
         await self._publish(bus_name, bus_payload(name, payload))
+
+    def _notify_tab_event(self, event_name: str, payload: dict[str, Any]) -> None:
+        hook = self.on_tab_event
+        if hook is None:
+            return
+        try:
+            hook(event_name, payload)
+        except Exception:  # noqa: BLE001 — tab cache hook must not kill the socket
+            logger.debug("tab_event hook failed", exc_info=True)
 
     def _invalidate_snapshots(self, tab_id: Any) -> None:
         """Tell the runtime to forget a tab's snapshot; ``None`` means every tab.

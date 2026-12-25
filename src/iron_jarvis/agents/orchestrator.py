@@ -3168,7 +3168,7 @@ class Orchestrator:
         re-runs THERE — cloning only task/model used to dump the rerun's
         deliverable into a throwaway scratch workspace — and its bundle-approved
         tool grant carries over so the pre-approved tools don't fail closed."""
-        prev = self.get_session(session_id)
+        prev = await asyncio.to_thread(self.get_session, session_id)
         if prev is None:
             raise KeyError(f"unknown session '{session_id}'")
         # H-3: a goal's try is never run again here (a clone of its old task
@@ -3202,6 +3202,7 @@ class Orchestrator:
         # Leap 06-a: Run again on a REHEARSAL's run is a new rehearsal with
         # its own report; the old report (read, maybe kept) never changes.
         await asyncio.to_thread(_renew_rehearsal, self.p.engine, options)
+        rerun_root = await asyncio.to_thread(self._rerun_direct_root, prev)
         return await self.create_session(
             prev.task,
             prev.agent_type,
@@ -3210,7 +3211,7 @@ class Orchestrator:
             self_dev=prev.agent_type is AgentType.MAINTAINER,
             project_id=prev.project_id,  # a rerun stays in its project (spine)
             allow_tools=allow_tools or None,
-            workspace_root=self._rerun_direct_root(prev),
+            workspace_root=rerun_root,
             # …and so does its ORIGIN. Provenance is not decoration: a rerun of a
             # chat escalation / Agents-page job / Projects task is still being
             # WATCHED by the same human, and ``runtime._pause_for_approval`` will
@@ -3298,7 +3299,7 @@ class Orchestrator:
         """
         import json as _json
 
-        prev = self.get_session(session_id)
+        prev = await asyncio.to_thread(self.get_session, session_id)
         if prev is None:
             raise KeyError(f"unknown session '{session_id}'")
         # H-3: nor is a goal's try continued (the same reasons as a rerun).
@@ -3330,7 +3331,7 @@ class Orchestrator:
 
         options.pop(RESUME_REASON_OPTION, None)
         if resume:
-            _from = self._resumable_run(prev.id)
+            _from = await asyncio.to_thread(self._resumable_run, prev.id)
             if _from:
                 options["resume_run"] = _from
                 if (
@@ -3448,19 +3449,26 @@ class Orchestrator:
             async with self._continue_lock:
                 if reuse_ws:
                     ws = prev.workspace_path
-                    with session_scope(self.p.engine) as db:
-                        # QUEUED counts as busy (v1.166.0): a continuation parked by
-                        # the concurrency governor still owns this workspace — letting
-                        # a second continue through creates two sessions sharing one
-                        # workspace, the exact race _continue_lock defends against.
-                        busy = db.exec(
-                            select(Session).where(
-                                Session.workspace_path == ws,
-                                Session.status.in_(  # type: ignore[attr-defined]
-                                    (SessionStatus.ACTIVE, SessionStatus.QUEUED)
-                                ),
-                            )
-                        ).first()
+
+                    def _check_busy_and_mkdir() -> Any:
+                        with session_scope(self.p.engine) as db:
+                            # QUEUED counts as busy (v1.166.0): a continuation parked by
+                            # the concurrency governor still owns this workspace — letting
+                            # a second continue through creates two sessions sharing one
+                            # workspace, the exact race _continue_lock defends against.
+                            busy_row = db.exec(
+                                select(Session).where(
+                                    Session.workspace_path == ws,
+                                    Session.status.in_(  # type: ignore[attr-defined]
+                                        (SessionStatus.ACTIVE, SessionStatus.QUEUED)
+                                    ),
+                                )
+                            ).first()
+                        if busy_row is None:
+                            Path(ws).mkdir(parents=True, exist_ok=True)
+                        return busy_row
+
+                    busy = await asyncio.to_thread(_check_busy_and_mkdir)
                     if busy is not None:
                         raise ValueError(
                             "A follow-up is already running or queued in this folder. "
@@ -3468,7 +3476,7 @@ class Orchestrator:
                         )
                 else:
                     ws = str(self.p.config.workspaces_dir / session.id)
-                Path(ws).mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(Path(ws).mkdir, parents=True, exist_ok=True)
                 session.workspace_path = ws
                 # v1.505.0: off the loop, still inside ``_continue_lock`` (an
                 # asyncio lock, so a second continue waits for this row). A

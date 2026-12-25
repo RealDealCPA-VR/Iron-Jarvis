@@ -138,6 +138,10 @@ class ToolContext:
     own_id: str = field(
         default_factory=lambda: os.urandom(8).hex(), compare=False, repr=False
     )
+    #: Current agent step number when invoked from ``AgentRuntime``, avoiding
+    #: an on-loop SQLite lookup in ``ToolRegistry._current_step`` on every
+    #: cached file read. ``None`` outside an agent run (or for legacy callers).
+    step: "int | None" = None
 
 
 @dataclass

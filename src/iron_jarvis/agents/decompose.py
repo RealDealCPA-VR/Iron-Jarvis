@@ -576,25 +576,19 @@ async def _one_shot(
 
 
 def _extract_json(text: str) -> tuple[Any | None, str | None]:
-    """Parse the first JSON value out of a model reply: tolerate a ```json
-    fence or surrounding prose (forward raw_decode from the first brace), but
-    never invent structure. Returns ``(value, error)``."""
+    """Parse a JSON object out of a model reply via the single shared parser
+    (``core.jsonish.loads_object``), preserving ``(value, error_str)`` shape."""
+    from ..core.jsonish import loads_object
+
     raw = (text or "").strip()
-    fence = re.search(r"```(?:json)?\s*\n(.*?)\n\s*```", raw, re.DOTALL)
-    if fence:
-        raw = fence.group(1).strip()
-    try:
-        return json.loads(raw), None
-    except (ValueError, TypeError):
-        pass
-    start = raw.find("{")
-    if start < 0:
+    if not raw:
         return None, "the reply contains no JSON object"
-    try:
-        value, _ = json.JSONDecoder().raw_decode(raw[start:])
+    value = loads_object(raw)
+    if value is not None:
         return value, None
-    except ValueError as exc:
-        return None, f"the reply is not valid JSON ({exc})"
+    if "{" not in raw:
+        return None, "the reply contains no JSON object"
+    return None, "the reply is not valid JSON"
 
 
 # ------------------------------------------------------------------- planning
@@ -669,6 +663,51 @@ def _parse_plan(text: str) -> tuple[list[PlanStep] | None, str | None]:
 #: Steps of a bulk plan that are NOT chunk-work (the survey and the summary).
 _BULK_FIXED_STEPS = 2
 
+_BULK_SURVEY_GOAL = (
+    "Survey the collection ONCE (list the folder, including "
+    "subfolders), then call worklist_add with EVERY item in a "
+    "single call, using full paths as keys. Do not start the work "
+    "itself in this step."
+)
+_BULK_CHUNK_GOAL = (
+    "Call worklist_next to claim the next chunk. Do the task's "
+    "work on EACH claimed item, then report each one with "
+    "worklist_done ('done' with a one-line note, or 'failed' "
+    "with the reason). If worklist_next returns nothing, the "
+    "job is finished — say so and stop."
+)
+_BULK_SUMMARY_GOAL = (
+    "Call worklist_status and write the final summary from it: what "
+    "was done, what failed and why, and what is still pending. "
+    "Count from the worklist, never from memory."
+)
+
+
+def _worklist_counts(worklist: Any, session_id: str) -> "dict[str, int] | None":
+    """Read durable worklist counts for ``session_id`` off the event loop.
+
+    BLOCKING (SQLite) — call via ``asyncio.to_thread``. Returns ``None`` when
+    the worklist cannot be read so callers fall back safely."""
+    if worklist is None:
+        return None
+    try:
+        board_id = worklist.root_session_for(session_id)
+        summary = worklist.summary(board_id)
+        if not isinstance(summary, dict):
+            return None
+        in_prog = summary.get("doing")
+        if in_prog is None:
+            in_prog = summary.get("in_progress")
+        return {
+            "total": int(summary.get("total") or 0),
+            "pending": int(summary.get("pending") or 0),
+            "in_progress": int(in_prog or 0),
+            "done": int(summary.get("done") or 0),
+            "failed": int(summary.get("failed") or 0),
+        }
+    except Exception:  # noqa: BLE001 — degrade to ordinary execution/verification
+        return None
+
 
 def bulk_plan(cap: int) -> list[PlanStep]:
     """THE plan for a one-action-over-a-collection job — written in code, not
@@ -704,12 +743,7 @@ def bulk_plan(cap: int) -> list[PlanStep]:
     chunks = max(1, cap - _BULK_FIXED_STEPS)
     steps = [
         PlanStep(
-            goal=(
-                "Survey the collection ONCE (list the folder, including "
-                "subfolders), then call worklist_add with EVERY item in a "
-                "single call, using full paths as keys. Do not start the work "
-                "itself in this step."
-            ),
+            goal=_BULK_SURVEY_GOAL,
             success_criteria=(
                 "worklist_add was called and worklist_status reports the "
                 "queued items"
@@ -719,13 +753,7 @@ def bulk_plan(cap: int) -> list[PlanStep]:
     for _ in range(chunks):
         steps.append(
             PlanStep(
-                goal=(
-                    "Call worklist_next to claim the next chunk. Do the task's "
-                    "work on EACH claimed item, then report each one with "
-                    "worklist_done ('done' with a one-line note, or 'failed' "
-                    "with the reason). If worklist_next returns nothing, the "
-                    "job is finished — say so and stop."
-                ),
+                goal=_BULK_CHUNK_GOAL,
                 # Scoped to THIS chunk on purpose. "the whole folder is done"
                 # would fail every step but the last, and a failed step burns a
                 # retry and reads to the user as a broken run.
@@ -737,11 +765,7 @@ def bulk_plan(cap: int) -> list[PlanStep]:
         )
     steps.append(
         PlanStep(
-            goal=(
-                "Call worklist_status and write the final summary from it: what "
-                "was done, what failed and why, and what is still pending. "
-                "Count from the worklist, never from memory."
-            ),
+            goal=_BULK_SUMMARY_GOAL,
             success_criteria="the summary states the done/failed/pending counts",
         )
     )
@@ -1138,6 +1162,46 @@ async def execute_plan(
     for index, step in enumerate(plan):
         if index < resume_at:
             continue  # finished before the restart; its result is carried
+        wl = getattr(p, "worklist", None)
+        is_bulk_survey = step.goal == _BULK_SURVEY_GOAL and wl is not None
+        is_bulk_chunk = step.goal == _BULK_CHUNK_GOAL and wl is not None
+        wl_before: "dict[str, int] | None" = None
+        if is_bulk_chunk:
+            wl_before = await asyncio.to_thread(_worklist_counts, wl, session.id)
+            # Short-circuit empty bulk chunks ONLY when the worklist has been
+            # populated AND every item is settled (`total > 0 and pending == 0
+            # and in_progress == 0`). Never skip on `pending == 0` alone (a
+            # failed survey with `total == 0` must still run its chunks).
+            if (
+                wl_before is not None
+                and wl_before["total"] > 0
+                and wl_before["pending"] == 0
+                and wl_before["in_progress"] == 0
+            ):
+                results.append(
+                    StepResult(
+                        index=index,
+                        goal=step.goal,
+                        ok=True,
+                        output="Worklist complete — no pending or in-progress items remain; skipped empty chunk.",
+                        reason="",
+                        verified="worklist",
+                        attempted=True,
+                    )
+                )
+                # Do NOT feed skipped empty chunks to `record_outcome`: no
+                # model ran on this step.
+                prior.append(_prior_line(results[-1]))
+                if on_step is not None:
+                    await on_step(results)
+                await p.event_bus.publish(
+                    EventType.PLAN_STEP_COMPLETED,
+                    {"run_id": run.id, "index": index, "ok": True},
+                    session_id=session.id,
+                )
+                continue
+        elif is_bulk_survey:
+            wl_before = await asyncio.to_thread(_worklist_counts, wl, session.id)
         step_left = _left()
         if step_left is not None and step_left <= 0:
             # Honest degradation: say what did not happen, in the same shape the
@@ -1255,6 +1319,58 @@ async def execute_plan(
                 # Retried once like a failed check (the run's note count
                 # spans the retry: past it, the retry ends the same way).
                 ok, reason, method = False, output, "none"
+            elif is_bulk_survey or is_bulk_chunk:
+                if sink is not None:
+                    sink.phase("verifying", f"checking step {index + 1}")
+                wl_after = await asyncio.to_thread(_worklist_counts, wl, session.id)
+                if wl_after is None:
+                    ok, reason, method = await verify_step(
+                        runtime, run, session, workspace, step, output,
+                        llm=judge_llm, verify_all=verify_all,
+                    )
+                elif is_bulk_survey:
+                    if wl_after["total"] > 0:
+                        ok, reason, method = True, "", "worklist"
+                    else:
+                        ok, reason, method = (
+                            False,
+                            "worklist_add was not called — worklist has 0 queued items",
+                            "worklist",
+                        )
+                else:
+                    # Deterministic chunk verification from the durable worklist
+                    # ledger: no LLM judge call needed.
+                    prev_settled = (
+                        (wl_before["done"] + wl_before["failed"])
+                        if wl_before is not None
+                        else 0
+                    )
+                    now_settled = wl_after["done"] + wl_after["failed"]
+                    all_done = (
+                        wl_after["total"] > 0
+                        and wl_after["pending"] == 0
+                        and wl_after["in_progress"] == 0
+                    )
+                    if wl_after["in_progress"] > 0:
+                        ok, reason, method = (
+                            False,
+                            f"{wl_after['in_progress']} claimed item(s) still in progress — report each with worklist_done",
+                            "worklist",
+                        )
+                    elif now_settled > prev_settled or all_done:
+                        ok, reason, method = True, "", "worklist"
+                    elif wl_after["total"] == 0:
+                        ok, reason, method = (
+                            False,
+                            "worklist is empty — survey items with worklist_add first",
+                            "worklist",
+                        )
+                    else:
+                        ok, reason, method = (
+                            False,
+                            "no worklist items were reported done or failed in this chunk",
+                            "worklist",
+                        )
             else:
                 if sink is not None:
                     sink.phase("verifying", f"checking step {index + 1}")

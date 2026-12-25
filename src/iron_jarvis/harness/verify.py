@@ -235,28 +235,38 @@ def _check_ts(path: Path) -> str | None:
     return None
 
 
-def check_file(path: str | Path) -> str | None:
+def check_file(path: str | Path, *, source: "str | None" = None) -> str | None:
     """The one check line for ``path``, or ``None`` when its type has no check
-    (or node/esbuild is missing for a ``.js``/``.ts`` file). BLOCKING; never raises."""
+    (or node/esbuild is missing for a ``.js``/``.ts`` file). When ``source`` is
+    supplied for in-process formats (Python/JSON/TOML), checks it directly
+    without re-reading the file from disk. BLOCKING; never raises."""
     p = Path(str(path))
     suffix = p.suffix.lower()
     if suffix not in CODE_SUFFIXES:
         return None
     try:
-        size = p.stat().st_size
-        if suffix in PYTHON_SUFFIXES and size > MAX_PY_CHECK_BYTES:
-            return None  # v1.367.0: no compile, and no line about it
-        if size > MAX_CHECK_BYTES:
-            return f"Check: skipped — the file is over {MAX_CHECK_BYTES // 1_000_000} MB"
-        if suffix in JS_SUFFIXES:
-            return _check_js(p)
-        if suffix in TS_SUFFIXES:
-            return _check_ts(p)
-        raw = p.read_bytes()
-        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-            source = raw.decode("utf-16")
+        if suffix in JS_SUFFIXES or suffix in TS_SUFFIXES or source is None:
+            size = p.stat().st_size
+            if suffix in PYTHON_SUFFIXES and size > MAX_PY_CHECK_BYTES:
+                return None  # v1.367.0: no compile, and no line about it
+            if size > MAX_CHECK_BYTES:
+                return f"Check: skipped — the file is over {MAX_CHECK_BYTES // 1_000_000} MB"
+            if suffix in JS_SUFFIXES:
+                return _check_js(p)
+            if suffix in TS_SUFFIXES:
+                return _check_ts(p)
+            raw = p.read_bytes()
+            if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                text = raw.decode("utf-16")
+            else:
+                text = raw.decode("utf-8-sig")
         else:
-            source = raw.decode("utf-8-sig")
+            size = len(source.encode("utf-8", errors="replace"))
+            if suffix in PYTHON_SUFFIXES and size > MAX_PY_CHECK_BYTES:
+                return None  # v1.367.0: no compile, and no line about it
+            if size > MAX_CHECK_BYTES:
+                return f"Check: skipped — the file is over {MAX_CHECK_BYTES // 1_000_000} MB"
+            text = source.lstrip("\ufeff")
     except UnicodeDecodeError:
         return "Check: the file is not UTF-8 text, so it could not be checked"
     except OSError:
@@ -265,14 +275,28 @@ def check_file(path: str | Path) -> str | None:
         return None
     try:
         if suffix in PYTHON_SUFFIXES:
-            return _check_python(source, p.name)
+            return _check_python(text, p.name)
         if suffix in JSON_SUFFIXES:
-            return _check_json(source)
+            return _check_json(text)
         if suffix in TOML_SUFFIXES:
-            return _check_toml(source)
+            return _check_toml(text)
     except Exception:  # noqa: BLE001
         return None
     return None
+
+
+_REAL_CHECK_FILE = check_file
+
+
+def check_line_sync(path: str | Path, *, source: "str | None" = None) -> str | None:
+    """Synchronous :func:`check_file` wrapper that never raises and stays
+    compatible with 1-argument monkeypatches on :func:`check_file`."""
+    try:
+        if source is not None and check_file is _REAL_CHECK_FILE:
+            return check_file(path, source=source)
+        return check_file(path)
+    except Exception:  # noqa: BLE001 — a check never fails the write
+        return None
 
 
 def check_files(paths: list[tuple[str, str | Path]]) -> str | None:
@@ -296,12 +320,12 @@ def check_files(paths: list[tuple[str, str | Path]]) -> str | None:
     return "Check: " + "; ".join(parts)
 
 
-async def check_line(path: str | Path) -> str | None:
+async def check_line(path: str | Path, *, source: "str | None" = None) -> str | None:
     """:func:`check_file` off the event loop; ``None`` on any failure."""
     import asyncio
 
     try:
-        return await asyncio.to_thread(check_file, path)
+        return await asyncio.to_thread(check_line_sync, path, source=source)
     except Exception:  # noqa: BLE001 — a check never fails the write
         return None
 

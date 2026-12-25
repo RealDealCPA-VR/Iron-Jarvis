@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from .base import (
@@ -190,20 +191,30 @@ class PlaywrightBrowser:
         return locator_for(page, selector)
 
     async def _snapshot(self, page: Any) -> Page:
-        try:
-            text = await page.inner_text("body")
-        except Exception:  # noqa: BLE001
-            text = ""
-        a11y: list[dict[str, Any]] = []
-        try:
-            tree = await page.accessibility.snapshot() or {}
-            a11y = _flatten_a11y(tree)
-        except Exception:  # noqa: BLE001
-            a11y = []
+        async def _read_text() -> str:
+            try:
+                return await page.inner_text("body")
+            except Exception:  # noqa: BLE001
+                return ""
+
+        async def _read_a11y() -> list[dict[str, Any]]:
+            try:
+                tree = await page.accessibility.snapshot() or {}
+                return _flatten_a11y(tree)
+            except Exception:  # noqa: BLE001
+                return []
+
+        # Run the three independent DOM/a11y reads concurrently in one phase
+        # instead of 3 sequential CDP round-trips.
+        text, a11y, fields = await asyncio.gather(
+            _read_text(),
+            _read_a11y(),
+            self._field_nodes(page),
+        )
         # Enrich with real form-control field nodes so policy.classify's
         # field-type / autocomplete layer (passwords, payment, PII) has real
         # data to inspect — the bare a11y snapshot carries only {role, name}.
-        a11y.extend(await self._field_nodes(page))
+        a11y.extend(fields)
         return Page(url=page.url, a11y_tree=a11y, text=text)
 
     async def _field_nodes(self, page: Any) -> list[dict[str, Any]]:
@@ -213,7 +224,20 @@ class PlaywrightBrowser:
         so :meth:`ComputerUsePolicy.classify` sees the DOM ``type`` /
         ``autocomplete`` of a control even when the agent selected it via a
         non-credential-y css selector.
+
+        Uses a single ``page.evaluate`` CDP round-trip (6*N -> 1) whenever
+        available, falling back to ``query_selector_all`` only for minimal
+        test doubles without ``evaluate``.
         """
+        evaluate = getattr(page, "evaluate", None)
+        if callable(evaluate):
+            try:
+                raw = await evaluate(_FIELD_NODES_JS)
+                if isinstance(raw, list):
+                    return [dict(item) for item in raw if isinstance(item, dict)]
+                return []
+            except Exception:  # noqa: BLE001
+                return []
         nodes: list[dict[str, Any]] = []
         try:
             elements = await page.query_selector_all("input, select, textarea")
@@ -249,6 +273,12 @@ class PlaywrightBrowser:
                 }
             )
         return nodes
+
+    async def current_url(self) -> str:
+        """O(1) active page URL without triggering a full DOM/a11y snapshot."""
+        if self._page is None:
+            return ""
+        return str(getattr(self._page, "url", "") or "")
 
     # -- Browser protocol ---------------------------------------------------
     async def navigate(self, url: str) -> Page:
@@ -296,6 +326,37 @@ class PlaywrightBrowser:
         if self._pw is not None:
             await self._pw.stop()
         self._pw = self._browser = self._context = self._page = None
+
+
+_FIELD_NODES_JS = """() => {
+  const els = document.querySelectorAll('input, select, textarea');
+  const out = [];
+  for (const el of els) {
+    const elType = el.getAttribute('type');
+    const autocomplete = el.getAttribute('autocomplete');
+    const elId = el.getAttribute('id');
+    const elName = el.getAttribute('name');
+    const placeholder = el.getAttribute('placeholder');
+    const ariaLabel = el.getAttribute('aria-label');
+    let css = null;
+    if (elId) {
+      css = '#' + elId;
+    } else if (elName) {
+      css = '[name="' + elName + '"]';
+    }
+    const name = ariaLabel || placeholder || elName || elId || '';
+    out.push({
+      role: 'textbox',
+      name: name,
+      type: elType || 'text',
+      autocomplete: autocomplete || '',
+      css: css,
+      selector: css,
+      field: true,
+    });
+  }
+  return out;
+}"""
 
 
 def locator_for(page: Any, selector: Selector) -> Any:

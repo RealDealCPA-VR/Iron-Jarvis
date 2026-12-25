@@ -88,6 +88,9 @@ _REFUSED_ADVICE = (
 _DEFAULT_MAX_CHARS = 8_000
 _MAX_MAX_CHARS = 40_000
 _MAX_REDIRECTS = 5
+#: Hard streaming byte cap for non-PDF web responses (4 MB) so a huge page or
+#: endless response stream cannot exhaust RAM or stall HTML parsing.
+_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 #: A PDF at a web address is read as text (its text layer, page by page).
 #: Official forms and instructions are mostly PDFs, and a refusal sent the
@@ -266,7 +269,14 @@ class _Page:
     hostname the user and the redirects named — never the pinned IP)."""
 
     def __init__(
-        self, url: str, status_code: int, headers: Any, text: str, content: bytes = b""
+        self,
+        url: str,
+        status_code: int,
+        headers: Any,
+        text: str,
+        content: bytes = b"",
+        *,
+        body_truncated: bool = False,
     ) -> None:
         self.url = url
         self.status_code = status_code
@@ -274,6 +284,8 @@ class _Page:
         self.text = text
         #: The body as bytes: what a PDF is read from.
         self.content = content
+        #: True when the production stream hit ``_MAX_RESPONSE_BYTES`` before EOF.
+        self.body_truncated = body_truncated
 
 
 def _content_type(resp: Any) -> str:
@@ -650,7 +662,14 @@ class WebFetchTool(Tool):
                 301, 302, 303, 307, 308
             ) else None
             if not location:
-                return _Page(current, resp.status_code, resp.headers, resp.text, resp.content)
+                return _Page(
+                    current,
+                    resp.status_code,
+                    resp.headers,
+                    resp.text,
+                    resp.content,
+                    body_truncated=bool(getattr(resp, "body_truncated", False)),
+                )
             current = urljoin(current, location)
         raise httpx.TooManyRedirects(f"more than {_MAX_REDIRECTS} redirects (last: {current})")
 
@@ -667,6 +686,9 @@ class WebFetchTool(Tool):
         not be reused for this one. Not pinned when a proxy will carry the
         request (the proxy, not this process, connects; httpx's proxy tunnel
         verifies TLS against the URL host, which would then be the IP).
+
+        Streams the response body with a hard byte cap so multi-hundred-MB
+        responses are stopped early instead of buffered into RAM.
         """
         import httpx
 
@@ -690,7 +712,67 @@ class WebFetchTool(Tool):
         if self._transport is not None:
             client_kw["transport"] = self._transport
         with httpx.Client(**client_kw) as client:
-            return client.get(target, headers=headers, extensions=extensions)
+            with client.stream("GET", target, headers=headers, extensions=extensions) as resp:
+                status = resp.status_code
+                resp_headers = resp.headers
+                # Redirect hops need only the Location header — skip downloading any body.
+                if status in (301, 302, 303, 307, 308) and resp_headers.get("location"):
+                    return _Page(str(resp.url), status, resp_headers, "", b"")
+                ctype = _content_type(resp)
+                # Non-PDF, non-text responses will be rejected by content-type;
+                # skip buffering arbitrary binary downloads (videos, archives).
+                is_pdf_header = ctype in _PDF_TYPES
+                is_unnamed = ctype in _UNNAMED_TYPES
+                is_text_header = not ctype or ctype.startswith("text/") or ctype == "application/xhtml+xml"
+                if not is_pdf_header and not is_unnamed and not is_text_header:
+                    return _Page(str(resp.url), status, resp_headers, "", b"")
+                cap = (_MAX_PDF_BYTES + 1) if is_pdf_header else _MAX_RESPONSE_BYTES
+                buf = bytearray()
+                body_truncated = False
+                sniffed = not is_unnamed
+                for chunk in resp.iter_bytes():
+                    if not chunk:
+                        continue
+                    # Sniff unnamed binary streams over the first 1024 bytes
+                    # (matching `_is_pdf` and handling split chunks like
+                    # b"%P" + b"DF-1.4..."): raise cap to `_MAX_PDF_BYTES + 1`
+                    # on PDF magic, or bail out at 1 KB for non-PDF explicit
+                    # binary types instead of buffering 4 MB.
+                    if not sniffed:
+                        probe = (bytes(buf) + chunk)[:1024]
+                        if b"%PDF-" in probe:
+                            sniffed = True
+                            cap = _MAX_PDF_BYTES + 1
+                            is_pdf_header = True
+                        elif len(probe) >= 1024:
+                            sniffed = True
+                            if ctype:
+                                buf.extend(chunk[: max(0, 1024 - len(buf))])
+                                break
+                    remaining = cap - len(buf)
+                    if len(chunk) > remaining:
+                        if remaining > 0:
+                            buf.extend(chunk[:remaining])
+                        body_truncated = not is_pdf_header
+                        break
+                    buf.extend(chunk)
+                raw = bytes(buf)
+                if _is_pdf(ctype, raw):
+                    text = ""
+                else:
+                    encoding = resp.encoding or "utf-8"
+                    try:
+                        text = raw.decode(encoding, errors="replace")
+                    except LookupError:
+                        text = raw.decode("utf-8", errors="replace")
+                return _Page(
+                    str(resp.url),
+                    status,
+                    resp_headers,
+                    text,
+                    raw,
+                    body_truncated=body_truncated,
+                )
 
     # -- execution ----------------------------------------------------------
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -708,31 +790,67 @@ class WebFetchTool(Tool):
             max_chars = _DEFAULT_MAX_CHARS
         max_chars = max(1, min(max_chars, _MAX_MAX_CHARS))
 
-        # Network is wrapped so the runtime never crashes (§19). The fetch is a
-        # SYNC httpx call, so run it off the event loop (up to a 20s round-trip
-        # would otherwise freeze the whole daemon).
-        def _fetch() -> tuple[str, str, "int | None", str, bytes]:
+        # Network fetch, HTML parsing, link extraction, and prompt-injection
+        # scanning ALL run together in one worker thread off the event loop so
+        # multi-MB pages never freeze other daemon requests.
+        def _fetch_and_parse() -> dict[str, Any]:
             resp = self._http_get(url)
             final_url = str(getattr(resp, "url", "") or "") or url
             status = getattr(resp, "status_code", None)
             body = getattr(resp, "content", b"")
             ctype = _content_type(resp)
+            body_truncated = bool(getattr(resp, "body_truncated", False))
             if not isinstance(body, (bytes, bytearray)):
                 body = b""
-            # A PDF is read from its bytes; its text decoding is never parsed.
-            text = "" if _is_pdf(ctype, bytes(body)) else (getattr(resp, "text", "") or "")
-            return final_url, ctype, status, text, bytes(body)
+            raw_bytes = bytes(body)
+            out: dict[str, Any] = {
+                "final_url": final_url,
+                "ctype": ctype,
+                "status": status,
+                "body": raw_bytes,
+                "body_truncated": body_truncated,
+                "is_pdf": _is_pdf(ctype, raw_bytes),
+            }
+            if _refusal_reason(final_url):
+                return out
+            if isinstance(status, int) and status >= 400:
+                return out
+            if out["is_pdf"]:
+                return out
+            if ctype and not (ctype.startswith("text/") or ctype == "application/xhtml+xml"):
+                return out
+            html = getattr(resp, "text", "") or ""
+            title, text, links, links_total = _extract_page(html, final_url)
+            links_block = _links_block(links, links_total)
+            # UNTRUSTED-content scan over the FULL extracted text (before
+            # `max_chars` cut) AND the link list the model will see.
+            injection = detect_injection(f"{title}\n{text}\n{links_block}")
+            out.update(
+                title=title,
+                text=text,
+                links=links,
+                links_total=links_total,
+                links_block=links_block,
+                injection=injection,
+            )
+            return out
 
         import asyncio
 
         try:
-            final_url, ctype, status, html, body = await asyncio.to_thread(_fetch)
+            fetched = await asyncio.to_thread(_fetch_and_parse)
         except FetchRefused as exc:
             # Refused BEFORE the request to ``exc.url`` was sent (SSRF).
             where = "refused after redirect" if exc.hop else "refused"
             return ToolResult(ok=False, error=f"{where}: {exc.reason}", data={"url": exc.url})
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
+
+        final_url = fetched["final_url"]
+        ctype = fetched["ctype"]
+        status = fetched["status"]
+        body = fetched["body"]
+        body_truncated = fetched["body_truncated"]
 
         # Re-check AFTER redirects: a public URL 302ing to 127.0.0.1 is still SSRF.
         reason = _refusal_reason(final_url)
@@ -752,7 +870,7 @@ class WebFetchTool(Tool):
                 data={"url": final_url, "status": status},
             )
 
-        if _is_pdf(ctype, body):
+        if fetched["is_pdf"]:
             return await self._pdf_result(final_url, body, args.get("pages"), max_chars)
 
         # Only textual pages (and PDFs, above) are readable; refusing other
@@ -765,14 +883,12 @@ class WebFetchTool(Tool):
                 data={"url": final_url, "content_type": ctype},
             )
 
-        title, text, links, links_total = _extract_page(html, final_url)
-        links_block = _links_block(links, links_total)
-
-        # UNTRUSTED-content scan over the FULL extracted text (not just the
-        # truncated slice) AND the link list the model will see. On a hit we
-        # STOP, exactly like web_search, so injected page text can never
-        # reach the model as instructions.
-        injection = detect_injection(f"{title}\n{text}\n{links_block}")
+        title = fetched["title"]
+        text = fetched["text"]
+        links = fetched["links"]
+        links_total = fetched["links_total"]
+        links_block = fetched["links_block"]
+        injection = fetched["injection"]
         if injection["flagged"]:
             return ToolResult(
                 ok=False,
@@ -781,21 +897,28 @@ class WebFetchTool(Tool):
             )
 
         total = len(text)
-        truncated = total > max_chars
-        if truncated:
+        truncated = total > max_chars or body_truncated
+        if total > max_chars:
             # Explicit marker so a cut page never silently reads as the whole page.
             text = text[:max_chars] + f"\n[truncated {total - max_chars} of {total} chars]"
+        if body_truncated:
+            mb = _MAX_RESPONSE_BYTES // (1024 * 1024)
+            text = (
+                f"{text}\n[truncated — response body exceeded {mb} MB limit]"
+                if text
+                else f"[truncated — response body exceeded {mb} MB limit]"
+            )
 
         # The links ride INSIDE the fence (their labels are page text) and
         # after the text, outside max_chars: a cut page keeps its links.
         content = text if text else "(no readable text)"
         if links_block:
             content = f"{content}\n\n{links_block}"
-        body = wrap_untrusted(content)
+        wrapped = wrap_untrusted(content)
         header = f"{title or '(untitled)'}\n{final_url}"
         return ToolResult(
             ok=True,
-            output=f"{header}\n{body}",
+            output=f"{header}\n{wrapped}",
             data={
                 "url": final_url,
                 "title": title,
@@ -850,7 +973,7 @@ class WebFetchTool(Tool):
 
         title = got["title"]
         text = got["text"]
-        injection = detect_injection(f"{title}\n{text}")
+        injection = await asyncio.to_thread(detect_injection, f"{title}\n{text}")
         if injection["flagged"]:
             return ToolResult(
                 ok=False,

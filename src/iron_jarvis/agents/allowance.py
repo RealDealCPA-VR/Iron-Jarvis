@@ -91,6 +91,65 @@ def roster_name_for(record: Any) -> str:
     return f"{CUSTOM_PREFIX}{str(getattr(record, 'name', '') or '').strip()}"
 
 
+def month_spends(
+    engine, roster_names: "list[str] | tuple[str, ...] | set[str]", now: datetime | None = None
+) -> dict[str, dict]:
+    """Batch version of :func:`month_spend` across multiple roster names in ONE
+    SQLite query (chunked at 400 names for SQLite bind limits). Returns
+    ``{roster_name: {"tokens", "usd", "runs"}}``. Never raises."""
+    cleaned = list(dict.fromkeys(" ".join(str(n or "").split()) for n in (roster_names or []) if n))
+    cleaned = [n for n in cleaned if n]
+    totals: dict[str, dict] = {n: {"tokens": 0, "usd": 0.0, "runs": 0} for n in cleaned}
+    if engine is None or not cleaned:
+        return totals
+    try:
+        from sqlmodel import select
+
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from ..eval.pricing import recorded_cost
+
+        start, end = _month_bounds(now)
+        with session_scope(engine) as db:
+            for i in range(0, len(cleaned), 400):
+                batch = cleaned[i : i + 400]
+                rows = db.exec(
+                    select(Session).where(Session.agent_name.in_(batch))  # type: ignore[attr-defined]
+                )
+                for row in rows:
+                    rname = str(getattr(row, "agent_name", "") or "")
+                    bucket = totals.get(rname)
+                    if bucket is None:
+                        continue
+                    created = _naive(getattr(row, "created_at", None))
+                    if created is None or not (start <= created < end):
+                        continue
+                    try:
+                        in_tok = max(0, int(getattr(row, "input_tokens", 0) or 0))
+                        out_tok = max(0, int(getattr(row, "output_tokens", 0) or 0))
+                    except (TypeError, ValueError):
+                        in_tok = out_tok = 0
+                    bucket["tokens"] += in_tok + out_tok
+                    bucket["usd"] += float(
+                        recorded_cost(
+                            str(getattr(row, "provider", "") or ""),
+                            str(getattr(row, "model", "") or ""),
+                            in_tok,
+                            out_tok,
+                            getattr(row, "cost_usd", 0.0),
+                        )
+                        or 0.0
+                    )
+                    bucket["runs"] += 1
+        return {
+            k: {"tokens": int(v["tokens"]), "usd": float(v["usd"]), "runs": int(v["runs"])}
+            for k, v in totals.items()
+        }
+    except Exception:  # noqa: BLE001 — a broken ledger costs the figure, not the run
+        log.debug("month_spends failed", exc_info=True)
+        return {n: {"tokens": 0, "usd": 0.0, "runs": 0} for n in cleaned}
+
+
 def month_spend(engine, roster_name: str, now: datetime | None = None) -> dict:
     """``{"tokens", "usd", "runs"}`` this calendar month for ``roster_name``.
 

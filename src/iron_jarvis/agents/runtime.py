@@ -3171,6 +3171,7 @@ class AgentRuntime:
         complete=None,
         ledger=None,
         report: "dict | None" = None,
+        chars_per_token: "float | None" = None,
     ):
         """Compact this run's older steps when the window is nearly full.
 
@@ -3208,19 +3209,42 @@ class AgentRuntime:
             return summary, covers, futile
         try:
             from ..daemon.chat_turn import _compaction_enabled, _compaction_thresholds
+            from ..context import budget as _budget
             from ..context.budget import estimate_tokens
 
             deps = SimpleNamespace(platform=self.p)
             if not _compaction_enabled(deps):
                 return summary, covers, futile
             _suggest, auto_at = _compaction_thresholds(deps)
+            image_tokens = int(getattr(_budget, "IMAGE_TOKENS", 1000) or 1000)
+
+            def _msg_tokens(m: Any) -> int:
+                total = estimate_tokens(getattr(m, "content", "") or "", chars_per_token) + 4
+                calls = getattr(m, "tool_calls", None) or []
+                if calls:
+                    serial = [
+                        (
+                            c
+                            if isinstance(c, dict)
+                            else {
+                                "id": getattr(c, "id", ""),
+                                "name": getattr(c, "name", ""),
+                                "arguments": getattr(c, "arguments", None) or {},
+                            }
+                        )
+                        for c in calls
+                    ]
+                    total += estimate_tokens(json.dumps(serial, default=str), chars_per_token)
+                imgs = getattr(m, "images", None) or []
+                if imgs:
+                    total += len(imgs) * image_tokens
+                return total
 
             eff_messages, eff_system = _effective(
                 messages, system_prompt, summary, covers
             )
-            raw = estimate_tokens(eff_system) + sum(
-                estimate_tokens(getattr(m, "content", "") or "") + 4
-                for m in eff_messages
+            raw = estimate_tokens(eff_system, chars_per_token) + sum(
+                _msg_tokens(m) for m in eff_messages
             )
             if _C.pressure(raw, int(window or 0)) < auto_at:
                 return summary, covers, futile
@@ -3237,7 +3261,9 @@ class AgentRuntime:
             if ledger is not None:
                 paths, tools = await asyncio.to_thread(ledger)
             else:
-                paths, tools = _C.ledger_facts(self.p.engine, session.id)
+                paths, tools = await asyncio.to_thread(
+                    _C.ledger_facts, self.p.engine, session.id
+                )
             out = await _C.compact_messages(
                 pairs,
                 complete=complete,
@@ -3261,9 +3287,8 @@ class AgentRuntime:
             after_messages, after_system = _effective(
                 messages, system_prompt, out.summary, new_covers
             )
-            after_raw = estimate_tokens(after_system) + sum(
-                estimate_tokens(getattr(m, "content", "") or "") + 4
-                for m in after_messages
+            after_raw = estimate_tokens(after_system, chars_per_token) + sum(
+                _msg_tokens(m) for m in after_messages
             )
             futile = _C.pressure(after_raw, int(window or 0)) >= auto_at
             if report is not None:
@@ -6623,6 +6648,7 @@ class AgentRuntime:
                     futile=_cpt_futile,
                     window=_win,
                     sink=sink,
+                    chars_per_token=_cpt,
                 )
                 _eff_messages, _eff_system = _effective(
                     messages, system_prompt, _cpt_summary, _cpt_covers
@@ -6824,11 +6850,34 @@ class AgentRuntime:
             # dashboard) quoted a step that had already passed. One extra merge
             # per step buys a number that is true while the step is happening.
             # v1.226.0: the most frequent write in the app — off the loop.
+            def _run_sig() -> tuple[Any, ...]:
+                return (
+                    run.steps,
+                    run.state,
+                    run.provider,
+                    run.model,
+                    run.input_tokens,
+                    run.output_tokens,
+                    run.cost_usd,
+                    run.result,
+                    run.cost_source,
+                    run.tools_sent_json,
+                    run.tool_spec_tokens,
+                    run.parts_json,
+                    run.model_ms,
+                    run.model_calls,
+                    run.first_word_ms,
+                    run.cache_read_input_tokens,
+                    run.cache_creation_input_tokens,
+                    run.finished_at,
+                )
+
             _step_used = await asyncio.to_thread(
                 self._note_step_and_save, run, _facts, usage=usage, tool_specs=tool_specs,
                 system=step_system, messages=step_messages, window=_step_window,
                 ratio=_step_ratio, model_ms_before=_ms_before,
             )
+            _saved_sig = _run_sig()
             # TX-01 audit: one persisted event PER LLM call so every token is
             # individually replayable on the timeline (the per-run aggregate lives
             # on AgentRun). Best-effort — never let telemetry break a run.
@@ -6962,7 +7011,9 @@ class AgentRuntime:
                         # The streamed markup is not the answer (the stream
                         # lane's `reset`, reason "text_tool_call").
                         sink.reset("text_tool_call")
-                    await asyncio.to_thread(self._save, run)
+                    if _run_sig() != _saved_sig:
+                        await asyncio.to_thread(self._save, run)
+                        _saved_sig = _run_sig()
                     if _wc_kind == "carry":
                         # The allotment is spent: the caller's step-limit
                         # carry-on goes on from here, the note in the record.
@@ -6985,7 +7036,9 @@ class AgentRuntime:
                     _bstate[WRITTEN_CALL_END_KEY] = _wc.name
                     if sink:
                         sink.reset("text_tool_call")
-                    await asyncio.to_thread(self._save, run)
+                    if _run_sig() != _saved_sig:
+                        await asyncio.to_thread(self._save, run)
+                        _saved_sig = _run_sig()
                     if transcript:
                         await _transcript.save(self.p.engine, run.id, session.id, messages)
                     return False, written_call_end(_wc.name)
@@ -7012,7 +7065,9 @@ class AgentRuntime:
                     )
                     if sink:
                         sink.token_delta(SEPARATOR)
-                    await asyncio.to_thread(self._save, run)
+                    if _run_sig() != _saved_sig:
+                        await asyncio.to_thread(self._save, run)
+                        _saved_sig = _run_sig()
                     continue
                 # v1.495.0: THE CHECK-AGAIN LOOP (``daemon/until_done``, the
                 # plain chat rule): an answer that claims a file no tool wrote,
@@ -7043,7 +7098,9 @@ class AgentRuntime:
                     messages.append(LLMMessage(role="user", content=_coach_note))
                     if sink:
                         sink.reset("check_again")
-                    await asyncio.to_thread(self._save, run)
+                    if _run_sig() != _saved_sig:
+                        await asyncio.to_thread(self._save, run)
+                        _saved_sig = _run_sig()
                     continue
                 _ud = self._until_done_for(session, run, transcript=transcript, tool_specs=tool_specs)
                 if _ud is not None and _ud.side_draft:
@@ -7070,9 +7127,13 @@ class AgentRuntime:
                         messages.append(LLMMessage(role="user", content=_ud_note))
                         if sink:
                             sink.reset("check_again")
-                        await asyncio.to_thread(self._save, run)
+                        if _run_sig() != _saved_sig:
+                            await asyncio.to_thread(self._save, run)
+                            _saved_sig = _run_sig()
                         continue
-                await asyncio.to_thread(self._save, run)  # v1.226.0: off the loop
+                if _run_sig() != _saved_sig:
+                    await asyncio.to_thread(self._save, run)  # v1.226.0: off the loop
+                    _saved_sig = _run_sig()
                 _final = _closing_offer_reply(messages, resp.text) if transcript else resp.text
                 if _ud is not None:
                     _final = f"{_final}{_ud.verdict()}"
@@ -7131,6 +7192,9 @@ class AgentRuntime:
                 # Idea 30-c: the run's record of what it read (one per run,
                 # never from a model argument).
                 source_turn=self._source_turn_for(run, session),
+                # Carry current step number so ToolRegistry._current_step
+                # avoids a synchronous SQLite lookup on every cached read.
+                step=int(run.steps),
             )
 
             # Leap 06-a: in a rehearsal a call the registry will HOLD never
@@ -7585,7 +7649,9 @@ class AgentRuntime:
                 lambda dry=False: self._arm_kept_reader(session, agent_def, tool_specs, dry),
             )
             self._offer_script_tool(session, tool_specs, _bstate, messages)
-            await asyncio.to_thread(self._save, run)  # v1.226.0: off the loop
+            if _run_sig() != _saved_sig:
+                await asyncio.to_thread(self._save, run)  # v1.226.0: off the loop
+                _saved_sig = _run_sig()
             if transcript:
                 await _transcript.save(self.p.engine, run.id, session.id, messages)
             if sink:

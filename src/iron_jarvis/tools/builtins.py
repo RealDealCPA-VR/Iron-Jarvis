@@ -12,13 +12,29 @@ import asyncio
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from ..harness.textedit import EditError, TextFileError, apply_request, load_text
-from ..harness.verify import check_line as _code_check
-from ..harness.verify import with_check as _with_check
+from ..harness.verify import (
+    JSON_SUFFIXES as _CHECK_JSON_SUFFIXES,
+    PYTHON_SUFFIXES as _CHECK_PY_SUFFIXES,
+    TOML_SUFFIXES as _CHECK_TOML_SUFFIXES,
+    check_line as _code_check,
+    check_line_sync as _check_line_sync,
+    with_check as _with_check,
+)
+
+_DEFAULT_CODE_CHECK = _code_check
+_IN_MEMORY_CHECK_SUFFIXES = _CHECK_PY_SUFFIXES | _CHECK_JSON_SUFFIXES | _CHECK_TOML_SUFFIXES
+_OWN_SOURCE_ROOT_TTL_S = 5.0
+_OWN_SOURCE_ROOT_CACHE_MAX = 128
+_own_source_root_lock = threading.Lock()
+#: normcase(root) -> (root_mtime_ns, monotonic_ts, manifest_name)
+_own_source_root_cache: dict[str, tuple[int, float, str]] = {}
 from .base import (
     Reversibility,
     Tool,
@@ -760,18 +776,58 @@ _CODING_OWN_SOURCE_SUFFIXES: frozenset[str] = frozenset({
 })
 
 
-def _has_code_project_manifest(root: Path) -> bool:
-    """True when ``root`` contains an explicit code-project manifest file."""
+def _find_code_project_manifest(root: Path) -> str:
+    """Return the first recognized code-project manifest filename in ``root``, or ``""``."""
     try:
         for entry in root.iterdir():
             name_low = entry.name.lower()
             if name_low in _CODE_PROJECT_MANIFESTS:
-                return True
+                return entry.name
             if entry.suffix.lower() in _CODE_PROJECT_SUFFIXES:
-                return True
+                return entry.name
     except OSError:
-        return False
-    return False
+        return ""
+    return ""
+
+
+def _has_code_project_manifest(root: Path) -> bool:
+    """True when ``root`` contains an explicit code-project manifest file."""
+    return bool(_find_code_project_manifest(root))
+
+
+def _workspace_own_source_flags(root: Path, coding_workspace: bool) -> tuple[bool, bool]:
+    """Directory-mtime-validated short-TTL cache for workspace code-manifest checks.
+
+    ``is_git`` (``(root / ".git").exists()``) is always checked live (1 stat)
+    so creating or deleting ``.git`` takes effect immediately even within one
+    15.6ms Windows NTFS clock tick. For non-git coding roots, manifest presence
+    is keyed by ``root.stat().st_mtime_ns`` and positive hits re-stat the
+    matched manifest file (1 stat) so deleting a manifest revokes trust
+    immediately without running ``root.iterdir()`` on unchanged roots.
+    """
+    is_git = (root / ".git").exists()
+    if is_git or not coding_workspace:
+        return is_git, False
+    try:
+        root_mtime_ns = root.stat().st_mtime_ns
+    except OSError:
+        return False, False
+    key = os.path.normcase(str(root))
+    now = time.monotonic()
+    with _own_source_root_lock:
+        hit = _own_source_root_cache.get(key)
+    if hit is not None and hit[0] == root_mtime_ns and (now - hit[1]) < _OWN_SOURCE_ROOT_TTL_S:
+        manifest_name = hit[2]
+        if not manifest_name:
+            return False, False
+        if (root / manifest_name).exists():
+            return False, True
+    manifest_name = _find_code_project_manifest(root)
+    with _own_source_root_lock:
+        if len(_own_source_root_cache) >= _OWN_SOURCE_ROOT_CACHE_MAX and key not in _own_source_root_cache:
+            _own_source_root_cache.pop(next(iter(_own_source_root_cache)), None)
+        _own_source_root_cache[key] = (root_mtime_ns, now, manifest_name)
+    return False, bool(manifest_name)
 
 
 def own_source_path(workspace: Path, target: Path, coding_workspace: bool = False) -> bool:
@@ -793,11 +849,12 @@ def own_source_path(workspace: Path, target: Path, coding_workspace: bool = Fals
             return False
         if ".git" in resolved.relative_to(root).parts:
             return False
-        if (root / ".git").exists():
+        is_git, has_manifest = _workspace_own_source_flags(root, coding_workspace)
+        if is_git:
             return True
         if not coding_workspace:
             return False
-        if not _has_code_project_manifest(root):
+        if not has_manifest:
             return False
         if resolved != root and not resolved.is_dir():
             if resolved.suffix.lower() not in _CODING_OWN_SOURCE_SUFFIXES:
@@ -869,115 +926,76 @@ class ReadFileTool(Tool):
         self._router_resolver = router_resolver
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        resolved: Path | None = None
-        if args.get("paths") is None and args.get("path"):
-            try:
-                resolved = safe_path(ctx.workspace, args["path"])
-            except Exception:  # noqa: BLE001 — let _read_one produce the exact error
-                resolved = None
-        result = await self._execute(args, ctx, resolved=resolved)
-        if result.ok and resolved is not None:
-            # v1.508.0: the file as this session has now seen it, so a later
-            # refused edit can say whether its `old` text can be current
-            # (`harness/edit_memory`).
-            from ..harness import edit_memory
-
-            await asyncio.to_thread(edit_memory.note_seen, ctx, resolved)
-        return result
-
-    async def _execute(
-        self, args: dict[str, Any], ctx: ToolContext, *, resolved: Path | None = None
-    ) -> ToolResult:
         if args.get("paths") is not None:
             return await self._read_many(args, ctx)
-        result = await self._read_one(args, ctx, resolved=resolved)
-        # v1.502.0 (D5): a plain-text read of the session's own repository is
-        # its own source; an extracted document never is. A FAILED read
-        # carries Iron Jarvis's own words ("no such file", "could not read"),
-        # never the file's text, so it is not outside text either (the runtime
-        # fences a failure too, and a fenced "no such file" fed the repeat
-        # breaker the fence's words instead of the reason).
-        if not result.ok:
-            return _as_own_source(result)
-        if (result.data or {}).get("extracted"):
-            return result
-        target = resolved
-        if target is None:
-            try:
-                target = safe_path(ctx.workspace, args["path"])
-            except (OSError, ValueError):
-                return result
-        if target.suffix.lower() in _DOC_EXTENSIONS:
-            return result
+        from ..harness import edit_memory
         from ..harness.command_env import is_build_call
 
+        raw_path = args["path"]
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        _own_args = (ctx.workspace, target, True) if coding_ws else (ctx.workspace, target)
-        if await asyncio.to_thread(own_source_path, *_own_args):
-            return _as_own_source(result)
-        return result
 
-    async def _read_one(
-        self, args: dict[str, Any], ctx: ToolContext, *, resolved: Path | None = None
-    ) -> ToolResult:
-        path = resolved if resolved is not None else safe_path(ctx.workspace, args["path"])
-        # Stat + (for a directory) one listing — off the event loop like every
-        # other filesystem step here (v1.153.1).
-        reason = await asyncio.to_thread(
-            missing_file_reason, path, str(args["path"]), ctx.workspace
-        )
-        if reason is not None:
-            return ToolResult(ok=False, error=reason)
-        try:
-            window = _window_spec(args)
-        except ValueError as exc:
-            return ToolResult(ok=False, error=str(exc))
-        # A known office format goes straight to the extractor — the extension
-        # is certain knowledge, so there is nothing to try and fail at first.
-        kind = _DOC_EXTENSIONS.get(path.suffix.lower())
-        # v1.425.0 (C5): the most the whole windowed answer may hold.
-        max_chars = _max_chars_arg(args) if window is not None else None
-        if kind:
-            result = await _extract_document(path, kind, ctx, self._router_resolver)
-            return result if window is None else _windowed(result, *window, max_chars)
+        def _read_single() -> tuple[str, Any]:
+            path = safe_path(ctx.workspace, raw_path)
+            reason = missing_file_reason(path, str(raw_path), ctx.workspace)
+            if reason is not None:
+                return ("done", _as_own_source(ToolResult(ok=False, error=reason)))
+            try:
+                window = _window_spec(args)
+            except ValueError as exc:
+                return ("done", _as_own_source(ToolResult(ok=False, error=str(exc))))
+            kind = _DOC_EXTENSIONS.get(path.suffix.lower())
+            max_chars = _max_chars_arg(args) if window is not None else None
+            if kind:
+                return ("extract", (path, kind, window, max_chars))
+            if window is not None:
+                first, limit, numbered = window
+                cap, line_extra, cut_at = _window_budget(numbered, max_chars)
+                try:
+                    picked, total, counted_all, cut = _window_of_file(
+                        path, first, limit, cap=cap, line_extra=line_extra
+                    )
+                except UnicodeDecodeError:
+                    return ("extract", (path, "binary", window, max_chars))
+                except OSError as exc:
+                    return (
+                        "done",
+                        _as_own_source(ToolResult(ok=False, error=f"could not read {path.name}: {exc}")),
+                    )
+                out, data = _render_window(
+                    picked, total, first, numbered,
+                    counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
+                )
+                data["bytes"] = len(out)
+                res = ToolResult(ok=True, output=out, data=data)
+            else:
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    return ("extract", (path, "binary", None, None))
+                except OSError as exc:
+                    return (
+                        "done",
+                        _as_own_source(ToolResult(ok=False, error=f"could not read {path.name}: {exc}")),
+                    )
+                res = ToolResult(ok=True, output=text, data={"bytes": len(text)})
+            if own_source_path(ctx.workspace, path, coding_ws):
+                res = _as_own_source(res)
+            edit_memory.note_seen(ctx, path)
+            return ("done", res)
+
+        # Single worker-thread hop for safe_path + stat + read + own_source +
+        # edit_memory on every plain-text / windowed read (zero on-loop syscalls).
+        tag, payload = await asyncio.to_thread(_read_single)
+        if tag == "done":
+            return payload
+        path, kind, window, max_chars = payload
+        result = await _extract_document(path, kind, ctx, self._router_resolver)
         if window is not None:
-            return await self._read_window(path, ctx, *window, max_chars=max_chars)
-        try:
-            # Offloaded for the same reason the walk below is: a large file on a
-            # slow or unhydrated path blocks every other request in the daemon.
-            text = await asyncio.to_thread(path.read_text, encoding="utf-8")
-        except UnicodeDecodeError:
-            # Not text and not a known document extension: let the extractor
-            # sniff it (it handles unknown-suffix files and images) rather than
-            # returning a decode traceback nothing can act on.
-            return await _extract_document(path, "binary", ctx, self._router_resolver)
-        except OSError as exc:  # permissions, a vanished file, a locked handle
-            return ToolResult(ok=False, error=f"could not read {path.name}: {exc}")
-        return ToolResult(ok=True, output=text, data={"bytes": len(text)})
-
-    async def _read_window(
-        self, path: Path, ctx: ToolContext, first: int, limit: int, numbered: bool,
-        *, max_chars: "int | None" = None,
-    ) -> ToolResult:
-        """The windowed read (v1.364.0): streamed off the loop, only the
-        window kept in memory. A file that is not UTF-8 is extracted exactly
-        as the plain read does, then windowed. ``max_chars`` (v1.425.0): the
-        most the whole answer may hold (:func:`_window_budget`)."""
-        cap, line_extra, cut_at = _window_budget(numbered, max_chars)
-        try:
-            picked, total, counted_all, cut = await asyncio.to_thread(
-                lambda: _window_of_file(path, first, limit, cap=cap, line_extra=line_extra)
-            )
-        except UnicodeDecodeError:
-            result = await _extract_document(path, "binary", ctx, self._router_resolver)
-            return _windowed(result, first, limit, numbered, max_chars)
-        except OSError as exc:
-            return ToolResult(ok=False, error=f"could not read {path.name}: {exc}")
-        out, data = _render_window(
-            picked, total, first, numbered, counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
-        )
-        data["bytes"] = len(out)
-        return ToolResult(ok=True, output=out, data=data)
+            result = _windowed(result, *window, max_chars)
+        if not result.ok:
+            return _as_own_source(result)
+        await asyncio.to_thread(edit_memory.note_seen, ctx, path)
+        return result
 
     async def _read_one_of_many(self, raw: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """One file of a ``paths`` call: confined to the workspace AND through
@@ -985,13 +1003,16 @@ class ReadFileTool(Tool):
         call naming it alone. Never raises (a failure is the file's result)."""
         from ..core.fs_policy import fs_read_ok
 
-        try:
+        def _gate() -> tuple[bool, str]:
             target = safe_path(ctx.workspace, raw)
+            return fs_read_ok(str(target))
+
+        try:
+            allowed, why = await asyncio.to_thread(_gate)
         except PermissionError as exc:
             return ToolResult(ok=False, error=str(exc))
         except (OSError, ValueError) as exc:
             return ToolResult(ok=False, error=f"'{raw}' could not be inspected: {exc}")
-        allowed, why = await asyncio.to_thread(fs_read_ok, str(target))
         if not allowed:
             return ToolResult(ok=False, error=f"'{raw}' cannot be read here: {why}")
         single = {k: args[k] for k in _WINDOW_KEYS if args.get(k) is not None}
@@ -1300,6 +1321,15 @@ class EditFileTool(Tool):
         "required": ["path", "new"],
     }
 
+    _preimage_lock = threading.Lock()
+
+    def _preimage_store(self) -> dict[tuple[int, str], tuple[int, int, int, int, Any]]:
+        store = getattr(self, "_captured_preimages", None)
+        if store is None:
+            store = {}
+            self._captured_preimages = store
+        return store
+
     async def capture_undo(
         self, args: dict[str, Any], ctx: ToolContext
     ) -> "dict[str, Any] | None":
@@ -1311,22 +1341,33 @@ class EditFileTool(Tool):
         line endings included (``write_text`` in text mode turned an LF file
         into CRLF on Windows)."""
         try:
-            target = safe_path(ctx.workspace, args["path"])
             req = edit_request(args)
         except Exception:
             return None
 
-        # Offloaded for the same reason WriteFileTool's hook is: the pre-image
-        # read happens on the loop, before execute, on the very file execute is
-        # about to read again.
+        # Offloaded: safe_path + stat + pre-image read happen in one thread hop.
+        # Stash the verified (mtime_ns, size, ino, ctime_ns, TextFile) preimage
+        # under `_preimage_lock` for immediate reuse+eviction in `execute`.
         def _capture() -> "dict[str, Any] | None":
+            try:
+                target = safe_path(ctx.workspace, args["path"])
+            except Exception:
+                return None
             if not target.is_file():
                 return None
             try:
+                st = target.stat()
                 tf = load_text(target, str(args["path"]))
                 new_text = apply_request(tf.text, req).text
-            except (TextFileError, EditError):
+            except (OSError, TextFileError, EditError):
                 return None
+            pkey = (id(ctx), os.path.normcase(str(target)))
+            entry = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns, tf)
+            with self._preimage_lock:
+                store = self._preimage_store()
+                if len(store) >= 16 and pkey not in store:
+                    store.pop(next(iter(store)), None)
+                store[pkey] = entry
             return make_file_descriptor(
                 ctx.config.home,
                 kind="file_restore",
@@ -1343,15 +1384,6 @@ class EditFileTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        path = safe_path(ctx.workspace, args["path"])
-        # Stat walk, read and write ALL go to a worker thread — read_file was
-        # brought in line in v1.153.1 and edit_file, which does both halves,
-        # was not. On a stalled path this froze the whole daemon.
-        reason = await asyncio.to_thread(
-            missing_file_reason, path, str(args["path"]), ctx.workspace
-        )
-        if reason is not None:
-            return ToolResult(ok=False, error=reason)
         try:
             req = edit_request(args)
         except ValueError as exc:
@@ -1359,47 +1391,67 @@ class EditFileTool(Tool):
         replace_all = req.replace_all
         where = str(args["path"])
         from ..harness import edit_memory
+        from ..harness.command_env import is_build_call
 
-        # v1.508.0: after EDIT_FAIL_GATE refused edits of this file in a row,
-        # the next one is not tried until the file is read again.
-        gated = edit_memory.gate(ctx, path, where)
-        if gated:
-            return ToolResult(ok=False, error=gated, data={"path": where, "gated": True})
+        use_inline_check = _code_check is _DEFAULT_CODE_CHECK
 
-        if req.is_span:
-            # v1.632.0: a span edit does not compare the lines between its
-            # first and last line, so the session's view must be current.
-            stale = await asyncio.to_thread(edit_memory.stale_view, ctx, path, where)
-            if stale:
-                return ToolResult(ok=False, error=stale, data={"path": where, "stale": True})
+        def _edit_all() -> tuple[str, Any]:
+            path = safe_path(ctx.workspace, args["path"])
+            pkey = (id(ctx), os.path.normcase(str(path)))
+            # Always pop immediately under lock so preimages never linger (tools.md:1271).
+            with self._preimage_lock:
+                cached = self._preimage_store().pop(pkey, None)
+            reason = missing_file_reason(path, where, ctx.workspace)
+            if reason is not None:
+                return ("error", ToolResult(ok=False, error=reason))
+            gated = edit_memory.gate(ctx, path, where)
+            if gated:
+                return ("error", ToolResult(ok=False, error=gated, data={"path": where, "gated": True}))
+            if req.is_span:
+                stale = edit_memory.stale_view(ctx, path, where)
+                if stale:
+                    return ("error", ToolResult(ok=False, error=stale, data={"path": where, "stale": True}))
+            try:
+                tf = None
+                if cached is not None:
+                    try:
+                        st = path.stat()
+                        # Check (mtime_ns, size, ino, ctime_ns): `st_ino` changes
+                        # on every `atomic_write_bytes`/`os.replace`, preventing
+                        # false hits inside a 15.625ms Windows NTFS mtime tick.
+                        if (
+                            st.st_mtime_ns == cached[0]
+                            and st.st_size == cached[1]
+                            and st.st_ino == cached[2]
+                            and st.st_ctime_ns == cached[3]
+                        ):
+                            tf = cached[4]
+                    except OSError:
+                        tf = None
+                if tf is None:
+                    tf = load_text(path, where)
+                done = apply_request(tf.text, req, where=where)
+                atomic_write_bytes(path, tf.encode(done.text))  # v1.504.0 (4.4)
+            except EditError as exc:
+                note = edit_memory.note_failed_edit(ctx, path, where)
+                return ("error", ToolResult(ok=False, error=edit_memory.with_note(str(exc), note)))
+            except TextFileError as exc:
+                return ("error", ToolResult(ok=False, error=str(exc)))
+            except PermissionError as exc:  # v1.228.0: name the folder (audit T3)
+                return ("error", ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace)))
+            edit_memory.note_seen(ctx, path)
+            inline_check: "str | None" = None
+            need_async_check = True
+            if use_inline_check and path.suffix.lower() in _IN_MEMORY_CHECK_SUFFIXES:
+                inline_check = _check_line_sync(path, source=done.text)
+                need_async_check = False
+            return ("ok", (path, done, inline_check, need_async_check))
 
-        def _edit() -> Any:
-            tf = load_text(path, where)
-            done = apply_request(tf.text, req, where=where)
-            atomic_write_bytes(path, tf.encode(done.text))  # v1.504.0 (4.4)
-            return done
-
-        try:
-            done = await asyncio.to_thread(_edit)
-            count = done.count
-        except EditError as exc:
-            # v1.508.0: say whether this session's text can be current.
-            note = await asyncio.to_thread(edit_memory.note_failed_edit, ctx, path, where)
-            return ToolResult(ok=False, error=edit_memory.with_note(str(exc), note))
-        except TextFileError as exc:
-            return ToolResult(ok=False, error=str(exc))
-        except PermissionError as exc:  # v1.228.0: name the folder (audit T3)
-            return ToolResult(
-                ok=False, error=unwritable_workspace_error(exc, ctx.workspace)
-            )
-        # v1.329.0 (calm chat F4): name the edited file the way the document
-        # tools do (`path` as asked, `abs_path` resolved), so a chat turn that
-        # only EDITED files lists them in its `documents` and the reply can
-        # show "N files changed". `data` never reaches the model; the output
-        # text is unchanged. Deliberately NOT `created_paths`: that field
-        # means CREATED (the registry, the workflow engine and the run card
-        # all read it that way), and this file existed before the call.
-        await asyncio.to_thread(edit_memory.note_seen, ctx, path)
+        status, payload = await asyncio.to_thread(_edit_all)
+        if status != "ok":
+            return payload
+        path, done, check, need_async_check = payload
+        count = done.count
         data: dict[str, Any] = {"path": where, "abs_path": str(path)}
         output = f"edited {where}"
         if replace_all:
@@ -1411,11 +1463,10 @@ class EditFileTool(Tool):
             # v1.632.0: how it matched (a span's lines, a spacing-only match).
             data["matched"] = "span" if req.is_span else "spacing"
             output = edit_output(output, done.note)
-        from ..harness.command_env import is_build_call
-
         if getattr(done, "snippet", "") and is_build_call(getattr(ctx, "session_id", "")):
             output = f"{output}\n{done.snippet}"
-        check = await _code_check(path)
+        if need_async_check:
+            check = await _code_check(path)
         if check:
             data["check"] = check
         return ToolResult(ok=True, output=_with_check(output, check), data=data)
@@ -2099,63 +2150,85 @@ class GrepTool(Tool):
         "required": ["pattern"],
     }
 
-    async def _search_v2(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """The full form (v1.364.0): any argument beyond pattern/path."""
-        from ..harness.search import SearchError, grep, parse_grep_options, render_grep
-
-        base = safe_path(ctx.workspace, args.get("path", "."))
-        if not await asyncio.to_thread(base.exists):
-            return ToolResult(ok=False, error=f"no such file or folder: {args.get('path', '.')}")
-        try:
-            opts = parse_grep_options(args)
-            report = await asyncio.to_thread(lambda: grep(base, ctx.workspace.resolve(), opts))
-        except SearchError as exc:
-            return ToolResult(ok=False, error=str(exc))
-        return ToolResult(
-            ok=True,
-            output=render_grep(report, opts),
-            data={
-                "mode": opts.output_mode,
-                "matches": report.matches,
-                "files": report.files_matched,
-                "entries": report.total_entries,
-                "shown": sum(1 for e in report.entries if e != "--"),
-                "truncated": bool(report.walk_truncated),
-                "skipped_unreadable": report.unreadable,
-                "skipped_oversize": report.oversize,
-            },
-        )
-
-    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        result = await self._grep(args, ctx)
-        # v1.502.0 (D5): a search inside the session's own repository is its
-        # own source (the walk never leaves the folder it was given). A
-        # failure ("bad regex", "no such file") is our own words.
+    @staticmethod
+    def _mark_grep_own_source(
+        result: ToolResult, base: Path, ctx: ToolContext, coding_ws: bool
+    ) -> ToolResult:
+        """Apply own-source marking for a successful grep inside the worker thread."""
         if not result.ok:
             return _as_own_source(result)
-        try:
-            base = safe_path(ctx.workspace, args.get("path", "."))
-        except (OSError, ValueError):
-            return result
-        # Never mark document files (.pdf, .docx, .rtf, etc.) as own source.
         if base.is_file() and base.suffix.lower() in _DOC_EXTENSIONS:
             return result
         if base.is_dir() and _grep_output_has_doc_file(result.output or ""):
             return result
+        if base.is_dir() and coding_ws and not (Path(ctx.workspace) / ".git").exists():
+            if _grep_output_has_non_code_file(result.output or ""):
+                return result
+        if own_source_path(ctx.workspace, base, coding_ws):
+            return _as_own_source(result)
+        return result
+
+    async def _search_v2(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """The full form (v1.364.0): any argument beyond pattern/path."""
+        from ..harness.command_env import is_build_call
+        from ..harness.search import SearchError, grep, parse_grep_options, render_grep
+
+        raw_path = args.get("path", ".")
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+
+        def _run_v2() -> ToolResult:
+            base = safe_path(ctx.workspace, raw_path)
+            if not base.exists():
+                return _as_own_source(ToolResult(ok=False, error=f"no such file or folder: {raw_path}"))
+            try:
+                opts = parse_grep_options(args)
+                report = grep(base, ctx.workspace.resolve(), opts)
+            except SearchError as exc:
+                return _as_own_source(ToolResult(ok=False, error=str(exc)))
+            res = ToolResult(
+                ok=True,
+                output=render_grep(report, opts),
+                data={
+                    "mode": opts.output_mode,
+                    "matches": report.matches,
+                    "files": report.files_matched,
+                    "entries": report.total_entries,
+                    "shown": sum(1 for e in report.entries if e != "--"),
+                    "truncated": bool(report.walk_truncated),
+                    "skipped_unreadable": report.unreadable,
+                    "skipped_oversize": report.oversize,
+                },
+            )
+            return self._mark_grep_own_source(res, base, ctx, coding_ws)
+
+        return await asyncio.to_thread(_run_v2)
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        result = await self._grep(args, ctx)
+        if not result.ok:
+            return _as_own_source(result)
+        if is_own_source(result):
+            return result
+        # Fallback only if a subclass/test overrode `_grep` without marking own source.
+        if type(self)._grep is GrepTool._grep:
+            return result
         from ..harness.command_env import is_build_call
 
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        if base.is_dir() and coding_ws and not await asyncio.to_thread((Path(ctx.workspace) / ".git").exists):
-            if _grep_output_has_non_code_file(result.output or ""):
+
+        def _check_own() -> ToolResult:
+            try:
+                base = safe_path(ctx.workspace, args.get("path", "."))
+            except (OSError, ValueError):
                 return result
-        _own_args = (ctx.workspace, base, True) if coding_ws else (ctx.workspace, base)
-        if await asyncio.to_thread(own_source_path, *_own_args):
-            return _as_own_source(result)
-        return result
+            return self._mark_grep_own_source(result, base, ctx, coding_ws)
+
+        return await asyncio.to_thread(_check_own)
 
     async def _grep(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         import asyncio
 
+        from ..harness.command_env import is_build_call
         from ..harness.search import wants_new_grep
 
         # v1.364.0: any new argument takes the full form; pattern + path
@@ -2163,14 +2236,17 @@ class GrepTool(Tool):
         if wants_new_grep(args):
             return await self._search_v2(args, ctx)
 
-        base = safe_path(ctx.workspace, args.get("path", "."))
         try:
             rx = re.compile(args["pattern"])
         except re.error as exc:
             return ToolResult(ok=False, error=f"bad regex: {exc}")
         from ..harness.search import SearchError, plain_grep_bounded, plain_pattern
 
-        def _search():
+        raw_path = args.get("path", ".")
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+
+        def _search() -> ToolResult:
+            base = safe_path(ctx.workspace, raw_path)
             root = ctx.workspace.resolve()
             # v1.516.0 (S4): a pattern that can backtrack is matched by the
             # search program, killed at the limit (``re`` holds the
@@ -2178,39 +2254,40 @@ class GrepTool(Tool):
             # Lead's review: ``plain_grep_bounded`` itself keeps a pattern
             # that is safe on short lines in this process.
             if plain_pattern(args["pattern"]):
-                return _plain_grep(base, root, rx)
-            return plain_grep_bounded(base, root, args["pattern"])
+                hits, truncated, unreadable, oversize = _plain_grep(base, root, rx)
+            else:
+                hits, truncated, unreadable, oversize = plain_grep_bounded(base, root, args["pattern"])
+            out = "\n".join(hits)
+            if truncated:
+                out += f"\n\n[search truncated — {truncated}. Narrow `path` or the pattern.]"
+            if unreadable:
+                out += (
+                    f"\n\n[{unreadable} file(s) skipped — unreadable encoding or "
+                    f"denied access. This search did NOT cover them.]"
+                )
+            if oversize:
+                out += (
+                    f"\n\n[{oversize} file(s) skipped as oversize (over "
+                    f"{_MAX_GREP_FILE_BYTES // 1_000_000} MB each). This search did NOT "
+                    f"cover them; open one directly with read_file if it matters.]"
+                )
+            res = ToolResult(
+                ok=True,
+                output=out,
+                data={
+                    "matches": len(hits),
+                    "truncated": bool(truncated),
+                    "skipped_unreadable": unreadable,
+                    "skipped_oversize": oversize,
+                },
+            )
+            return self._mark_grep_own_source(res, base, ctx, coding_ws)
 
-        # Offloaded: unlike the old inline version, a pathological tree can now
-        # only ever slow down THIS request instead of the whole daemon.
+        # Offloaded: safe_path + search + own_source_path in ONE worker thread hop.
         try:
-            hits, truncated, unreadable, oversize = await asyncio.to_thread(_search)
+            return await asyncio.to_thread(_search)
         except SearchError as exc:  # the search program could not run: said, never a crash
             return ToolResult(ok=False, error=str(exc))
-        out = "\n".join(hits)
-        if truncated:
-            out += f"\n\n[search truncated — {truncated}. Narrow `path` or the pattern.]"
-        if unreadable:
-            out += (
-                f"\n\n[{unreadable} file(s) skipped — unreadable encoding or "
-                f"denied access. This search did NOT cover them.]"
-            )
-        if oversize:
-            out += (
-                f"\n\n[{oversize} file(s) skipped as oversize (over "
-                f"{_MAX_GREP_FILE_BYTES // 1_000_000} MB each). This search did NOT "
-                f"cover them; open one directly with read_file if it matters.]"
-            )
-        return ToolResult(
-            ok=True,
-            output=out,
-            data={
-                "matches": len(hits),
-                "truncated": bool(truncated),
-                "skipped_unreadable": unreadable,
-                "skipped_oversize": oversize,
-            },
-        )
 
 
 class ShellTool(Tool):

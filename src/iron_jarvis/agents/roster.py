@@ -652,6 +652,24 @@ def _dynamic_entries(
         records = list(registry.list())
     except Exception:  # noqa: BLE001 — poisoned registry contributes nothing
         return []
+    # Batch-load monthly allowance spends for ALL custom agents in ONE SQLite
+    # query instead of N+1 queries inside the loop below.
+    batched_spends: "dict[str, dict] | None" = None
+    try:
+        from . import allowance as _allowance
+
+        roster_names = [
+            _allowance.roster_name_for(r)
+            for r in records
+            if getattr(r, "name", "")
+        ]
+        if roster_names and hasattr(_allowance, "month_spends"):
+            batched_spends = _allowance.month_spends(
+                getattr(platform, "engine", None), roster_names
+            )
+    except Exception:  # noqa: BLE001 — fall back to per-record state_for
+        batched_spends = None
+    defn_for = getattr(registry, "definition_for", None)
     entries = []
     for record in records:
         try:
@@ -677,7 +695,9 @@ def _dynamic_entries(
             # via the `create_agent` tool, which accepts base_type.
             definition = None
             try:
-                definition = registry.definition(name)
+                definition = (
+                    defn_for(record) if callable(defn_for) else registry.definition(name)
+                )
             except Exception:  # noqa: BLE001 — one bad record must not kill the roster
                 definition = None
             if definition is not None:
@@ -715,9 +735,14 @@ def _dynamic_entries(
             try:
                 from . import allowance as _allowance
 
-                allowance_state = _allowance.state_for(
-                    record, getattr(platform, "engine", None)
-                )
+                if batched_spends is not None:
+                    allowance_state = _allowance.allowance_state(
+                        record, batched_spends.get(_allowance.roster_name_for(record))
+                    )
+                else:
+                    allowance_state = _allowance.state_for(
+                        record, getattr(platform, "engine", None)
+                    )
             except Exception:  # noqa: BLE001 — no figure beats no roster
                 allowance_state = None
             entries.append(

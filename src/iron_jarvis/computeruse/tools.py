@@ -17,6 +17,7 @@ When ``policy.enabled`` is False every tool REFUSES with a clear message (the
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -77,7 +78,7 @@ class CUContext:
                 return None
             url = ""
             try:
-                url = (await self.browser.read()).url
+                url = await _browser_url(self.browser)
             except Exception:  # noqa: BLE001
                 pass
             b64 = _b64.b64encode(data).decode("ascii")
@@ -160,13 +161,26 @@ async def _refuse_where_it_is(cu: "CUContext", url: str | None, how: str) -> Too
     return _not_on_list(where, how)
 
 
+async def _browser_url(browser: Any) -> str:
+    """Read the browser's current URL in O(1) when ``current_url()`` is
+    provided (``PlaywrightBrowser``), falling back to ``(await read()).url``
+    for ``FakeBrowser`` and other test doubles."""
+    getter = getattr(browser, "current_url", None)
+    if callable(getter):
+        res = getter()
+        if inspect.isawaitable(res):
+            res = await res
+        return str(res or "")
+    return str((await browser.read()).url or "")
+
+
 async def _recheck_current(cu: "CUContext", how: str) -> ToolResult | None:
     """Re-check the page the browser is on before a read or an action. Only
     when a list is set, so nothing changes (not even a read) without one."""
     if not cu.policy.domain_allowlist:
         return None
     try:
-        url = (await cu.browser.read()).url
+        url = await _browser_url(cu.browser)
     except Exception:  # noqa: BLE001 — nothing readable is nothing to refuse
         return None
     return await _refuse_where_it_is(cu, url, how)

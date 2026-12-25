@@ -143,6 +143,14 @@ class DockerSandbox(Sandbox):
             eng = st.engine
             folder = R.check_workspace(Path(cwd).resolve())
             if not R.image_present(self.image):
+                # On a real engine that died mid-TTL, `docker image inspect`
+                # exits non-zero and `image_present` returns False before
+                # `procs.run` ever runs. Re-probe immediately so a dead daemon
+                # invalidates the cache and reports UNAVAILABLE (allowing
+                # non-isolated fallback while keeping low-trust fail-closed).
+                st_now = R.container_status(refresh=True)
+                if not st_now.ready or st_now.engine is None:
+                    return _nothing(UNAVAILABLE, st_now.reason or R.NO_ENGINE, 127)
                 return _nothing(RUN_FAILED, (
                     f"the image {self.image} is not on this PC, and Iron Jarvis does not download one without "
                     "your yes"), 1)
@@ -171,6 +179,9 @@ class DockerSandbox(Sandbox):
         try:
             r = procs.run(argv, timeout=limit, env=R.engine_env(), **extra)
         except OSError as exc:
+            # Engine vanished or failed to spawn mid-TTL: drop cached status so
+            # subsequent calls re-probe instead of repeating stale hits.
+            R.forget_status()
             return _nothing(UNAVAILABLE, f"{eng.label} could not be started ({type(exc).__name__})", 127)
         except BaseException:
             _remove()
@@ -179,7 +190,10 @@ class DockerSandbox(Sandbox):
         if stopped:
             _remove()
         if r.returncode == ENGINE_FAILED and not stopped:
-            # The engine could not make the box: nothing ran.
+            # The engine could not make the box: nothing ran. Re-probe if the
+            # daemon itself went down mid-TTL so callers learn it is unavailable.
+            if not R.container_status(refresh=True).ready:
+                return _nothing(UNAVAILABLE, R._first_line(r.stderr or r.stdout) or R.NO_ENGINE, 127)
             return _nothing(RUN_FAILED, R._first_line(r.stderr or r.stdout) or "the box could not be made", 1)
         return SandboxResult(
             stdout=procs.text(r.stdout), stderr=procs.text(r.stderr),

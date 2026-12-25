@@ -72,6 +72,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from sqlmodel import Field, SQLModel, select
 
@@ -79,6 +80,44 @@ from ..core.db import session_scope
 from ..core.ids import new_id, utcnow
 from . import remote_files as _remote_files
 from ..tools.base import Tool, ToolContext, ToolResult
+
+#: Per-event-loop pooled httpx.AsyncClient cache (loop -> {follow_redirects: client}).
+#: WeakKeyDictionary ensures closed loops are GC'd without retaining references.
+_REMOTE_CLIENT_POOLS: "WeakKeyDictionary[asyncio.AbstractEventLoop, dict[bool, Any]]" = (
+    WeakKeyDictionary()
+)
+
+
+def _pooled_remote_client(*, follow_redirects: bool = False) -> Any | None:
+    """Return a bounded, loop-scoped ``httpx.AsyncClient`` backed by the shared
+    TLS context (``core.http.ssl_context``), or ``None`` when ``httpx.AsyncClient``
+    has been monkeypatched (callers fall back to ``async with httpx.AsyncClient(...)``
+    so offline test doubles keep working untouched)."""
+    import httpx
+
+    from ..core.http import ssl_context
+
+    real_cls = getattr(getattr(httpx, "_client", None), "AsyncClient", None)
+    if real_cls is None or httpx.AsyncClient is not real_cls:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    bucket = _REMOTE_CLIENT_POOLS.get(loop)
+    if bucket is None:
+        bucket = {}
+        _REMOTE_CLIENT_POOLS[loop] = bucket
+    key = bool(follow_redirects)
+    client = bucket.get(key)
+    if client is None or getattr(client, "is_closed", False):
+        client = real_cls(
+            follow_redirects=key,
+            verify=ssl_context(),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        bucket[key] = client
+    return client
 
 if TYPE_CHECKING:  # avoid importing the heavy SQLAlchemy symbol at runtime
     from sqlalchemy import Engine
@@ -676,8 +715,12 @@ class RemoteAgentRegistry:
         deadline = asyncio.timeout(timeout)
         try:
             async with deadline:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    resp = await client.post(url, json=payload, headers=headers)
+                pooled = _pooled_remote_client(follow_redirects=False)
+                if pooled is not None:
+                    resp = await pooled.post(url, json=payload, headers=headers, timeout=timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        resp = await client.post(url, json=payload, headers=headers)
         except TimeoutError as exc:
             if deadline.expired():
                 return {
@@ -833,8 +876,12 @@ class RemoteAgentRegistry:
         timeout = min(record.timeout_s or 120, 15)
         try:
             async with asyncio.timeout(timeout):
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    resp = await client.get(door_address(record.base_url), headers=headers)
+                pooled = _pooled_remote_client(follow_redirects=False)
+                if pooled is not None:
+                    resp = await pooled.get(door_address(record.base_url), headers=headers, timeout=timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        resp = await client.get(door_address(record.base_url), headers=headers)
         except Exception:  # noqa: BLE001 — timeout / connection / DNS
             return {
                 "ok": False,
@@ -1085,13 +1132,20 @@ class DelegateRemoteTool(Tool):
         from . import remote_files as rf
 
         async def _fetch(url: str) -> bytes:
-            async with httpx.AsyncClient(timeout=min(record.timeout_s or 120, 60)) as c:
-                r = await c.get(url)
+            file_timeout = min(record.timeout_s or 120, 60)
+            pooled = _pooled_remote_client(follow_redirects=False)
+            if pooled is not None:
+                r = await pooled.get(url, timeout=file_timeout)
                 r.raise_for_status()
                 blob = r.content
-                if len(blob) > rf.MAX_FILE_BYTES:
-                    raise ValueError("too large")
-                return blob
+            else:
+                async with httpx.AsyncClient(timeout=file_timeout) as c:
+                    r = await c.get(url)
+                    r.raise_for_status()
+                    blob = r.content
+            if len(blob) > rf.MAX_FILE_BYTES:
+                raise ValueError("too large")
+            return blob
 
         try:
             files, notes = await rf.collect(

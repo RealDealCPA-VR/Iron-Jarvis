@@ -417,6 +417,16 @@ def _http_401(exc: BaseException) -> "tuple[bool, str]":
     return True, str(header)[:2000]
 
 
+def _http_404(exc: BaseException) -> bool:
+    """True when *exc* is an HTTP 404 answer (httpx's ``HTTPStatusError``, or
+    any error carrying a ``response`` whose ``status_code`` is 404). Never raises."""
+    try:
+        response = getattr(exc, "response", None)
+    except Exception:  # noqa: BLE001
+        response = None
+    return getattr(response, "status_code", None) == 404
+
+
 #: An address inside free text: ``scheme://`` up to whitespace, a quote or a
 #: bracket (httpx quotes it: ``for url 'https://host/mcp?key=…'``). Trailing
 #: sentence punctuation (``) , ] . ; : ! ?``) is split off by
@@ -2444,14 +2454,17 @@ class HttpTransport:
         """The pack's name for ``interact`` (the client sets it)."""
         return self.pack_name or self.name or "mcp"
 
-    def _base_headers(self, bearer: str = "") -> dict[str, str]:
+    def _base_headers(
+        self, bearer: str = "", *, session_id: "str | None | EllipsisType" = ...
+    ) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             **self.headers,
         }
-        if self._session_id:
-            headers["Mcp-Session-Id"] = self._session_id
+        sid = self._session_id if session_id is ... else session_id
+        if sid:
+            headers["Mcp-Session-Id"] = sid
         if bearer:
             # Next leaps 45-a: the signed-in token of THIS call (never kept).
             headers["Authorization"] = f"Bearer {bearer}"
@@ -2498,10 +2511,11 @@ class HttpTransport:
         capture_session: bool = False,
         keepalive: Callable[[], None] | None = None,
         bearer: str = "",
+        session_id: "str | None | EllipsisType" = ...,
     ) -> dict[str, Any]:
         """POST one request; return the JSON-RPC message that answers it."""
         rid = payload["id"]
-        headers = self._base_headers(bearer)
+        headers = self._base_headers(bearer, session_id=session_id)
         timeout = self._timeout(read)
         token = _progress_token(payload.get("params"))
 
@@ -2787,20 +2801,29 @@ class HttpTransport:
         read = self.timeout if timeout is ... else timeout
         client = self._ensure_client()
         source = self.token_source
-        for attempt in range(2):
+        auth_retried = False
+        session_retried = False
+        while True:
             # Raises SignInNeeded before anything is sent when there is no
             # sign-in to send, or it ran out and could not be renewed.
             bearer = str(source.current()) if source is not None else ""
+            sent_session_id: "str | None" = None
             try:
                 with self._lock:
                     if not self._initialized and method != "initialize":
                         self._timed(lambda: self._handshake(client, read, bearer), read)
                     self._id += 1
                     payload = _envelope(self._id, method, params)
+                    sent_session_id = self._session_id
                 return _extract_result(
                     self._timed(
                         lambda: self._exchange(
-                            client, payload, read, keepalive=keepalive, bearer=bearer
+                            client,
+                            payload,
+                            read,
+                            keepalive=keepalive,
+                            bearer=bearer,
+                            session_id=sent_session_id,
                         ),
                         read,
                     )
@@ -2808,6 +2831,23 @@ class HttpTransport:
             except SignInNeeded:
                 raise
             except Exception as exc:
+                # Streamable HTTP session recovery (MCP spec): an HTTP 404 when
+                # we sent an `Mcp-Session-Id` means the server expired that
+                # session. Clear `_session_id` / `_initialized` under `_lock`
+                # ONLY if nobody else already rotated it, re-handshake, mint a
+                # fresh JSON-RPC `id`, and retry at most once.
+                if (
+                    not session_retried
+                    and method != "initialize"
+                    and sent_session_id is not None
+                    and _http_404(exc)
+                ):
+                    with self._lock:
+                        if self._session_id == sent_session_id:
+                            self._session_id = None
+                            self._initialized = False
+                    session_retried = True
+                    continue
                 refused, challenge = _http_401(exc)
                 if not refused:
                     raise
@@ -2815,7 +2855,7 @@ class HttpTransport:
                     if self.bare:
                         raise SignInNeeded(self.label, bare=True, challenge=challenge) from None
                     raise
-                if attempt == 0 and source.after_unauthorized(bearer):
+                if not auth_retried and source.after_unauthorized(bearer):
+                    auth_retried = True
                     continue
                 raise SignInNeeded(self.label, again=True, challenge=challenge) from None
-        raise SignInNeeded(self.label, again=True)  # pragma: no cover — the loop returns or raises

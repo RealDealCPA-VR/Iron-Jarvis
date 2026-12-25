@@ -443,6 +443,11 @@ class DynamicAgentRegistry:
         record = self.get(name)
         if record is None:
             return None
+        return self.definition_for(record)
+
+    def definition_for(self, record: DynamicAgentRecord) -> AgentDefinition:
+        """Rebuild an already-loaded ``DynamicAgentRecord`` into an
+        ``AgentDefinition`` without an extra lookup."""
         try:
             tools = json.loads(record.tools_json or "[]")
         except (TypeError, ValueError):

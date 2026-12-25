@@ -161,8 +161,20 @@ class ConnectionRegistry:
     def status(self) -> list[dict]:
         """Per-provider connection status. Carries names/scopes, never secrets."""
         out: list[dict] = []
+        # Batch-load all ConnectionRecord rows in ONE SQLite query instead of
+        # opening a session per spec (N+1). Preserve subclasses/tests that
+        # override ``_get_record``.
+        batched = (
+            self._all_records()
+            if type(self)._get_record is ConnectionRegistry._get_record
+            else None
+        )
         for spec in self.specs():
-            record = self._get_record(spec.provider)
+            record = (
+                batched.get(spec.provider)
+                if batched is not None
+                else self._get_record(spec.provider)
+            )
             status = record.status if record else "disconnected"
             connected = status == "connected"
             account = record.account if record else ""
@@ -801,6 +813,15 @@ class ConnectionRegistry:
                 utcnow() + timedelta(seconds=int(expires_in))
             ).isoformat()
         return token
+
+    def _all_records(self) -> dict[str, ConnectionRecord]:
+        with session_scope(self.engine) as db:
+            rows = list(db.exec(select(ConnectionRecord)).all())
+            out: dict[str, ConnectionRecord] = {}
+            for row in rows:
+                db.expunge(row)
+                out[row.provider] = row
+            return out
 
     def _get_record(self, provider: str) -> ConnectionRecord | None:
         with session_scope(self.engine) as db:

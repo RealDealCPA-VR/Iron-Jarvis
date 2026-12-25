@@ -534,7 +534,7 @@ class DelegateTool(Tool):
         try:
             from .roster import resolve_target
 
-            entry = resolve_target(self.platform, raw_type)
+            entry = await asyncio.to_thread(resolve_target, self.platform, raw_type)
         except Exception:  # noqa: BLE001 — roster trouble must not break builtins
             entry = None
 
@@ -551,7 +551,7 @@ class DelegateTool(Tool):
             # the ``AgentType(...)`` fallback below into a silent BUILDER run,
             # the exact degradation this wave forbids. Say WHY, in the user's
             # own words, before either generic path can hide the reason.
-            try:
+            def _check_paused_refusal() -> str:
                 from . import allowance
 
                 _registry = getattr(self.platform, "agents_registry", None)
@@ -559,7 +559,10 @@ class DelegateTool(Tool):
                     raw_type.split(":", 1)[1] if _low.startswith("custom:") else raw_type
                 ).strip()
                 _rec = _registry.get(_slug) if (_registry is not None and _slug) else None
-                _reason = allowance.refusal_for(_rec, self.platform.engine)
+                return allowance.refusal_for(_rec, self.platform.engine)
+
+            try:
+                _reason = await asyncio.to_thread(_check_paused_refusal)
             except Exception:  # noqa: BLE001 — fall through to the generic refusal
                 _reason = ""
             if _reason:
@@ -604,7 +607,7 @@ class DelegateTool(Tool):
             # Remote target: no local session — the existing remote ask path.
             # Depth-capped like any other delegation (it is still fanned-out
             # work a prompt injection could multiply).
-            if self._delegation_depth(ctx.agent_run_id) >= _MAX_DELEGATION_DEPTH:
+            if await asyncio.to_thread(self._delegation_depth, ctx.agent_run_id) >= _MAX_DELEGATION_DEPTH:
                 return ToolResult(
                     ok=False,
                     output="",
@@ -631,7 +634,20 @@ class DelegateTool(Tool):
         if entry is not None and entry.kind == "dynamic":
             slug = entry.name.split(":", 1)[-1]
             registry = getattr(self.platform, "agents_registry", None)
-            definition = registry.definition(slug) if registry is not None else None
+
+            def _load_dynamic() -> tuple[Any, Any, str]:
+                if registry is None:
+                    return None, None, ""
+                defn = registry.definition(slug)
+                if defn is None:
+                    return None, None, ""
+                record = registry.get(slug)
+                from . import allowance
+
+                ref = allowance.refusal_for(record, self.platform.engine)
+                return defn, record, ref
+
+            definition, rec, reason = await asyncio.to_thread(_load_dynamic)
             if definition is None:
                 return ToolResult(
                     ok=False,
@@ -639,12 +655,8 @@ class DelegateTool(Tool):
                     error=f"dynamic agent '{slug}' has no runnable definition "
                     "right now — delegate to a builtin specialist instead",
                 )
-            rec = registry.get(slug)
             # THE DAY OFF / THE ALLOWANCE (v1.295.0): refused here, before a
             # session exists, in plain words — never a silent builder run.
-            from . import allowance
-
-            reason = allowance.refusal_for(rec, self.platform.engine)
             if reason:
                 return ToolResult(ok=False, output="", error=reason)
             # A harness turn's helper runs on the SESSION's model: a custom
@@ -744,7 +756,7 @@ class DelegateTool(Tool):
                 "out without bound; delegate to a specialist agent "
                 "(builder/researcher/reviewer) instead",
             )
-        if self._delegation_depth(ctx.agent_run_id) >= _MAX_DELEGATION_DEPTH:
+        if await asyncio.to_thread(self._delegation_depth, ctx.agent_run_id) >= _MAX_DELEGATION_DEPTH:
             return ToolResult(
                 ok=False,
                 output="",
@@ -759,7 +771,7 @@ class DelegateTool(Tool):
         # Fall back to the configured defaults when the parent is unknown.
         # A dynamic agent's own pinned provider/model (its record) wins over
         # the inheritance — pinning is the point of pinning.
-        parent = orch.get_session(ctx.session_id)
+        parent = await asyncio.to_thread(orch.get_session, ctx.session_id)
         provider = dyn_provider or (parent.provider if parent else None)
         # v1.394.0: an agent pinned to a PROVIDER runs that provider's model —
         # its own, else that provider's default; never the parent's model id,
@@ -1261,7 +1273,7 @@ class DelegateTool(Tool):
 
         name = entry.name.split(":", 1)[-1]
         registry = RemoteAgentRegistry(self.platform.engine)
-        record = registry.get(name)
+        record = await asyncio.to_thread(registry.get, name)
         if record is None or not record.enabled:
             return ToolResult(
                 ok=False,
