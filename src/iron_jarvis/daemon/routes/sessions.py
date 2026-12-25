@@ -347,10 +347,31 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
+def _etag_json_default(obj: Any) -> Any:
+    """DC-P1-3: fast JSON serializer matching ``jsonable_encoder`` parity
+    (ISO ``isoformat()`` for datetime/date/time, ``.value`` for Enum) without
+    recursively copying plain dicts/lists on every polled response."""
+    from datetime import date, datetime, time as dtime
+    from enum import Enum
+    from pathlib import Path
+
+    if isinstance(obj, (datetime, date, dtime)):
+        return obj.isoformat()
+    if isinstance(obj, Enum):
+        return obj.value
+    if isinstance(obj, Path):
+        return str(obj)
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8", errors="replace")
+    return jsonable_encoder(obj)
+
+
 def _etagged_json(body: Any, request: Request) -> Response:
-    """Serialise *body* exactly as FastAPI's JSONResponse would and answer
-    it with a weak ETag — or a bodiless 304 when the caller's ``If-None-Match``
-    already names this content (v1.230.0, audit FP3).
+    """Serialise *body* with the exact JSON parity of FastAPI's JSONResponse
+    and answer it with a weak ETag — or a bodiless 304 when the caller's
+    ``If-None-Match`` already names this content (v1.230.0, audit FP3).
 
     The tag is a hash of the SERIALISED body, so it is the same across daemon
     restarts and changes whenever any row does (status, outcome, waiting_on,
@@ -361,7 +382,8 @@ def _etagged_json(body: Any, request: Request) -> Response:
     is never involved.
     """
     raw = json.dumps(
-        jsonable_encoder(body),
+        body,
+        default=_etag_json_default,
         ensure_ascii=False,
         allow_nan=False,
         separators=(",", ":"),
@@ -1187,6 +1209,7 @@ def register(app: FastAPI, d) -> None:
             # recency window can't hide older sessions of a quieter project
             # (Session.project_id is indexed). Same {"sessions": [...]} shape and
             # same _session_view rows as the unfiltered list.
+            from sqlalchemy.orm import defer
             from sqlmodel import select
 
             from ...core.db import session_scope
@@ -1195,6 +1218,7 @@ def register(app: FastAPI, d) -> None:
             with session_scope(d.platform.engine) as db:
                 stmt = (
                     select(SessionModel)
+                    .options(defer(SessionModel.failure_detail))  # type: ignore[arg-type]
                     .where(SessionModel.project_id == pid)
                     .order_by(SessionModel.created_at.desc())  # type: ignore[attr-defined]
                 )
@@ -1269,7 +1293,7 @@ def register(app: FastAPI, d) -> None:
         return {"ok": True, "id": session_id}
 
     @app.get("/sessions/teams")
-    def sessions_teams() -> dict[str, Any]:
+    def sessions_teams(request: Request) -> Response:
         """Child-session → parent-session map for the whole board (v1.168.0).
 
         ``{"parents": {child_session_id: parent_session_id, ...}}`` derived in
@@ -1335,7 +1359,7 @@ def register(app: FastAPI, d) -> None:
             if not parent_sid or parent_sid == sid:
                 continue
             parents.setdefault(sid, parent_sid)
-        return {"parents": parents}
+        return _etagged_json({"parents": parents}, request)
 
     @app.get("/sessions/{session_id}")
     def get_session(session_id: str, transcript: bool = True) -> dict[str, Any]:
@@ -1633,8 +1657,11 @@ def register(app: FastAPI, d) -> None:
             try:
                 while not await request.is_disconnected():
                     try:
-                        frame = await asyncio.wait_for(q.get(), timeout=15)
-                    except asyncio.TimeoutError:
+                        # DC-P2-3: asyncio.timeout avoids allocating a new Task
+                        # per SSE frame (unlike asyncio.wait_for).
+                        async with asyncio.timeout(15):
+                            frame = await q.get()
+                    except TimeoutError:
                         yield ": keepalive\n\n"
                         continue
                     yield _sse(frame["event"], frame["data"])

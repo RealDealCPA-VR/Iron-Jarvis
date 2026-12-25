@@ -9,16 +9,57 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy import event as _sa_event
+from sqlalchemy.orm import Session as _SASession, object_session as _sa_object_session
 
 from ... import __version__
 from ...core.db import session_scope
+from ...core.models import Project as _ProjectModel
 from .. import app as _app
 from ..app import _ws_token_ok
 from ..schemas import DesktopIncidentBody, SystemIdleBody, UpdateBody
 from . import system_schedules as _system_schedules
+
+#: DC-P1-3: bump on any ORM mutation (at flush AND commit so concurrent readers
+#: between flush and commit never pin a pre-commit value) of ``Project`` so
+#: ``/health``'s cached ``active_project`` stays accurate without querying
+#: SQLite every 5 s.
+_PROJECT_GEN_LOCK = threading.Lock()
+_PROJECT_GEN = 0
+_PROJECT_DIRTY_KEY = "ij_project_gen_dirty"
+#: Safety TTL so raw SQL / out-of-band updates never pin stale project metadata.
+_HEALTH_PROJECT_CACHE_MAX_AGE_S = 15.0
+
+
+def _bump_project_gen(*_args: Any, **_kwargs: Any) -> None:
+    global _PROJECT_GEN
+    with _PROJECT_GEN_LOCK:
+        _PROJECT_GEN += 1
+
+
+def _on_project_write(_mapper: Any, _conn: Any, target: Any) -> None:
+    _bump_project_gen()
+    try:
+        sess = _sa_object_session(target)
+        if sess is not None:
+            sess.info[_PROJECT_DIRTY_KEY] = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _on_project_commit(session: Any) -> None:
+    if session.info.pop(_PROJECT_DIRTY_KEY, False):
+        _bump_project_gen()
+
+
+for _ev_name in ("after_insert", "after_update", "after_delete"):
+    _sa_event.listen(_ProjectModel, _ev_name, _on_project_write)
+_sa_event.listen(_SASession, "after_commit", _on_project_commit)
 from .system_activity import (  # noqa: F401 - re-exported for callers & tests
     _background_running,
     _browser_health,
@@ -73,15 +114,26 @@ def register(app: FastAPI, d) -> None:
         active_project = None
         pid = getattr(d.platform.config, "active_project_id", None)
         if pid:
-            from ...core.models import Project
-
-            try:
-                with session_scope(d.platform.engine) as db:
-                    p = db.get(Project, pid)
-                if p is not None:
-                    active_project = {"id": p.id, "name": p.name, "root": p.root}
-            except Exception:  # noqa: BLE001 — health must never fail
-                pass
+            now = time.monotonic()
+            gen = _PROJECT_GEN
+            cached = getattr(d, "_health_project_cache", None)
+            if (
+                isinstance(cached, tuple)
+                and len(cached) == 4
+                and cached[0] == gen
+                and cached[1] == pid
+                and now - cached[2] < _HEALTH_PROJECT_CACHE_MAX_AGE_S
+            ):
+                active_project = cached[3]
+            else:
+                try:
+                    with session_scope(d.platform.engine) as db:
+                        p = db.get(_ProjectModel, pid)
+                    if p is not None:
+                        active_project = {"id": p.id, "name": p.name, "root": p.root}
+                    setattr(d, "_health_project_cache", (gen, pid, time.monotonic(), active_project))
+                except Exception:  # noqa: BLE001 — health must never fail
+                    pass
         return {
             "status": "ok",
             "version": __version__,
@@ -325,7 +377,9 @@ def register(app: FastAPI, d) -> None:
         replayed_ids = {ev.id for ev in replay}
         try:
             for ev in replay:
-                await ws.send_text(json.dumps(ev.to_dict(), default=str))
+                await ws.send_text(
+                    ev.to_json() if hasattr(ev, "to_json") else json.dumps(ev.to_dict(), default=str)
+                )
             while True:
                 done, _ = await asyncio.wait(
                     {recv_task, next_task}, return_when=asyncio.FIRST_COMPLETED
@@ -344,7 +398,11 @@ def register(app: FastAPI, d) -> None:
                     if event.id in replayed_ids:
                         replayed_ids.discard(event.id)
                     else:
-                        await ws.send_text(json.dumps(event.to_dict(), default=str))
+                        await ws.send_text(
+                            event.to_json()
+                            if hasattr(event, "to_json")
+                            else json.dumps(event.to_dict(), default=str)
+                        )
                     next_task = asyncio.ensure_future(it.__anext__())
         except (WebSocketDisconnect, StopAsyncIteration, RuntimeError):
             pass

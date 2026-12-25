@@ -611,6 +611,23 @@ def _backfill_index(platform) -> "Any | None":
     return index
 
 
+def _optimize_sqlite(engine) -> None:
+    """Run SQLite's ``PRAGMA optimize`` at shutdown (DC-P0-4).
+
+    Best-effort and skipped for in-memory engines. Refreshes query-planner
+    statistics right before WAL checkpoint + dispose so hot queries stay on
+    optimal index plans across restarts.
+    """
+    if getattr(engine.url, "database", None) in (None, "", ":memory:"):
+        return
+    try:
+        with engine.connect() as conn:
+            conn.exec_driver_sql("PRAGMA busy_timeout=1000")
+            conn.exec_driver_sql("PRAGMA optimize")
+    except Exception:  # noqa: BLE001 — best-effort; shutdown never raises
+        log.debug("sqlite optimize at shutdown skipped", exc_info=True)
+
+
 def _checkpoint_wal(engine) -> None:
     """Fold the WAL back into the main file at shutdown (v1.226.0).
 
@@ -771,6 +788,22 @@ async def _event_prune_loop(platform, *, interval_s: float = _EVENT_PRUNE_S) -> 
             # lets the event table grow past its own retention setting, and a
             # DEBUG line is one nobody reads.
             log.warning("event-log retention sweep failed", exc_info=True)
+        # DC-P0-3: prune finished ChatTurnRecord rows daily, not only at boot,
+        # so long-running desktop daemons keep the table bounded.
+        if getattr(platform, "engine", None) is not None:
+            try:
+                from .durable_turns import drop_old_records as _drop_old_turns
+
+                dropped_turns = await asyncio.to_thread(_drop_old_turns, platform.engine)
+                if dropped_turns:
+                    log.info(
+                        "removed %d finished chat turn record(s) past retention",
+                        dropped_turns,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — logged; tomorrow's pass tries again
+                log.warning("pruning old chat turn records failed", exc_info=True)
         # Next leaps 20-a (D-20.1): the things you asked for that Iron Jarvis
         # can't do yet are removed after 90 days (their group's count is
         # kept). Its own try, so the sweeps above failing never keeps them.
@@ -2448,7 +2481,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
             await asyncio.sleep(25)  # let boot settle before the first poll
             while True:
                 try:
-                    await calendar_poller.poll_once()
+                    # DC-P1-1: use _poll_once_checked so broken ICS feeds
+                    # surface honestly to loop_health instead of reporting
+                    # false-green ok=True while poll_once() swallows errors.
+                    poll_fn = getattr(calendar_poller, "_poll_once_checked", None) or calendar_poller.poll_once
+                    await poll_fn()
                     _tick("calendar", True)
                 except asyncio.CancelledError:
                     raise
@@ -3102,27 +3139,27 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _remove_gc_watch(_gc_watch)  # v1.333.0: before the log closes
             _coding_record_off()  # 28-a: this daemon's checks are no longer heard
             _live_rearm.clear()  # daemon going down — no more live re-arms
-            # 09-c: no wait carries a run on while the daemon goes down (its
-            # record keeps the wait; the next start arms it again).
+
+            async def _safe_stop(coro, timeout: float, label: str = "") -> None:
+                try:
+                    await asyncio.wait_for(coro, timeout=timeout)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    if label:
+                        log.debug("%s at shutdown failed", label, exc_info=True)
+
+            # 09-c (wait_keeper), Leap 08-c (goal_waker), Next leaps 11-a
+            # (phone door): close these doors concurrently BEFORE stopping the
+            # session-queue governor so no new work starts while the rest stops.
+            _early_doors = []
             _keeper = getattr(platform, "wait_keeper", None)
             if _keeper is not None:
-                try:
-                    await asyncio.wait_for(_keeper.stop(), timeout=5.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
-            # Leap 08-c: no goal wakes while the daemon goes down.
+                _early_doors.append(_safe_stop(_keeper.stop(), 5.0))
             _waker = getattr(platform, "goal_waker", None)
             if _waker is not None:
-                try:
-                    await asyncio.wait_for(_waker.stop(), timeout=5.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
-            # Next leaps 11-a: the phone's door closes first (its sockets
-            # with it), so no phone starts work while the rest stops.
-            try:
-                await asyncio.wait_for(_phone_door.stop(), timeout=10.0)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                pass
+                _early_doors.append(_safe_stop(_waker.stop(), 5.0))
+            _early_doors.append(_safe_stop(_phone_door.stop(), 10.0))
+            await asyncio.gather(*_early_doors, return_exceptions=True)
+
             # Stop the session-queue governor FIRST (v1.166.0): cancelling a
             # running session below fires its slot-free hook, which would
             # otherwise promote a parked run and start a brand-new agent run
@@ -3131,43 +3168,24 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 orchestrator.shutdown_queue()
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
-            # v1.368.0 review: "Resume when ready" stops FIRST — a wait that
-            # came due during shutdown would otherwise start a continuation
-            # AFTER the turns below were cut off (its wait consumed, its turn
-            # destroyed with the loop, nothing saved).
-            # v1.391.0: so does the resume pass (a reply it carried on after
-            # this point would be cut off again at once).
+
+            # DC-P1-5: stop all 5 pre-turn loops concurrently BEFORE cutting
+            # turns off (v1.368.0 build_accounts, v1.391.0 build_resume,
+            # v1.398.0 night_shift, v1.406.0 ci_watch, v1.422.0 build_app_carry).
+            # Cancelling all 5 and draining them in ONE bounded wait cuts up to
+            # 25s of serial worst-case latency down to <= 5s while strictly
+            # preserving the ordering invariant before daemon chat turns stop.
             _build_resume = bg_tasks.pop("build_resume", None)
-            if _build_resume is not None:
-                _build_resume.cancel()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(_build_resume, return_exceptions=True), timeout=5.0
-                    )
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
             _ci_watch = bg_tasks.pop("ci_watch", None)
-            if _ci_watch is not None:
-                # v1.406.0 part 3: the pull-request watch stops BEFORE the
-                # turns are cut off (it would start a fix turn otherwise).
-                _ci_watch.cancel()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(_ci_watch, return_exceptions=True), timeout=5.0
-                    )
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
             _night_shift = bg_tasks.pop("night_shift", None)
-            if _night_shift is not None:
-                # v1.398.0: the night loop stops BEFORE the turns are cut off
-                # (a pass starting a task at this point would be cut off at once).
-                _night_shift.cancel()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(_night_shift, return_exceptions=True), timeout=5.0
-                    )
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
+            _hosted_carry = bg_tasks.pop("build_app_carry", None)
+            _build_waits = bg_tasks.pop("build_accounts", None)
+            _pre_turn_tasks = [
+                t for t in (_build_resume, _ci_watch, _night_shift, _hosted_carry, _build_waits)
+                if t is not None
+            ]
+            for _pt in _pre_turn_tasks:
+                _pt.cancel()
             # 25-a: a running Merge all stops (its test is killed, the base is
             # not moved) before the loop waits for its worker threads.
             try:
@@ -3192,39 +3210,27 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 _stop_settles()
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
-            # v1.422.0: Build › Code's carry-on loop stops before its turns are
-            # cut off (a carry-on started now would be cut off at once).
-            _hosted_carry = bg_tasks.pop("build_app_carry", None)
-            if _hosted_carry is not None:
-                _hosted_carry.cancel()
+            if _pre_turn_tasks:
                 try:
-                    await asyncio.wait_for(
-                        asyncio.gather(_hosted_carry, return_exceptions=True), timeout=5.0
-                    )
+                    _done_pre, _ = await asyncio.wait(_pre_turn_tasks, timeout=5.0)
+                    for _pt in _done_pre:
+                        if not _pt.cancelled():
+                            try:
+                                _pt.exception()
+                            except Exception:  # noqa: BLE001
+                                pass
                 except Exception:  # noqa: BLE001 — shutdown never raises
                     pass
-            _build_waits = bg_tasks.pop("build_accounts", None)
-            if _build_waits is not None:
-                _build_waits.cancel()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(_build_waits, return_exceptions=True), timeout=5.0
-                    )
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
+
             # v1.336.0: daemon-owned chat turns are cut off HERE, with what
             # they wrote saved and an "interrupted" end on their log — not
             # destroyed with the loop, which saved nothing.
             _turn_logs = getattr(platform, "turn_logs", None)
             if _turn_logs is not None:
-                try:
-                    await asyncio.wait_for(_turn_logs.shutdown(), timeout=5.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    pass
-            try:
-                await fleet_sampler.stop()  # cancel cleanly, no pending-task warnings
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                pass
+                await _safe_stop(_turn_logs.shutdown(), 5.0)
+
+            # Fast synchronous signal/cancel phase: notify every loop, worker,
+            # and background job right away before waiting on teardowns.
             # Whichever pump is CURRENT (a live re-arm may have swapped it).
             if slack_socket["stop"] is not None:
                 slack_socket["stop"].set()
@@ -3233,46 +3239,19 @@ def create_app(project_root: str | None = None) -> FastAPI:
             if inbound_task is not None:
                 inbound_task.cancel()
             # v1.291.0 (io-03): phone-started sessions run in the poller's own
-            # tracked tasks now (the poll pass no longer awaits them), so they
-            # are cancelled here like every other background run — a
-            # mid-run restart still lands on the interrupted-session reconcile.
+            # tracked tasks now; cancel before draining concurrently below.
             try:
                 inbound_poller.cancel_background()
-                # Let the cancelled deliveries run their handlers NOW: the
-                # graceful-shutdown re-arm of the phone's inflight marker
-                # happens there, and it must not depend on how the loop
-                # drains cancelled tasks after this generator returns.
-                await asyncio.wait_for(inbound_poller.drain(), timeout=5.0)
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
-            # Media jobs (v1.346.0): a generation still polling is cancelled
-            # with the other background runs; its row stays queued/running so
-            # the next boot's reconcile re-polls it by the service's job id.
+            # Media jobs (v1.346.0): cancel running polls before draining.
             _media_jobs_svc = getattr(platform, "media_jobs", None)
             if _media_jobs_svc is not None:
                 try:
                     _media_jobs_svc.cancel_all()
-                    await asyncio.wait_for(_media_jobs_svc.drain(), timeout=5.0)
                 except Exception:  # noqa: BLE001 — shutdown never raises
                     pass
-            # 5b: a second model's double-check still running stops with the
-            # daemon (bounded); its row is not written, so no line claims it.
-            try:
-                from ..checks import second as _second_checks
-
-                await _second_checks.shutdown(timeout_s=5.0)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                pass
-            # A coding reply's finish-check write the reply stopped waiting
-            # for is let finish (bounded): a failed test run is not lost.
-            try:
-                from ..checks import turn as _turn_checks
-
-                await asyncio.wait_for(_turn_checks.late_writes_done(), timeout=5.0)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                pass
-            # Idea 33-a: a recording still being heard stops with the daemon
-            # (its worker's tree too); the next boot starts it again once.
+            # Idea 33-a: a recording still being heard stops with the daemon.
             try:
                 from ..documents import recording_jobs as _rec_jobs
 
@@ -3284,50 +3263,22 @@ def create_app(project_root: str | None = None) -> FastAPI:
             _loop_watch.stop()
             for task in bg_tasks.values():
                 task.cancel()
-            # v1.311.0: a pack load still in flight is cancelled — nothing is
-            # registered after shutdown begins; its worker thread finishes its
-            # bounded handshake on its own and what it opened is closed
-            # (`finish_deferred_mcp` hands the result to a closer).
+            # v1.311.0: cancel any in-flight MCP pack load.
             if _mcp_task is not None and not _mcp_task.done():
                 _mcp_task.cancel()
-            # v1.630.0: the notes chats kept in place for a model server were
-            # only ever in memory (``daemon/chat_notes``): they go now.
+            # v1.630.0: forget in-memory model-server notes chats.
             try:
                 from . import chat_notes as _chat_notes
 
                 _chat_notes.forget_all(getattr(platform, "engine", None))
             except Exception:  # noqa: BLE001 — shutdown never raises
                 pass
-            # Release 8 of the intelligence plan: the removals that replies
-            # and rounds cut off above handed on (``tools/kept_results``) are
-            # waited for, bounded. Whatever a hard stop still leaves of a
-            # plain chat's, the next start-up removes.
-            try:
-                from ..tools import kept_results as _kept_results
-
-                await asyncio.wait_for(_kept_results.removals_done(), timeout=5.0)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                pass
-            # Share my profile with Build (v1.306.0): no re-render after
-            # shutdown, and a write already running finishes (off the loop,
-            # bounded) — a daemon thread killed at exit could strand a temp
-            # file beside the user's CLAUDE.md / AGENTS.md.
             _share_svc = getattr(platform, "profile_share", None)
             if _share_svc is not None:
                 try:
                     _share_svc.close()
-                    await asyncio.wait_for(asyncio.to_thread(_share_svc.wait_idle, 5.0), timeout=6.0)
                 except Exception:  # noqa: BLE001 — shutdown never raises
                     pass
-            # Iron-Proxy (v1.301.0): stop the child WE started (an Iron-Proxy
-            # the user runs — tray, `iron-proxy serve` — is never touched).
-            # Off the loop: the tree kill shells out to taskkill.
-            _iron_proxy_svc = getattr(platform, "iron_proxy", None)
-            if _iron_proxy_svc is not None:
-                try:
-                    await asyncio.wait_for(asyncio.to_thread(_iron_proxy_svc.stop), timeout=20.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    log.debug("iron-proxy stop at shutdown failed", exc_info=True)
             if compact_task is not None:
                 compact_task.cancel()
             if backup_task is not None:
@@ -3338,102 +3289,160 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 platform.scheduler.shutdown()
             except Exception:  # pragma: no cover
                 pass
-            try:
-                # Snapshot terminals (fresh scrollback) BEFORE killing them, so an
-                # app-update restart re-opens the panes with their latest history.
-                platform.terminals.snapshot()
-            except Exception:  # pragma: no cover
-                pass
-            try:
-                # v1.333.0: off the loop — each pane now waits briefly for its
-                # shell and stops the hidden programs it started.
-                await asyncio.wait_for(
-                    asyncio.to_thread(platform.terminals.kill_all), timeout=30.0
-                )
-            except Exception:  # pragma: no cover
-                pass
-            try:
-                # 07-a: the Jarvis browser's Edge and its sign-in window end
-                # with the daemon (the kept profile stays on disk).
-                _jb = getattr(platform, "jarvis_browser", None)
-                if _jb is not None:
-                    await asyncio.wait_for(asyncio.to_thread(_jb.backend.shutdown), timeout=20.0)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                log.debug("closing the Jarvis browser at shutdown failed", exc_info=True)
-            try:
-                # v1.333.0: the hidden programs finished shell/run_code calls
-                # left running for their session (chat's dev server) end too.
-                from ..core import procs as _procs
-
-                await asyncio.to_thread(_procs.end_all)
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                log.debug("kept process jobs at shutdown failed", exc_info=True)
-            # v1.370.0 review: the Build library's idle waits and any running
-            # reflection stop with the daemon (a stretch not reflected on is
-            # forgotten; nothing was spent on it). Only when it was imported.
+            # v1.370.0 review: Build library idle waits stop with the daemon.
             _library = sys.modules.get("iron_jarvis.harness.library")
             if _library is not None:
                 try:
                     _library.shutdown()
                 except Exception:  # noqa: BLE001 — shutdown never raises
                     log.debug("build library shutdown failed", exc_info=True)
-            # IJ harness phase 2: every live `codex app-server` (a parked one
-            # waits up to 10 minutes for tool results) goes with the daemon.
-            # Only when codex-cli was ever used: the module is not imported
-            # for a shutdown. Off the loop, bounded.
-            # v1.409.0: every Code-view harness process (the user's real
-            # Claude Code / Codex) goes with the daemon, its turns ended with
-            # what they wrote kept. Only when the Code view was used.
-            # v1.422.0: a QUIT (or an update) also stops every tool in the CODE
-            # HOST and the host itself (even one only a crash left); a RESTART
-            # (``POST /shutdown {"restart": true}``) leaves them running for the
-            # next Iron Jarvis (hosted/adopt.py).
-            try:
-                from ..hosted import adopt as _hosted_adopt
 
-                await asyncio.wait_for(
-                    _hosted_adopt.shutdown(platform, keep=bool(getattr(platform, "code_host_keep", False))),
-                    timeout=30.0,
+            # DC-P1-5: run independent post-turn async/thread teardowns
+            # concurrently so shutdown fits well within Electron's 5s kill
+            # window instead of summing every timeout serially.
+            _teardowns = []
+            _teardowns.append(_safe_stop(fleet_sampler.stop(), 5.0))
+            _teardowns.append(_safe_stop(inbound_poller.drain(), 5.0))
+            if _media_jobs_svc is not None:
+                _teardowns.append(_safe_stop(_media_jobs_svc.drain(), 5.0))
+
+            async def _stop_second_checks() -> None:
+                try:
+                    from ..checks import second as _second_checks
+
+                    await _second_checks.shutdown(timeout_s=5.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    pass
+
+            async def _stop_turn_checks() -> None:
+                try:
+                    from ..checks import turn as _turn_checks
+
+                    await asyncio.wait_for(_turn_checks.late_writes_done(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    pass
+
+            async def _stop_kept_results() -> None:
+                try:
+                    from ..tools import kept_results as _kept_results
+
+                    await asyncio.wait_for(_kept_results.removals_done(), timeout=5.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    pass
+
+            async def _stop_terminals() -> None:
+                try:
+                    # Snapshot terminals (fresh scrollback) STRICTLY BEFORE
+                    # killing them, so an update restart re-opens latest panes.
+                    platform.terminals.snapshot()
+                except Exception:  # pragma: no cover
+                    pass
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(platform.terminals.kill_all), timeout=30.0
+                    )
+                except Exception:  # pragma: no cover
+                    pass
+
+            async def _stop_procs() -> None:
+                try:
+                    from ..core import procs as _procs
+
+                    await asyncio.wait_for(asyncio.to_thread(_procs.end_all), timeout=10.0)
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    log.debug("kept process jobs at shutdown failed", exc_info=True)
+
+            async def _stop_hosted() -> None:
+                try:
+                    from ..hosted import adopt as _hosted_adopt
+
+                    await asyncio.wait_for(
+                        _hosted_adopt.shutdown(platform, keep=bool(getattr(platform, "code_host_keep", False))),
+                        timeout=30.0,
+                    )
+                except Exception:  # noqa: BLE001 — shutdown never raises
+                    log.debug("code view shutdown failed", exc_info=True)
+
+            _teardowns.extend((
+                _stop_second_checks(),
+                _stop_turn_checks(),
+                _stop_kept_results(),
+                _stop_terminals(),
+                _stop_procs(),
+                _stop_hosted(),
+            ))
+            if _share_svc is not None:
+                _teardowns.append(
+                    _safe_stop(asyncio.to_thread(_share_svc.wait_idle, 5.0), 6.0)
                 )
-            except Exception:  # noqa: BLE001 — shutdown never raises
-                log.debug("code view shutdown failed", exc_info=True)
+            _iron_proxy_svc = getattr(platform, "iron_proxy", None)
+            if _iron_proxy_svc is not None:
+                _teardowns.append(
+                    _safe_stop(asyncio.to_thread(_iron_proxy_svc.stop), 20.0, "iron-proxy stop")
+                )
+            _jb = getattr(platform, "jarvis_browser", None)
+            if _jb is not None:
+                _teardowns.append(
+                    _safe_stop(
+                        asyncio.to_thread(_jb.backend.shutdown),
+                        20.0,
+                        "closing the Jarvis browser",
+                    )
+                )
             _codex = sys.modules.get("iron_jarvis.providers.adapters.codex_native.session")
             if _codex is not None:
-                try:
-                    await asyncio.wait_for(asyncio.to_thread(_codex.POOL.stop_all), timeout=30.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    log.debug("codex sessions at shutdown failed", exc_info=True)
-            # v1.427.0 (D4): a coding reply's kept `claude` processes go too
-            # (their turn scopes normally ended them already).
+                _teardowns.append(
+                    _safe_stop(
+                        asyncio.to_thread(_codex.POOL.stop_all),
+                        30.0,
+                        "codex sessions",
+                    )
+                )
             _claude_live = sys.modules.get("iron_jarvis.providers.adapters.claude_native.live")
             if _claude_live is not None:
-                try:
-                    await asyncio.wait_for(asyncio.to_thread(_claude_live.stop_all), timeout=30.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    log.debug("claude-cli live sessions at shutdown failed", exc_info=True)
-            # v1.420.0: a claude-cli call's CLI exits in the background after
-            # its answer left; wait for those teardowns so no child outlives
-            # the daemon. Bounded — a stuck exit must not hold shutdown.
+                _teardowns.append(
+                    _safe_stop(
+                        asyncio.to_thread(_claude_live.stop_all),
+                        30.0,
+                        "claude-cli live sessions",
+                    )
+                )
             _claude_t = sys.modules.get("iron_jarvis.providers.adapters.claude_native.transport")
             if _claude_t is not None:
-                try:
-                    await asyncio.wait_for(_claude_t.drain_teardowns(), timeout=15.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    log.debug("claude-cli teardowns at shutdown failed", exc_info=True)
-            # v1.333.0 (D3): every REPL child goes with the daemon. The kills
-            # run off the loop; bounded so a stuck kill cannot hold exit.
+                _teardowns.append(
+                    _safe_stop(_claude_t.drain_teardowns(), 15.0, "claude-cli teardowns")
+                )
             _repl = getattr(platform, "repl", None)
             if _repl is not None:
-                try:
-                    await asyncio.wait_for(_repl.dispose_all(), timeout=10.0)
-                except Exception:  # noqa: BLE001 — shutdown never raises
-                    log.debug("repl dispose at shutdown failed", exc_info=True)
-            try:  # close any launched computer-use browser (Chromium + driver)
-                br = getattr(platform.computeruse, "browser", None)
-                if br is not None and hasattr(br, "aclose"):
-                    await br.aclose()
-            except Exception:  # pragma: no cover
-                pass
+                _teardowns.append(_safe_stop(_repl.dispose_all(), 10.0, "repl dispose"))
+            br = getattr(platform.computeruse, "browser", None)
+            if br is not None and hasattr(br, "aclose"):
+                _teardowns.append(_safe_stop(br.aclose(), 10.0))
+
+            await asyncio.gather(*_teardowns, return_exceptions=True)
+
+            # DC-P0-1: drain async EventBus delivery workers (notifier,
+            # outbound webhooks) and flush the batched EventRecord writer
+            # BEFORE optimizing/checkpointing SQLite and disposing the engine.
+            _bus = getattr(platform, "event_bus", None)
+            if _bus is not None and hasattr(_bus, "close"):
+                await _safe_stop(asyncio.to_thread(_bus.close, 3.0), 4.0, "event bus drain")
+            try:
+                from ..core.db import shutdown_event_batcher as _shutdown_event_batcher
+
+                await _safe_stop(
+                    asyncio.to_thread(_shutdown_event_batcher, platform.engine),
+                    3.0,
+                    "event batcher shutdown",
+                )
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                log.debug("event batcher shutdown failed", exc_info=True)
+            # DC-P0-4: update SQLite planner statistics right before
+            # checkpointing the WAL and releasing pooled connections.
+            try:
+                _optimize_sqlite(platform.engine)
+            except Exception:  # noqa: BLE001 — shutdown never raises
+                log.debug("sqlite optimize at shutdown failed", exc_info=True)
             # v1.226.0: last, once nothing above can write any more — checkpoint
             # the WAL, then release every pooled connection. Each best-effort.
             try:
@@ -3898,8 +3907,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
         from ..documents.writers import write_document
         from ..providers.adapters.base import LLMMessage
 
-        with session_scope(platform.engine) as db:
-            doc = db.get(LiveDocRecord, doc_id)
+        def _load_doc() -> Any:  # DC-P0-6: SQLite read off the event loop
+            with session_scope(platform.engine) as db:
+                return db.get(LiveDocRecord, doc_id)
+
+        doc = await asyncio.to_thread(_load_doc)
         if doc is None:
             raise HTTPException(status_code=404, detail="no such living document")
         provider = doc.provider or platform.config.default_provider
@@ -3919,14 +3931,15 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 named=bool(doc.provider),  # v1.502.0: the document's own pick
             )
             out_dir = platform.config.home / "livedocs"
-            out_dir.mkdir(parents=True, exist_ok=True)
             import re as _re
 
             slug = _re.sub(r"[^a-zA-Z0-9_-]+", "-", doc.name.lower()).strip("-") or "doc"
             path = out_dir / f"{slug}.{doc.format}"
-            write_document(path, resp.text or "(empty)")
+            doc_body = resp.text or "(empty)"
 
-            def _mark_written() -> None:  # v1.226.0: SQLite write off the loop
+            def _write_and_mark() -> None:  # DC-P0-6: disk write + SQLite commit off the loop
+                out_dir.mkdir(parents=True, exist_ok=True)
+                write_document(path, doc_body)
                 with session_scope(platform.engine) as db:
                     row = db.get(LiveDocRecord, doc_id)
                     row.path = str(path)
@@ -3935,7 +3948,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                     db.add(row)
                     db.commit()
 
-            await asyncio.to_thread(_mark_written)
+            await asyncio.to_thread(_write_and_mark)
             return {"id": doc_id, "path": str(path), "ok": True}
         except HTTPException:
             raise

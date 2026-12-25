@@ -208,10 +208,44 @@ def register(app: FastAPI, d) -> None:
         the same ordering + ``status`` filter). Default 0 = exactly the old
         response.
         """
-        from ...workflows.models import WorkflowRunRecord
+        from ...workflows.models import WorkflowRunRecord, real_runs
 
         limit = max(1, min(200, limit))  # clamp: newest-first, bounded
         offset = max(0, offset)
+        # DC-P0-3: when slim=True, exclude heavy steps_json/outputs_json blobs
+        # in the SQL SELECT itself rather than loading them only to pop() them.
+        _SLIM_OMIT = frozenset({"steps_json", "outputs_json"})
+        if slim:
+            cols = [
+                col
+                for col in WorkflowRunRecord.__table__.columns  # type: ignore[attr-defined]
+                if col.name not in _SLIM_OMIT
+            ]
+            col_names = [c.name for c in cols]
+            with session_scope(d.platform.engine) as db:
+                stmt = (
+                    select(*cols)  # type: ignore[call-overload]
+                    .where(real_runs())
+                    .order_by(WorkflowRunRecord.started_at.desc())  # type: ignore[attr-defined]
+                    .limit(limit)
+                )
+                if status:
+                    stmt = stmt.where(WorkflowRunRecord.status == status)
+                if offset:
+                    stmt = stmt.offset(offset)
+                raw_rows = list(db.exec(stmt))
+            dumped = [dict(zip(col_names, r)) for r in raw_rows]
+            from ...agents import chat_delivery as _cd
+
+            titles = _cd.chat_titles(
+                d.platform.engine, [str(r.get("chat_thread_id") or "") for r in dumped]
+            )
+            for out in dumped:
+                to = _cd.reports_to_view(str(out.get("chat_thread_id") or ""), titles)
+                if to is not None:
+                    out["reports_to"] = to
+            return {"runs": dumped}
+
         with session_scope(d.platform.engine) as db:
             stmt = (
                 select(WorkflowRunRecord)
@@ -222,8 +256,6 @@ def register(app: FastAPI, d) -> None:
                 stmt = stmt.where(WorkflowRunRecord.status == status)
             # Leap 06-b: a rehearsal's run is not a run of the workflow; its
             # report is the rehearsal's card (GET /rehearsals/{id}).
-            from ...workflows.models import real_runs
-
             stmt = stmt.where(real_runs())
             if offset:
                 stmt = stmt.offset(offset)
@@ -238,9 +270,6 @@ def register(app: FastAPI, d) -> None:
 
         def _dump(r) -> dict[str, Any]:
             out = r.model_dump()
-            if slim:
-                out.pop("steps_json", None)
-                out.pop("outputs_json", None)
             to = _cd.reports_to_view(getattr(r, "chat_thread_id", ""), titles)
             if to is not None:
                 out["reports_to"] = to

@@ -11,6 +11,7 @@ would implement.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -572,6 +573,7 @@ class Event:
     session_id: str | None = None
     id: str = field(default_factory=lambda: new_uid("evt"))
     ts: str = field(default_factory=lambda: utcnow().isoformat())
+    _json_cache: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -581,6 +583,15 @@ class Event:
             "ts": self.ts,
             "payload": self.payload,
         }
+
+    def to_json(self) -> str:
+        """DC-P2-3: serialise once per broadcast event and reuse across all
+        connected ``/events`` WebSocket subscribers."""
+        cached = self._json_cache
+        if cached is None:
+            cached = json.dumps(self.to_dict(), default=str)
+            self._json_cache = cached
+        return cached
 
 
 def _drop_build_turn_scope() -> None:

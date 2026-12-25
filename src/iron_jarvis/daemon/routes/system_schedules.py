@@ -122,7 +122,7 @@ def register(app: FastAPI, d) -> None:
 
     @app.patch("/schedules/{name}")
     async def patch_schedule(name: str, body: SchedulePatch) -> dict[str, Any]:
-        rec = d.platform.scheduler.get(name)
+        rec = await asyncio.to_thread(d.platform.scheduler.get, name)
         if rec is None:
             raise HTTPException(status_code=404, detail=f"no scheduled task named {name!r}")
         triggers = [
@@ -182,7 +182,7 @@ def register(app: FastAPI, d) -> None:
     @app.post("/schedules/{name}/run")
     async def run_schedule(name: str) -> dict[str, Any]:
         await d.platform.scheduler.run_now(name)
-        rec = next((t for t in d.platform.scheduler.list() if t.name == name), None)
+        rec = await asyncio.to_thread(d.platform.scheduler.get, name)
         return {
             "ran": name,
             "last_status": getattr(rec, "last_status", ""),

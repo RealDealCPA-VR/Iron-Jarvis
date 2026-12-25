@@ -26,6 +26,7 @@ import json
 import re
 import socket
 import threading
+import weakref
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -238,6 +239,12 @@ def this_computers_addresses(port: int) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
+#: DC-P2-2: remember engines whose ``PeerRecord`` DDL check already ran
+#: (weakly so no Engine/Platform is ever pinned at module level).
+_ENSURED_PEER_ENGINES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_ENSURED_PEER_LOCK = threading.Lock()
+
+
 class PeerStore:
     """The paired computers of one Iron Jarvis (BLOCKING methods)."""
 
@@ -245,10 +252,17 @@ class PeerStore:
         self.engine = engine
         self.secrets = secrets
         self.home = Path(home)
-        try:
-            PeerRecord.__table__.create(engine, checkfirst=True)
-        except Exception:  # noqa: BLE001 — made concurrently / already there
-            pass
+        if engine not in _ENSURED_PEER_ENGINES:
+            with _ENSURED_PEER_LOCK:
+                if engine not in _ENSURED_PEER_ENGINES:
+                    try:
+                        PeerRecord.__table__.create(engine, checkfirst=True)
+                    except Exception:  # noqa: BLE001 — made concurrently / already there
+                        pass
+                    try:
+                        _ENSURED_PEER_ENGINES.add(engine)
+                    except TypeError:  # non-weakrefable test double
+                        pass
         self.settle_older()
 
     # -- pairings made before the switches (next leaps 41-a, D-41.1) ---------

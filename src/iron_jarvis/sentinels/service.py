@@ -37,7 +37,14 @@ from ..core.fs_policy import fs_path_allowed, is_protected_path
 from ..core.ids import utcnow
 from ..core.logging import get_logger
 from .models import KINDS, MODES, SentinelRecord
-from .watcher import Scanner, default_scanner, diff_state, stat_of, stat_scanner
+from .watcher import (
+    Scanner,
+    default_scanner,
+    diff_state,
+    stat_of,
+    stat_scanner,
+    validate_watch_spec,
+)
 
 log = get_logger("sentinels")
 
@@ -246,7 +253,12 @@ class SentinelService:
                     f"watch path {wpath!r} is protected or outside the allowed roots"
                 )
             try:
-                self.scanner(wpath, cfg.get("glob"))
+                # DC-P2-1: when using default_scanner, validate path & glob
+                # syntax without scanning up to 5,000 files on add()/update().
+                if self.scanner is default_scanner:
+                    validate_watch_spec(wpath, cfg.get("glob"))
+                else:
+                    self.scanner(wpath, cfg.get("glob"))
             except FileNotFoundError:
                 # v1.231.0 (AE7): a root that is not there YET (unplugged
                 # drive, folder created later) is a legal watch — the row
@@ -345,53 +357,71 @@ class SentinelService:
         single bad scan (returns ``[]`` and still stamps ``last_checked_at``).
         """
         scan = scanner or self.scanner
-        with self._lock, session_scope(self.engine) as db:
-            rec = self._fetch(db, name)
-            if rec is None:
-                return []
-            cfg = rec.decoded_config()
+        with self._lock:
+            # DC-P2-1: read config and close the DB session BEFORE running the
+            # potentially slow filesystem scan so we never hold a DB connection
+            # across disk I/O.
+            with session_scope(self.engine) as db:
+                rec = self._fetch(db, name)
+                if rec is None:
+                    return []
+                cfg = rec.decoded_config()
+            scan_exc: Exception | None = None
+            current: dict = {}
             try:
                 current = scan(cfg.get("path", ""), cfg.get("glob"))
             except Exception as exc:  # noqa: BLE001 — a bad scan must never break the tick
-                # v1.231.0 (audit AE7): the OLD baseline is kept untouched, and
-                # the row says why on ``last_error`` — "root unreachable since
-                # <t>" for a vanished folder (the "since" is the FIRST failure,
-                # kept across ticks), else the scan error. When the drive is
-                # back the diff runs against the memory it had, so a replug
-                # proposes nothing for untouched files.
-                if isinstance(exc, FileNotFoundError):
-                    log.warning("sentinel %s: %s", name, exc)
-                    if not (rec.last_error or "").startswith("root unreachable since "):
-                        rec.last_error = f"root unreachable since {utcnow().isoformat()}"
-                else:
-                    log.exception("sentinel %s scan failed", name)
-                    rec.last_error = f"scan failed: {type(exc).__name__}: {exc}"[:500]
-                # Don't CONSUME the baseline on a transient first-scan failure: if
-                # last_checked_at is still None, leave it None so the next tick
-                # retries the baseline (else previous={} next time would flood the
-                # backlog with every pre-existing file as "new").
-                if rec.last_checked_at is not None:
-                    rec.last_checked_at = utcnow()
+                scan_exc = exc
+
+            with session_scope(self.engine) as db:
+                rec = self._fetch(db, name)
+                if rec is None:
+                    return []
+                if scan_exc is not None:
+                    # v1.231.0 (audit AE7): the OLD baseline is kept untouched, and
+                    # the row says why on ``last_error`` — "root unreachable since
+                    # <t>" for a vanished folder (the "since" is the FIRST failure,
+                    # kept across ticks), else the scan error. When the drive is
+                    # back the diff runs against the memory it had, so a replug
+                    # proposes nothing for untouched files.
+                    if isinstance(scan_exc, FileNotFoundError):
+                        log.warning("sentinel %s: %s", name, scan_exc)
+                        if not (rec.last_error or "").startswith("root unreachable since "):
+                            rec.last_error = f"root unreachable since {utcnow().isoformat()}"
+                    else:
+                        log.exception("sentinel %s scan failed", name, exc_info=scan_exc)
+                        rec.last_error = f"scan failed: {type(scan_exc).__name__}: {scan_exc}"[:500]
+                    # Don't CONSUME the baseline on a transient first-scan failure: if
+                    # last_checked_at is still None, leave it None so the next tick
+                    # retries the baseline (else previous={} next time would flood the
+                    # backlog with every pre-existing file as "new").
+                    if rec.last_checked_at is not None:
+                        rec.last_checked_at = utcnow()
+                    db.add(rec)
+                    db.commit()
+                    return []
+
+                first = rec.last_checked_at is None
+                decoded = rec.decoded_state()
+                previous = decoded.get("seen", {})
+                changed = [] if first else diff_state(previous, current)
+
+                # DC-P2-1: skip rewriting the potentially large last_state_json
+                # column when the snapshot is unchanged after baseline (avoids
+                # ~500 KB WAL churn on every idle tick).
+                if first or current != previous:
+                    state: dict = {"seen": current}
+                    # Next leaps 03-a review: changes held back by the day's limit for
+                    # suggestions wait on the row (``held``) until a suggestion can
+                    # be made; a new baseline never drops them.
+                    held = decoded.get("held")
+                    if isinstance(held, list) and held:
+                        state["held"] = held
+                    rec.last_state_json = json.dumps(state, default=str)
+                rec.last_checked_at = utcnow()
+                rec.last_error = None
                 db.add(rec)
                 db.commit()
-                return []
-
-            first = rec.last_checked_at is None
-            previous = rec.decoded_state().get("seen", {})
-            changed = [] if first else diff_state(previous, current)
-
-            state: dict = {"seen": current}
-            # Next leaps 03-a review: changes held back by the day's limit for
-            # suggestions wait on the row (``held``) until a suggestion can
-            # be made; a new baseline never drops them.
-            held = rec.decoded_state().get("held")
-            if isinstance(held, list) and held:
-                state["held"] = held
-            rec.last_state_json = json.dumps(state, default=str)
-            rec.last_checked_at = utcnow()
-            rec.last_error = None
-            db.add(rec)
-            db.commit()
         return changed
 
     #: 03-a review: the most changes a watcher keeps waiting for a suggestion.
@@ -449,52 +479,66 @@ class SentinelService:
         that vanished is forgotten. The first scan is the baseline: files
         already there are left alone. Never raises (``[]``)."""
         scan = scanner or self.rule_scanner
-        with self._lock, session_scope(self.engine) as db:
-            rec = self._fetch(db, name)
-            if rec is None:
-                return []
-            cfg = rec.decoded_config()
+        with self._lock:
+            # DC-P2-1: close DB session BEFORE scanning the filesystem.
+            with session_scope(self.engine) as db:
+                rec = self._fetch(db, name)
+                if rec is None:
+                    return []
+                cfg = rec.decoded_config()
+            scan_exc: Exception | None = None
+            current: dict = {}
             try:
                 current = scan(cfg.get("path", ""), cfg.get("glob"))
             except Exception as exc:  # noqa: BLE001 — a bad scan must never break the tick
-                if isinstance(exc, FileNotFoundError):
-                    if not (rec.last_error or "").startswith("root unreachable since "):
-                        rec.last_error = f"root unreachable since {utcnow().isoformat()}"
+                scan_exc = exc
+
+            with session_scope(self.engine) as db:
+                rec = self._fetch(db, name)
+                if rec is None:
+                    return []
+                if scan_exc is not None:
+                    if isinstance(scan_exc, FileNotFoundError):
+                        if not (rec.last_error or "").startswith("root unreachable since "):
+                            rec.last_error = f"root unreachable since {utcnow().isoformat()}"
+                    else:
+                        log.warning("rule watcher %s scan failed", name, exc_info=scan_exc)
+                        rec.last_error = f"scan failed: {type(scan_exc).__name__}: {scan_exc}"[:500]
+                    if rec.last_checked_at is not None:
+                        rec.last_checked_at = utcnow()
+                    db.add(rec)
+                    db.commit()
+                    return []
+                state = rec.decoded_state()
+                first = rec.last_checked_at is None
+                old_seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
+                old_settling = state.get("settling") if isinstance(state.get("settling"), dict) else {}
+                now_stats = {fp: stat_of(v) for fp, v in current.items()}
+                if first:
+                    seen = {fp: st[0] for fp, st in now_stats.items()}
+                    settling = {}
+                    ready: list[dict] = []
                 else:
-                    log.warning("rule watcher %s scan failed", name, exc_info=True)
-                    rec.last_error = f"scan failed: {type(exc).__name__}: {exc}"[:500]
-                if rec.last_checked_at is not None:
-                    rec.last_checked_at = utcnow()
+                    seen = {fp: m for fp, m in old_seen.items() if fp in now_stats}
+                    next_settling: dict[str, list] = {}
+                    ready = []
+                    for fp, (mtime, size) in now_stats.items():
+                        if fp in seen:
+                            continue
+                        before = old_settling.get(fp)
+                        if isinstance(before, list) and stat_of(before) == (mtime, size):
+                            ready.append({"path": fp, "mtime": mtime, "size": size, "change": "new"})
+                        next_settling[fp] = [mtime, size]
+                    settling = next_settling
+                    ready.sort(key=lambda it: (it["mtime"], it["path"]))
+                # DC-P2-1: skip rewriting last_state_json when seen & settling
+                # are unchanged after baseline.
+                if first or seen != old_seen or settling != old_settling:
+                    rec.last_state_json = json.dumps({"seen": seen, "settling": settling}, default=str)
+                rec.last_checked_at = utcnow()
+                rec.last_error = None
                 db.add(rec)
                 db.commit()
-                return []
-            state = rec.decoded_state()
-            first = rec.last_checked_at is None
-            seen = state.get("seen") if isinstance(state.get("seen"), dict) else {}
-            settling = state.get("settling") if isinstance(state.get("settling"), dict) else {}
-            now_stats = {fp: stat_of(v) for fp, v in current.items()}
-            if first:
-                seen = {fp: st[0] for fp, st in now_stats.items()}
-                settling = {}
-                ready: list[dict] = []
-            else:
-                seen = {fp: m for fp, m in seen.items() if fp in now_stats}
-                next_settling: dict[str, list] = {}
-                ready = []
-                for fp, (mtime, size) in now_stats.items():
-                    if fp in seen:
-                        continue
-                    before = settling.get(fp)
-                    if isinstance(before, list) and stat_of(before) == (mtime, size):
-                        ready.append({"path": fp, "mtime": mtime, "size": size, "change": "new"})
-                    next_settling[fp] = [mtime, size]
-                settling = next_settling
-                ready.sort(key=lambda it: (it["mtime"], it["path"]))
-            rec.last_state_json = json.dumps({"seen": seen, "settling": settling}, default=str)
-            rec.last_checked_at = utcnow()
-            rec.last_error = None
-            db.add(rec)
-            db.commit()
         return ready
 
     def mark_rule_seen(self, name: str, items: list[dict]) -> None:

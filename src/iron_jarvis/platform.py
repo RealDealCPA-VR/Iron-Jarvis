@@ -843,10 +843,12 @@ def build_platform(
             "redirect_uri": redirect,
         }
 
+    from .core.http import client as _pooled_http_client
+
     connections = ConnectionRegistry(
         engine,
         secrets,
-        http_factory=lambda: httpx.Client(timeout=30),
+        http_factory=lambda: _pooled_http_client(timeout=30),
         # Real network reachability for the Connections "Test" button so a bad key
         # is caught at Test, not silently at first session.
         prober=live_probe,
@@ -1530,12 +1532,20 @@ def build_platform(
     event_bus.add_handler(notifier.on_event)
 
     # Webhooks: inbound dispatch + outbound delivery on matching events.
+    # DC-P0-1: reuse a per-platform pooled httpx.Client on core.http.ssl_context()
+    # (closed with outbound_webhooks.close() — zero module-level platform refs).
+    _webhook_http = _pooled_http_client(
+        timeout=httpx.Timeout(10.0, connect=2.0),
+        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+    )
+
+    def _outbound_webhook_post(url: str, payload: dict, headers: dict):
+        return _webhook_http.post(url, json=payload, headers=headers)
+
     inbound_webhooks = InboundWebhooks(engine, secret_resolver=secrets.get)
     outbound_webhooks = OutboundWebhooks(
         engine,
-        http_post=lambda url, payload, headers: httpx.post(
-            url, json=payload, headers=headers, timeout=httpx.Timeout(10, connect=2.0)
-        ),
+        http_post=_outbound_webhook_post,
         # SSRF defense: outbound targets resolving to private/loopback/metadata
         # addresses are refused unless explicitly opted in (local dev/testing).
         allow_internal=os.environ.get("IRONJARVIS_WEBHOOK_ALLOW_INTERNAL", "").strip().lower()
@@ -1544,6 +1554,7 @@ def build_platform(
         # survive a daemon restart (the in-memory cache does not).
         secret_resolver=secrets.get,
     )
+    outbound_webhooks._owned_http = _webhook_http
     # v1.311.0: read the subscription index ONCE here, so the first event of
     # the daemon's life does not pay for it (and an install with no outbound
     # webhook never queries the table again until a row is written).
@@ -1560,7 +1571,7 @@ def build_platform(
             NotionConnector(
                 config.notion_database_id,
                 token_resolver=lambda: secrets.get("notion_token"),
-                http=httpx.Client(timeout=30),
+                http=_pooled_http_client(timeout=30),
             )
         )
     # User-configured custom LTM sources (markdown dirs / Notion DBs / cloud
@@ -1571,7 +1582,7 @@ def build_platform(
         ltm,
         engine,
         secret_resolver=secrets.get,
-        http_factory=lambda: httpx.Client(timeout=30),
+        http_factory=lambda: _pooled_http_client(timeout=30),
         credential_resolver=connections.credential,
         embedder=embedder,
     )
@@ -3545,8 +3556,12 @@ def build_platform(
             from .agents.orchestrator import emergency_stop_on
 
             if emergency_stop_on(platform.config):
-                _record_outcome(
-                    task.name, "skipped", _run_outcome.EMERGENCY_STOP_SKIP, None
+                await asyncio.to_thread(
+                    _record_outcome,
+                    task.name,
+                    "skipped",
+                    _run_outcome.EMERGENCY_STOP_SKIP,
+                    None,
                 )
                 return
             try:
@@ -3568,11 +3583,12 @@ def build_platform(
                 words = ""
                 if sid and platform.orchestrator is not None:
                     try:
-                        row = platform.orchestrator.get_session(sid)
+                        row = await asyncio.to_thread(platform.orchestrator.get_session, sid)
                         words = _run_outcome.plain_sentence(getattr(row, "summary", "") or "")
                     except Exception:  # noqa: BLE001 — the status still lands
                         words = ""
-                _record_outcome(
+                await asyncio.to_thread(
+                    _record_outcome,
                     task.name,
                     _run_outcome.STATUS_CANCELLED,
                     words or _run_outcome.STOPPED_NO_WORDS,
@@ -3616,7 +3632,7 @@ def build_platform(
                     and not isinstance(exc, _ScheduledRunFailed)
                 ):
                     try:
-                        row = platform.orchestrator.get_session(sid)
+                        row = await asyncio.to_thread(platform.orchestrator.get_session, sid)
                         status = getattr(getattr(row, "status", None), "value", None)
                         summary = str(getattr(row, "summary", "") or "").strip()
                         if status == "failed" and summary:
@@ -3624,28 +3640,42 @@ def build_platform(
                     except Exception:  # noqa: BLE001 - the raw reason still lands
                         pass
                 detail = _run_outcome.failure_detail(reason)
-                _record_outcome(task.name, "error", detail, fired["session_id"])
+                await asyncio.to_thread(
+                    _record_outcome, task.name, "error", detail, fired["session_id"]
+                )
                 await _tell_rules_it_ended(task, "error", detail, fired)
-                _deliver_outcome(
-                    task, payload, "error", _phone_words(kept_home, fired, detail),
+                link = await _schedule_link(task)
+                await asyncio.to_thread(
+                    _deliver_outcome,
+                    task,
+                    payload,
+                    "error",
+                    _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, "error"),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
-                    link=await _schedule_link(task),
+                    link=link,
                 )
                 # 10-c: a recorded task's proof picture still goes (its files: no).
                 await _send_run_files(task, payload, "error", fired)
                 await _schedule_report(task, "error", detail, fired, fire_key)
                 return
             status = _run_outcome.fire_status(fired.get("outcome"))
-            _record_outcome(task.name, status, detail, fired["session_id"])
+            await asyncio.to_thread(
+                _record_outcome, task.name, status, detail, fired["session_id"]
+            )
             await _tell_rules_it_ended(task, status, detail, fired)
             if status != _run_outcome.STATUS_CANCELLED and not fired.get("quiet"):
-                _deliver_outcome(
-                    task, payload, status, _phone_words(kept_home, fired, detail),
+                link = await _schedule_link(task)
+                await asyncio.to_thread(
+                    _deliver_outcome,
+                    task,
+                    payload,
+                    status,
+                    _phone_words(kept_home, fired, detail),
                     bell_says=_bell_says(fired, status),
                     asked=str(fired.get("asked") or ""),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
-                    link=await _schedule_link(task),
+                    link=link,
                 )
                 # 10-c: "Send its files to my phone", after the outcome line.
                 await _send_run_files(task, payload, status, fired)
@@ -3653,7 +3683,7 @@ def build_platform(
 
         return _fire()
 
-    def _run_scheduled_workflow(payload: dict):
+    async def _run_scheduled_workflow(payload: dict):
         from .workflows.engine import WorkflowEngine, load_workflow
         from .workflows.store import WorkflowStore
 
@@ -3662,8 +3692,15 @@ def build_platform(
         ref = payload.get("workflow") or payload.get("name")
         steps = payload.get("steps")
         if ref and not steps:
-            store = WorkflowStore(platform.engine)
-            rec = store.get(ref)
+            def _load_saved_wf():
+                store = WorkflowStore(platform.engine)
+                rec = store.get(ref)
+                if rec is None:
+                    return None, None
+                return rec, store.get_project_id(rec.name)
+
+            # DC-P0-6: keep SQLite read off the event loop when run via run_now().
+            rec, pin_pid = await asyncio.to_thread(_load_saved_wf)
             if rec is None:
                 # 12A review: a sentence for the row, kept as it is.
                 raise _ScheduleRefused(
@@ -3675,7 +3712,7 @@ def build_platform(
                 "steps": json.loads(rec.steps_json or "[]"),
                 # A scheduled SAVED workflow keeps its project pin — the
                 # whole point of pinning is recurring in-project work.
-                "project_id": store.get_project_id(rec.name),
+                "project_id": pin_pid,
                 # Release 11: and its own folder, and the schedule's inputs.
                 "folder": rec.folder or "",
                 **({"inputs": payload["inputs"]} if isinstance(payload.get("inputs"), dict) else {}),
@@ -3744,7 +3781,7 @@ def build_platform(
             except BlockRefused as exc:
                 raise _ScheduleRefused(str(exc)) from None
 
-        return _refused_by_name()
+        return await _refused_by_name()
 
     # Goal contracts (v1.208.0): the engine ``routes/goals.py`` and the
     # ``kind="goal"`` dispatch above run iterations through. Constructed with

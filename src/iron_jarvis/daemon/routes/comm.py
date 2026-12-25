@@ -6,6 +6,7 @@ reached through ``d`` (see the deps object built in create_app).
 
 from __future__ import annotations
 
+import asyncio as _asyncio
 import json
 import re
 
@@ -617,11 +618,18 @@ def register(app: FastAPI, d) -> None:
         text = (body.text or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="text is required")
-        with session_scope(d.platform.engine) as db:
-            rec = db.get(ChatThreadRecord, thread_id)
-            # Migrated rows read owner as NULL — that's "user" (coalesced).
-            owner = (rec.owner or "user") if rec is not None else ""
-        if rec is None:
+        def _load_thread_and_binding():
+            with session_scope(d.platform.engine) as db:
+                row = db.get(ChatThreadRecord, thread_id)
+                # Migrated rows read owner as NULL — that's "user" (coalesced).
+                own = (row.owner or "user") if row is not None else ""
+                proj_id = str(getattr(row, "project_id", "") or "") if row is not None else ""
+            bind = store.thread_channel(thread_id) if row is not None and own == "daemon" else None
+            return row is not None, own, proj_id, bind
+
+        # DC-P0-6: keep SQLite reads/writes and secret lookups off the event loop.
+        found_rec, owner, rec_project_id, binding = await _asyncio.to_thread(_load_thread_and_binding)
+        if not found_rec:
             raise HTTPException(status_code=404, detail="no such chat thread")
         if owner != "daemon":
             raise HTTPException(
@@ -629,7 +637,6 @@ def register(app: FastAPI, d) -> None:
                 detail="this thread is not managed by a messaging destination — "
                 "save it from the chat page like any other thread",
             )
-        binding = store.thread_channel(thread_id)
         if binding is None:
             raise HTTPException(
                 status_code=409,
@@ -643,7 +650,7 @@ def register(app: FastAPI, d) -> None:
                 detail=f"the destination '{channel_name}' no longer exists — "
                 "this conversation has nowhere to deliver",
             )
-        if not ch.has_credentials():
+        if not await _asyncio.to_thread(ch.has_credentials):
             raise HTTPException(
                 status_code=409,
                 detail=f"the destination '{channel_name}' has no working "
@@ -653,25 +660,26 @@ def register(app: FastAPI, d) -> None:
         if not poller.rate_ok(channel_name, sender_id):
             raise HTTPException(status_code=429, detail=RATE_LIMIT_REPLY)
 
-        try:
+        def _append_and_history():
             store.append(thread_id, "user", text)
+            return store.history_body(thread_id) or [{"role": "user", "content": text}]
+
+        try:
+            # v1.506.0 (north-star 6.8): the whole stored thread; the chat turn's
+            # planner fits it to the model's window (never a fixed slice here).
+            history = await _asyncio.to_thread(_append_and_history)
         except ValueError:
             # Vanished between the read above and the append (dashboard
             # delete racing this request) — honest 404, nothing half-done.
             raise HTTPException(status_code=404, detail="no such chat thread")
-        # v1.506.0 (north-star 6.8): the whole stored thread; the chat turn's
-        # planner fits it to the model's window (never a fixed slice here).
-        history = store.history_body(thread_id) or [
-            {"role": "user", "content": text}
-        ]
         # The injected seam when wired (production: run_chat_turn; tests may
         # swap either the poller's callable or this module's global).
         turn = poller.chat_turn or run_chat_turn
         personas = poller.personas or d._PERSONAS
 
-        def _append_reply(content: str) -> None:
+        async def _append_reply(content: str) -> None:
             try:
-                store.append(thread_id, "assistant", content)
+                await _asyncio.to_thread(store.append, thread_id, "assistant", content)
             except Exception:  # noqa: BLE001 — the reply must still deliver
                 pass
 
@@ -687,7 +695,7 @@ def register(app: FastAPI, d) -> None:
         desk_body = ChatBody(
             messages=history,
             auto_tools=True,
-            project_id=str(getattr(rec, "project_id", "") or ""),
+            project_id=rec_project_id,
             thread_id=thread_id,
         )
         # NEXT LEAPS 14-d: the ONE folder on record this message names, for
@@ -713,7 +721,7 @@ def register(app: FastAPI, d) -> None:
             # ran says what it kept (the sentence rides the words above) and
             # names the steps here, never an empty list after one ran.
             reply = f"I hit a problem: {_failure_words_for_phone(exc)}"
-            _append_reply(reply)
+            await _append_reply(reply)
             sent = await poller.send_chunked(ch, reply, chat_id=sender_id)
             _ran = (getattr(exc, "words", None) or {}).get("tools_used")
             return {
@@ -734,12 +742,12 @@ def register(app: FastAPI, d) -> None:
             poller._emergency_stop_reason(channel_name) if result.get("escalate") else ""
         )
         if _stop_why:
-            _append_reply(_stop_why)
+            await _append_reply(_stop_why)
             sent = await poller.send_chunked(ch, _stop_why, chat_id=sender_id)
             return {**result, "escalate": False, "reply": _stop_why, "sent": sent}
 
         if result.get("escalate"):
-            _append_reply(ESCALATE_ACK)
+            await _append_reply(ESCALATE_ACK)
             sent = await poller.send_chunked(ch, ESCALATE_ACK, chat_id=sender_id)
             task = poller.recap_task(history, text)
             # v1.139.0 informed delegation — MIRRORS comm/inbound.py's escalate
@@ -764,7 +772,7 @@ def register(app: FastAPI, d) -> None:
             session = await d.orchestrator.create_session(
                 task,
                 agent_type,
-                project_id=str(getattr(rec, "project_id", "") or "") or None,
+                project_id=rec_project_id or None,
                 origin=f"comm:{channel_name}",
                 **_spawn_kwargs,
             )
@@ -787,7 +795,7 @@ def register(app: FastAPI, d) -> None:
                         manager=getattr(d.platform, "providers", None),
                         provider=str(getattr(session, "provider", "") or ""),
                     )
-                _append_reply(summary)
+                await _append_reply(summary)
                 await poller.send_chunked(ch, summary, chat_id=sender_id)
 
             # BACKGROUND: the HTTP request returns the ack-shaped response now;
@@ -796,7 +804,7 @@ def register(app: FastAPI, d) -> None:
             return {**result, "reply": ESCALATE_ACK, "session_id": session.id, "sent": sent}
 
         reply = str(result.get("reply") or "").strip() or "(no reply)"
-        _append_reply(reply)
+        await _append_reply(reply)
         # v1.549.0 (idea 30-a): the chat keeps a figure's link to where it
         # was read; the phone gets the words only (as comm/inbound does).
         from ...documents.sources import without_figure_links
@@ -843,7 +851,11 @@ def register(app: FastAPI, d) -> None:
         if cfg.get("type") != "slack":
             raise HTTPException(status_code=404, detail="no such slack channel")
         secret_name = cfg.get("signing_secret_secret")
-        signing = d.platform.secrets.get(secret_name) if secret_name else None
+        signing = (
+            await _asyncio.to_thread(d.platform.secrets.get, secret_name)
+            if secret_name
+            else None
+        )
         if not signing:
             raise HTTPException(
                 status_code=403,

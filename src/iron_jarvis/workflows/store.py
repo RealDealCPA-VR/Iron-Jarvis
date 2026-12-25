@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import weakref
 from typing import Callable
 from datetime import timedelta
@@ -74,6 +75,12 @@ class WorkflowPinRecord(SQLModel, table=True):
     project_id: str = ""
 
 
+#: DC-P2-2: remember engines whose ``WorkflowPinRecord`` DDL check already ran
+#: (weakly so no Engine/Platform is ever pinned at module level).
+_ENSURED_ENGINES: "weakref.WeakSet[Engine]" = weakref.WeakSet()
+_ENSURED_LOCK = threading.Lock()
+
+
 class WorkflowStore:
     """Persist / list / fetch / remove saved workflow definitions."""
 
@@ -81,12 +88,18 @@ class WorkflowStore:
         self.engine = engine
         # Self-heal: the pin table is defined HERE (not workflows/models.py), so
         # it may not have been on SQLModel.metadata when init_db's create_all
-        # ran — create it on first use (checkfirst = idempotent), mirroring
-        # RemoteAgentRegistry.
-        try:
-            WorkflowPinRecord.__table__.create(engine, checkfirst=True)
-        except Exception:  # noqa: BLE001 — already exists / created concurrently
-            pass
+        # ran — create it on first use per engine (checkfirst = idempotent).
+        if engine not in _ENSURED_ENGINES:
+            with _ENSURED_LOCK:
+                if engine not in _ENSURED_ENGINES:
+                    try:
+                        WorkflowPinRecord.__table__.create(engine, checkfirst=True)
+                    except Exception:  # noqa: BLE001 — already exists / created concurrently
+                        pass
+                    try:
+                        _ENSURED_ENGINES.add(engine)
+                    except TypeError:  # non-weakrefable test double
+                        pass
 
     def save(
         self,

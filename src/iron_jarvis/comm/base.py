@@ -15,9 +15,11 @@ the platform stays testable **offline**:
 
 from __future__ import annotations
 
+import atexit
 import inspect
 import logging
 import re
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -402,10 +404,51 @@ def _no_get(url: str, params: dict[str, Any]) -> Any:  # pragma: no cover
     raise RuntimeError("no http_get transport configured for this channel")
 
 
+#: DC-P0-1: shared stateless pooled HTTP client on ``core.http.ssl_context()``
+#: so comm transports reuse TCP/TLS connections and never rebuild an
+#: ``SSLContext`` (~12 ms) on every send/poll/upload/download.
+_COMM_HTTP_LOCK = threading.Lock()
+_COMM_HTTP_CLIENT: Any = None
+
+
+def _comm_http_client() -> Any:
+    global _COMM_HTTP_CLIENT
+    client = _COMM_HTTP_CLIENT
+    if client is not None and not getattr(client, "is_closed", False):
+        return client
+    with _COMM_HTTP_LOCK:
+        client = _COMM_HTTP_CLIENT
+        if client is None or getattr(client, "is_closed", False):
+            import httpx
+
+            from ..core.http import client as _http_client
+
+            client = _http_client(
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+            _COMM_HTTP_CLIENT = client
+        return client
+
+
+def _close_comm_http_client() -> None:
+    global _COMM_HTTP_CLIENT
+    with _COMM_HTTP_LOCK:
+        client = _COMM_HTTP_CLIENT
+        _COMM_HTTP_CLIENT = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+atexit.register(_close_comm_http_client)
+
+
 def httpx_post(
     url: str, payload: dict[str, Any], headers: dict[str, str] | None = None
 ) -> Any:
-    """Default production transport — POST ``payload`` as JSON via httpx.
+    """Default production transport — POST ``payload`` as JSON via pooled httpx.
 
     ``headers`` is optional and carries per-request headers a channel needs on
     the wire (Slack's ``Authorization: Bearer <bot token>``; the Slack Web API
@@ -419,7 +462,7 @@ def httpx_post(
 
     # Short connect timeout so an unreachable/offline destination fails fast
     # (~2s) instead of stalling its worker thread for the full window.
-    return httpx.post(
+    return _comm_http_client().post(
         url,
         json=payload,
         headers=dict(headers) if headers else None,
@@ -437,7 +480,7 @@ def httpx_get(url: str, params: dict[str, Any]) -> Any:
     import httpx
 
     server_timeout = float(params.get("timeout", 0) or 0)
-    return httpx.get(
+    return _comm_http_client().get(
         url,
         params=params,
         timeout=httpx.Timeout(server_timeout + 15.0, connect=2.0),
@@ -476,7 +519,7 @@ def httpx_get_bytes(url: str, headers: "dict[str, str] | None", max_bytes: int) 
     import httpx
 
     try:
-        with httpx.stream(
+        with _comm_http_client().stream(
             "GET",
             url,
             headers=dict(headers) if headers else None,
@@ -523,7 +566,7 @@ def httpx_post_file(
     if file is not None:
         field, name, blob, mime = file
         files = {str(field): (str(name), bytes(blob), str(mime or "application/octet-stream"))}
-    return httpx.post(
+    return _comm_http_client().post(
         url,
         data=data,
         files=files,

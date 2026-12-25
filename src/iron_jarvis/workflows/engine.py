@@ -1767,25 +1767,41 @@ class WorkflowEngine:
             if not pending:
                 continue
 
+            # DC-P2-3: for a singleton plain step (the common sequential case),
+            # _exec_step clears current_session_id in its own step-completion
+            # _persist() so we avoid a redundant second DB transaction right
+            # after the step completes.
+            single_plain = (
+                len(pending) == 1
+                and steps[pending[0]].kind not in BLOCK_KINDS
+                and not (
+                    isinstance(outputs.get(steps[pending[0]].name), dict)
+                    and outputs[steps[pending[0]].name].get("folded")
+                )
+            )
             results = await asyncio.gather(
-                *(self._exec_any(ctx, top, i) for i in pending),
+                *(self._exec_any(ctx, top, i, clear_current=single_plain) for i in pending),
                 return_exceptions=True,
             )
 
             batch_failed = False
             batch_cancelled = False
             ask: _AskPark | None = None
+            need_batch_persist = not single_plain
             for i, res in zip(pending, results):
                 step = steps[i]
                 if isinstance(res, _AskPark):
                     ask = res
+                    need_batch_persist = True
                     continue
                 if isinstance(res, asyncio.CancelledError):
                     batch_cancelled = True
+                    need_batch_persist = True
                     outputs.setdefault(step.name, {"status": "cancelled"})
                     continue
                 if isinstance(res, BaseException):
                     # An unexpected executor crash is a failed step.
+                    need_batch_persist = True
                     outputs[step.name] = {
                         "status": "failed",
                         "summary": f"{type(res).__name__}: {res}",
@@ -1800,15 +1816,17 @@ class WorkflowEngine:
                     # continuing past the hole (and finalizing "completed")
                     # would silently drop a middle step's work.
                     batch_cancelled = True
+                    need_batch_persist = True
                 elif st == "failed" and not res.get("handled"):
                     batch_failed = True
 
-            await self._persist(
-                run_id,
-                current_session_id=None,
-                session_ids=session_ids,
-                outputs=outputs,
-            )
+            if need_batch_persist:
+                await self._persist(
+                    run_id,
+                    current_session_id=None,
+                    session_ids=session_ids,
+                    outputs=outputs,
+                )
 
             if ask is not None:
                 latest = await asyncio.to_thread(self._get_record, run_id)
@@ -2545,6 +2563,7 @@ class WorkflowEngine:
         park_index: "int | None" = None,
         block: str = "",
         folder_lost: str = "",
+        clear_current: bool = False,
     ) -> dict:
         """Execute ONE step per its kind; returns its output dict. Raises
         :class:`_AskPark` for ask steps and lets CancelledError propagate.
@@ -2732,7 +2751,15 @@ class WorkflowEngine:
         # sibling is still running used to drop every finished member, so
         # Resume re-ran them — re-delivering a notify, re-writing files.
         outputs[key] = out
-        await self._persist(run_id, session_ids=session_ids, outputs=outputs)
+        if clear_current and out.get("status") != "cancelled":
+            await self._persist(
+                run_id,
+                current_session_id=None,
+                session_ids=session_ids,
+                outputs=outputs,
+            )
+        else:
+            await self._persist(run_id, session_ids=session_ids, outputs=outputs)
 
         await self._publish(
             EventType.WORKFLOW_STEP_COMPLETED,
@@ -2757,7 +2784,9 @@ class WorkflowEngine:
     # blocks: "If" and "For each" (idea 09, phase 09-a)
     # ------------------------------------------------------------------ #
 
-    async def _exec_any(self, ctx: _RunCtx, frame: _Frame, i: int) -> dict:
+    async def _exec_any(
+        self, ctx: _RunCtx, frame: _Frame, i: int, *, clear_current: bool = False
+    ) -> dict:
         """Run step *i* of *frame*'s list, whatever it is: a block through
         :meth:`_exec_block`, any other step through :meth:`_exec_step`. A
         step of the workflow's own list (``frame.prefix`` "") is called
@@ -2784,6 +2813,7 @@ class WorkflowEngine:
                 ctx.outputs, ctx.completed_chain(), ctx.workspace_root,
                 ctx.session_ids, ctx.tool_workspace,
                 person_started=ctx.person_started, folder_lost=ctx.folder_lost,
+                clear_current=clear_current,
             )
         return await self._exec_step(
             ctx.orch, ctx.run_id, ctx.workflow, step, i, len(frame.steps),
