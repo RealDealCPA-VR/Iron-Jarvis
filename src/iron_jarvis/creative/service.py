@@ -330,45 +330,77 @@ def list_media(
     """Every media artifact, newest first: pixio generations, screenshots,
     uploads — anything in the store that IS media (by kind or extension).
     ``project_id`` scopes to one project's creations (the workspace Media view)."""
+    from sqlmodel import func, or_, text as sa_text
+
     from ..artifacts.models import ArtifactRecord
 
     limit = max(1, min(int(limit), 1000))
-    with session_scope(platform.engine) as db:
-        stmt = select(ArtifactRecord)
-        if project_id:
-            stmt = stmt.where(ArtifactRecord.project_id == project_id)
-        rows = list(
-            db.exec(
-                stmt.order_by(
-                    ArtifactRecord.created_at.desc()  # type: ignore[attr-defined]
-                )
-            )
+    all_exts = sorted(IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS)
+    media_pred = or_(
+        ArtifactRecord.kind.in_(sorted(_MEDIA_KINDS)),
+        *(func.lower(ArtifactRecord.path).like(f"%{ext}") for ext in all_exts),
+    )
+    rn = (
+        func.row_number()
+        .over(
+            partition_by=ArtifactRecord.name,
+            order_by=(
+                ArtifactRecord.created_at.desc(),  # type: ignore[attr-defined]
+                sa_text("rowid DESC"),
+            ),
         )
+        .label("rn")
+    )
+    sub = select(
+        ArtifactRecord.name,
+        ArtifactRecord.version,
+        ArtifactRecord.kind,
+        ArtifactRecord.path,
+        ArtifactRecord.size,
+        ArtifactRecord.session_id,
+        ArtifactRecord.project_id,
+        ArtifactRecord.created_at,
+        rn,
+    ).where(media_pred)
+    if project_id:
+        sub = sub.where(ArtifactRecord.project_id == project_id)
+    ranked = sub.subquery()
+    stmt = (
+        select(
+            ranked.c.name,
+            ranked.c.version,
+            ranked.c.kind,
+            ranked.c.path,
+            ranked.c.size,
+            ranked.c.session_id,
+            ranked.c.project_id,
+            ranked.c.created_at,
+        )
+        .where(ranked.c.rn == 1)
+        .order_by(ranked.c.created_at.desc())
+        .limit(limit)
+    )
+    with session_scope(platform.engine) as db:
+        rows = list(db.exec(stmt))
     items: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for r in rows:
-        if len(items) >= limit:
-            break
-        kind = media_kind(r.path) or (
-            "image" if r.kind == "screenshot" else r.kind if r.kind in _MEDIA_KINDS else None
+    for name, version, r_kind, path, size, session_id, row_project_id, created_at in rows:
+        kind = media_kind(path) or (
+            "image" if r_kind == "screenshot" else r_kind if r_kind in _MEDIA_KINDS else None
         )
         if kind is None:
             continue
-        if r.name in seen:  # one card per artifact name — the store versions it
-            continue
-        seen.add(r.name)
         items.append(
             {
-                "name": r.name,
-                "version": r.version,
+                "name": name,
+                "version": version,
                 "media": kind,
-                "kind": r.kind,
-                "filename": Path(r.path).name,
-                "size": r.size,
-                "session_id": r.session_id,
-                "project_id": r.project_id,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-                "url": f"/creative/file/{r.name}",
+                "kind": r_kind,
+                "filename": Path(path).name,
+                "size": size,
+                "session_id": session_id,
+                "project_id": row_project_id,
+                "created_at": created_at.isoformat() if created_at else None,
+                "url": f"/creative/file/{name}",
             }
         )
     return items

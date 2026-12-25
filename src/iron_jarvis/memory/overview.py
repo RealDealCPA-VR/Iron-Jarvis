@@ -101,7 +101,17 @@ def _working(platform: Any) -> dict[str, int]:
     out: dict[str, int] = {}
     try:
         mem = platform.memory
-        for layer in tuple(getattr(mem, "LAYERS", ("session", "project", "user", "org"))):
+        layers = tuple(getattr(mem, "LAYERS", ("session", "project", "user", "org")))
+        counter = getattr(mem, "counts_by_layer", None)
+        if callable(counter):
+            try:
+                counts = counter() or {}
+                for layer in layers:
+                    out[str(layer)] = int(counts.get(layer, 0) or 0)
+                return out
+            except Exception:  # noqa: BLE001 — fall back to per-layer list
+                out = {}
+        for layer in layers:
             try:
                 out[str(layer)] = len(mem.list(layer))
             except Exception:  # noqa: BLE001

@@ -227,6 +227,7 @@ class SkillRegistry:
 
     def __init__(self) -> None:
         self._skills: dict[str, Skill] = {}
+        self._generation: int = 0
         #: The use-counting seam (v1.297.0): called with the list of skill
         #: names ``inject`` actually appended to a prompt. The learning engine
         #: binds ``record_injected`` here (platform.py); None = nobody counts.
@@ -259,6 +260,7 @@ class SkillRegistry:
                     except Exception:  # a malformed SKILL.md shouldn't kill discovery
                         continue
                     self._skills[skill.name] = skill
+                    self._generation += 1
         return self
 
     def discover_first(
@@ -301,6 +303,7 @@ class SkillRegistry:
             return self
         if skill.name and skill.name not in self._skills:
             self._skills[skill.name] = skill
+            self._generation += 1
         return self
 
     def discover_recursive(
@@ -353,21 +356,23 @@ class SkillRegistry:
                     continue
                 if skill.name and skill.name not in self._skills:
                     self._skills[skill.name] = skill
+                    self._generation += 1
         return self
 
     def repopulate(
         self, home: Path, extra_paths: list[str] | None = None
     ) -> "SkillRegistry":
-        """Rebuild the WHOLE registry IN PLACE from every source, in precedence
+        """Rebuild the WHOLE registry from every source, in precedence
         order: builtin < user < external (Claude/Codex) < custom paths, with
         builtin/user winning over external of the same name.
 
-        In-place (clears + refills ``self._skills``) so the two skill tools bound
-        to this registry keep seeing the current set — used at boot and on rescan.
+        Builds into a fresh dict and swaps ``self._skills`` atomically so
+        concurrent ``get()``/``list()``/``search()`` callers never observe a
+        transient empty registry mid-rescan, then bumps ``_generation``.
         """
-        self._skills.clear()
-        self.discover(builtin_dir(), source="builtin")
-        self.discover(Path(home) / "skills", source="user")
+        fresh = SkillRegistry()
+        fresh.discover(builtin_dir(), source="builtin")
+        fresh.discover(Path(home) / "skills", source="user")
         # A cloned marketplace is a STORE to browse, not skills the user
         # installed — excluded so the catalog's sample/authoring plugins never
         # enter the registry (v1.98.0).
@@ -376,16 +381,18 @@ class SkillRegistry:
             root, tag = Path(entry[0]), str(entry[1])
             how = str(entry[2]) if len(entry) > 2 else "tree"
             if how == "one":
-                self.discover_first(root, source=tag, exclude=catalogs)
+                fresh.discover_first(root, source=tag, exclude=catalogs)
             elif how == "skill":
-                self.add_first(root, source=tag, exclude=catalogs)
+                fresh.add_first(root, source=tag, exclude=catalogs)
             else:
-                self.discover_recursive(root, source=tag, exclude=catalogs)
+                fresh.discover_recursive(root, source=tag, exclude=catalogs)
         for extra in extra_paths or []:
             try:
-                self.discover_recursive(Path(extra).expanduser(), source="custom")
+                fresh.discover_recursive(Path(extra).expanduser(), source="custom")
             except (OSError, ValueError):
                 continue
+        self._skills = fresh._skills
+        self._generation += 1
         return self
 
     def get(self, name: str) -> Skill | None:
@@ -405,7 +412,9 @@ class SkillRegistry:
             # (``disable-model-invocation``) is never found for a model.
             if not getattr(skill, "model_invocable", True):
                 continue
-            hay = set(_tokens(f"{skill.name} {skill.description}"))
+            hay = set(
+                _tokens(f"{skill.name} {skill.description} {getattr(skill, 'when_to_use', '')}")
+            )
             score = len(terms & hay)
             if score:
                 scored.append((score, skill))

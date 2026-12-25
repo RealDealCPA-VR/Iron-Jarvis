@@ -545,6 +545,44 @@ def _docx_notes(doc) -> list[str]:
     return notes
 
 
+def _docx_table_lines(table, *, depth: int = 0) -> list[str]:
+    """Render rows of a python-docx Table, deduplicating merged cells by
+    ``id(cell._tc)`` and recursing into nested tables inside cells."""
+    lines: list[str] = []
+    seen_tc: set[int] = set()
+    for row in table.rows:
+        row_cells: list[str] = []
+        nested_lines: list[str] = []
+        for cell in row.cells:
+            tc_id = id(cell._tc)
+            if tc_id in seen_tc:
+                continue
+            seen_tc.add(tc_id)
+            row_cells.append(cell.text)
+            if depth < 4:
+                for nested in getattr(cell, "tables", ()):
+                    nested_lines.extend(_docx_table_lines(nested, depth=depth + 1))
+        if row_cells:
+            lines.append("\t".join(row_cells))
+        lines.extend(nested_lines)
+    return lines
+
+
+def _docx_hf_parts(container) -> list[str]:
+    """Paragraphs and tables from a Word header/footer container."""
+    out: list[str] = []
+    if container is None or container.is_linked_to_previous:
+        return out
+    for para in container.paragraphs:
+        if para.text.strip():
+            out.append(para.text)
+    for tbl in getattr(container, "tables", ()):
+        for line in _docx_table_lines(tbl):
+            if line.strip():
+                out.append(line)
+    return out
+
+
 def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
     _guard_office_encrypted(p)
     import docx
@@ -557,13 +595,14 @@ def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
     places: list[tuple[int, tuple]] = []
 
     # Section headers first — letterheads, document titles and running banners
-    # (often the single highest-value text) live here and were dropped before.
+    # (often the single highest-value text) live here, including header tables.
     for section in doc.sections:
-        header = section.header
-        if header is not None and not header.is_linked_to_previous:
-            for para in header.paragraphs:
-                if para.text.strip():
-                    parts.append(para.text)
+        parts.extend(_docx_hf_parts(section.header))
+        if getattr(section, "different_first_page_header_footer", False):
+            parts.extend(_docx_hf_parts(getattr(section, "first_page_header", None)))
+        even_hdr = getattr(section, "even_page_header", None)
+        if even_hdr is not None:
+            parts.extend(_docx_hf_parts(even_hdr))
 
     # Body in document order so tables stay inline with surrounding paragraphs.
     paragraph_no = table_no = 0
@@ -574,17 +613,32 @@ def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
             parts.append(block.text)
         elif isinstance(block, Table):
             table_no += 1
+            seen_tc: set[int] = set()
             for row_no, row in enumerate(block.rows, start=1):
+                row_cells: list[str] = []
+                nested_lines: list[str] = []
+                for cell in row.cells:
+                    tc_id = id(cell._tc)
+                    if tc_id in seen_tc:
+                        continue
+                    seen_tc.add(tc_id)
+                    row_cells.append(cell.text)
+                    for nested in getattr(cell, "tables", ()):
+                        nested_lines.extend(_docx_table_lines(nested, depth=1))
                 places.append((len(parts), ("t", table_no, row_no)))
-                parts.append("\t".join(cell.text for cell in row.cells))
+                parts.append("\t".join(row_cells))
+                for nline in nested_lines:
+                    if nline.strip():
+                        parts.append(nline)
 
-    # Section footers (page footers, disclaimers, addresses).
+    # Section footers (page footers, disclaimers, addresses, footer tables).
     for section in doc.sections:
-        footer = section.footer
-        if footer is not None and not footer.is_linked_to_previous:
-            for para in footer.paragraphs:
-                if para.text.strip():
-                    parts.append(para.text)
+        parts.extend(_docx_hf_parts(section.footer))
+        if getattr(section, "different_first_page_header_footer", False):
+            parts.extend(_docx_hf_parts(getattr(section, "first_page_footer", None)))
+        even_ftr = getattr(section, "even_page_footer", None)
+        if even_ftr is not None:
+            parts.extend(_docx_hf_parts(even_ftr))
 
     parts.extend(_docx_notes(doc))
     text = "\n".join(parts)
@@ -646,7 +700,12 @@ def _read_xlsx(p: Path, *, sheet: str | int | None = None, layout: "dict | None"
     # Second (lazy) pass with cached values OFF: when data_only yields None for a
     # formula cell (the workbook was never opened in Excel, so no cached value),
     # fall back to the formula TEXT so computed columns aren't silently blank.
+    # Gate on has_formulas(p) so formula-free spreadsheets with blank cells never
+    # pay a full second XML parse.
+    from .excel_recalc import has_formulas
+
     formula_wb = None
+    workbook_has_formulas: bool | None = None
     try:
         targets = _select_sheets(wb, sheet)
         parts: list[str] = []
@@ -673,15 +732,19 @@ def _read_xlsx(p: Path, *, sheet: str | int | None = None, layout: "dict | None"
                     if cell.value is None:
                         need_formula = True
                 if need_formula and frows is None:
-                    if formula_wb is None:
-                        formula_wb = load_workbook(
-                            filename=str(p), read_only=True, data_only=False
-                        )
-                    # Open once per sheet, only when needed, and catch up to
-                    # this row so a sheet with no blanks never pays a 2nd parse.
-                    frows = formula_wb[ws.title].iter_rows()
-                    for _ in range(idx):
-                        next(frows, None)
+                    if workbook_has_formulas is None:
+                        workbook_has_formulas = has_formulas(p)
+                    if workbook_has_formulas:
+                        if formula_wb is None:
+                            _check_size(p, "xlsx")
+                            formula_wb = load_workbook(
+                                filename=str(p), read_only=True, data_only=False
+                            )
+                        # Open once per sheet, only when needed, and catch up to
+                        # this row so a sheet with no blanks never pays a 2nd parse.
+                        frows = formula_wb[ws.title].iter_rows()
+                        for _ in range(idx):
+                            next(frows, None)
                 if frows is not None:
                     frow = next(frows, None)
                     # Show any "=..." text where the value pass had nothing.

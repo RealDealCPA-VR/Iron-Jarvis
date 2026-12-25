@@ -18,10 +18,12 @@ endpoint that exposes this should additionally apply the existing
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import heapq
 import os
 import stat
 import string
+import threading
 import time
 from pathlib import Path
 from typing import TypedDict
@@ -50,7 +52,45 @@ class FsEntry(TypedDict):
     size: int | None  # byte size for files; None for directories
 
 
-def detect_project(path: Path) -> str | None:
+#: Bounded mtime+TTL cache for ``detect_project`` (MD-P2-1). Preserves every
+#: project badge in the folder picker while avoiding repeated 5-marker probes
+#: on unchanged directories (and immediately invalidates when dir mtime changes).
+_DETECT_PROJECT_TTL_S = 30.0
+_DETECT_PROJECT_MAX = 4096
+_DETECT_PROJECT_LOCK = threading.Lock()
+_DETECT_PROJECT_CACHE: "OrderedDict[str, tuple[float, int, str | None]]" = OrderedDict()
+
+#: Time budget for uncached ``detect_project`` probes inside a single
+#: ``list_dir`` call so slow/stalling network shares never hang the picker.
+_LIST_DIR_DETECT_BUDGET_S = 1.5
+
+#: Short TTL cache for ``drives()`` (MD-P2-1), keyed on OS + home + probe
+#: function identities so monkeypatches in tests never see stale data.
+_DRIVES_TTL_S = 15.0
+_DRIVES_LOCK = threading.Lock()
+_DRIVES_CACHE: "tuple[tuple[str, str, int, int], float, list[dict]] | None" = None
+
+
+def _detect_project_cached(
+    path: Path, *, dir_mtime_ns: int | None = None
+) -> tuple[bool, str | None]:
+    """Lookup ``detect_project`` cache; returns ``(hit, kind)``."""
+    key = os.path.normcase(str(path))
+    now = time.monotonic()
+    with _DETECT_PROJECT_LOCK:
+        entry = _DETECT_PROJECT_CACHE.get(key)
+        if entry is not None:
+            ts, cached_mtime, kind = entry
+            if (
+                now - ts < _DETECT_PROJECT_TTL_S
+                and (dir_mtime_ns is None or cached_mtime == dir_mtime_ns)
+            ):
+                _DETECT_PROJECT_CACHE.move_to_end(key)
+                return True, kind
+    return False, None
+
+
+def detect_project(path: Path, *, _dir_mtime_ns: int | None = None) -> str | None:
     """Return a project type if ``path`` looks like a project root, else None.
 
     Recognises ``.git`` -> ``"git"``, ``pyproject.toml`` -> ``"python"``,
@@ -58,13 +98,32 @@ def detect_project(path: Path) -> str | None:
     ``go.mod`` -> ``"go"``. Checked in that order; the first marker present wins.
     """
     p = Path(path)
+    mtime_ns = _dir_mtime_ns
+    if mtime_ns is None:
+        try:
+            mtime_ns = p.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+    if mtime_ns is not None:
+        hit, cached_kind = _detect_project_cached(p, dir_mtime_ns=mtime_ns)
+        if hit:
+            return cached_kind
+    found: str | None = None
     for marker, kind in _PROJECT_MARKERS:
         try:
             if (p / marker).exists():
-                return kind
+                found = kind
+                break
         except OSError:
             continue
-    return None
+    if mtime_ns is not None:
+        key = os.path.normcase(str(p))
+        with _DETECT_PROJECT_LOCK:
+            _DETECT_PROJECT_CACHE[key] = (time.monotonic(), mtime_ns, found)
+            _DETECT_PROJECT_CACHE.move_to_end(key)
+            while len(_DETECT_PROJECT_CACHE) > _DETECT_PROJECT_MAX:
+                _DETECT_PROJECT_CACHE.popitem(last=False)
+    return found
 
 
 def home() -> str:
@@ -139,6 +198,14 @@ def drives() -> list[dict]:
     and every root carries a ``kind`` (local/network/removable) so the UI can
     badge file-server letters.
     """
+    global _DRIVES_CACHE
+    cache_key = (os.name, home(), id(_drive_kind), id(_persistent_mappings))
+    now = time.monotonic()
+    with _DRIVES_LOCK:
+        cached = _DRIVES_CACHE
+        if cached is not None and cached[0] == cache_key and now - cached[1] < _DRIVES_TTL_S:
+            return [dict(item) for item in cached[2]]
+
     out: list[dict] = []
     seen: set[str] = set()
 
@@ -195,6 +262,9 @@ def drives() -> list[dict]:
     else:
         _add("/", "/")
         _add(home(), "Home")
+
+    with _DRIVES_LOCK:
+        _DRIVES_CACHE = (cache_key, time.monotonic(), [dict(item) for item in out])
     return out
 
 
@@ -250,6 +320,7 @@ def list_dir(
     except (PermissionError, OSError):
         return {"path": str(p), "parent": parent_str, "entries": entries, "truncated": False}
 
+    detect_deadline = time.monotonic() + _LIST_DIR_DETECT_BUDGET_S
     with scanner:
         for entry in scanner:
             if len(entries) >= MAX_ENTRIES:
@@ -257,17 +328,41 @@ def list_dir(
             if not show_hidden and _is_hidden(entry):
                 continue
             try:
-                is_dir = entry.is_dir()
+                is_link = entry.is_symlink()
+                is_dir = entry.is_dir(follow_symlinks=is_link)
             except OSError:
                 continue
             if dirs_only and not is_dir:
                 continue
 
-            is_project = detect_project(Path(entry.path)) if is_dir else None
+            is_project: str | None = None
+            if is_dir:
+                child_path = Path(entry.path)
+                dir_mtime_ns: int | None = None
+                try:
+                    # Use os.stat on the directory itself (1 stat vs 5 marker
+                    # probes): on Windows NTFS DirEntry.stat(follow_symlinks=False)
+                    # reads the parent directory index, which lags behind a
+                    # child directory's own MFT mtime when files are added.
+                    dir_mtime_ns = os.stat(entry.path).st_mtime_ns
+                except OSError:
+                    dir_mtime_ns = None
+                hit, cached_kind = (
+                    _detect_project_cached(child_path, dir_mtime_ns=dir_mtime_ns)
+                    if dir_mtime_ns is not None
+                    else (False, None)
+                )
+                if hit:
+                    is_project = cached_kind
+                elif time.monotonic() < detect_deadline:
+                    is_project = detect_project(child_path, _dir_mtime_ns=dir_mtime_ns)
             size: int | None = None
             if not is_dir:
                 try:
-                    size = entry.stat().st_size
+                    # Keep follow_symlinks=True on symlinks so symlinked files
+                    # report target size rather than 0, while avoiding extra
+                    # stat syscalls on regular files.
+                    size = entry.stat(follow_symlinks=is_link).st_size
                 except OSError:
                     size = None
 
@@ -390,7 +485,7 @@ def list_files_recursive(
                             if name not in _WALK_SKIP_DIRS and level < depth:
                                 next_dirs.append(e.path)
                         elif e.is_file(follow_symlinks=False):
-                            st = e.stat()
+                            st = e.stat(follow_symlinks=False)
                             found += 1
                             seq += 1
                             item = (st.st_mtime, -seq, e.path, name, st.st_size)

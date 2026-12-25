@@ -42,6 +42,8 @@ are refused up front rather than matched against and quietly missed.
 
 from __future__ import annotations
 
+import difflib
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -128,54 +130,182 @@ def _font_is_decodable(font: Any) -> bool:
         return False
 
 
-def _page_fonts_decodable(page: Any) -> bool:
+def _iter_form_xobjects(
+    container: Any,
+    *,
+    seen: "set[tuple[int, int]] | None" = None,
+    depth: int = 0,
+):
+    """Yield every referenced ``/Form`` XObject stream under *container*
+    (a Page or another Form XObject), with cycle + depth guards."""
+    from pikepdf import Stream
+
+    if depth > _MAX_DEPTH:
+        return
+    if seen is None:
+        seen = set()
     try:
-        res = page.get("/Resources") or {}
+        res = container.get("/Resources") or {}
+        xobjects = res.get("/XObject") or {}
+        keys = list(xobjects.keys())
+    except Exception:  # noqa: BLE001
+        return
+    for key in keys:
+        try:
+            child = xobjects.get(key)
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(child, Stream):
+            continue
+        if str(child.get("/Subtype", "")) != "/Form":
+            continue
+        og = getattr(child, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen:
+                continue
+            seen.add(og)
+        yield child
+        yield from _iter_form_xobjects(child, seen=seen, depth=depth + 1)
+
+
+def _resources_fonts_decodable(container: Any) -> bool:
+    try:
+        res = container.get("/Resources") or {}
         fonts = res.get("/Font") or {}
         return all(_font_is_decodable(f) for f in fonts.values())
     except Exception:  # noqa: BLE001
         return False
 
 
+def _page_fonts_decodable(page: Any) -> bool:
+    """True when the page AND every ``/Form`` XObject it references use
+    decodable simple fonts."""
+    if not _resources_fonts_decodable(page):
+        return False
+    for form in _iter_form_xobjects(page):
+        if not _resources_fonts_decodable(form):
+            return False
+    return True
+
+
+_STRIP_PUNCT = ".,;:()[]\"'{}<>"
+
+
+def _norm_tok(word: str) -> str:
+    return word.strip().strip(_STRIP_PUNCT).lower()
+
+
+def _token_matches_word(word_raw: str, tok: str, *, edge: str = "single") -> bool:
+    """True when pdfplumber word *word_raw* matches target token *tok*.
+
+    * ``edge == "single"``: single-word target; accepts exact normalized match
+      or punctuation-attached token (e.g. ``SSN:123-45-6789``).
+    * ``edge == "first"``: first word of a multi-word target; accepts exact
+      match or suffix after delimiter (e.g. ``Name:Jane`` for ``Jane``).
+    * ``edge == "last"``: last word of a multi-word target; accepts exact
+      match or prefix before delimiter (e.g. ``Roe:`` / ``Roe,``).
+    * ``edge == "mid"``: interior word of a multi-word target; exact only.
+    """
+    norm = _norm_tok(word_raw)
+    if norm == tok:
+        return True
+    raw_low = word_raw.strip().lower()
+    if edge == "single":
+        if len(tok) >= 3 and tok in raw_low:
+            return True
+        parts = [p.strip(_STRIP_PUNCT) for p in re.split(r"[:=/|]+", raw_low) if p]
+        return tok in parts
+    if edge == "first":
+        parts = [p.strip(_STRIP_PUNCT) for p in re.split(r"[:=/|]+", raw_low) if p]
+        return bool(parts) and parts[-1] == tok
+    if edge == "last":
+        parts = [p.strip(_STRIP_PUNCT) for p in re.split(r"[:=/|]+", raw_low) if p]
+        return bool(parts) and parts[0] == tok
+    return False
+
+
 def _word_boxes(path: Path, targets: list[str]) -> dict[int, list[tuple[float, float, float, float]]]:
     """Per-page black-box rectangles for every occurrence of *targets*.
 
     Coordinates are converted from pdfplumber's top-left origin to PDF user
-    space (bottom-left). Matching is per WORD and case-insensitive: a target
-    like "NICHOLAS GIORDANO" is drawn as two boxes, which is what the renderer
-    actually laid out.
+    space (bottom-left). Matching is case-insensitive and SEQUENCE-AWARE for
+    multi-word targets (handling line wraps and punctuation-attached tokens
+    like ``SSN:123-45-6789`` without blacking out isolated short words such as
+    ``DR`` from ``5059 ALAMANDA DR``).
     """
     import pdfplumber
 
-    wanted: set[str] = set()
+    single_tokens: set[str] = set()
+    multi_seqs: list[tuple[str, ...]] = []
+    compact_targets: list[str] = []
     for t in targets:
-        for part in str(t).split():
-            cleaned = part.strip().strip(".,;:()[]").lower()
-            if len(cleaned) >= 2:  # 1-char tokens would black out the page
-                wanted.add(cleaned)
+        raw = str(t).strip()
+        if not raw:
+            continue
+        seq = tuple(tok for part in raw.split() if (tok := _norm_tok(part)))
+        if not seq:
+            continue
+        if len(seq) == 1:
+            if len(seq[0]) >= 2:
+                single_tokens.add(seq[0])
+        else:
+            multi_seqs.append(seq)
+            joined = "".join(seq)
+            if len(joined) >= 4:
+                compact_targets.append(joined)
+            low_raw = raw.lower()
+            if len(low_raw) >= 4:
+                compact_targets.append(low_raw)
+
     boxes: dict[int, list[tuple[float, float, float, float]]] = {}
-    if not wanted:
+    if not single_tokens and not multi_seqs:
         return boxes
+
+    def _box_for(w: dict[str, Any], height: float) -> tuple[float, float, float, float]:
+        x0, x1 = float(w["x0"]), float(w["x1"])
+        top, bottom = float(w["top"]), float(w["bottom"])
+        return (
+            x0 - _BOX_PAD,
+            height - bottom - _BOX_PAD,
+            (x1 - x0) + 2 * _BOX_PAD,
+            (bottom - top) + 2 * _BOX_PAD,
+        )
+
     with pdfplumber.open(str(path)) as doc:
         for i, page in enumerate(doc.pages):
             height = float(page.height)
-            found: list[tuple[float, float, float, float]] = []
             try:
                 words = page.extract_words()
             except Exception:  # noqa: BLE001 — a bad page yields no boxes
                 words = []
-            for w in words:
-                if w["text"].strip().strip(".,;:()[]").lower() in wanted:
-                    x0, x1 = float(w["x0"]), float(w["x1"])
-                    top, bottom = float(w["top"]), float(w["bottom"])
-                    found.append((
-                        x0 - _BOX_PAD,
-                        height - bottom - _BOX_PAD,
-                        (x1 - x0) + 2 * _BOX_PAD,
-                        (bottom - top) + 2 * _BOX_PAD,
-                    ))
-            if found:
-                boxes[i] = found
+            if not words:
+                continue
+            matched_idx: set[int] = set()
+            n_words = len(words)
+            for idx, w in enumerate(words):
+                txt = str(w.get("text") or "")
+                low = txt.lower()
+                if any(_token_matches_word(txt, tok, edge="single") for tok in single_tokens):
+                    matched_idx.add(idx)
+                    continue
+                if any(ct in low for ct in compact_targets):
+                    matched_idx.add(idx)
+            for seq in multi_seqs:
+                m = len(seq)
+                if m > n_words:
+                    continue
+                for start in range(n_words - m + 1):
+                    ok = True
+                    for offset in range(m):
+                        edge = "first" if offset == 0 else ("last" if offset == m - 1 else "mid")
+                        if not _token_matches_word(str(words[start + offset].get("text") or ""), seq[offset], edge=edge):
+                            ok = False
+                            break
+                    if ok:
+                        for offset in range(m):
+                            matched_idx.add(start + offset)
+            if matched_idx:
+                boxes[i] = [_box_for(words[idx], height) for idx in sorted(matched_idx)]
     return boxes
 
 
@@ -269,6 +399,7 @@ def _invisible_value_hits(ops: list[Any], targets: list[str]) -> int:
     """How many times a target is SHOWN in an invisible render mode on this
     page — a value in an OCR word layer laid over a picture."""
     hits = 0
+    low_targets = [v.lower() for v in targets if v]
     for ins, mode in _render_modes(ops):
         if mode not in _INVISIBLE_MODES or str(ins.operator) not in _TEXT_OPS:
             continue
@@ -278,12 +409,54 @@ def _invisible_value_hits(ops: list[Any], targets: list[str]) -> int:
                 _operand_strings(operand, strings)
         except Exception:  # noqa: BLE001 — an odd operand counts as nothing
             continue
-        hits += sum(1 for text in strings for v in targets if v and v in text)
+        hits += sum(1 for text in strings for v in low_targets if v in text.lower())
     return hits
 
 
+def _map_joined_to_pieces(pieces: list[str], joined: str, masked: str) -> list[str]:
+    """Map *masked* back onto the string elements of a ``TJ`` array."""
+    if len(pieces) == 1:
+        return [masked]
+    if len(masked) == len(joined):
+        out: list[str] = []
+        pos = 0
+        for p in pieces:
+            out.append(masked[pos : pos + len(p)])
+            pos += len(p)
+        return out
+    # General length-changing case (e.g. style="remove" or "[SSN]"): walk
+    # SequenceMatcher opcodes so untouched pieces stay aligned with their kerns
+    # and replacement text lands at the starting piece of each changed span.
+    offsets: list[tuple[int, int]] = []
+    pos = 0
+    for p in pieces:
+        offsets.append((pos, pos + len(p)))
+        pos += len(p)
+    chunks: list[list[str]] = [[] for _ in pieces]
+    opcodes = difflib.SequenceMatcher(None, joined, masked, autojunk=False).get_opcodes()
+    for tag, i1, i2, j1, j2 in opcodes:
+        if tag == "equal":
+            for pi, (ps, pe) in enumerate(offsets):
+                ov_s = max(ps, i1)
+                ov_e = min(pe, i2)
+                if ov_e > ov_s:
+                    chunks[pi].append(joined[ov_s:ov_e])
+        elif tag in ("replace", "insert"):
+            repl = masked[j1:j2]
+            if not repl:
+                continue
+            target_pi = len(pieces) - 1
+            for pi, (ps, pe) in enumerate(offsets):
+                if i1 < pe or (i1 == pe and i1 == ps):
+                    target_pi = pi
+                    break
+            chunks[target_pi].append(repl)
+    return ["".join(c) for c in chunks]
+
+
 def _rewrite_operands(ops: list[Any], replace: Callable[[str], "tuple[str, int]"]):
-    """Apply *replace* to every text operand. Returns (new_ops, hits)."""
+    """Apply *replace* to every text operand, reconstructing contiguous text
+    across kerning-split ``TJ`` arrays. Returns (new_ops, hits)."""
     from pikepdf import ContentStreamInstruction, Operator, String
 
     out: list[Any] = []
@@ -305,17 +478,19 @@ def _rewrite_operands(ops: list[Any], replace: Callable[[str], "tuple[str, int]"
                     ins = ContentStreamInstruction(operands, Operator(op))
             else:  # TJ — an array of strings interleaved with kern numbers
                 array = list(ins.operands[0])
-                changed = False
-                for j, item in enumerate(array):
-                    if isinstance(item, (int, float)):
-                        continue
-                    masked, n = replace(str(item))
+                str_indices = [
+                    j for j, item in enumerate(array) if isinstance(item, String)
+                ]
+                if str_indices:
+                    pieces = [str(array[j]) for j in str_indices]
+                    joined = "".join(pieces)
+                    masked, n = replace(joined)
                     if n:
                         hits += n
-                        array[j] = String(masked)
-                        changed = True
-                if changed:
-                    ins = ContentStreamInstruction([array], Operator("TJ"))
+                        mapped = _map_joined_to_pieces(pieces, joined, masked)
+                        for j, new_piece in zip(str_indices, mapped):
+                            array[j] = String(new_piece)
+                        ins = ContentStreamInstruction([array], Operator("TJ"))
         except Exception:  # noqa: BLE001 — never corrupt a stream we can't parse
             pass
         out.append(ins)
@@ -361,54 +536,74 @@ def redact_pdf(
     blank = replacement or (lambda v: " " * len(v))
 
     counts: dict[str, int] = {}
+    # Case-insensitive matching (aligned with _verify), longest target first.
+    compiled = [(value, re.compile(re.escape(value), re.IGNORECASE)) for value in targets]
 
     def _replace(text: str) -> tuple[str, int]:
         hits = 0
-        for value in targets:
-            if value and value in text:
-                n = text.count(value)
-                text = text.replace(value, blank(value))
+        for value, rx in compiled:
+            if not value:
+                continue
+            repl_str = blank(value)
+            new_text, n = rx.subn(lambda _m, r=repl_str: r, text)
+            if n:
+                text = new_text
                 counts[value] = counts.get(value, 0) + n
                 hits += n
         return text, hits
 
-    # Where each value is drawn, and where the pictures are. Both are needed
-    # even without boxes: a value on a picture is still in the picture.
-    boxes = _word_boxes(src, targets)
-    pictures = _picture_regions(src)
-
     with Pdf.open(str(src)) as pdf:
-        # A SEARCHABLE SCAN (a page picture with an invisible word layer over
-        # it) gives up its words to the rewrite below, and its black box covers
-        # nothing the check after writing can read — that check reads text,
-        # not pixels — while the picture still shows the value. Decided by the
-        # TEXT, not the picture's size: visible text over a background picture
-        # is a real digital page and is redacted in place. Checked for every
-        # page before anything is rewritten, whatever the fonts (a scan's word
-        # layer is often a CID font, which would otherwise send the file to
-        # the rebuild).
-        on_picture: list[int] = []
+        # Check fonts and invisible-text layers via pikepdf BEFORE opening
+        # pdfplumber (_word_boxes / _picture_regions):
+        # * An undecodable digital PDF (no invisible text layer on any page)
+        #   fails fast with UnsupportedPdf without paying for pdfplumber.
+        # * A searchable scan (invisible text layer, often with CID fonts)
+        #   still checks ValueOnPicture FIRST so it is refused rather than sent
+        #   to the rebuild.
         page_ops: dict[int, list[Any]] = {}
+        invisible_pages: set[int] = set()
+        decodable_all = True
         for index, page in enumerate(pdf.pages):
-            if not _boxes_on_picture(boxes.get(index, []), pictures.get(index)):
-                continue
+            if not _page_fonts_decodable(page):
+                decodable_all = False
             try:
-                page_ops[index] = list(parse_content_stream(page))
-            except Exception:  # noqa: BLE001 — the loop below says unreadable
-                continue
-            if _draws_invisible_text(page_ops[index]):
+                ops = list(parse_content_stream(page))
+                page_ops[index] = ops
+                if _draws_invisible_text(ops):
+                    invisible_pages.add(index)
+            except Exception:  # noqa: BLE001 — handled in the rewrite loop
+                pass
+
+        if not decodable_all and not invisible_pages:
+            raise UnsupportedPdf(
+                "this PDF uses fonts whose text cannot be matched reliably "
+                "(embedded CID/Type0 or a symbolic encoding)"
+            )
+
+        # Where each value is drawn, and where the pictures are. Both are needed
+        # even without boxes: a value on a picture is still in the picture.
+        boxes = _word_boxes(src, targets)
+        pictures = _picture_regions(src)
+
+        on_picture: list[int] = []
+        for index in sorted(invisible_pages):
+            if _boxes_on_picture(boxes.get(index, []), pictures.get(index)):
                 on_picture.append(index + 1)
         if on_picture:
             raise ValueOnPicture(on_picture)
 
+        if not decodable_all:
+            raise UnsupportedPdf(
+                "this PDF uses fonts whose text cannot be matched reliably "
+                "(embedded CID/Type0 or a symbolic encoding)"
+            )
+
+        rewritten_forms: set[tuple[int, int]] = set()
         for index, page in enumerate(pdf.pages):
-            if not _page_fonts_decodable(page):
-                raise UnsupportedPdf(
-                    "this PDF uses fonts whose text cannot be matched reliably "
-                    "(embedded CID/Type0 or a symbolic encoding)"
-                )
             try:
-                ops = page_ops.get(index) or list(parse_content_stream(page))
+                ops = page_ops.get(index)
+                if ops is None:
+                    ops = list(parse_content_stream(page))
             except Exception as exc:  # noqa: BLE001
                 raise UnsupportedPdf(f"unreadable page content: {exc}") from exc
             if index in pictures and _invisible_value_hits(ops, targets):
@@ -421,6 +616,26 @@ def redact_pdf(
             if draw_boxes and boxes.get(index):
                 body = body + _black_box_ops(boxes[index])
             page.Contents = pdf.make_stream(body)
+
+            # Rewrite referenced /Form XObjects (with cycle + depth guard via
+            # _iter_form_xobjects, deduplicated across pages by objgen).
+            for form in _iter_form_xobjects(page):
+                og = getattr(form, "objgen", (0, 0))
+                if og != (0, 0):
+                    if og in rewritten_forms:
+                        continue
+                    rewritten_forms.add(og)
+                try:
+                    fops = list(parse_content_stream(form))
+                except Exception as exc:  # noqa: BLE001
+                    raise UnsupportedPdf(f"unreadable form XObject content: {exc}") from exc
+                if index in pictures and _invisible_value_hits(fops, targets):
+                    on_picture.append(index + 1)
+                    continue
+                new_fops, fhits = _rewrite_operands(fops, _replace)
+                if fhits:
+                    form.write(unparse_content_stream(new_fops))
+
         if on_picture:
             raise ValueOnPicture(on_picture)
         # FORM FIELDS AND NOTES (v1.499.3). A filled field keeps its value in

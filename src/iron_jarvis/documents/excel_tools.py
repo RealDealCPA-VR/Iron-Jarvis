@@ -106,43 +106,64 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
     from openpyxl import load_workbook
     from openpyxl.utils import range_boundaries
 
-    wb = load_workbook(str(path), data_only=not include_formulas)
-    out: dict[str, Any] = {"sheets": wb.sheetnames}
-    if sheet is None and cell_range is None:
-        # Overview mode: names + dimensions per sheet.
-        out["overview"] = [
-            {"sheet": ws.title, "rows": ws.max_row, "cols": ws.max_column}
-            for ws in wb.worksheets
-        ]
-        return out
-    ws = wb[sheet] if sheet else wb.active
-    out["sheet"] = ws.title
-    if cell_range:
-        min_col, min_row, max_col, max_row = range_boundaries(cell_range)
-    else:
-        min_col, min_row, max_col, max_row = 1, 1, ws.max_column, ws.max_row
-    cells = 0
-    rows: list[list[Any]] = []
-    for row in ws.iter_rows(min_row=min_row, max_row=max_row,
-                            min_col=min_col, max_col=max_col):
-        r: list[Any] = []
-        for c in row:
-            v = c.value
-            r.append(str(v) if v is not None and not isinstance(v, (int, float, bool)) else v)
-            cells += 1
-        rows.append(r)
-        if cells >= _MAX_CELLS:
-            out["truncated"] = True
-            break
-    out["rows"] = rows
+    wb = load_workbook(str(path), read_only=True, data_only=not include_formulas)
+    try:
+        out: dict[str, Any] = {"sheets": wb.sheetnames}
+        if sheet is None and cell_range is None:
+            # Overview mode: names + dimensions per sheet. In read_only mode,
+            # sheets without a <dimension> tag can report max_row/max_column as
+            # None; compute exact bounds cleanly when absent.
+            overview = []
+            for ws in wb.worksheets:
+                mr, mc = ws.max_row, ws.max_column
+                if mr is None or mc is None:
+                    mr = 0
+                    mc = 0
+                    for row in ws.iter_rows(values_only=True):
+                        mr += 1
+                        if len(row) > mc:
+                            mc = len(row)
+                overview.append({"sheet": ws.title, "rows": mr, "cols": mc})
+            out["overview"] = overview
+            return out
+        ws = wb[sheet] if sheet else wb.active
+        title = ws.title
+        out["sheet"] = title
+        if cell_range:
+            min_col, min_row, max_col, max_row = range_boundaries(cell_range)
+        else:
+            min_col, min_row = 1, 1
+            max_col, max_row = ws.max_column, ws.max_row
+        cells = 0
+        rows: list[list[Any]] = []
+        iter_kw: dict[str, Any] = {"min_row": min_row, "min_col": min_col, "values_only": True}
+        if max_row is not None:
+            iter_kw["max_row"] = max_row
+        if max_col is not None:
+            iter_kw["max_col"] = max_col
+        for row in ws.iter_rows(**iter_kw):
+            r: list[Any] = []
+            for v in row:
+                r.append(str(v) if v is not None and not isinstance(v, (int, float, bool)) else v)
+                cells += 1
+            rows.append(r)
+            if cells >= _MAX_CELLS:
+                out["truncated"] = True
+                break
+        out["rows"] = rows
+        eff_max_row = max_row if max_row is not None else (min_row + len(rows) - 1)
+        eff_max_col = max_col if max_col is not None else (
+            min_col + max((len(r) for r in rows), default=0) - 1
+        )
+    finally:
+        wb.close()
     if not include_formulas and any(v is None for r in rows for v in r):
         # v1.465.0: a formula no program saved a result for read as a blank
         # (null), which a model then reported as "no total". It is worked out.
-        wb.close()
-        if uncached_formulas(path, ws.title):
+        if uncached_formulas(path, title):
             from .excel_recalc import fill_rows
 
-            res = fill_rows(path, ws.title, rows, first_row=min_row, first_col=min_col)
+            res = fill_rows(path, title, rows, first_row=min_row, first_col=min_col)
             if res.filled:
                 out["worked_out"] = res.filled
                 out["worked_out_note"] = (
@@ -152,7 +173,7 @@ def _read_workbook(path: Path, sheet: "str | None", cell_range: "str | None",
             inside = {}
             for where, why in res.failed.items():
                 col, row = _cell_cr(where.rsplit("!", 1)[-1])
-                if min_row <= row <= max_row and min_col <= col <= max_col:
+                if min_row <= row <= eff_max_row and min_col <= col <= eff_max_col:
                     inside[where] = why
             if inside:
                 out["not_worked_out"] = dict(list(inside.items())[:20])
@@ -833,15 +854,19 @@ def _load_table_computed(path: Path, sheet: "str | None") -> tuple[Any, ...]:
     out (v1.465.0). Returns ``(title, headers, rows, truncated, recalc)``;
     ``recalc`` is None when every formula already had its result."""
     title, headers, rows, truncated = _load_table(path, sheet)
-    if not uncached_formulas(path, title):
+    has_blank = any(v is None for r in rows for v in r)
+    if not has_blank:
+        return title, headers, rows, truncated, None
+    missing = uncached_formulas(path, title)
+    if not missing:
         return title, headers, rows, truncated, None
     from .excel_recalc import fill_rows
 
     matrix = [list(headers)] + rows
     res = fill_rows(path, title, matrix, first_row=1, first_col=1)
     if res.why_not and not res.computed:
-        # Too large to work out: every unsaved formula is LEFT OUT, and said.
-        res.skipped = uncached_formulas(path, title)
+        # Too large to work out: reuse the already-counted unsaved formula count.
+        res.skipped = missing
     return title, headers, matrix[1:], truncated, res
 
 
@@ -1677,15 +1702,17 @@ class ExcelApplySpecTool(Tool):
             with atomic_target(target) as tmp:  # v1.504.0 (4.4): beside, then swap
                 wb.save(str(tmp))
             wb.close()
+            recalc = None
             if formula_cells:
                 from .excel_recalc import store_results
 
-                store_results(target)  # v1.465.0: results kept in the file
+                recalc = store_results(target)  # v1.465.0: results kept in the file
 
-            # VALIDATE: compute every written formula against the saved target.
+            # VALIDATE: reuse results computed by store_results where available,
+            # opening Grid(target) lazily only for cells not covered by recalc.
             tol = float(args.get("tolerance") or 0.01)
             verify = bool(args.get("verify_against_source"))
-            grid = Grid(target)
+            grid: "Grid | None" = None
             checks: list[dict[str, Any]] = []
             failed = 0
             try:
@@ -1693,7 +1720,17 @@ class ExcelApplySpecTool(Tool):
                     entry = spec["cells"][ref]
                     row: dict[str, Any] = {"cell": ref, "formula": entry["formula"]}
                     try:
-                        computed = evaluate_formula(entry["formula"], grid, sheet_name)
+                        col_i, row_i = _cell_cr(ref)
+                        key = (sheet_name, row_i, col_i)
+                        where = f"{sheet_name}!{ref.replace('$', '').upper()}"
+                        if recalc is not None and key in recalc.raw:
+                            computed = recalc.raw[key]
+                        elif recalc is not None and where in recalc.failed:
+                            raise FormulaError(recalc.failed[where])
+                        else:
+                            if grid is None:
+                                grid = Grid(target)
+                            computed = evaluate_formula(entry["formula"], grid, sheet_name)
                         row["computed"] = computed
                         if verify and isinstance(entry.get("value"), (int, float)):
                             delta = abs(float(computed) - float(entry["value"]))
@@ -1705,7 +1742,8 @@ class ExcelApplySpecTool(Tool):
                         row["error"] = str(exc)  # honest: couldn't verify this one
                     checks.append(row)
             finally:
-                grid.close()
+                if grid is not None:
+                    grid.close()
             return {"sheet": sheet_name, "applied": applied,
                     "validation": checks, "failed": failed, "verified": verify,
                     "charts_added": charts_added, "beauty_warnings": warnings}

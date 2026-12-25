@@ -215,7 +215,9 @@ def connector_from_record(
     """
     if rec.kind == "markdown":
         # A user-registered folder: never recreated if it vanishes (v1.172.0).
-        conn: LTMConnector = MarkdownBrainConnector(Path(rec.path), create=False)
+        conn: LTMConnector = MarkdownBrainConnector(
+            Path(rec.path), embedder=embedder, create=False
+        )
     elif rec.kind == "notion":
         conn = NotionConnector(
             rec.database_id,

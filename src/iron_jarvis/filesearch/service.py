@@ -38,8 +38,9 @@ import fnmatch
 import os
 import re
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core._numpy import np  # one-thread BLAS (v1.333.0)
@@ -47,8 +48,44 @@ from .cache import DEFAULT_CACHE_FILENAME, FileTextCache
 
 #: Directory names pruned from every walk by default.
 DEFAULT_IGNORE: frozenset[str] = frozenset(
-    {".git", "node_modules", ".venv", ".ironjarvis", "__pycache__", ".next", "dist", "build"}
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".ironjarvis",
+        "__pycache__",
+        ".next",
+        "dist",
+        "build",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".cache",
+        ".idea",
+        ".vscode",
+        ".turbo",
+        "target",
+        "$RECYCLE.BIN",
+        "System Volume Information",
+    }
 )
+
+
+def _is_link_or_junction(entry: os.DirEntry) -> bool:
+    """True for symlinks AND Windows NTFS junctions / reparse points."""
+    try:
+        if entry.is_symlink():
+            return True
+        if hasattr(entry, "is_junction") and entry.is_junction():
+            return True
+        if os.name == "nt":
+            attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return True
+    except OSError:
+        return True
+    return False
 
 #: Files larger than this are treated as non-text and skipped (75 MiB — large
 #: enough for real tax returns, K-1 packets, scanned PDFs, and multi-tab Excel
@@ -199,10 +236,17 @@ class SearchNotes:
     #: ... and why (``memory/meaning.held_why``): not tried yet, did not
     #: answer, could not be used.
     held_why: str = ""
+    #: MD-P1-1: content search reached its optional ``deadline_s`` ceiling.
+    timed_out: bool = False
 
     def note(self) -> str:
         """The line(s) to append to a tool's output, or ``""`` when clean."""
         parts: list[str] = []
+        if self.timed_out:
+            parts.append(
+                "[Content search reached its time limit before finishing every folder. "
+                "This search did NOT cover all files; narrow the folder or glob to see the rest.]"
+            )
         if self.unreadable:
             parts.append(
                 f"[{self.unreadable} file(s) skipped — unreadable encoding or failed "
@@ -341,6 +385,9 @@ class _SemanticIndex:
     #: 16-a: the search model that made its vectors. A change of model drops
     #: the index (a query vector of one model never meets another's rows).
     model: str = ""
+    #: MD-P1-1: ``norm_path -> (mtime_ns, size, row_start, row_end)`` so
+    #: refreshes incrementally reuse unchanged file embeddings without re-embedding.
+    file_slices: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
 
 
 class _ModelChanged(Exception):
@@ -413,6 +460,9 @@ class FileSearchService:
         self._index_capped = False
         #: The semantic index (v1.333.0): None until first needed.
         self._chunk_cache: _SemanticIndex | None = None
+        #: Last built semantic index retained for incremental (mtime_ns, size)
+        #: reuse across refreshes when the embedding model has not changed.
+        self._prev_chunk_cache: _SemanticIndex | None = None
         #: v1.445.0: ONE build at a time, on its own thread.
         self._build_lock = threading.Lock()
         self._build_thread: threading.Thread | None = None
@@ -508,6 +558,94 @@ class FileSearchService:
 
     # -- walking ------------------------------------------------------------
 
+    def _iter_entries_with_root(
+        self,
+        roots: list[Path] | None = None,
+        max_walk: int | None = None,
+    ):
+        """Yield ``(root, path, trusted_under_root, cached_stat)`` via
+        ``os.scandir`` (MD-P1-1).
+
+        Checks BOTH symlinks AND Windows NTFS junctions on directories and
+        files: a link/junction directory that resolves outside ``roots`` is
+        pruned before descending (and never trusted without ``.resolve()``),
+        while normal non-link files under resolved roots skip redundant
+        per-file ``.resolve()`` syscalls.
+        """
+        walk_roots = self.roots if roots is None else roots
+        count = 0
+        for root in walk_roots:
+            if root.is_file():
+                try:
+                    st = root.stat()
+                except OSError:
+                    st = None
+                yield root, root, True, st
+                count += 1
+                if max_walk is not None and count >= max_walk:
+                    return
+                continue
+            if not root.is_dir():
+                continue
+            # Stack entries: (dir_path_str, under_link)
+            stack: list[tuple[str, bool]] = [(str(root), False)]
+            seen_link_dirs: set[str] = set()
+            while stack:
+                cur_dir, under_link = stack.pop()
+                try:
+                    with os.scandir(cur_dir) as it:
+                        dir_entries = list(it)
+                except OSError:
+                    continue
+                sub_dirs: list[tuple[str, bool]] = []
+                for entry in dir_entries:
+                    name = entry.name
+                    is_link = _is_link_or_junction(entry)
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=is_link)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        if name in self.ignore:
+                            continue
+                        if is_link:
+                            # Verify link/junction target stays inside walk_roots
+                            # before descending and guard against cycles.
+                            target_root = self._root_for(Path(entry.path), walk_roots)
+                            if target_root is None:
+                                continue
+                            try:
+                                real_key = os.path.normcase(str(Path(entry.path).resolve()))
+                            except OSError:
+                                continue
+                            if real_key in seen_link_dirs:
+                                continue
+                            seen_link_dirs.add(real_key)
+                            sub_dirs.append((entry.path, True))
+                        else:
+                            sub_dirs.append((entry.path, under_link))
+                        continue
+                    try:
+                        is_file = entry.is_file(follow_symlinks=is_link)
+                    except OSError:
+                        continue
+                    if not is_file:
+                        continue
+                    trusted = not is_link and not under_link
+                    st = None
+                    if trusted:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            st = None
+                    yield root, Path(entry.path), trusted, st
+                    count += 1
+                    if max_walk is not None and count >= max_walk:
+                        return
+                # Push in reverse order so DFS visits directories in scandir order.
+                for sd in reversed(sub_dirs):
+                    stack.append(sd)
+
     def _iter_files_with_root(
         self,
         roots: list[Path] | None = None,
@@ -515,24 +653,8 @@ class FileSearchService:
     ):
         """Yield ``(root, path)`` pairs under ``roots`` without re-resolving
         each path against every root when walking a known resolved root."""
-        walk_roots = self.roots if roots is None else roots
-        count = 0
-        for root in walk_roots:
-            if root.is_file():
-                yield root, root
-                count += 1
-                if max_walk is not None and count >= max_walk:
-                    return
-                continue
-            if not root.is_dir():
-                continue
-            for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if d not in self.ignore]
-                for fn in filenames:
-                    yield root, Path(dirpath) / fn
-                    count += 1
-                    if max_walk is not None and count >= max_walk:
-                        return
+        for root, path, _trusted, _st in self._iter_entries_with_root(roots, max_walk):
+            yield root, path
 
     def _iter_files(
         self,
@@ -586,6 +708,9 @@ class FileSearchService:
         path: Path,
         roots: list[Path] | None = None,
         notes: SearchNotes | None = None,
+        *,
+        _trusted_resolved: Path | None = None,
+        _stat: os.stat_result | None = None,
     ) -> str | None:
         """Return decoded text, or None if outside roots / oversized / binary / unreadable.
 
@@ -598,11 +723,15 @@ class FileSearchService:
         before decoding/extracting so PDF/DOCX/XLSX and text files are extracted
         once instead of 3x across indexing, chunking, snippets, and search.
         """
-        resolved = self._resolve_under_roots(path, roots)
+        resolved = (
+            _trusted_resolved
+            if _trusted_resolved is not None
+            else self._resolve_under_roots(path, roots)
+        )
         if resolved is None:
             return None
         try:
-            st = resolved.stat()
+            st = _stat if _stat is not None else resolved.stat()
         except OSError:
             return None
         if st.st_size > MAX_FILE_BYTES:
@@ -709,8 +838,8 @@ class FileSearchService:
         eff_roots = self._effective_roots(roots)
         pat_lower = pattern.lower()
         results: list[dict] = []
-        for root, path in self._iter_files_with_root(eff_roots, max_walk):
-            if path.is_symlink():
+        for root, path, trusted, _st in self._iter_entries_with_root(eff_roots, max_walk):
+            if not trusted:
                 root = self._root_for(path, eff_roots)
                 if root is None:
                     continue
@@ -783,11 +912,15 @@ class FileSearchService:
         roots: list[Path] | None = None,
         max_walk: int = DEFAULT_MAX_WALK,
         notes: SearchNotes | None = None,
+        deadline_s: float | None = None,
     ) -> list[dict]:
         """Regex-search file contents. Returns ``{path, line, text}`` dicts.
 
         Raises :class:`BadSearchPattern` for a regex that does not compile, and
-        counts undecodable files into ``notes`` when one is supplied.
+        counts undecodable files into ``notes`` when one is supplied. When
+        ``deadline_s`` is given and exceeded, stops early and marks
+        ``notes.timed_out = True`` so the caller never mistakes a partial scan
+        for complete.
         """
         try:
             rx = re.compile(regex)
@@ -797,22 +930,74 @@ class FileSearchService:
             # exactly the literals a model reaches for.
             raise BadSearchPattern(regex, exc) from exc
         eff_roots = self._effective_roots(roots)
+        stop_at = (
+            time.monotonic() + max(0.0, float(deadline_s))
+            if deadline_s is not None
+            else None
+        )
         results: list[dict] = []
+        checked = 0
+        # Use cached indexed paths when roots match, else stream via scandir
+        # without redundant per-file Path.resolve() syscalls.
+        use_indexed = False
+        indexed_paths: list[Path] = []
+        if roots is None:
+            indexed_for, cached_paths = self._indexed_pair
+            if cached_paths and indexed_for == tuple(eff_roots):
+                use_indexed = True
+                indexed_paths = list(cached_paths) if max_walk is None else list(cached_paths[:max_walk])
+
         with self._text_cache.session():
-            for path in self._candidate_files(roots, max_walk):
-                root = self._root_for(path, eff_roots)
-                if root is None:
-                    continue
-                if globs and not self._matches_globs(path.name, self._rel(path, root), globs):
-                    continue
-                text = self._read_text(path, eff_roots, notes)
-                if text is None:
-                    continue
-                for i, line in enumerate(text.splitlines(), 1):
-                    if rx.search(line):
-                        results.append({"path": str(path), "line": i, "text": line.strip()})
-                        if len(results) >= limit:
-                            return results
+            if use_indexed:
+                for path in indexed_paths:
+                    checked += 1
+                    if stop_at is not None and checked % 32 == 0 and time.monotonic() > stop_at:
+                        if notes is not None:
+                            notes.timed_out = True
+                        return results
+                    root = self._root_for(path, eff_roots)
+                    if root is None:
+                        continue
+                    if globs and not self._matches_globs(path.name, self._rel(path, root), globs):
+                        continue
+                    text = self._read_text(path, eff_roots, notes)
+                    if text is None:
+                        continue
+                    for i, line in enumerate(text.splitlines(), 1):
+                        if rx.search(line):
+                            results.append({"path": str(path), "line": i, "text": line.strip()})
+                            if len(results) >= limit:
+                                return results
+            else:
+                for root, path, trusted, st in self._iter_entries_with_root(eff_roots, max_walk):
+                    checked += 1
+                    if stop_at is not None and checked % 32 == 0 and time.monotonic() > stop_at:
+                        if notes is not None:
+                            notes.timed_out = True
+                        return results
+                    if trusted:
+                        resolved_path: Path | None = path
+                    else:
+                        root = self._root_for(path, eff_roots)
+                        if root is None:
+                            continue
+                        resolved_path = None
+                    if globs and not self._matches_globs(path.name, self._rel(path, root), globs):
+                        continue
+                    text = self._read_text(
+                        path,
+                        eff_roots,
+                        notes,
+                        _trusted_resolved=resolved_path,
+                        _stat=st,
+                    )
+                    if text is None:
+                        continue
+                    for i, line in enumerate(text.splitlines(), 1):
+                        if rx.search(line):
+                            results.append({"path": str(path), "line": i, "text": line.strip()})
+                            if len(results) >= limit:
+                                return results
         return results
 
     # -- index --------------------------------------------------------------
@@ -828,15 +1013,27 @@ class FileSearchService:
         paths: list[Path] = []
         walked = 0
         with self._text_cache.session():
-            for path in self._iter_files(roots, max_walk=DEFAULT_MAX_WALK):
+            for _root, path, trusted, st in self._iter_entries_with_root(
+                roots, max_walk=DEFAULT_MAX_WALK
+            ):
                 walked += 1
-                if self._read_text(path, roots) is not None:
+                if (
+                    self._read_text(
+                        path,
+                        roots,
+                        _trusted_resolved=path if trusted else None,
+                        _stat=st,
+                    )
+                    is not None
+                ):
                     paths.append(path)
         self._indexed = paths
         self._indexed_for = tuple(roots)
         self._indexed_pair = (self._indexed_for, paths)
         self._index_capped = walked >= DEFAULT_MAX_WALK
-        self._chunk_cache = None  # invalidate semantic cache
+        if self._chunk_cache is not None:
+            self._prev_chunk_cache = self._chunk_cache
+        self._chunk_cache = None  # invalidate semantic cache (reuses unchanged slices)
         return len(paths)
 
     # -- semantic search ----------------------------------------------------
@@ -850,51 +1047,107 @@ class FileSearchService:
                 yield i + 1, joined
 
     def _build_chunk_cache(self) -> None:
-        from ..memory.embeddings import embed_with_model
+        from ..memory.embeddings import embed_many_with_model
 
         roots_list = self.meaning_roots
         roots = tuple(roots_list)
         paths: list[Path] = []
         refs: list[tuple[int, int]] = []
         rows: list[np.ndarray] = []
+        file_slices: dict[str, tuple[int, int, int, int]] = {}
         not_indexed = 0
         model = self._model_now()
 
-        def _embed_file(path: Path, text: str) -> None:
+        prev = self._prev_chunk_cache
+        if prev is not None and (prev.model != model or prev.matrix.size == 0):
+            prev = None
+        prev_slices = prev.file_slices if prev is not None else {}
+
+        def _try_reuse(path: Path, st: os.stat_result | None) -> bool:
+            if prev is None or st is None:
+                return False
+            key = os.path.normcase(str(path))
+            entry = prev_slices.get(key)
+            if entry is None:
+                return False
+            old_mtime, old_size, lo, hi = entry
+            if old_mtime != st.st_mtime_ns or old_size != st.st_size:
+                return False
+            count = hi - lo
+            if count <= 0:
+                return False
+            if len(refs) + count > MAX_SEMANTIC_CHUNKS:
+                return False
+            slot = len(paths)
+            paths.append(path)
+            new_lo = len(refs)
+            for idx in range(lo, hi):
+                _, start_line = prev.refs[idx]
+                refs.append((slot, start_line))
+                rows.append(prev.matrix[idx])
+            file_slices[key] = (old_mtime, old_size, new_lo, len(refs))
+            return True
+
+        def _embed_file(path: Path, text: str, st: os.stat_result | None) -> None:
             if not text:
                 return
-            slot = -1
-            for start, chunk in self._chunks(text):
-                if len(refs) >= MAX_SEMANTIC_CHUNKS:
-                    break
-                if slot < 0:
-                    paths.append(path)
-                    slot = len(paths) - 1
-                raw, made_by = embed_with_model(self.embedder, chunk)
-                if made_by != model:
-                    raise _ModelChanged()
+            remaining = MAX_SEMANTIC_CHUNKS - len(refs)
+            if remaining <= 0:
+                return
+            chunks = list(self._chunks(text))[:remaining]
+            if not chunks:
+                return
+            vecs, made_by = embed_many_with_model(
+                self.embedder, [chunk for _start, chunk in chunks]
+            )
+            if made_by != model:
+                raise _ModelChanged()
+            slot = len(paths)
+            paths.append(path)
+            new_lo = len(refs)
+            for (start, _chunk), raw in zip(chunks, vecs):
                 vec = np.asarray(raw, dtype=np.float32)
                 norm = float(np.linalg.norm(vec))
                 rows.append(vec / norm if norm > 0.0 else vec)  # a zero row scores 0
                 refs.append((slot, start))
+            if st is not None:
+                file_slices[os.path.normcase(str(path))] = (
+                    st.st_mtime_ns,
+                    st.st_size,
+                    new_lo,
+                    len(refs),
+                )
 
         with self._text_cache.session():
             if not self._indexed or self._indexed_for != roots:
-                # Single-pass walk + extract + embed: avoids calling index()
-                # (which extracted and discarded every file's text) followed by
-                # a second full extraction loop.
+                # Single-pass walk + incremental reuse + extract + batched embed.
                 indexed_paths: list[Path] = []
                 walked = 0
-                for path in self._iter_files(roots_list, max_walk=DEFAULT_MAX_WALK):
+                for _root, path, trusted, st in self._iter_entries_with_root(
+                    roots_list, max_walk=DEFAULT_MAX_WALK
+                ):
                     walked += 1
-                    text = self._read_text(path, roots_list)
+                    if st is None:
+                        try:
+                            st = path.stat()
+                        except OSError:
+                            st = None
+                    if len(refs) < MAX_SEMANTIC_CHUNKS and _try_reuse(path, st):
+                        indexed_paths.append(path)
+                        continue
+                    text = self._read_text(
+                        path,
+                        roots_list,
+                        _trusted_resolved=path if trusted else None,
+                        _stat=st,
+                    )
                     if text is None:
                         continue
                     indexed_paths.append(path)
                     if len(refs) >= MAX_SEMANTIC_CHUNKS:
                         not_indexed += 1
                         continue
-                    _embed_file(path, text)
+                    _embed_file(path, text, st)
                 self._indexed = indexed_paths
                 self._indexed_for = roots
                 self._indexed_pair = (roots, indexed_paths)
@@ -904,13 +1157,21 @@ class FileSearchService:
                     if len(refs) >= MAX_SEMANTIC_CHUNKS:
                         not_indexed = len(self._indexed) - n
                         break
-                    text = self._read_text(path, roots_list)
+                    try:
+                        st = path.stat()
+                    except OSError:
+                        st = None
+                    if _try_reuse(path, st):
+                        continue
+                    text = self._read_text(path, roots_list, _stat=st)
                     if not text:
                         continue
-                    _embed_file(path, text)
+                    _embed_file(path, text, st)
 
         matrix = np.vstack(rows) if rows else np.zeros((0, 0), dtype=np.float32)
-        self._chunk_cache = _SemanticIndex(paths, refs, matrix, not_indexed, roots, model)
+        built = _SemanticIndex(paths, refs, matrix, not_indexed, roots, model, file_slices)
+        self._chunk_cache = built
+        self._prev_chunk_cache = built
 
     def _model_now(self) -> str:
         """The search model the embedder answers with now (16-a)."""
@@ -944,6 +1205,13 @@ class FileSearchService:
                 if cache is not None and cache.roots == want and cache.model == model:
                     return cache
                 # 16-a: another search model's index is dropped, never queried.
+                if cache is not None and cache.model == model:
+                    self._prev_chunk_cache = cache
+                elif (
+                    self._prev_chunk_cache is not None
+                    and self._prev_chunk_cache.model != model
+                ):
+                    self._prev_chunk_cache = None
                 self._chunk_cache = None
                 self._build_error = None
                 thread = threading.Thread(
@@ -1003,9 +1271,9 @@ class FileSearchService:
             notes.not_indexed += index.not_indexed + (1 if self._index_capped else 0)
         if not index.refs:
             return []
-        from ..memory.embeddings import embed_with_model
+        from ..memory.embeddings import embed_query_with_model
 
-        raw, q_model = embed_with_model(self.embedder, query)
+        raw, q_model = embed_query_with_model(self.embedder, query)
         if q_model != index.model:
             # Switched between the index and the question (16-a): answering
             # one model's question from another's rows would be noise.
@@ -1026,15 +1294,23 @@ class FileSearchService:
         else:
             order = np.argsort(-scores, kind="stable").tolist()[:k]
         out: list[dict] = []
+        lines_by_path: dict[Path, list[str]] = {}
+        index_roots = list(index.roots)
         with self._text_cache.session():
             for i in order:
                 slot, start = index.refs[i]
                 path = index.paths[slot]
+                file_lines = lines_by_path.get(path)
+                if file_lines is None:
+                    text = self._read_text(path, index_roots) or ""
+                    file_lines = text.splitlines()
+                    lines_by_path[path] = file_lines
+                snippet = "\n".join(file_lines[start - 1 : start - 1 + _CHUNK_LINES]).strip()
                 out.append(
                     {
                         "path": str(path),
                         "line": start,
-                        "text": self._chunk_text(path, start, list(index.roots))[:200],
+                        "text": snippet[:200],
                         "score": float(scores[i]),
                     }
                 )

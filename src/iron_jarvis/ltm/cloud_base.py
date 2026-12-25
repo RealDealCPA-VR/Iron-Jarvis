@@ -182,6 +182,109 @@ class CloudDriveConnector(LTMConnector):
         """Upload ``title``.md with ``content``; return a ref (web link / id)."""
         raise NotImplementedError
 
+    def _rank_candidates(
+        self,
+        candidates: list[dict[str, Any]],
+        headers: dict[str, str],
+        query: str,
+        q_emb: list[float] | None,
+    ) -> list[tuple[float, dict[str, Any]]]:
+        import contextvars
+        import threading
+        import time
+        from collections import OrderedDict
+        from concurrent.futures import ThreadPoolExecutor
+
+        if not hasattr(self, "_file_cache_lock"):
+            self._file_cache_lock = threading.Lock()
+            self._file_cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
+
+        def _version_key(meta: dict[str, Any]) -> tuple[str, str]:
+            fid = str(meta.get("id") or meta.get("ref") or meta.get("name") or "")
+            ver = str(
+                meta.get("modifiedTime")
+                or meta.get("lastModifiedDateTime")
+                or meta.get("rev")
+                or meta.get("etag")
+                or meta.get("content_hash")
+                or meta.get("size")
+                or ""
+            )
+            return fid, ver
+
+        def _fetch_text(meta: dict[str, Any]) -> str:
+            filename = str(meta.get("name") or meta.get("id") or "")
+            key = _version_key(meta)
+            now = time.monotonic()
+            with self._file_cache_lock:
+                hit = self._file_cache.get(key)
+                if hit is not None:
+                    ts, cached_text = hit
+                    # Versioned entries stay valid until version changes;
+                    # unversioned entries expire after 60 s.
+                    if key[1] or (now - ts) < 60.0:
+                        self._file_cache.move_to_end(key)
+                        return cached_text
+            data = self._download(meta, headers)
+            if not data:
+                return ""
+            text = text_from_bytes(data, filename)
+            with self._file_cache_lock:
+                self._file_cache[key] = (now, text)
+                self._file_cache.move_to_end(key)
+                while len(self._file_cache) > 128:
+                    self._file_cache.popitem(last=False)
+            return text
+
+        def _score_one(meta: dict[str, Any]) -> tuple[float, dict[str, Any]] | None:
+            filename = str(meta.get("name") or meta.get("id") or "")
+            try:
+                text = _fetch_text(meta)
+            except Exception:  # noqa: BLE001 — skip one bad file, keep going
+                return None
+            if not text.strip():
+                return None
+            ranked = self._rank_file(filename, text, query, q_emb)
+            if ranked is None:
+                return None
+            score, snippet = ranked
+            return (
+                score,
+                {
+                    "title": filename,
+                    "snippet": snippet,
+                    "ref": str(meta.get("ref") or meta.get("id") or ""),
+                    "source": self.name,
+                },
+            )
+
+        batch = candidates[: self.max_files]
+        if len(batch) <= 1:
+            scored_opt = [_score_one(m) for m in batch]
+        else:
+            try:
+                pool = ThreadPoolExecutor(
+                    max_workers=min(len(batch), 4),
+                    thread_name_prefix="ij-cloud-ltm",
+                )
+            except RuntimeError:
+                scored_opt = [_score_one(m) for m in batch]
+            else:
+                with pool:
+                    futs = []
+                    for m in batch:
+                        try:
+                            futs.append(
+                                pool.submit(contextvars.copy_context().run, _score_one, m)
+                            )
+                        except RuntimeError:
+                            futs.append(None)
+                    scored_opt = [
+                        _score_one(m) if f is None else f.result()
+                        for m, f in zip(batch, futs)
+                    ]
+        return [item for item in scored_opt if item is not None]
+
     # -- LTMConnector -----------------------------------------------------
     def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
         token = self.token_resolver()
@@ -196,40 +299,12 @@ class CloudDriveConnector(LTMConnector):
         q_emb = None
         if self.embedder is not None and query.strip():
             try:
-                q_emb = self.embedder.embed(query)
+                eq = getattr(self.embedder, "embed_query", None)
+                q_emb = eq(query) if callable(eq) else self.embedder.embed(query)
             except Exception:  # noqa: BLE001 — embedder trouble -> lexical fallback
                 q_emb = None
 
-        scored: list[tuple[float, dict[str, Any]]] = []
-        for meta in candidates[: self.max_files]:
-            filename = str(meta.get("name") or meta.get("id") or "")
-            try:
-                data = self._download(meta, headers)
-            except Exception:  # noqa: BLE001 — skip one bad file, keep going
-                continue
-            if not data:
-                continue
-            try:
-                text = text_from_bytes(data, filename)
-            except Exception:  # noqa: BLE001 — unsupported/binary/decode -> skip
-                continue
-            if not text.strip():
-                continue
-            ranked = self._rank_file(filename, text, query, q_emb)
-            if ranked is None:
-                continue
-            score, snippet = ranked
-            scored.append(
-                (
-                    score,
-                    {
-                        "title": filename,
-                        "snippet": snippet,
-                        "ref": str(meta.get("ref") or meta.get("id") or ""),
-                        "source": self.name,
-                    },
-                )
-            )
+        scored = self._rank_candidates(candidates, headers, query, q_emb)
         scored.sort(key=lambda item: item[0], reverse=True)
         return [hit for _, hit in scored[:k]]
 

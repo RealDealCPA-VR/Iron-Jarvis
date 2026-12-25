@@ -559,8 +559,18 @@ class MemoryFabric:
                 and self.engine is not None
             )
             use_notes = "notes" in wanted and self.ltm is not None
+            is_query_caching = callable(getattr(emb, "embed_query_tagged", None))
             is_caching = hasattr(emb, "store") and callable(getattr(emb, "embed_tagged", None))
-            if is_caching and (use_files or use_memory or use_knowledge or use_notes):
+            if is_query_caching and (use_files or use_memory or use_knowledge or use_notes):
+                try:
+                    # persist=False single-flight LRU: warms concurrent query
+                    # workers without polluting durable SQLite EmbeddingRecord.
+                    vec, _model = emb.embed_query_tagged(query)
+                    if len(query) <= 2000:
+                        qvec = list(vec)
+                except Exception:  # noqa: BLE001 — never break recall
+                    qvec = None
+            elif is_caching and (use_files or use_memory or use_knowledge or use_notes):
                 try:
                     vec, _model = emb.embed_tagged(query)
                     if len(query) <= 2000:
@@ -569,7 +579,8 @@ class MemoryFabric:
                     qvec = None
             elif use_knowledge:
                 try:
-                    qvec = list(emb.embed(query[:2000]))
+                    eq = getattr(emb, "embed_query", None)
+                    qvec = list(eq(query[:2000]) if callable(eq) else emb.embed(query[:2000]))
                 except Exception:  # noqa: BLE001 — never break recall
                     qvec = None
             if (
@@ -683,8 +694,11 @@ class MemoryFabric:
         fs = self.filesearch
         if fs is None:
             return []
+        # Overscan before client-wall filtering so multi-client practices do
+        # not starve recall when top-k matches belong to another client.
+        fetch_k = max(k * 5, 20)
         try:
-            raw = fs.search(query, mode="semantic", limit=k)
+            raw = fs.search(query, mode="semantic", limit=fetch_k)
         except Exception:  # noqa: BLE001
             return []
         out: list[FabricHit] = []
@@ -703,7 +717,9 @@ class MemoryFabric:
                     extra={"path": path, "line": line},
                 )
             )
-        return self._walled_files(out) if out else out
+        if not out:
+            return out
+        return self._walled_files(out)[:k]
 
     def _walled_files(self, hits: list[FabricHit]) -> list[FabricHit]:
         """THE CLIENT WALL over file passages (the independent review): a
@@ -801,8 +817,11 @@ class MemoryFabric:
         for h in raw:
             snippet = h.get("snippet", "") or h.get("title", "")
             # LTM connectors return no numeric score; approximate with lexical
-            # relevance, floored so a real note still competes with vector hits.
-            score = max(0.4, _lexical(qtokens, f"{h.get('title','')} {snippet}"))
+            # relevance. A note with actual lexical overlap keeps the 0.4 floor;
+            # a zero-lexical (pure semantic) note uses a lower floor so noise
+            # notes never crowd out lexical/vector matches.
+            lex = _lexical(qtokens, f"{h.get('title','')} {snippet}")
+            score = max(0.4, lex) if lex > 0.0 else 0.25
             partial = h.get("match") == "partial"
             extra: dict[str, Any] = {"origin": h.get("source", "ltm")}
             if partial:
@@ -884,15 +903,30 @@ class MemoryFabric:
         mem = self.memory
         if mem is None:
             return []
-        try:
-            pairs = mem.search(query, k=max(k, 1) * 3)
-        except Exception:  # noqa: BLE001
-            return []
         from .origin import told
 
-        verdicts = told(self.engine, [rec for rec, _s in pairs],
-                        session=session_id, project_id=project_id)
-        pairs = [p for p, ok in zip(pairs, verdicts) if ok][:k]
+        # Overscan over the cached vector matrix (MD-P2-2) before applying
+        # origin.told() so multi-client practices do not starve recall while
+        # preserving EVERY memory/origin.py invariant (on_owner_screen,
+        # unstamped rows, user/org, FOLDER_SCOPE, fail-closed told).
+        fetch_k = max(k * 6, 30)
+        try:
+            pairs = mem.search(query, k=fetch_k)
+        except Exception:  # noqa: BLE001
+            return []
+        verdicts = told(self.engine, [rec for rec, _s in pairs], session=session_id, project_id=project_id)
+        kept = [p for p, ok in zip(pairs, verdicts) if ok]
+        if len(kept) < k and len(pairs) >= fetch_k:
+            # Many rows were walled out (multi-client practice): expand over the
+            # already-cached matrix so this client's memories still surface.
+            try:
+                wider = mem.search(query, k=max(fetch_k * 5, 200))
+            except Exception:  # noqa: BLE001
+                wider = pairs
+            if len(wider) > len(pairs):
+                verdicts = told(self.engine, [rec for rec, _s in wider], session=session_id, project_id=project_id)
+                kept = [p for p, ok in zip(wider, verdicts) if ok]
+        pairs = kept[:k]
         out: list[FabricHit] = []
         for rec, score in pairs:
             out.append(
@@ -944,16 +978,27 @@ class MemoryFabric:
         vec_q: list[float] = list(qvec) if qvec else []
         if not vec_q and embedder is not None:
             try:
-                vec_q = list(embedder.embed(query[:2000]))
+                eq = getattr(embedder, "embed_query", None)
+                vec_q = list(eq(query[:2000]) if callable(eq) else embedder.embed(query[:2000]))
             except Exception:  # noqa: BLE001
                 vec_q = []
+        qtokens = _tokens(query)
         scored: list[FabricHit] = []
         for r in rows:
             try:
                 vec = json.loads(r.embedding_json or "[]")
             except (ValueError, TypeError):
                 vec = []
-            score = _cosine(vec_q, vec) if vec_q and vec else 0.3
+            if vec_q and isinstance(vec, list) and len(vec) == len(vec_q):
+                score = _cosine(vec_q, vec)
+            elif vec_q and isinstance(vec, list) and vec:
+                # Dimension mismatch (orphan from another embedder model):
+                # lexical rescue matching projects/knowledge.py so project docs
+                # are never silently dropped to 0.0.
+                lex = _lexical(qtokens, f"{r.name} {r.text}")
+                score = max(0.0, lex * 0.85)
+            else:
+                score = 0.3
             scored.append(
                 FabricHit(
                     source="knowledge",
@@ -965,7 +1010,7 @@ class MemoryFabric:
                 )
             )
         scored.sort(key=lambda h: h.score, reverse=True)
-        return self._walled_knowledge(scored[:k], project_id=project_id)
+        return self._walled_knowledge(scored[: max(k * 4, 20)], project_id=project_id)[:k]
 
     def _walled_knowledge(
         self, hits: list[FabricHit], *, project_id: "str | None" = None
@@ -1087,8 +1132,11 @@ class MemoryFabric:
         ``ref`` = the bare ``Session.id``, a title, a snippet, a ``[0,1]``
         score, and ``status`` in ``extra``.
         """
-        indexed = self._sessions_indexed(query, k, meaning=meaning, notes=notes)
-        hits = indexed if indexed else self._sessions_lexical(k, qtokens)
+        # Overscan before client-wall filtering so past runs belonging to other
+        # clients do not starve recall for this turn's client.
+        fetch_k = max(k * 4, 16)
+        indexed = self._sessions_indexed(query, fetch_k, meaning=meaning, notes=notes)
+        hits = indexed if indexed else self._sessions_lexical(fetch_k, qtokens)
         if not hits:
             return hits
         # THE CLIENT WALL (v1.499.0): a past run in another client's folder
@@ -1098,7 +1146,7 @@ class MemoryFabric:
         verdicts = self._walled([(PASSAGE_RUN, h.ref, h.title, h.snippet) for h in hits])
         if verdicts is None:
             return []
-        return [h for h, ok in zip(hits, verdicts) if ok]
+        return [h for h, ok in zip(hits, verdicts) if ok][:k]
 
     def _walled(self, passages: "list[tuple[str, str, str, str]]") -> "list[bool] | None":
         """THE CLIENT WALL (v1.499.0) over chat and run passages: one verdict

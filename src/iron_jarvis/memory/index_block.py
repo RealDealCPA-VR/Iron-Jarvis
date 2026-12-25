@@ -219,6 +219,22 @@ def _graph_line(platform: Any) -> str:
             return ""
         layers = tuple(getattr(mem, "LAYERS", ("session", "project", "user", "org")))
         parts: list[str] = []
+        counter = getattr(mem, "counts_by_layer", None)
+        if callable(counter):
+            try:
+                counts = counter() or {}
+                for layer in layers:
+                    n = int(counts.get(layer, 0) or 0)
+                    if n > 0:
+                        parts.append(f"{n} {layer}")
+                if not parts:
+                    return ""
+                return _clamp(
+                    "- Memory graph: " + ", ".join(parts) + " memories",
+                    _GRAPH_LINE_CHARS,
+                )
+            except Exception:  # noqa: BLE001 — fall back to per-layer list
+                parts = []
         for layer in layers:
             try:
                 n = len(mem.list(layer))

@@ -204,17 +204,19 @@ def strip_page_marks(text: str) -> str:
 
 
 def is_scan_candidate(path: "str | Path", text: str) -> bool:
-    """Whether *path* is an image-only PDF, judged on its REAL content.
+    """Whether *path* is an image-only or mixed-scan PDF, judged on its REAL
+    content (PDF-only; raster images are handled separately via ``is_image``).
 
-    Why this is not just ``looks_scanned_pdf``: the RAG extractor inserts a
-    ``[page N]`` marker per page, so a 20-page scan arrives as ~180 chars of
-    pure scaffolding and clears ``looks_scanned_pdf``'s 80-char "effectively
-    empty" threshold — the longer the scan, the more certainly it was declared
-    a normal text PDF and left unread. The markers are stripped first."""
+    Uses ``ocr.needs_ocr`` (after checking ``is_pdf_file`` and stripping
+    ``[page N]`` scaffolding) so mixed PDFs with stapled-in scanned pages are
+    routed to OCR rather than silently dropped."""
     try:
-        from .ocr import looks_scanned_pdf
+        from .ocr import is_pdf_file, needs_ocr
 
-        return bool(looks_scanned_pdf(Path(path), strip_page_marks(text)))
+        p = Path(path)
+        if not is_pdf_file(p):
+            return False
+        return bool(needs_ocr(p, strip_page_marks(text)))
     except Exception:  # noqa: BLE001 — undetectable = not OCR-able; read on
         return False
 
@@ -313,7 +315,14 @@ async def extract_for_rag_async(
     p = Path(path)
     layout: dict = {}
     text = await asyncio.to_thread(lambda: extract_for_rag(p, layout=layout))
-    from .ocr import MAX_OCR_PAGES, OCR_MARK, is_image, ocr_document
+    from .ocr import (
+        MAX_OCR_PAGES,
+        OCR_MARK,
+        is_image,
+        merge_transcript,
+        merged_note,
+        ocr_document,
+    )
 
     image = is_image(p)
     if OCR_MARK in (text or ""):
@@ -322,15 +331,27 @@ async def extract_for_rag_async(
         return Extraction(text=text, ocr_used=True)
     if not image and not await asyncio.to_thread(is_scan_candidate, p, text):
         return Extraction(text=text, layout=layout, raw=text)
-    # From here nothing in `text` is content: a scan's is page scaffolding, and
-    # an image's is "[image BMP 800x600, mode RGB]" — a size sentinel that a
-    # fact-extraction model reads as the document. Hand back nothing rather
-    # than something that reads like a very short document.
-    if image or not strip_page_marks(text).strip():
+    # From here nothing in `text` is content when image or purely scaffolding;
+    # for mixed PDFs keep the native page-marked text so it can be merged.
+    has_native = (not image) and bool(strip_page_marks(text).strip())
+    if not has_native:
         text = ""
 
     def _note(base: str) -> str:
         return honest_scan_note(base, image=image, text=text)
+
+    async def _merge_if_mixed(ocr_text: str, note: str) -> "tuple[str, str]":
+        if not has_native or not ocr_text:
+            return ocr_text, note
+        try:
+            merged, kept = await asyncio.to_thread(
+                merge_transcript, p, text, ocr_text, mark_native_pages=True
+            )
+        except Exception:  # noqa: BLE001 — merge fault never costs the transcript
+            return ocr_text, note
+        if kept and merged:
+            return merged, merged_note(note, kept)
+        return ocr_text, note
 
     if not ocr_enabled:
         return Extraction(text=text, note=_note(OCR_DISABLED_NOTE))
@@ -344,8 +365,9 @@ async def extract_for_rag_async(
         except Exception:  # noqa: BLE001 — this PC's reading failing leaves the plan to read it
             here_text, here_note = "", ""
         if here_text:
+            merged_text, merged_here_note = await _merge_if_mixed(here_text, here_note)
             # No vision call was made: nothing is charged to the turn's budget.
-            return Extraction(text=here_text, note=f"{here_note}; {held_note}", ocr_used=True, ocr_pages=0)
+            return Extraction(text=merged_text, note=f"{merged_here_note}; {held_note}", ocr_used=True, ocr_pages=0)
         return Extraction(text=text, note=held_note)
     if router is None:
         return Extraction(text=text, note=_note(OCR_NO_ROUTER_NOTE))
@@ -367,36 +389,51 @@ async def extract_for_rag_async(
         )
     spent = ocr_pages_spent(note, ocr_text, cap)
     if ocr_text:
-        return Extraction(text=ocr_text, note=note, ocr_used=True, ocr_pages=spent)
+        final_text, final_note = await _merge_if_mixed(ocr_text, note)
+        return Extraction(text=final_text, note=final_note, ocr_used=True, ocr_pages=spent)
     return Extraction(text=text, note=note, ocr_pages=spent)
 
 
 def chunk_text(text: str, *, chunk_chars: int = CHUNK_CHARS,
                overlap: int = CHUNK_OVERLAP) -> list[Chunk]:
     """Split *text* into overlapping chunks, tracking the current PDF page from
-    ``[page N]`` markers when present (else ``part N`` refs)."""
+    ``[page N]`` markers when present (else ``part N`` refs) in O(N)."""
     text = text or ""
     if not text.strip():
         return []
+    # Pre-scan page markers once in O(N) instead of slicing text[:pos+1] per
+    # chunk (O(N^2) on long documents). Parity with ``findall(text[:pos+1])``:
+    # a match is "before" iff its full end <= pos + 1; "inside" iff it lies
+    # completely within [pos, pos + chunk_chars].
+    marks = [(m.start(), m.end(), m.group(1)) for m in _PAGE_MARK.finditer(text)]
+    n_marks = len(marks)
+    mark_idx = 0
+    last_before: str | None = None
+
     chunks: list[Chunk] = []
     pos = 0
     part = 0
     while pos < len(text) and len(chunks) < MAX_CHUNKS:
-        piece = text[pos: pos + chunk_chars]
+        end = pos + chunk_chars
+        piece = text[pos:end]
         part += 1
-        # The ref names the page the chunk STARTS on: the last marker at or
-        # before the chunk start, else the first marker inside it (a chunk
-        # that opens on a page boundary), else a neutral part number.
-        before = _PAGE_MARK.findall(text[: pos + 1])
-        inside = _PAGE_MARK.findall(piece)
-        if before:
-            ref = f"p.{before[-1]}"
-        elif inside:
-            ref = f"p.{inside[0]}"
+        while mark_idx < n_marks and marks[mark_idx][1] <= pos + 1:
+            last_before = marks[mark_idx][2]
+            mark_idx += 1
+        if last_before is not None:
+            ref = f"p.{last_before}"
         else:
-            ref = f"part {part}"
+            # First marker fully contained in [pos, end].
+            first_inside: str | None = None
+            j = mark_idx
+            while j < n_marks and marks[j][0] < end:
+                if marks[j][0] >= pos and marks[j][1] <= end:
+                    first_inside = marks[j][2]
+                    break
+                j += 1
+            ref = f"p.{first_inside}" if first_inside is not None else f"part {part}"
         chunks.append(Chunk(ref=ref, text=piece, start=pos))
-        if pos + chunk_chars >= len(text):
+        if end >= len(text):
             break
         pos += chunk_chars - overlap
     return chunks
@@ -421,23 +458,61 @@ def retrieve(embedder, chunks: list[Chunk], query: str, k: int = 6) -> list[Chun
     A failing embedder degrades to pure lexical rather than erroring."""
     if not chunks:
         return []
+    from ..core._numpy import np
+
     qtok = _tokens(query)
     qvec: list[float] = []
     if embedder is not None:
         try:
-            qvec = list(embedder.embed((query or "")[:2000]))
+            eq = getattr(embedder, "embed_query", None)
+            q_raw = eq((query or "")[:2000]) if callable(eq) else embedder.embed((query or "")[:2000])
+            qvec = list(q_raw)
         except Exception:  # noqa: BLE001 — lexical-only is still useful
             qvec = []
+
+    cos_scores = [0.0] * len(chunks)
+    if qvec and embedder is not None:
+        q_arr = np.asarray(qvec, dtype=np.float32)
+        q_norm = float(np.linalg.norm(q_arr))
+        if q_norm > 0.0:
+            q_unit = q_arr / q_norm
+            chunk_texts = [ch.text[:2000] for ch in chunks]
+            em = getattr(embedder, "embed_many", None)
+            vecs: list[list[float] | None] | None = None
+            if callable(em):
+                try:
+                    raw_vecs = em(chunk_texts)
+                    if isinstance(raw_vecs, list) and len(raw_vecs) == len(chunks):
+                        vecs = [list(v) if v is not None else None for v in raw_vecs]
+                except Exception:  # noqa: BLE001 — fall back to per-chunk embed
+                    vecs = None
+            if vecs is None:
+                vecs = []
+                for ct in chunk_texts:
+                    try:
+                        vecs.append(list(embedder.embed(ct)))
+                    except Exception:  # noqa: BLE001
+                        vecs.append(None)
+            q_dim = int(q_unit.size)
+            valid_idx: list[int] = []
+            valid_rows: list[np.ndarray] = []
+            for idx, v in enumerate(vecs):
+                if v and len(v) == q_dim:
+                    valid_idx.append(idx)
+                    valid_rows.append(np.asarray(v, dtype=np.float32))
+            if valid_rows:
+                mat = np.vstack(valid_rows)
+                norms = np.linalg.norm(mat, axis=1)
+                good = norms > 0.0
+                dots = mat @ q_unit
+                for pos_i, orig_i in enumerate(valid_idx):
+                    if good[pos_i]:
+                        cos_scores[orig_i] = float(dots[pos_i] / norms[pos_i])
+
     scored: list[tuple[float, int]] = []
     for i, ch in enumerate(chunks):
         lex = (len(qtok & _tokens(ch.text)) / len(qtok)) if qtok else 0.0
-        cos = 0.0
-        if qvec:
-            try:
-                cos = _cosine(qvec, list(embedder.embed(ch.text[:2000])))
-            except Exception:  # noqa: BLE001
-                cos = 0.0
-        scored.append((0.7 * cos + 0.3 * lex, i))
+        scored.append((0.7 * cos_scores[i] + 0.3 * lex, i))
     scored.sort(key=lambda t: (-t[0], t[1]))
     # SCORE order, not document order: the render budget is consumed top-down,
     # so the most relevant chunk must come first — in document order a run of

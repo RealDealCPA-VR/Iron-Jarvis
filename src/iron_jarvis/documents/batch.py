@@ -240,22 +240,17 @@ async def _one_shot(
 
 
 def _parse_json_object(raw: str) -> dict[str, Any]:
-    """The model's reply as a dict — tolerant of fences/prose around the object,
-    strict about everything else. Raises :class:`ValueError` with a message
-    specific enough to power the one repair round."""
+    """The model's reply as a dict via the shared ``core.jsonish.loads_object``
+    parser (CLAUDE.md single-parser rule). Raises :class:`ValueError` with a
+    message specific enough to power the one repair round."""
+    from ..core.jsonish import loads_object
+
     s = (raw or "").strip()
-    if s.startswith("```"):
-        s = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", s)
-        s = re.sub(r"\s*```$", "", s)
-    start, end = s.find("{"), s.rfind("}")
-    if start < 0 or end <= start:
+    if not s or "{" not in s:
         raise ValueError("reply contains no JSON object")
-    try:
-        obj = json.loads(s[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"reply is not valid JSON: {exc}") from None
+    obj = loads_object(s)
     if not isinstance(obj, dict):
-        raise ValueError("reply must be a single JSON object")
+        raise ValueError("reply is not valid JSON object")
     return obj
 
 
@@ -337,19 +332,29 @@ async def extract_one(
     path = Path(path)
     text = await asyncio.to_thread(extract_text, path)
     ocr_note = ""
-    from .ocr import needs_ocr, ocr_document  # lazy: keeps the import graph flat
+    from .ocr import OCR_MARK, _text_body, ocr_if_unreadable  # lazy: keeps the import graph flat
 
-    if await asyncio.to_thread(needs_ocr, path, text):
-        ocr_text, ocr_note = await ocr_document(path, router, config=config)
-        if ocr_text:
-            text = ocr_text
-        else:
-            # Honest and SPECIFIC: the note names the missing capability.
+    merged_text, raw_note = await ocr_if_unreadable(
+        path, text, router, config=config
+    )
+    if raw_note:
+        if OCR_MARK in raw_note:
+            # OCR actually recovered text (wholly scanned or merged into native
+            # pages) — disclose OCR provenance to the extracting model.
+            text = merged_text
+            ocr_note = raw_note
+        elif not _text_body(merged_text):
+            # Wholly unreadable scan/image and OCR failed/unavailable: raise
+            # honestly with the specific reason from OCR.
             raise ValueError(
                 f"{path.name} has no text layer and could not be transcribed — "
-                f"{ocr_note or 'OCR is unavailable'}"
+                f"{raw_note or 'OCR is unavailable'}"
             )
-    if not (text or "").strip():
+        else:
+            # Mixed PDF where OCR failed/was off: preserve native pages without
+            # mislabeling native text as OCR.
+            text = merged_text
+    if not _text_body(text):
         # An empty prompt is a fabrication invitation — fail this doc honestly.
         raise ValueError("document extracted to no text — nothing to base facts on")
     clipped = text[:MAX_DOC_CHARS]
@@ -780,6 +785,23 @@ _OUTPUT_FORMATS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _batch_concurrency(router: Any, llm: Any) -> int:
+    """Bounded extraction concurrency: up to 3 for cloud providers, 1 for
+    local/unknown providers so a local model server isn't overloaded."""
+    prov = str(getattr(llm, "provider", "") or "").strip().lower()
+    if not prov:
+        mgr = getattr(router, "manager", None)
+        if mgr is not None:
+            for attr in ("default_provider", "active_provider"):
+                v = getattr(mgr, attr, None)
+                if isinstance(v, str) and v.strip():
+                    prov = v.strip().lower()
+                    break
+    if prov in ("anthropic", "openai", "google", "gemini", "xai", "grok", "openrouter"):
+        return 3
+    return 1
+
+
 async def run_batch(
     folder: str | Path,
     out_dir: str | Path,
@@ -836,9 +858,11 @@ async def run_batch(
     from .ocr import ocr_settings
 
     ocr_on, _ocr_pages = ocr_settings(config)
-    files, skipped = sweep(folder, max_files, include_images=ocr_on)
+    files, skipped = await asyncio.to_thread(
+        sweep, folder, max_files, include_images=ocr_on
+    )
     ext_dir = out_dir / "extractions"
-    ext_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(ext_dir.mkdir, parents=True, exist_ok=True)
     processed = 0
     cached = 0
     failed: list[dict[str, str]] = []
@@ -856,38 +880,85 @@ async def run_batch(
         except Exception:  # noqa: BLE001 — progress must not cost paid work
             pass
 
-    for i, path in enumerate(files, start=1):
-        try:
-            sha = await asyncio.to_thread(_sha256_file, path)
-            record_path = ext_dir / f"{slug_for(path)}.json"
-            record = _load_cached(record_path, sha)
-            if record is not None:
-                cached += 1
+    def _hash_and_cache(p: Path) -> "tuple[str, Path, dict[str, Any] | None]":
+        sha = _sha256_file(p)
+        rp = ext_dir / f"{slug_for(p)}.json"
+        return sha, rp, _load_cached(rp, sha)
+
+    def _stat_and_persist(
+        p: Path, rp: Path, sha: str, extraction: dict[str, Any]
+    ) -> dict[str, Any]:
+        st = p.stat()
+        rec = {
+            "source": str(p),
+            "name": p.name,
+            "mtime": st.st_mtime,
+            "size": st.st_size,
+            "sha256": sha,
+            "extracted_at": datetime.now(timezone.utc).isoformat(),
+            "extraction": extraction,
+        }
+        _persist_record(rp, rec)
+        return rec
+
+    concurrency = _batch_concurrency(router, extract_llm)
+    if concurrency <= 1 or len(files) <= 1:
+        for i, path in enumerate(files, start=1):
+            try:
+                sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
+                if record is not None:
+                    cached += 1
+                    extractions.append(record)
+                    await _report(i, path.name, "cached")
+                    continue
+                extraction = await extract_one(
+                    path, router, instructions, llm=extract_llm, config=config
+                )
+                record = await asyncio.to_thread(
+                    _stat_and_persist, path, record_path, sha, extraction
+                )
+                processed += 1
                 extractions.append(record)
-                await _report(i, path.name, "cached")
-                continue
-            extraction = await extract_one(
-                path, router, instructions, llm=extract_llm, config=config
-            )
-            st = path.stat()
-            record = {
-                "source": str(path),
-                "name": path.name,
-                "mtime": st.st_mtime,
-                "size": st.st_size,
-                "sha256": sha,
-                "extracted_at": datetime.now(timezone.utc).isoformat(),
-                "extraction": extraction,
-            }
-            _persist_record(record_path, record)
-            processed += 1
-            extractions.append(record)
-            await _report(i, path.name, "extracted")
-        except Exception as exc:  # noqa: BLE001 — per-doc failures never abort the batch
-            failed.append(
-                {"file": str(path), "error": f"{type(exc).__name__}: {exc}"}
-            )
-            await _report(i, path.name, "failed")
+                await _report(i, path.name, "extracted")
+            except Exception as exc:  # noqa: BLE001 — per-doc failures never abort the batch
+                failed.append(
+                    {"file": str(path), "error": f"{type(exc).__name__}: {exc}"}
+                )
+                await _report(i, path.name, "failed")
+    else:
+        sem = asyncio.Semaphore(concurrency)
+
+        async def _process_one(i: int, path: Path) -> "tuple[str, dict[str, Any]]":
+            async with sem:
+                try:
+                    sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
+                    if record is not None:
+                        await _report(i, path.name, "cached")
+                        return "cached", record
+                    extraction = await extract_one(
+                        path, router, instructions, llm=extract_llm, config=config
+                    )
+                    record = await asyncio.to_thread(
+                        _stat_and_persist, path, record_path, sha, extraction
+                    )
+                    await _report(i, path.name, "extracted")
+                    return "extracted", record
+                except Exception as exc:  # noqa: BLE001
+                    await _report(i, path.name, "failed")
+                    return "failed", {"file": str(path), "error": f"{type(exc).__name__}: {exc}"}
+
+        outcomes = await asyncio.gather(
+            *(_process_one(i, path) for i, path in enumerate(files, start=1))
+        )
+        for status, payload in outcomes:
+            if status == "cached":
+                cached += 1
+                extractions.append(payload)
+            elif status == "extracted":
+                processed += 1
+                extractions.append(payload)
+            else:
+                failed.append(payload)
     deliverable_paths: list[Path] = []
     synthesis_errors: list[dict[str, str]] = []
     qa: dict[str, Any] = {}

@@ -53,6 +53,7 @@ again.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ..core.logging import get_logger
@@ -285,7 +286,8 @@ class MemoryProposeTool(Tool):
             payload["remove_refs"] = remove_refs
 
         try:
-            record = self.store.create(
+            record = await asyncio.to_thread(
+                self.store.create,
                 kind=kind,
                 base=base,
                 refs=refs,
@@ -306,7 +308,7 @@ class MemoryProposeTool(Tool):
             # asking, the other means something is broken. Disambiguate on the
             # read side rather than reporting a guess.
             signature = signature_for(kind, base, refs)
-            if self.store.suppressed(signature):
+            if await asyncio.to_thread(self.store.suppressed, signature):
                 return ToolResult(
                     ok=True,
                     output=(
@@ -327,7 +329,7 @@ class MemoryProposeTool(Tool):
 
         capability: dict[str, Any] = {}
         try:
-            capability = self.store.describe_base(base) or {}
+            capability = await asyncio.to_thread(self.store.describe_base, base) or {}
         except Exception:  # noqa: BLE001 — a capability read must not fail a filing
             capability = {}
 

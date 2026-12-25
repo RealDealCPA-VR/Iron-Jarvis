@@ -296,6 +296,14 @@ def append_epoch() -> int:
     return _APPEND_EPOCH
 
 
+def bump_append_epoch() -> int:
+    """Increment and return the module-level append epoch so folder-scan caches
+    invalidate after out-of-band note edits/removals (e.g. proposal apply)."""
+    global _APPEND_EPOCH
+    _APPEND_EPOCH += 1
+    return _APPEND_EPOCH
+
+
 class LongTermMemory:
     """Front door to all registered long-term-memory connectors."""
 
@@ -589,12 +597,44 @@ class LongTermMemory:
                 cur.score = score
 
     def _merge_search(self, query: str, k: int) -> list[dict[str, Any]]:
-        per_source: list[list[dict[str, Any]]] = []
-        for conn in self._connectors.values():
+        conns = list(self._connectors.values())
+        if not conns:
+            return []
+
+        def _search_one(conn: LTMConnector) -> list[dict[str, Any]]:
             try:
-                per_source.append(conn.search(query, k=k))
+                return conn.search(query, k=k)
             except Exception:  # one failing connector must not break the merge
-                per_source.append([])
+                return []
+
+        if len(conns) == 1:
+            per_source = [_search_one(conns[0])]
+        else:
+            import contextvars
+            from concurrent.futures import ThreadPoolExecutor
+
+            try:
+                pool = ThreadPoolExecutor(
+                    max_workers=min(len(conns), 6),
+                    thread_name_prefix="ij-ltm",
+                )
+            except RuntimeError:
+                per_source = [_search_one(c) for c in conns]
+            else:
+                with pool:
+                    futures = []
+                    for c in conns:
+                        try:
+                            futures.append(
+                                pool.submit(contextvars.copy_context().run, _search_one, c)
+                            )
+                        except RuntimeError:
+                            futures.append(None)
+                    per_source = [
+                        _search_one(c) if fut is None else fut.result()
+                        for c, fut in zip(conns, futures)
+                    ]
+
         merged: list[dict[str, Any]] = []
         rank = 0
         while len(merged) < k and any(rank < len(lst) for lst in per_source):

@@ -140,35 +140,49 @@ def _projects(db: Any) -> list[Any]:
     ]
 
 
-def _chat_code_rows(db: Any, scan: int) -> list[dict[str, Any]]:
+def _chat_code_rows(db: Any, scan: int, *, with_state: bool = True) -> list[dict[str, Any]]:
     from ..harness.sessions import NEW_SESSION_TITLE, checkout_of, is_folderless
     from ..providers.egress import setup_local_only_or_unread
 
     T = ChatThreadRecord
-    msgs = T.messages_json
-    valid = func.json_valid(msgs) == 1
-    # The LAST line only (``$[#-1]``): its role says whether a reply came;
-    # an ``error``/``errorTitle`` key says it failed; ``interrupted`` that it
-    # was cut off. ``json_type`` answers NULL for a key that is not there.
-    last_role = case((valid, func.json_extract(msgs, "$[#-1].role")), else_=None)
-    last_err = case(
-        (valid, func.coalesce(
-            func.json_type(msgs, "$[#-1].error"), func.json_type(msgs, "$[#-1].errorTitle"),
-        )),
-        else_=None,
-    )
-    last_cut = case((valid, func.json_extract(msgs, "$[#-1].interrupted")), else_=None)
-    stmt = (
-        select(T.id, T.title, T.updated_at, T.setup_json, last_role, last_err, last_cut)
-        .where(T.surface == BUILD_SURFACE)
-        .where(T.archived_at.is_(None))  # type: ignore[union-attr]
-        .order_by(T.updated_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
-        .limit(scan)
-    )
+    if with_state:
+        msgs = T.messages_json
+        valid = func.json_valid(msgs) == 1
+        # The LAST line only (``$[#-1]``): its role says whether a reply came;
+        # an ``error``/``errorTitle`` key says it failed; ``interrupted`` that it
+        # was cut off. ``json_type`` answers NULL for a key that is not there.
+        last_role = case((valid, func.json_extract(msgs, "$[#-1].role")), else_=None)
+        last_err = case(
+            (valid, func.coalesce(
+                func.json_type(msgs, "$[#-1].error"), func.json_type(msgs, "$[#-1].errorTitle"),
+            )),
+            else_=None,
+        )
+        last_cut = case((valid, func.json_extract(msgs, "$[#-1].interrupted")), else_=None)
+        stmt = (
+            select(T.id, T.title, T.updated_at, T.setup_json, last_role, last_err, last_cut)
+            .where(T.surface == BUILD_SURFACE)
+            .where(T.archived_at.is_(None))  # type: ignore[union-attr]
+            .order_by(T.updated_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
+            .limit(scan)
+        )
+        raw_rows = list(db.exec(stmt))
+    else:
+        # MD-P0-7: callers passing with_state=False (e.g. recent-activity
+        # summaries) do not need per-row state, so skip scanning/parsing the
+        # multi-MB messages_json column entirely in SQL.
+        stmt = (
+            select(T.id, T.title, T.updated_at, T.setup_json)
+            .where(T.surface == BUILD_SURFACE)
+            .where(T.archived_at.is_(None))  # type: ignore[union-attr]
+            .order_by(T.updated_at.desc(), literal_column("rowid").desc())  # type: ignore[attr-defined]
+            .limit(scan)
+        )
+        raw_rows = [(tid, title, updated, setup, None, None, None) for tid, title, updated, setup in db.exec(stmt)]
     out: list[dict[str, Any]] = []
     from ..harness.council_hosts import is_hidden
 
-    for tid, title, updated, setup, role, err, cut in db.exec(stmt):
+    for tid, title, updated, setup, role, err, cut in raw_rows:
         row = SimpleNamespace(setup_json=setup or "")
         if is_hidden(row):
             # Next leaps 23-c: a council's hidden host is never listed.
@@ -281,13 +295,15 @@ def _view(row: dict[str, Any], live: dict[str, bool] | None) -> dict[str, Any]:
     }
 
 
-def read_rows(engine: Any, *, scan: "int | None" = None) -> tuple[list[Any], list[dict[str, Any]]]:
+def read_rows(
+    engine: Any, *, scan: "int | None" = None, with_state: bool = True
+) -> tuple[list[Any], list[dict[str, Any]]]:
     """``(projects, rows)`` — one read of the projects and the newest ``scan``
     rows of each view (:data:`SCAN_MAX`, read at CALL time). BLOCKING."""
     scan = SCAN_MAX if scan is None else int(scan)
     with session_scope(engine) as db:
         projects = _projects(db)
-        rows = _chat_code_rows(db, scan) + _build_code_rows(db, scan)
+        rows = _chat_code_rows(db, scan, with_state=with_state) + _build_code_rows(db, scan)
     return projects, rows
 
 
@@ -312,7 +328,7 @@ def for_project(
     from .locate import best_project
 
     try:
-        projects, rows = read_rows(engine, scan=scan)
+        projects, rows = read_rows(engine, scan=scan, with_state=with_state)
     except Exception:  # noqa: BLE001 — a store that cannot answer: none
         log.debug("could not read the coding sessions", exc_info=True)
         return []

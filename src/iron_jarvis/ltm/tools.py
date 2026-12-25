@@ -299,7 +299,9 @@ class LTMAppendTool(Tool):
         # Undo's "changed since" hash still matches what was written.
         args, left_out = _without_secrets(args)
         try:
-            ref = self.manager.append(args["title"], args["content"], source)
+            ref = await asyncio.to_thread(
+                self.manager.append, args["title"], args["content"], source
+            )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
         return ToolResult(

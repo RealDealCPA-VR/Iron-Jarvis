@@ -564,7 +564,7 @@ class WriteDocumentTool(Tool):
             return out
 
         try:
-            target = safe_path(ctx.workspace, args["path"])
+            target = await asyncio.to_thread(safe_path, ctx.workspace, args["path"])
             from .chart_file import is_chart_file
 
             if is_chart_file(target):
@@ -573,7 +573,14 @@ class WriteDocumentTool(Tool):
             # exactly as ConvertDocumentTool always did (v1.167.0: a 40k-row
             # workbook rendered inline froze the whole daemon for ~2s, the
             # "Daemon offline" class the v1.153.1 hard rule exists to prevent).
-            out = await asyncio.to_thread(_clean_and_write)
+            def _write_and_stat() -> "tuple[Path, str, int, str]":
+                o = _clean_and_write()
+                ws_res = Path(ctx.workspace).resolve()
+                r = str(o.relative_to(ws_res)).replace("\\", "/")
+                sz = o.stat().st_size
+                return o, r, sz, str(target.resolve())
+
+            out, rel, size, _abs = await asyncio.to_thread(_write_and_stat)
         except PermissionError as exc:
             # v1.228.0: the OS refusing the write used to reach the model as
             # "Permission denied: '...\\.<name>.docx.tmp-4711'" — a hidden
@@ -585,8 +592,6 @@ class WriteDocumentTool(Tool):
             return ToolResult(ok=False, error=f"{exc}, so nothing was written")
         except Exception as exc:
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        rel = str(out.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
-        size = out.stat().st_size
         # Self-review QA (v1.134.0): lint the written .docx/.xlsx and SURFACE
         # the findings — no refinement round here, the CALLING agent is the
         # refiner (it has the content and can rewrite); other formats have no
@@ -624,10 +629,6 @@ class WriteDocumentTool(Tool):
 
             text, sheet_data = await asyncio.to_thread(written_summary, out)
             sheet_line = f"\n{text}" if text else ""
-        # Absolute, for the same reason redact_pii reports absolutely: a
-        # workspace-relative name IS a bare filename whenever the output lands
-        # in the workspace root, and the model relays it to the user verbatim.
-        _abs = str(target.resolve())
         # Idea 30-c: the figures this call wrote that the turn read (or worked
         # out) keep their links in the file beside it (never in the file);
         # what it wrote is keyed on the worker too.
@@ -1117,22 +1118,17 @@ class ExtractPdfTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .ocr import is_pdf_file
 
-        path = _resolve_read_path(args["path"], ctx)
-        # POLICY FIRST, then the sniff — fail closed, like every sibling tool
-        # here. ``is_pdf_file`` opens OOXML-suffixed files to read their magic
-        # bytes, so sniffing first read bytes of a policy-DENIED file before the
-        # deny, and answered "not a PDF file" vs the denial reason depending on
-        # what those bytes said (an oracle for "is this denied .xlsx really a
-        # PDF"). The gate must decide before anything touches the file.
-        allowed, reason = fs_read_ok(path)
+        def _gate_and_sniff() -> "tuple[Path, bool, str, bool]":
+            p = _resolve_read_path(args["path"], ctx)
+            ok, why = fs_read_ok(p)
+            if not ok:
+                return p, False, why, False
+            return p, True, "", is_pdf_file(p)
+
+        path, allowed, reason, pdf_ok = await asyncio.to_thread(_gate_and_sniff)
         if not allowed:
             return ToolResult(ok=False, error=reason)
-        # CONTENT, not extension (v1.174.0). The acceptance folder's "ORGANIZED
-        # NUMBERS FOR HOUSES 2025.xlsx" IS a 71 KB PDF — the file this sniff was
-        # written for — and this gate refused it while read_document read it
-        # perfectly. Whether the app can read the user's file must not depend on
-        # which of two interchangeable tools the model happened to name.
-        if not await asyncio.to_thread(is_pdf_file, path):
+        if not pdf_ok:
             return ToolResult(ok=False, error=f"not a PDF file: {args['path']}")
         layout: dict[str, Any] = {}
         try:
@@ -1295,32 +1291,33 @@ class ConvertDocumentTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from ..tools.builtins import keep_before_overwrite, replaced_words
 
-        source = _resolve_read_path(args["source"], ctx)
-        src_suffix = source.suffix.lower()
-        if src_suffix not in SUPPORTED_READ:
-            return ToolResult(
-                ok=False,
-                error=(
-                    f"cannot read {src_suffix or source.name!r} — supported "
+        def _resolve_convert() -> "tuple[Path, str, Path, str, bool] | str":
+            src = _resolve_read_path(args["source"], ctx)
+            s_suf = src.suffix.lower()
+            if s_suf not in SUPPORTED_READ:
+                return (
+                    f"cannot read {s_suf or src.name!r} — supported "
                     f"source formats: {', '.join(sorted(SUPPORTED_READ))}"
-                ),
-            )
-        allowed, reason = fs_read_ok(source)
-        if not allowed:
-            return ToolResult(ok=False, error=reason)
-        try:
-            target = safe_path(ctx.workspace, args["target"])
-        except Exception as exc:
-            return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        tgt_suffix = target.suffix.lower()
-        if tgt_suffix not in SUPPORTED_WRITE:
-            return ToolResult(
-                ok=False,
-                error=(
-                    f"cannot write {tgt_suffix or target.name!r} — supported "
+                )
+            ok, why = fs_read_ok(src)
+            if not ok:
+                return why
+            try:
+                tgt = safe_path(ctx.workspace, args["target"])
+            except Exception as exc:
+                return f"{type(exc).__name__}: {exc}"
+            t_suf = tgt.suffix.lower()
+            if t_suf not in SUPPORTED_WRITE:
+                return (
+                    f"cannot write {t_suf or tgt.name!r} — supported "
                     f"target formats: {', '.join(sorted(SUPPORTED_WRITE))}"
-                ),
-            )
+                )
+            return src, s_suf, tgt, t_suf, tgt.exists()
+
+        resolved = await asyncio.to_thread(_resolve_convert)
+        if isinstance(resolved, str):
+            return ToolResult(ok=False, error=resolved)
+        source, src_suffix, target, tgt_suffix, existed = resolved
         note = ""
         # v1.504.0 (4.5): a file already at the target is KEPT (a copy in the
         # app's trash) before it is written over; if it cannot be, nothing is.
@@ -1329,22 +1326,29 @@ class ConvertDocumentTool(Tool):
             return ToolResult(ok=False, error=refused)
         replaced = replaced_words(kept) if replacing else ""
         try:
-            existed = target.exists()  # created_paths means CREATED, not overwritten
             if src_suffix == ".doc" and tgt_suffix == ".docx":
                 # C-10: Word re-saves its own 1997 format FAITHFULLY — going
                 # through extracted text here would turn a letter into flat
                 # paragraphs, which is exactly the loss this pair fixes.
                 from .legacy import convert_doc_to_docx
 
-                await asyncio.to_thread(convert_doc_to_docx, source, target)
-                size = target.stat().st_size
-                _abs = str(target.resolve())
+                def _convert_doc() -> "tuple[int, str, str]":
+                    convert_doc_to_docx(source, target)
+                    res_t = target.resolve()
+                    ws_res = Path(ctx.workspace).resolve()
+                    return (
+                        target.stat().st_size,
+                        str(res_t),
+                        str(res_t.relative_to(ws_res)).replace("\\", "/"),
+                    )
+
+                size, _abs, rel_doc = await asyncio.to_thread(_convert_doc)
                 return ToolResult(
                     ok=True,
                     output=f"converted {source.name} -> {_abs} ({size} bytes)" + replaced,
                     data={
                         "source": str(source),
-                        "path": str(target.resolve().relative_to(Path(ctx.workspace).resolve())).replace("\\", "/"),
+                        "path": rel_doc,
                         "abs_path": _abs,
                         "bytes": size,
                         **({"replaced_kept": kept} if kept else {}),
@@ -1360,12 +1364,19 @@ class ConvertDocumentTool(Tool):
                 content, note = await _with_ocr(
                     source, content, self._router_resolver, ctx
                 )
-            out = await asyncio.to_thread(write_document, target, content)
+
+            def _write_and_stat() -> "tuple[str, int, str]":
+                o = write_document(target, content)
+                ws_res = Path(ctx.workspace).resolve()
+                return (
+                    str(o.relative_to(ws_res)).replace("\\", "/"),
+                    o.stat().st_size,
+                    str(o.resolve()),
+                )
+
+            rel, size, _abs = await asyncio.to_thread(_write_and_stat)
         except Exception as exc:  # converting real files must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        rel = str(out.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
-        size = out.stat().st_size
-        _abs = str(out.resolve())
         return ToolResult(
             ok=True,
             output=f"converted {source.name} -> {_abs} ({size} bytes)"
@@ -1440,21 +1451,21 @@ class RedactScanTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .redact import ALL_CATEGORIES, scan_document
 
-        source = _resolve_read_path(str(args.get("path", "")), ctx)
-        allowed, reason = fs_read_ok(str(source))
-        if not allowed:
-            return ToolResult(ok=False, error=f"read denied: {reason}")
-        if not source.is_file():
-            # Say WHICH kind of "not a file" (v1.177.0) — a directory, a
-            # non-regular path, or genuinely absent. A flat "not a file" sent
-            # an agent through five spellings of a folder it had listed.
-            from ..tools.builtins import unreadable_reason
+        def _gate_scan() -> "Path | str":
+            s = _resolve_read_path(str(args.get("path", "")), ctx)
+            ok, why = fs_read_ok(str(s))
+            if not ok:
+                return f"read denied: {why}"
+            if not s.is_file():
+                from ..tools.builtins import unreadable_reason
 
-            return ToolResult(
-                ok=False,
-                error=unreadable_reason(source, str(args.get("path")))
-                or f"not a file: {args.get('path')}",
-            )
+                return unreadable_reason(s, str(args.get("path"))) or f"not a file: {args.get('path')}"
+            return s
+
+        gated = await asyncio.to_thread(_gate_scan)
+        if isinstance(gated, str):
+            return ToolResult(ok=False, error=gated)
+        source = gated
         raw_cats = [str(c).strip().lower() for c in (args.get("categories") or [])]
         unknown = [c for c in raw_cats if c and c not in ALL_CATEGORIES]
         if unknown:
@@ -1698,21 +1709,21 @@ class RedactPiiTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .redact import ALL_CATEGORIES, STYLES, redact_file
 
-        source = _resolve_read_path(str(args.get("path", "")), ctx)
-        allowed, reason = fs_read_ok(str(source))
-        if not allowed:
-            return ToolResult(ok=False, error=f"read denied: {reason}")
-        if not source.is_file():
-            # Say WHICH kind of "not a file" (v1.177.0) — a directory, a
-            # non-regular path, or genuinely absent. A flat "not a file" sent
-            # an agent through five spellings of a folder it had listed.
-            from ..tools.builtins import unreadable_reason
+        def _gate_redact() -> "Path | str":
+            s = _resolve_read_path(str(args.get("path", "")), ctx)
+            ok, why = fs_read_ok(str(s))
+            if not ok:
+                return f"read denied: {why}"
+            if not s.is_file():
+                from ..tools.builtins import unreadable_reason
 
-            return ToolResult(
-                ok=False,
-                error=unreadable_reason(source, str(args.get("path")))
-                or f"not a file: {args.get('path')}",
-            )
+                return unreadable_reason(s, str(args.get("path"))) or f"not a file: {args.get('path')}"
+            return s
+
+        gated = await asyncio.to_thread(_gate_redact)
+        if isinstance(gated, str):
+            return ToolResult(ok=False, error=gated)
+        source = gated
         style = str(args.get("style") or "black").strip().lower()
         if style not in STYLES:
             return ToolResult(
@@ -1753,6 +1764,7 @@ class RedactPiiTool(Tool):
         except Exception:  # noqa: BLE001 — an unreadable file falls through to
             scanned = False  # the redactor's own, already-honest error
         if scanned:
+            hint = await asyncio.to_thread(self._known_pii_hint, source)
             return ToolResult(
                 ok=False,
                 error=(
@@ -1760,32 +1772,36 @@ class RedactPiiTool(Tool):
                     "— rewriting the text would neither preserve this document "
                     "nor remove anything from the image, and the copy would "
                     "LOOK redacted while still carrying every value. "
-                    + self._known_pii_hint(source)
+                    + hint
                     + "Use redact_scan to see what a transcription finds, then "
                     "redact the original image (or a text-layer version of it) "
                     "before sharing."
                 ),
             )
         try:
-            target = self._output_target(source, args, ctx)
-            if target.resolve() == source.resolve():
-                return ToolResult(
-                    ok=False,
-                    error="output_path must differ from the source — the original is never overwritten",
+            def _run_redact() -> "tuple[dict[str, int], str, str, str] | str":
+                tgt = self._output_target(source, args, ctx)
+                tgt_res = tgt.resolve()
+                if tgt_res == source.resolve():
+                    return "output_path must differ from the source — the original is never overwritten"
+                tgt.parent.mkdir(parents=True, exist_ok=True)
+                cts, nt = redact_file(
+                    source,
+                    tgt,
+                    style=style,
+                    extra_terms=extra_terms,
+                    categories=categories,
+                    only_terms=only_terms or None,
                 )
-            target.parent.mkdir(parents=True, exist_ok=True)
-            counts, note = await asyncio.to_thread(  # CPU-bound rewrite off the loop
-                redact_file,
-                source,
-                target,
-                style=style,
-                extra_terms=extra_terms,
-                categories=categories,
-                only_terms=only_terms or None,
-            )
+                r = str(tgt.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
+                return cts, nt, r, str(tgt_res)
+
+            redacted = await asyncio.to_thread(_run_redact)
+            if isinstance(redacted, str):
+                return ToolResult(ok=False, error=redacted)
+            counts, note, rel, abs_path = redacted
         except Exception as exc:
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        rel = str(target.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
         total = sum(counts.values())
         summary = (
             ", ".join(f"{cat}: {n}" for cat, n in sorted(counts.items()))
@@ -1794,16 +1810,6 @@ class RedactPiiTool(Tool):
             # whose form could not be read is rebuilt even with nothing found.
             else "no PII found"
         )
-        # REPORT THE ABSOLUTE PATH (v1.153.2). This said `rel` — a
-        # WORKSPACE-relative path — and for a source outside the workspace (an
-        # upload, the common case) the copy lands in the workspace ROOT, so
-        # `rel` was a bare filename. Read back by the model that becomes
-        # "saved as X.redacted.pdf", the user looks next to the original, finds
-        # nothing, and concludes the tool lied about writing a file. It did
-        # write it; it just never said where. The ledger has this exact pair
-        # two seconds apart: redact_pii ok=1 "-> X.redacted.pdf", then
-        # read_document ok=0 "no such file: <uploads>/X.redacted.pdf".
-        abs_path = str(target.resolve())
         return ToolResult(
             ok=True,
             output=(
@@ -2025,7 +2031,7 @@ async def _run_batch_recursive(
         _sweep_recursive, folder, max_files, include_images=ocr_on
     )
     ext_dir = out_dir / "extractions"
-    ext_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(ext_dir.mkdir, parents=True, exist_ok=True)
     processed = 0
     cached = 0
     failed: list[dict[str, str]] = []
@@ -2042,40 +2048,89 @@ async def _run_batch_recursive(
         except Exception:  # noqa: BLE001
             pass
 
-    for i, path in enumerate(files, start=1):
+    def _hash_and_cache(p: Path) -> "tuple[str, str, Path, dict[str, Any] | None]":
         try:
-            rel_name = str(path.resolve().relative_to(root)).replace("\\", "/")
+            rn = str(p.resolve().relative_to(root)).replace("\\", "/")
         except ValueError:
+            rn = p.name
+        sha = _batch._sha256_file(p)
+        rp = ext_dir / f"{_batch.slug_for(p)}.json"
+        return rn, sha, rp, _batch._load_cached(rp, sha)
+
+    def _stat_and_persist(
+        p: Path, rn: str, rp: Path, sha: str, extraction: dict[str, Any]
+    ) -> dict[str, Any]:
+        st = p.stat()
+        rec = {
+            "source": str(p),
+            "name": rn,
+            "mtime": st.st_mtime,
+            "size": st.st_size,
+            "sha256": sha,
+            "extracted_at": datetime.now(timezone.utc).isoformat(),
+            "extraction": extraction,
+        }
+        _batch._persist_record(rp, rec)
+        return rec
+
+    concurrency = _batch._batch_concurrency(router, extract_llm)
+    if concurrency <= 1 or len(files) <= 1:
+        for i, path in enumerate(files, start=1):
             rel_name = path.name
-        try:
-            sha = await asyncio.to_thread(_batch._sha256_file, path)
-            record_path = ext_dir / f"{_batch.slug_for(path)}.json"
-            record = _batch._load_cached(record_path, sha)
-            if record is not None:
-                cached += 1
+            try:
+                rel_name, sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
+                if record is not None:
+                    cached += 1
+                    extractions.append(record)
+                    await _report(i, rel_name, "cached")
+                    continue
+                extraction = await _batch.extract_one(
+                    path, router, instructions, llm=extract_llm, config=config
+                )
+                record = await asyncio.to_thread(
+                    _stat_and_persist, path, rel_name, record_path, sha, extraction
+                )
+                processed += 1
                 extractions.append(record)
-                await _report(i, rel_name, "cached")
-                continue
-            extraction = await _batch.extract_one(
-                path, router, instructions, llm=extract_llm, config=config
-            )
-            st = path.stat()
-            record = {
-                "source": str(path),
-                "name": rel_name,
-                "mtime": st.st_mtime,
-                "size": st.st_size,
-                "sha256": sha,
-                "extracted_at": datetime.now(timezone.utc).isoformat(),
-                "extraction": extraction,
-            }
-            _batch._persist_record(record_path, record)
-            processed += 1
-            extractions.append(record)
-            await _report(i, rel_name, "extracted")
-        except Exception as exc:  # noqa: BLE001
-            failed.append({"file": str(path), "error": f"{type(exc).__name__}: {exc}"})
-            await _report(i, rel_name, "failed")
+                await _report(i, rel_name, "extracted")
+            except Exception as exc:  # noqa: BLE001
+                failed.append({"file": str(path), "error": f"{type(exc).__name__}: {exc}"})
+                await _report(i, rel_name, "failed")
+    else:
+        sem = asyncio.Semaphore(concurrency)
+
+        async def _process_one(i: int, path: Path) -> "tuple[str, dict[str, Any]]":
+            async with sem:
+                rel_name = path.name
+                try:
+                    rel_name, sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
+                    if record is not None:
+                        await _report(i, rel_name, "cached")
+                        return "cached", record
+                    extraction = await _batch.extract_one(
+                        path, router, instructions, llm=extract_llm, config=config
+                    )
+                    record = await asyncio.to_thread(
+                        _stat_and_persist, path, rel_name, record_path, sha, extraction
+                    )
+                    await _report(i, rel_name, "extracted")
+                    return "extracted", record
+                except Exception as exc:  # noqa: BLE001
+                    await _report(i, rel_name, "failed")
+                    return "failed", {"file": str(path), "error": f"{type(exc).__name__}: {exc}"}
+
+        outcomes = await asyncio.gather(
+            *(_process_one(i, path) for i, path in enumerate(files, start=1))
+        )
+        for status, payload in outcomes:
+            if status == "cached":
+                cached += 1
+                extractions.append(payload)
+            elif status == "extracted":
+                processed += 1
+                extractions.append(payload)
+            else:
+                failed.append(payload)
 
     deliverable_paths: list[Path] = []
     synthesis_errors: list[dict[str, str]] = []
@@ -2212,10 +2267,22 @@ class BatchDocumentsTool(Tool):
                 ok=False,
                 error="batch_documents needs a model router and none is wired",
             )
-        folder = _resolve_read_path(str(args.get("folder", "")), ctx)
-        problem = self._folder_problem(folder, args)
-        if problem:
-            return ToolResult(ok=False, error=problem)
+        def _gate_batch() -> "tuple[Path, Path, bool] | str":
+            fld = _resolve_read_path(str(args.get("folder", "")), ctx)
+            prob = self._folder_problem(fld, args)
+            if prob:
+                return prob
+            try:
+                od = safe_path(ctx.workspace, f"batch/{_batch.slug_for(fld)}")
+            except Exception as exc:
+                return f"{type(exc).__name__}: {exc}"
+            rec = True if args.get("recursive") is None else bool(args.get("recursive"))
+            return fld, od, (rec and _has_batch_subfolders(fld))
+
+        gated_batch = await asyncio.to_thread(_gate_batch)
+        if isinstance(gated_batch, str):
+            return ToolResult(ok=False, error=gated_batch)
+        folder, out_dir, use_recursive = gated_batch
         output = str(args.get("output") or "both").strip().lower()
         # 0/omitted falls to the default — the same `or`-default convention as
         # list_folder's `limit` (a 0-document batch is never what was meant).
@@ -2249,14 +2316,6 @@ class BatchDocumentsTool(Tool):
                 pass
 
         try:
-            # Outputs + the extraction cache live INSIDE the session workspace
-            # (writes are always workspace-confined, same as write_document),
-            # keyed by the source folder so a re-run of the same folder RESUMES.
-            out_dir = safe_path(ctx.workspace, f"batch/{_batch.slug_for(folder)}")
-            recursive = True if args.get("recursive") is None else bool(args.get("recursive"))
-            use_recursive = recursive and await asyncio.to_thread(
-                _has_batch_subfolders, folder
-            )
             if use_recursive:
                 result = await _run_batch_recursive(
                     folder,
@@ -2295,6 +2354,7 @@ class BatchDocumentsTool(Tool):
         # created_paths must be absolute (relative entries are dropped by chat).
         abs_deliverables = [str(Path(p).resolve()) for p in result["deliverables"]]
         result["deliverables"] = [_rel(p) for p in result["deliverables"]]
+        result["abs_deliverables"] = abs_deliverables
         parts = [
             f"{result['processed']} extracted",
             f"{result['cached']} cached",
@@ -2306,7 +2366,10 @@ class BatchDocumentsTool(Tool):
         lines = [f"batch over {folder}: " + ", ".join(parts)]
         if not result["processed"] and not result["cached"] and not result["failed"]:
             lines.append("no supported documents found in the folder")
-        lines += [f"deliverable: {p}" for p in result["deliverables"]]
+        lines += [
+            f"deliverable: {rel_p} ({abs_p})"
+            for rel_p, abs_p in zip(result["deliverables"], abs_deliverables)
+        ]
         lines += [
             f"synthesis ({e['output']}) FAILED: {e['error']}"
             for e in result["synthesis_errors"]
