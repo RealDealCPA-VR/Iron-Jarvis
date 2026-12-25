@@ -561,6 +561,7 @@ def redact_pdf(
         #   still checks ValueOnPicture FIRST so it is refused rather than sent
         #   to the rebuild.
         page_ops: dict[int, list[Any]] = {}
+        form_ops_by_page: dict[int, list[list[Any]]] = {}
         invisible_pages: set[int] = set()
         decodable_all = True
         for index, page in enumerate(pdf.pages):
@@ -571,6 +572,14 @@ def redact_pdf(
                 page_ops[index] = ops
                 if _draws_invisible_text(ops):
                     invisible_pages.add(index)
+                for form in _iter_form_xobjects(page):
+                    try:
+                        fops = list(parse_content_stream(form))
+                        form_ops_by_page.setdefault(index, []).append(fops)
+                        if _draws_invisible_text(fops):
+                            invisible_pages.add(index)
+                    except Exception:  # noqa: BLE001
+                        continue
             except Exception:  # noqa: BLE001 — handled in the rewrite loop
                 pass
 
@@ -588,6 +597,14 @@ def redact_pdf(
         on_picture: list[int] = []
         for index in sorted(invisible_pages):
             if _boxes_on_picture(boxes.get(index, []), pictures.get(index)):
+                on_picture.append(index + 1)
+            elif index in pictures and (
+                _invisible_value_hits(page_ops.get(index, []), targets)
+                or any(
+                    _invisible_value_hits(fops, targets)
+                    for fops in form_ops_by_page.get(index, ())
+                )
+            ):
                 on_picture.append(index + 1)
         if on_picture:
             raise ValueOnPicture(on_picture)

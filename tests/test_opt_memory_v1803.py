@@ -13,13 +13,19 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import threading
-import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+
+
+def _bump_mtime(path: Path, delta_s: float = 2.0) -> None:
+    """Deterministically advance *path*'s mtime without sleeping."""
+    st = path.stat()
+    os.utime(path, (st.st_atime + delta_s, st.st_mtime + delta_s))
 
 import pytest
 from sqlalchemy import event, text as sa_text
@@ -55,10 +61,11 @@ def _tool_ctx(tmp_path: Path, engine=None, config=None, session_id="s-opt") -> T
 class _FakeBatchRouter:
     """Router stub satisfying ``batch._complete`` + ``ocr._transcribe``."""
 
-    def __init__(self, payload: dict, *, provider: str = "anthropic", delay: float = 0.0):
+    def __init__(self, payload: dict, *, provider: str = "anthropic", gate_after: int = 0):
         self.payload = payload
         self.provider = provider
-        self.delay = delay
+        self.gate_after = gate_after
+        self._gate: asyncio.Event | None = None
         self.active = 0
         self.max_active = 0
         self.manager = SimpleNamespace(default_provider=provider, active_provider=provider)
@@ -67,8 +74,13 @@ class _FakeBatchRouter:
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         try:
-            if self.delay:
-                await asyncio.sleep(self.delay)
+            if self.gate_after > 1:
+                if self._gate is None:
+                    self._gate = asyncio.Event()
+                if self.active >= self.gate_after:
+                    self._gate.set()
+                else:
+                    await asyncio.wait_for(self._gate.wait(), timeout=2.0)
             # Vision OCR call carries images -> return TRANSCRIPT.
             if messages and getattr(messages[0], "images", None):
                 return SimpleNamespace(
@@ -415,8 +427,8 @@ def test_md_p0_4_markdown_dir_cache_invalidation_and_noise_floor(tmp_path):
     assert emb.doc_calls == after_first
 
     # Modify 1 file -> re-embeds ONLY that 1 file.
-    time.sleep(0.02)
     (d / "tax.md").write_text("Updated quarterly S-corp filing deadline April 15", encoding="utf-8")
+    _bump_mtime(d / "tax.md")
     conn.search("April deadline", k=5)
     assert emb.doc_calls == after_first + 1
 
@@ -442,25 +454,38 @@ def test_md_p0_4_parallel_merge_search_propagates_contextvars_and_order():
     from iron_jarvis.ltm.manager import LongTermMemory
 
     cv: contextvars.ContextVar[str] = contextvars.ContextVar("opt_ltm_cv", default="unset")
+    # All 3 connectors must reach the barrier concurrently; c1 waits until c2
+    # finishes so we also prove deterministic round-robin order independent of
+    # completion order.
+    all_started = threading.Barrier(3, timeout=5.0)
+    second_done = threading.Event()
 
-    class _SlowConn(LTMConnector):
-        def __init__(self, tag: str, delay: float):
+    class _SyncConn(LTMConnector):
+        def __init__(self, tag: str, *, wait_for_second: bool = False, signal_second: bool = False):
             self.name = tag
-            self.delay = delay
+            self.wait_for_second = wait_for_second
+            self.signal_second = signal_second
             self.seen_cv = ""
             self.tid = 0
 
         def search(self, query: str, k: int = 5) -> list[dict]:
             self.seen_cv = cv.get()
             self.tid = threading.get_ident()
-            time.sleep(self.delay)
-            return [{"ref": f"{self.name}-1", "title": self.name, "snippet": f"{self.name} {query}"}]
+            all_started.wait()
+            if self.wait_for_second:
+                assert second_done.wait(timeout=5.0)
+            res = [{"ref": f"{self.name}-1", "title": self.name, "snippet": f"{self.name} {query}"}]
+            if self.signal_second:
+                second_done.set()
+            return res
 
         def append(self, title: str, content: str, tags: list[str] | None = None) -> str:
             return "r"
 
     ltm = LongTermMemory()
-    c1, c2, c3 = _SlowConn("first", 0.08), _SlowConn("second", 0.01), _SlowConn("third", 0.04)
+    c1 = _SyncConn("first", wait_for_second=True)
+    c2 = _SyncConn("second", signal_second=True)
+    c3 = _SyncConn("third")
     ltm.register(c1)
     ltm.register(c2)
     ltm.register(c3)
@@ -487,24 +512,48 @@ def test_md_p0_5_embed_query_single_flight_and_non_persistent(tmp_path):
     eng = make_engine(tmp_path / "emb.db")
     init_db(eng)
 
-    class _SlowBase(MockEmbedder):
+    leader_entered = threading.Event()
+    release_leader = threading.Event()
+
+    class _GatedBase(MockEmbedder):
         def __init__(self):
             super().__init__()
             self.calls = 0
             self._lock = threading.Lock()
 
         def embed(self, text: str) -> list[float]:
-            time.sleep(0.05)
             with self._lock:
                 self.calls += 1
+                is_first = self.calls == 1 and text == "same live query"
+            if is_first:
+                leader_entered.set()
+                assert release_leader.wait(timeout=5.0)
             return super().embed(text)
 
-    base = _SlowBase()
+    base = _GatedBase()
     cached = CachingEmbedder(base, eng)
 
     # 4 concurrent threads query the same string -> single-flight: 1 base call, 0 DB writes.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        vecs = list(pool.map(lambda _: cached.embed_query("same live query"), range(4)))
+        leader_fut = pool.submit(cached.embed_query, "same live query")
+        assert leader_entered.wait(timeout=5.0)
+        with cached._q_lock:
+            inflight = next(iter(cached._q_inflight.values()))
+        waiters_seen = 0
+        waiters_lock = threading.Lock()
+        orig_wait = inflight.event.wait
+
+        def _counting_wait(*a, **kw):
+            nonlocal waiters_seen
+            with waiters_lock:
+                waiters_seen += 1
+                if waiters_seen == 3:
+                    release_leader.set()
+            return orig_wait(*a, **kw)
+
+        inflight.event.wait = _counting_wait  # type: ignore[method-assign]
+        waiter_futs = [pool.submit(cached.embed_query, "same live query") for _ in range(3)]
+        vecs = [leader_fut.result(timeout=5.0)] + [f.result(timeout=5.0) for f in waiter_futs]
     assert base.calls == 1
     assert all(v == vecs[0] for v in vecs)
     with session_scope(eng) as db:
@@ -911,8 +960,8 @@ def test_md_p1_1_filesearch_incremental_semantic_grouped_chunks_and_deadline(tmp
     assert len(embedded_batches) == 2  # a.txt and b.txt
 
     # Modify ONLY b.txt and re-index -> a.txt chunks must be reused (0 re-embeds for a.txt!).
-    time.sleep(0.02)
     fb.write_text("beta updated depreciation schedule 2026\n", encoding="utf-8")
+    _bump_mtime(fb)
     svc.index()
     embedded_batches.clear()
     hits2 = svc.search_semantic("updated depreciation 2026", k=3)
@@ -1207,25 +1256,36 @@ async def test_md_p1_5_ocr_page1_failfast_cloud_concurrency_and_cache_seed(tmp_p
     max_active = 0
 
     class _ConcRouter:
-        def __init__(self, provider: str):
+        def __init__(self, provider: str, *, gate_concurrent: bool):
             self.provider = provider
+            self.gate_concurrent = gate_concurrent
+            self.calls = 0
+            self._gate = asyncio.Event()
             self.manager = None
 
         async def complete(self, **kw):
             nonlocal active, max_active
+            self.calls += 1
+            call_num = self.calls
             active += 1
             max_active = max(max_active, active)
-            await asyncio.sleep(0.05)
-            active -= 1
-            return SimpleNamespace(
-                provider=self.provider,
-                model="vision-m",
-                response=SimpleNamespace(text="page text"),
-            )
+            try:
+                if self.gate_concurrent and call_num >= 2:
+                    if active >= 2:
+                        self._gate.set()
+                    else:
+                        await asyncio.wait_for(self._gate.wait(), timeout=2.0)
+                return SimpleNamespace(
+                    provider=self.provider,
+                    model="vision-m",
+                    response=SimpleNamespace(text="page text"),
+                )
+            finally:
+                active -= 1
 
     res_cloud, fatal_c = await _ocr._transcribe(
         [b"a", b"b", b"c", b"d"],
-        _ConcRouter("openai"),
+        _ConcRouter("openai", gate_concurrent=True),
         route_kwargs={"provider": "openai", "model": "gpt-4o-mini"},
         label_pages=True,
     )
@@ -1234,7 +1294,7 @@ async def test_md_p1_5_ocr_page1_failfast_cloud_concurrency_and_cache_seed(tmp_p
     max_active = 0
     res_local, fatal_l = await _ocr._transcribe(
         [b"a", b"b", b"c"],
-        _ConcRouter("ollama"),
+        _ConcRouter("ollama", gate_concurrent=False),
         route_kwargs={"provider": "ollama", "model": "llava"},
         label_pages=True,
     )
@@ -1342,8 +1402,8 @@ def test_md_p1_7_skills_caching_atomic_repopulate_and_when_to_use(tmp_path, monk
     assert len(s1) == 1 and s1[0].description == "v1" and load_calls == 1
     s2 = native.project_skills(proj)
     assert len(s2) == 1 and load_calls == 1  # cache hit!
-    time.sleep(0.02)
     md.write_text("---\nname: alpha\ndescription: v2 updated\n---\nbody v2\n", encoding="utf-8")
+    _bump_mtime(md)
     s3 = native.project_skills(proj)
     assert len(s3) == 1 and s3[0].description == "v2 updated" and load_calls == 2
 
@@ -1384,28 +1444,32 @@ def test_md_p1_7_skills_caching_atomic_repopulate_and_when_to_use(tmp_path, monk
     assert reg.get("tax-prep") is not None
     assert [s.name for s in reg.search("macrs")] == ["tax-prep"]
 
-    # Concurrent reader during slow repopulate must NEVER observe empty registry!
+    # Concurrent reader during repopulate must NEVER observe empty registry!
     observed_empty = False
-    stop_reader = threading.Event()
+    in_discover = threading.Event()
+    reader_checked = threading.Event()
     orig_disc = SkillRegistry.discover
 
-    def _slow_disc(self, *args, **kw):
-        time.sleep(0.03)
+    def _gated_disc(self, *args, **kw):
+        in_discover.set()
+        assert reader_checked.wait(timeout=5.0)
         return orig_disc(self, *args, **kw)
 
     def _reader():
         nonlocal observed_empty
-        while not stop_reader.is_set():
+        assert in_discover.wait(timeout=5.0)
+        for _ in range(50):
             if reg.get("tax-prep") is None:
                 observed_empty = True
+        reader_checked.set()
 
-    monkeypatch.setattr(SkillRegistry, "discover", _slow_disc)
+    monkeypatch.setattr(SkillRegistry, "discover", _gated_disc)
     t = threading.Thread(target=_reader)
     t.start()
     try:
         reg.repopulate(ij_home)
     finally:
-        stop_reader.set()
+        reader_checked.set()
         t.join()
     assert observed_empty is False
     assert reg._generation > gen0
@@ -1457,8 +1521,8 @@ def test_md_p2_1_fsbrowser_and_deliverables_snapshot(tmp_path, monkeypatch):
     assert detect_calls == 0
 
     # Adding pyproject.toml to plain updates dir mtime -> cache invalidates automatically!
-    time.sleep(0.02)
     (plain / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+    _bump_mtime(plain)
     res3 = browser.list_dir(parent)
     by_name3 = {e["name"]: e for e in res3["entries"]}
     assert by_name3["plain"]["is_project"] == "python"
@@ -1719,7 +1783,7 @@ async def test_md_p2_3e_batch_jsonish_and_cloud_concurrency(tmp_path):
     for name in ("01.txt", "02.txt", "03.txt", "04.txt"):
         (folder / name).write_text(f"Invoice {name}", encoding="utf-8")
 
-    router = _FakeBatchRouter({"summary": "Invoice ok", "facts": ["paid"]}, provider="openai", delay=0.05)
+    router = _FakeBatchRouter({"summary": "Invoice ok", "facts": ["paid"]}, provider="openai", gate_after=2)
     out_dir = tmp_path / "batch_out"
     res = await batch.run_batch(
         folder, out_dir, router, output="docx", config=_cfg(tmp_path)
@@ -1843,3 +1907,285 @@ def test_md_p2_3i_pdf_markdown_reuses_thread_local_markitdown(tmp_path, monkeypa
     out3 = pdf_markdown.document_to_markdown(p)
     assert out1 == out2 == out3 == "# Converted doc.html"
     assert constructed == 1
+
+
+# =============================================================================
+# Review regression proofs (rev-memory #47 items 1..8)
+# =============================================================================
+
+
+def test_rev_fix_1_filesearch_narrowed_roots_blocks_symlink_cache_escape(tmp_path, monkeypatch):
+    """Narrowing roots after caching an in-root link must never leak its cached
+    embeddings via _try_reuse once the link target falls outside the new root."""
+    from iron_jarvis.filesearch.service import FileSearchService
+    from iron_jarvis.memory.embeddings import MockEmbedder
+
+    root = tmp_path / "root"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    secret = root / "secret.txt"
+    secret.write_text("TOP_SECRET_OUTSIDE_SUB_ROOT\n", encoding="utf-8")
+    inside = sub / "inside.txt"
+    inside.write_text("ordinary inside content\n", encoding="utf-8")
+    link = sub / "link.txt"
+
+    # Exercise via a real symlink when OS allows, else simulate untrusted link
+    # entry pointing to `secret` so this test always runs on Windows CI too.
+    real_symlink = False
+    try:
+        link.symlink_to(secret)
+        real_symlink = True
+    except (OSError, NotImplementedError):
+        link.write_text("TOP_SECRET_OUTSIDE_SUB_ROOT\n", encoding="utf-8")
+
+    active_roots = [root]
+    svc = FileSearchService(lambda: list(active_roots), embedder=MockEmbedder())
+    # Warm semantic cache under [root] where link.txt is inside [root].
+    hits_wide = svc.search_semantic("TOP_SECRET_OUTSIDE_SUB_ROOT", k=5)
+    assert any(Path(h["path"]).name == "link.txt" for h in hits_wide)
+
+    # Narrow roots to [sub]; link.txt now resolves outside [sub]!
+    active_roots[:] = [sub]
+    if not real_symlink:
+        orig_iter = svc._iter_entries_with_root
+        orig_resolve = svc._resolve_under_roots
+
+        def _fake_iter(roots=None, max_walk=None):
+            for r, p, tr, st in orig_iter(roots, max_walk):
+                if p.name == "link.txt":
+                    yield r, p, False, st
+                else:
+                    yield r, p, tr, st
+
+        def _fake_resolve(path, roots=None):
+            if Path(path).name == "link.txt":
+                return None  # target is outside narrowed root `sub`
+            return orig_resolve(path, roots)
+
+        monkeypatch.setattr(svc, "_iter_entries_with_root", _fake_iter)
+        monkeypatch.setattr(svc, "_resolve_under_roots", _fake_resolve)
+
+    hits_narrow = svc.search_semantic("TOP_SECRET_OUTSIDE_SUB_ROOT", k=5)
+    assert all(Path(h["path"]).name != "link.txt" for h in hits_narrow)
+
+
+def test_rev_fix_2_retriever_invalidates_across_engine_dispose_and_nullpool(tmp_path):
+    """External SQL writes must remain visible even when connections are closed
+    and CPython reuses ``id(driver)`` across NullPool / engine.dispose()."""
+    import sqlite3
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+    from iron_jarvis.memory.embeddings import MockEmbedder
+    from iron_jarvis.memory.layers import MemoryLayers
+
+    db_file = tmp_path / "nullpool.db"
+    eng = create_engine(
+        f"sqlite:///{db_file.as_posix()}",
+        connect_args={"check_same_thread": False},
+        poolclass=NullPool,
+    )
+    init_db(eng)
+    emb = MockEmbedder()
+    mem = MemoryLayers(eng, emb)
+    mem.write("user", "base", "initial baseline entry")
+
+    for i in range(10):
+        # Warm cache on a fresh NullPool connection.
+        mem.search("baseline", k=3)
+        # External write via separate raw sqlite3 connection + dispose.
+        token_word = f"externalmarker{i}xyz"
+        con = sqlite3.connect(str(db_file))
+        try:
+            con.execute(
+                "INSERT INTO memoryrecord (id, layer, scope_id, key, text, embedding_json, created_at) "
+                "VALUES (?, 'user', NULL, ?, ?, ?, datetime('now'))",
+                (f"ext_{i}", f"k_ext_{i}", token_word, json.dumps(emb.embed(token_word))),
+            )
+            con.commit()
+        finally:
+            con.close()
+        eng.dispose()
+        found = mem.search(token_word, k=5)
+        assert any(rec.key == f"k_ext_{i}" for rec, _ in found), (
+            f"stale cache hit masked external write on iteration {i}"
+        )
+
+
+async def test_rev_fix_3_ocr_serial_loop_preserves_page2_exception():
+    """When page 1 returns empty text and page 2 raises a real error/refusal in
+    the serial OCR loop, _transcribe must preserve the real exception note."""
+    from iron_jarvis.documents import ocr as _ocr
+    from iron_jarvis.providers.egress import LocalOnlyRefused
+
+    class _EmptyThenRefusedRouter:
+        manager = None
+
+        def __init__(self):
+            self.n = 0
+
+        async def complete(self, **kw):
+            self.n += 1
+            if self.n == 1:
+                return SimpleNamespace(
+                    provider="ollama",
+                    model="llava",
+                    response=SimpleNamespace(text="   "),
+                )
+            raise LocalOnlyRefused("openai")
+
+    pages, fatal = await _ocr._transcribe(
+        [b"p1", b"p2"],
+        _EmptyThenRefusedRouter(),
+        route_kwargs={"provider": "ollama", "model": "llava"},
+        label_pages=True,
+    )
+    assert pages == []
+    assert "local only" in fatal.lower() and "vision call failed" not in fatal.lower()
+
+
+def test_rev_fix_4_filesearch_content_deadline_triggers_under_32_files(tmp_path):
+    """search_content must check deadline_s even when fewer than 32 files exist."""
+    from iron_jarvis.filesearch.service import FileSearchService, SearchNotes
+
+    small = tmp_path / "small"
+    small.mkdir()
+    for i in range(5):
+        (small / f"doc_{i}.txt").write_text(f"sample line {i}\n", encoding="utf-8")
+    svc = FileSearchService([small])
+    notes = SearchNotes()
+    svc.search_content("NO_SUCH_PATTERN_XYZ", notes=notes, deadline_s=0.0)
+    assert notes.timed_out is True
+
+
+def test_rev_fix_5_markdown_dir_matrix_cache_keyed_on_mtime_and_size(tmp_path):
+    """_matrix_cache must include (path, mtime_ns, size) so an in-place edit
+    can never be masked by a stale matrix cached under paths alone."""
+    from iron_jarvis.ltm.base import MarkdownDirConnector
+    from iron_jarvis.memory.embeddings import MockEmbedder
+
+    d = tmp_path / "vault"
+    d.mkdir()
+    note = d / "a.md"
+    note.write_text("alpha topic one", encoding="utf-8")
+
+    conn = MarkdownDirConnector(d, embedder=MockEmbedder())
+    conn.search("alpha", k=3)
+    assert conn._matrix_cache is not None
+    sig1 = conn._matrix_cache[2]
+    assert len(sig1) == 1 and len(sig1[0]) == 3  # (path, mtime_ns, size)
+
+    # Mutate in place with new mtime + content -> cache signature must differ.
+    note.write_text("beta completely different topic", encoding="utf-8")
+    _bump_mtime(note)
+    hits = conn.search("beta different", k=3)
+    assert hits and conn._matrix_cache[2] != sig1
+
+
+def test_rev_fix_7_caching_embedder_inflight_scoped_by_local_only(tmp_path):
+    """A LOCAL_ONLY=True refusal must never poison a concurrent LOCAL_ONLY=False
+    caller asking for the same query text via CachingEmbedder.embed_query."""
+    from iron_jarvis.memory.embeddings import CachingEmbedder, EmbedderError, MockEmbedder
+    from iron_jarvis.providers import egress
+
+    eng = make_engine(tmp_path / "egress_sf.db")
+    init_db(eng)
+
+    local_entered = threading.Event()
+    release_local = threading.Event()
+    public_done = threading.Event()
+
+    class _EgressAwareEmbedder(MockEmbedder):
+        model = "remote-embed"
+
+        def embed(self, text: str) -> list[float]:
+            if egress.current_scope().on:
+                local_entered.set()
+                assert release_local.wait(timeout=5.0)
+                raise EmbedderError("local only refusal")
+            vec = super().embed(text)
+            public_done.set()
+            return vec
+
+    cached = CachingEmbedder(_EgressAwareEmbedder(), eng)
+
+    def _run_local():
+        tok = egress.LOCAL_ONLY.set(egress.LocalOnlyScope(on=True))
+        try:
+            return cached.embed_query("shared question")
+        finally:
+            egress.LOCAL_ONLY.reset(tok)
+
+    def _run_public():
+        tok = egress.LOCAL_ONLY.set(egress.LocalOnlyScope(on=False))
+        try:
+            return cached.embed_query("shared question")
+        finally:
+            egress.LOCAL_ONLY.reset(tok)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_local = pool.submit(_run_local)
+        assert local_entered.wait(timeout=5.0)
+        f_public = pool.submit(_run_public)
+        # Public caller MUST NOT wait on the LOCAL_ONLY leader and MUST succeed!
+        assert public_done.wait(timeout=5.0)
+        pub_vec = f_public.result(timeout=5.0)
+        release_local.set()
+        with pytest.raises(EmbedderError):
+            f_local.result(timeout=5.0)
+
+    assert len(pub_vec) > 0
+
+
+def test_rev_fix_8_pdf_redact_xobject_invisible_text_keeps_value_on_picture_precedence(tmp_path):
+    """A searchable scan with CID fonts and invisible text (3 Tr) inside a
+    /Form XObject over an image must raise ValueOnPicture ahead of UnsupportedPdf."""
+    import pikepdf
+    from PIL import Image
+    from iron_jarvis.documents.pdf_redact import ValueOnPicture, redact_pdf
+
+    pdf = pikepdf.Pdf.new()
+    page = pdf.add_blank_page(page_size=(612, 792))
+
+    # Build a 100x100 RGB image XObject drawn across the whole page.
+    img = Image.new("RGB", (100, 100), (240, 240, 240))
+    im_stream = pdf.make_stream(img.tobytes())
+    im_stream[pikepdf.Name("/Type")] = pikepdf.Name("/XObject")
+    im_stream[pikepdf.Name("/Subtype")] = pikepdf.Name("/Image")
+    im_stream[pikepdf.Name("/Width")] = 100
+    im_stream[pikepdf.Name("/Height")] = 100
+    im_stream[pikepdf.Name("/ColorSpace")] = pikepdf.Name("/DeviceRGB")
+    im_stream[pikepdf.Name("/BitsPerComponent")] = 8
+
+    # Undecodable CID/Type0 font on page + standard font inside Form XObject
+    # drawing invisible OCR text (3 Tr) right over the image.
+    cid_font = pikepdf.Dictionary(
+        Type=pikepdf.Name("/Font"),
+        Subtype=pikepdf.Name("/Type0"),
+        BaseFont=pikepdf.Name("/SubsetCID"),
+        Encoding=pikepdf.Name("/Identity-H"),
+    )
+    std_font = pikepdf.Dictionary(
+        Type=pikepdf.Name("/Font"),
+        Subtype=pikepdf.Name("/Type1"),
+        BaseFont=pikepdf.Name("/Helvetica"),
+    )
+    form = pdf.make_stream(b"BT /F2 12 Tf 3 Tr 72 700 Td (123-45-6789) Tj ET")
+    form[pikepdf.Name("/Type")] = pikepdf.Name("/XObject")
+    form[pikepdf.Name("/Subtype")] = pikepdf.Name("/Form")
+    form[pikepdf.Name("/BBox")] = pikepdf.Array([0, 0, 612, 792])
+    form[pikepdf.Name("/Resources")] = pikepdf.Dictionary(Font=pikepdf.Dictionary(F2=std_font))
+
+    page.Resources = pikepdf.Dictionary(
+        Font=pikepdf.Dictionary(F1=cid_font),
+        XObject=pikepdf.Dictionary(
+            Im1=pdf.make_indirect(im_stream),
+            Fm1=pdf.make_indirect(form),
+        ),
+    )
+    page.Contents = pdf.make_stream(b"q 612 0 0 792 0 0 cm /Im1 Do Q q /Fm1 Do Q")
+    src = tmp_path / "scan_xobj.pdf"
+    pdf.save(str(src))
+    pdf.close()
+
+    with pytest.raises(ValueOnPicture):
+        redact_pdf(src, tmp_path / "scan_xobj_out.pdf", values=["123-45-6789"])

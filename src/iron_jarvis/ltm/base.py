@@ -193,8 +193,8 @@ class MarkdownDirConnector(LTMConnector):
         self._doc_cache: dict[str, tuple[int, int, str, str, str, str]] = {}
         # (path_str, model) -> (mtime_ns, size, unit_f32_vec)
         self._vec_cache: dict[tuple[str, str], tuple[int, int, np.ndarray]] = {}
-        # (model, dim, paths_tuple, matrix_f32)
-        self._matrix_cache: tuple[str, int, tuple[str, ...], np.ndarray] | None = None
+        # (model, dim, docs_sig=(path, mtime_ns, size)..., matrix_f32)
+        self._matrix_cache: tuple[str, int, tuple[tuple[str, int, int], ...], np.ndarray] | None = None
 
     @property
     def missing(self) -> bool:
@@ -333,7 +333,7 @@ class MarkdownDirConnector(LTMConnector):
             return None
         q_unit = qv / qn
         q_dim = int(q_unit.size)
-        paths_tuple = tuple(d[0] for d in docs)
+        docs_sig = tuple((d[0], d[5], d[6]) for d in docs)
 
         with self._cache_lock:
             mc = self._matrix_cache
@@ -341,7 +341,7 @@ class MarkdownDirConnector(LTMConnector):
                 mc is not None
                 and mc[0] == q_model
                 and mc[1] == q_dim
-                and mc[2] == paths_tuple
+                and mc[2] == docs_sig
             ):
                 return (mc[3] @ q_unit).tolist()
             missing: list[tuple[int, str, int, int, str]] = []
@@ -379,7 +379,7 @@ class MarkdownDirConnector(LTMConnector):
         matrix = np.vstack(rows)
         if all(valid_mask):
             with self._cache_lock:
-                self._matrix_cache = (q_model, q_dim, paths_tuple, matrix)
+                self._matrix_cache = (q_model, q_dim, docs_sig, matrix)
         return (matrix @ q_unit).tolist()
 
     # -- LTMConnector -----------------------------------------------------

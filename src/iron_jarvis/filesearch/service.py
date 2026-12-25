@@ -951,7 +951,7 @@ class FileSearchService:
             if use_indexed:
                 for path in indexed_paths:
                     checked += 1
-                    if stop_at is not None and checked % 32 == 0 and time.monotonic() > stop_at:
+                    if stop_at is not None and time.monotonic() > stop_at:
                         if notes is not None:
                             notes.timed_out = True
                         return results
@@ -971,7 +971,7 @@ class FileSearchService:
             else:
                 for root, path, trusted, st in self._iter_entries_with_root(eff_roots, max_walk):
                     checked += 1
-                    if stop_at is not None and checked % 32 == 0 and time.monotonic() > stop_at:
+                    if stop_at is not None and time.monotonic() > stop_at:
                         if notes is not None:
                             notes.timed_out = True
                         return results
@@ -1127,9 +1127,18 @@ class FileSearchService:
                     roots_list, max_walk=DEFAULT_MAX_WALK
                 ):
                     walked += 1
+                    if trusted:
+                        resolved_path: Path | None = path
+                    else:
+                        # Verify untrusted links stay under roots_list BEFORE
+                        # consulting _try_reuse so narrowing roots cannot leak
+                        # cached embeddings for an escaping symlink.
+                        resolved_path = self._resolve_under_roots(path, roots_list)
+                        if resolved_path is None:
+                            continue
                     if st is None:
                         try:
-                            st = path.stat()
+                            st = resolved_path.stat()
                         except OSError:
                             st = None
                     if len(refs) < MAX_SEMANTIC_CHUNKS and _try_reuse(path, st):
@@ -1138,7 +1147,7 @@ class FileSearchService:
                     text = self._read_text(
                         path,
                         roots_list,
-                        _trusted_resolved=path if trusted else None,
+                        _trusted_resolved=resolved_path,
                         _stat=st,
                     )
                     if text is None:
@@ -1157,13 +1166,21 @@ class FileSearchService:
                     if len(refs) >= MAX_SEMANTIC_CHUNKS:
                         not_indexed = len(self._indexed) - n
                         break
+                    resolved_path = self._resolve_under_roots(path, roots_list)
+                    if resolved_path is None:
+                        continue
                     try:
-                        st = path.stat()
+                        st = resolved_path.stat()
                     except OSError:
                         st = None
                     if _try_reuse(path, st):
                         continue
-                    text = self._read_text(path, roots_list, _stat=st)
+                    text = self._read_text(
+                        path,
+                        roots_list,
+                        _trusted_resolved=resolved_path,
+                        _stat=st,
+                    )
                     if not text:
                         continue
                     _embed_file(path, text, st)

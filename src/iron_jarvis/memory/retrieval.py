@@ -181,6 +181,16 @@ class Retriever(ABC):
 
 #: Maximum cached pre-normalized vector matrices per retriever instance.
 _MATRIX_CACHE_MAX = 16
+#: Monotonic retriever instance counter (pure int, zero object refs).
+_RETRIEVER_SEQ_LOCK = threading.Lock()
+_RETRIEVER_SEQ = 0
+
+
+def _next_retriever_id() -> int:
+    global _RETRIEVER_SEQ
+    with _RETRIEVER_SEQ_LOCK:
+        _RETRIEVER_SEQ += 1
+        return _RETRIEVER_SEQ
 
 
 class SqliteVectorRetriever(Retriever):
@@ -191,6 +201,8 @@ class SqliteVectorRetriever(Retriever):
         self.embedder = embedder
         self._cache_lock = threading.Lock()
         self._write_epoch = 0
+        self._conn_seq = 0
+        self._conn_info_key = f"_ij_vec_cid_{_next_retriever_id()}"
         # (layer, scope_id, q_model, q_dim) ->
         #   (fast_token, sig, total_rows, keep, normed_f32_or_None, orphans)
         self._matrix_cache: OrderedDict[
@@ -211,8 +223,10 @@ class SqliteVectorRetriever(Retriever):
             self._matrix_cache.clear()
 
     def _db_fast_token(self, db: Any) -> tuple[int, int, int, int] | None:
-        """O(1) SQLite change stamp combining instance write-epoch, connection
-        identity, ``sqlite3.Connection.total_changes``, and ``PRAGMA data_version``.
+        """O(1) SQLite change stamp combining instance write-epoch, monotonic
+        per-connection tag in ``sa_conn.connection.info`` (immune to recycled
+        ``id(driver)`` across ``NullPool``/``engine.dispose()``),
+        ``sqlite3.Connection.total_changes``, and ``PRAGMA data_version``.
         Catches writes from this instance, direct SQL on the same connection
         (including `:memory:`), AND cross-connection/cross-process writes with
         zero table scans or blob reads."""
@@ -223,9 +237,18 @@ class SqliteVectorRetriever(Retriever):
             total_changes = getattr(driver, "total_changes", None)
             if total_changes is None:
                 return None
+            info = getattr(raw, "info", None)
+            if not isinstance(info, dict):
+                return None
+            cid = info.get(self._conn_info_key)
+            if cid is None:
+                with self._cache_lock:
+                    self._conn_seq += 1
+                    cid = self._conn_seq
+                info[self._conn_info_key] = cid
             dv_row = sa_conn.exec_driver_sql("PRAGMA data_version").first()
             dv = int(dv_row[0]) if dv_row is not None else 0
-            return (self._write_epoch, id(driver), int(total_changes), dv)
+            return (self._write_epoch, int(cid), int(total_changes), dv)
         except Exception:  # noqa: BLE001
             return None
 

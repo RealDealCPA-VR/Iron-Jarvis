@@ -532,7 +532,9 @@ class CachingEmbedder:
         self.store = EmbeddingStore(engine)
         self._q_lock = threading.Lock()
         self._q_cache: OrderedDict[tuple[str, str], tuple[float, ...]] = OrderedDict()
-        self._q_inflight: dict[tuple[str, str], _InFlightQuery] = {}
+        # In-flight coalescing is scoped by (model, text, local_only_on) so a
+        # LOCAL_ONLY refusal never poisons a concurrent non-local caller.
+        self._q_inflight: dict[tuple[str, str, bool], _InFlightQuery] = {}
 
     def _base_now(self) -> Embedder:
         current = getattr(self.base, "current", None)
@@ -603,11 +605,14 @@ class CachingEmbedder:
         asking for the same ``(model, text)`` coalesce onto ONE embedder call."""
         base = self._base_now()
         model = self._model or str(getattr(base, "model", "mock") or "mock")
-        # Include local-only egress state in the cache key so a non-private
-        # remote embedder that cached a vector in a normal turn cannot be
-        # bypassed if a local-only turn checks egress (wait: a cached vector
-        # never leaves the PC, which matches CachingEmbedder's contract).
+        from ..providers import egress as _egress
+
+        try:
+            local_only_on = bool(_egress.current_scope().on)
+        except Exception:  # noqa: BLE001
+            local_only_on = False
         key = (model, text)
+        inflight_key = (model, text, local_only_on)
         waiter: _InFlightQuery | None = None
         leader: _InFlightQuery | None = None
         with self._q_lock:
@@ -615,10 +620,10 @@ class CachingEmbedder:
             if hit is not None:
                 self._q_cache.move_to_end(key)
                 return list(hit), model
-            waiter = self._q_inflight.get(key)
+            waiter = self._q_inflight.get(inflight_key)
             if waiter is None:
                 leader = _InFlightQuery()
-                self._q_inflight[key] = leader
+                self._q_inflight[inflight_key] = leader
         if waiter is not None:
             waiter.event.wait()
             if waiter.error is not None:
@@ -634,13 +639,13 @@ class CachingEmbedder:
                 self._q_cache.move_to_end(key)
                 while len(self._q_cache) > _QUERY_LRU_MAX:
                     self._q_cache.popitem(last=False)
-                self._q_inflight.pop(key, None)
+                self._q_inflight.pop(inflight_key, None)
             leader.event.set()
             return vec, model
         except BaseException as exc:
             leader.error = exc
             with self._q_lock:
-                self._q_inflight.pop(key, None)
+                self._q_inflight.pop(inflight_key, None)
             leader.event.set()
             raise
 

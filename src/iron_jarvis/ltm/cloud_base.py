@@ -34,14 +34,19 @@ skipped — never fatal — and every downloaded temp file is cleaned up.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from ..documents.readers import extract_text
 from .base import LTMConnector, MarkdownDirConnector, _cosine, _snippet, slugify
+
+#: Synchronizes lazy cache initialization only for subclasses that skipped ``super().__init__``.
+_INIT_CACHE_LOCK = threading.Lock()
 
 #: Default chunk sizing — ~40 lines or ~1500 chars, whichever comes first.
 DEFAULT_CHUNK_LINES = 40
@@ -148,6 +153,8 @@ class CloudDriveConnector(LTMConnector):
         self.embedder = embedder
         self.chunk_lines = int(chunk_lines or DEFAULT_CHUNK_LINES)
         self.chunk_chars = int(chunk_chars or DEFAULT_CHUNK_CHARS)
+        self._file_cache_lock = threading.Lock()
+        self._file_cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
 
     # -- HTTP + auth ------------------------------------------------------
     def _client(self) -> Any:
@@ -190,14 +197,14 @@ class CloudDriveConnector(LTMConnector):
         q_emb: list[float] | None,
     ) -> list[tuple[float, dict[str, Any]]]:
         import contextvars
-        import threading
         import time
-        from collections import OrderedDict
         from concurrent.futures import ThreadPoolExecutor
 
         if not hasattr(self, "_file_cache_lock"):
-            self._file_cache_lock = threading.Lock()
-            self._file_cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
+            with _INIT_CACHE_LOCK:
+                if not hasattr(self, "_file_cache_lock"):
+                    self._file_cache_lock = threading.Lock()
+                    self._file_cache = OrderedDict()
 
         def _version_key(meta: dict[str, Any]) -> tuple[str, str]:
             fid = str(meta.get("id") or meta.get("ref") or meta.get("name") or "")

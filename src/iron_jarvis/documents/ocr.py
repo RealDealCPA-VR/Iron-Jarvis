@@ -823,10 +823,10 @@ async def _transcribe(
                     task_class="ocr",
                     **route_kwargs,
                 )
-            except Exception:  # noqa: BLE001 — keep what already succeeded
+            except Exception as exc:  # noqa: BLE001 — keep what already succeeded
                 if pages:
                     break
-                return [], _first_error_note(Exception("vision call failed"))
+                return [], _first_error_note(exc)
             if getattr(route, "provider", "") == "mock":
                 return [], _MOCK_NOTE
             text = (route.response.text or "").strip()
