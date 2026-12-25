@@ -50,11 +50,20 @@ export interface TeamMemberView {
   state: MemberState;
 }
 
+/** Execution coordination mode for a coding-session team (v1.805.0). */
+export type TeamMode = "standard" | "swarm";
+
+/** Plain-English mode descriptions (VOCABULARY.md-clean). */
+export const TEAM_MODE_STANDARD_HINT = "Standard: the lead hands out pieces one at a time and checks each report.";
+export const TEAM_MODE_SWARM_HINT =
+  "Swarm: workers share a board, work in parallel where your models allow, and review each other.";
+
 /** The session's team (the view's `team`, present only while one is set). */
 export interface SessionTeam {
   lead: { provider: string; model: string; label: string } | null;
   workers: TeamMemberView[];
   reviewer: TeamMemberView | null;
+  mode?: TeamMode;
 }
 
 /** A team by its members' names: what PATCH, the folder's default and the
@@ -62,6 +71,12 @@ export interface SessionTeam {
 export interface TeamNames {
   workers: string[];
   reviewer: string;
+  mode?: TeamMode;
+}
+
+/** Normalized team mode (defaults to `"standard"` when absent or unrecognized). */
+export function teamMode(team: TeamNames | SessionTeam | { mode?: TeamMode } | null | undefined): TeamMode {
+  return team?.mode === "swarm" ? "swarm" : "standard";
 }
 
 /** A team turn's record (the reply line's `team`). */
@@ -109,17 +124,19 @@ export function decodeSessionTeam(raw: unknown): SessionTeam | null {
   if (!workers.length) return null;
   const lead = rec(r.lead);
   const reviewer = decodeMember(r.reviewer);
+  const mode = str(r.mode, 32).toLowerCase() === "swarm" ? ("swarm" as const) : undefined;
   return {
     lead: lead
       ? { provider: str(lead.provider, 120), model: str(lead.model, 300), label: str(lead.label, 120) }
       : null,
     workers,
     reviewer: reviewer && !workers.some((w) => w.name === reviewer.name) ? reviewer : null,
+    ...(mode ? { mode } : {}),
   };
 }
 
-/** `{workers: [names], reviewer: name | ""}` (the setup key, the folder's
- *  default), or null — junk, or no worker. */
+/** `{workers: [names], reviewer: name | "", mode?: "swarm"}` (the setup key,
+ *  the folder's default), or null — junk, or no worker. */
 export function decodeTeamNames(raw: unknown): TeamNames | null {
   const r = rec(raw);
   if (!r) return null;
@@ -131,19 +148,25 @@ export function decodeTeamNames(raw: unknown): TeamNames | null {
   }
   if (!workers.length) return null;
   const reviewer = str(r.reviewer, 120);
-  return { workers, reviewer: workers.includes(reviewer) ? "" : reviewer };
+  const mode = str(r.mode, 32).toLowerCase() === "swarm" ? ("swarm" as const) : undefined;
+  return { workers, reviewer: workers.includes(reviewer) ? "" : reviewer, ...(mode ? { mode } : {}) };
 }
 
 /** A session team by its members' names. */
 export function teamNamesOf(team: SessionTeam | null): TeamNames | null {
   if (!team || !team.workers.length) return null;
-  return { workers: team.workers.map((w) => w.name), reviewer: team.reviewer?.name ?? "" };
+  return {
+    workers: team.workers.map((w) => w.name),
+    reviewer: team.reviewer?.name ?? "",
+    ...(team.mode === "swarm" ? { mode: "swarm" as const } : {}),
+  };
 }
 
-/** The same team (the workers in any order)? Two "no team"s are the same. */
+/** The same team (the workers in any order, and the same mode)? Two "no team"s are the same. */
 export function sameTeam(a: TeamNames | null, b: TeamNames | null): boolean {
   if (!a || !b) return !a && !b;
   if (a.reviewer !== b.reviewer || a.workers.length !== b.workers.length) return false;
+  if (teamMode(a) !== teamMode(b)) return false;
   return a.workers.every((w) => b.workers.includes(w));
 }
 
@@ -336,10 +359,17 @@ export async function memberFromModel(
   };
 }
 
-/** The body PATCH /build/sessions/{id} takes: null = work alone. */
+/** The body PATCH /build/sessions/{id} takes: null = work alone.
+ *  Omits `mode` when `"standard"` so legacy payloads and pins stay identical. */
 export function teamPatch(names: TeamNames | null): { team: TeamNames | null } {
   if (!names || !names.workers.length) return { team: null };
-  return { team: { workers: names.workers.slice(0, MAX_WORKERS), reviewer: names.reviewer || "" } };
+  return {
+    team: {
+      workers: names.workers.slice(0, MAX_WORKERS),
+      reviewer: names.reviewer || "",
+      ...(names.mode === "swarm" ? { mode: "swarm" as const } : {}),
+    },
+  };
 }
 
 export function folderTeamPath(folder: string): string {

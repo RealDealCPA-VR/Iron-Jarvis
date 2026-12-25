@@ -61,6 +61,8 @@ import {
   REVIEWER_DUTY,
   REVIEWER_WORDS,
   TEAM_LEAD_WORDS,
+  TEAM_MODE_STANDARD_HINT,
+  TEAM_MODE_SWARM_HINT,
   WORKERS_WORDS,
   WORKER_DUTY,
   decodeReplyTeam,
@@ -75,10 +77,12 @@ import {
   teamChipWords,
   teamCount,
   teamLineWords,
+  teamMode,
   teamNamesOf,
   teamPatch,
   type SessionTeam,
   type TeamMemberView,
+  type TeamMode,
   type TeamNames,
 } from "@/lib/sessionTeam";
 import type { CatalogRow } from "@/lib/answeredModel";
@@ -218,11 +222,17 @@ export function TeamControl({
     };
   }, [folder]);
 
+  const fromTeam = teamNamesOf(team);
   const current: TeamNames | null = draft
     ? draft.team === undefined
       ? folderTeam
       : draft.team
-    : (teamNamesOf(team) ?? teamSetup ?? null);
+    : fromTeam
+      ? fromTeam.mode === "swarm" || teamSetup?.mode === "swarm"
+        ? { ...fromTeam, mode: "swarm" }
+        : fromTeam
+      : (teamSetup ?? null);
+  const mode: TeamMode = teamMode(current);
   const { workers, reviewer } = membersOf(draft ? null : team, draft || !team ? current : null, draft ? known : {});
   const count = teamCount(current);
   const words = teamChipWords(count);
@@ -424,10 +434,11 @@ export function TeamControl({
         setError(`${label} is already the reviewer.`);
         return;
       }
+      const modePart = names.mode === "swarm" ? { mode: "swarm" as const } : {};
       const next: TeamNames =
         part === "worker"
-          ? { workers: [...names.workers, made.name].slice(0, MAX_WORKERS), reviewer: names.reviewer }
-          : { workers: names.workers, reviewer: made.name };
+          ? { workers: [...names.workers, made.name].slice(0, MAX_WORKERS), reviewer: names.reviewer, ...modePart }
+          : { workers: names.workers, reviewer: made.name, ...modePart };
       await save(next);
       setPicking(null);
       refocus(part);
@@ -438,16 +449,28 @@ export function TeamControl({
       const names = current;
       if (!names) return;
       const left = names.workers.filter((w) => w !== name);
+      const modePart = names.mode === "swarm" ? { mode: "swarm" as const } : {};
       // No worker left: the session works alone (a reviewer checks workers).
-      await save(left.length ? { workers: left, reviewer: names.reviewer } : null);
+      await save(left.length ? { workers: left, reviewer: names.reviewer, ...modePart } : null);
       refocus("worker");
     });
 
   const removeReviewer = () =>
     run(async () => {
       if (!current) return;
-      await save({ workers: current.workers, reviewer: "" });
+      const modePart = current.mode === "swarm" ? { mode: "swarm" as const } : {};
+      await save({ workers: current.workers, reviewer: "", ...modePart });
       refocus("reviewer");
+    });
+
+  const setTeamMode = (nextMode: TeamMode) =>
+    run(async () => {
+      if (!current || teamMode(current) === nextMode) return;
+      await save(
+        nextMode === "swarm"
+          ? { workers: current.workers, reviewer: current.reviewer, mode: "swarm" }
+          : { workers: current.workers, reviewer: current.reviewer },
+      );
     });
 
   const noTeam = () =>
@@ -629,6 +652,51 @@ export function TeamControl({
           ) : null}
         </section>
 
+        {workers.length > 0 ? (
+          <section data-testid="harness-team-mode" className="border-t border-white/[0.06] pt-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[12px] font-medium text-zinc-300">Mode</p>
+              <div
+                role="group"
+                aria-label="Team coordination mode"
+                className="inline-flex rounded-lg border border-white/10 bg-ink-950/60 p-0.5"
+              >
+                <button
+                  type="button"
+                  data-testid="team-mode-standard"
+                  aria-pressed={mode === "standard"}
+                  disabled={busy || disabled}
+                  onClick={() => void setTeamMode("standard")}
+                  className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                    mode === "standard"
+                      ? "bg-white/[0.12] text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Standard
+                </button>
+                <button
+                  type="button"
+                  data-testid="team-mode-swarm"
+                  aria-pressed={mode === "swarm"}
+                  disabled={busy || disabled}
+                  onClick={() => void setTeamMode("swarm")}
+                  className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                    mode === "swarm"
+                      ? "bg-accent/20 text-accent-soft"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Swarm
+                </button>
+              </div>
+            </div>
+            <p data-testid="harness-team-mode-hint" className="mt-1 text-[11px] leading-4 text-zinc-500">
+              {mode === "swarm" ? TEAM_MODE_SWARM_HINT : TEAM_MODE_STANDARD_HINT}
+            </p>
+          </section>
+        ) : null}
+
         {error ? (
           <p data-testid="harness-team-error" role="alert" className="text-[12px] leading-5 text-tone-warn">
             {error}
@@ -672,6 +740,7 @@ export function TeamControl({
         type="button"
         data-testid="harness-team"
         data-count={count}
+        data-mode={count > 0 ? mode : undefined}
         aria-expanded={open}
         aria-haspopup="true"
         aria-label={words}
