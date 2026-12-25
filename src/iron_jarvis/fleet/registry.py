@@ -18,6 +18,7 @@ exist in the registry for observability only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -27,7 +28,13 @@ from typing import Any, Callable
 from ..core.config import persist_config_values
 from ..core.logging import get_logger
 from .adapter import FleetAdapter, adapter_for  # noqa: F401 — FleetAdapter re-exported
-from .models import NODE_PROTOCOLS, FleetNode
+from .models import (
+    MAX_STREAMS_MAX,
+    MAX_STREAMS_MIN,
+    NODE_PROTOCOLS,
+    FleetNode,
+    NodeSnapshot,
+)
 from .probes import normalize_root
 from .upstreams import NOT_A_PROXY, PLACE_CLOUD, UNREAD, RouteTable
 
@@ -95,6 +102,162 @@ def _check_protocol(value: object) -> None:
     """Refuse a protocol this build cannot speak (v1.329.0), in one sentence."""
     if value not in NODE_PROTOCOLS:
         raise ValueError("protocol must be openai or anthropic")
+
+
+#: Safe default stream concurrency when neither config nor server probes state a cap.
+DEFAULT_LOCAL_MAX_STREAMS = 1
+DEFAULT_CLOUD_MAX_STREAMS = 4
+
+#: Bounds on ``FleetNode.model_streams`` to keep config.toml bounded and safe.
+MAX_MODEL_STREAMS_ENTRIES = 64
+MAX_MODEL_STREAM_KEY_LEN = 200
+
+#: Live backpressure thresholds on Prometheus/telemetry gauges.
+KV_PRESSURE_HIGH = 0.85
+KV_PRESSURE_CRITICAL = 0.95
+
+
+def validate_max_streams(value: Any) -> int | None:
+    """Validate optional ``max_streams`` (``None`` or whole number in ``1..128``).
+    Rejects booleans, floats, strings, and out-of-range values with a plain
+    sentence."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"Max parallel streams must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+        )
+    if not (MAX_STREAMS_MIN <= value <= MAX_STREAMS_MAX):
+        raise ValueError(
+            f"Max parallel streams must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+        )
+    return int(value)
+
+
+def validate_model_streams(value: Any) -> dict[str, int]:
+    """Validate optional per-model stream concurrency overrides
+    (``dict[str, int]`` with values in ``1..128``, bounded count & key length,
+    no control characters)."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"Per-model stream limits must be a mapping of model names to whole numbers from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+        )
+    if len(value) > MAX_MODEL_STREAMS_ENTRIES:
+        raise ValueError(
+            f"Per-model stream limits may include at most {MAX_MODEL_STREAMS_ENTRIES} models per server."
+        )
+    cleaned: dict[str, int] = {}
+    for raw_key, raw_val in value.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError("Each per-model stream limit needs a non-empty model name.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_key):
+            raise ValueError("Per-model stream model names cannot contain control characters.")
+        key = raw_key.strip()
+        if len(key) > MAX_MODEL_STREAM_KEY_LEN:
+            raise ValueError(
+                f"Per-model stream model names must be at most {MAX_MODEL_STREAM_KEY_LEN} characters."
+            )
+        safe_name = " ".join(key.split())[:60]
+        if isinstance(raw_val, bool) or not isinstance(raw_val, int):
+            raise ValueError(
+                f"Per-model stream limit for {safe_name} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+            )
+        if not (MAX_STREAMS_MIN <= raw_val <= MAX_STREAMS_MAX):
+            raise ValueError(
+                f"Per-model stream limit for {safe_name} must be a whole number from {MAX_STREAMS_MIN} to {MAX_STREAMS_MAX}."
+            )
+        cleaned[key] = int(raw_val)
+    return cleaned
+
+
+def _valid_cap(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if MAX_STREAMS_MIN <= value <= MAX_STREAMS_MAX:
+        return int(value)
+    return None
+
+
+def effective_max_streams(
+    node: FleetNode | None,
+    model: str = "",
+    snapshot: NodeSnapshot | None = None,
+    *,
+    is_local: bool = True,
+) -> tuple[int, str]:
+    """Resolve the effective stream concurrency cap and its source.
+
+    Precedence:
+    1. Explicit ``node.model_streams[model]`` -> ``"model_config"``
+    2. Explicit ``node.max_streams`` -> ``"node_config"``
+    3. Probed ``snapshot.total_slots`` -> ``"probed_slots"``
+    4. Safe default (``1`` for local, ``4`` for cloud/API) -> ``"default"``
+    """
+    model_key = (model or "").strip()
+    if node is not None and model_key:
+        model_map = getattr(node, "model_streams", None)
+        if isinstance(model_map, dict):
+            raw = model_map.get(model_key)
+            if raw is None and model != model_key:
+                raw = model_map.get(model)
+            cap = _valid_cap(raw)
+            if cap is not None:
+                return cap, "model_config"
+
+    if node is not None:
+        cap = _valid_cap(getattr(node, "max_streams", None))
+        if cap is not None:
+            return cap, "node_config"
+
+    if snapshot is not None:
+        raw_slots = getattr(snapshot, "total_slots", None)
+        if not isinstance(raw_slots, bool) and isinstance(raw_slots, int) and raw_slots >= MAX_STREAMS_MIN:
+            return min(int(raw_slots), MAX_STREAMS_MAX), "probed_slots"
+
+    return (DEFAULT_LOCAL_MAX_STREAMS if is_local else DEFAULT_CLOUD_MAX_STREAMS), "default"
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def backpressure_cap(base_cap: int, snapshot: NodeSnapshot | None) -> int:
+    """Gracefully reduce *base_cap* under live server pressure
+    (``kv_cache_usage >= 0.85`` or ``requests_waiting > 0``), never below ``1``.
+    Unread (``None``) metrics apply no backpressure."""
+    cap = max(1, int(base_cap))
+    if cap <= 1 or snapshot is None:
+        return cap
+    metrics = getattr(snapshot, "metrics", None)
+    if metrics is None:
+        return cap
+
+    effective = cap
+    kv = _finite_number(getattr(metrics, "kv_cache_usage", None))
+    if kv is not None:
+        if kv >= KV_PRESSURE_CRITICAL:
+            effective = max(1, min(effective - 1, effective // 4))
+        elif kv >= KV_PRESSURE_HIGH:
+            effective = max(1, min(effective - 1, effective // 2))
+
+    waiting = _finite_number(getattr(metrics, "requests_waiting", None))
+    if waiting is not None and waiting > 0.0:
+        if waiting >= effective:
+            effective = 1
+        elif waiting >= 3.0:
+            effective = max(1, min(effective - 1, effective // 2))
+        else:
+            effective = max(1, min(effective - 1, (effective * 3) // 4))
+
+    return max(1, effective)
 
 
 def _peer_adapter(node: FleetNode, **kw: Any) -> Any:
@@ -477,6 +640,9 @@ class FleetRegistry:
         # computer's server is never saved), so it is not written either.
         # Next leaps 43-c (third review): nor is ``kind_rules`` 0 (a row read
         # under older rules), so a row saved before reads back the same.
+        # v1.805.0 (Native Swarm): ``max_streams=None`` and empty
+        # ``model_streams={}`` are omitted by the None / empty-dict filters
+        # below so existing saved rows remain byte-identical.
         payload = [
             {
                 k: v for k, v in n.model_dump().items()
@@ -504,6 +670,10 @@ class FleetRegistry:
         if PEER_NODE_RX.match(node.id or "") or getattr(node, "source", "") == "peer":
             raise ValueError("that node id is kept for model servers a paired computer shares")
         _check_protocol(node.protocol)
+        max_streams = validate_max_streams(node.max_streams)
+        model_streams = validate_model_streams(node.model_streams)
+        if max_streams != node.max_streams or model_streams != node.model_streams:
+            node = node.model_copy(update={"max_streams": max_streams, "model_streams": model_streams})
         with _WRITE_LOCK:
             rows = [n for n in self._stored() if n.id != node.id]
             rows.append(node)
@@ -574,6 +744,10 @@ class FleetRegistry:
         # stored as typed and then drop the whole row on the next load.
         if fields.get("protocol") is not None:
             _check_protocol(fields["protocol"])
+        if "max_streams" in fields:
+            fields["max_streams"] = validate_max_streams(fields["max_streams"])
+        if "model_streams" in fields:
+            fields["model_streams"] = validate_model_streams(fields["model_streams"])
         if "base_url" in fields and fields["base_url"] is not None:
             new_url = str(fields["base_url"]).strip()
             if not new_url:
@@ -588,7 +762,10 @@ class FleetRegistry:
                     setattr(self.config, seed_url_key, new_url)
                     self._revision += 1
                     self._persist(self.config.home, {seed_url_key: new_url})
-        merged = current.model_copy(update={k: v for k, v in fields.items() if v is not None})
+        clearable = {"max_streams"}
+        merged = current.model_copy(
+            update={k: v for k, v in fields.items() if v is not None or k in clearable}
+        )
         # A seed edited for the first time is PROMOTED to a stored node so the
         # label/capability flags survive, while its base_url stays config-driven.
         if current.source == "config":

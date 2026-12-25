@@ -47,6 +47,10 @@ export interface FleetNode {
    *  daemons never send it). Saved by the user, so it wins over `kind`,
    *  which is only what detection guessed from the server's answers. */
   protocol?: string | null;
+  /** v1.805.0: optional parallel stream concurrency limit (1..128; null = Auto). */
+  max_streams?: number | null;
+  /** v1.805.0: optional per-model parallel stream overrides (1..128). */
+  model_streams?: Record<string, number> | null;
 }
 
 /**
@@ -172,6 +176,11 @@ export interface NodeSnapshot {
    * it out until the sampler gets to it. Absent (older daemon) = checked.
    */
   checked?: boolean | null;
+  /** v1.805.0: probed server parallel slots (e.g. llama.cpp `/props`). Null when unknown. */
+  total_slots?: number | null;
+  /** v1.805.0: resolved effective parallel stream limit and where it came from. */
+  effective_max_streams?: number | null;
+  effective_max_streams_source?: string | null;
 }
 
 export interface FleetHint {

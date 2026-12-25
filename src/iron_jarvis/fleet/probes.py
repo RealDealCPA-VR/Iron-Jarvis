@@ -392,7 +392,7 @@ def _int(value: Any) -> int | None:
     """``None`` for anything we cannot read as an int — NOT 0."""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -402,6 +402,14 @@ def _pos_int(value: Any) -> int | None:
         return None
     n = _int(value)
     return n if n is not None and n > 0 else None
+
+
+def _strict_pos_int(value: Any) -> int | None:
+    """Strict positive ``int`` (rejects ``bool``, ``float`` including ``1.5`` /
+    ``inf`` / ``nan``, strings, and non-positive values)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
 
 
 def _nonneg_float(value: Any) -> float | None:
@@ -1136,7 +1144,12 @@ def llamacpp_models(payload: dict[str, Any]) -> list[ModelEntry]:
     ]
 
 
-def _native_snapshot(node: FleetNode, models: list[ModelEntry]) -> NodeSnapshot:
+def _native_snapshot(
+    node: FleetNode,
+    models: list[ModelEntry],
+    *,
+    total_slots: int | None = None,
+) -> NodeSnapshot:
     return NodeSnapshot(
         node=node,
         status="online",
@@ -1146,6 +1159,7 @@ def _native_snapshot(node: FleetNode, models: list[ModelEntry]) -> NodeSnapshot:
         metrics=None,
         rates=None,
         models=models,
+        total_slots=total_slots,
     )
 
 
@@ -1235,34 +1249,54 @@ def _probe_lmstudio(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
         return _native_snapshot(node, models)
 
 
+def _extract_llamacpp_props(body: Any) -> tuple[int | None, int | None]:
+    """Extract ``(n_ctx, total_slots)`` from a llama.cpp/Strata ``/props``
+    JSON body. Unknown or non-positive values stay ``None``, never ``0``."""
+    if not isinstance(body, dict):
+        return None, None
+
+    n_ctx: int | None = None
+    dgs = body.get("default_generation_settings")
+    if isinstance(dgs, dict):
+        n_ctx = _pos_int(dgs.get("n_ctx"))
+    if n_ctx is None:
+        for key in ("n_ctx", "context_length"):
+            n_ctx = _pos_int(body.get(key))
+            if n_ctx is not None:
+                break
+    slots = body.get("slots")
+    if n_ctx is None and isinstance(slots, list):
+        for slot in slots:
+            if isinstance(slot, dict):
+                ctx = _pos_int(slot.get("n_ctx"))
+                if ctx is not None:
+                    n_ctx = ctx
+                    break
+
+    total_slots = _strict_pos_int(body.get("total_slots"))
+    if total_slots is None and isinstance(slots, list) and slots and all(isinstance(s, dict) for s in slots):
+        total_slots = len(slots)
+
+    return n_ctx, total_slots
+
+
+def _llamacpp_props(root: str, get: Getter) -> tuple[int | None, int | None]:
+    """Best-effort read of ``GET /props`` (llama.cpp / Strata) returning
+    ``(n_ctx, total_slots)``. Never raises; returns ``(None, None)`` if absent
+    or unparseable."""
+    try:
+        body = _payload(_fetch(get, f"{root}/props"))
+        return _extract_llamacpp_props(body)
+    except Exception:  # noqa: BLE001 — optional probe
+        return None, None
+
+
 def _llamacpp_props_ctx(root: str, get: Getter) -> int | None:
     """Best-effort read of ``GET /props`` (llama.cpp / Strata) to discover the
     loaded server context size (``default_generation_settings.n_ctx``,
     ``n_ctx``, ``context_length``, or ``slots[0].n_ctx``). Never raises;
     returns ``None`` if absent or unparseable."""
-    try:
-        body = _payload(_fetch(get, f"{root}/props"))
-        if not isinstance(body, dict):
-            return None
-        dgs = body.get("default_generation_settings")
-        if isinstance(dgs, dict):
-            ctx = _pos_int(dgs.get("n_ctx"))
-            if ctx is not None:
-                return ctx
-        for key in ("n_ctx", "context_length"):
-            ctx = _pos_int(body.get(key))
-            if ctx is not None:
-                return ctx
-        slots = body.get("slots")
-        if isinstance(slots, list):
-            for slot in slots:
-                if isinstance(slot, dict):
-                    ctx = _pos_int(slot.get("n_ctx"))
-                    if ctx is not None:
-                        return ctx
-        return None
-    except Exception:  # noqa: BLE001 — optional probe
-        return None
+    return _llamacpp_props(root, get)[0]
 
 
 def _omlx_status_rows(resp: Any) -> list[dict[str, Any]]:
@@ -1589,6 +1623,7 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
             updated.append(m.model_copy(update={"loaded": loaded_val}))
         models = updated
 
+    total_slots: int | None = None
     if (
         health_loaded is not False
         and models
@@ -1597,7 +1632,7 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
             for m in models
         )
     ):
-        n_ctx = _llamacpp_props_ctx(root, get)
+        n_ctx, total_slots = _llamacpp_props(root, get)
         if n_ctx is not None:
             models = [
                 m.model_copy(update={"context_length": n_ctx})
@@ -1605,7 +1640,7 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                 else m
                 for m in models
             ]
-    return _native_snapshot(node, models)
+    return _native_snapshot(node, models, total_slots=total_slots)
 
 
 def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
@@ -1632,11 +1667,10 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                     hf_id=str(m.get("root") or ""),
                 )
             )
-    needs_props = bool(models) and any(
-        (m.loaded or fallback_v1) and m.context_length is None for m in models
-    )
-    if needs_props:
-        n_ctx = _llamacpp_props_ctx(root, get)
+    total_slots: int | None = None
+    should_probe_props = bool(models) and any((m.loaded or fallback_v1) for m in models)
+    if should_probe_props:
+        n_ctx, total_slots = _llamacpp_props(root, get)
         if n_ctx is not None:
             models = [
                 ModelEntry(
@@ -1651,13 +1685,14 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                 )
                 for m in models
             ]
-    return _native_snapshot(node, models)
+    return _native_snapshot(node, models, total_slots=total_slots)
 
 
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     """``/v1/models`` is all a generic OpenAI-compatible server owes us. When
     models report neither ``max_model_len`` nor ``context_length`` (e.g.
-    single-model ``llama-server``), best-effort probe ``/props`` for ``n_ctx``.
+    single-model ``llama-server``), best-effort probe ``/props`` for ``n_ctx``
+    and ``total_slots``.
 
     Never probes Ollama-style ``/api/...`` routes here (LM Studio's
     ``/api/v0/models`` fallback lives strictly in :func:`_probe_lmstudio`)."""
@@ -1675,8 +1710,9 @@ def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapsho
                 hf_id=str(m.get("root") or ""),
             )
         )
+    total_slots: int | None = None
     if models and all(m.max_model_len is None and m.context_length is None for m in models):
-        n_ctx = _llamacpp_props_ctx(root, get)
+        n_ctx, total_slots = _llamacpp_props(root, get)
         if n_ctx is not None:
             models = [
                 ModelEntry(
@@ -1703,6 +1739,7 @@ def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapsho
         metrics=None,
         rates=None,
         models=models,
+        total_slots=total_slots,
     )
 
 

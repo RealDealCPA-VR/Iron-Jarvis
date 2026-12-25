@@ -83,11 +83,17 @@ class FleetNodeBody(BaseModel):
     #: "anthropic". A plain str checked in the handler, so a wrong value gets
     #: one plain sentence instead of a pydantic 422.
     protocol: str = "openai"
+    #: v1.805.0: optional parallel stream concurrency limits (validated in the
+    #: handler so invalid types or out-of-range values return a clean 400).
+    max_streams: Any = None
+    model_streams: Any = None
 
 
 class FleetNodePatch(BaseModel):
     """Edit a node. Every field is optional — ``None`` means "leave alone", so
-    a UI that only toggles ``routable`` can't blank the rest of the record."""
+    a UI that only toggles ``routable`` can't blank the rest of the record
+    (except ``max_streams: null``, which explicitly clears the limit back to
+    auto when present in the request body)."""
 
     label: str | None = None
     base_url: str | None = None
@@ -98,6 +104,8 @@ class FleetNodePatch(BaseModel):
     api_key_name: str | None = None
     default_model: str | None = None
     protocol: str | None = None
+    max_streams: Any = None
+    model_streams: Any = None
 
 
 def _protocol_or_400(value: str | None, base_url: str = "") -> str | None:
@@ -248,6 +256,46 @@ def _with_capabilities(row: Any, snap: Any, fleet: Any) -> Any:
     return row
 
 
+def _is_local_node(node: Any) -> bool:
+    """Whether *node* points at this PC or the local network (default True when
+    unknown so automatic stream defaults stay safe at 1)."""
+    base_url = str(getattr(node, "base_url", "") or "").strip()
+    if not base_url:
+        return True
+    try:
+        from ...providers.egress import private_host
+
+        return bool(private_host(base_url))
+    except Exception:  # noqa: BLE001 — fail safe to local default (1)
+        return True
+
+
+def _with_stream_fields(row: Any, snap: Any) -> Any:
+    """Attach ``total_slots`` (if missing on a duck-typed snapshot) and
+    resolved ``effective_max_streams`` / ``effective_max_streams_source`` onto
+    a serialized fleet snapshot row. Never raises."""
+    if not isinstance(row, dict):
+        return row
+    try:
+        from ...fleet.registry import effective_max_streams
+
+        node = getattr(snap, "node", None)
+        if "total_slots" not in row:
+            row["total_slots"] = getattr(snap, "total_slots", None)
+        default_model = str(getattr(node, "default_model", "") or "").strip() if node is not None else ""
+        cap, source = effective_max_streams(
+            node,
+            model=default_model,
+            snapshot=snap,
+            is_local=_is_local_node(node),
+        )
+        row["effective_max_streams"] = cap
+        row["effective_max_streams_source"] = source
+    except Exception:  # noqa: BLE001 — stream display never breaks fleet reads
+        pass
+    return row
+
+
 def _node_rows(sampler: Any, fleet: Any = None) -> list[Any]:
     """The ``nodes`` list of ``GET /fleet``: every snapshot, each with
     ``checked`` (v1.329.0).
@@ -275,6 +323,8 @@ def _node_rows(sampler: Any, fleet: Any = None) -> list[Any]:
                 row["node"]["base_url"] = _shown_address(row["node"]["base_url"])
             # v1.424.0 (D8): each model's own capability.
             row = _with_capabilities(row, snap, fleet)
+            # v1.805.0: resolved parallel stream concurrency cap + probed slots.
+            row = _with_stream_fields(row, snap)
         rows.append(row)
     return rows
 
@@ -581,6 +631,7 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
     """
     from ...fleet.models import KIND_RULES, FleetNode
     from ...fleet.probes import detect_kind, probe_node
+    from ...fleet.registry import validate_max_streams, validate_model_streams
 
     base_url = (body.base_url or "").strip()
     if not base_url:
@@ -588,6 +639,14 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
     # Second review F7: refused before anything is asked of the address.
     _address_or_400(base_url, keyed=bool((body.api_key_name or "").strip()))
     protocol = _protocol_or_400(body.protocol or "openai", base_url) or "openai"
+    try:
+        max_streams = validate_max_streams(body.max_streams)
+        model_streams = validate_model_streams(body.model_streams)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=plain_failure("That stream limit is not valid.", exc),
+        ) from None
 
     # The gateway-key fix: detection is asked WITH the key the node is
     # being saved with, so a keyed gateway is read as what it is.
@@ -614,6 +673,8 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
         routable=bool(body.routable),
         default_model=(body.default_model or "").strip(),
         protocol=protocol,
+        max_streams=max_streams,
+        model_streams=model_streams,
     )
     try:
         node = d.fleet.add(node) or node
@@ -656,9 +717,10 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
             rearm()
         except Exception:  # noqa: BLE001
             pass
+    snap_dump = _with_stream_fields(_dump(snapshot), snapshot)
     return {
         "node": _dump(node),
-        "snapshot": _dump(snapshot),
+        "snapshot": snap_dump,
         "children": [_dump(c) for c in children],
     }
 
@@ -1020,9 +1082,32 @@ def register(app: FastAPI, d) -> None:
     def fleet_patch_node(node_id: str, body: FleetNodePatch) -> dict[str, Any]:
         """Edit a node. Only the fields actually sent are written. A model a
         proxy reports is refused (409): it is the proxy's, not ours to edit."""
+        from ...fleet.registry import (
+            effective_max_streams,
+            validate_max_streams,
+            validate_model_streams,
+        )
+
         current = _node_or_404(node_id)
         _refuse_child(current)
         fields = {k: v for k, v in body.model_dump().items() if v is not None}
+        provided = getattr(body, "model_fields_set", set()) or set()
+        if "max_streams" in provided:
+            try:
+                fields["max_streams"] = validate_max_streams(body.max_streams)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=plain_failure("That stream limit is not valid.", exc),
+                ) from None
+        if "model_streams" in provided:
+            try:
+                fields["model_streams"] = validate_model_streams(body.model_streams)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=plain_failure("Those per-model stream limits are not valid.", exc),
+                ) from None
         url_changed = False
         if "base_url" in fields:
             new_url = str(fields["base_url"]).strip()
@@ -1051,8 +1136,26 @@ def register(app: FastAPI, d) -> None:
             # saved address itself is not re-judged by an edit.
             if key_would_travel_unencrypted(effective_url):
                 raise HTTPException(status_code=400, detail=KEY_WOULD_TRAVEL_UNENCRYPTED)
+
+        def _patch_response(node_obj: Any) -> dict[str, Any]:
+            sampler = getattr(d, "fleet_sampler", None)
+            latest_fn = getattr(sampler, "latest", None)
+            snap = latest_fn(node_id) if callable(latest_fn) else None
+            default_model = str(getattr(node_obj, "default_model", "") or "").strip() if node_obj is not None else ""
+            cap, source = effective_max_streams(
+                node_obj,
+                model=default_model,
+                snapshot=snap,
+                is_local=_is_local_node(node_obj),
+            )
+            return {
+                "node": _dump(node_obj),
+                "effective_max_streams": cap,
+                "effective_max_streams_source": source,
+            }
+
         if not fields:
-            return {"node": _dump(d.fleet.get(node_id))}
+            return _patch_response(d.fleet.get(node_id))
         family_fn = getattr(d.fleet, "family", None)
         gone = family_fn(node_id) if (url_changed and callable(family_fn)) else [node_id]
         if url_changed:
@@ -1127,7 +1230,7 @@ def register(app: FastAPI, d) -> None:
         except Exception:  # noqa: BLE001 — registry sync can't fail the edit
             pass
         _catalog_changed(node_id)
-        return {"node": _dump(final)}
+        return _patch_response(final)
 
     @app.delete("/fleet/nodes/{node_id}")
     def fleet_delete_node(node_id: str) -> dict[str, Any]:

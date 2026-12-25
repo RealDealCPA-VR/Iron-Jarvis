@@ -70,6 +70,10 @@ NodeProtocol = Literal["openai", "anthropic"]
 #: The values a route or an edit may set, in one place.
 NODE_PROTOCOLS: tuple[str, ...] = ("openai", "anthropic")
 
+#: Inclusive bounds for user-configured parallel stream limits on a model server.
+MAX_STREAMS_MIN = 1
+MAX_STREAMS_MAX = 128
+
 
 class FleetNode(BaseModel):
     """One inference endpoint the user owns — config, not observation.
@@ -131,6 +135,14 @@ class FleetNode(BaseModel):
     #: older rules, so the background check asks it once more. Last, with a
     #: default; 0 is never written (``FleetRegistry._save``).
     kind_rules: int = 0
+    #: v1.805.0 (Native Swarm): optional user-configured parallel stream cap
+    #: (``1..128``; ``None`` = auto from probed server slots or safe default).
+    #: ``None`` is never written by ``FleetRegistry._save``.
+    max_streams: int | None = None
+    #: v1.805.0 (Native Swarm): optional per-model parallel stream overrides
+    #: (``model_name -> 1..128``). Empty dict is never written by
+    #: ``FleetRegistry._save``.
+    model_streams: dict[str, int] = {}
 
 
 class ModelEntry(BaseModel):
@@ -230,3 +242,6 @@ class NodeSnapshot(BaseModel):
     children: list[str] = []
     proxy_health: Literal["healthy", "unhealthy", "unknown"] = "unknown"
     sampled_at: float = 0.0
+    #: v1.805.0: probed parallel serving slots (e.g. llama.cpp ``/props``
+    #: ``total_slots`` or ``len(slots)``). ``None`` when unknown — never 0.
+    total_slots: int | None = None
