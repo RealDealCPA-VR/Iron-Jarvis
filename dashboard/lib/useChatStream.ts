@@ -2013,7 +2013,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       if (lastEventListenersRef.current.size === 0) return;
       const prev = lastEventNotifiedRef.current;
       const elapsed = prev > 0 ? at - prev : LAST_EVENT_THROTTLE_MS;
-      if (prev === 0 || elapsed >= LAST_EVENT_THROTTLE_MS) {
+      if (prev === 0 || elapsed < 0 || elapsed >= LAST_EVENT_THROTTLE_MS) {
         clearLastEventTimer();
         notifyLastEvent(at);
         return;
@@ -2022,7 +2022,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
         lastEventTimerRef.current = setTimeout(() => {
           lastEventTimerRef.current = null;
           notifyLastEvent(lastEventRef.current);
-        }, Math.max(1, LAST_EVENT_THROTTLE_MS - elapsed));
+        }, Math.min(LAST_EVENT_THROTTLE_MS, Math.max(1, LAST_EVENT_THROTTLE_MS - elapsed)));
       }
     },
     [clockInState, clearLastEventTimer, notifyLastEvent],

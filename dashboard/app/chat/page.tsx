@@ -5195,6 +5195,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // chat, owns the pane after it).
   const [openingChat, setOpeningChat] = useState(false);
   const openingGenRef = useRef<number | null>(null);
+  const openingTargetIdRef = useRef<string | null>(null);
   // Readiness 12B review: the chat this page has open, for this window's bell
   // (lib/chatAway.shownHere) — a waiting chat whose card is here is not pinged.
   useEffect(() => {
@@ -8035,6 +8036,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const openGen = chatGenRef.current;
     // 04-a: held until this open's read answers (the `finally` below).
     openingGenRef.current = openGen;
+    openingTargetIdRef.current = id;
     setOpeningChat(true);
     stream.abort(); // tear down a live streaming turn (its throw won't fall back)
     tts.cancel(); // stop reading the previous thread's reply
@@ -8074,13 +8076,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setToolsOpen(false);
     setToolQuery("");
     setActiveSkill(""); // so is the active skill
-    composer.reset(); // and so is anything half-typed for the old thread
-    // v1.323.0: ...and what was half-typed for THIS one comes back.
-    const draft = readDraft(id);
-    if (draft) {
-      inputFromVoiceRef.current = false; // a restore is never voice input
-      composer.setText(draft);
-    }
+    withoutDraftSync(() => {
+      composer.reset(); // and so is anything half-typed for the old thread
+      // v1.323.0: ...and what was half-typed for THIS one comes back.
+      const draft = readDraft(id);
+      if (draft) {
+        inputFromVoiceRef.current = false; // a restore is never voice input
+        composer.setText(draft);
+      }
+    });
     setSteerBack(false); // a returned steer note went with the box
     setError(null);
     setNotice(null);
@@ -8321,6 +8325,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // open or New chat already holds or cleared it.
       if (openingGenRef.current === openGen) {
         openingGenRef.current = null;
+        openingTargetIdRef.current = null;
         setOpeningChat(false);
       }
     }
@@ -13296,12 +13301,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   // FE-P2-1: debounced (500ms) draft persistence on composer text edits so an
   // unexpected crash/reload preserves half-typed text; cancelled immediately on
-  // send, leave, clear, or unmount.
+  // send, leave, clear, or unmount. Programmatic thread transitions wrap their
+  // composer reset/restore in `withoutDraftSync` so the left thread's saved
+  // draft is never cleared or overwritten while `saveTargetRef` still names it.
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suppressDraftSyncRef = useRef(false);
   function cancelDraftTimer() {
     if (draftTimerRef.current !== null) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
+    }
+  }
+  function withoutDraftSync<T>(fn: () => T): T {
+    const prev = suppressDraftSyncRef.current;
+    suppressDraftSyncRef.current = true;
+    try {
+      return fn();
+    } finally {
+      suppressDraftSyncRef.current = prev;
     }
   }
 
@@ -13309,7 +13326,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   function saveDraftNow() {
     cancelDraftTimer();
     const id = saveTargetRef.current.id;
-    if (id) writeDraft(id, composer.get().text);
+    if (!id) return;
+    if (openingGenRef.current !== null && openingTargetIdRef.current !== id) return;
+    writeDraft(id, composer.get().text);
   }
 
   useEffect(() => {
@@ -13319,8 +13338,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       if (nextText === prevText) return;
       prevText = nextText;
       cancelDraftTimer();
+      if (suppressDraftSyncRef.current) return;
       const id = saveTargetRef.current.id;
       if (!id) return;
+      if (openingGenRef.current !== null && openingTargetIdRef.current !== id) return;
       if (!nextText.trim()) {
         clearDraft(id);
         return;
@@ -13369,6 +13390,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     chatGenRef.current += 1; // orphan any in-flight /chat reply
     // 04-a: a chat still being opened is left: this is a new chat.
     openingGenRef.current = null;
+    openingTargetIdRef.current = null;
     setOpeningChat(false);
     stream.abort(); // tear down a live streaming turn (its throw won't fall back)
     tts.cancel(); // stop reading the old thread's reply
@@ -13437,7 +13459,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setToolsOpen(false);
     setToolQuery("");
     setActiveSkill("");
-    composer.reset();
+    withoutDraftSync(() => composer.reset());
     setError(null);
     setNotice(null);
     setOffline(false);

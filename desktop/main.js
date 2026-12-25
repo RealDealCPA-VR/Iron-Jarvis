@@ -4399,6 +4399,7 @@ function toggleSpotlight() {
       win.focus();
       return;
     }
+    win.__ijSpotlightShowGen = (win.__ijSpotlightShowGen || 0) + 1;
     win.hide();
     return;
   }
@@ -4406,10 +4407,11 @@ function toggleSpotlight() {
   // A fresh box starts empty: what an earlier box added is not this question's.
   quickResetStage();
   // FE-P1-10: on a cold window whose spotlight.html is still loading, wait
-  // for ready-to-show / did-finish-load before showing and sending
-  // spotlight:show so the IPC message is never dropped and the unpainted
-  // window never flashes. Warm windows and lifted harnesses without
-  // isLoading() show + focus + send synchronously as before.
+  // for ready-to-show before showing (no unpainted flash, single focus) and
+  // wait until BOTH ready-to-show and did-finish-load have settled before
+  // sending spotlight:show. Any hide/dismiss between events invalidates
+  // showGen so a dismissed box never ghosts back open. Warm windows and lifted
+  // harnesses without isLoading() show + focus + send synchronously as before.
   const coldLoading =
     win.webContents &&
     typeof win.webContents.isLoading === "function" &&
@@ -4418,16 +4420,22 @@ function toggleSpotlight() {
     typeof win.webContents.once === "function";
   if (coldLoading) {
     const showGen = (win.__ijSpotlightShowGen = (win.__ijSpotlightShowGen || 0) + 1);
-    const reveal = () => {
+    let shown = false;
+    let loaded = false;
+    win.once("hide", () => {
+      if (win.__ijSpotlightShowGen === showGen) win.__ijSpotlightShowGen = showGen + 1;
+    });
+    win.once("ready-to-show", () => {
       if (win.isDestroyed() || win.__ijSpotlightShowGen !== showGen) return;
+      shown = true;
       if (!win.isVisible()) win.show();
       win.focus();
-    };
-    win.once("ready-to-show", reveal);
+      if (loaded) win.webContents.send("spotlight:show");
+    });
     win.webContents.once("did-finish-load", () => {
       if (win.isDestroyed() || win.__ijSpotlightShowGen !== showGen) return;
-      reveal();
-      win.webContents.send("spotlight:show");
+      loaded = true;
+      if (shown) win.webContents.send("spotlight:show");
     });
     return;
   }

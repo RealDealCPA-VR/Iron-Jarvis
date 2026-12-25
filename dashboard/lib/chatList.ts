@@ -28,7 +28,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { get } from "@/lib/api";
-import { cacheSet, cachedGet } from "@/lib/apiCache";
+import { cacheSet, cacheSize, cachedGet } from "@/lib/apiCache";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { THREAD_POLL_MS, useThreadListPoll } from "@/lib/threadListPoll";
 import {
@@ -106,8 +106,11 @@ function adoptCache(): void {
   if (p && p !== adoptedProjects) {
     adoptedProjects = p;
     state = { ...state, projects: p.projects ?? [] };
-  } else if (!p && adoptedProjects !== null) {
-    // apiCache was dropped/reset (e.g. cacheDrop("/projects") or test reset).
+  } else if (!p && adoptedProjects !== null && cacheSize() === 0) {
+    // Full apiCache reset (e.g. __resetApiCache() in test afterEach): drop the
+    // adopted snapshot so the next suite starts clean. A single-key LRU
+    // eviction under MAX_ENTRIES leaves cacheSize() > 0 and must never wipe
+    // the live projects list.
     adoptedProjects = null;
     projectsReadAt = 0;
     state = { ...state, projects: null };
@@ -170,7 +173,7 @@ export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
   if (
     maxAgeMs > 0 &&
     Date.now() - projectsReadAt < maxAgeMs &&
-    cachedGet(PROJECTS_PATH) !== undefined
+    (cachedGet(PROJECTS_PATH) !== undefined || (state.projects !== null && cacheSize() > 0))
   ) {
     return Promise.resolve();
   }
@@ -319,9 +322,13 @@ export function useChatList(): ChatList {
  *  module exists to avoid. */
 export function useChatProjects(): ChatListProject[] | null {
   const snap = useSyncExternalStore(subscribe, snapshot, () => SERVER_STATE);
+  const missing = snap.projects === null;
   useEffect(() => {
     void refreshChatProjects(FRESH_MS);
   }, []);
+  useEffect(() => {
+    if (missing) void refreshChatProjects(FRESH_MS);
+  }, [missing]);
   return snap.projects;
 }
 

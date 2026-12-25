@@ -283,8 +283,18 @@ function PaneMarkdown({ text, live = false }: { text: string; live?: boolean }) 
 }
 
 /** FE-P1-6: leaf-subscribed live bubble so streamed tokens never redraw PaneChat. */
-const PaneLiveReply = memo(function PaneLiveReply({ stream }: { stream: UseChatStream }) {
+const PaneLiveReply = memo(function PaneLiveReply({
+  stream,
+  onGrow,
+}: {
+  stream: UseChatStream;
+  onGrow: () => void;
+}) {
   const text = useLiveText(stream);
+  // Follow-scroll runs AFTER React commits the new markdown height to the DOM.
+  useEffect(() => {
+    if (text) onGrow();
+  }, [text, onGrow]);
   return (
     <div className="min-w-0" data-testid="pane-chat-live">
       <div className="mb-2 empty:hidden">
@@ -916,8 +926,12 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   useEffect(() => {
     reportStatusNow();
   }, [busy, approvalPending, runningTool, reportStatusNow]);
-  // Subscribe to textStore when present: pace peek updates + follow-scroll on
-  // each flushed frame without triggering a PaneChat render.
+  // Subscribe to textStore when present: pace peek updates on each flushed
+  // frame without triggering a PaneChat render (follow-scroll runs post-commit
+  // inside PaneLiveReply via scrollLiveIntoView).
+  const scrollLiveIntoView = useCallback(() => {
+    endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+  }, []);
   const textStore = stream.textStore;
   useEffect(() => {
     if (!busy || !textStore) return;
@@ -927,7 +941,6 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         textTail: textTail(textStore.get(), CHAT_TAIL_CHARS),
       };
       paceTailReport();
-      endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
     });
   }, [busy, textStore, paceTailReport]);
   // Fallback tail pacer when textStore is absent (mocked useChatStream in tests).
@@ -1219,7 +1232,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   }
 
   // Keep the newest bubble in view (guarded — jsdom has no scrollIntoView).
-  // Live streaming scroll is driven by the textStore subscription above.
+  // Live streaming scroll runs post-commit in PaneLiveReply via scrollLiveIntoView.
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
   }, [messages, stream.text]);
@@ -1418,7 +1431,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
             </div>
           ),
         )}
-        {stream.streaming ? <PaneLiveReply stream={stream} /> : null}
+        {stream.streaming ? <PaneLiveReply stream={stream} onGrow={scrollLiveIntoView} /> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         {/* v1.358.0 (wave 8, lane 8C): the failure's technical detail,
             FOLDED under a quiet "Details" toggle (the chat page's fold, the

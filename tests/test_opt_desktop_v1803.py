@@ -467,7 +467,7 @@ def test_fe_p1_10_spotlight_cold_ipc_and_open_beside_and_popout_close_flush(tmp_
     open_beside_fn = _lift(src, "function openBeside(app, fromWin)")
     open_popout_fn = _lift(src, "function openPopout(rawPath)")
 
-    # 1. Cold vs warm toggleSpotlight
+    # 1. Cold vs warm toggleSpotlight: both event orders + hide/dismiss between events
     out_spot = _run_node(
         f"""
 function makeEmitter() {{
@@ -487,6 +487,7 @@ function makeWin(loading) {{
   const em = makeEmitter();
   const wcEm = makeEmitter();
   let visible = false;
+  let focused = false;
   const events = [];
   return {{
     events,
@@ -495,10 +496,10 @@ function makeWin(loading) {{
     once: em.once,
     isDestroyed() {{ return false; }},
     isVisible() {{ return visible; }},
-    isFocused() {{ return false; }},
+    isFocused() {{ return focused; }},
     show() {{ visible = true; events.push("show"); }},
-    focus() {{ events.push("focus"); }},
-    hide() {{ visible = false; events.push("hide"); }},
+    focus() {{ focused = true; events.push("focus"); }},
+    hide() {{ visible = false; focused = false; events.push("hide"); em.emit("hide"); }},
     webContents: {{
       isLoading() {{ return loading; }},
       once: wcEm.once,
@@ -511,28 +512,72 @@ let currentWin = null;
 function createSpotlightWindow() {{ return currentWin; }}
 {toggle_fn}
 
-// Cold window: nothing shown or sent until ready-to-show / did-finish-load
+// Case A: normal local-file order (did-finish-load BEFORE ready-to-show) ->
+// zero unpainted show on did-finish-load; single show, single focus, single IPC on ready-to-show.
 currentWin = makeWin(true);
 toggleSpotlight();
-const coldBefore = [...currentWin.events];
-currentWin.emit("ready-to-show");
-const coldAfterReady = [...currentWin.events];
+const loadFirstBefore = [...currentWin.events];
 currentWin.emitWc("did-finish-load");
-const coldAfterLoad = [...currentWin.events];
+const loadFirstAfterLoad = [...currentWin.events];
+currentWin.emit("ready-to-show");
+const loadFirstAfterReady = [...currentWin.events];
 
-// Warm window: immediate show + focus + send
+// Case B: reverse order (ready-to-show BEFORE did-finish-load) ->
+// show + focus once on ready-to-show, IPC only on did-finish-load (no second focus).
+currentWin = makeWin(true);
+toggleSpotlight();
+const readyFirstBefore = [...currentWin.events];
+currentWin.emit("ready-to-show");
+const readyFirstAfterReady = [...currentWin.events];
+currentWin.emitWc("did-finish-load");
+const readyFirstAfterLoad = [...currentWin.events];
+
+// Case C: user dismisses/hides Spotlight (e.g. Esc/blur/IPC hide) between
+// ready-to-show and did-finish-load -> no ghost re-show, no late spotlight:show.
+currentWin = makeWin(true);
+toggleSpotlight();
+currentWin.emit("ready-to-show");
+currentWin.hide();
+currentWin.emitWc("did-finish-load");
+const hideBetweenEvents = [...currentWin.events];
+
+// Case D: second hotkey press hides focused Spotlight between ready-to-show
+// and did-finish-load -> no ghost re-show, no late spotlight:show.
+currentWin = makeWin(true);
+toggleSpotlight();
+currentWin.emit("ready-to-show");
+toggleSpotlight();
+currentWin.emitWc("did-finish-load");
+const hotkeyHideBetween = [...currentWin.events];
+
+// Case E: warm window -> immediate show + focus + send.
 currentWin = makeWin(false);
 toggleSpotlight();
 const warmImmediate = [...currentWin.events];
 
-console.log(JSON.stringify({{ coldBefore, coldAfterReady, coldAfterLoad, warmImmediate }}));
+console.log(JSON.stringify({{
+  loadFirstBefore,
+  loadFirstAfterLoad,
+  loadFirstAfterReady,
+  readyFirstBefore,
+  readyFirstAfterReady,
+  readyFirstAfterLoad,
+  hideBetweenEvents,
+  hotkeyHideBetween,
+  warmImmediate,
+}}));
 """,
         tmp_path,
         "fe_p1_10_spot.js",
     )
-    assert out_spot["coldBefore"] == []
-    assert out_spot["coldAfterReady"] == ["show", "focus"]
-    assert out_spot["coldAfterLoad"] == ["show", "focus", "focus", "send:spotlight:show"]
+    assert out_spot["loadFirstBefore"] == []
+    assert out_spot["loadFirstAfterLoad"] == [], "did-finish-load must not show an unpainted window early"
+    assert out_spot["loadFirstAfterReady"] == ["show", "focus", "send:spotlight:show"]
+    assert out_spot["readyFirstBefore"] == []
+    assert out_spot["readyFirstAfterReady"] == ["show", "focus"]
+    assert out_spot["readyFirstAfterLoad"] == ["show", "focus", "send:spotlight:show"]
+    assert out_spot["hideBetweenEvents"] == ["show", "focus", "hide"]
+    assert out_spot["hotkeyHideBetween"] == ["show", "focus", "hide"]
     assert out_spot["warmImmediate"] == ["show", "focus", "send:spotlight:show"]
 
     # 2. openBeside fresh pop-out defers show() to ready-to-show
