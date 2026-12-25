@@ -935,6 +935,22 @@ async def _offer_claims_boot_tidy(platform) -> int:
         return 0
 
 
+async def _ocr_cache_boot_seed(platform) -> bool:
+    """MD-P1-5: register ``<home>/ocr`` in ``documents.ocr`` once at daemon boot
+    (off the event loop, non-blocking) ONLY when cached ``*.json`` transcripts
+    already exist, so cached OCR survives restarts without paying sha256
+    hashing on installs that have never cached OCR. Never raises."""
+    from ..documents.ocr import seed_cache_root
+
+    try:
+        return bool(await asyncio.to_thread(seed_cache_root, platform.config.home))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — seeding OCR cache never stops boot
+        log.debug("OCR cache boot seed skipped", exc_info=True)
+        return False
+
+
 async def _tool_failure_pass(platform, tick=None) -> list[dict]:
     """ONE daily read of tool failures (v1.507.0, north-star plan 7.2): the
     improvement engine's ``sweep`` (a tool that failed repeatedly in the last
@@ -2343,6 +2359,10 @@ def create_app(project_root: str | None = None) -> FastAPI:
         # off the loop and off the start-up path; no engine call at all when
         # this home never made a room.
         bg_tasks["sealed_rooms_tidy"] = asyncio.create_task(_sealed_rooms_boot_tidy(platform))
+        # MD-P1-5: seed the synchronous OCR cache root off-loop once at boot
+        # when ``<home>/ocr/*.json`` already exist so cached transcripts
+        # survive daemon restarts without hashing otherwise.
+        bg_tasks["ocr_cache_seed"] = asyncio.create_task(_ocr_cache_boot_seed(platform))
         # Next leaps 42-a: the models paired computers share with this one are
         # listed from what was kept, then each pairing that shares is asked
         # ONCE (bounded, beside start-up; never again on a timer).

@@ -881,6 +881,9 @@ async def test_at_p1_2_maybe_compact_prices_tool_calls_images_and_cpt(tmp_path, 
         LLMMessage(role="assistant", content="step 5"),
         LLMMessage(role="assistant", content="step 6"),
     ]
+    # Window (4000) exceeds the pinned msgs[0] image (context.budget.IMAGE_TOKENS = 2048),
+    # while the 16,000-char tool_call at 3.0 chars/token (~5333 tokens) pushes raw pressure
+    # well above auto_at (0.85 * 4000 = 3400) before compaction and drops below it after.
     summary, covers, futile = await rt._maybe_compact(
         session,
         messages=msgs,
@@ -888,7 +891,7 @@ async def test_at_p1_2_maybe_compact_prices_tool_calls_images_and_cpt(tmp_path, 
         summary="",
         covers=0,
         futile=False,
-        window=2000,
+        window=4000,
         sink=None,
         complete=fake_complete,
         chars_per_token=3.0,

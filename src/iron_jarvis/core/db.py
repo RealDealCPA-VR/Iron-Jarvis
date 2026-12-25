@@ -315,7 +315,7 @@ def ensure_turn_stamp_indexes(engine: Engine) -> list[str]:
 _FTS_TABLE = "searchdoc_fts"
 _FTS_DDL = (
     f"CREATE VIRTUAL TABLE IF NOT EXISTS {_FTS_TABLE} "
-    "USING fts5(text, tokenize='porter unicode61')"
+    "USING fts5(text, title, tokenize='porter unicode61')"
 )
 
 
@@ -457,7 +457,7 @@ def _register_late_models() -> None:
 
 
 def _ensure_fts(engine: Engine) -> None:
-    """Create the history-search substrate if missing (idempotent, every boot).
+    """Create or migrate the history-search substrate (idempotent, every boot).
 
     Two halves, both best-effort:
 
@@ -466,10 +466,13 @@ def _ensure_fts(engine: Engine) -> None:
        ``create_all`` built it, but the explicit ``create(checkfirst=True)``
        covers a DB where that step was skipped, so the substrate is never one
        missing import away from silently not existing.
-    2. ``searchdoc_fts`` — the FTS5 virtual table (see ``_FTS_DDL``). A SQLite
-       build WITHOUT FTS5 raises here; that is expected and swallowed, and
-       ``SearchIndex.available()`` then degrades search to a LIKE scan with an
-       honest ``mode: "basic"`` rather than 500ing.
+    2. ``searchdoc_fts`` — the 2-column ``(text, title)`` FTS5 virtual table
+       (see ``_FTS_DDL`` and ``search.index.ensure_fts_schema``). Migrates an
+       existing 1-column ``(text)`` table atomically at ``init_db`` so
+       ``SearchIndex._probe()`` stays strictly read-only in steady state
+       (``DECISION 4``). A SQLite build WITHOUT FTS5 raises here; that is
+       expected and swallowed, and ``SearchIndex.available()`` then degrades
+       search to a LIKE scan with an honest ``mode: "basic"`` rather than 500ing.
 
     Same bare-``try`` discipline as ``_ensure_indexes``: a missing table must
     never brick boot.
@@ -480,6 +483,13 @@ def _ensure_fts(engine: Engine) -> None:
         SearchDocRecord.__table__.create(bind=engine, checkfirst=True)
     except Exception:  # noqa: BLE001 — search is additive; never brick boot
         logger.warning("history-search doc table unavailable", exc_info=True)
+    try:
+        from ..search.index import ensure_fts_schema
+
+        if ensure_fts_schema(engine):
+            return
+    except Exception:  # noqa: BLE001 — search index unavailable; fall back to raw DDL
+        logger.debug("ensure_fts_schema unavailable; falling back to raw FTS5 DDL", exc_info=True)
     try:
         with engine.begin() as conn:
             conn.execute(text(_FTS_DDL))

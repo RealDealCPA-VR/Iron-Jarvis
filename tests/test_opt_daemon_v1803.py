@@ -1586,3 +1586,171 @@ async def test_dc_p2_3_singleton_step_persists_once_and_event_to_json_and_turnlo
     finally:
         platform.event_bus.close(1.0)
         platform.engine.dispose()
+
+
+# =============================================================================
+# Cross-domain startup hooks (MD-P0-8 FTS5 migration + MD-P1-5 OCR cache seed)
+# =============================================================================
+
+
+def test_startup_hook_init_db_migrates_legacy_fts5_and_keeps_probe_readonly(tmp_path):
+    """init_db -> _ensure_fts creates 2-column (text, title) FTS5 on fresh DBs
+    and atomically migrates legacy 1-column (text) DBs at startup while keeping
+    SearchIndex._probe() strictly read-only (DECISION 4)."""
+    from sqlalchemy import text
+    from iron_jarvis.core.db import SCHEMA_STAMP_KEY, init_db, make_engine, session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.search.index import SearchIndex
+
+    # 1) Fresh DB gets (text, title) directly from init_db without calling ensure_schema().
+    eng = make_engine(tmp_path / "fts_startup.db")
+    try:
+        init_db(eng)
+        with eng.connect() as conn:
+            cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(searchdoc_fts)").fetchall()]
+        assert cols == ["text", "title"]
+
+        # 2) Simulate an existing pre-v1.803 install with 1-column searchdoc_fts(text)
+        #    and an outdated schema stamp.
+        idx = SearchIndex(eng)
+        msgs = [{"role": "user", "content": f"milestone update {i}"} for i in range(4)]
+        assert idx.sync_thread("t_mercury", "chat", "Mercury Tax Strategy", "", msgs) == 4
+
+        with eng.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE searchdoc_fts")
+            conn.exec_driver_sql(
+                "CREATE VIRTUAL TABLE searchdoc_fts USING fts5(text, tokenize='porter unicode61')"
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO searchdoc_fts(rowid, text) "
+                    "SELECT n, text FROM searchdocrecord ORDER BY n"
+                )
+            )
+            conn.execute(
+                text("DELETE FROM _ironjarvis_meta WHERE key = :k"),
+                {"k": SCHEMA_STAMP_KEY},
+            )
+
+        with eng.connect() as conn:
+            legacy_cols = [
+                r[1] for r in conn.exec_driver_sql("PRAGMA table_info(searchdoc_fts)").fetchall()
+            ]
+        assert legacy_cols == ["text"]
+
+        # Next boot: init_db migrates searchdoc_fts -> (text, title) automatically.
+        init_db(eng)
+        with eng.connect() as conn:
+            migrated_cols = [
+                r[1] for r in conn.exec_driver_sql("PRAGMA table_info(searchdoc_fts)").fetchall()
+            ]
+        assert migrated_cols == ["text", "title"]
+
+        # DECISION 4: fresh SearchIndex._probe() stays strictly read-only while
+        # another writer holds SQLite's write lock.
+        fresh = SearchIndex(eng)
+        with session_scope(eng) as holder:
+            holder.add(ChatThreadRecord(title="active writer"))
+            holder.flush()
+            assert fresh.available() is True
+            holder.rollback()
+
+        title_hits = fresh.search("Mercury", limit=10)
+        assert len(title_hits) == 1
+        assert title_hits[0].ref == "t_mercury" and title_hits[0].seq == 0
+        body_hits = fresh.search("milestone", limit=10)
+        assert len(body_hits) == 4
+    finally:
+        eng.dispose()
+
+
+def test_startup_hook_daemon_boot_seeds_ocr_cache_root_off_loop(tmp_path, monkeypatch):
+    """Daemon lifespan wires documents.ocr.seed_cache_root(config.home) off the
+    event loop: empty homes stay unregistered, while homes with persisted
+    <home>/ocr/*.json immediately serve lookup_cached_text() after reboot."""
+    from iron_jarvis.documents import ocr as _ocr
+
+    # Disable unrelated background pollers during this focused boot test.
+    for env_key in (
+        "IRONJARVIS_INBOUND",
+        "IRONJARVIS_SLACK_SOCKET",
+        "IRONJARVIS_SENTINELS",
+        "IRONJARVIS_CALENDAR",
+    ):
+        monkeypatch.setenv(env_key, "off")
+
+    real_boot_seed = app_mod._ocr_cache_boot_seed
+    real_seed = _ocr.seed_cache_root
+
+    def _run_boot_and_capture(root: Path, home: Path) -> tuple[bool, int | None, int | None]:
+        done = threading.Event()
+        seen: dict[str, Any] = {"result": False, "loop_tid": None, "worker_tid": None}
+
+        async def _spy_boot_seed(platform):
+            seen["loop_tid"] = threading.get_ident()
+            return await real_boot_seed(platform)
+
+        def _spy_seed(h):
+            seen["worker_tid"] = threading.get_ident()
+            res = real_seed(h)
+            seen["result"] = res
+            done.set()
+            return res
+
+        monkeypatch.setenv("IRONJARVIS_HOME", str(home))
+        monkeypatch.setattr(app_mod, "_ocr_cache_boot_seed", _spy_boot_seed)
+        monkeypatch.setattr(_ocr, "seed_cache_root", _spy_seed)
+        app = app_mod.create_app(str(root))
+        platform = app.state.platform
+        try:
+            with TestClient(app) as client:
+                assert client.get("/health").status_code == 200
+                assert done.wait(timeout=5.0), "ocr_cache_seed boot task did not execute"
+        finally:
+            platform.event_bus.close(1.0)
+            platform.engine.dispose()
+        return bool(seen["result"]), seen["worker_tid"], seen["loop_tid"]
+
+    saved_roots = list(_ocr.cache_roots())
+    try:
+        # 1) Home with no cached *.json: off-loop hook runs and leaves _CACHE_ROOTS empty.
+        _ocr._CACHE_ROOTS.clear()
+        empty_root = tmp_path / "empty_ocr_root"
+        empty_home = tmp_path / "empty_ocr_home"
+        seeded_empty, worker_tid, loop_tid = _run_boot_and_capture(empty_root, empty_home)
+        assert seeded_empty is False
+        assert worker_tid is not None and loop_tid is not None and worker_tid != loop_tid
+        assert _ocr.cache_roots() == []
+
+        # 2) Home with a persisted OCR transcript: reboot registers <home>/ocr
+        #    and lookup_cached_text() resolves it without a fresh ocr_document() call.
+        pop_root = tmp_path / "pop_ocr_root"
+        pop_home = tmp_path / "pop_ocr_home"
+        scan_file = tmp_path / "scanned_k1.png"
+        scan_file.write_bytes(b"\x89PNG\r\n\x1a\nfake-scan-bytes-for-reboot-test")
+        digest = _ocr.file_digest(scan_file)
+        _ocr.store_cached(
+            pop_home,
+            digest,
+            max_pages=10,
+            text="Schedule K-1 Box 1 Ordinary Business Income 42000",
+            note=f"1 page ({_ocr.OCR_MARK})",
+        )
+        # Simulate daemon restart by clearing in-process cache roots.
+        _ocr._CACHE_ROOTS.clear()
+        assert _ocr.lookup_cached_text(scan_file) is None
+
+        seeded_pop, worker_tid2, loop_tid2 = _run_boot_and_capture(pop_root, pop_home)
+        assert seeded_pop is True
+        assert worker_tid2 is not None and loop_tid2 is not None and worker_tid2 != loop_tid2
+        assert any(
+            r.resolve() == _ocr.cache_dir(pop_home).resolve()
+            for r in _ocr.cache_roots()
+        )
+
+        cached = _ocr.lookup_cached_text(scan_file)
+        assert cached is not None
+        assert "Ordinary Business Income 42000" in cached[0]
+    finally:
+        with _ocr._CACHE_LOCK:
+            _ocr._CACHE_ROOTS[:] = saved_roots

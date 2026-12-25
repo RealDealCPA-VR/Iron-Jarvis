@@ -364,10 +364,12 @@ def test_prefix_tier_only_fires_when_nothing_else_matched(corpus):
     # only the prefix retry can find "storyboard".
     assert [h.ref for h in corpus.search("storyb")] == ["chat_video"]
     # A query that DOES match on tier 1 is answered by tier 1 alone: "election"
-    # ranks by BM25 (the shortest, most on-topic doc first), not by prefix.
+    # ranks by BM25 (the most on-topic doc first, beating recency — session_1
+    # matches "election" in both title and body under the 2-column FTS5 schema
+    # and outranks newer comm_val), not by prefix.
     exact = corpus.search("election")
     assert {h.ref for h in exact} == {"chat_tax", "chat_video", "comm_val", "session_1"}
-    assert exact[0].ref == "comm_val"
+    assert exact[0].ref == "session_1"
 
 
 def test_fts5_operators_still_work_for_callers_who_mean_them(corpus):
