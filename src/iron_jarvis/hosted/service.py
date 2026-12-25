@@ -2625,14 +2625,108 @@ class HostedService:
             # gives the session in front 60 minutes, not 15 (:mod:`.programs`).
             PG.note_looked(live, self.clock())
         # v1.418.0 (C4.11): from memory when this daemon drove the session
-        # (the file is read once); else the file.
-        got = await self._view_events(sid, live, max(1, min(int(limit or DEFAULT_EVENTS), 20_000)))
+        # (the file is read once); else the file. Run the event/transcript
+        # pipeline concurrently with all independent read-only view helpers
+        # (keeping CO.view_facts strictly after `_with_transcript` and
+        # preserving per-helper error isolation).
+        from . import carry_on as CO
+        from . import swarm_view as SW
+
         running = live.turn.id if live and live.turn and live.turn.running else None
-        # v1.418.0 (C4.6): the coding tool's own transcript, for a conversation
-        # that lived outside this view (opened from disk, or a terminal).
-        # (v1.481.1: old "A helper …" lines come already read in their
-        # record's words, :mod:`.old_task_lines` via :mod:`.history`.)
-        events = await self._with_transcript(row, live, got["events"], cut=bool(got["older"]))
+        event_limit = max(1, min(int(limit or DEFAULT_EVENTS), 20_000))
+        parent = str(getattr(row, "handed_from", "") or "")
+
+        async def _load_events_and_carry() -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+            got = await self._view_events(sid, live, event_limit)
+            events = await self._with_transcript(row, live, got["events"], cut=bool(got["older"]))
+            carry: dict[str, Any] = {}
+            try:
+                carry = await asyncio.to_thread(
+                    CO.view_facts, self.home, sid, row, events, running=bool(running)
+                ) or {}
+            except Exception:  # noqa: BLE001 — a view never fails over these
+                log.warning("could not read a Code-view session's carry-on facts", exc_info=True)
+            return got, events, carry
+
+        async def _load_branch() -> tuple[bool, Any]:
+            try:
+                return True, await asyncio.to_thread(BR.view_block, self.home, row)
+            except Exception:  # noqa: BLE001 — a view never fails over this
+                log.warning("could not read a Code-view session's branch facts", exc_info=True)
+                return False, None
+
+        async def _load_keeps_last() -> Any:
+            if row.harness in LISTED_MODELS:
+                return await asyncio.to_thread(pi_keeps_last, row)
+            return None
+
+        async def _load_pi_folder() -> Any:
+            if row.harness == PI:
+                return await asyncio.to_thread(self._pi_folder_view, row)
+            return None
+
+        async def _load_helpers_and_parent() -> tuple[Any, dict[str, Any] | None]:
+            try:
+                helpers = await HO.helpers_view(self, row.id)
+                handed: dict[str, Any] | None = None
+                if parent:
+                    prow = await asyncio.to_thread(store.get, self.engine, parent)
+                    handed = {
+                        "id": parent,
+                        "title": (prow.title if prow is not None else ""),
+                        "label": W.label(prow.harness) if prow is not None else "",
+                    }
+                return helpers, handed
+            except Exception:  # noqa: BLE001 — a view never fails over this
+                log.warning("could not read a Code-view session's helpers", exc_info=True)
+                return None, None
+
+        async def _load_swarm() -> bool:
+            try:
+                return bool(await asyncio.to_thread(SW.has_swarm, self.home, row))
+            except Exception:  # noqa: BLE001 — a view never fails over this
+                log.warning("could not check a Code-view session's swarm state", exc_info=True)
+                return False
+
+        (
+            events_res,
+            listed_res,
+            ts_res,
+            branch_res,
+            keeps_last_res,
+            pi_folder_res,
+            archive_res,
+            helpers_res,
+            queue_res,
+            swarm_res,
+        ) = await asyncio.gather(
+            _load_events_and_carry(),
+            self._commands_state_async(row.harness, live, folder=row.folder or ""),
+            asyncio.to_thread(TS.view_facts, self.home, row),
+            _load_branch(),
+            _load_keeps_last(),
+            _load_pi_folder(),
+            asyncio.to_thread(AS.summary_facts, self.home, row.id),
+            _load_helpers_and_parent(),
+            self._queue_view(sid, running=bool(running)),
+            _load_swarm(),
+            return_exceptions=True,
+        )
+        # Re-raise any failure from core helpers that were not previously swallowed.
+        for core_res in (
+            events_res,
+            listed_res,
+            ts_res,
+            keeps_last_res,
+            pi_folder_res,
+            archive_res,
+            queue_res,
+        ):
+            if isinstance(core_res, BaseException):
+                raise core_res
+
+        got, events, carry = events_res
+        listed = listed_res
         dropped = got["dropped"]
         out: dict[str, Any] = {
             "session": self._with_root(session),
@@ -2647,7 +2741,6 @@ class HostedService:
         }
         # v1.557.0 / v1.801.0: with whether the list is still being read (and
         # Pi's cached disk list loaded off-loop when memory is empty).
-        listed = await self._commands_state_async(row.harness, live, folder=row.folder or "")
         out["commands"] = listed["commands"]
         out["commands_reading"] = listed["reading"]
         # v1.544.0: this daemon takes comments on changed code with a message
@@ -2655,60 +2748,40 @@ class HostedService:
         out["takes_comments"] = True
         # v1.545.0: this daemon can switch a session's coding tool, and a
         # hand-off that waits for the next message is said.
-        out["switches_tool"] = not str(getattr(row, "handed_from", "") or "")
-        out.update(await asyncio.to_thread(TS.view_facts, self.home, row))
+        out["switches_tool"] = not parent
+        out.update(ts_res)
         # v1.441.0: Branch from here / Rewind to here — what this tool can do,
         # and the messages it can do it from.
-        try:
-            out["branch"] = await asyncio.to_thread(BR.view_block, self.home, row)
-        except Exception:  # noqa: BLE001 — a view never fails over this
-            log.warning("could not read a Code-view session's branch facts", exc_info=True)
+        if not isinstance(branch_res, BaseException) and branch_res[0]:
+            out["branch"] = branch_res[1]
         if row.harness in LISTED_MODELS:
-            out["keeps_last"] = await asyncio.to_thread(pi_keeps_last, row)
-        if row.harness == PI:
+            out["keeps_last"] = keeps_last_res
+        if row.harness == PI and pi_folder_res is not None:
             # v1.431.0: the folder's own Pi resources Pi skips here (it can
             # only ask about them in its terminal) — said, with one press.
-            folder = await asyncio.to_thread(self._pi_folder_view, row)
-            if folder is not None:
-                out["pi_folder"] = folder
+            out["pi_folder"] = pi_folder_res
         # v1.453.0: the summary kept from an archive (one stat; absent when none).
-        facts = await asyncio.to_thread(AS.summary_facts, self.home, row.id)
-        if facts is not None:
-            out["archive_summary"] = facts
+        if archive_res is not None:
+            out["archive_summary"] = archive_res
         # v1.474.0 (Hand off): the helpers this session's tool started, and
         # for a helper, the session that started it. Absent when none.
-        try:
-            helpers = await HO.helpers_view(self, row.id)
+        if not isinstance(helpers_res, BaseException):
+            helpers, handed = helpers_res
             if helpers:
                 out["helpers"] = helpers
-            parent = str(getattr(row, "handed_from", "") or "")
-            if parent:
-                prow = await asyncio.to_thread(store.get, self.engine, parent)
-                out["handed_from"] = {"id": parent, "title": (prow.title if prow is not None else ""),
-                                      "label": W.label(prow.harness) if prow is not None else ""}
-        except Exception:  # noqa: BLE001 — a view never fails over this
-            log.warning("could not read a Code-view session's helpers", exc_info=True)
+            if handed is not None:
+                out["handed_from"] = handed
         # v1.418.0 (C4.6): "Load earlier" reads the page before this cursor.
         out["older"] = got["older"]
         # v1.418.0 (C4.8): the messages waiting behind the reply.
-        out.update(await self._queue_view(sid, running=bool(running)))
+        out.update(queue_res)
         # v1.422.0 (B3, B5): a reply a restart cut off (the Continue press)
         # and a limit's wait (the card: until when, with Cancel).
-        from . import carry_on as CO
-
-        try:
-            out.update(await asyncio.to_thread(CO.view_facts, self.home, sid, row, events, running=bool(running)))
-        except Exception:  # noqa: BLE001 — a view never fails over these
-            log.warning("could not read a Code-view session's carry-on facts", exc_info=True)
+        if carry:
+            out.update(carry)
         # v1.799.0: contextual Swarm / Hive hint (lightweight off-loop stat;
         # never added to list_sessions()).
-        from . import swarm_view as SW
-
-        try:
-            has_swarm = bool(await asyncio.to_thread(SW.has_swarm, self.home, row))
-        except Exception:  # noqa: BLE001 — a view never fails over this
-            log.warning("could not check a Code-view session's swarm state", exc_info=True)
-            has_swarm = False
+        has_swarm = False if isinstance(swarm_res, BaseException) else bool(swarm_res)
         out["session"]["has_swarm"] = has_swarm
         out["has_swarm"] = has_swarm
         return out

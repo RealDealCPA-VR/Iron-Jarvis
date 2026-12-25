@@ -72,6 +72,7 @@ Two properties of the read tier are worth naming here, because both are easy to
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -469,9 +470,14 @@ class BrowserRuntime:
         #: transport tells this object when a tab closes and which browser session
         #: it is talking to; the chat lane asks it before raising a card.
         self.tab_grants = TabGrants()
+        #: Live-event-backed tab metadata cache (tab_id -> (stored_monotonic, row)).
+        #: ONLY used when ``backend.supports_live_tab_events`` is True so stub
+        #: backends without live events always perform a live ``list_tabs``.
+        self._tab_cache: dict[int, tuple[float, dict[str, Any]]] = {}
         try:
-            backend.on_tab_removed = self.tab_grants.revoke
-            backend.on_browser_session = self.tab_grants.note_session
+            backend.on_tab_removed = self._on_tab_removed
+            backend.on_browser_session = self._on_browser_session
+            backend.on_tab_event = self._on_tab_event
         except Exception:  # noqa: BLE001 — a stand-in backend that refuses the attributes
             logger.debug("browser backend takes no grant hooks", exc_info=True)
         # Same arrangement for the Ship 2 snapshot cache: the TRANSPORT learns that a
@@ -534,6 +540,70 @@ class BrowserRuntime:
             raise BrowserError(BrowserErrorCode.READ_ONLY_MODE)
         return current
 
+    # --- live-event-backed tab metadata cache -----------------------------
+
+    _TAB_CACHE_TTL_S: float = 15.0
+    _TAB_INVALIDATING_METHODS: frozenset[str] = frozenset({
+        P.METHOD_CLICK,
+        P.METHOD_PRESS_KEY,
+        P.METHOD_NAVIGATE,
+        P.METHOD_CLOSE_TAB,
+        P.METHOD_CREATE_TAB,
+    })
+
+    def _live_tab_cache_enabled(self) -> bool:
+        return bool(getattr(self.backend, "supports_live_tab_events", False))
+
+    def _invalidate_tab_cache(self, tab_id: Any = None) -> None:
+        if tab_id is None:
+            self._tab_cache.clear()
+            return
+        tid = _as_tab_id(tab_id)
+        if tid is None:
+            self._tab_cache.clear()
+        else:
+            self._tab_cache.pop(tid, None)
+
+    def _cache_tab_row(self, row: Mapping[str, Any]) -> None:
+        if not self._live_tab_cache_enabled() or not isinstance(row, Mapping):
+            return
+        tid = _as_tab_id(row.get("id", row.get("tab_id")))
+        if tid is None:
+            return
+        normalized = dict(row)
+        normalized.setdefault("id", tid)
+        self._tab_cache[tid] = (time.monotonic(), normalized)
+
+    def _cached_tab_row(self, tab_id: int) -> dict[str, Any] | None:
+        if not self._live_tab_cache_enabled():
+            return None
+        entry = self._tab_cache.get(tab_id)
+        if entry is None:
+            return None
+        stored_at, row = entry
+        if time.monotonic() - stored_at > self._TAB_CACHE_TTL_S:
+            self._tab_cache.pop(tab_id, None)
+            return None
+        return dict(row)
+
+    def _on_tab_removed(self, tab_id: Any) -> None:
+        self._invalidate_tab_cache(tab_id)
+        self.tab_grants.revoke(tab_id)
+
+    def _on_browser_session(self, session_id: str) -> None:
+        self._tab_cache.clear()
+        self.tab_grants.note_session(session_id)
+
+    def _on_tab_event(self, event_name: str, payload: Mapping[str, Any]) -> None:
+        if event_name == P.EVENT_NAVIGATION_COMPLETED:
+            self._invalidate_tab_cache(payload.get("tab_id"))
+        elif event_name == P.EVENT_TAB_ACTIVATED:
+            tid = _as_tab_id(payload.get("id", payload.get("tab_id")))
+            if tid is not None and payload.get("url"):
+                self._cache_tab_row(payload)
+            else:
+                self._invalidate_tab_cache(tid)
+
     async def command(
         self,
         method: str,
@@ -548,7 +618,15 @@ class BrowserRuntime:
         elsewhere would be a second policy, and one of them would be wrong.
         """
         self.require(min_access_for(method))
-        return await self.backend.command(method, params, timeout_s=timeout_s)
+        try:
+            return await self.backend.command(method, params, timeout_s=timeout_s)
+        finally:
+            if method in self._TAB_INVALIDATING_METHODS:
+                if method in (P.METHOD_CREATE_TAB, P.METHOD_CLOSE_TAB):
+                    self._invalidate_tab_cache(None)
+                else:
+                    tid = params.get("tab_id") if isinstance(params, Mapping) else None
+                    self._invalidate_tab_cache(tid)
 
     # --- BrowserService: implemented in Ship 1 ---------------------------
 
@@ -596,7 +674,15 @@ class BrowserRuntime:
         self.require(ACCESS_READ_ONLY)
         result = await self.backend.command(P.METHOD_LIST_TABS)
         rows = result.get("tabs")
-        return [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        out = [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        if self._live_tab_cache_enabled():
+            now = time.monotonic()
+            self._tab_cache = {}
+            for row in out:
+                tid = _as_tab_id(row.get("id"))
+                if tid is not None:
+                    self._tab_cache[tid] = (now, dict(row))
+        return out
 
     async def active_tab(self) -> dict[str, Any] | None:
         """The tab the user is looking at, or ``None`` when there genuinely is none.
@@ -613,7 +699,11 @@ class BrowserRuntime:
             if exc.code == BrowserErrorCode.TAB_NOT_FOUND.value:
                 return None
             raise
-        return dict(result) if result else None
+        if result:
+            row = dict(result)
+            self._cache_tab_row(row)
+            return row
+        return None
 
     # --- BrowserService: the READ tier (Ship 2) --------------------------
 
@@ -664,10 +754,12 @@ class BrowserRuntime:
             if row is None:
                 raise BrowserError(BrowserErrorCode.TAB_NOT_FOUND, tab_id="active")
         else:
-            rows = await self.list_tabs()
-            row = next((r for r in rows if _as_tab_id(r.get("id")) == wanted), None)
+            row = self._cached_tab_row(wanted)
             if row is None:
-                raise BrowserError(BrowserErrorCode.TAB_NOT_FOUND, tab_id=wanted)
+                rows = await self.list_tabs()
+                row = next((r for r in rows if _as_tab_id(r.get("id")) == wanted), None)
+                if row is None:
+                    raise BrowserError(BrowserErrorCode.TAB_NOT_FOUND, tab_id=wanted)
         if page_required:
             scheme = P.unsupported_page_scheme(str(row.get("url") or ""))
             if not scheme and row.get("supported") is False:
@@ -954,6 +1046,7 @@ class BrowserRuntime:
         safe to call from the socket handler with nothing to offload, and it never
         raises into it.
         """
+        self._invalidate_tab_cache(tab_id)
         cache = self.snapshots
         if cache is None:
             return
@@ -1164,6 +1257,7 @@ class BrowserRuntime:
         # would throw away every other tab's snapshot because one new tab opened.
         if moved and plan.tab_id is not None:
             self.invalidate_snapshot(plan.tab_id)
+            self._invalidate_tab_cache(plan.tab_id)
             payload["snapshot_invalidated"] = True
             return payload
         payload["snapshot_invalidated"] = False

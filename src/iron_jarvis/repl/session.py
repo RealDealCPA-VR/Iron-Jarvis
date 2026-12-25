@@ -378,12 +378,12 @@ class ReplSession:
             errors="replace",
             bufsize=1,
         )
+        from ..core import procs
+
         if self.isolated:
             # v1.470.0: its own environment (no secret in it) and its own
             # kill-on-close Job that lets no member leave, created suspended
             # and assigned before it runs (``core.procs.spawn``).
-            from ..core import procs
-
             proc = procs.spawn(
                 self.command,
                 breakaway_ok=False,
@@ -391,16 +391,14 @@ class ReplSession:
                 **pipes,
             )
         else:
+            # Every child process starts through ``core.procs.spawn`` so
+            # Windows assigns a kill-on-close Job (tree-kill on timeout/close/
+            # daemon exit) + CREATE_NO_WINDOW and POSIX starts a session group.
             env.update(confinement_env(self.workspace, self._scratch))
-            kwargs: dict[str, Any] = {}
-            if sys.platform == "win32":
-                # Never flash a console window out of the packaged desktop app.
-                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            proc = subprocess.Popen(  # noqa: S603 - argv is ours, never user text
+            proc = procs.spawn(
                 self.command,
                 env=env,
                 **pipes,
-                **kwargs,
             )
         out: queue.Queue[str | None] = queue.Queue()
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)

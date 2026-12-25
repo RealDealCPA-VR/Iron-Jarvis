@@ -247,6 +247,9 @@ def values_key(ctx: Any) -> str:
     return f"chat:call-{own}" if own else key
 
 
+#: Sentinel for optional precomputed ``step`` passed into ``_remember_read``.
+_UNSET_STEP: object = object()
+
 #: Tools whose output is routinely LARGE enough to be worth keeping out of the
 #: context window — the only ones that advertise ``_store_as`` (v1.159.0).
 #:
@@ -1000,9 +1003,25 @@ class ToolRegistry:
         #: ``_invalidate_scope`` for why mtime+size alone is not enough.
         self._scope_gen: dict[str, int] = {}
 
+    def _invalidate_spec_caches(self, name: str) -> None:
+        """Drop cached per-tool spec dicts for ``name`` on register/unregister."""
+        for attr in ("_store_as_spec_cache", "_script_spec_cache"):
+            cache = getattr(self, attr, None)
+            if isinstance(cache, dict) and cache:
+                for key in [k for k in cache if isinstance(k, tuple) and k and k[0] == name]:
+                    cache.pop(key, None)
+
+    def _repl_armed(self, names: "Iterable[str] | None") -> bool:
+        """True only when a REPL registry is wired AND ``repl`` is reachable
+        in this turn's allowed tool set (``None`` means unrestricted)."""
+        if getattr(self, "_repl", None) is None:
+            return False
+        return names is None or "repl" in names
+
     def register(self, tool: Tool, custom: bool = False, mcp: bool = False) -> None:
         if not tool.name:
             raise ValueError("tool must have a name")
+        self._invalidate_spec_caches(tool.name)
         self._tools[tool.name] = tool
         if custom:
             self._custom.add(tool.name)
@@ -1011,6 +1030,7 @@ class ToolRegistry:
 
     def unregister(self, name: str) -> bool:
         """Remove a tool (used when a custom or MCP tool is deleted). False if absent."""
+        self._invalidate_spec_caches(name)
         self._custom.discard(name)
         self._mcp.discard(name)
         return self._tools.pop(name, None) is not None
@@ -1101,11 +1121,23 @@ class ToolRegistry:
         # can take a value a script kept (`_from_script`), and the script
         # tool's own description names `apply_changes` only when that tool is
         # in this list too. A listing with no script tool is untouched.
+        # Gate `_store_as` injection on REPL actually being wired AND reachable
+        # in this turn (`allowed is None or "repl" in names`): advertising
+        # `_store_as` when `repl` is absent wastes ~107 tokens/verbose-tool per
+        # step and lures models into binding variables they cannot inspect.
         names = {t.name for t in tools}
+        with_store_as = getattr(self, "_repl", None) is not None and (
+            allowed is None or "repl" in names
+        )
         if allowed is not None and "tool_script" in names:
             batch = "apply_changes" in names
-            return [self._spec_for_scripts(t, batch) for t in tools]
-        return [self._spec_with_store_as(t) for t in tools]
+            return [
+                self._spec_for_scripts(t, batch, with_store_as=with_store_as)
+                for t in tools
+            ]
+        if with_store_as:
+            return [self._spec_with_store_as(t) for t in tools]
+        return [t.spec() for t in tools]
 
     def add_script_tool(self, specs: list) -> list:
         """*specs* with `tool_script` added, for a caller that arms it PART
@@ -1120,15 +1152,24 @@ class ToolRegistry:
             return specs
         from .script_values import FROM_SCRIPT_ARGS
 
+        with_store_as = getattr(self, "_repl", None) is not None and "repl" in names
         out: list = []
         for spec in specs:
             name = str(spec.get("name") or "") if isinstance(spec, dict) else ""
             fillable = self._tools.get(name) if name in FROM_SCRIPT_ARGS else None
-            out.append(self._spec_for_scripts(fillable, False) if fillable is not None else spec)
-        out.append(self._spec_for_scripts(tool, "apply_changes" in names))
+            out.append(
+                self._spec_for_scripts(fillable, False, with_store_as=with_store_as)
+                if fillable is not None
+                else spec
+            )
+        out.append(
+            self._spec_for_scripts(tool, "apply_changes" in names, with_store_as=with_store_as)
+        )
         return out
 
-    def _spec_for_scripts(self, tool: Tool, batch: bool) -> dict[str, Any]:
+    def _spec_for_scripts(
+        self, tool: Tool, batch: bool, *, with_store_as: bool = True
+    ) -> dict[str, Any]:
         """A tool's spec for a turn that has `tool_script` (v1.473.0).
 
         A file tool that can take a kept value (``script_values.
@@ -1137,13 +1178,27 @@ class ToolRegistry:
         is shown: a schema that still demanded ``content`` would make the
         model type the rows again beside the reference. The registry checks
         the real requirement after it has filled the value in."""
-        spec = self._spec_with_store_as(tool)
+        cache = getattr(self, "_script_spec_cache", None)
+        if cache is None:
+            cache = {}
+            self._script_spec_cache = cache
+        ckey = (
+            tool.name,
+            id(tool),
+            bool(with_store_as),
+            bool(batch) if tool.name == "tool_script" else False,
+            getattr(tool, "description", None),
+        )
+        cached = cache.get(ckey)
+        if cached is not None:
+            return dict(cached)
+        base_spec = self._spec_with_store_as(tool) if with_store_as else tool.spec()
         try:
             from .script_values import ARG, FROM_SCRIPT_ARGS
 
             fillable = FROM_SCRIPT_ARGS.get(tool.name)
             if fillable:
-                spec = copy.deepcopy(spec)
+                spec = copy.deepcopy(base_spec)
                 params = spec.get("parameters") or spec.get("input_schema") or {}
                 props = params.get("properties")
                 if isinstance(props, dict) and ARG not in props:
@@ -1162,14 +1217,19 @@ class ToolRegistry:
                     required = params.get("required")
                     if isinstance(required, list):
                         params["required"] = [r for r in required if r not in fillable]
+                cache[ckey] = spec
+                return dict(spec)
             elif batch and tool.name == "tool_script":
-                spec = copy.deepcopy(spec)
+                spec = copy.deepcopy(base_spec)
                 spec["description"] = str(spec.get("description") or "") + str(
                     getattr(tool, "PLAN_SENTENCE", "")
                 )
+                cache[ckey] = spec
+                return dict(spec)
         except Exception:  # noqa: BLE001 — a spec we cannot extend still works
-            return self._spec_with_store_as(tool)
-        return spec
+            return base_spec
+        cache[ckey] = base_spec
+        return dict(base_spec)
 
     def _unavailable_custom(self, tool: Tool) -> bool:
         """True only for a CUSTOM tool that reports its program missing.
@@ -1202,7 +1262,7 @@ class ToolRegistry:
         if cache is None:
             cache = {}
             self._store_as_spec_cache = cache
-        ckey = (tool.name, id(tool))
+        ckey = (tool.name, id(tool), getattr(tool, "description", None))
         cached = cache.get(ckey)
         if cached is not None:
             return dict(cached)
@@ -1764,7 +1824,7 @@ class ToolRegistry:
                          "risk_class": risk, "cached": True},
                         session_id=ctx.session_id,
                     )
-                    if store_as:
+                    if store_as and self._repl_armed(allowed_names):
                         cached = await self._store_result(store_as, cached, ctx)
                     return cached
 
@@ -2132,16 +2192,21 @@ class ToolRegistry:
             # (a scan's pages not read). It is never remembered, or it would be
             # the answer to the next message, which asks for the file.
             if result.ok and cache_key is not None and name not in (getattr(ctx, "stayed_only", None) or ()):
-                self._remember_read(cache_key, name, result, ctx, cache_gen)
+                step_num = (
+                    int(ctx.step) or None
+                    if getattr(ctx, "step", None) is not None
+                    else await asyncio.to_thread(self._current_step, ctx)
+                )
+                self._remember_read(cache_key, name, result, ctx, cache_gen, step=step_num)
         elif result.ok and self._mutates(name, result, undo_desc):
             self._invalidate_scope(self._cache_scope(ctx))
 
         # Hand the payload to the namespace and return a RECEIPT. Only on
-        # success: storing an error message as a variable would be a lie the
-        # model then reasons from. A namespace that is unavailable degrades to
-        # the ordinary result — the feature is an optimisation, never a
-        # precondition.
-        if store_as and result.ok:
+        # success AND when `repl` is actually armed/reachable (otherwise the
+        # model would receive a receipt for a variable it cannot read). A
+        # namespace that is unavailable degrades to the ordinary result — the
+        # feature is an optimisation, never a precondition.
+        if store_as and result.ok and self._repl_armed(allowed_names):
             result = await self._store_result(store_as, result, ctx)
         return result
 
@@ -2644,10 +2709,16 @@ class ToolRegistry:
     def _current_step(self, ctx: ToolContext) -> int | None:
         """This run's step number, or None when there is no agent run (chat).
 
-        Read from ``AgentRun.steps``, which the runtime now persists BEFORE it
-        fans its tool calls out — so the number a cached read quotes back is the
-        step the original read actually happened on, not the one before it.
+        Prefers ``ctx.step`` (populated by ``AgentRuntime`` before tool fan-out)
+        for zero DB I/O; falls back to reading ``AgentRun.steps`` (callers on
+        the event loop hop through ``asyncio.to_thread``).
         """
+        ctx_step = getattr(ctx, "step", None)
+        if ctx_step is not None:
+            try:
+                return int(ctx_step) or None
+            except (TypeError, ValueError):
+                pass
         run_id = (getattr(ctx, "agent_run_id", "") or "").strip()
         if not run_id:
             return None
@@ -2668,6 +2739,8 @@ class ToolRegistry:
         result: ToolResult,
         ctx: ToolContext,
         generation: int,
+        *,
+        step: "int | None | object" = _UNSET_STEP,
     ) -> None:
         """Store a successful read, unless the workspace moved under us.
 
@@ -2694,12 +2767,13 @@ class ToolRegistry:
         data = dict(result.data) if isinstance(result.data, dict) else {}
         self._drop_read(key)  # a refreshed entry replaces, never double-counts
         self._read_cache_chars += size
+        resolved_step = self._current_step(ctx) if step is _UNSET_STEP else step
         self._read_cache[key] = {
             "output": text,
             "whole": whole,
             "data": data,
             "tool": tool,
-            "step": self._current_step(ctx),
+            "step": resolved_step,
             # Whether the producing call could have transcribed a scan. An
             # OCR-capable read overwrites a blind one for the same key, so the
             # entry only ever gets better.

@@ -565,6 +565,7 @@ async def ask_vision(
     config: Any = None,
     media_type: str = DEFAULT_MEDIA_TYPE,
     session_id: str | None = None,
+    image_b64: str | None = None,
 ) -> VisionAnswer:
     """Show ``png`` to the vision model and return its answer, or the refusal.
 
@@ -649,12 +650,17 @@ async def ask_vision(
     # result then). The pair asked for, else the router's default.
     asked_provider = route_kwargs.get("provider") or getattr(router, "default_provider", None)
     asked_model = route_kwargs.get("model") or None
+    encoded_b64 = (
+        image_b64
+        if image_b64 is not None
+        else await asyncio.to_thread(lambda: base64.b64encode(png).decode("ascii"))
+    )
     message = LLMMessage(
         role="user",
         content=question or DEFAULT_QUESTION,
         images=[
             {
-                "data_b64": base64.b64encode(png).decode("ascii"),
+                "data_b64": encoded_b64,
                 "media_type": media_type or DEFAULT_MEDIA_TYPE,
             }
         ],
@@ -772,7 +778,15 @@ async def capture_screenshot(
         BrowserError: ``EXTENSION_ERROR`` for a malformed screenshot payload.
         ScreenshotSaveFailed: when the bytes cannot be persisted.
     """
-    png, media_type, payload_tab = decode_capture(result)
+    # Offload base64 validation/decoding so multi-MB captures never stall the
+    # event loop; reuse the already-validated base64 string for ask_vision so
+    # we don't decode and re-encode the same PNG bytes.
+    png, media_type, payload_tab = await asyncio.to_thread(decode_capture, result)
+    raw_b64 = (
+        result.get("data_b64")
+        if isinstance(result, Mapping) and isinstance(result.get("data_b64"), str)
+        else None
+    )
     # The title travels on the capture payload itself (``screenshot_capture`` adds
     # ``tab_url``/``tab_title`` beside the add-on's own reply), so the tool does not
     # have to unpack it a second time and the two can never disagree about which
@@ -801,6 +815,7 @@ async def capture_screenshot(
             config=config,
             media_type=media_type,
             session_id=session_id,
+            image_b64=raw_b64,
         )
     return ScreenshotOutcome(
         saved=saved,

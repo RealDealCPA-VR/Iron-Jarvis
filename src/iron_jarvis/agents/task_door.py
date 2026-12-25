@@ -1445,8 +1445,16 @@ async def _bounded_post(
     deadline = asyncio.timeout(REPLY_TIMEOUT_S)
     try:
         async with deadline:
-            async with httpx.AsyncClient(timeout=REPLY_TIMEOUT_S, follow_redirects=False) as client:
-                resp = await client.post(target, json=body, headers=headers)
+            from .remote import _pooled_remote_client
+
+            pooled = _pooled_remote_client(follow_redirects=False)
+            if pooled is not None:
+                resp = await pooled.post(
+                    target, json=body, headers=headers, timeout=REPLY_TIMEOUT_S
+                )
+            else:
+                async with httpx.AsyncClient(timeout=REPLY_TIMEOUT_S, follow_redirects=False) as client:
+                    resp = await client.post(target, json=body, headers=headers)
         status = int(getattr(resp, "status_code", 0) or 0)
         try:
             text = str(resp.text or "")[:500]

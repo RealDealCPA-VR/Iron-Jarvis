@@ -498,7 +498,7 @@ class SandboxedShellTool(Tool):
         # every other OS, keeps the platform's own shell exactly as before.
         bash_written = getattr(ctx, "shell_syntax", "") == "bash" and os.name == "nt"
         #: What ran it, for the result (and the POSIX-guess hint below).
-        ran: dict[str, Any] = {"bash": None, "refused": "", "shell": "cmd", "path": None}
+        ran: dict[str, Any] = {"bash": None, "refused": "", "shell": "cmd", "path": None, "native_real": False}
 
         def _native_run(sandbox: Sandbox) -> SandboxResult | None:
             bash = None
@@ -532,10 +532,7 @@ class SandboxedShellTool(Tool):
                 return None
             if type(sandbox).run is NativeSandbox.run:
                 ran["bash"] = bash
-                if bash is None and os.name == "nt":
-                    # What the POSIX-guess hint below looks programs up on:
-                    # the PATH this cmd line runs with (v1.386.0 review).
-                    ran["path"] = sandbox.command_path(build=build)
+                ran["native_real"] = True
                 try:
                     return sandbox.run(  # type: ignore[call-arg]
                         args["command"], cwd=run_cwd, timeout=timeout,
@@ -572,22 +569,35 @@ class SandboxedShellTool(Tool):
             # 29-a: the Docker runtime is the engine's own program through
             # ``core/procs`` now, so a Stop reaches it too (the same seams as
             # the native run). A test double keeps its own signature.
-            from .docker_runtime import DockerSandbox
+            from .docker_runtime import DockerSandbox, UNAVAILABLE as _DOCKER_UNAVAILABLE
 
             seams: dict[str, Any] = (
                 {"on_spawn": _published, "cancelled": _was_cancelled}
                 if type(sandbox).run is DockerSandbox.run else {}
             )
             if not rel_cwd:
-                return sandbox, sandbox.run(args["command"], cwd=run_cwd, timeout=timeout, **seams)
-            # An isolating runtime mounts the WORKSPACE (so ".." still reaches
-            # the session's other files) and changes into the subfolder first.
-            return sandbox, sandbox.run(
-                f"cd {shlex.quote(rel_cwd)} && {args['command']}",
-                cwd=ctx.workspace,
-                timeout=timeout,
-                **seams,
-            )
+                res = sandbox.run(args["command"], cwd=run_cwd, timeout=timeout, **seams)
+            else:
+                # An isolating runtime mounts the WORKSPACE (so ".." still reaches
+                # the session's other files) and changes into the subfolder first.
+                res = sandbox.run(
+                    f"cd {shlex.quote(rel_cwd)} && {args['command']}",
+                    cwd=ctx.workspace,
+                    timeout=timeout,
+                    **seams,
+                )
+            # Mid-TTL engine unavailability: DockerSandbox.run already dropped
+            # the stale cache. Fall back to native ONLY when isolation is not
+            # mandatory (`must_isolate=False`); low-trust stays fail-closed.
+            if (
+                not must_isolate
+                and res is not None
+                and res.returncode != 0
+                and (res.stderr or "").startswith(_DOCKER_UNAVAILABLE)
+            ):
+                native = NativeSandbox(policy)
+                return native, _native_run(native)
+            return sandbox, res
 
         # 29-b (review 2): a coding session's command that runs on the PC is
         # noted, with the call that stops it, under the lock the sealed
@@ -722,7 +732,16 @@ class SandboxedShellTool(Tool):
         # real output is never rewritten. Never after bash ran it (v1.386.0):
         # "this shell is Windows cmd" would be a lie there.
         if native_fallback and not ok and ran["bash"] is None:
-            hint = await asyncio.to_thread(_posix_guess_hint, args["command"], None, ran["path"])
+            def _hint_with_path() -> str:
+                # Compute command_path lazily on failure only so every
+                # successful Windows native cmd avoids a duplicate
+                # build_turn_env()/scrubbed_env() build.
+                path = ran["path"]
+                if path is None and os.name == "nt" and ran.get("native_real"):
+                    path = sandbox.command_path(build=build)
+                return _posix_guess_hint(args["command"], None, path)
+
+            hint = await asyncio.to_thread(_hint_with_path)
             if hint:
                 output = f"{output}\n{hint}" if output else hint
         if native_fallback and ran["bash"] is not None:

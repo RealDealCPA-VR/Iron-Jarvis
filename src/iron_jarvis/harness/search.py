@@ -303,10 +303,11 @@ def _scan(
         files, walk_truncated = [base], ""
     else:
         files, walk_truncated = _walk_files(base, limit=int(limits["max_files"]), deadline_s=deadline_s)
-    for fp in sorted(files, key=lambda p: _rel(p, root)):
-        if time.monotonic() - started >= deadline_s:
-            walk_truncated = walk_truncated or f"stopped after {_secs(deadline_s)}s"
-            break
+    # Filter by suffix and glob BEFORE sorting so we don't compute `_rel` twice
+    # or sort tens of thousands of excluded files (e.g. only 50 `.py` files out
+    # of 20k walked files).
+    candidates: list[tuple[str, Path]] = []
+    for fp in files:
         rel = _rel(fp, root)
         if not rel:
             continue
@@ -314,6 +315,12 @@ def _scan(
             continue
         if opts.glob and not matches_filter(rel, opts.glob):
             continue
+        candidates.append((rel, fp))
+    candidates.sort(key=lambda item: item[0])
+    for rel, fp in candidates:
+        if time.monotonic() - started >= deadline_s:
+            walk_truncated = walk_truncated or f"stopped after {_secs(deadline_s)}s"
+            break
         try:
             stat = fp.stat()
             if stat.st_size > max_bytes:
