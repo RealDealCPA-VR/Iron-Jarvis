@@ -398,11 +398,20 @@ def _extract_read_entries(
         if m_hdr:
             cand = m_hdr.group(1).strip()
             if cand:
+                # Defer `_slot(cur_path)` until a real body line is seen so a
+                # subsequent `[not read: ...]` marker never leaves a ghost file.
                 cur_path = cand
-                _slot(cur_path)
             continue
         if s_line.startswith("[not read:"):
+            if cur_path and cur_path in per_file:
+                info = per_file[cur_path]
+                if not info["syms"] and info["min_ln"] is None:
+                    per_file.pop(cur_path, None)
+                    if cur_path in order:
+                        order.remove(cur_path)
             cur_path = ""
+            continue
+        if not s_line:
             continue
 
         if tool_name == "file_outline" and not cur_path:

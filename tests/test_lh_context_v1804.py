@@ -425,12 +425,12 @@ class TestWindowScaledCompactor:
                     "  src/iron_jarvis/harness/mode.py:L42-L88 [function] def plan_tools(window: int) -> list[str]\n"
                 ),
             ),
-            # Real multi-file `read_file(paths=[...])` (`==> path <==`)
+            # Real multi-file `read_file(paths=[...])` (`==> path <==` with `[not read:]` UNDER header)
             LLMMessage(
                 role="assistant",
                 content="",
                 tool_calls=[
-                    ToolCall(id="mr1", name="read_file", arguments={"paths": ["src/a.py", "src/missing.py"]})
+                    ToolCall(id="mr1", name="read_file", arguments={"paths": ["src/missing.py", "src/a.py"]})
                 ],
             ),
             LLMMessage(
@@ -438,7 +438,8 @@ class TestWindowScaledCompactor:
                 tool_call_id="mr1",
                 name="read_file",
                 content=(
-                    "[not read: src/missing.py — file not found]\n\n"
+                    "==> src/missing.py <==\n"
+                    "[not read: 'src/missing.py' does not exist]\n\n"
                     "==> src/a.py <==\n"
                     "   1: def alpha(x: int) -> int:\n"
                     "   2:     return x + 1\n"
