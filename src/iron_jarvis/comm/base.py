@@ -462,7 +462,12 @@ def httpx_post(
 
     # Short connect timeout so an unreachable/offline destination fails fast
     # (~2s) instead of stalling its worker thread for the full window.
-    return _comm_http_client().post(
+    post_fn = (
+        httpx.post
+        if getattr(httpx.post, "__module__", "") != "httpx"
+        else _comm_http_client().post
+    )
+    return post_fn(
         url,
         json=payload,
         headers=dict(headers) if headers else None,
@@ -480,7 +485,12 @@ def httpx_get(url: str, params: dict[str, Any]) -> Any:
     import httpx
 
     server_timeout = float(params.get("timeout", 0) or 0)
-    return _comm_http_client().get(
+    get_fn = (
+        httpx.get
+        if getattr(httpx.get, "__module__", "") != "httpx"
+        else _comm_http_client().get
+    )
+    return get_fn(
         url,
         params=params,
         timeout=httpx.Timeout(server_timeout + 15.0, connect=2.0),
@@ -519,7 +529,12 @@ def httpx_get_bytes(url: str, headers: "dict[str, str] | None", max_bytes: int) 
     import httpx
 
     try:
-        with _comm_http_client().stream(
+        stream_fn = (
+            httpx.stream
+            if getattr(httpx.stream, "__module__", "") != "httpx"
+            else _comm_http_client().stream
+        )
+        with stream_fn(
             "GET",
             url,
             headers=dict(headers) if headers else None,
@@ -566,7 +581,12 @@ def httpx_post_file(
     if file is not None:
         field, name, blob, mime = file
         files = {str(field): (str(name), bytes(blob), str(mime or "application/octet-stream"))}
-    return _comm_http_client().post(
+    post_fn = (
+        httpx.post
+        if getattr(httpx.post, "__module__", "") != "httpx"
+        else _comm_http_client().post
+    )
+    return post_fn(
         url,
         data=data,
         files=files,

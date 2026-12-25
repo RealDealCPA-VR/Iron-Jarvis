@@ -896,6 +896,16 @@ def seed_inputs(
     return seeded
 
 
+class _DriverPersistError(Exception):
+    """Wraps a record-persistence error raised inside ``_exec_step`` so
+    ``asyncio.gather(..., return_exceptions=True)`` never swallows a driver
+    database fault (e.g. SQLite ``OperationalError``) as a step failure."""
+
+    def __init__(self, cause: BaseException) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 class _AskPark(Exception):
     """Raised inside the step loop when an ``ask`` step fires: the run must
     PARK (durably) instead of finishing. Carries what the record needs."""
@@ -1788,6 +1798,9 @@ class WorkflowEngine:
             batch_cancelled = False
             ask: _AskPark | None = None
             need_batch_persist = not single_plain
+            for res in results:
+                if isinstance(res, _DriverPersistError):
+                    raise res.cause
             for i, res in zip(pending, results):
                 step = steps[i]
                 if isinstance(res, _AskPark):
@@ -2751,15 +2764,18 @@ class WorkflowEngine:
         # sibling is still running used to drop every finished member, so
         # Resume re-ran them — re-delivering a notify, re-writing files.
         outputs[key] = out
-        if clear_current and out.get("status") != "cancelled":
-            await self._persist(
-                run_id,
-                current_session_id=None,
-                session_ids=session_ids,
-                outputs=outputs,
-            )
-        else:
-            await self._persist(run_id, session_ids=session_ids, outputs=outputs)
+        try:
+            if clear_current and out.get("status") != "cancelled":
+                await self._persist(
+                    run_id,
+                    current_session_id=None,
+                    session_ids=session_ids,
+                    outputs=outputs,
+                )
+            else:
+                await self._persist(run_id, session_ids=session_ids, outputs=outputs)
+        except Exception as exc:
+            raise _DriverPersistError(exc) from exc
 
         await self._publish(
             EventType.WORKFLOW_STEP_COMPLETED,

@@ -1452,15 +1452,15 @@ class RedactScanTool(Tool):
         from .redact import ALL_CATEGORIES, scan_document
 
         def _gate_scan() -> "Path | str":
-            s = _resolve_read_path(str(args.get("path", "")), ctx)
-            ok, why = fs_read_ok(str(s))
+            source = _resolve_read_path(str(args.get("path", "")), ctx)
+            ok, why = fs_read_ok(str(source))
             if not ok:
                 return f"read denied: {why}"
-            if not s.is_file():
+            if not source.is_file():
                 from ..tools.builtins import unreadable_reason
 
-                return unreadable_reason(s, str(args.get("path"))) or f"not a file: {args.get('path')}"
-            return s
+                return unreadable_reason(source, str(args.get("path"))) or f"not a file: {args.get('path')}"
+            return source
 
         gated = await asyncio.to_thread(_gate_scan)
         if isinstance(gated, str):
@@ -1710,15 +1710,15 @@ class RedactPiiTool(Tool):
         from .redact import ALL_CATEGORIES, STYLES, redact_file
 
         def _gate_redact() -> "Path | str":
-            s = _resolve_read_path(str(args.get("path", "")), ctx)
-            ok, why = fs_read_ok(str(s))
+            source = _resolve_read_path(str(args.get("path", "")), ctx)
+            ok, why = fs_read_ok(str(source))
             if not ok:
                 return f"read denied: {why}"
-            if not s.is_file():
+            if not source.is_file():
                 from ..tools.builtins import unreadable_reason
 
-                return unreadable_reason(s, str(args.get("path"))) or f"not a file: {args.get('path')}"
-            return s
+                return unreadable_reason(source, str(args.get("path"))) or f"not a file: {args.get('path')}"
+            return source
 
         gated = await asyncio.to_thread(_gate_redact)
         if isinstance(gated, str):

@@ -818,15 +818,18 @@ def _workspace_own_source_flags(root: Path, coding_workspace: bool) -> tuple[boo
         hit = _own_source_root_cache.get(key)
     if hit is not None and hit[0] == root_mtime_ns and (now - hit[1]) < _OWN_SOURCE_ROOT_TTL_S:
         manifest_name = hit[2]
-        if not manifest_name:
-            return False, False
-        if (root / manifest_name).exists():
+        if manifest_name and (root / manifest_name).exists():
             return False, True
     manifest_name = _find_code_project_manifest(root)
     with _own_source_root_lock:
-        if len(_own_source_root_cache) >= _OWN_SOURCE_ROOT_CACHE_MAX and key not in _own_source_root_cache:
-            _own_source_root_cache.pop(next(iter(_own_source_root_cache)), None)
-        _own_source_root_cache[key] = (root_mtime_ns, now, manifest_name)
+        if manifest_name:
+            if len(_own_source_root_cache) >= _OWN_SOURCE_ROOT_CACHE_MAX and key not in _own_source_root_cache:
+                _own_source_root_cache.pop(next(iter(_own_source_root_cache)), None)
+            _own_source_root_cache[key] = (root_mtime_ns, now, manifest_name)
+        else:
+            # Never negative-cache: on Windows NTFS (15.6ms dir-mtime granularity),
+            # creating a manifest right after a negative check must be seen live.
+            _own_source_root_cache.pop(key, None)
     return False, bool(manifest_name)
 
 

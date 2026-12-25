@@ -132,7 +132,12 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     import httpx
 
     deadline = time.monotonic() + GET_TOTAL_S
-    with _probe_http_client().stream("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
+    stream_fn = (
+        httpx.stream
+        if getattr(httpx.stream, "__module__", "") != "httpx"
+        else _probe_http_client().stream
+    )
+    with stream_fn("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
         body = bytearray()
         for chunk in resp.iter_raw():
             body.extend(chunk)

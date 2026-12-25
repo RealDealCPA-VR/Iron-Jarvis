@@ -123,7 +123,8 @@ def test_the_child_answers_one_json_line_without_looking_at_any_app():
 
 def test_the_kept_folder_is_left_out_of_backups_and_the_doctor_asks_the_child():
     m = _text(SRC / "maintenance.py")
-    assert 'office_live_dir = (home / "office-live").resolve()' in m and "or office_live_dir in rp.parents" in m
+    assert 'office_live_dir = (home / "office-live").resolve()' in m
+    assert '"office-live"' in m and "office_live_dir," in m and "excluded_resolved_dirs" in m
     doc = _text(SRC / "onboarding" / "doctor.py")
     assert "    check_live_word,\n" in doc and '_ask_worker({"op": "now", "apps": ["word"]}, 20)' in doc
     # 32-b: and one for PowerPoint, which asks the child about PowerPoint.

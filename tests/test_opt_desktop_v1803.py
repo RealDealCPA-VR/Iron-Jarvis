@@ -343,32 +343,94 @@ print("ALL_IMPORTS_OK")
 # --------------------------------------------------------------------------- #
 
 
-@requires_node
-def test_fe_p1_9_run_in_page_send_message_first_and_only_injects_on_missing_receiver(tmp_path):
-    """Bundle tabs.ts with esbuild (already installed in extensions/chrome) and
-    drive real runInPage() against stubbed chrome APIs."""
-    bundle_out = tmp_path / "tabs_bundle.cjs"
+def _strip_tabs_ts_to_cjs(tabs_src: str) -> str:
+    """Lift runInPage() and its real helpers from tabs.ts and strip TypeScript
+    annotations so backend CI shards (which do not install extensions/chrome
+    node_modules / esbuild) still execute the real tabs.ts logic under Node."""
+    protocol_src = _read(ROOT / "extensions" / "chrome" / "src" / "protocol.ts")
+    m_schemes = re.search(r"export const UNSUPPORTED_SCHEMES\b.*?=\s*(\[[\s\S]*?\])\s*(?:as const)?;", protocol_src)
+    m_hosts = re.search(r"export const UNSUPPORTED_HOSTS\b.*?=\s*(\[[\s\S]*?\])\s*(?:as const)?;", protocol_src)
+    assert m_schemes and m_hosts, "could not extract UNSUPPORTED_SCHEMES/UNSUPPORTED_HOSTS from protocol.ts"
+
+    chunks = [
+        _lift(tabs_src, "export function unsupportedScheme("),
+        _lift(tabs_src, "export async function currentTab("),
+        _lift(tabs_src, "async function pageTab("),
+        _lift(tabs_src, "function refuseUnsupported("),
+        _lift(tabs_src, "function reason("),
+        _lift(tabs_src, "async function inject("),
+        _lift(tabs_src, "const MISSING_RECEIVER_RE"),
+        _lift(tabs_src, "export async function runInPage("),
+    ]
+    body = "\n\n".join(chunks)
+    # Strip `export ` and TypeScript type annotations used in these helpers.
+    body = re.sub(r"\bexport\s+", "", body)
+    body = re.sub(r"\)\s*:\s*Promise<[^\n{]+>\s*\{", ") {", body)
+    body = re.sub(r"\)\s*:\s*(?:string|void|boolean|number)\s*\{", ") {", body)
+    body = re.sub(
+        r"(\b\w+)\s*:\s*(?:string|number|boolean|unknown|chrome\.tabs\.Tab|Record<string,\s*unknown>|PageRequest|PageReply\s*\|\s*undefined)",
+        r"\1",
+        body,
+    )
+    body = re.sub(r"\s+as\s+(?:PageReply\s*\|\s*undefined|number)\b", "", body)
+    return f"""
+const UNSUPPORTED_SCHEMES = {m_schemes.group(1)};
+const UNSUPPORTED_HOSTS = {m_hosts.group(1)};
+const PAGE_CHANNEL = "ironjarvis.page.v1";
+const CONTENT_SCRIPT_FILE = "dist/content.js";
+class BridgeError extends Error {{
+  constructor(code, fmt = {{}}) {{
+    super(String(code));
+    this.name = "BridgeError";
+    this.code = String(code);
+    this.fmt = fmt;
+  }}
+}}
+{body}
+module.exports = {{ runInPage, unsupportedScheme, BridgeError }};
+"""
+
+
+def _build_tabs_cjs(tmp_path: Path, *, force_fallback: bool = False) -> Path:
+    bundle_out = tmp_path / ("tabs_fallback.cjs" if force_fallback else "tabs_bundle.cjs")
     esbuild = ROOT / "extensions" / "chrome" / "node_modules" / ".bin" / (
         "esbuild.cmd" if sys.platform == "win32" else "esbuild"
     )
-    assert esbuild.exists(), f"esbuild missing at {esbuild}"
-    build = subprocess.run(
-        [
-            str(esbuild),
-            str(TABS_TS),
-            "--bundle",
-            "--format=cjs",
-            "--platform=node",
-            f"--outfile={bundle_out}",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert build.returncode == 0, build.stderr
+    if not force_fallback and esbuild.exists():
+        build = subprocess.run(
+            [
+                str(esbuild),
+                str(TABS_TS),
+                "--bundle",
+                "--format=cjs",
+                "--platform=node",
+                f"--outfile={bundle_out}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert build.returncode == 0, build.stderr
+        return bundle_out
+    bundle_out.write_text(_strip_tabs_ts_to_cjs(_read(TABS_TS)), encoding="utf-8")
+    return bundle_out
 
-    out = _run_node(
-        f"""
+
+@requires_node
+def test_fe_p1_9_run_in_page_send_message_first_and_only_injects_on_missing_receiver(tmp_path):
+    """Drive real runInPage() from tabs.ts against stubbed chrome APIs (via
+    esbuild when installed, and via pure-Node TS stripping on backend CI shards
+    without extensions/chrome/node_modules)."""
+    targets = [_build_tabs_cjs(tmp_path, force_fallback=True)]
+    esbuild = ROOT / "extensions" / "chrome" / "node_modules" / ".bin" / (
+        "esbuild.cmd" if sys.platform == "win32" else "esbuild"
+    )
+    if esbuild.exists():
+        targets.append(_build_tabs_cjs(tmp_path, force_fallback=False))
+
+    for idx, bundle_out in enumerate(targets):
+        out = _run_node(
+            f"""
 const tabsMod = require({json.dumps(str(bundle_out))});
 const log = [];
 let sendMode = "ok";
@@ -441,18 +503,18 @@ global.chrome = {{
   }}));
 }})();
 """,
-        tmp_path,
-        "fe_p1_9_tabs.js",
-    )
-    assert out["permErr"] == "PERMISSION_DENIED"
-    assert out["unsupErr"] == "UNSUPPORTED_PAGE"
-    assert out["logBeforeSupported"] == []
-    assert out["r1"] == {"hit": "cached"}
-    assert out["logAlreadyInstalled"] == ["send:1:read_page"]
-    assert out["r2"] == {"hit": "after_inject"}
-    assert out["logMissingReceiver"] == ["send:1:read_page", "inject:7", "send:2:read_page"]
-    assert out["portClosedErr"] == "EXTENSION_ERROR"
-    assert out["logPortClosed"] == ["send:1:click"]
+            tmp_path,
+            f"fe_p1_9_tabs_{idx}.js",
+        )
+        assert out["permErr"] == "PERMISSION_DENIED"
+        assert out["unsupErr"] == "UNSUPPORTED_PAGE"
+        assert out["logBeforeSupported"] == []
+        assert out["r1"] == {"hit": "cached"}
+        assert out["logAlreadyInstalled"] == ["send:1:read_page"]
+        assert out["r2"] == {"hit": "after_inject"}
+        assert out["logMissingReceiver"] == ["send:1:read_page", "inject:7", "send:2:read_page"]
+        assert out["portClosedErr"] == "EXTENSION_ERROR"
+        assert out["logPortClosed"] == ["send:1:click"]
 
 
 # --------------------------------------------------------------------------- #

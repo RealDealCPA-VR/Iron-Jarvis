@@ -3015,6 +3015,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # to the user; fails closed to a normal approval card when gone or untrusted.
         ("core/auto_approve.py", "AutoJudge._resolve_local_sidecar"): "silent internal sidecar selection; "
                                                                       "fails closed to card, never words",
+        # v1.803.0 (MD-P1-5): only picks serial vs bounded-concurrent OCR page
+        # scheduling for an already-selected vision provider; never words or refusal.
+        ("documents/ocr.py", "_is_local_vision_provider"): "picks serial vs concurrent OCR page scheduling "
+                                                           "for an already-selected provider; never words",
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

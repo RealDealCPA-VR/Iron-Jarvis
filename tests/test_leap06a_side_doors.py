@@ -326,21 +326,25 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("agents/remote.py", "remote_agent"): (
         1, "the delegate_remote tool's own call: a tool that changes things, so the registry holds it"),
     ("agents/remote.py", "http_client"): (
-        3, "the remote agent's request, its reply's files and its answer: reached only through "
-           "the remote_agent doors listed here, each held or out of a rehearsal's reach"),
+        6, "the remote agent's request, its reply's files and its answer, plus its pooled "
+           "AsyncClient helper (core.http.ssl_context import/call and AsyncClient monkeypatch "
+           "seam check): reached only through the remote_agent doors listed here, each held or "
+           "out of a rehearsal's reach"),
     ("agents/remote.py", "direct_send"): (
-        1, "the remote agent's request itself (client.post on the client counted under "
-           "http_client): reached only through the remote_agent doors listed here"),
+        2, "the remote agent's request itself (pooled.post and its monkeypatched client.post "
+           "fallback, counted under http_client): reached only through the remote_agent doors "
+           "listed here"),
     ("agents/roster.py", "remote_agent"): (
         1, "reads the list of remote agents for the roster; sends nothing"),
     ("agents/task_door.py", "http_client"): (
         1, "the answer to a task another computer sent: only a run of origin remote_task with its "
            "reply address; no rehearsal's door makes one, Run again and a follow-up drop the address"),
     ("agents/task_door.py", "direct_send"): (
-        6, "that answer's own post (client.post on the client counted under http_client), and "
-           "the five calls and hand-offs in this file that lead to it (send_reply to _send_once, "
-           "send_reply_soon to send_reply or send_reply_in_thread, _start_send): the same reply, "
-           "only for a run of origin remote_task with its reply address (reply_spec_of)"),
+        7, "that answer's own post (pooled.post and its monkeypatched client.post fallback on "
+           "the client counted under http_client), and the five calls and hand-offs in this "
+           "file that lead to it (send_reply to _send_once, send_reply_soon to send_reply or "
+           "send_reply_in_thread, _start_send): the same reply, only for a run of origin "
+           "remote_task with its reply address (reply_spec_of)"),
     ("agents/threads.py", "remote_agent"): (
         2, "a round table's remote speaker: reached from a person's post in a room "
            "(the Agents page, the phone), never from a run"),
@@ -356,19 +360,23 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         1, "re-exports the phone channels' transports (httpx_post, httpx_get) by name; sends "
            "nothing"),
     ("comm/base.py", "http_client"): (
-        4, "a phone channel's transport: reached through Notifier.notify (listed) or a reply "
-           "to the person's own message; and (10-a) the download of a file the person sent "
-           "from the phone (httpx_get_bytes, a GET that stops at the cap), reached only from "
-           "the phone poller's _take_files on that person's own message, after the allowlist: "
-           "it carries no run's words, and a rehearsal's run is never phone-started; and "
-           "(10-b) the upload of a file Jarvis made for the person's own phone message "
-           "(httpx_post_file), reached only through send_file from the phone poller's files "
-           "back (listed under comm/inbound.py)"),
+        10, "a phone channel's transport (pooled core.http.client helper import/call plus "
+            "httpx_post, httpx_get, httpx_get_bytes, and httpx_post_file with their httpx "
+            "monkeypatch seam checks): reached through Notifier.notify (listed) or a reply to "
+            "the person's own message; (10-a) the download of a file the person sent from the "
+            "phone (httpx_get_bytes, a GET that stops at the cap), reached only from the phone "
+            "poller's _take_files on that person's own message, after the allowlist: it carries "
+            "no run's words, and a rehearsal's run is never phone-started; and (10-b) the "
+            "upload of a file Jarvis made for the person's own phone message (httpx_post_file), "
+            "reached only through send_file from the phone poller's files back (listed under "
+            "comm/inbound.py)"),
     ("comm/base.py", "direct_send"): (
-        1, "10-b: Channel.send_files' default loop over send_file, reached only from the phone "
-           "poller's _send_files_now: after the answer to the person's own phone message or a "
-           "phone-started run, or on their Send under the files question. A rehearsal's run is "
-           "never phone-started, and its held writes are in no phone turn's files"),
+        3, "pooled _comm_http_client().post for httpx_post and httpx_post_file (the same phone "
+           "transports listed under http_client above); and 10-b: Channel.send_files' default "
+           "loop over send_file, reached only from the phone poller's _send_files_now: after "
+           "the answer to the person's own phone message or a phone-started run, or on their "
+           "Send under the files question. A rehearsal's run is never phone-started, and its "
+           "held writes are in no phone turn's files"),
     ("comm/base.py", "http_post"): (
         3, "a phone channel's transport (the same as above); the third is a look at the "
            "transport's signature (_accepts_headers), not a send"),
@@ -516,11 +524,13 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "through _rehearse_scheduled to _dispatch_scheduled and never _fire, and its run's own "
            "report is the held chat delivery (SIDE_DOORS chat_delivery)"),
     ("platform.py", "direct_send"): (
-        5, "10-c: _send_run_files (its two calls, after the outcome line) and its two "
-           "media.send_to_phone calls: called only from _fire; a rehearsal goes through "
-           "_rehearse_scheduled to _dispatch_scheduled and never _fire; and a schedule's REAL "
-           "delivery line (_deliver_outcome's notifier.notify_linked, 11-c), reached only through "
-           "_fire too (SIDE_DOORS schedule_delivery lists the line instead)"),
+        6, "the outgoing webhook's pooled client POST (_outbound_webhook_post -> "
+           "_get_webhook_http().post, reached only via OutboundWebhooks which skips every event "
+           "of a rehearsal's run); 10-c: _send_run_files (its two calls, after the outcome "
+           "line) and its two media.send_to_phone calls: called only from _fire; a rehearsal "
+           "goes through _rehearse_scheduled to _dispatch_scheduled and never _fire; and a "
+           "schedule's REAL delivery line (_deliver_outcome's notifier.notify_linked, 11-c), "
+           "reached only through _fire too (SIDE_DOORS schedule_delivery lists the line instead)"),
     ("platform.py", "handed_off"): (
         2, "the pre-run script handed to a worker (_knobs.run_pre_run_script): "
            "_dispatch_scheduled reaches it only outside a rehearsal (SIDE_DOORS pre_run_script, "
@@ -529,13 +539,12 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "inputs, which reads the workflow's steps and the values and returns a sentence. It "
            "sends nothing and starts nothing, in a rehearsal or out of one"),
     ("platform.py", "http_client"): (
-        7, "client wiring at start-up, called only by its owner: the phone channels' transports "
-           "imported for build_notifier and handed to it (reached through Notifier.notify, "
-           "listed), the "
-           "Connections sign-in's token exchange and refresh (no message, no change), the "
-           "outgoing webhook's transport (skips every event of a rehearsal's run), and the "
-           "Notion and custom memory bases' clients (read through the memory tools; a write is "
-           "held)"),
+        8, "client wiring at start-up, called only by its owner: core.http.client imported as "
+           "_pooled_http_client, the phone channels' transports imported for build_notifier and "
+           "handed to it (reached through Notifier.notify, listed), the Connections sign-in's "
+           "token exchange and refresh (no message, no change), the lazy outgoing webhook's "
+           "pooled transport (skips every event of a rehearsal's run), and the Notion and "
+           "custom memory bases' clients (read through the memory tools; a write is held)"),
     ("platform.py", "sandbox"): (
         4, "imports the sandboxed shell tool and registers it (registry.register("
            "SandboxedShellTool())): each call of it then goes through registry.invoke, which "
@@ -559,8 +568,9 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "leap 05-b's on_run_ended); a rehearsal goes through ReflexRouter.rehearse to "
            "_run_session and never calls it"),
     ("triggers/calendar.py", "http_client"): (
-        1, "the calendar feed's own poll, which reads the person's calendar to fire its rules; "
-           "a rehearsal starts from a made-up sample event (tools/rehearsal_runs) and never polls"),
+        2, "the calendar feed's own pooled core.http.client helper (import + call) for its "
+           "poll, which reads the person's calendar to fire its rules; a rehearsal starts from "
+           "a made-up sample event (tools/rehearsal_runs) and never polls"),
     ("scheduling/knobs.py", "sandbox"): (
         9, "the pre-run script (run_pre_run_script: the sandbox's four imports, the policy, the "
            "isolation check, the manager, the native check and the run): _dispatch_scheduled "

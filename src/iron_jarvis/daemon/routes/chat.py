@@ -3962,17 +3962,19 @@ def register(app: FastAPI, d) -> None:
                 return _finished()  # it ended a moment ago: nothing written
             await _write_mark(lg, when, by)
             return {"ok": True, "stopped": True}
-        if logs.get(turn_id) is not None or TURNS.recently_ended(turn_id):
+        lg = logs.get(turn_id)
+        if (lg is not None and lg.status != "running") or TURNS.recently_ended(turn_id):
             return _finished()  # it ran here and has ended (or is ending)
-        try:
-            known = await asyncio.wait_for(
-                asyncio.to_thread(_durable.record_exists, engine, turn_id),
-                timeout=_durable.STOP_MARK_TIMEOUT_S,
-            )
-        except asyncio.TimeoutError:
-            known = False  # unreadable: keeping the Stop is the safe side
-        if known and TURNS.handle(turn_id) is None:
-            return _finished()  # a record: it ran (before a restart) and ended
+        if lg is None:
+            try:
+                known = await asyncio.wait_for(
+                    asyncio.to_thread(_durable.record_exists, engine, turn_id),
+                    timeout=_durable.STOP_MARK_TIMEOUT_S,
+                )
+            except asyncio.TimeoutError:
+                known = False  # unreadable: keeping the Stop is the safe side
+            if known and TURNS.handle(turn_id) is None:
+                return _finished()  # a record: it ran (before a restart) and ended
         outcome = TURNS.stop_or_keep(turn_id, by=STOP_BY_YOU)
         if outcome == "ended":
             return _finished()
@@ -3988,6 +3990,14 @@ def register(app: FastAPI, d) -> None:
             lg = logs.get(turn_id)
             if lg is not None:
                 lg.ask_stop(when, by)
+            await _write_mark(lg, when, by)
+            return {"ok": True, "stopped": True}
+        if lg is not None:
+            # Running TurnLog whose background task has not yet reached
+            # TURNS.register(): stop is held in TURNS (pending) and stamped on
+            # the live TurnLog + DB record immediately.
+            when, by = _utcnow(), STOP_BY_YOU
+            lg.ask_stop(when, by)
             await _write_mark(lg, when, by)
             return {"ok": True, "stopped": True}
         return {"ok": True, "stopped": True, "pending": True}

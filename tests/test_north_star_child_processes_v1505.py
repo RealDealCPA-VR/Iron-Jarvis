@@ -116,13 +116,6 @@ ALLOWED: dict[str, dict[str, str]] = {
             "(sandbox.native._kill_tree) before the pipes are drained for 5 s"
         ),
     },
-    "repl/session.py": {
-        "ReplSession._spawn": (
-            "the per-session REPL worker when NOT isolated (the isolated one starts "
-            "through core.procs.spawn just above): every exchange is bounded by its "
-            "timeout, and _kill ends it with procs.kill_tree"
-        ),
-    },
     "terminals/backend.py": {
         "PosixPtyBackend.start": (
             "os.execvpe runs INSIDE the pty.fork child (it becomes the terminal's "

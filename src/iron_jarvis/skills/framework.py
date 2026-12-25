@@ -391,7 +391,13 @@ class SkillRegistry:
                 fresh.discover_recursive(Path(extra).expanduser(), source="custom")
             except (OSError, ValueError):
                 continue
-        self._skills = fresh._skills
+        # Mutate self._skills in place (preserving dict identity for any bound
+        # tool holding a reference) without calling .clear() first, so
+        # concurrent readers never observe an empty registry mid-rescan.
+        stale = [k for k in self._skills if k not in fresh._skills]
+        self._skills.update(fresh._skills)
+        for k in stale:
+            self._skills.pop(k, None)
         self._generation += 1
         return self
 

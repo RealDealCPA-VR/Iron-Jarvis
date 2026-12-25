@@ -520,11 +520,12 @@ def _disconnected_status() -> dict[str, Any]:
 
 
 #: Every attribute of the real transport a READ path may reach through the view.
-#: Tiny on purpose, and the only two ``BrowserRuntime``'s read path actually uses:
-#: ``connected`` (through ``getattr(self.backend, "connected", False)`` -- which is
-#: why a refusal here must NOT be an ``AttributeError``, or it would silently become
-#: ``False``) and ``status()``, the cached transport view that makes no round trip.
-_READABLE_TRANSPORT_ATTRS = frozenset({"connected", "status"})
+#: Tiny on purpose, and the only read-only transport attributes ``BrowserRuntime``'s
+#: read path uses: ``connected`` (through ``getattr(self.backend, "connected", False)``
+#: -- which is why a refusal here must NOT be an ``AttributeError``, or it would
+#: silently become ``False``), ``status()`` (the cached transport view that makes no
+#: round trip), and ``supports_live_tab_events`` (pure capability boolean).
+_READABLE_TRANSPORT_ATTRS = frozenset({"connected", "status", "supports_live_tab_events"})
 
 
 class _ReadOnlyTransport:

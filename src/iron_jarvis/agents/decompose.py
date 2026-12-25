@@ -1323,20 +1323,17 @@ async def execute_plan(
                 if sink is not None:
                     sink.phase("verifying", f"checking step {index + 1}")
                 wl_after = await asyncio.to_thread(_worklist_counts, wl, session.id)
-                if wl_after is None:
+                if wl_after is None or wl_after["total"] == 0:
+                    # Worklist was not populated (e.g. a small/heuristic bulk
+                    # task completed directly without worklist_add, or a survey
+                    # that did not register items): fall back to standard
+                    # verify_step() rather than hard-failing on total == 0.
                     ok, reason, method = await verify_step(
                         runtime, run, session, workspace, step, output,
                         llm=judge_llm, verify_all=verify_all,
                     )
                 elif is_bulk_survey:
-                    if wl_after["total"] > 0:
-                        ok, reason, method = True, "", "worklist"
-                    else:
-                        ok, reason, method = (
-                            False,
-                            "worklist_add was not called — worklist has 0 queued items",
-                            "worklist",
-                        )
+                    ok, reason, method = True, "", "worklist"
                 else:
                     # Deterministic chunk verification from the durable worklist
                     # ledger: no LLM judge call needed.
@@ -1359,12 +1356,6 @@ async def execute_plan(
                         )
                     elif now_settled > prev_settled or all_done:
                         ok, reason, method = True, "", "worklist"
-                    elif wl_after["total"] == 0:
-                        ok, reason, method = (
-                            False,
-                            "worklist is empty — survey items with worklist_add first",
-                            "worklist",
-                        )
                     else:
                         ok, reason, method = (
                             False,

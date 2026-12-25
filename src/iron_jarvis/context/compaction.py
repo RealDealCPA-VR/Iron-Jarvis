@@ -224,13 +224,13 @@ def verify(
                 low in known
                 or any(base == k.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] for k in known)
                 or re.search(
-                    r"(?<![A-Za-z0-9_.-])" + re.escape(low) + r"(?![A-Za-z0-9_.-])",
+                    r"(?<![A-Za-z0-9_.-])" + re.escape(low) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
                     hay,
                 )
             ):
                 continue
             if base and re.search(
-                r"(?<![A-Za-z0-9_.-])" + re.escape(base) + r"(?![A-Za-z0-9_.-])",
+                r"(?<![A-Za-z0-9_.-])" + re.escape(base) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
                 hay,
             ):
                 continue

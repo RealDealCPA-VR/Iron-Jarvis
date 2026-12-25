@@ -16,10 +16,6 @@
       "description": "Read a file from the session workspace: UTF-8 text (code, .md, .txt, .json) directly, and Word/PDF/Excel/PowerPoint/RTF by extracting their text automatically. read_document does the same with page/sheet selection for large documents. For a long file pass `offset` (the 1-based line to start at) and/or `limit` (lines, default 2000), and `numbered: true` for line numbers; the reply says which lines it showed and how many the file has.",
       "input_schema": {
        "properties": {
-        "_store_as": {
-         "description": "Optional variable name. Binds this result into the session's Python namespace INSTEAD of returning it, and returns a one-line receipt — use the `repl` tool to inspect it (len, slicing, comprehensions). The variable is a dict: v['output'] is the tool's text payload, v['data'] its structured metadata. Prefer this whenever the result may be large.",
-         "type": "string"
-        },
         "limit": {
          "description": "How many lines to read (default 2000 when offset, limit or numbered is given).",
          "type": "integer"
@@ -202,10 +198,6 @@
       "description": "Read a file from the session workspace: UTF-8 text (code, .md, .txt, .json) directly, and Word/PDF/Excel/PowerPoint/RTF by extracting their text automatically. read_document does the same with page/sheet selection for large documents. For a long file pass `offset` (the 1-based line to start at) and/or `limit` (lines, default 2000), and `numbered: true` for line numbers; the reply says which lines it showed and how many the file has.",
       "input_schema": {
        "properties": {
-        "_store_as": {
-         "description": "Optional variable name. Binds this result into the session's Python namespace INSTEAD of returning it, and returns a one-line receipt — use the `repl` tool to inspect it (len, slicing, comprehensions). The variable is a dict: v['output'] is the tool's text payload, v['data'] its structured metadata. Prefer this whenever the result may be large.",
-         "type": "string"
-        },
         "limit": {
          "description": "How many lines to read (default 2000 when offset, limit or numbered is given).",
          "type": "integer"
@@ -653,10 +645,6 @@
       "description": "Read a file from the session workspace: UTF-8 text (code, .md, .txt, .json) directly, and Word/PDF/Excel/PowerPoint/RTF by extracting their text automatically. read_document does the same with page/sheet selection for large documents. For a long file pass `offset` (the 1-based line to start at) and/or `limit` (lines, default 2000), and `numbered: true` for line numbers; the reply says which lines it showed and how many the file has.",
       "input_schema": {
        "properties": {
-        "_store_as": {
-         "description": "Optional variable name. Binds this result into the session's Python namespace INSTEAD of returning it, and returns a one-line receipt — use the `repl` tool to inspect it (len, slicing, comprehensions). The variable is a dict: v['output'] is the tool's text payload, v['data'] its structured metadata. Prefer this whenever the result may be large.",
-         "type": "string"
-        },
         "limit": {
          "description": "How many lines to read (default 2000 when offset, limit or numbered is given).",
          "type": "integer"
@@ -839,10 +827,6 @@
       "description": "Read a file from the session workspace: UTF-8 text (code, .md, .txt, .json) directly, and Word/PDF/Excel/PowerPoint/RTF by extracting their text automatically. read_document does the same with page/sheet selection for large documents. For a long file pass `offset` (the 1-based line to start at) and/or `limit` (lines, default 2000), and `numbered: true` for line numbers; the reply says which lines it showed and how many the file has.",
       "input_schema": {
        "properties": {
-        "_store_as": {
-         "description": "Optional variable name. Binds this result into the session's Python namespace INSTEAD of returning it, and returns a one-line receipt — use the `repl` tool to inspect it (len, slicing, comprehensions). The variable is a dict: v['output'] is the tool's text payload, v['data'] its structured metadata. Prefer this whenever the result may be large.",
-         "type": "string"
-        },
         "limit": {
          "description": "How many lines to read (default 2000 when offset, limit or numbered is given).",
          "type": "integer"

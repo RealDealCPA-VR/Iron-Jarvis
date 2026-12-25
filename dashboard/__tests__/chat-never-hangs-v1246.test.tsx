@@ -223,7 +223,11 @@ describe("the chat surfaces wire the status in (source pins)", () => {
     // line's (components/chat/LiveActivity), handed the turn's start.
     expect(src).toContain("since={stream.startedAt ?? null}");
     expect(readSrc("components/chat/LiveActivity.tsx")).toContain("<TurnClock since={start} />");
-    expect(src).toContain("<QuietNote since={stream.lastEventAt ?? null} />");
+    // v1.803.0 (FE-P0-1): LiveQuietNote subscribes to stream.lastEventStore
+    // (falling back to stream.lastEventAt ?? null) and renders <QuietNote>.
+    expect(src).toContain("<LiveQuietNote stream={stream} />");
+    expect(src).toContain("<QuietNote since={since} />");
+    expect(src).toContain("stream.lastEventAt ?? null");
   });
 
   it("the Build pane chat shows the same clock", () => {

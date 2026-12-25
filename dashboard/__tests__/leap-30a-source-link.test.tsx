@@ -249,7 +249,10 @@ describe("the file, opened at the figure's place", () => {
     render(<DocPreview path={"C:\\b.xlsx"} at={{ sheet: "Summary", cell: "C7", shown: "48210.5" }} onClose={() => {}} />);
     const lit = await screen.findByTestId("doc-preview-lit-cell");
     expect(lit).toHaveTextContent("48210.5");
-    expect(H.get).toHaveBeenCalledWith("/documents/preview?path=C%3A%5Cb.xlsx&sheet=Summary");
+    expect(H.get).toHaveBeenCalledWith(
+      "/documents/preview?path=C%3A%5Cb.xlsx&sheet=Summary",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it("asks for the rows around a cell far down the sheet", async () => {
@@ -265,7 +268,10 @@ describe("the file, opened at the figure's place", () => {
     render(<DocPreview path={"C:\\b.xlsx"} at={{ sheet: "Summary", cell: "C250" }} onClose={() => {}} />);
     const lit = await screen.findByTestId("doc-preview-lit-cell");
     expect(lit).toHaveTextContent("2500");
-    expect(H.get).toHaveBeenCalledWith("/documents/preview?path=C%3A%5Cb.xlsx&sheet=Summary&start=240");
+    expect(H.get).toHaveBeenCalledWith(
+      "/documents/preview?path=C%3A%5Cb.xlsx&sheet=Summary&start=240",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(screen.getByText("Rows 240–259")).toBeTruthy();
   });
 

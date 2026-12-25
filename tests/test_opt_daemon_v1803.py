@@ -156,8 +156,12 @@ def test_dc_p0_1_pooled_http_clients_reused_and_platform_webhook_client_closed(t
 
     platform = build_platform(str(tmp_path / "home"))
     try:
-        owned = platform.outbound_webhooks._owned_http
+        # Lazy creation: no eager httpx.Client allocated at boot when no webhook fires.
+        assert platform.outbound_webhooks._owned_http is None
+        owned = platform.outbound_webhooks._ensure_http()
         assert owned is not None and not owned.is_closed
+        assert platform.outbound_webhooks._ensure_http() is owned
+        assert platform.outbound_webhooks._owned_http is owned
         platform.outbound_webhooks.close()
         assert owned.is_closed
         assert platform.outbound_webhooks._owned_http is None

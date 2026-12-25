@@ -1533,14 +1533,26 @@ def build_platform(
 
     # Webhooks: inbound dispatch + outbound delivery on matching events.
     # DC-P0-1: reuse a per-platform pooled httpx.Client on core.http.ssl_context()
-    # (closed with outbound_webhooks.close() — zero module-level platform refs).
-    _webhook_http = _pooled_http_client(
-        timeout=httpx.Timeout(10.0, connect=2.0),
-        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
-    )
+    # created lazily on first delivery (closed with outbound_webhooks.close() —
+    # zero eager httpx.Client at boot and zero module-level platform refs).
+    _webhook_http_lock = threading.Lock()
+
+    def _get_webhook_http():
+        client = outbound_webhooks._owned_http
+        if client is not None and not getattr(client, "is_closed", False):
+            return client
+        with _webhook_http_lock:
+            client = outbound_webhooks._owned_http
+            if client is None or getattr(client, "is_closed", False):
+                client = _pooled_http_client(
+                    timeout=httpx.Timeout(10.0, connect=2.0),
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                )
+                outbound_webhooks._owned_http = client
+            return client
 
     def _outbound_webhook_post(url: str, payload: dict, headers: dict):
-        return _webhook_http.post(url, json=payload, headers=headers)
+        return _get_webhook_http().post(url, json=payload, headers=headers)
 
     inbound_webhooks = InboundWebhooks(engine, secret_resolver=secrets.get)
     outbound_webhooks = OutboundWebhooks(
@@ -1554,7 +1566,7 @@ def build_platform(
         # survive a daemon restart (the in-memory cache does not).
         secret_resolver=secrets.get,
     )
-    outbound_webhooks._owned_http = _webhook_http
+    outbound_webhooks._ensure_http = _get_webhook_http
     # v1.311.0: read the subscription index ONCE here, so the first event of
     # the daemon's life does not pay for it (and an install with no outbound
     # webhook never queries the table again until a row is written).

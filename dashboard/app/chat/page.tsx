@@ -7401,6 +7401,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (fresh.length === 0) return;
     if (base && messagesRef.current !== base && messagesRef.current.length > base.length) return; // the user moved on
     const full = [...current, ...fresh];
+    messagesRef.current = full;
     setMessages(full);
     queueSave(full);
     const docs = fresh.flatMap((m) => m.documents ?? []);

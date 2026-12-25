@@ -3246,7 +3246,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
             # they wrote saved and an "interrupted" end on their log — not
             # destroyed with the loop, which saved nothing.
             _turn_logs = getattr(platform, "turn_logs", None)
-            if _turn_logs is not None:
+            if _turn_logs is not None and callable(getattr(_turn_logs, "shutdown", None)):
                 await _safe_stop(_turn_logs.shutdown(), 5.0)
 
             # Fast synchronous signal/cancel phase: notify every loop, worker,
@@ -3321,9 +3321,11 @@ def create_app(project_root: str | None = None) -> FastAPI:
             # concurrently so shutdown fits well within Electron's 5s kill
             # window instead of summing every timeout serially.
             _teardowns = []
-            _teardowns.append(_safe_stop(fleet_sampler.stop(), 5.0))
-            _teardowns.append(_safe_stop(inbound_poller.drain(), 5.0))
-            if _media_jobs_svc is not None:
+            if callable(getattr(fleet_sampler, "stop", None)):
+                _teardowns.append(_safe_stop(fleet_sampler.stop(), 5.0))
+            if callable(getattr(inbound_poller, "drain", None)):
+                _teardowns.append(_safe_stop(inbound_poller.drain(), 5.0))
+            if callable(getattr(_media_jobs_svc, "drain", None)):
                 _teardowns.append(_safe_stop(_media_jobs_svc.drain(), 5.0))
 
             async def _stop_second_checks() -> None:
@@ -3391,26 +3393,29 @@ def create_app(project_root: str | None = None) -> FastAPI:
                 _stop_procs(),
                 _stop_hosted(),
             ))
-            if _share_svc is not None:
+            _share_wait_idle = getattr(_share_svc, "wait_idle", None)
+            if callable(_share_wait_idle):
                 _teardowns.append(
-                    _safe_stop(asyncio.to_thread(_share_svc.wait_idle, 5.0), 6.0)
+                    _safe_stop(asyncio.to_thread(_share_wait_idle, 5.0), 6.0)
                 )
             _iron_proxy_svc = getattr(platform, "iron_proxy", None)
-            if _iron_proxy_svc is not None:
+            _iron_proxy_stop = getattr(_iron_proxy_svc, "stop", None)
+            if callable(_iron_proxy_stop):
                 _teardowns.append(
-                    _safe_stop(asyncio.to_thread(_iron_proxy_svc.stop), 20.0, "iron-proxy stop")
+                    _safe_stop(asyncio.to_thread(_iron_proxy_stop), 20.0, "iron-proxy stop")
                 )
             _jb = getattr(platform, "jarvis_browser", None)
-            if _jb is not None:
+            _jb_shutdown = getattr(getattr(_jb, "backend", None), "shutdown", None)
+            if callable(_jb_shutdown):
                 _teardowns.append(
                     _safe_stop(
-                        asyncio.to_thread(_jb.backend.shutdown),
+                        asyncio.to_thread(_jb_shutdown),
                         20.0,
                         "closing the Jarvis browser",
                     )
                 )
             _codex = sys.modules.get("iron_jarvis.providers.adapters.codex_native.session")
-            if _codex is not None:
+            if _codex is not None and callable(getattr(getattr(_codex, "POOL", None), "stop_all", None)):
                 _teardowns.append(
                     _safe_stop(
                         asyncio.to_thread(_codex.POOL.stop_all),
@@ -3419,7 +3424,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
                     )
                 )
             _claude_live = sys.modules.get("iron_jarvis.providers.adapters.claude_native.live")
-            if _claude_live is not None:
+            if _claude_live is not None and callable(getattr(_claude_live, "stop_all", None)):
                 _teardowns.append(
                     _safe_stop(
                         asyncio.to_thread(_claude_live.stop_all),
@@ -3427,16 +3432,21 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         "claude-cli live sessions",
                     )
                 )
-            _claude_t = sys.modules.get("iron_jarvis.providers.adapters.claude_native.transport")
-            if _claude_t is not None:
-                _teardowns.append(
-                    _safe_stop(_claude_t.drain_teardowns(), 15.0, "claude-cli teardowns")
-                )
+
+            async def _stop_claude_t() -> None:
+                _claude_t = sys.modules.get("iron_jarvis.providers.adapters.claude_native.transport")
+                if _claude_t is not None:
+                    try:
+                        await asyncio.wait_for(_claude_t.drain_teardowns(), timeout=15.0)
+                    except Exception:  # noqa: BLE001 — shutdown never raises
+                        log.debug("claude-cli teardowns at shutdown failed", exc_info=True)
+
+            _teardowns.append(_stop_claude_t())
             _repl = getattr(platform, "repl", None)
-            if _repl is not None:
+            if _repl is not None and callable(getattr(_repl, "dispose_all", None)):
                 _teardowns.append(_safe_stop(_repl.dispose_all(), 10.0, "repl dispose"))
-            br = getattr(platform.computeruse, "browser", None)
-            if br is not None and hasattr(br, "aclose"):
+            br = getattr(getattr(platform, "computeruse", None), "browser", None)
+            if br is not None and callable(getattr(br, "aclose", None)):
                 _teardowns.append(_safe_stop(br.aclose(), 10.0))
 
             await asyncio.gather(*_teardowns, return_exceptions=True)

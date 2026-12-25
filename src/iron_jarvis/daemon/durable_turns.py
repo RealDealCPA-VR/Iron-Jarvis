@@ -778,9 +778,11 @@ class TurnLog:
         #: :meth:`position`).
         self._tail: "tuple[int, int] | None" = None
         self._followers: set[asyncio.Queue] = set()
-        #: DC-P2-3: count of ``follow(with_ids=True)`` subscribers so ``add()``
-        #: skips building tagged SSE strings when nobody wants them.
-        self._tagged_followers: int = 0
+        #: DC-P2-3: plain (``with_ids=False``) subscribers registered via
+        #: ``follow()``. When every active follower is plain, ``add()`` skips
+        #: building tagged SSE strings; direct ``_followers.add(q)`` queues
+        #: remain eligible for tagged frames.
+        self._plain_followers: set[asyncio.Queue] = set()
         self._last_seen = time.monotonic()
         self._dirty = False
         self._last_persist = 0.0
@@ -943,9 +945,9 @@ class TurnLog:
         # Stored FIRST (v1.384.0): each frame's position is the store's state
         # once it landed, and a tagged follower is sent exactly that. A plain
         # follower still gets the chunk as it came (comments included).
-        # DC-P2-3: build tagged frames lazily ONLY when at least one tagged
+        # DC-P2-3: build tagged frames lazily ONLY when at least one non-plain
         # follower is subscribed (zero extra work when unwatched or plain-only).
-        want_tagged = self._tagged_followers > 0
+        want_tagged = len(self._followers) > len(self._plain_followers)
         parts: list[str] | None = [] if want_tagged else None
         for event, data in parse_chunk(chunk):
             self._note_ask(event, data)
@@ -1188,12 +1190,10 @@ class TurnLog:
         q: asyncio.Queue = asyncio.Queue()
         head = self.tagged_head(after) if with_ids else self.snapshot()
         running = self.status == "running"
-        counted_tagged = False
         if running:
             self._followers.add(q)
-            if with_ids:
-                self._tagged_followers += 1
-                counted_tagged = True
+            if not with_ids:
+                self._plain_followers.add(q)
             v = str(viewer or "").strip()[:80]
             if v:
                 self._viewers[q] = v
@@ -1212,8 +1212,7 @@ class TurnLog:
                     yield out
         finally:
             self._followers.discard(q)
-            if counted_tagged:
-                self._tagged_followers = max(0, self._tagged_followers - 1)
+            self._plain_followers.discard(q)
             gone = self._viewers.pop(q, "")
             if gone and gone not in self._viewers.values():
                 self._away.discard(gone)

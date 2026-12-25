@@ -37,9 +37,11 @@ from iron_jarvis.tools.base import ToolContext
 from tests._fakes.harness_lane import body, call, ledger, no_finish_check, stream, wire
 
 #: sha256 of read_file's REGISTERED spec (``registry.specs``, canonical JSON)
-#: as it was before Phase 3 — plain chat and agent runs are shown exactly this
-#: (checked on the pre-Phase-3 tree: the same hash).
+#: as it was before Phase 3 — with ``repl`` in the tool roster (carrying
+#: ``_store_as``), and without ``repl`` (AT-P0-1 omits ``_store_as`` when the
+#: turn has no ``repl`` tool). Plain chat and agent runs never get ``paths``.
 SPEC_BEFORE_SHA256 = "c744dc260e21627d98b53ada79db1eb7b26bbda4d8b02ff7e4a5808cf0d91ab6"
+SPEC_BEFORE_NO_REPL_SHA256 = "6f8eb666187fd0cdb9227dc36adbbda9412815647ea196353b229dab776c84a1"
 
 
 @pytest.fixture()
@@ -185,9 +187,13 @@ def _canon(spec: dict) -> str:
 
 def test_the_registered_spec_is_unchanged_for_plain_chat_and_agents(plat):
     platform, _ws = plat
+    spec_with_repl = next(s for s in platform.registry.specs(["read_file", "repl"]) if s["name"] == "read_file")
+    assert hashlib.sha256(_canon(spec_with_repl).encode("utf-8")).hexdigest() == SPEC_BEFORE_SHA256
+    assert "paths" not in spec_with_repl["input_schema"]["properties"]
     spec = platform.registry.specs(["read_file"])[0]
-    assert hashlib.sha256(_canon(spec).encode("utf-8")).hexdigest() == SPEC_BEFORE_SHA256
+    assert hashlib.sha256(_canon(spec).encode("utf-8")).hexdigest() == SPEC_BEFORE_NO_REPL_SHA256
     assert "paths" not in spec["input_schema"]["properties"]
+    assert "_store_as" not in spec["input_schema"]["properties"]
 
 
 def _plan(platform, dialect: str):

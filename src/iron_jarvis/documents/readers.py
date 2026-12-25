@@ -547,17 +547,17 @@ def _docx_notes(doc) -> list[str]:
 
 def _docx_table_lines(table, *, depth: int = 0) -> list[str]:
     """Render rows of a python-docx Table, deduplicating merged cells by
-    ``id(cell._tc)`` and recursing into nested tables inside cells."""
+    ``cell._tc`` element identity and recursing into nested tables inside cells."""
     lines: list[str] = []
-    seen_tc: set[int] = set()
+    seen_tc: set = set()
     for row in table.rows:
         row_cells: list[str] = []
         nested_lines: list[str] = []
         for cell in row.cells:
-            tc_id = id(cell._tc)
-            if tc_id in seen_tc:
+            tc = cell._tc
+            if tc in seen_tc:
                 continue
-            seen_tc.add(tc_id)
+            seen_tc.add(tc)
             row_cells.append(cell.text)
             if depth < 4:
                 for nested in getattr(cell, "tables", ()):
@@ -613,15 +613,15 @@ def _read_docx(p: Path, *, layout: "dict | None" = None) -> str:
             parts.append(block.text)
         elif isinstance(block, Table):
             table_no += 1
-            seen_tc: set[int] = set()
+            seen_tc: set = set()
             for row_no, row in enumerate(block.rows, start=1):
                 row_cells: list[str] = []
                 nested_lines: list[str] = []
                 for cell in row.cells:
-                    tc_id = id(cell._tc)
-                    if tc_id in seen_tc:
+                    tc = cell._tc
+                    if tc in seen_tc:
                         continue
-                    seen_tc.add(tc_id)
+                    seen_tc.add(tc)
                     row_cells.append(cell.text)
                     for nested in getattr(cell, "tables", ()):
                         nested_lines.extend(_docx_table_lines(nested, depth=1))
