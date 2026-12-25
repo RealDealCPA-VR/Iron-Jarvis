@@ -1097,12 +1097,18 @@ export function mentionsTreeLayout(
     maxY = Math.max(maxY, n.cy + n.radius);
   }
 
-  const viewBox = {
-    x: round2(minX - padding),
-    y: round2(minY - padding * 0.72),
-    width: round2(Math.max(240, maxX - minX + padding * 2)),
-    height: round2(Math.max(180, maxY - minY + padding * 1.65)),
-  };
+  const contentW = maxX - minX + padding * 2;
+  const width = round2(Math.max(240, contentW));
+  const x = round2((minX + maxX) / 2 - width / 2);
+
+  const topPad = padding * 0.72;
+  const botPad = padding * 0.93;
+  const contentH = maxY - minY + topPad + botPad;
+  const height = round2(Math.max(180, contentH));
+  const extraH = Math.max(0, height - contentH);
+  const y = round2(minY - topPad - extraH / 2);
+
+  const viewBox = { x, y, width, height };
 
   return {
     nodes,
@@ -1111,10 +1117,12 @@ export function mentionsTreeLayout(
   };
 }
 
+const VALID_MENTION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
 /**
  * Aggregate directed explicit `(from -> to)` mention counts, `@all` broadcast
  * edge counts, and the set of members that posted at least one message with no
- * mentions up to the current cursor.
+ * valid outgoing mentions up to the current cursor.
  */
 export function buildSwarmMentionStats(
   messagesUpTo: readonly SwarmMessage[],
@@ -1146,21 +1154,18 @@ export function buildSwarmMentionStats(
   };
 
   for (const msg of messagesUpTo) {
-    const cleaned = msg.mentions
-      .map((t) => t.trim().replace(/^@/, ""))
-      .filter(Boolean);
-    if (cleaned.length === 0) {
-      noMentionMembers.add(msg.agent);
-      noMentionCounts[msg.agent] = (noMentionCounts[msg.agent] ?? 0) + 1;
-      continue;
-    }
     let hasAll = false;
     const seenDirect = new Set<string>();
-    for (const target of cleaned) {
+    for (const rawTarget of msg.mentions) {
+      const trimmed = rawTarget.trim();
+      if (!trimmed) continue;
+      const target = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+      if (!target) continue;
       if (target.toLowerCase() === "all") {
         hasAll = true;
         continue;
       }
+      if (!memberMap.has(target) && !VALID_MENTION_NAME_RE.test(target)) continue;
       if (target === msg.agent || seenDirect.has(target)) continue;
       seenDirect.add(target);
       bump(directMap, msg.agent, target, msg.seq, false);
@@ -1173,6 +1178,10 @@ export function buildSwarmMentionStats(
         if (memberMap.get(name)?.killed) continue;
         bump(allMap, msg.agent, name, msg.seq, true);
       }
+    }
+    if (seenDirect.size === 0 && !hasAll) {
+      noMentionMembers.add(msg.agent);
+      noMentionCounts[msg.agent] = (noMentionCounts[msg.agent] ?? 0) + 1;
     }
   }
 

@@ -25,7 +25,6 @@ import {
   clipLabel,
   hiveLayout,
   inferSwarmRole,
-  memberMonogram,
   memberPositionsInHex,
   mentionsTreeLayout,
   shortModelLabel,
@@ -208,13 +207,14 @@ class ByteWriter {
   private pos = 0;
 
   constructor(initialCapacity = 16_384) {
-    this.buf = new Uint8Array(initialCapacity);
+    const cap = Number.isFinite(initialCapacity) && initialCapacity >= 16 ? Math.floor(initialCapacity) : 16_384;
+    this.buf = new Uint8Array(cap);
   }
 
   private ensure(extra: number): void {
     const needed = this.pos + extra;
     if (needed <= this.buf.length) return;
-    let cap = this.buf.length;
+    let cap = Math.max(1, this.buf.length);
     while (cap < needed) cap *= 2;
     const next = new Uint8Array(cap);
     next.set(this.buf.subarray(0, this.pos));
@@ -361,6 +361,9 @@ function writeLzwImageData(writer: ByteWriter, indices: Uint8Array): void {
  * self-contained GIF89a binary buffer with infinite Netscape 2.0 looping.
  */
 export function encodeGif89a(frames: readonly GifFrame[], width: number, height: number): Uint8Array {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    throw new Error(`Invalid GIF dimensions: ${width}x${height}`);
+  }
   const w = Math.floor(width);
   const h = Math.floor(height);
   if (w <= 0 || h <= 0 || w > 65535 || h > 65535) {
@@ -399,7 +402,8 @@ export function encodeGif89a(frames: readonly GifFrame[], width: number, height:
     if (frame.rgba.length < expectedRgbaLen) {
       throw new Error(`GIF frame ${i} RGBA length ${frame.rgba.length} is smaller than ${expectedRgbaLen}`);
     }
-    const delayCs = Math.max(2, Math.min(65535, Math.round(frame.delayMs / 10)));
+    const rawDelayMs = Number.isFinite(frame.delayMs) ? frame.delayMs : 20;
+    const delayCs = Math.max(2, Math.min(65535, Math.round(rawDelayMs / 10)));
 
     // Graphic Control Extension
     writer.writeBytes([0x21, 0xf9, 0x04, 0x04]); // Disposal=1 (do not dispose), no transparency
@@ -1032,7 +1036,7 @@ export function renderSwarmFrameToCanvas(
     ctx.font = "400 12px system-ui, sans-serif";
     ctx.fillStyle = "#9199a8";
     ctx.fillText(
-      `No board messages yet (${frame.visibleMembers.length} ${frame.visibleMembers.length === 1 ? "member" : "members"}, ${memberMonogram(snapshot.title || "SW")}).`,
+      `No board messages yet (${frame.visibleMembers.length} ${frame.visibleMembers.length === 1 ? "member" : "members"}).`,
       cardX + 14,
       cardY + 26,
     );
@@ -1044,8 +1048,10 @@ export function selectExportSteps(
   messages: readonly SwarmMessage[],
   maxFrames = SWARM_GIF_MAX_FRAMES,
 ): SwarmMessage[] {
-  const limit = Math.max(2, Math.floor(maxFrames));
+  const rawMax = Number.isFinite(maxFrames) && maxFrames > 0 ? Math.floor(maxFrames) : SWARM_GIF_MAX_FRAMES;
+  const limit = Math.max(1, Math.min(SWARM_GIF_MAX_FRAMES, rawMax));
   if (messages.length <= limit) return [...messages];
+  if (limit === 1) return [messages[messages.length - 1]];
   const out: SwarmMessage[] = [];
   const lastIdx = messages.length - 1;
   for (let i = 0; i < limit; i += 1) {
@@ -1081,12 +1087,18 @@ export async function exportSwarmGif(
     throw new Error("There are no swarm messages to export yet.");
   }
 
-  const width = Math.max(320, Math.min(1600, Math.floor(opts.width ?? 840)));
-  const height = Math.max(240, Math.min(1200, Math.floor(opts.height ?? 560)));
+  const rawW = opts.width !== undefined && Number.isFinite(opts.width) ? opts.width : 840;
+  const rawH = opts.height !== undefined && Number.isFinite(opts.height) ? opts.height : 560;
+  const width = Math.max(320, Math.min(1600, Math.floor(rawW)));
+  const height = Math.max(240, Math.min(1200, Math.floor(rawH)));
   const pacing = opts.pacing ?? "even";
   const speed = opts.speed ?? 1;
   const expandAll = opts.expandAll ?? false;
-  const maxFrames = opts.maxFrames ?? SWARM_GIF_MAX_FRAMES;
+  const rawMaxFrames =
+    opts.maxFrames !== undefined && Number.isFinite(opts.maxFrames) && opts.maxFrames > 0
+      ? Math.floor(opts.maxFrames)
+      : SWARM_GIF_MAX_FRAMES;
+  const maxFrames = Math.max(1, Math.min(SWARM_GIF_MAX_FRAMES, rawMaxFrames));
 
   const canvas = document.createElement("canvas");
   canvas.width = width;

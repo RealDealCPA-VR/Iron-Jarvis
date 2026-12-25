@@ -80,12 +80,13 @@ import {
   SwarmRoleAvatarSvg,
 } from "@/components/buildCode/SwarmRoleAvatar";
 import {
+  SWARM_GIF_MAX_FRAMES,
   encodeGif89a,
   selectExportSteps,
   swarmGifFilename,
   type GifFrame,
 } from "@/lib/swarmGifExport";
-import { SwarmPane } from "@/components/buildCode/SwarmPane";
+import { SWARM_LIVE_POLL_MS, SwarmPane } from "@/components/buildCode/SwarmPane";
 import {
   TEAM_MODE_STANDARD_HINT,
   TEAM_MODE_SWARM_HINT,
@@ -96,6 +97,7 @@ import {
   teamNamesOf,
   teamPatch,
   type SessionTeam,
+  type TeamNames,
 } from "@/lib/sessionTeam";
 import { TeamControl } from "@/components/harness/HarnessTeam";
 
@@ -567,6 +569,45 @@ describe("lib/swarmGifExport pure GIF89a encoder", () => {
     expect(swarmGifFilename("Native Swarm Release!", "mentions")).toBe("native-swarm-release-swarm-mentions.gif");
     expect(swarmGifFilename("   ", "hive")).toBe("swarm-swarm-hive.gif");
   });
+
+  it("guards NaN/zero/negative dimensions (never hangs), clamps NaN delayMs >= 2cs, and clamps NaN/non-positive/huge maxFrames", () => {
+    const validFrame: GifFrame = { rgba: new Uint8Array(4 * 4 * 4).fill(255), delayMs: 100 };
+    expect(() => encodeGif89a([validFrame], Number.NaN, 4)).toThrow(/Invalid GIF dimensions/);
+    expect(() => encodeGif89a([validFrame], 4, Number.NaN)).toThrow(/Invalid GIF dimensions/);
+    expect(() => encodeGif89a([validFrame], Number.POSITIVE_INFINITY, 4)).toThrow(/Invalid GIF dimensions/);
+    expect(() => encodeGif89a([validFrame], 0, 4)).toThrow(/Invalid GIF dimensions/);
+    expect(() => encodeGif89a([validFrame], -8, 4)).toThrow(/Invalid GIF dimensions/);
+    expect(() => encodeGif89a([], 4, 4)).toThrow(/zero frames/);
+
+    // NaN or negative delayMs clamps cleanly to 2cs (20ms), never 0cs.
+    const nanDelayBytes = encodeGif89a(
+      [
+        { rgba: new Uint8Array(4 * 4 * 4).fill(255), delayMs: Number.NaN },
+        { rgba: new Uint8Array(4 * 4 * 4).fill(255), delayMs: -500 },
+      ],
+      4,
+      4,
+    );
+    const decoded = decodeGif89a(nanDelayBytes);
+    expect(decoded.frames).toHaveLength(2);
+    expect(decoded.frames[0].delayCs).toBe(2);
+    expect(decoded.frames[1].delayCs).toBe(2);
+
+    // selectExportSteps handles NaN, <=0, and >SWARM_GIF_MAX_FRAMES safely.
+    const msgs = Array.from({ length: 150 }, (_, i) => ({
+      seq: i + 1,
+      agent: "coordinator",
+      text: `step ${i + 1}`,
+      mentions: [],
+      time: "",
+      done: false,
+    }));
+    expect(selectExportSteps(msgs, Number.NaN)).toHaveLength(SWARM_GIF_MAX_FRAMES);
+    expect(selectExportSteps(msgs, 0)).toHaveLength(SWARM_GIF_MAX_FRAMES);
+    expect(selectExportSteps(msgs, -10)).toHaveLength(SWARM_GIF_MAX_FRAMES);
+    expect(selectExportSteps(msgs, 999)).toHaveLength(SWARM_GIF_MAX_FRAMES);
+    expect(selectExportSteps(msgs, 1)).toEqual([msgs[149]]);
+  });
 });
 
 // ── 2. SwarmRoleAvatar & inferSwarmRole ─────────────────────────────────────
@@ -632,7 +673,7 @@ describe("SwarmRoleAvatar & inferSwarmRole", () => {
 
 describe("mentionsTreeLayout & buildSwarmMentionStats", () => {
   it("places Coordinator centered on row 0 and workers in balanced zero-overlap rows underneath", () => {
-    for (const workerCount of [1, 2, 3, 4, 5, 6, 8, 12]) {
+    for (const workerCount of [0, 1, 2, 3, 4, 5, 6, 8, 12, 30]) {
       const members = [
         { name: "coordinator", role: "coordinator" as const },
         ...Array.from({ length: workerCount }, (_, i) => ({ name: `w-${i + 1}`, role: "worker" as const })),
@@ -644,6 +685,10 @@ describe("mentionsTreeLayout & buildSwarmMentionStats", () => {
       expect(coord.cy).toBe(0);
       expect(coord.row).toBe(0);
       expect(coord.isCenter).toBe(true);
+
+      // Coordinator must remain horizontally centered in viewBox even for 0–1 workers!
+      const vbCenterX = layout.viewBox.x + layout.viewBox.width / 2;
+      expect(Math.abs(vbCenterX - coord.cx)).toBeLessThan(0.1);
 
       // Every worker sits strictly below Coordinator.
       for (const n of layout.nodes) {
@@ -664,6 +709,13 @@ describe("mentionsTreeLayout & buildSwarmMentionStats", () => {
         }
       }
     }
+
+    // Empty member list handled cleanly with positive viewBox.
+    const emptyLayout = mentionsTreeLayout([]);
+    expect(emptyLayout.nodes).toEqual([]);
+    expect(emptyLayout.rows).toBe(0);
+    expect(emptyLayout.viewBox.width).toBeGreaterThan(0);
+    expect(emptyLayout.viewBox.height).toBeGreaterThan(0);
 
     // Legacy radial mentionsLayout remains exported and intact.
     const radial = mentionsLayout([
@@ -728,6 +780,43 @@ describe("mentionsTreeLayout & buildSwarmMentionStats", () => {
     const rt2 = swarmPlaybackDelayMs(snap.messages[0], snap.messages[1], "realtime", 2);
     expect(rt1).toBeGreaterThanOrEqual(350);
     expect(rt2).toBeLessThanOrEqual(rt1);
+  });
+
+  it("ignores malformed mention tokens and self-mention-only posts without inflating totalDirectMentions, and records them in noMentionMembers", () => {
+    const members = [
+      { name: "coordinator", killed: false },
+      { name: "doer-1", killed: false },
+      { name: "rev-1", killed: false },
+    ];
+    const stats = buildSwarmMentionStats(
+      [
+        {
+          seq: 1,
+          agent: "doer-1",
+          text: "malformed tokens",
+          mentions: ["@", "  ", "@@bad", "user@example.com", "not a valid!"],
+          time: "14:00:00",
+          done: false,
+        },
+        {
+          seq: 2,
+          agent: "rev-1",
+          text: "self mention only",
+          mentions: ["rev-1"],
+          time: "14:01:00",
+          done: false,
+        },
+      ],
+      members,
+    );
+    expect(stats.directEdges).toEqual([]);
+    expect(stats.totalDirectMentions).toBe(0);
+    expect(stats.allEdges).toEqual([]);
+    expect(stats.allBroadcastCount).toBe(0);
+    expect(stats.noMentionMembers.has("doer-1")).toBe(true);
+    expect(stats.noMentionMembers.has("rev-1")).toBe(true);
+    expect(stats.noMentionCounts["doer-1"]).toBe(1);
+    expect(stats.noMentionCounts["rev-1"]).toBe(1);
   });
 
   it("decodes optional Native Swarm telemetry fields and streams cleanly with empty defaults", () => {
@@ -965,6 +1054,120 @@ describe("SwarmPane v1.805 Native Swarm upgrades", () => {
     const err = await screen.findByTestId("swarm-export-error");
     expect(err.textContent).toContain("Canvas 2D context is not available");
   });
+
+  it("prevents in-flight full and incremental polls from clobbering or wiping a newer liveSnapshot, resets cleanly on session/endpoint switch, and guards Export GIF against rapid double-click", async () => {
+    const endpointA = "/build/sessions/race_a/swarm";
+    const endpointB = "/build/sessions/race_b/swarm";
+    let resolveFull!: (v: unknown) => void;
+    let resolveInc!: (v: unknown) => void;
+
+    const snapHead2 = decodeSwarmSnapshot({
+      ...NATIVE_RAW_SWARM,
+      messages: NATIVE_RAW_SWARM.messages.slice(0, 2),
+      head: 2,
+    })!;
+    const snapHead3 = decodeSwarmSnapshot({
+      ...NATIVE_RAW_SWARM,
+      messages: NATIVE_RAW_SWARM.messages.slice(0, 3),
+      head: 3,
+    })!;
+    const snapB = decodeSwarmSnapshot({
+      ...NATIVE_RAW_SWARM,
+      title: "Second Swarm B",
+      messages: [NATIVE_RAW_SWARM.messages[0]],
+      head: 1,
+    })!;
+
+    api.gets[endpointA] = () => new Promise((r) => { resolveFull = r; });
+    api.gets[`${endpointA}?after=2`] = () => new Promise((r) => { resolveInc = r; });
+    api.gets[endpointB] = snapB;
+
+    // 1) Mount without liveSnapshot -> full fetch (after=0) is now in flight.
+    const { rerender } = render(
+      <SwarmPane sessionId="race_a" endpoint={endpointA} visible liveSnapshot={null} />,
+    );
+    await waitFor(() => expect(resolveFull).toBeTypeOf("function"));
+
+    // Push liveSnapshot at head=3 while full fetch is still pending.
+    rerender(
+      <SwarmPane sessionId="race_a" endpoint={endpointA} visible liveSnapshot={snapHead3} />,
+    );
+    expect(screen.getByTestId("swarm-step-readout").textContent).toContain("3 of 3 · #3");
+
+    // Older full fetch (head=2) resolves AFTER liveSnapshot -> MUST NOT clobber head=3!
+    resolveFull({ ...NATIVE_RAW_SWARM, messages: NATIVE_RAW_SWARM.messages.slice(0, 2), head: 2 });
+    await waitFor(() => expect(screen.getByTestId("swarm-step-readout").textContent).toContain("3 of 3 · #3"));
+
+    // 2) Test incremental poll (after=2) resolving with empty head=2 AFTER liveSnapshot advanced to head=3!
+    cleanup();
+    api.calls = [];
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const r2 = render(
+        <SwarmPane sessionId="race_a" endpoint={endpointA} visible liveSnapshot={snapHead2} />,
+      );
+      await waitFor(() => expect(resolveInc).toBeTypeOf("function"));
+      // SSE pushes head=3 while `?after=2` poll is still in flight.
+      r2.rerender(
+        <SwarmPane sessionId="race_a" endpoint={endpointA} visible liveSnapshot={snapHead3} />,
+      );
+      expect(screen.getByTestId("swarm-step-readout").textContent).toContain("3 of 3 · #3");
+
+      // Stale `?after=2` poll resolves with `{ active: true, head: 2, messages: [] }` -> MUST NOT wipe messages!
+      resolveInc({ ...NATIVE_RAW_SWARM, head: 2, messages: [] });
+      await waitFor(() => expect(screen.getByTestId("swarm-step-readout").textContent).toContain("3 of 3 · #3"));
+
+      // Next poll tick MUST query `?after=3`, never `?after=2`.
+      api.gets[`${endpointA}?after=3`] = { ...NATIVE_RAW_SWARM, head: 3, messages: [] };
+      vi.advanceTimersByTime(SWARM_LIVE_POLL_MS + 100);
+      await waitFor(() => expect(api.calls.some((c) => c.path === `${endpointA}?after=3`)).toBe(true));
+
+      // 3) Switching sessionId/endpoint resets cleanly to Swarm B.
+      r2.rerender(
+        <SwarmPane sessionId="race_b" endpoint={endpointB} visible liveSnapshot={null} />,
+      );
+      expect(await screen.findByTestId("swarm-title")).toHaveTextContent("Second Swarm B");
+      expect(screen.getByTestId("swarm-step-readout").textContent).toContain("1 of 1 · #1");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 4) Rapid synchronous double-click on Export GIF triggers strictly ONE export!
+    const fakeCtx = new Proxy(
+      {
+        measureText: (t: string) => ({ width: t.length * 7 }),
+        getImageData: (_x: number, _y: number, w: number, h: number) => ({
+          data: new Uint8ClampedArray(w * h * 4).fill(18),
+        }),
+      },
+      {
+        get(target, prop) {
+          if (prop in target) return (target as Record<string | symbol, unknown>)[prop];
+          return () => {};
+        },
+        set() {
+          return true;
+        },
+      },
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fakeCtx as unknown as CanvasRenderingContext2D);
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const createSpy = vi.fn(() => "blob:single-export");
+    URL.createObjectURL = createSpy;
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      const btn = screen.getByTestId("swarm-export-gif");
+      fireEvent.click(btn);
+      fireEvent.click(btn);
+      await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
 });
 
 // ── 5. TeamControl Standard ↔ Swarm mode toggle & persistence ───────────────
@@ -1157,5 +1360,86 @@ describe("sessionTeam & TeamControl Standard ↔ Swarm mode", () => {
     expect(screen.getByTestId("harness-team-folder-default")).toBeInTheDocument();
 
     void rerender;
+  });
+
+  it("supports Standard ↔ Swarm toggle in draft mode, preserves swarm across member edits, omits mode on Standard, and inherits folderTeam swarm mode", async () => {
+    api.gets[FOLDER_PATH] = {
+      folder: FOLDER,
+      team: { workers: ["glm-5-3"], reviewer: "codex", mode: "swarm" },
+    };
+    api.answers["POST /team/members/from-model"] = {
+      name: "codex",
+      provider: "codex-cli",
+      model: "gpt-6",
+      label: "Codex",
+      roles: ["code", "review"],
+      created: false,
+    };
+
+    const changes: Array<TeamNames | null> = [];
+    const DraftHost = () => {
+      const [draftTeam, setDraftTeam] = React.useState<TeamNames | null | undefined>(undefined);
+      return (
+        <TeamControl
+          threadId=""
+          folder={FOLDER}
+          noFolder={false}
+          team={null}
+          teamSetup={null}
+          leadWords="DeepSeek V4.1"
+          models={MODELS}
+          localOnly={false}
+          onView={() => {}}
+          draft={{
+            team: draftTeam,
+            onChange: (next) => {
+              changes.push(next);
+              setDraftTeam(next);
+            },
+          }}
+        />
+      );
+    };
+
+    render(<DraftHost />);
+    fireEvent.click(await screen.findByTestId("harness-team"));
+    await screen.findByTestId("harness-team-panel");
+
+    // Inherits folderTeam with mode: "swarm" when draft.team === undefined!
+    expect(screen.getByTestId("team-mode-swarm").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("harness-team-mode-hint").textContent).toBe(TEAM_MODE_SWARM_HINT);
+
+    // Removing reviewer while in Swarm mode preserves mode: "swarm"!
+    fireEvent.click(screen.getByTestId("harness-team-remove-reviewer"));
+    await waitFor(() => expect(changes).toHaveLength(1));
+    expect(changes[0]).toEqual({ workers: ["glm-5-3"], reviewer: "", mode: "swarm" });
+
+    // Adding a reviewer back while in Swarm mode preserves mode: "swarm"!
+    fireEvent.click(screen.getByTestId("harness-team-add-reviewer"));
+    const picker = await screen.findByTestId("harness-team-picker");
+    const groupBtn = within(picker)
+      .getAllByTestId("harness-team-group")
+      .find((g) => g.getAttribute("data-group") === "codex-cli")!;
+    fireEvent.click(groupBtn);
+    const modelBtn = within(picker)
+      .getAllByTestId("harness-team-model")
+      .find((m) => m.getAttribute("data-model") === "gpt-6")!;
+    fireEvent.click(modelBtn);
+    await waitFor(() => expect(changes).toHaveLength(2));
+    expect(changes[1]).toEqual({ workers: ["glm-5-3"], reviewer: "codex", mode: "swarm" });
+
+    // Toggling to Standard emits team WITHOUT `mode` key!
+    fireEvent.click(screen.getByTestId("team-mode-standard"));
+    await waitFor(() => expect(changes).toHaveLength(3));
+    expect(changes[2]).toEqual({ workers: ["glm-5-3"], reviewer: "codex" });
+    expect("mode" in (changes[2] as unknown as Record<string, unknown>)).toBe(false);
+
+    // Toggling back to Swarm emits mode: "swarm"!
+    fireEvent.click(screen.getByTestId("team-mode-swarm"));
+    await waitFor(() => expect(changes).toHaveLength(4));
+    expect(changes[3]).toEqual({ workers: ["glm-5-3"], reviewer: "codex", mode: "swarm" });
+
+    // Zero PATCH /build/sessions calls in draft mode!
+    expect(api.calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
   });
 });

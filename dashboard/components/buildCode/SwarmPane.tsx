@@ -1036,13 +1036,24 @@ export function SwarmPane({
     [onExpandedChange],
   );
 
-  // Refs for race-free polling and incremental `?after=` cursor tracking.
+  // Refs for race-free polling, live SSE push coordination, and export lifecycle.
   const headRef = useRef(liveSnapshot?.head ?? 0);
   const seqRef = useRef(0);
   const inFlightRef = useRef(0);
   const followingRef = useRef(followingLive);
   followingRef.current = followingLive;
   const sessionKeyRef = useRef(`${sessionId}|${endpoint ?? ""}`);
+  const liveSnapshotRef = useRef(liveSnapshot);
+  liveSnapshotRef.current = liveSnapshot;
+  const mountedRef = useRef(true);
+  const exportingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Reset state cleanly when switching sessions or endpoints.
   useEffect(() => {
@@ -1067,6 +1078,14 @@ export function SwarmPane({
   // Merge externally pushed live snapshots/SSE frames cleanly without breaking polling.
   useEffect(() => {
     if (!liveSnapshot) return;
+    // Invalidate any older in-flight poll so it cannot clobber or wipe pushed messages.
+    seqRef.current += 1;
+    inFlightRef.current = 0;
+    if (liveSnapshot.active && liveSnapshot.head >= headRef.current) {
+      headRef.current = liveSnapshot.head;
+    } else if (!liveSnapshot.active) {
+      headRef.current = 0;
+    }
     setSnapshot((prev) => {
       const next = prev ? mergeSwarmIncrement(prev, liveSnapshot) : liveSnapshot;
       headRef.current = next.head;
@@ -1095,6 +1114,17 @@ export function SwarmPane({
             return;
           }
           setSnapshot((prev) => {
+            // Never let a stale incremental poll with 0 new messages regress or wipe a newer live head.
+            if (after > 0 && prev && decoded.active && decoded.head < prev.head && decoded.messages.length === 0) {
+              headRef.current = prev.head;
+              return prev;
+            }
+            // Never let a full fetch behind a newer externally pushed liveSnapshot regress state.
+            if (after === 0 && prev && decoded.active && decoded.head < prev.head && liveSnapshotRef.current) {
+              const merged = mergeSwarmIncrement(prev, { ...decoded, head: prev.head });
+              headRef.current = merged.head;
+              return merged;
+            }
             const next = after > 0 ? mergeSwarmIncrement(prev, decoded) : decoded;
             headRef.current = next.head;
             return next;
@@ -1293,6 +1323,10 @@ export function SwarmPane({
       timerId = window.setTimeout(() => {
         if (!alive) return;
         const latest = messagesRef.current;
+        if (latest.length <= 1) {
+          setPlaying(false);
+          return;
+        }
         if (nextIdx >= latest.length - 1) {
           currentMessageIndexRef.current = latest.length - 1;
           setCursorSeq(latest[latest.length - 1].seq);
@@ -1371,7 +1405,9 @@ export function SwarmPane({
   );
 
   const handleExportGif = useCallback(async () => {
-    if (!snapshot || snapshot.messages.length === 0 || exportingGif) return;
+    if (!snapshot || snapshot.messages.length === 0 || exportingRef.current || exportingGif) return;
+    exportingRef.current = true;
+    const exportSessionKey = sessionKeyRef.current;
     setExportingGif(true);
     setExportError(null);
     setExportProgress("Exporting…");
@@ -1381,14 +1417,24 @@ export function SwarmPane({
         pacing,
         speed: playSpeed,
         expandAll,
-        onProgress: (cur, total) => setExportProgress(`Exporting ${cur}/${total}…`),
+        onProgress: (cur, total) => {
+          if (mountedRef.current && sessionKeyRef.current === exportSessionKey) {
+            setExportProgress(`Exporting ${cur}/${total}…`);
+          }
+        },
       });
+      if (!mountedRef.current || sessionKeyRef.current !== exportSessionKey) return;
       downloadSwarmGif(blob, swarmGifFilename(snapshot.title || "swarm", graphMode));
     } catch (e) {
-      setExportError(errText(e));
+      if (mountedRef.current && sessionKeyRef.current === exportSessionKey) {
+        setExportError(errText(e));
+      }
     } finally {
-      setExportingGif(false);
-      setExportProgress("");
+      exportingRef.current = false;
+      if (mountedRef.current) {
+        setExportingGif(false);
+        setExportProgress("");
+      }
     }
   }, [snapshot, exportingGif, graphMode, pacing, playSpeed, expandAll]);
 
