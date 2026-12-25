@@ -1932,7 +1932,12 @@ async def _commit_answer(d: Any, thread_id: str, facts: dict[str, str], branch: 
         if _emergency(d) or kill.stop:
             raise B.GitRefused(ANSWER_EMERGENCY_WORDS, 409)
         made = CI.commit_fix(facts, branch, message, on_spawn=kill.on_spawn, left_out=these)
-        return CI.ref_sha(B._live(facts), "HEAD") if made else ""
+        if not made:
+            return ""
+        # Reuse the retried SHA already captured by branches.commit (v1.802.2)
+        # rather than firing an extra unretried `git rev-parse HEAD` call.
+        sha = str(made.get("sha") or "") if isinstance(made, dict) else ""
+        return sha or CI.ref_sha(B._live(facts), "HEAD")
 
     job = asyncio.ensure_future(asyncio.to_thread(_git_locked, thread_id, commit))
     try:
