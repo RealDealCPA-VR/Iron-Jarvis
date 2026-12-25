@@ -350,7 +350,9 @@ def _strip_tabs_ts_to_cjs(tabs_src: str) -> str:
     protocol_src = _read(ROOT / "extensions" / "chrome" / "src" / "protocol.ts")
     m_schemes = re.search(r"export const UNSUPPORTED_SCHEMES\b.*?=\s*(\[[\s\S]*?\])\s*(?:as const)?;", protocol_src)
     m_hosts = re.search(r"export const UNSUPPORTED_HOSTS\b.*?=\s*(\[[\s\S]*?\])\s*(?:as const)?;", protocol_src)
+    m_missing_re = re.search(r"const MISSING_RECEIVER_RE\s*=\s*[^;]+;", tabs_src)
     assert m_schemes and m_hosts, "could not extract UNSUPPORTED_SCHEMES/UNSUPPORTED_HOSTS from protocol.ts"
+    assert m_missing_re, "could not extract MISSING_RECEIVER_RE from tabs.ts"
 
     chunks = [
         _lift(tabs_src, "export function unsupportedScheme("),
@@ -359,7 +361,7 @@ def _strip_tabs_ts_to_cjs(tabs_src: str) -> str:
         _lift(tabs_src, "function refuseUnsupported("),
         _lift(tabs_src, "function reason("),
         _lift(tabs_src, "async function inject("),
-        _lift(tabs_src, "const MISSING_RECEIVER_RE"),
+        m_missing_re.group(0),
         _lift(tabs_src, "export async function runInPage("),
     ]
     body = "\n\n".join(chunks)
@@ -373,7 +375,7 @@ def _strip_tabs_ts_to_cjs(tabs_src: str) -> str:
         body,
     )
     body = re.sub(r"\s+as\s+(?:PageReply\s*\|\s*undefined|number)\b", "", body)
-    return f"""
+    emitted = f"""
 const UNSUPPORTED_SCHEMES = {m_schemes.group(1)};
 const UNSUPPORTED_HOSTS = {m_hosts.group(1)};
 const PAGE_CHANNEL = "ironjarvis.page.v1";
@@ -389,6 +391,8 @@ class BridgeError extends Error {{
 {body}
 module.exports = {{ runInPage, unsupportedScheme, BridgeError }};
 """
+    assert emitted.count("async function runInPage(") == 1, "runInPage must be emitted exactly once"
+    return emitted
 
 
 def _build_tabs_cjs(tmp_path: Path, *, force_fallback: bool = False) -> Path:

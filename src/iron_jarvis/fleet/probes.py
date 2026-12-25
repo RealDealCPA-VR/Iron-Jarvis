@@ -172,7 +172,12 @@ def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = 
     import httpx
 
     deadline = time.monotonic() + GET_TOTAL_S
-    with _probe_http_client().stream(
+    stream_fn = (
+        httpx.stream
+        if getattr(httpx.stream, "__module__", "") != "httpx"
+        else _probe_http_client().stream
+    )
+    with stream_fn(
         "POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S
     ) as resp:
         body = bytearray()

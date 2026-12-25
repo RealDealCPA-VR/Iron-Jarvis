@@ -75,3 +75,64 @@ def test_extra_paths_scanned_as_custom(tmp_path, monkeypatch):
     reg = SkillRegistry().repopulate(home, [str(tmp_path / "somewhere")])
     sk = reg.get("handy")
     assert sk is not None and sk.source == "custom"
+
+
+def test_repopulate_concurrent_readers_never_crash_and_preserve_dict_identity(tmp_path, monkeypatch):
+    import shutil
+    import threading
+
+    monkeypatch.setattr(fw, "external_skill_roots", lambda: [])
+    home = tmp_path / "home"
+    _write_skill(home / "skills" / "anchor", "anchor", "always present skill")
+    reg = SkillRegistry().repopulate(home)
+    ident = id(reg._skills)
+
+    errors: list[BaseException] = []
+    stop = threading.Event()
+    start = threading.Barrier(3)
+    reads = [0]
+
+    def _reader() -> None:
+        try:
+            start.wait(timeout=5.0)
+            while not stop.is_set():
+                listed = reg.list()
+                assert any(s.name == "anchor" for s in listed), "concurrent repopulate exposed empty/missing anchor"
+                reg.search("anchor dynamic skill")
+                reg.get("anchor")
+                reg.inject("base", ["anchor", "dyn_0"])
+                reads[0] += 1
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    def _writer() -> None:
+        try:
+            start.wait(timeout=5.0)
+            for i in range(25):
+                # Add a fresh batch of dynamic skills and remove previous batch
+                # so repopulate() exercises both update() and pop() under load.
+                for j in range(6):
+                    old_dir = home / "skills" / f"dyn_{i - 1}_{j}"
+                    if old_dir.exists():
+                        shutil.rmtree(old_dir, ignore_errors=True)
+                    _write_skill(home / "skills" / f"dyn_{i}_{j}", f"dyn_{i}_{j}", f"dynamic skill {i} {j}")
+                reg.repopulate(home)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            stop.set()
+
+    threads = [
+        threading.Thread(target=_reader),
+        threading.Thread(target=_reader),
+        threading.Thread(target=_writer),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30.0)
+        assert not t.is_alive(), "concurrent repopulate thread hung"
+
+    assert errors == [], f"concurrent readers raised: {errors!r}"
+    assert reads[0] > 0
+    assert id(reg._skills) == ident

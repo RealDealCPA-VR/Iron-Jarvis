@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -226,6 +227,7 @@ class SkillRegistry:
     """In-memory registry of discovered skills (§23)."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._skills: dict[str, Skill] = {}
         self._generation: int = 0
         #: The use-counting seam (v1.297.0): called with the list of skill
@@ -259,8 +261,9 @@ class SkillRegistry:
                         skill = load_skill(child, source=source)
                     except Exception:  # a malformed SKILL.md shouldn't kill discovery
                         continue
-                    self._skills[skill.name] = skill
-                    self._generation += 1
+                    with self._lock:
+                        self._skills[skill.name] = skill
+                        self._generation += 1
         return self
 
     def discover_first(
@@ -301,9 +304,11 @@ class SkillRegistry:
             skill = load_skill(d, source=source)
         except Exception:  # noqa: BLE001 — a malformed SKILL.md is skipped
             return self
-        if skill.name and skill.name not in self._skills:
-            self._skills[skill.name] = skill
-            self._generation += 1
+        if skill.name:
+            with self._lock:
+                if skill.name not in self._skills:
+                    self._skills[skill.name] = skill
+                    self._generation += 1
         return self
 
     def discover_recursive(
@@ -354,9 +359,11 @@ class SkillRegistry:
                     skill = load_skill(md.parent, source=source)
                 except Exception:
                     continue
-                if skill.name and skill.name not in self._skills:
-                    self._skills[skill.name] = skill
-                    self._generation += 1
+                if skill.name:
+                    with self._lock:
+                        if skill.name not in self._skills:
+                            self._skills[skill.name] = skill
+                            self._generation += 1
         return self
 
     def repopulate(
@@ -366,9 +373,12 @@ class SkillRegistry:
         order: builtin < user < external (Claude/Codex) < custom paths, with
         builtin/user winning over external of the same name.
 
-        Builds into a fresh dict and swaps ``self._skills`` atomically so
-        concurrent ``get()``/``list()``/``search()`` callers never observe a
-        transient empty registry mid-rescan, then bumps ``_generation``.
+        Scans all roots into a fresh registry off-lock, then updates
+        ``self._skills`` in place under ``self._lock`` (without ``.clear()``,
+        preserving dict identity for any bound tool holding a reference) so
+        concurrent ``get()``/``list()``/``search()``/``inject()`` callers never
+        observe an empty registry or mutate-during-iteration errors, then bumps
+        ``_generation``.
         """
         fresh = SkillRegistry()
         fresh.discover(builtin_dir(), source="builtin")
@@ -391,29 +401,32 @@ class SkillRegistry:
                 fresh.discover_recursive(Path(extra).expanduser(), source="custom")
             except (OSError, ValueError):
                 continue
-        # Mutate self._skills in place (preserving dict identity for any bound
-        # tool holding a reference) without calling .clear() first, so
-        # concurrent readers never observe an empty registry mid-rescan.
-        stale = [k for k in self._skills if k not in fresh._skills]
-        self._skills.update(fresh._skills)
-        for k in stale:
-            self._skills.pop(k, None)
-        self._generation += 1
+        with self._lock:
+            stale = [k for k in self._skills if k not in fresh._skills]
+            self._skills.update(fresh._skills)
+            for k in stale:
+                self._skills.pop(k, None)
+            self._generation += 1
         return self
 
     def get(self, name: str) -> Skill | None:
-        return self._skills.get(name)
+        with self._lock:
+            return self._skills.get(name)
 
     def list(self) -> list[Skill]:
-        return [self._skills[n] for n in sorted(self._skills)]
+        with self._lock:
+            items = list(self._skills.items())
+        return [skill for _, skill in sorted(items, key=lambda pair: pair[0])]
 
     def search(self, query: str, k: int = 5) -> list[Skill]:
         """Rank skills by token overlap of ``query`` vs name + description."""
         terms = set(_tokens(query))
         if not terms:
             return []
+        with self._lock:
+            snapshot = list(self._skills.values())
         scored: list[tuple[int, Skill]] = []
-        for skill in self._skills.values():
+        for skill in snapshot:
             # v1.417.0: a skill only the user's "/name" may run
             # (``disable-model-invocation``) is never found for a model.
             if not getattr(skill, "model_invocable", True):
@@ -456,8 +469,9 @@ class SkillRegistry:
 
         blocks: list[str] = []
         injected: list[str] = []
-        for name in skill_names:
-            skill = self._skills.get(name)
+        with self._lock:
+            selected = [self._skills.get(name) for name in skill_names]
+        for skill in selected:
             if skill is None:
                 continue
             if not may_offer(skill):

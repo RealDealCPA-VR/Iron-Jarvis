@@ -326,3 +326,43 @@ def test_the_reason_words_are_one_definition():
     assert driver_failure_words(_locked()) == LOCKED_WORDS
     assert driver_failure_words(RuntimeError("x")).startswith("The run failed: ")
     assert step_to_dict(Step(name="a")) is not None  # import sanity
+
+
+async def test_a_persist_fault_inside_an_if_block_propagates_and_never_leaks_wrapper(tmp_path, monkeypatch):
+    """A SQLite OperationalError raised by ``_persist`` for a step inside an
+    ``If`` block must propagate out of ``_run_list`` and ``run_record`` (never
+    be swallowed as a failed step leaking ``_DriverPersistError``)."""
+    platform = _platform(tmp_path)
+    wf = WorkflowDef(
+        name="block-fault",
+        steps=[
+            Step(
+                name="Check",
+                kind="if",
+                condition={"left": "yes", "op": "is", "right": "yes"},
+                steps=[Step(name="Inner", kind="tool", tool=_Quick.name)],
+            ),
+        ],
+    )
+    engine = WorkflowEngine(platform)
+    rec = await asyncio.to_thread(engine.create_record, wf)
+    real = engine._persist
+
+    tripped = [False]
+
+    async def persist(run_id, **fields):
+        outs = fields.get("outputs") or {}
+        if "Check/then/Inner" in outs:
+            tripped[0] = True
+            raise _locked()
+        return await real(run_id, **fields)
+
+    monkeypatch.setattr(engine, "_persist", persist)
+    with pytest.raises(OperationalError):
+        await engine.run_record(rec, wf)
+    assert tripped[0] is True
+    row = _row(platform, rec.id)
+    assert row.status == "failed"
+    assert row.finished_at is not None and row.current_session_id is None
+    assert json.loads(row.notes_json)[-1] == LOCKED_WORDS
+    assert "_DriverPersistError" not in (row.outputs_json or "")

@@ -2873,6 +2873,9 @@ class WorkflowEngine:
             results = await asyncio.gather(
                 *(self._exec_any(ctx, frame, j) for j in pending), return_exceptions=True
             )
+            for res in results:
+                if isinstance(res, _DriverPersistError):
+                    raise res
             ask: _AskPark | None = None
             cancelled = False
             halt: tuple[str, dict] | None = None
