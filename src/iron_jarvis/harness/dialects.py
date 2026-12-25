@@ -450,6 +450,8 @@ def _read(numbered: bool, zero_based: bool) -> Translate:
         _put(out, "limit", _int(args.get("limit")))
         if numbered:
             out["numbered"] = True
+        _put(out, "hashed", _bool(args.get("hashed")))
+        _put(out, "related", _bool(args.get("related")))
         return "read_file", out
 
     return go
@@ -471,6 +473,8 @@ def _edit(args: dict[str, Any], armed: frozenset) -> tuple[str, dict[str, Any]]:
     _put(out, "start", args.get("start"))
     _put(out, "end", args.get("end"))
     _put(out, "near_line", _int(args.get("near_line")))
+    _put(out, "start_ref", args.get("start_ref"))
+    _put(out, "end_ref", args.get("end_ref"))
     return "edit_file", out
 
 
@@ -489,6 +493,8 @@ def _multi_edit(args: dict[str, Any], armed: frozenset) -> tuple[str, dict[str, 
                 _put(item, "start", e.get("start"))
                 _put(item, "end", e.get("end"))
                 _put(item, "near_line", _int(e.get("near_line")))
+                _put(item, "start_ref", e.get("start_ref"))
+                _put(item, "end_ref", e.get("end_ref"))
                 mapped.append(item)
             else:
                 mapped.append(e)

@@ -47,7 +47,7 @@ from ..tools.base import (
     safe_path,
     unwritable_workspace_error,
 )
-from ..tools.builtins import _int_arg, missing_file_reason
+from ..tools.builtins import _bool_arg, _int_arg, missing_file_reason
 from ..tools.undo import (
     INLINE_MAX_BYTES,
     PATCH_UNDO_KIND,
@@ -135,9 +135,9 @@ def _parse_edits(args: dict[str, Any]) -> list[dict[str, Any]]:
 
     out: list[Any] = []
     for n, edit in enumerate(edits, 1):
-        if not isinstance(edit, dict) or "new" not in edit or not ("old" in edit or "start" in edit):
+        if not isinstance(edit, dict) or "new" not in edit or not ("old" in edit or "start" in edit or "start_ref" in edit):
             raise ValueError(
-                f"edit {n} must be an object with `old` and `new` (or `start`, `end` and `new`)")
+                f"edit {n} must be an object with `old` and `new` (or `start`/`end` or `start_ref`/`end_ref` and `new`)")
         try:
             out.append(edit_request(edit, f"edits[{n}]."))
         except ValueError as exc:
@@ -253,7 +253,10 @@ class MultiEditTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         await asyncio.to_thread(edit_memory.note_seen, ctx, path)
-        check = await check_line(path)
+        from .command_env import is_build_call
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+        check = await check_line(path, semantic=coding_ws)
         data: dict[str, Any] = {
             "path": label,
             "abs_path": str(path),
@@ -756,8 +759,13 @@ class ApplyPatchTool(Tool):
             )
         changes = plan.changes()
         written = [s for s in changes if s.exists]
+        from .command_env import is_build_call
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
         check = await asyncio.to_thread(
-            check_files, [(s.rel, s.target) for s in written if is_code_file(s.target)]
+            check_files,
+            [(s.rel, s.target) for s in written if is_code_file(s.target)],
+            semantic=coding_ws,
         ) if any(is_code_file(s.target) for s in written) else None
         output = "Success. Updated the following files:\n" + "\n".join(plan.summary)
         if not changes:
@@ -1627,6 +1635,117 @@ class FileOutlineTool(Tool):
         return result
 
 
+class SymbolInfoTool(Tool):
+    name = "symbol_info"
+    description = (
+        "Find definitions (signature, line range, docstring) and call-site references "
+        "for a symbol (e.g. 'plan_tools' or 'Billing.charge') inside the workspace "
+        "using fast AST parsing and ripgrep/bounded scan. Never starts an LSP server "
+        "or runs project code."
+    )
+    reversibility = Reversibility.READONLY
+    risk_class = RiskClass.READ
+    returns_untrusted_content = True
+    marks_own_source = True
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "description": "Symbol name to look up (e.g. 'plan_tools' or 'ClassName.method').",
+            },
+            "path": {
+                "type": "string",
+                "description": "Optional workspace file or folder to narrow the search (default: workspace root).",
+            },
+            "max_refs": {
+                "type": "integer",
+                "description": "Maximum references/call sites to show (default 20, max 50).",
+            },
+            "include_refs": {
+                "type": "boolean",
+                "description": "Whether to include references/call sites (default true).",
+            },
+        },
+        "required": ["symbol"],
+    }
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.builtins import (
+            _CODING_OWN_SOURCE_SUFFIXES,
+            _DOC_EXTENSIONS,
+            _as_own_source,
+            own_source_path,
+        )
+        from .command_env import is_build_call
+        from .symbols import DEFAULT_MAX_REFS, HARD_MAX_REFS, lookup_symbol, render_symbol_report
+
+        symbol = str(args.get("symbol") or "").strip()
+        if not symbol:
+            return _as_own_source(ToolResult(ok=False, error="`symbol` is required"))
+        raw_path = args.get("path")
+        path_arg = str(raw_path).strip() if raw_path is not None and str(raw_path).strip() else None
+        max_refs = DEFAULT_MAX_REFS
+        if args.get("max_refs") is not None:
+            try:
+                max_refs = min(
+                    HARD_MAX_REFS,
+                    _int_arg(args.get("max_refs"), "max_refs", minimum=0),
+                )
+            except ValueError as exc:
+                return _as_own_source(ToolResult(ok=False, error=str(exc)))
+        include_refs = True
+        if args.get("include_refs") is not None:
+            try:
+                include_refs = _bool_arg(args.get("include_refs"), "include_refs")
+            except ValueError as exc:
+                return _as_own_source(ToolResult(ok=False, error=str(exc)))
+
+        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
+
+        def _run() -> tuple[str | None, Any, bool]:
+            try:
+                report = lookup_symbol(
+                    ctx.workspace,
+                    symbol,
+                    path=path_arg,
+                    max_refs=max_refs,
+                    include_refs=include_refs,
+                )
+            except (ValueError, FileNotFoundError, PermissionError, OSError) as exc:
+                return str(exc), None, False
+            target = safe_path(ctx.workspace, path_arg or ".")
+            is_own = False
+            if not (target.is_file() and target.suffix.lower() in _DOC_EXTENSIONS):
+                all_code = all(
+                    Path(rel).suffix.lower() in _CODING_OWN_SOURCE_SUFFIXES
+                    and Path(rel).suffix.lower() not in _DOC_EXTENSIONS
+                    for rel in report.matched_paths
+                )
+                if all_code:
+                    _own_args = (ctx.workspace, target, True) if coding_ws else (ctx.workspace, target)
+                    is_own = bool(own_source_path(*_own_args))
+            return None, report, is_own
+
+        err, report, is_own = await asyncio.to_thread(_run)
+        if err is not None:
+            return _as_own_source(ToolResult(ok=False, error=err))
+        out = render_symbol_report(report)
+        result = ToolResult(
+            ok=True,
+            output=out,
+            data={
+                "symbol": report.symbol,
+                "definitions": len(report.definitions),
+                "references": len(report.references),
+                "total_refs": report.total_refs,
+                "truncated": report.truncated,
+                "elapsed_ms": report.elapsed_ms,
+            },
+        )
+        return _as_own_source(result) if is_own else result
+
+
 def harness_tools() -> list[Tool]:
     """Every Phase 1 tool this module defines (the process tools live in
     :mod:`iron_jarvis.harness.process`)."""
@@ -1635,6 +1754,7 @@ def harness_tools() -> list[Tool]:
         ApplyPatchTool(),
         GlobTool(),
         FileOutlineTool(),
+        SymbolInfoTool(),
         PlanUpdateTool(),
         NotebookEditTool(),
         McpListResourcesTool(),

@@ -71,6 +71,7 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   // filesearch/tools.py: across the configured roots, broader than grep.
   file_search: { did: "Searched your drives", noun: "drive search", nouns: "drive searches" },
   file_outline: { did: "Checked a file's outline", noun: "file outline" },
+  symbol_info: { did: "Looked up a symbol in code", noun: "symbol lookup" },
   // computeruse/tools.py: an isolated browser context.
   browse: { did: "Opened a web page", noun: "web page visit" },
   web_extract: { did: "Read part of a web page", noun: "web page read" },

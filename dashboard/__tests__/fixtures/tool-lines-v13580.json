@@ -1088,6 +1088,10 @@
       "ok": "listed the waiting suggestions",
       "failed": "tried a suggestion list and it failed"
     },
+    "symbol_info": {
+      "ok": "looked up a symbol in code",
+      "failed": "tried a symbol lookup and it failed"
+    },
     "tool_create": {
       "ok": "made a new tool",
       "failed": "tried a tool creation and it failed"

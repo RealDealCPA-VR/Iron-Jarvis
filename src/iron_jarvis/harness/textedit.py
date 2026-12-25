@@ -25,6 +25,8 @@ reader and the write in a worker thread.
 from __future__ import annotations
 
 import difflib
+import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -379,10 +381,147 @@ MAX_SPAN_LINES = 400
 MAX_ANCHOR_LINES = 6
 
 
+#: Regex matching a ``line:hash`` reference like ``"42:a3"``.
+_LINE_REF_RX = re.compile(r"^\s*(\d+)\s*:\s*([0-9a-fA-F]{2})\s*$")
+
+
+def line_hash(line: str) -> str:
+    """Deterministic 2-hex-char content hash for a single line (stripped)."""
+    return hashlib.blake2b(str(line).strip().encode("utf-8"), digest_size=1).hexdigest()
+
+
+def parse_line_ref(ref: str, name: str = "start_ref") -> tuple[int, str]:
+    """Parse ``"42:a3"`` into ``(42, "a3")``, or raise :class:`EditError`."""
+    m = _LINE_REF_RX.match(str(ref or ""))
+    if not m:
+        raise EditError(
+            f"`{name}` must look like '42:a3' (1-based line number, colon, 2-hex hash from "
+            f"read_file with hashed: true), got {ref!r}"
+        )
+    lineno = int(m.group(1))
+    if lineno < 1:
+        raise EditError(f"`{name}` line number must be at least 1, got {lineno}")
+    return lineno, m.group(2).lower()
+
+
+def hashed_window(
+    text: str,
+    first: int,
+    last: "int | None" = None,
+    *,
+    before: int = _WINDOW_BEFORE,
+    after: int = _WINDOW_AFTER,
+) -> str:
+    """Lines ``first``..``last`` (1-based) with deterministic ``N:hh| line``
+    refs so a refused hashline edit shows the exact current anchors to copy."""
+    lines = _logical_lines(text)
+    if not lines:
+        return ""
+    last_no = first if last is None else last
+    clamped_first = max(1, min(first, len(lines)))
+    clamped_last = max(clamped_first, min(last_no, len(lines)))
+    lo = max(1, clamped_first - before)
+    hi = min(len(lines), clamped_last + after)
+    width = len(str(hi))
+    out: list[str] = []
+    for no in range(lo, hi + 1):
+        line = lines[no - 1]
+        shown = line if len(line) <= _WINDOW_LINE_CHARS else line[: _WINDOW_LINE_CHARS - 1] + "…"
+        out.append(f"  {str(no).rjust(width)}:{line_hash(line)}| {shown}")
+    return "\n".join(out)
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Lines matching ``read_file``'s 1-based numbering (dropping the empty
+    sentinel after a trailing newline)."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if text.endswith("\n") and lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def apply_hashline_edit(
+    text: str,
+    start_ref: str,
+    end_ref: str,
+    new: str,
+    *,
+    where: str = "the file",
+) -> tuple[str, int, int]:
+    """Replace lines ``start_ref``..``end_ref`` (both inclusive) after verifying
+    BOTH line-content hashes match the current file.
+
+    Returns ``(new_text, first_line, last_line)`` or raises :class:`EditError`
+    showing the numbered+hashed window around the mismatched line(s). Zero
+    silent wrong-line edits.
+    """
+    start_no, start_h = parse_line_ref(start_ref, "start_ref")
+    if str(end_ref or "").strip():
+        end_no, end_h = parse_line_ref(end_ref, "end_ref")
+    else:
+        end_no, end_h = start_no, start_h
+    if end_no < start_no:
+        raise EditError(
+            f"`end_ref` (line {end_no}) is before `start_ref` (line {start_no}) in {where}"
+        )
+    if end_no - start_no + 1 > MAX_SPAN_LINES:
+        raise EditError(
+            f"hashline span lines {start_no}-{end_no} exceeds the {MAX_SPAN_LINES}-line limit"
+        )
+    had_trailing_nl = text.endswith("\n")
+    lines = _logical_lines(text)
+    total = len(lines)
+    if total == 0:
+        raise EditError(f"{where} is empty — cannot apply hashline edit at line {start_no}")
+    if start_no > total or end_no > total:
+        shown = hashed_window(text, min(start_no, total), min(end_no, total))
+        raise EditError(
+            f"hashline reference out of range in {where} (file has {total} line{'s' if total != 1 else ''}). "
+            f"Current lines with hashes:\n{shown}"
+        )
+
+    actual_start = line_hash(lines[start_no - 1])
+    actual_end = line_hash(lines[end_no - 1])
+    mismatches: list[str] = []
+    bad_first, bad_last = start_no, end_no
+    if actual_start != start_h:
+        mismatches.append(f"`start_ref` line {start_no} expected hash {start_h}, actual {actual_start}")
+    if (end_no != start_no or end_h != start_h) and actual_end != end_h:
+        mismatches.append(f"`end_ref` line {end_no} expected hash {end_h}, actual {actual_end}")
+    if mismatches:
+        if actual_start != start_h and actual_end == end_h:
+            bad_first = bad_last = start_no
+        elif actual_start == start_h and actual_end != end_h:
+            bad_first = bad_last = end_no
+        shown = hashed_window(text, bad_first, bad_last)
+        raise EditError(
+            f"hashline mismatch in {where}: {'; '.join(mismatches)}. "
+            f"The file changed or the line ref is stale; current lines with hashes:\n{shown}"
+        )
+
+    new_n = normalize_newlines(new)
+    if new_n == "":
+        put: list[str] = []
+    else:
+        if new_n.endswith("\n"):
+            new_n = new_n[:-1]
+        put = new_n.split("\n")
+    if put == lines[start_no - 1 : end_no]:
+        raise EditError("the lines already hold exactly `new` — there is nothing to change")
+    updated = lines[: start_no - 1] + put + lines[end_no:]
+    out = "\n".join(updated)
+    if had_trailing_nl and updated:
+        out += "\n"
+    return out, start_no, end_no
+
+
 @dataclass(frozen=True)
 class EditRequest:
-    """One edit as a tool was asked for it: ``old`` -> ``new`` (exact), or the
-    span from the line ``start`` through the line ``end`` -> ``new``."""
+    """One edit as a tool was asked for it: ``old`` -> ``new`` (exact), the
+    span from the line ``start`` through the line ``end`` -> ``new``, or a
+    hash-anchored line range ``start_ref``..``end_ref`` -> ``new``."""
 
     old: str = ""
     new: str = ""
@@ -390,10 +529,16 @@ class EditRequest:
     start: str = ""
     end: str = ""
     near_line: int = 0
+    start_ref: str = ""
+    end_ref: str = ""
 
     @property
     def is_span(self) -> bool:
         return bool(self.start.strip())
+
+    @property
+    def is_hashline(self) -> bool:
+        return bool(self.start_ref.strip())
 
 
 @dataclass(frozen=True)
@@ -583,9 +728,22 @@ def _apply_loose(text: str, old_n: str, new_n: str) -> "Applied | None":
 
 
 def apply_request(text: str, req: EditRequest, *, where: str = "the file") -> Applied:
-    """Make one edit as asked (:class:`EditRequest`): a span edit, or the
-    exact edit, or (v1.632.0) the edit at the ONE place ``old`` matches when
-    only spacing differs. :class:`EditError` in one sentence otherwise."""
+    """Make one edit as asked (:class:`EditRequest`): a hashline edit, a span
+    edit, the exact edit, or (v1.632.0) the edit at the ONE place ``old``
+    matches when only spacing differs. :class:`EditError` in one sentence
+    otherwise."""
+    if req.is_hashline:
+        if req.old or req.is_span:
+            raise EditError("give `old`, `start`/`end`, or `start_ref`/`end_ref` — not more than one")
+        new_text, first, last = apply_hashline_edit(
+            text, req.start_ref, req.end_ref, req.new, where=where
+        )
+        new_n = normalize_newlines(req.new)
+        if new_n.endswith("\n"):
+            new_n = new_n[:-1]
+        span_len = max(1, len(new_n.split("\n"))) if new_n != "" else 1
+        snip = _edit_snippet(new_text, first, first + span_len - 1)
+        return Applied(new_text, 1, f"{_span_words(first, last)} replaced", snippet=snip)
     if req.is_span:
         if req.old:
             raise EditError("give `old`, or `start` and `end` — not both")
