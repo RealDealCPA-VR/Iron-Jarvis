@@ -831,8 +831,16 @@ class TestSemanticVerify:
         )
         assert V.check_file(py_file, semantic=True) == V.PARSES
 
-        # 5. End-to-end EditFileTool in build: session surfaces ruff diagnostic while keeping ok=True!
-        monkeypatch.setattr("iron_jarvis.core.procs.run", _fake_ruff)
+        # 5. File-edit tools (WriteFileTool / EditFileTool) NEVER spawn ruff
+        # directly — even in build: sessions — honoring Iron Jarvis's
+        # ask_first / low_trust / deny / checkers_once contract, while still
+        # catching pure in-process AST syntax & duplicate-key bugs immediately!
+        from iron_jarvis.tools.builtins import WriteFileTool
+
+        monkeypatch.setattr(
+            "iron_jarvis.core.procs.run",
+            lambda argv, **kw: (_ for _ in ()).throw(AssertionError("file-edit tools must never spawn ruff")),
+        )
         editor = EditFileTool()
         r_build = asyncio.run(
             editor.execute(
@@ -841,13 +849,20 @@ class TestSemanticVerify:
             )
         )
         assert r_build.ok is True
-        assert "F821" in r_build.output
+        assert V.PARSES in r_build.output
 
-        # Plain chat session does NOT spawn ruff.
-        monkeypatch.setattr(
-            "iron_jarvis.core.procs.run",
-            lambda argv, **kw: (_ for _ in ()).throw(AssertionError("chat edit should not spawn ruff")),
+        # Pure in-process AST duplicate-key bug is still caught immediately on build: write/edit!
+        writer = WriteFileTool()
+        r_dup = asyncio.run(
+            writer.execute(
+                {"path": "dup.py", "content": "d = {'a': 1, 'a': 2}\n"},
+                _ctx(tmp_path, "build:sem1"),
+            )
         )
+        assert r_dup.ok is True
+        assert "duplicate dict key" in r_dup.output
+
+        # Plain chat session also stays strictly pure in-process.
         r_chat = asyncio.run(
             editor.execute(
                 {"path": "app.py", "old": "other_missing", "new": "clean_name"},

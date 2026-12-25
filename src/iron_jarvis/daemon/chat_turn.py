@@ -15552,8 +15552,8 @@ async def run_chat_turn(
                 slot_id=0,
             )
             _step_r_kw = _local_tuning.effective_reasoning_kw(_reasoning_kw(body), _step_tuning)
-            _step_local_kw = _local_tuning.router_kwargs_for_fn(
-                getattr(d.platform.router, "complete", None), _step_tuning
+            _step_local_kw = _local_tuning.router_kwargs_for_router(
+                d.platform.router, _step_tuning, method="complete"
             )
 
             route = await _patience.patient_call(

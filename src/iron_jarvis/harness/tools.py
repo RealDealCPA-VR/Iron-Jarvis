@@ -253,10 +253,7 @@ class MultiEditTool(Tool):
         except PermissionError as exc:
             return ToolResult(ok=False, error=unwritable_workspace_error(exc, ctx.workspace))
         await asyncio.to_thread(edit_memory.note_seen, ctx, path)
-        from .command_env import is_build_call
-
-        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        check = await check_line(path, semantic=coding_ws)
+        check = await check_line(path)
         data: dict[str, Any] = {
             "path": label,
             "abs_path": str(path),
@@ -759,13 +756,9 @@ class ApplyPatchTool(Tool):
             )
         changes = plan.changes()
         written = [s for s in changes if s.exists]
-        from .command_env import is_build_call
-
-        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
         check = await asyncio.to_thread(
             check_files,
             [(s.rel, s.target) for s in written if is_code_file(s.target)],
-            semantic=coding_ws,
         ) if any(is_code_file(s.target) for s in written) else None
         output = "Success. Updated the following files:\n" + "\n".join(plan.summary)
         if not changes:

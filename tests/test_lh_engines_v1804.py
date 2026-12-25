@@ -298,32 +298,35 @@ class TestWindowDiscoveryAndVramSpill:
         assert by_lms["cold-gemma"].loaded is False
         assert by_lms["cold-gemma"].max_model_len == 131_072
 
-        # 2. openai-compat (LM Studio 0.3.x) falls back to /api/v0/models when /v1/models & /props have no window
-        oai_node = FleetNode(id="oai-lms", label="Old LMS", kind="openai-compat", base_url="http://127.0.0.1:1234")
+        # 2. Generic openai-compat (gateways / custom) NEVER calls Ollama-style /api/* routes
+        # (even when /v1/models omits window info and /props 404s); /v1/models context_length is parsed cleanly.
+        oai_node = FleetNode(id="oai-gw", label="Gateway", kind="openai-compat", base_url="http://127.0.0.1:1234")
+        oai_seen_urls: list[str] = []
 
-        def old_lms_get(url: str, headers=None):
+        def oai_gw_get(url: str, headers=None):
+            oai_seen_urls.append(url)
             if url.endswith("/v1/models"):
-                return _FakeResp(200, json_body={"data": [{"id": "qwen3-coder-30b"}]})
-            if url.endswith("/api/v0/models"):
                 return _FakeResp(
                     200,
-                    json_body={
-                        "data": [
-                            {
-                                "id": "qwen3-coder-30b",
-                                "state": "loaded",
-                                "loaded_context_length": 131_072,
-                                "max_context_length": 262_144,
-                            }
-                        ]
-                    },
+                    json_body={"data": [{"id": "qwen3-coder-30b", "context_length": 131_072}]},
                 )
+            raise AssertionError(f"openai-compat must not probe {url} when /v1/models has context")
+
+        snap_oai_gw, _ = probes.probe_node(oai_node, get=oai_gw_get)
+        assert oai_seen_urls == ["http://127.0.0.1:1234/v1/models"]
+        assert snap_oai_gw.models[0].context_length == 131_072
+
+        bare_seen: list[str] = []
+
+        def bare_gw_get(url: str, headers=None):
+            bare_seen.append(url)
+            if url.endswith("/v1/models"):
+                return _FakeResp(200, json_body={"data": [{"id": "gw-model"}]})
             return _FakeResp(404)
 
-        snap_old_lms, _ = probes.probe_node(oai_node, get=old_lms_get)
-        assert snap_old_lms.models[0].loaded is True
-        assert snap_old_lms.models[0].context_length == 131_072
-        assert snap_old_lms.models[0].max_model_len == 131_072
+        snap_bare_gw, _ = probes.probe_node(oai_node, get=bare_gw_get)
+        assert snap_bare_gw.status == "online"
+        assert not any("/api/" in u for u in bare_seen), f"unexpected /api/* request: {bare_seen}"
 
         # 3. llama.cpp fallback from /models 404 -> /v1/models + /props (including slots[0].n_ctx)
         llama_node = FleetNode(id="lc", label="llama.cpp", kind="llamacpp", base_url="http://127.0.0.1:8080")

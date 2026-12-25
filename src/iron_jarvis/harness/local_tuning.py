@@ -567,12 +567,20 @@ def router_kwargs_for_fn(fn: Any, tuning: LocalStepTuning) -> dict[str, Any]:
     return kw
 
 
-def router_kwargs_for_router(router: Any, tuning: LocalStepTuning) -> dict[str, Any]:
-    """Resolve ``router.stream`` or ``router.complete`` and build kwargs via
-    :func:`router_kwargs_for_fn`."""
+def router_kwargs_for_router(
+    router: Any,
+    tuning: LocalStepTuning,
+    *,
+    method: str = "",
+) -> dict[str, Any]:
+    """Resolve ``router.stream`` or ``router.complete`` (or explicit
+    ``method``) and build kwargs via :func:`router_kwargs_for_fn`."""
     if not tuning.active or router is None:
         return {}
-    target = getattr(router, "stream", None) or getattr(router, "complete", None)
+    if method:
+        target = getattr(router, method, None)
+    else:
+        target = getattr(router, "stream", None) or getattr(router, "complete", None)
     return router_kwargs_for_fn(target, tuning)
 
 

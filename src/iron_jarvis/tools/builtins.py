@@ -1458,19 +1458,14 @@ class WriteFileTool(Tool):
                 ok=False, error=unwritable_workspace_error(exc, ctx.workspace)
             )
         from ..harness import edit_memory
-        from ..harness.command_env import is_build_call
 
         # v1.508.0: what this session wrote is what it knows the file holds.
         await asyncio.to_thread(edit_memory.note_seen, ctx, path)
         data: dict[str, Any] = {"path": args["path"], "bytes": len(content)}
-        # v1.364.0 (IJ harness): a CODE file gets one syntax-check line; any
-        # other file's output and data are exactly what they were.
-        coding_ws = is_build_call(getattr(ctx, "session_id", ""))
-        check = (
-            await _code_check(path, semantic=coding_ws)
-            if _code_check is _DEFAULT_CODE_CHECK
-            else await _code_check(path)
-        )
+        # v1.364.0 (IJ harness): a CODE file gets one pure in-process syntax/AST
+        # check line; never spawn an external checker subprocess inside a file
+        # write (honors ask_first / low_trust / deny / checkers_once).
+        check = await _code_check(path)
         if check:
             data["check"] = check
         return ToolResult(
@@ -1711,7 +1706,7 @@ class EditFileTool(Tool):
             inline_check: "str | None" = None
             need_async_check = True
             if use_inline_check and path.suffix.lower() in _IN_MEMORY_CHECK_SUFFIXES:
-                inline_check = _check_line_sync(path, source=done.text, semantic=coding_ws)
+                inline_check = _check_line_sync(path, source=done.text)
                 need_async_check = False
             return ("ok", (path, done, inline_check, need_async_check))
 
@@ -1734,11 +1729,7 @@ class EditFileTool(Tool):
         if getattr(done, "snippet", "") and coding_ws:
             output = f"{output}\n{done.snippet}"
         if need_async_check:
-            check = (
-                await _code_check(path, semantic=coding_ws)
-                if use_inline_check
-                else await _code_check(path)
-            )
+            check = await _code_check(path)
         if check:
             data["check"] = check
         return ToolResult(ok=True, output=_with_check(output, check), data=data)

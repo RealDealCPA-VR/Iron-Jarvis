@@ -1657,9 +1657,10 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     """``/v1/models`` is all a generic OpenAI-compatible server owes us. When
     models report neither ``max_model_len`` nor ``context_length`` (e.g.
-    single-model ``llama-server`` or LM Studio 0.3.x), best-effort probe
-    ``/props`` for ``n_ctx`` and then ``/api/v0/models`` for LM Studio's
-    ``loaded_context_length`` / ``max_context_length``."""
+    single-model ``llama-server``), best-effort probe ``/props`` for ``n_ctx``.
+
+    Never probes Ollama-style ``/api/...`` routes here (LM Studio's
+    ``/api/v0/models`` fallback lives strictly in :func:`_probe_lmstudio`)."""
     listing = _payload(_fetch(get, f"{root}/v1/models"))
     models: list[ModelEntry] = []
     for m in listing.get("data") or []:
@@ -1690,28 +1691,6 @@ def _probe_openai_compat(node: FleetNode, root: str, get: Getter) -> NodeSnapsho
                 )
                 for m in models
             ]
-        else:
-            v0_map = _lmstudio_v0_fallback(root, get)
-            if v0_map:
-                merged: list[ModelEntry] = []
-                for m in models:
-                    v0 = v0_map.get(m.id)
-                    if v0 is not None:
-                        merged.append(
-                            ModelEntry(
-                                id=m.id,
-                                loaded=v0.loaded if v0.loaded is not None else m.loaded,
-                                size_bytes=v0.size_bytes if v0.size_bytes is not None else m.size_bytes,
-                                context_length=v0.context_length if v0.context_length is not None else m.context_length,
-                                parameter_size=m.parameter_size,
-                                quantization=v0.quantization or m.quantization,
-                                max_model_len=v0.max_model_len if v0.max_model_len is not None else m.max_model_len,
-                                hf_id=m.hf_id,
-                            )
-                        )
-                    else:
-                        merged.append(m)
-                models = merged
     return NodeSnapshot(
         node=node,
         status="online",
