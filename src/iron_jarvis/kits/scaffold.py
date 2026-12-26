@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -31,12 +32,19 @@ from .contract import (
     CONTRACT,
     PLACES_MAX,
     RESERVED_SEGMENTS,
+    UNITS_MAX,
     _ID_RX,
     _PLACE_RX,
     _VERSION_RX,
     validate_manifest,
 )
-from .script_tools import SCRIPT_EXTENSIONS, inspect_script
+from .script_tools import (
+    SCRIPT_EXTENSIONS,
+    has_link_or_junction_ancestor,
+    inspect_script,
+    is_link_or_junction,
+    is_unsafe_path_spelling,
+)
 
 MAX_WALK_DEPTH = 3
 MAX_WALK_FILES = 300
@@ -100,13 +108,12 @@ def _clean_text(text: str, limit: int = 360) -> str:
 
 def _validate_folder(folder: Path | str) -> Path:
     raw = str(folder or "").strip()
-    if not raw:
-        raise ValueError("A project folder path is required.")
+    why = is_unsafe_path_spelling(raw)
+    if why:
+        raise ValueError(why)
     p = Path(raw).expanduser()
-    if ".." in p.parts:
-        raise ValueError("Folder path cannot contain parent-directory traversal ('..').")
-    if p.is_symlink():
-        raise ValueError("Symbolic link folders are refused.")
+    if has_link_or_junction_ancestor(p):
+        raise ValueError("Symbolic link and junction folders are refused.")
     if not p.exists() or not p.is_dir():
         raise FileNotFoundError(f"Project folder '{p}' does not exist.")
     resolved = p.resolve()
@@ -116,7 +123,7 @@ def _validate_folder(folder: Path | str) -> Path:
 
 
 def _bounded_walk(root: Path) -> list[Path]:
-    """Walk *root* up to ``MAX_WALK_DEPTH`` and ``MAX_WALK_FILES``, skipping symlinks & build dirs."""
+    """Walk *root* up to ``MAX_WALK_DEPTH`` and ``MAX_WALK_FILES``, skipping symlinks, junctions & build dirs."""
     files: list[Path] = []
     root_resolved = root.resolve()
 
@@ -130,7 +137,7 @@ def _bounded_walk(root: Path) -> list[Path]:
         for entry in entries:
             if len(files) >= MAX_WALK_FILES:
                 return
-            if entry.is_symlink():
+            if is_link_or_junction(entry):
                 continue
             name = entry.name
             if entry.is_dir():
@@ -213,7 +220,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
     # 1. mcp.json / .mcp.json
     for cfg_name in _MCP_CONFIG_FILENAMES:
         cfg_path = root / cfg_name
-        if cfg_path.is_file() and not cfg_path.is_symlink():
+        if not is_link_or_junction(cfg_path) and cfg_path.is_file():
             try:
                 data = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
             except (OSError, ValueError):
@@ -240,7 +247,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
 
     # 2. package.json
     pkg_path = root / "package.json"
-    if pkg_path.is_file() and not pkg_path.is_symlink():
+    if not is_link_or_junction(pkg_path) and pkg_path.is_file():
         try:
             pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
         except (OSError, ValueError):
@@ -274,7 +281,7 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
 
     # 3. pyproject.toml
     pyproject = root / "pyproject.toml"
-    if pyproject.is_file() and not pyproject.is_symlink():
+    if not is_link_or_junction(pyproject) and pyproject.is_file():
         try:
             raw_py = pyproject.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES]
         except OSError:
@@ -337,15 +344,19 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
 
     # Extract name/version/description hints from package.json / pyproject.toml (read-only).
     pkg_path = root / "package.json"
-    if pkg_path.is_file() and not pkg_path.is_symlink():
+    if not is_link_or_junction(pkg_path) and pkg_path.is_file():
         try:
             pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace")[:MAX_READ_BYTES])
             if isinstance(pkg, dict):
                 if not name and pkg.get("name"):
-                    display_name = _clean_text(str(pkg["name"]), 80)
-                    kit_id = _safe_id(display_name)
+                    pkg_clean = _clean_text(str(pkg["name"]), 80)
+                    if pkg_clean:
+                        display_name = pkg_clean
+                        kit_id = _safe_id(display_name)
                 if pkg.get("description"):
-                    description = _clean_text(str(pkg["description"]), 360)
+                    pkg_desc = _clean_text(str(pkg["description"]), 360)
+                    if pkg_desc:
+                        description = pkg_desc
                 v = str(pkg.get("version") or "").strip()
                 if _VERSION_RX.fullmatch(v):
                     version = v
@@ -422,12 +433,17 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
             if prog and not any(p["name"].lower() == prog for p in programs):
                 programs.append({"name": prog})
 
-    # 3. Assemble deduplicated contract-valid units & source mapping.
+    # 3. Assemble deduplicated contract-valid units & source mapping (capped at UNITS_MAX).
     units: list[dict[str, Any]] = []
     unit_sources: dict[str, str] = {}
     used_paths: set[str] = set()
+    units_capped = False
 
     def _add_unit(kind: str, unit_name: str, folder_prefix: str, ext: str, source_file: str) -> None:
+        nonlocal units_capped
+        if len(units) >= UNITS_MAX:
+            units_capped = True
+            return
         seg = _safe_segment(unit_name, kind)
         candidate = f"{folder_prefix}/{seg}{ext}"
         idx = 2
@@ -449,6 +465,8 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
         _add_unit("extension", mcp["name"], "extensions", ".json", mcp["source_file"])
     for scr in screens_found[:10]:
         _add_unit("screen", scr["title"], "screens", ".html", scr["file"])
+    if units_capped:
+        warnings.append(f"Manifest unit list was capped at {UNITS_MAX} parts.")
 
     has_rich_surfaces = bool(units)
     if not units:
@@ -543,15 +561,15 @@ def write_project_plugin_manifest(
         raise ValueError(f"Manifest failed contract validation ({codes}).")
 
     target = root / "plugin.json"
-    if target.is_symlink():
-        raise ValueError("Refused: target plugin.json is a symbolic link.")
+    if is_link_or_junction(target):
+        raise ValueError("Refused: target plugin.json is a symbolic link or junction.")
     if target.exists() and not overwrite:
         raise ValueError("A plugin.json file already exists in this folder.")
     resolved = target.resolve()
     if not pathcase.within(resolved, root):
         raise ValueError("Refused: target path escapes the project folder.")
 
-    tmp = root / f".plugin.json.{os.getpid()}.tmp"
+    tmp = root / f".plugin.json.{os.getpid()}.{threading.get_ident()}.tmp"
     encoded = (json.dumps(manifest, indent=2, sort_keys=False, ensure_ascii=False) + "\n").encode("utf-8")
     try:
         tmp.write_bytes(encoded)

@@ -464,6 +464,7 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
         extra_servers = _JT.passthrough_mcp_servers(
             getattr(svc, "platform", None),
             folder=str(row.folder or ""),
+            project_id=getattr(row, "project_id", None),
             local_only=bool(kept_service.get("local_only", False)),
             enabled=True,
         )

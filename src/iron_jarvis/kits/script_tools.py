@@ -46,7 +46,7 @@ from ..core import pathcase, procs
 from ..detections.redact import mask as redact_mask
 from ..providers import egress
 from ..sandbox.native import _as_text, build_env
-from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
+from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult, _network_spelling
 from .contract import (
     GRANT_KEYS,
     PLACES_MAX,
@@ -65,8 +65,24 @@ MAX_SCRIPT_BYTES = 256 * 1024
 MAX_SIDECAR_BYTES = 64 * 1024
 
 _TOOL_NAME_RX = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]{1,63}$")
+_DRIVE_SEG_RX = re.compile(r"^[A-Za-z]:$")
 _URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _DECORATOR_NAMES: frozenset[str] = frozenset({"jarvis_tool", "tool"})
+#: Reserved/built-in orchestration tool names that a custom script may never claim.
+RESERVED_TOOL_NAMES: frozenset[str] = frozenset(
+    {"approve_plan", "exit_plan_mode", "ask_user", "plan_update"}
+)
+_ALLOWED_RUNTIMES_BY_SUFFIX: dict[str, frozenset[str]] = {
+    ".py": frozenset({"python"}),
+    ".js": frozenset({"node"}),
+    ".mjs": frozenset({"node"}),
+    ".ts": frozenset({"node"}),
+    ".ps1": frozenset({"powershell"}),
+    ".sh": frozenset({"shell", "bash", "sh"}),
+}
+#: Standard POSIX top-level system directories that are OS symlinks on macOS
+#: (e.g. /var -> /private/var, /tmp -> /private/tmp). Never skipped on Windows.
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
 _ALLOWED_DECORATOR_KWARGS: frozenset[str] = frozenset(
     {"name", "description", "risk", "reversibility", "reach_hosts", "timeout_s"}
 )
@@ -306,21 +322,98 @@ def _validate_reach_hosts(raw: Any) -> tuple[list[str], list[str]]:
     return hosts, errors
 
 
-def validate_script_path(path: Path | str, *, root: Path | None = None) -> Path:
-    """Validate that *path* is a safe, regular, non-symlink script file."""
-    raw = str(path or "").strip()
-    if not raw:
-        raise ScriptToolError("bad_path", "Script path is required.")
-    p = Path(raw).expanduser()
-    # Reject traversal segments written explicitly in the path.
-    if ".." in p.parts:
-        raise ScriptToolError("bad_path", "Script path cannot contain parent-directory traversal ('..').")
-    for part in p.parts:
-        base = part.split(".", 1)[0].lower()
+def is_unsafe_path_spelling(raw: str) -> str:
+    """Text-only path safety check (ZERO filesystem calls / zero ``os.stat``).
+
+    Refuses NUL bytes, UNC/SMB/device prefixes (``\\\\``, ``//``, ``\\\\?\\``,
+    ``\\\\.\\``, ``\\??\\``), parent traversal (``..``), NTFS alternate data
+    streams (``:`` in non-drive segments), trailing spaces/dots, and Windows
+    reserved device names (``con``, ``nul``, ``prn``, ``aux``, ``com1..9``,
+    ``lpt1..9`` even with extensions or spaces). Returns refusal reason or ``""``.
+    """
+    text = str(raw or "")
+    if not text.strip():
+        return "Path is required."
+    if "\x00" in text:
+        return "Path cannot contain NUL bytes."
+    trimmed = text.strip()
+    norm_bs = trimmed.replace("/", "\\")
+    if _network_spelling(trimmed) or norm_bs.startswith("\\\\") or norm_bs.startswith("\\??\\"):
+        return "Network share (UNC/SMB) and device paths are refused."
+    parts = [seg for seg in norm_bs.split("\\") if seg != ""]
+    for idx, seg in enumerate(parts):
+        if idx == 0 and _DRIVE_SEG_RX.fullmatch(seg):
+            continue
+        if seg == "..":
+            return "Path cannot contain parent-directory traversal ('..')."
+        if ":" in seg:
+            return f"Path segment '{seg}' contains a disallowed colon (alternate data stream)."
+        if seg != seg.rstrip(" ."):
+            return f"Path segment '{seg}' cannot end with a space or dot."
+        cleaned = seg.rstrip(" .")
+        base = cleaned.split(".", 1)[0].strip().lower()
         if base in RESERVED_SEGMENTS:
-            raise ScriptToolError("bad_path", f"Script path uses reserved device name '{part}'.")
-    if p.is_symlink():
-        raise ScriptToolError("symlink_refused", "Symbolic links are refused for script tools.")
+            return f"Path uses reserved Windows device name '{seg}'."
+    return ""
+
+
+def is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symbolic link OR a Windows NTFS directory junction.
+
+    On Windows Python 3.12, ``Path.is_symlink()`` returns False for NTFS
+    junctions (``mklink /J``); ``Path.is_junction()`` catches them. Fails closed
+    on OS errors.
+    """
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """True if *path* itself or any ancestor up to *stop_at* (or root) is a
+    symbolic link or Windows NTFS directory junction."""
+    if is_link_or_junction(path):
+        return True
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    cur = path
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if stop_resolved is not None:
+            try:
+                if cur.resolve() == stop_resolved:
+                    if is_link_or_junction(cur):
+                        return True
+                    break
+            except OSError:
+                return True
+        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if is_link_or_junction(cur):
+            return True
+    return False
+
+
+def validate_script_path(path: Path | str, *, root: Path | None = None) -> Path:
+    """Validate that *path* is a safe, regular, non-symlink/non-junction script file."""
+    raw = str(path or "").strip()
+    why = is_unsafe_path_spelling(raw)
+    if why:
+        raise ScriptToolError("bad_path", why)
+    p = Path(raw).expanduser()
+    if root is not None:
+        if has_link_or_junction_ancestor(p, stop_at=root):
+            raise ScriptToolError("symlink_refused", "Symbolic links and junctions are refused for script tools.")
+    elif has_link_or_junction_ancestor(p):
+        raise ScriptToolError("symlink_refused", "Symbolic links and junctions are refused for script tools.")
     if not p.exists() or not p.is_file():
         raise ScriptToolError("not_found", f"Script file '{p.name}' was not found.")
     if p.suffix.lower() not in SCRIPT_EXTENSIONS:
@@ -328,14 +421,6 @@ def validate_script_path(path: Path | str, *, root: Path | None = None) -> Path:
     resolved = p.resolve()
     if root is not None:
         root_resolved = Path(root).resolve()
-        # Check intermediate parents between root and p for symlinks.
-        cur = p
-        while True:
-            if cur.is_symlink():
-                raise ScriptToolError("symlink_refused", "Symbolic links are refused inside custom-tools.")
-            if cur.resolve() == root_resolved or cur.parent == cur:
-                break
-            cur = cur.parent
         if not pathcase.within(resolved, root_resolved):
             raise ScriptToolError("path_traversal", "Script path escapes its allowed root folder.")
     try:
@@ -470,19 +555,19 @@ def _annotation_to_schema(node: ast.expr | None) -> tuple[dict[str, Any], bool]:
     return {"type": "string"}, False
 
 
-def _match_tool_decorator(dec: ast.expr) -> tuple[bool, list[ast.keyword]]:
-    """Return ``(matched, kwargs)`` if *dec* is ``@jarvis_tool`` / ``@tool``."""
+def _match_tool_decorator(dec: ast.expr) -> tuple[bool, list[ast.expr], list[ast.keyword]]:
+    """Return ``(matched, pos_args, kwargs)`` if *dec* is ``@jarvis_tool`` / ``@tool``."""
     if isinstance(dec, ast.Name) and dec.id in _DECORATOR_NAMES:
-        return True, []
+        return True, [], []
     if isinstance(dec, ast.Attribute) and dec.attr in _DECORATOR_NAMES:
-        return True, []
+        return True, [], []
     if isinstance(dec, ast.Call):
         func = dec.func
         if (isinstance(func, ast.Name) and func.id in _DECORATOR_NAMES) or (
             isinstance(func, ast.Attribute) and func.attr in _DECORATOR_NAMES
         ):
-            return True, list(dec.keywords or [])
-    return False, []
+            return True, list(dec.args or []), list(dec.keywords or [])
+    return False, [], []
 
 
 def _fn_to_input_schema(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
@@ -575,6 +660,15 @@ def _coerce_risk_and_rev(risk_raw: Any, rev_raw: Any) -> tuple[RiskClass, Revers
     return RiskClass.EXTERNAL_COMMIT, rev, errors
 
 
+def _reserved_tool_name_error(raw_name: str) -> str:
+    low = str(raw_name or "").strip().lower()
+    if low.startswith("mcp__"):
+        return f"reserved_name: custom script tool '{raw_name}' cannot use the 'mcp__' extension prefix."
+    if low in RESERVED_TOOL_NAMES:
+        return f"reserved_name: custom script tool '{raw_name}' is a reserved built-in name."
+    return ""
+
+
 def _validate_tool_entry(
     entry: dict[str, Any],
     *,
@@ -591,6 +685,16 @@ def _validate_tool_entry(
     if not raw_name or not _TOOL_NAME_RX.fullmatch(raw_name):
         refusals.append(
             f"bad_name at '{where}': tool name '{raw_name}' must be 2-64 letters, digits, '_' or '-' starting with a letter."
+        )
+    else:
+        res_err = _reserved_tool_name_error(raw_name)
+        if res_err:
+            refusals.append(f"{res_err} (at '{where}')")
+    runtime_val = str(entry.get("runtime") or default_runtime).strip().lower()
+    allowed_runtimes = _ALLOWED_RUNTIMES_BY_SUFFIX.get(script_path.suffix.lower(), frozenset())
+    if runtime_val not in allowed_runtimes:
+        refusals.append(
+            f"runtime_mismatch at '{where}': runtime '{runtime_val}' is not allowed for '{script_path.suffix}' scripts."
         )
     hosts, host_errs = _validate_reach_hosts(entry.get("reach_hosts"))
     refusals.extend(host_errs)
@@ -612,7 +716,7 @@ def _validate_tool_entry(
         "reach_hosts": hosts,
         "timeout_s": timeout_s,
         "func_name": str(entry.get("func") or default_func or ""),
-        "runtime": str(entry.get("runtime") or default_runtime),
+        "runtime": runtime_val,
         "script_path": str(script_path),
     }, []
 
@@ -626,8 +730,8 @@ def inspect_sidecar_manifest(
     sidecar = _sidecar_path_for(script_path)
     if sidecar is None:
         return [], [], None
-    if sidecar.is_symlink():
-        return [], ["symlink_refused: sidecar manifest cannot be a symbolic link."], sidecar
+    if is_link_or_junction(sidecar):
+        return [], ["symlink_refused: sidecar manifest cannot be a symbolic link or junction."], sidecar
     if root is not None and not pathcase.within(sidecar.resolve(), Path(root).resolve()):
         return [], ["path_traversal: sidecar manifest escapes allowed root."], sidecar
     try:
@@ -644,10 +748,16 @@ def inspect_sidecar_manifest(
     refusals = _check_forbidden_keys(parsed, "sidecar")
     top_hosts, host_errs = _validate_reach_hosts(parsed.get("reach_hosts"))
     refusals.extend(host_errs)
+    top_runtime = str(parsed.get("runtime") or _runtime_for_suffix(script_path.suffix)).strip().lower()
+    allowed_runtimes = _ALLOWED_RUNTIMES_BY_SUFFIX.get(script_path.suffix.lower(), frozenset())
+    if top_runtime not in allowed_runtimes:
+        refusals.append(
+            f"runtime_mismatch at 'sidecar.runtime': runtime '{top_runtime}' is not allowed for '{script_path.suffix}' scripts."
+        )
     if refusals:
         return [], refusals, sidecar
 
-    default_runtime = str(parsed.get("runtime") or _runtime_for_suffix(script_path.suffix))
+    default_runtime = top_runtime
     raw_items: list[Any]
     if "tools" in parsed:
         if not isinstance(parsed["tools"], list) or not parsed["tools"]:
@@ -708,53 +818,61 @@ def inspect_python_script_ast(
             "sidecar_path": None,
         }
 
-    # 1. Inspect top-level @jarvis_tool / @tool decorated functions.
+    # 1. Inspect ALL top-level @jarvis_tool / @tool decorated functions (never stop at first!).
     seen_names: set[str] = set()
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        matched_kwargs: list[ast.keyword] | None = None
+        matched_decs: list[tuple[list[ast.expr], list[ast.keyword]]] = []
         for dec in node.decorator_list:
-            matched, kws = _match_tool_decorator(dec)
+            matched, pos_args, kws = _match_tool_decorator(dec)
             if matched:
-                matched_kwargs = kws
-                break
-        if matched_kwargs is None:
+                matched_decs.append((pos_args, kws))
+        if not matched_decs:
             continue
 
         meta: dict[str, Any] = {}
         dec_refusals: list[str] = []
-        for kw in matched_kwargs:
-            if kw.arg is None:
+        if len(matched_decs) > 1:
+            dec_refusals.append(
+                f"duplicate_decorator at '{node.name}': stacked @jarvis_tool/@tool decorators are refused."
+            )
+        for pos_args, kws in matched_decs:
+            if pos_args:
                 dec_refusals.append(
-                    f"unsupported_kwargs at '{node.name}': **kwargs unpacking in tool decorator is not allowed."
+                    f"unsupported_args at '{node.name}': positional arguments in tool decorator are refused; use keyword arguments."
                 )
-                continue
-            norm = _norm_key(kw.arg)
-            if norm in GRANT_KEYS:
-                dec_refusals.append(
-                    f"grants_refused at '{node.name}.{kw.arg}': script tools cannot widen permissions or auto-approve."
-                )
-                continue
-            if norm in SECRET_KEYS:
-                dec_refusals.append(
-                    f"secret_refused at '{node.name}.{kw.arg}': script tools cannot embed credentials or secrets."
-                )
-                continue
-            if kw.arg not in _ALLOWED_DECORATOR_KWARGS:
-                dec_refusals.append(
-                    f"unknown_key at '{node.name}.{kw.arg}': unrecognized decorator option."
-                )
-                continue
-            try:
-                val = ast.literal_eval(kw.value)
-            except (ValueError, SyntaxError):
-                dec_refusals.append(
-                    f"non_literal at '{node.name}.{kw.arg}': decorator arguments must be static literals."
-                )
-                continue
-            dec_refusals.extend(_check_forbidden_keys(val, f"{node.name}.{kw.arg}"))
-            meta[kw.arg] = val
+            for kw in kws:
+                if kw.arg is None:
+                    dec_refusals.append(
+                        f"unsupported_kwargs at '{node.name}': **kwargs unpacking in tool decorator is not allowed."
+                    )
+                    continue
+                norm = _norm_key(kw.arg)
+                if norm in GRANT_KEYS:
+                    dec_refusals.append(
+                        f"grants_refused at '{node.name}.{kw.arg}': script tools cannot widen permissions or auto-approve."
+                    )
+                    continue
+                if norm in SECRET_KEYS:
+                    dec_refusals.append(
+                        f"secret_refused at '{node.name}.{kw.arg}': script tools cannot embed credentials or secrets."
+                    )
+                    continue
+                if kw.arg not in _ALLOWED_DECORATOR_KWARGS:
+                    dec_refusals.append(
+                        f"unknown_key at '{node.name}.{kw.arg}': unrecognized decorator option."
+                    )
+                    continue
+                try:
+                    val = ast.literal_eval(kw.value)
+                except (ValueError, SyntaxError):
+                    dec_refusals.append(
+                        f"non_literal at '{node.name}.{kw.arg}': decorator arguments must be static literals."
+                    )
+                    continue
+                dec_refusals.extend(_check_forbidden_keys(val, f"{node.name}.{kw.arg}"))
+                meta[kw.arg] = val
 
         if dec_refusals:
             refusals.extend(dec_refusals)
@@ -949,6 +1067,19 @@ def _truncate_utf8(text: str, limit_bytes: int = MAX_OUTPUT_BYTES) -> str:
     return clipped + marker
 
 
+def _resolve_python_executable() -> str:
+    """Resolve a real Python interpreter (never the frozen PyInstaller exe)."""
+    if getattr(sys, "frozen", False):
+        found = shutil.which("python") or shutil.which("python3")
+        if not found:
+            raise ScriptToolError(
+                "no_python",
+                "Python is not installed on PATH; install Python to run Python script tools.",
+            )
+        return found
+    return sys.executable
+
+
 def _build_subprocess_argv(
     script_path: Path,
     *,
@@ -956,17 +1087,25 @@ def _build_subprocess_argv(
     func_name: str,
 ) -> list[str]:
     suffix = script_path.suffix.lower()
-    if suffix == ".py" or runtime == "python":
+    allowed = _ALLOWED_RUNTIMES_BY_SUFFIX.get(suffix, frozenset())
+    rt = str(runtime or _runtime_for_suffix(suffix)).strip().lower()
+    if rt not in allowed:
+        raise ScriptToolError(
+            "runtime_mismatch",
+            f"Runtime '{rt}' is not allowed for '{suffix}' scripts.",
+        )
+    if suffix == ".py":
+        py_bin = _resolve_python_executable()
         if func_name:
-            return [sys.executable, "-c", _PY_CHILD_RUNNER, str(script_path), func_name]
-        return [sys.executable, str(script_path)]
-    if suffix in (".js", ".mjs") or runtime == "node":
+            return [py_bin, "-c", _PY_CHILD_RUNNER, str(script_path), func_name]
+        return [py_bin, str(script_path)]
+    if suffix in (".js", ".mjs"):
         node = shutil.which("node") or "node"
         return [node, str(script_path)]
     if suffix == ".ts":
         node = shutil.which("node") or "node"
         return [node, "--experimental-strip-types", str(script_path)]
-    if suffix == ".ps1" or runtime == "powershell":
+    if suffix == ".ps1":
         pwsh = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
         return [pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script_path)]
     shell_bin = shutil.which("bash") or shutil.which("sh") or "sh"
@@ -1120,11 +1259,14 @@ class ScriptTool(Tool):
             ensure_ascii=False,
         ).encode("utf-8")
 
-        argv = _build_subprocess_argv(
-            resolved,
-            runtime=self.runtime,
-            func_name=self.func_name,
-        )
+        try:
+            argv = _build_subprocess_argv(
+                resolved,
+                runtime=self.runtime,
+                func_name=self.func_name,
+            )
+        except ScriptToolError as exc:
+            return ToolResult(ok=False, error=redact_mask(exc.message))
         cwd = ctx.workspace if Path(ctx.workspace).is_dir() else resolved.parent
 
         # 5. Isolated subprocess via core/procs (bounded timeout, tree kill).
@@ -1164,14 +1306,15 @@ class ScriptTool(Tool):
                     out_str = ""
                 else:
                     out_str = json.dumps(raw_out, ensure_ascii=False, indent=2)
-                safe_out = redact_mask(_truncate_utf8(out_str))
+                # Mask BEFORE truncating so a secret straddling 64 KB cannot leak a prefix.
+                safe_out = _truncate_utf8(redact_mask(out_str))
                 return ToolResult(ok=True, output=safe_out, data={"script_id": self.script_id})
             err_msg = str(parsed.get("error") or stderr_text or f"script exited with code {res.returncode}")
-            return ToolResult(ok=False, error=redact_mask(_truncate_utf8(err_msg)))
+            return ToolResult(ok=False, error=_truncate_utf8(redact_mask(err_msg)))
 
         if res.returncode != 0:
             err_msg = (stderr_text or stdout_text or f"exit code {res.returncode}").strip()
-            return ToolResult(ok=False, error=redact_mask(_truncate_utf8(err_msg)))
+            return ToolResult(ok=False, error=_truncate_utf8(redact_mask(err_msg)))
 
         return ToolResult(
             ok=False,
@@ -1183,20 +1326,20 @@ class ScriptTool(Tool):
 
 def _iter_candidate_scripts(root: Path) -> list[tuple[str, Path]]:
     """Find script files directly in ``custom-tools/`` or one folder deep ``custom-tools/<id>/``."""
-    if not root.is_dir() or root.is_symlink():
+    if not root.is_dir() or is_link_or_junction(root):
         return []
     found: list[tuple[str, Path]] = []
     for entry in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
         if entry.name.startswith(".") or entry.name in ("__pycache__", "node_modules"):
             continue
-        if entry.is_symlink():
+        if is_link_or_junction(entry):
             continue
         if entry.is_file() and entry.suffix.lower() in SCRIPT_EXTENSIONS:
             found.append((_safe_tool_name(entry.stem), entry))
         elif entry.is_dir():
             script_id = _safe_tool_name(entry.name)
             for child in sorted(entry.iterdir(), key=lambda p: p.name.casefold()):
-                if child.name.startswith(".") or child.is_symlink():
+                if child.name.startswith(".") or is_link_or_junction(child):
                     continue
                 if child.is_file() and child.suffix.lower() in SCRIPT_EXTENSIONS:
                     found.append((script_id, child))
@@ -1411,9 +1554,19 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
             registry.unregister(name)
             removed.append(name)
 
-        # Register / update desired tools (NEVER overwrite built-in or MCP tools!).
+        # Register / update desired tools (NEVER overwrite built-in, reserved, or MCP tools!).
         for name in sorted(desired_tools.keys()):
             st, changed = desired_tools[name]
+            res_err = _reserved_tool_name_error(name)
+            if res_err:
+                errors.append(
+                    {
+                        "script_id": st.script_id,
+                        "file": st.script_path.name,
+                        "refusals": [res_err],
+                    }
+                )
+                continue
             current = registry.get(name)
             if current is not None and not _is_script_tool(current):
                 errors.append(
@@ -1429,7 +1582,7 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
             if current is None:
                 registry.register(st, custom=True)
                 registered.append(name)
-            elif changed:
+            elif changed or current is not st:
                 registry.register(st, custom=True)
                 updated.append(name)
             else:
@@ -1454,15 +1607,19 @@ __all__ = [
     "MAX_OUTPUT_BYTES",
     "MAX_SCRIPT_BYTES",
     "MAX_TIMEOUT_S",
+    "RESERVED_TOOL_NAMES",
     "SCRIPT_EXTENSIONS",
     "ScriptTool",
     "ScriptToolError",
     "build_script_env",
     "custom_tools_dir",
     "discover_custom_script_tools",
+    "has_link_or_junction_ancestor",
     "inspect_python_script_ast",
     "inspect_script",
     "inspect_sidecar_manifest",
+    "is_link_or_junction",
+    "is_unsafe_path_spelling",
     "jarvis_tool",
     "list_custom_script_tools",
     "reload_custom_script_tools",

@@ -340,6 +340,7 @@ def passthrough_mcp_servers(
     platform: Any,
     *,
     folder: str = "",
+    project_id: str | None = None,
     local_only: bool = False,
     enabled: bool = False,
 ) -> list[dict[str, Any]]:
@@ -348,13 +349,14 @@ def passthrough_mcp_servers(
     * Returns ``[]`` whenever ``enabled=False`` (the default), keeping existing
       Build › Code sessions byte-identical unless explicitly opted in.
     * Filters through :func:`kits.scope.filter_mcp_servers_for_context` for the
-      session's ``folder``.
+      session's ``project_id`` and ``folder``.
     * Enforces ``Local only`` host reach rules (checking both the ``local_only``
       flag and active :func:`providers.egress.current_scope`), excluding any
-      non-loopback HTTP/remote server or server whose reach policy reaches
-      external hosts.
+      non-loopback HTTP/remote server, non-loopback env/arg URLs, or servers
+      whose reach policy reaches external hosts.
     * NEVER touches the vault and NEVER writes plaintext vault secrets,
-      secret-named keys, or secret-shaped values into external CLI configs.
+      secret-named keys, credential headers (including ``Cookie``), query
+      secrets, flag secrets, or secret-shaped values into external CLI configs.
     """
     if not enabled or platform is None:
         return []
@@ -364,8 +366,9 @@ def passthrough_mcp_servers(
     from ..detections.redact import mask as redact_mask
     from ..kits.reach import get_reach
     from ..kits.scope import filter_mcp_servers_for_context
-    from ..mcp.secrets import is_secret_key
+    from ..mcp.secrets import is_credential_header, is_secret_key, split_args, split_url
     from ..providers import egress
+    from ..sandbox.native import secret_name, secret_value
 
     config = getattr(platform, "config", None)
     home = getattr(config, "home", None) if config is not None else None
@@ -384,6 +387,7 @@ def passthrough_mcp_servers(
     scoped = filter_mcp_servers_for_context(
         home,
         active,
+        project_id=project_id,
         workspace=folder or None,
     )
 
@@ -402,25 +406,30 @@ def passthrough_mcp_servers(
         if effective_local and any(not _is_loopback_host(h) for h in reach_hosts):
             continue
 
-        if transport in ("http", "sse", "streamable_http"):
-            # Skip any HTTP server whose URL itself is vault-backed (masked) or missing.
+        if transport in ("http", "sse", "streamable_http", "streamable-http"):
+            # Skip any HTTP server whose URL itself is vault-backed or holds a query/userinfo secret.
             if srv.get("url_secret"):
                 continue
             url = str(srv.get("url") or "").strip()
-            if not url or redact_mask(url) != url:
+            if not url or redact_mask(url) != url or split_url(url)[1]:
                 continue
             host = (urlparse(url).hostname or "").lower()
             if effective_local and not _is_loopback_host(host):
                 continue
-            # Never emit auth / header_secrets or any secret-named header.
+            # Never emit auth / header_secrets / Cookie / credential headers or secret-shaped values.
             raw_headers = srv.get("headers") if isinstance(srv.get("headers"), dict) else {}
             safe_headers: list[dict[str, str]] = []
             for hk, hv in raw_headers.items():
                 hk_s = str(hk or "").strip()
                 hv_s = str(hv or "")
-                if not hk_s or is_secret_key(hk_s) or hk_s.lower() == "authorization":
+                if (
+                    not hk_s
+                    or is_credential_header(hk_s)
+                    or secret_name(hk_s)
+                    or hk_s.lower() == "authorization"
+                ):
                     continue
-                if redact_mask(hv_s) != hv_s:
+                if redact_mask(hv_s) != hv_s or secret_value(hv_s):
                     continue
                 safe_headers.append({"name": hk_s, "value": hv_s})
             entry: dict[str, Any] = {"type": "http", "name": name, "url": url}
@@ -429,16 +438,16 @@ def passthrough_mcp_servers(
             out.append(entry)
             continue
 
-        # Stdio server: never resolve env_secrets or arg_secrets into external config!
+        # Stdio server: never resolve or leak env_secrets or arg_secrets into external config!
         command = str(srv.get("command") or "").strip()
         if not command:
             continue
         raw_args = [str(a) for a in (srv.get("args") or [])]
         arg_secret_indices = {str(k) for k in (srv.get("arg_secrets") or {}).keys()} if isinstance(srv.get("arg_secrets"), dict) else set()
         if arg_secret_indices:
-            # Skip args that depend on vault-injected secret arguments to avoid broken/leaked invocations.
             continue
-        if any(redact_mask(a) != a for a in raw_args):
+        _shown_args, arg_secrets_found = split_args(raw_args)
+        if arg_secrets_found or any(redact_mask(a) != a or secret_value(a) for a in raw_args):
             continue
         if effective_local:
             arg_hosts = _url_hosts_in_args(raw_args)
@@ -447,14 +456,22 @@ def passthrough_mcp_servers(
 
         raw_env = srv.get("env") if isinstance(srv.get("env"), dict) else {}
         safe_env: dict[str, str] = {}
+        env_reaches_remote = False
         for ek, ev in raw_env.items():
             ek_s = str(ek or "").strip()
             ev_s = "" if ev is None else str(ev)
-            if not ek_s or is_secret_key(ek_s):
+            if not ek_s or is_secret_key(ek_s) or secret_name(ek_s):
                 continue
-            if redact_mask(ev_s) != ev_s:
+            if redact_mask(ev_s) != ev_s or secret_value(ev_s):
                 continue
+            if effective_local:
+                env_hosts = _url_hosts_in_args([ev_s])
+                if any(not _is_loopback_host(h) for h in env_hosts):
+                    env_reaches_remote = True
+                    break
             safe_env[ek_s] = ev_s
+        if env_reaches_remote:
+            continue
 
         entry = {
             "type": "stdio",

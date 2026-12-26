@@ -211,6 +211,8 @@ def add_from_target(
     unit_sources: dict[str, str] = dict(scaffold_data.get("unit_sources") or {})
     unit_files: dict[str, bytes] = {}
     side_effects: list[dict[str, Any]] = []
+    custom_tool_effect_by_dir: dict[str, dict[str, Any]] = {}
+    expected_custom_tool_names: list[str] = []
 
     try:
         for unit in manifest.get("units") or []:
@@ -235,58 +237,104 @@ def add_from_target(
                     _sidecar_path_for,
                     custom_tools_dir,
                     inspect_script,
+                    is_link_or_junction,
                     reload_custom_script_tools,
                 )
 
                 if kind == "script_tool":
-                    script_src = src_path
+                    script_src_raw = str(src_path)
                 elif kind == "project_plugin" and rel in unit_sources:
-                    script_src = Path(unit_sources[rel])
+                    script_src_raw = str(unit_sources[rel])
                 else:
                     raise KitLifecycleError(
                         "missing_file",
                         f"Script source for tool '{uname}' was not found.",
                     )
-                if not script_src.is_file() or script_src.is_symlink():
-                    raise KitLifecycleError("missing_file", f"Script file '{script_src.name}' is missing or invalid.")
-                insp = inspect_script(script_src)
+                # Static inspection FIRST (checks UNC/SMB/NUL, symlinks/junctions, grants, secrets BEFORE touching disk).
+                insp = inspect_script(script_src_raw)
                 if not insp.get("ok"):
                     reason = "; ".join(insp.get("refusals") or []) or "Script failed static validation."
                     raise KitLifecycleError("invalid_script", reason)
+                script_src = Path(insp["path"])
 
                 ct_root = custom_tools_dir(home)
                 ct_root.mkdir(parents=True, exist_ok=True)
                 dest_dir = ct_root / str(manifest["id"])
+                if is_link_or_junction(dest_dir):
+                    raise KitLifecycleError("symlink_refused", "Custom script destination cannot be a symbolic link or junction.")
                 dest_dir_resolved = dest_dir.resolve()
                 if not pathcase.within(dest_dir_resolved, ct_root.resolve()):
                     raise KitLifecycleError("path_traversal", "Custom script tool destination escaped custom-tools.")
                 dest_dir.mkdir(parents=True, exist_ok=True)
 
-                dest_script = dest_dir / script_src.name
+                # Disambiguate colliding basenames across multiple scripts in one project_plugin.
+                dest_name = script_src.name
+                dest_script = dest_dir / dest_name
+                if dest_script.exists():
+                    idx_n = 2
+                    while (dest_dir / f"{script_src.stem}_{idx_n}{script_src.suffix}").exists():
+                        idx_n += 1
+                    dest_name = f"{script_src.stem}_{idx_n}{script_src.suffix}"
+                    dest_script = dest_dir / dest_name
                 dest_script.write_bytes(script_src.read_bytes())
                 copied_files = [str(dest_script)]
                 sidecar_src = _sidecar_path_for(script_src)
-                if sidecar_src is not None and sidecar_src.is_file() and not sidecar_src.is_symlink():
-                    dest_sidecar = dest_dir / sidecar_src.name
+                if sidecar_src is not None and not is_link_or_junction(sidecar_src) and sidecar_src.is_file():
+                    dest_sidecar = dest_script.with_suffix(".tool.json")
                     dest_sidecar.write_bytes(sidecar_src.read_bytes())
                     copied_files.append(str(dest_sidecar))
 
                 tool_meta = {
                     "id": str(manifest["id"]),
                     "name": uname,
-                    "script": script_src.name,
+                    "script": dest_name,
                     "runtime": insp["runtime"],
                     "fingerprint": insp["fingerprint"],
                     "tools": insp["tools"],
                 }
                 unit_files[rel] = (json.dumps(tool_meta, indent=2) + "\n").encode("utf-8")
-                side_effects.append({
-                    "kind": "custom_tool",
-                    "id": str(manifest["id"]),
-                    "dir": str(dest_dir),
-                    "files": copied_files,
-                })
-                reload_custom_script_tools(platform)
+                for t_spec in insp.get("tools") or []:
+                    expected_custom_tool_names.append(str(t_spec["name"]))
+
+                dir_key = str(dest_dir)
+                if dir_key in custom_tool_effect_by_dir:
+                    custom_tool_effect_by_dir[dir_key]["files"].extend(copied_files)
+                else:
+                    eff_entry = {
+                        "kind": "custom_tool",
+                        "id": str(manifest["id"]),
+                        "dir": dir_key,
+                        "files": copied_files,
+                    }
+                    custom_tool_effect_by_dir[dir_key] = eff_entry
+                    side_effects.append(eff_entry)
+
+                reload_res = reload_custom_script_tools(platform)
+                reg = getattr(platform, "registry", None)
+                kit_script_id = str(manifest["id"]).replace("-", "_")
+                matching_errs = [
+                    e for e in (reload_res.get("errors") or [])
+                    if str(e.get("script_id") or "") in (str(manifest["id"]), kit_script_id)
+                ]
+                if matching_errs:
+                    ref_text = "; ".join(
+                        r for err in matching_errs for r in (err.get("refusals") or [])
+                    )
+                    raise KitLifecycleError(
+                        "tool_collision",
+                        ref_text or f"Could not register custom script tool(s) from '{dest_name}'.",
+                    )
+                if reg is not None:
+                    missing_reg = [
+                        tname for tname in expected_custom_tool_names
+                        if getattr(reg.get(tname), "script_path", None) is None
+                        or not pathcase.within(Path(reg.get(tname).script_path).resolve(), dest_dir_resolved)
+                    ]
+                    if missing_reg:
+                        raise KitLifecycleError(
+                            "tool_collision",
+                            f"Could not register custom script tool(s): {', '.join(missing_reg)}.",
+                        )
 
             elif ukind == "skill":
                 if kind == "kit_manifest":

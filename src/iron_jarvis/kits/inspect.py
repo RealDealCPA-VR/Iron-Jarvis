@@ -868,16 +868,54 @@ def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
     if cat_hit is not None:
         return cat_hit
 
-    # 2. Local file or folder path (never executes anything).
-    p = Path(raw).expanduser()
-    if p.exists():
-        if p.is_file():
-            return _inspect_local_file(p)
-        if p.is_dir():
-            return _inspect_local_folder(p)
+    # 2. Local file or folder path (never executes anything; text-check UNC/SMB/NUL BEFORE any stat!).
+    low = raw.lower()
+    if not (low.startswith("https://") or low.startswith("http://")):
+        from .script_tools import has_link_or_junction_ancestor, is_unsafe_path_spelling
+
+        unsafe_why = is_unsafe_path_spelling(raw)
+        if unsafe_why:
+            return {
+                "target": raw,
+                "detected_kind": "unsafe_path",
+                "supported": False,
+                "id": "",
+                "name": raw[:80],
+                "what_it_is": "Refused unsafe or network path.",
+                "gives": [],
+                "needs": [],
+                "installs_packages": 0,
+                "reach": {"level": "sealed", "hosts": []},
+                "logins": "none",
+                "warnings": [],
+                "refusal_reason": unsafe_why,
+                "manifest": None,
+            }
+        p = Path(raw).expanduser()
+        if p.exists():
+            if has_link_or_junction_ancestor(p):
+                return {
+                    "target": raw,
+                    "detected_kind": "unsafe_path",
+                    "supported": False,
+                    "id": "",
+                    "name": p.name[:80],
+                    "what_it_is": "Refused symbolic link or junction path.",
+                    "gives": [],
+                    "needs": [],
+                    "installs_packages": 0,
+                    "reach": {"level": "sealed", "hosts": []},
+                    "logins": "none",
+                    "warnings": [],
+                    "refusal_reason": "Symbolic links and directory junctions are refused.",
+                    "manifest": None,
+                }
+            if p.is_file():
+                return _inspect_local_file(p)
+            if p.is_dir():
+                return _inspect_local_folder(p)
 
     # 3. GitHub URL.
-    low = raw.lower()
     if low.startswith("https://github.com/") or low.startswith("http://github.com/"):
         return _inspect_github_url(raw.replace("http://", "https://", 1))
 

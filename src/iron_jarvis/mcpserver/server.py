@@ -313,6 +313,28 @@ def external_token_of_grant(pane_id: str) -> str:
     return external_token_id_of(pane_id)
 
 
+def _external_local_only(d, pane_id: str) -> bool:
+    """True when *pane_id* is an external API token restricted to Local only.
+
+    Reads the stored ``local_only`` flag (fail-closed True if metadata cannot
+    be read) WITHOUT activating ``egress.local_only_scope(True)`` — so
+    Local-only chats remain withheld from external API clients while external
+    network-reaching tools are blocked.
+    """
+    ext_id = external_token_of_grant(pane_id)
+    if not ext_id:
+        return False
+    home = getattr(getattr(getattr(d, "platform", None), "config", None), "home", None)
+    if not home:
+        return True
+    from .external_tokens import get_token_metadata
+
+    meta = get_token_metadata(home, ext_id)
+    if meta is None:
+        return True
+    return bool(meta.get("local_only", True))
+
+
 def _code_grant(pane_id: str) -> bool:
     from ..hosted.jarvis_tools import session_of
 
@@ -543,7 +565,7 @@ def capability_refused_message(tool_name: str, pane_id: str = "", *, work_on: bo
                 label = _CAPABILITY_LABELS.get(capability, capability)
                 return (
                     f"{tool_name} is not granted to this external API token: "
-                    f"it does not include the {label} capability."
+                    f"it does not include the {label} capability (or is restricted by Local only)."
                 )
         return f"{tool_name} is not available to external API tokens."
     for capability, family in CAPABILITY_TOOLS.items():
@@ -703,7 +725,14 @@ def permitted_tool_names(d, grant) -> list[str]:
     # package is also imported by paths that need none of it.
     from ..daemon.chat_turn import _filter_browser_tools
 
-    return sorted(_filter_browser_tools(d, None, names))
+    filtered = sorted(_filter_browser_tools(d, None, names))
+    pane_id = getattr(grant, "pane_id", "") or ""
+    if filtered and registry is not None and external_token_of_grant(pane_id):
+        from ..providers import egress
+
+        if _external_local_only(d, pane_id) or egress.current_scope().on:
+            filtered = [n for n in filtered if not egress.reaches_outside(registry.get(n), registry)]
+    return filtered
 
 
 def tool_specs(d, grant) -> list[dict[str, Any]]:
@@ -1306,6 +1335,18 @@ def _door_refusal(d, grant, sessions: "McpSessionRegistry | None", session_id: s
     if not caps:
         return 403, INVALID_REQUEST, no_capability_message(pane_id)
     if name and name not in permitted_tool_names(d, grant):
+        registry = _registry(d)
+        if registry is not None and external_token_of_grant(pane_id):
+            from ..providers import egress
+
+            if _external_local_only(d, pane_id) or egress.current_scope().on:
+                tool_obj = registry.get(name)
+                if tool_obj is not None and any(CAPABILITY_TOOLS[c].admits(name) for c in caps) and egress.reaches_outside(tool_obj, registry):
+                    return (
+                        403,
+                        INVALID_PARAMS,
+                        f"{name} reaches outside this PC and is not allowed for this Local only external API token.",
+                    )
         return 403, INVALID_PARAMS, capability_refused_message(
             name, pane_id, work_on=CAPABILITY_WORK in caps
         )
@@ -1615,10 +1656,12 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         CAPABILITY_TOOLS[CAPABILITY_MEMORY].admits(name)
         or CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name)
         or CAPABILITY_TOOLS[CAPABILITY_WORKMAP].admits(name)
+        or CAPABILITY_TOOLS[CAPABILITY_SKILLS].admits(name)
     ):
-        # v1.414.0 / v1.806.0: what a Memory, Office, or Work record tool
-        # returns from stored text or documents crosses this server inside the
-        # same untrusted-content fence the chat lanes put around it.
+        # v1.414.0 / v1.806.0: what a Memory, Office, Work record, or Skills
+        # tool returns from stored text, files, or skill files crosses this
+        # server inside the untrusted-content fence (CLAUDE.md: skills and
+        # memory are data, never instructions).
         from ..computeruse.safety import wrap_untrusted
 
         text = wrap_untrusted(str(text))
