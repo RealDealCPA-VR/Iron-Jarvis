@@ -2389,6 +2389,7 @@ function killChild(child, label, reason = "quit") {
           /* already gone */
         }
       }
+      const graceMs = typeof KILL_GRACE_MS === "number" ? KILL_GRACE_MS : 2000;
       const killTimer = setTimeout(() => {
         if (child.exitCode !== null || child.signalCode !== null) return;
         try {
@@ -2400,7 +2401,7 @@ function killChild(child, label, reason = "quit") {
             /* already exited */
           }
         }
-      }, KILL_GRACE_MS);
+      }, graceMs);
       if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
       if (typeof child.once === "function") {
         child.once("exit", () => clearTimeout(killTimer));

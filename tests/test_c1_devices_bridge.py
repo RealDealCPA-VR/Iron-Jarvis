@@ -758,19 +758,24 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
     assert 'detached: process.platform !== "win32"' in spawn_fn
 
     # 2. killChild on Linux signals process group (-pid) with bounded SIGKILL escalation
+    #    AND synchronously writes `[main] <ISO> killed pid=<pid> reason=<reason>` even
+    #    when extracted in isolation without KILL_GRACE_MS (test_desktop_supervisor_v1229).
     kill_out = _run_node_json(
         "\n".join(
             [
                 'Object.defineProperty(process, "platform", { value: "linux" });',
                 "const signals = [];",
+                "const logged = [];",
+                "const errors = [];",
                 "process.kill = (pid, sig) => { signals.push([pid, sig]); };",
                 "const KILL_GRACE_MS = 20;",
-                "function fileLogger() { return () => {}; }",
-                "function desktopLog() {}",
+                "function fileLogger(label) { return (line) => { logged.push([label, line]); }; }",
+                "function desktopLog(lvl, ...args) { if (lvl === 'error') errors.push(args.join(' ')); }",
                 _lift_js_block(src, "function killChild("),
                 "const child = { pid: 4321, exitCode: null, signalCode: null, kill(s) { signals.push(['child', s]); }, once() {} };",
                 "killChild(child, 'daemon', 'quit');",
-                "setTimeout(() => { console.log(JSON.stringify({ signals })); }, 60);",
+                "const syncLogged = logged.slice();",
+                "setTimeout(() => { console.log(JSON.stringify({ signals, syncLogged, errors })); }, 60);",
             ]
         ),
         tmp_path,
@@ -778,6 +783,39 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
     )
     assert kill_out["signals"][0] == [-4321, "SIGTERM"]
     assert [-4321, "SIGKILL"] in kill_out["signals"]
+    assert kill_out["errors"] == []
+    assert any(
+        lbl == "daemon" and re.search(r"\[main\] \d{4}-\d{2}-\d{2}T\S+ killed pid=4321 reason=quit\n$", line)
+        for lbl, line in kill_out["syncLogged"]
+    ), kill_out["syncLogged"]
+
+    # 2b. Isolated eval without KILL_GRACE_MS defined (exact Linux shape of test_desktop_supervisor_v1229)
+    isolated_kill_out = _run_node_json(
+        "\n".join(
+            [
+                'Object.defineProperty(process, "platform", { value: "linux" });',
+                "const signals = [];",
+                "const logged = [];",
+                "const errors = [];",
+                "process.kill = (pid, sig) => { signals.push([pid, sig]); };",
+                "function fileLogger(label) { return (line) => { logged.push([label, line]); }; }",
+                "function desktopLog(lvl, ...args) { if (lvl === 'error') errors.push(args.join(' ')); }",
+                _lift_js_block(src, "function killChild("),
+                "const child = { pid: 4322, exitCode: null, signalCode: null, kill(s) { signals.push(['child', s]); }, once() {} };",
+                "killChild(child, 'daemon', 'watchdog');",
+                "console.log(JSON.stringify({ signals, logged, errors }));",
+                "process.exit(0);",
+            ]
+        ),
+        tmp_path,
+        "linux_kill_isolated_pin.js",
+    )
+    assert isolated_kill_out["signals"] == [[-4322, "SIGTERM"]]
+    assert isolated_kill_out["errors"] == []
+    assert any(
+        lbl == "daemon" and re.search(r"\[main\] \d{4}-\d{2}-\d{2}T\S+ killed pid=4322 reason=watchdog\n$", line)
+        for lbl, line in isolated_kill_out["logged"]
+    ), isolated_kill_out["logged"]
 
     # 3. Linux /proc own-folder orphan sweep picks own folder (incl. "(deleted)") and skips others
     sweep_out = _run_node_json(
@@ -1232,17 +1270,40 @@ def test_browser_status_forwards_recent_errors_and_closes_stale_socket(tmp_path,
             assert ws.receive_json()["type"] == BP.FRAME_READY
             # Read pings until the server closes the silent socket past 2.5x KEEPALIVE_S.
             closed = False
+            pings_seen = 0
             for _ in range(10):
                 try:
                     frame = ws.receive_json()
                     assert frame["type"] == BP.FRAME_PING
+                    pings_seen += 1
                 except Exception:
                     closed = True
                     break
             assert closed, "daemon must close a silent paired browser socket past 2.5x KEEPALIVE_S"
+            assert pings_seen >= browser_routes.KEEPALIVE_MIN_UNANSWERED_PINGS
 
         st1 = client.get("/browser/status").json()
         assert any("keepalive" in row["detail"].lower() for row in st1["recent_errors"])
+
+        # A paired socket that answers after 2 pings with browser.pong stays open
+        # cleanly (zero premature staleness close, last_pong_at recorded).
+        with client.websocket_connect("/browser/ws?pairing=1", headers={"Origin": origin}) as ws2:
+            req2 = ws2.receive_json()
+            assert req2["type"] == BP.FRAME_PAIRING_REQUIRED
+            ws2.send_json(BP.pairing_ack_frame(req2["request_id"]))
+            pr2 = client.post("/browser/pair", json={"request_id": req2["request_id"]})
+            assert pr2.status_code == 200
+            assert ws2.receive_json()["type"] == BP.FRAME_PAIRED
+            assert ws2.receive_json()["type"] == BP.FRAME_READY
+            p1 = ws2.receive_json()
+            assert p1["type"] == BP.FRAME_PING
+            p2 = ws2.receive_json()
+            assert p2["type"] == BP.FRAME_PING
+            ws2.send_json(BP.pong_frame(p2["t"]))
+            p3 = ws2.receive_json()
+            assert p3["type"] == BP.FRAME_PING
+            st2 = client.get("/browser/status").json()
+            assert st2["keepalive"]["last_pong_at"] is not None
 
 
 def test_chrome_addon_staleness_active_false_reconcile_and_protocol_open():
