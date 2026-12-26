@@ -316,10 +316,10 @@ def external_token_of_grant(pane_id: str) -> str:
 def _external_local_only(d, pane_id: str) -> bool:
     """True when *pane_id* is an external API token restricted to Local only.
 
-    Reads the stored ``local_only`` flag (fail-closed True if metadata cannot
-    be read) WITHOUT activating ``egress.local_only_scope(True)`` — so
-    Local-only chats remain withheld from external API clients while external
-    network-reaching tools are blocked.
+    Pure memory-only read (ZERO disk I/O on the asyncio event loop; cache is
+    refreshed off-loop during ``authorize_mcp`` / ``_grant_now``). Fails closed
+    to ``True`` if uncached, WITHOUT activating ``egress.local_only_scope(True)``
+    so Local-only chats remain withheld from external API clients.
     """
     ext_id = external_token_of_grant(pane_id)
     if not ext_id:
@@ -327,12 +327,9 @@ def _external_local_only(d, pane_id: str) -> bool:
     home = getattr(getattr(getattr(d, "platform", None), "config", None), "home", None)
     if not home:
         return True
-    from .external_tokens import get_token_metadata
+    from .external_tokens import is_local_only_cached
 
-    meta = get_token_metadata(home, ext_id)
-    if meta is None:
-        return True
-    return bool(meta.get("local_only", True))
+    return is_local_only_cached(home, ext_id)
 
 
 def _code_grant(pane_id: str) -> bool:
@@ -1014,11 +1011,11 @@ def door_asker_words(d, pane_id: str) -> str:
     if ext_id:
         home = getattr(getattr(platform, "config", None), "home", None)
         if home:
-            from .external_tokens import get_token_metadata
+            from .external_tokens import get_cached_label
 
-            meta = get_token_metadata(home, ext_id)
-            if meta and meta.get("label"):
-                return f"The API client “{_clip(meta['label'])}”"
+            label = get_cached_label(home, ext_id)
+            if label:
+                return f"The API client “{_clip(label)}”"
         return "An external API client"
     try:
         code = session_of(pane_id)

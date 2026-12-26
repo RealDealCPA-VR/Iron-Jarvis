@@ -42,6 +42,10 @@ DISALLOWED_CAPABILITIES: frozenset[str] = frozenset(
 )
 
 _LOCK = threading.RLock()
+#: Pure in-memory metadata cache keyed by ``(str(Path(home)), token_id)``
+#: populated strictly by off-loop disk reads/writes so event-loop checks
+#: (:func:`is_local_only_cached`, :func:`get_cached_label`) do ZERO disk I/O.
+_META_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 
 
 def _utc_now() -> datetime:
@@ -74,9 +78,28 @@ def external_token_id_of(pane_id: str) -> str:
     return text[len(PANE_PREFIX) :] if text.startswith(PANE_PREFIX) else ""
 
 
+def _sync_cache_locked(home: Path | str, rows: list[dict[str, Any]]) -> None:
+    home_key = str(Path(home))
+    keep_ids: set[str] = set()
+    for row in rows:
+        tid = str(row.get("id") or "").strip()
+        if not tid:
+            continue
+        keep_ids.add(tid)
+        _META_CACHE[(home_key, tid)] = {
+            "id": tid,
+            "label": str(row.get("label") or ""),
+            "local_only": bool(row.get("local_only", True)),
+        }
+    for k in [k for k in list(_META_CACHE) if k[0] == home_key and k[1] not in keep_ids]:
+        _META_CACHE.pop(k, None)
+
+
 def _read_store(home: Path | str) -> list[dict[str, Any]]:
     path = _tokens_path(home)
     if not path.is_file():
+        with _LOCK:
+            _sync_cache_locked(home, [])
         return []
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -84,7 +107,35 @@ def _read_store(home: Path | str) -> list[dict[str, Any]]:
         return []
     if not isinstance(loaded, dict) or not isinstance(loaded.get("tokens"), list):
         return []
-    return [dict(item) for item in loaded["tokens"] if isinstance(item, dict)]
+    rows = [dict(item) for item in loaded["tokens"] if isinstance(item, dict)]
+    with _LOCK:
+        _sync_cache_locked(home, rows)
+    return rows
+
+
+def is_local_only_cached(home: Path | str, token_id: str) -> bool:
+    """Pure in-memory check (ZERO disk I/O; safe on the asyncio event loop).
+
+    Populated off-loop by :func:`resolve_external_token`, :func:`grant_now`,
+    :func:`create_external_token`, and :func:`revoke_external_token`. Fails
+    closed (returns ``True``) if metadata is not cached.
+    """
+    tid = str(token_id or "").strip()
+    if not tid or not home:
+        return True
+    entry = _META_CACHE.get((str(Path(home)), tid))
+    if entry is None:
+        return True
+    return bool(entry.get("local_only", True))
+
+
+def get_cached_label(home: Path | str, token_id: str) -> str:
+    """Pure in-memory label lookup (ZERO disk I/O; safe on the event loop)."""
+    tid = str(token_id or "").strip()
+    if not tid or not home:
+        return ""
+    entry = _META_CACHE.get((str(Path(home)), tid))
+    return str(entry.get("label") or "") if entry is not None else ""
 
 
 def _write_store(home: Path | str, rows: list[dict[str, Any]]) -> None:
@@ -182,6 +233,7 @@ def create_external_token(
             raise ValueError(f"External API token limit reached ({MAX_EXTERNAL_TOKENS}). Revoke an old token first.")
         rows.append(row)
         _write_store(home, rows)
+        _sync_cache_locked(home, rows)
 
     return {
         "id": token_id,
@@ -306,6 +358,7 @@ def revoke_external_token(home: Path | str, token_id: str) -> bool:
         if len(kept) == len(rows):
             return False
         _write_store(home, kept)
+        _sync_cache_locked(home, kept)
         return True
 
 
@@ -329,8 +382,10 @@ __all__ = [
     "TOKEN_PREFIX",
     "create_external_token",
     "external_token_id_of",
+    "get_cached_label",
     "get_token_metadata",
     "grant_now",
+    "is_local_only_cached",
     "list_external_tokens",
     "resolve_external_token",
     "revoke_external_token",

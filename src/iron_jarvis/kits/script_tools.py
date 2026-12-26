@@ -344,6 +344,8 @@ def is_unsafe_path_spelling(raw: str) -> str:
     for idx, seg in enumerate(parts):
         if idx == 0 and _DRIVE_SEG_RX.fullmatch(seg):
             continue
+        if seg == ".":
+            continue
         if seg == "..":
             return "Path cannot contain parent-directory traversal ('..')."
         if ":" in seg:
@@ -377,22 +379,28 @@ def is_link_or_junction(path: Path) -> bool:
 
 def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
     """True if *path* itself or any ancestor up to *stop_at* (or root) is a
-    symbolic link or Windows NTFS directory junction."""
-    if is_link_or_junction(path):
+    symbolic link or Windows NTFS directory junction.
+
+    Anchors relative paths against CWD via ``os.path.abspath`` WITHOUT
+    resolving symlinks/junctions so relative paths inside a junction cannot
+    bypass ancestor checks.
+    """
+    cur = Path(os.path.abspath(str(path)))
+    if is_link_or_junction(cur):
         return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
     stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
-    cur = path
     while True:
         parent = cur.parent
         if parent == cur:
             break
         cur = parent
         if stop_resolved is not None:
+            if cur == stop_abs:
+                return is_link_or_junction(cur)
             try:
                 if cur.resolve() == stop_resolved:
-                    if is_link_or_junction(cur):
-                        return True
-                    break
+                    return is_link_or_junction(cur)
             except OSError:
                 return True
         elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:

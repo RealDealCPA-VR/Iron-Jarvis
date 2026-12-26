@@ -1169,3 +1169,91 @@ def test_finding6_frozen_python_runtime_mismatch_mask_before_truncate_and_scaffo
     assert prev["valid"] is True and prev["refusals"] == []
     assert prev["manifest"]["name"] == "ValidFolderName"
 
+
+def test_round2_zero_event_loop_disk_io_on_mcp_and_relative_dot_and_junction_paths(tmp_path, monkeypatch):
+    """Round 2 pins:
+    1. External token tools/list & tools/call do ZERO synchronous disk reads on the asyncio event loop.
+    2. './normal.py' is accepted; relative path inside a Windows NTFS junction is refused.
+    """
+    import subprocess
+
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    platform.config.browser_access = "interactive"
+    home = Path(platform.config.home)
+    client = TestClient(app)
+
+    tok = external_tokens.create_external_token(
+        home, label="LoopCheck", capabilities=["browser", "skills"], local_only=True
+    )["token"]
+
+    # Track whether _read_store ever runs on a thread with a running asyncio event loop!
+    real_read = external_tokens._read_store
+    on_loop_reads: list[str] = []
+
+    def _spy_read(h):
+        try:
+            asyncio.get_running_loop()
+            on_loop_reads.append("ON_EVENT_LOOP")
+        except RuntimeError:
+            pass
+        return real_read(h)
+
+    monkeypatch.setattr(external_tokens, "_read_store", _spy_read)
+
+    def _mcp(method: str, params: dict | None = None, sid: str = ""):
+        headers = {"Accept": ACCEPT, "Authorization": f"Bearer {tok}"}
+        if sid:
+            headers[SESSION_HEADER] = sid
+        return client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+            headers=headers,
+        )
+
+    sid = _mcp(
+        "initialize",
+        {"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "t", "version": "1"}},
+    ).headers[SESSION_HEADER]
+    assert _mcp("tools/list", sid=sid).status_code == 200
+    assert _mcp("tools/call", {"name": "skill_search", "arguments": {"query": "x"}}, sid=sid).status_code == 200
+    assert _mcp("tools/call", {"name": "browser_click", "arguments": {}}, sid=sid).status_code == 403
+    assert on_loop_reads == [], f"Blocking disk read ran on asyncio event loop: {on_loop_reads}"
+
+    # 2a. './normal.py' is accepted while trailing dot/space and '..' stay refused!
+    normal = tmp_path / "normal.py"
+    normal.write_text('@jarvis_tool(description="ok")\ndef norm_fn() -> str:\n    return "ok"\n', encoding="utf-8", newline="\n")
+    monkeypatch.chdir(tmp_path)
+    assert script_tools.is_unsafe_path_spelling("./normal.py") == ""
+    assert script_tools.validate_script_path("./normal.py") == normal.resolve()
+    assert script_tools.is_unsafe_path_spelling("foo.") != ""
+    assert script_tools.is_unsafe_path_spelling("../normal.py") != ""
+
+    # 2b. Relative path inside an NTFS junction is STILL refused!
+    if os.name == "nt":
+        outside = tmp_path / "outside_rel"
+        (outside / "sub").mkdir(parents=True)
+        (outside / "sub" / "nested.py").write_text(
+            '@jarvis_tool(description="nested")\ndef nested_fn() -> str:\n    return "ok"\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        junc = tmp_path / "junc_rel"
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junc), str(outside)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        try:
+            monkeypatch.chdir(junc / "sub")
+            with pytest.raises(script_tools.ScriptToolError):
+                script_tools.validate_script_path("nested.py")
+            with pytest.raises(script_tools.ScriptToolError):
+                script_tools.validate_script_path("./nested.py")
+        finally:
+            monkeypatch.chdir(tmp_path)
+            subprocess.run(["cmd", "/c", "rmdir", str(junc)], capture_output=True, check=False)
+
