@@ -313,3 +313,177 @@ class HostedTokens:
                 sessions.revoke_pane(grant_id(sid))
             except Exception:  # noqa: BLE001
                 log.warning("could not revoke a Code session's MCP sessions", exc_info=True)
+
+
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_host(host: str) -> bool:
+    clean = str(host or "").strip().strip("[]").lower()
+    return clean in _LOOPBACK_HOSTS
+
+
+def _url_hosts_in_args(args: list[str]) -> list[str]:
+    import re
+    from urllib.parse import urlparse
+
+    hosts: list[str] = []
+    for item in args:
+        for match in re.findall(r"https?://[^\s'\"<>]+", str(item), flags=re.IGNORECASE):
+            h = (urlparse(match).hostname or "").lower()
+            if h:
+                hosts.append(h)
+    return hosts
+
+
+def passthrough_mcp_servers(
+    platform: Any,
+    *,
+    folder: str = "",
+    project_id: str | None = None,
+    local_only: bool = False,
+    enabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Opt-in helper translating user-plugged MCP servers for Build › Code.
+
+    * Returns ``[]`` whenever ``enabled=False`` (the default), keeping existing
+      Build › Code sessions byte-identical unless explicitly opted in.
+    * Filters through :func:`kits.scope.filter_mcp_servers_for_context` for the
+      session's ``project_id`` and ``folder``.
+    * Enforces ``Local only`` host reach rules (checking both the ``local_only``
+      flag and active :func:`providers.egress.current_scope`), excluding any
+      non-loopback HTTP/remote server, non-loopback env/arg URLs, or servers
+      whose reach policy reaches external hosts.
+    * NEVER touches the vault and NEVER writes plaintext vault secrets,
+      secret-named keys, credential headers (including ``Cookie``), query
+      secrets, flag secrets, or secret-shaped values into external CLI configs.
+    """
+    if not enabled or platform is None:
+        return []
+
+    from urllib.parse import urlparse
+
+    from ..detections.redact import mask as redact_mask
+    from ..kits.reach import get_reach
+    from ..kits.scope import filter_mcp_servers_for_context
+    from ..mcp.secrets import is_credential_header, is_secret_key, split_args, split_url
+    from ..providers import egress
+    from ..sandbox.native import secret_name, secret_value
+
+    config = getattr(platform, "config", None)
+    home = getattr(config, "home", None) if config is not None else None
+    raw_servers = list(getattr(config, "mcp_servers", None) or [])
+    if not raw_servers:
+        return []
+
+    # Keep only enabled server entries with a valid name.
+    active = [
+        dict(s)
+        for s in raw_servers
+        if isinstance(s, dict)
+        and str(s.get("name") or "").strip()
+        and s.get("enabled", True) is not False
+    ]
+    scoped = filter_mcp_servers_for_context(
+        home,
+        active,
+        project_id=project_id,
+        workspace=folder or None,
+    )
+
+    effective_local = bool(local_only or egress.current_scope().on)
+    out: list[dict[str, Any]] = []
+
+    for srv in scoped:
+        name = str(srv.get("name") or "").strip()
+        if not name or name == SERVER_NAME:
+            continue
+        transport = str(srv.get("transport") or ("http" if srv.get("url") else "stdio")).strip().lower()
+
+        # Check P6 reach policy for Local only exclusion.
+        reach_rec = get_reach(home, "extension", name) if home else None
+        reach_hosts = [str(h).lower() for h in (reach_rec.get("hosts") or [])] if isinstance(reach_rec, dict) else []
+        if effective_local and any(not _is_loopback_host(h) for h in reach_hosts):
+            continue
+
+        if transport in ("http", "sse", "streamable_http", "streamable-http"):
+            # Skip any HTTP server whose URL itself is vault-backed or holds a query/userinfo secret.
+            if srv.get("url_secret"):
+                continue
+            url = str(srv.get("url") or "").strip()
+            if not url or redact_mask(url) != url or split_url(url)[1]:
+                continue
+            host = (urlparse(url).hostname or "").lower()
+            if effective_local and not _is_loopback_host(host):
+                continue
+            # Never emit auth / header_secrets / Cookie / credential headers or secret-shaped values.
+            raw_headers = srv.get("headers") if isinstance(srv.get("headers"), dict) else {}
+            safe_headers: list[dict[str, str]] = []
+            for hk, hv in raw_headers.items():
+                hk_s = str(hk or "").strip()
+                hv_s = str(hv or "")
+                if (
+                    not hk_s
+                    or is_credential_header(hk_s)
+                    or secret_name(hk_s)
+                    or hk_s.lower() == "authorization"
+                ):
+                    continue
+                if redact_mask(hv_s) != hv_s or secret_value(hv_s):
+                    continue
+                safe_headers.append({"name": hk_s, "value": hv_s})
+            entry: dict[str, Any] = {"type": "http", "name": name, "url": url}
+            if safe_headers:
+                entry["headers"] = safe_headers
+            out.append(entry)
+            continue
+
+        # Stdio server: never resolve or leak env_secrets or arg_secrets into external config!
+        command = str(srv.get("command") or "").strip()
+        if not command:
+            continue
+        raw_args = [str(a) for a in (srv.get("args") or [])]
+        arg_secret_indices = {str(k) for k in (srv.get("arg_secrets") or {}).keys()} if isinstance(srv.get("arg_secrets"), dict) else set()
+        if arg_secret_indices:
+            continue
+        _shown_args, arg_secrets_found = split_args(raw_args)
+        if arg_secrets_found or any(redact_mask(a) != a or secret_value(a) for a in raw_args):
+            continue
+        if effective_local:
+            arg_hosts = _url_hosts_in_args(raw_args)
+            if any(not _is_loopback_host(h) for h in arg_hosts):
+                continue
+
+        raw_env = srv.get("env") if isinstance(srv.get("env"), dict) else {}
+        safe_env: dict[str, str] = {}
+        env_reaches_remote = False
+        for ek, ev in raw_env.items():
+            ek_s = str(ek or "").strip()
+            ev_s = "" if ev is None else str(ev)
+            if not ek_s or is_secret_key(ek_s) or secret_name(ek_s):
+                continue
+            if redact_mask(ev_s) != ev_s or secret_value(ev_s):
+                continue
+            if effective_local:
+                env_hosts = _url_hosts_in_args([ev_s])
+                if any(not _is_loopback_host(h) for h in env_hosts):
+                    env_reaches_remote = True
+                    break
+            safe_env[ek_s] = ev_s
+        if env_reaches_remote:
+            continue
+
+        entry = {
+            "type": "stdio",
+            "name": name,
+            "command": command,
+            "args": raw_args,
+        }
+        if safe_env:
+            entry["env"] = safe_env
+        cwd = str(srv.get("cwd") or "").strip()
+        if cwd:
+            entry["cwd"] = cwd
+        out.append(entry)
+
+    return out

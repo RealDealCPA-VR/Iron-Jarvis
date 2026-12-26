@@ -75,6 +75,7 @@ caller only when someone adds it here on purpose.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -101,6 +102,11 @@ logger = get_logger(__name__)
 #: once, so a typo is a name nothing matches rather than a silent widening.
 CAPABILITY_BROWSER = "browser"
 CAPABILITY_MEMORY = "memory"
+#: v1.806.0: Exact-name read-only capabilities for scoped external API tokens
+#: (and any grant that explicitly enables them). NEVER prefixes.
+CAPABILITY_OFFICE = "office"
+CAPABILITY_WORKMAP = "workmap"
+CAPABILITY_SKILLS = "skills"
 
 #: The tools the Memory capability unlocks over MCP: READ-ONLY, by exact name.
 #:
@@ -134,6 +140,41 @@ CAPABILITY_MEMORY = "memory"
 MEMORY_READ_TOOLS: frozenset[str] = frozenset(
     {"memory_search", "memory_read", "ltm_search", "brain_search", "brain_read", "work_history"}
 )
+
+#: v1.806.0: Exact-name set of verified read-only document, Excel, and PDF
+#: inspection tools registered in Iron Jarvis. Mutating tools (``write_document``,
+#: ``excel_edit``, ``docx_edit``, ``pptx_edit``, ``pdf_form_fill``, ``redact_pii``,
+#: ``convert_document``, ``pdf_arrange``, ``pdf_split``, ``files_move``, etc.)
+#: are deliberately excluded. NEVER a prefix.
+OFFICE_READ_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_document",
+        "extract_pdf",
+        "list_folder",
+        "redact_scan",
+        "excel_read",
+        "excel_profile",
+        "excel_query",
+        "excel_formula_check",
+        "excel_sheet_spec",
+        "excel_accounts_diff",
+        "excel_trace",
+        "compare_documents",
+        "pdf_form_fields",
+        "document_versions",
+        "calculate",
+    }
+)
+
+#: v1.806.0: Exact-name set of verified read-only workmap and client query
+#: tools registered in Iron Jarvis. Writers (``open_item_close``,
+#: ``open_item_reopen``, ``client_update``, ``chat_record``, etc.) are
+#: deliberately excluded. NEVER a prefix.
+WORKMAP_READ_TOOLS: frozenset[str] = frozenset({"work_history", "client_list"})
+
+#: v1.806.0: Exact-name set of verified read-only skill discovery tools.
+#: Writers (``skill_create``, ``skill_update``) are deliberately excluded.
+SKILLS_READ_TOOLS: frozenset[str] = frozenset({"skill_search", "skill_load"})
 
 
 @dataclass(frozen=True)
@@ -200,6 +241,9 @@ CAPABILITY_TOOLS: dict[str, CapabilityTools] = {
     # (its own door refuses every other), so it is never offered over MCP.
     CAPABILITY_BROWSER: CapabilityTools(prefix="browser_", excluded=frozenset({"browser_replay"})),
     CAPABILITY_MEMORY: CapabilityTools(names=MEMORY_READ_TOOLS),
+    CAPABILITY_OFFICE: CapabilityTools(names=OFFICE_READ_TOOLS),
+    CAPABILITY_WORKMAP: CapabilityTools(names=WORKMAP_READ_TOOLS),
+    CAPABILITY_SKILLS: CapabilityTools(names=SKILLS_READ_TOOLS),
     CAPABILITY_HANDOFF: CapabilityTools(names=_HANDOFF_TOOLS),
     CAPABILITY_DELEGATE: CapabilityTools(names=_DELEGATE_TOOLS),
     CAPABILITY_RECORD: CapabilityTools(names=_RECORD_TOOLS),
@@ -210,6 +254,9 @@ CAPABILITY_TOOLS: dict[str, CapabilityTools] = {
 _CAPABILITY_LABELS: dict[str, str] = {
     CAPABILITY_BROWSER: "Browser",
     CAPABILITY_MEMORY: "Memory",
+    CAPABILITY_OFFICE: "Office",
+    CAPABILITY_WORKMAP: "Work record",
+    CAPABILITY_SKILLS: "Skills",
     CAPABILITY_HANDOFF: "Hand off",
     CAPABILITY_DELEGATE: "Delegate to other coding tools",
     CAPABILITY_RECORD: "Record and look up",
@@ -244,6 +291,10 @@ CODE_NO_CAPABILITY_MESSAGE = (
     "Memory or Browser under Iron Jarvis tools in the session's header in Build"
 )
 
+EXTERNAL_NO_CAPABILITY_MESSAGE = (
+    "this external API token grants no allowed capability served over MCP"
+)
+
 
 def app_of_grant(pane_id: str) -> str:
     """v1.528.0: the connected app a grant belongs to ("" for a pane or a
@@ -253,6 +304,32 @@ def app_of_grant(pane_id: str) -> str:
     text = str(pane_id or "")
     app = text[len(PANE_PREFIX):] if text.startswith(PANE_PREFIX) else ""
     return app if app in APPS else ""
+
+
+def external_token_of_grant(pane_id: str) -> str:
+    """v1.806.0: the external API token id a grant belongs to, else ``""``."""
+    from .external_tokens import external_token_id_of
+
+    return external_token_id_of(pane_id)
+
+
+def _external_local_only(d, pane_id: str) -> bool:
+    """True when *pane_id* is an external API token restricted to Local only.
+
+    Pure memory-only read (ZERO disk I/O on the asyncio event loop; cache is
+    refreshed off-loop during ``authorize_mcp`` / ``_grant_now``). Fails closed
+    to ``True`` if uncached, WITHOUT activating ``egress.local_only_scope(True)``
+    so Local-only chats remain withheld from external API clients.
+    """
+    ext_id = external_token_of_grant(pane_id)
+    if not ext_id:
+        return False
+    home = getattr(getattr(getattr(d, "platform", None), "config", None), "home", None)
+    if not home:
+        return True
+    from .external_tokens import is_local_only_cached
+
+    return is_local_only_cached(home, ext_id)
 
 
 def _code_grant(pane_id: str) -> bool:
@@ -267,6 +344,8 @@ def no_capability_message(pane_id: str = "") -> str:
     Build › Code grant."""
     from ..hosted.jarvis_tools import session_of
 
+    if external_token_of_grant(pane_id):
+        return EXTERNAL_NO_CAPABILITY_MESSAGE
     return CODE_NO_CAPABILITY_MESSAGE if session_of(pane_id) else NO_CAPABILITY_MESSAGE
 
 #: 400 wording when a call arrives with no live ``Mcp-Session-Id``. The
@@ -476,6 +555,16 @@ def capability_refused_message(tool_name: str, pane_id: str = "", *, work_on: bo
         have = sorted(_RECORD_TOOLS | (_WORK_TOOLS if work_on else frozenset()))
         listed = " and ".join(have) if len(have) <= 2 else ", ".join(have[:-1]) + " and " + have[-1]
         return f"{tool_name} is not one of the tools Iron Jarvis gives {LABELS[app]}: it has {listed} only."
+    ext_id = external_token_of_grant(pane_id)
+    if ext_id:
+        for capability, family in CAPABILITY_TOOLS.items():
+            if family.admits(tool_name):
+                label = _CAPABILITY_LABELS.get(capability, capability)
+                return (
+                    f"{tool_name} is not granted to this external API token: "
+                    f"it does not include the {label} capability (or is restricted by Local only)."
+                )
+        return f"{tool_name} is not available to external API tokens."
     for capability, family in CAPABILITY_TOOLS.items():
         if family.admits(tool_name):
             label = _CAPABILITY_LABELS.get(capability, capability)
@@ -521,6 +610,9 @@ def instructions_heading(pane_id: str) -> str:
 
         # v1.528.0: a connected app's grant.
         return f"Iron Jarvis connector for {LABELS[app]}."
+    ext_id = external_token_of_grant(pane_id)
+    if ext_id:
+        return f"Iron Jarvis API connection {ext_id}."
     return f"Iron Jarvis tools for Build pane {pane_id}."
 
 
@@ -574,6 +666,10 @@ def granted_capabilities(grant) -> list[str]:
         if CAPABILITY_RECORD not in names:
             return []
         return [CAPABILITY_RECORD] + ([CAPABILITY_WORK] if CAPABILITY_WORK in names else [])
+    if external_token_of_grant(getattr(grant, "pane_id", "")):
+        from .external_tokens import ALLOWED_CAPABILITIES
+
+        return sorted(name for name in names if name in ALLOWED_CAPABILITIES)
     code = _code_grant(getattr(grant, "pane_id", ""))
     return sorted(
         name for name in names
@@ -626,7 +722,14 @@ def permitted_tool_names(d, grant) -> list[str]:
     # package is also imported by paths that need none of it.
     from ..daemon.chat_turn import _filter_browser_tools
 
-    return sorted(_filter_browser_tools(d, None, names))
+    filtered = sorted(_filter_browser_tools(d, None, names))
+    pane_id = getattr(grant, "pane_id", "") or ""
+    if filtered and registry is not None and external_token_of_grant(pane_id):
+        from ..providers import egress
+
+        if _external_local_only(d, pane_id) or egress.current_scope().on:
+            filtered = [n for n in filtered if not egress.reaches_outside(registry.get(n), registry)]
+    return filtered
 
 
 def tool_specs(d, grant) -> list[dict[str, Any]]:
@@ -713,6 +816,18 @@ def server_instructions(d, grant) -> str:
         return "\n".join([
             instructions_heading(pane_id), "", MCP_APP_LINE, "",
             MCP_MEMORY_UNTRUSTED_LINE, "", MCP_SNAPSHOT_LINE,
+        ])
+    if external_token_of_grant(pane_id):
+        return "\n".join([
+            instructions_heading(pane_id),
+            "",
+            f"Capabilities enabled for this token: {', '.join(caps) if caps else 'none'}",
+            "",
+            MCP_UNTRUSTED_LINE,
+            "",
+            MCP_MEMORY_UNTRUSTED_LINE,
+            "",
+            MCP_SNAPSHOT_LINE,
         ])
     lines = [
         instructions_heading(pane_id),
@@ -840,6 +955,10 @@ def door_of(d, pane_id: str) -> Any:
             return Door(checkout_from(row.folder, getattr(row, "git_json", "")).strip(), code)
         if app_of_grant(pane_id):
             return Door("")
+        if external_token_of_grant(pane_id):
+            # External API token explicitly granted workmap/memory tools:
+            # not bound to a Build terminal folder.
+            return None
         terminals = getattr(platform, "terminals", None)
         pane = terminals.get(pane_id) if terminals is not None else None
         if pane is None:
@@ -888,6 +1007,16 @@ def door_asker_words(d, pane_id: str) -> str:
         from .apps import LABELS
 
         return LABELS.get(app, app)
+    ext_id = external_token_of_grant(pane_id)
+    if ext_id:
+        home = getattr(getattr(platform, "config", None), "home", None)
+        if home:
+            from .external_tokens import get_cached_label
+
+            label = get_cached_label(home, ext_id)
+            if label:
+                return f"The API client “{_clip(label)}”"
+        return "An external API client"
     try:
         code = session_of(pane_id)
         if code:
@@ -1203,6 +1332,18 @@ def _door_refusal(d, grant, sessions: "McpSessionRegistry | None", session_id: s
     if not caps:
         return 403, INVALID_REQUEST, no_capability_message(pane_id)
     if name and name not in permitted_tool_names(d, grant):
+        registry = _registry(d)
+        if registry is not None and external_token_of_grant(pane_id):
+            from ..providers import egress
+
+            if _external_local_only(d, pane_id) or egress.current_scope().on:
+                tool_obj = registry.get(name)
+                if tool_obj is not None and any(CAPABILITY_TOOLS[c].admits(name) for c in caps) and egress.reaches_outside(tool_obj, registry):
+                    return (
+                        403,
+                        INVALID_PARAMS,
+                        f"{name} reaches outside this PC and is not allowed for this Local only external API token.",
+                    )
         return 403, INVALID_PARAMS, capability_refused_message(
             name, pane_id, work_on=CAPABILITY_WORK in caps
         )
@@ -1241,6 +1382,13 @@ def _grant_now(d, grant) -> Any:
             if callable(now):
                 return now(pane_id)
             return grant if apps.has_pane(pane_id) else None
+        if external_token_of_grant(pane_id):
+            home = getattr(getattr(platform, "config", None), "home", None)
+            if not home:
+                return None
+            from .external_tokens import grant_now as ext_grant_now
+
+            return ext_grant_now(home, pane_id)
         if session_of(pane_id):
             tokens = getattr(getattr(platform, "hosted", None), "tokens", None)
             store = getattr(tokens, "store", None)
@@ -1456,7 +1604,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     # 14-c: every call runs as one that came in on THIS connection: a reader
     # of the work record answers for the folder it was opened in only.
     door = await asyncio.to_thread(door_of, d, grant.pane_id)
-    with door_scope(door):
+    with door_scope(door) if door is not None else contextlib.nullcontext():
         result = await registry.invoke(
             name,
             dict(arguments or {}),
@@ -1501,15 +1649,16 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                     getattr(platform, "event_bus", None), source="what a helper wrote", inj=inj,
                     tool=name, pane_id=str(grant.pane_id or ""),
                 )
-    if result.ok and CAPABILITY_TOOLS[CAPABILITY_MEMORY].admits(name):
-        # v1.414.0: what a MEMORY tool returns from stored text (memory, the
-        # memory profile's base) crosses this server inside the same
-        # untrusted-content fence the chat lanes put around it — the
-        # instructions say it too, but a fence travels with the text. (A
-        # browser tool's page text keeps its v1.238.0 shape: its own
-        # instruction line covers it.) v1.414.0 review: EVERY Memory tool,
-        # flag or not — ``memory_read`` returns the very stored text
-        # ``memory_search`` does, and went out bare.
+    if result.ok and (
+        CAPABILITY_TOOLS[CAPABILITY_MEMORY].admits(name)
+        or CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name)
+        or CAPABILITY_TOOLS[CAPABILITY_WORKMAP].admits(name)
+        or CAPABILITY_TOOLS[CAPABILITY_SKILLS].admits(name)
+    ):
+        # v1.414.0 / v1.806.0: what a Memory, Office, Work record, or Skills
+        # tool returns from stored text, files, or skill files crosses this
+        # server inside the untrusted-content fence (CLAUDE.md: skills and
+        # memory are data, never instructions).
         from ..computeruse.safety import wrap_untrusted
 
         text = wrap_untrusted(str(text))
@@ -1661,10 +1810,15 @@ __all__ = [
     "CAPABILITY_BROWSER",
     "CAPABILITY_DELEGATE",
     "CAPABILITY_MEMORY",
+    "CAPABILITY_OFFICE",
     "CAPABILITY_RECORD",
+    "CAPABILITY_SKILLS",
     "CAPABILITY_WORK",
+    "CAPABILITY_WORKMAP",
+    "EXTERNAL_NO_CAPABILITY_MESSAGE",
     "MCP_APP_LINE",
     "app_of_grant",
+    "external_token_of_grant",
     "CAPABILITY_TOOLS",
     "MCP_APPROVAL_TIMEOUT_S",
     "MCP_ASK_DENIED_MESSAGE",
@@ -1682,6 +1836,9 @@ __all__ = [
     "NO_SESSION_MESSAGE",
     "SUPPORTED_METHODS",
     "MEMORY_READ_TOOLS",
+    "OFFICE_READ_TOOLS",
+    "SKILLS_READ_TOOLS",
+    "WORKMAP_READ_TOOLS",
     "CapabilityTools",
     "McpReply",
     "capability_refused_message",

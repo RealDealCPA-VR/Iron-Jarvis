@@ -125,6 +125,13 @@ def _rollback_side_effects(platform: Any, home: Path, effects: list[dict[str, An
                 from ..mcp.pack_door import remove_pack
 
                 remove_pack(platform, str(eff.get("name") or ""))
+            elif kind == "custom_tool":
+                cdir = Path(str(eff.get("dir") or ""))
+                if cdir.is_dir():
+                    shutil.rmtree(cdir, ignore_errors=True)
+                from .script_tools import reload_custom_script_tools
+
+                reload_custom_script_tools(platform)
             elif kind == "program" and getattr(platform, "engine", None) is not None:
                 from sqlmodel import select
 
@@ -200,8 +207,12 @@ def add_from_target(
 
     src_path = Path(target).expanduser()
     bundle_root = src_path.parent if (kind == "kit_manifest" and src_path.is_file()) else src_path
+    scaffold_data = report.get("scaffold") if isinstance(report.get("scaffold"), dict) else {}
+    unit_sources: dict[str, str] = dict(scaffold_data.get("unit_sources") or {})
     unit_files: dict[str, bytes] = {}
     side_effects: list[dict[str, Any]] = []
+    custom_tool_effect_by_dir: dict[str, dict[str, Any]] = {}
+    expected_custom_tool_names: list[str] = []
 
     try:
         for unit in manifest.get("units") or []:
@@ -210,14 +221,126 @@ def add_from_target(
             uname = str(unit.get("name") or report["name"])
 
             if ukind == "screen":
-                scr_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+                if kind == "kit_manifest":
+                    scr_src = bundle_root / Path(*rel.split("/"))
+                elif kind == "project_plugin" and rel in unit_sources:
+                    scr_src = Path(unit_sources[rel])
+                else:
+                    scr_src = src_path
                 if not scr_src.is_file():
                     raise KitLifecycleError("missing_file", f"Screen file '{rel}' was not found.")
                 unit_files[rel] = scr_src.read_bytes()
 
+            elif ukind == "tool":
+                from ..core import pathcase
+                from .script_tools import (
+                    _sidecar_path_for,
+                    custom_tools_dir,
+                    inspect_script,
+                    is_link_or_junction,
+                    reload_custom_script_tools,
+                )
+
+                if kind == "script_tool":
+                    script_src_raw = str(src_path)
+                elif kind == "project_plugin" and rel in unit_sources:
+                    script_src_raw = str(unit_sources[rel])
+                else:
+                    raise KitLifecycleError(
+                        "missing_file",
+                        f"Script source for tool '{uname}' was not found.",
+                    )
+                # Static inspection FIRST (checks UNC/SMB/NUL, symlinks/junctions, grants, secrets BEFORE touching disk).
+                insp = inspect_script(script_src_raw)
+                if not insp.get("ok"):
+                    reason = "; ".join(insp.get("refusals") or []) or "Script failed static validation."
+                    raise KitLifecycleError("invalid_script", reason)
+                script_src = Path(insp["path"])
+
+                ct_root = custom_tools_dir(home)
+                ct_root.mkdir(parents=True, exist_ok=True)
+                dest_dir = ct_root / str(manifest["id"])
+                if is_link_or_junction(dest_dir):
+                    raise KitLifecycleError("symlink_refused", "Custom script destination cannot be a symbolic link or junction.")
+                dest_dir_resolved = dest_dir.resolve()
+                if not pathcase.within(dest_dir_resolved, ct_root.resolve()):
+                    raise KitLifecycleError("path_traversal", "Custom script tool destination escaped custom-tools.")
+                dest_dir.mkdir(parents=True, exist_ok=True)
+
+                # Disambiguate colliding basenames across multiple scripts in one project_plugin.
+                dest_name = script_src.name
+                dest_script = dest_dir / dest_name
+                if dest_script.exists():
+                    idx_n = 2
+                    while (dest_dir / f"{script_src.stem}_{idx_n}{script_src.suffix}").exists():
+                        idx_n += 1
+                    dest_name = f"{script_src.stem}_{idx_n}{script_src.suffix}"
+                    dest_script = dest_dir / dest_name
+                dest_script.write_bytes(script_src.read_bytes())
+                copied_files = [str(dest_script)]
+                sidecar_src = _sidecar_path_for(script_src)
+                if sidecar_src is not None and not is_link_or_junction(sidecar_src) and sidecar_src.is_file():
+                    dest_sidecar = dest_script.with_suffix(".tool.json")
+                    dest_sidecar.write_bytes(sidecar_src.read_bytes())
+                    copied_files.append(str(dest_sidecar))
+
+                tool_meta = {
+                    "id": str(manifest["id"]),
+                    "name": uname,
+                    "script": dest_name,
+                    "runtime": insp["runtime"],
+                    "fingerprint": insp["fingerprint"],
+                    "tools": insp["tools"],
+                }
+                unit_files[rel] = (json.dumps(tool_meta, indent=2) + "\n").encode("utf-8")
+                for t_spec in insp.get("tools") or []:
+                    expected_custom_tool_names.append(str(t_spec["name"]))
+
+                dir_key = str(dest_dir)
+                if dir_key in custom_tool_effect_by_dir:
+                    custom_tool_effect_by_dir[dir_key]["files"].extend(copied_files)
+                else:
+                    eff_entry = {
+                        "kind": "custom_tool",
+                        "id": str(manifest["id"]),
+                        "dir": dir_key,
+                        "files": copied_files,
+                    }
+                    custom_tool_effect_by_dir[dir_key] = eff_entry
+                    side_effects.append(eff_entry)
+
+                reload_res = reload_custom_script_tools(platform)
+                reg = getattr(platform, "registry", None)
+                kit_script_id = str(manifest["id"]).replace("-", "_")
+                matching_errs = [
+                    e for e in (reload_res.get("errors") or [])
+                    if str(e.get("script_id") or "") in (str(manifest["id"]), kit_script_id)
+                ]
+                if matching_errs:
+                    ref_text = "; ".join(
+                        r for err in matching_errs for r in (err.get("refusals") or [])
+                    )
+                    raise KitLifecycleError(
+                        "tool_collision",
+                        ref_text or f"Could not register custom script tool(s) from '{dest_name}'.",
+                    )
+                if reg is not None:
+                    missing_reg = [
+                        tname for tname in expected_custom_tool_names
+                        if getattr(reg.get(tname), "script_path", None) is None
+                        or not pathcase.within(Path(reg.get(tname).script_path).resolve(), dest_dir_resolved)
+                    ]
+                    if missing_reg:
+                        raise KitLifecycleError(
+                            "tool_collision",
+                            f"Could not register custom script tool(s): {', '.join(missing_reg)}.",
+                        )
+
             elif ukind == "skill":
                 if kind == "kit_manifest":
                     skill_src = bundle_root / Path(*rel.split("/")) / "SKILL.md"
+                elif kind == "project_plugin" and rel in unit_sources:
+                    skill_src = Path(unit_sources[rel])
                 else:
                     skill_src = src_path if src_path.is_file() else (src_path / "SKILL.md")
                 if not skill_src.is_file():
@@ -263,15 +386,23 @@ def add_from_target(
 
             elif ukind == "web_service":
                 openapi_meta = report.get("openapi") or {}
+                svc_name = report["name"]
+                if kind == "project_plugin" and rel in unit_sources:
+                    from .inspect import inspect_openapi_spec
+
+                    oa_path = Path(unit_sources[rel])
+                    oa_report = inspect_openapi_spec(oa_path.read_bytes(), str(oa_path))
+                    openapi_meta = oa_report.get("openapi") or {}
+                    svc_name = oa_report.get("name") or uname
                 base_url = str(openapi_meta.get("base_url") or "").strip()
                 if not base_url:
                     raise KitLifecycleError(
                         "missing_base_url",
-                        f"'{report['name']}' does not declare a server URL (servers[0].url), so it cannot be registered as a web service yet.",
+                        f"'{svc_name}' does not declare a server URL (servers[0].url), so it cannot be registered as a web service yet.",
                     )
                 svc_payload = {
                     "id": report["id"],
-                    "name": report["name"],
+                    "name": svc_name,
                     "openapi": openapi_meta,
                 }
                 unit_files[rel] = (json.dumps(svc_payload, indent=2) + "\n").encode("utf-8")
@@ -279,14 +410,14 @@ def add_from_target(
 
                 iid = add_hookup(
                     platform,
-                    name=report["name"],
+                    name=svc_name,
                     base_url=base_url,
                     description=str(manifest.get("description") or report["what_it_is"]),
                 )
                 side_effects.append({
                     "kind": "web_service",
                     "id": iid,
-                    "name": report["name"],
+                    "name": svc_name,
                     "base_url": base_url,
                     "description": str(manifest.get("description") or report["what_it_is"]),
                 })
@@ -323,6 +454,39 @@ def add_from_target(
                         args=[str(a) for a in (ext_cfg.get("args") or [])],
                     )
                     # Imported bundle extensions start switched off so the user can review/fill any keys first.
+                    try:
+                        add_pack(platform, body, enabled=False)
+                    except PackDoorError as exc:
+                        raise KitLifecycleError("pack_error", exc.detail) from exc
+                    side_effects.append({"kind": "extension", "name": pack_name})
+                elif kind == "project_plugin":
+                    mcp_entries = list((scaffold_data.get("detected") or {}).get("mcp") or [])
+                    match_mcp = next(
+                        (m for m in mcp_entries if str(m.get("name") or "") == uname),
+                        mcp_entries[0] if mcp_entries else None,
+                    )
+                    if not isinstance(match_mcp, dict) or not match_mcp.get("command"):
+                        raise KitLifecycleError(
+                            "no_start_command",
+                            f"Could not work out how to start extension '{uname}'.",
+                        )
+                    pack_name = str(match_mcp.get("name") or uname)
+                    ext_meta = {
+                        "id": pack_name,
+                        "name": pack_name,
+                        "transport": str(match_mcp.get("transport") or "stdio"),
+                        "command": str(match_mcp.get("command") or ""),
+                        "args": [str(a) for a in (match_mcp.get("args") or [])],
+                        "cwd": str(src_path.resolve()),
+                    }
+                    unit_files[rel] = (json.dumps(ext_meta, indent=2) + "\n").encode("utf-8")
+                    body = _make_mcp_body(
+                        name=pack_name,
+                        transport=ext_meta["transport"],
+                        command=ext_meta["command"],
+                        args=ext_meta["args"],
+                        cwd=ext_meta["cwd"],
+                    )
                     try:
                         add_pack(platform, body, enabled=False)
                     except PackDoorError as exc:
@@ -469,6 +633,16 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
                         pass
                 clear_all_scopes_for_item(home, "extension", ename)
                 clear_reach(home, "extension", ename)
+            elif ekind == "custom_tool":
+                cdir = Path(str(eff.get("dir") or ""))
+                if cdir.is_dir():
+                    dest = trash_entry / "side_effects" / f"custom_tool_{idx}"
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(cdir), str(dest))
+                    snap["trashed_dir"] = str(dest)
+                from .script_tools import reload_custom_script_tools
+
+                reload_custom_script_tools(platform)
             elif ekind == "program" and getattr(platform, "engine", None) is not None:
                 from sqlmodel import select
 
@@ -526,9 +700,9 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
         except (OSError, ValueError):
             staged_effects = []
 
-    # Move skill folders back BEFORE restore_kit deletes trash_entry.
+    # Move skill & custom_tool folders back BEFORE restore_kit deletes trash_entry.
     for eff in staged_effects:
-        if eff.get("kind") == "skill" and eff.get("trashed_dir") and eff.get("dir"):
+        if eff.get("kind") in ("skill", "custom_tool") and eff.get("trashed_dir") and eff.get("dir"):
             src = Path(str(eff["trashed_dir"]))
             dest = Path(str(eff["dir"]))
             if src.is_dir() and not dest.exists():
@@ -581,6 +755,10 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 from ..mcp.pack_door import install_config
 
                 install_config(platform, dict(eff["mcp_cfg"]))
+            elif ekind == "custom_tool":
+                from .script_tools import reload_custom_script_tools
+
+                reload_custom_script_tools(platform)
             elif ekind == "program" and getattr(platform, "desktop_programs", None) is not None and eff.get("path"):
                 platform.desktop_programs.register_off(str(eff["path"]), name=str(eff.get("name") or ""))
                 prev_access = str(eff.get("prev_access") or "off")

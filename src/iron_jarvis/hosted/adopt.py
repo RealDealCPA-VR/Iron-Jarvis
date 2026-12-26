@@ -458,6 +458,22 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
         project_id=getattr(row, "project_id", None),
         workspace=row.folder,
     )
+    if kept_service.get("passthrough_mcp") is True:
+        from . import jarvis_tools as _JT
+
+        extra_servers = _JT.passthrough_mcp_servers(
+            getattr(svc, "platform", None),
+            folder=str(row.folder or ""),
+            project_id=getattr(row, "project_id", None),
+            local_only=bool(kept_service.get("local_only", False)),
+            enabled=True,
+        )
+        seen_names = {str(s.get("name") or "") for s in scoped_acp if isinstance(s, dict)}
+        for extra in extra_servers:
+            ename = str(extra.get("name") or "")
+            if ename and ename not in seen_names:
+                scoped_acp.append(extra)
+                seen_names.add(ename)
     driver = svc._new_driver(live, row, write, emit=emit, ask=ask,
                              rules_note=str(kept_clean.get("rules_note") or ""),
                              acp_servers=scoped_acp)

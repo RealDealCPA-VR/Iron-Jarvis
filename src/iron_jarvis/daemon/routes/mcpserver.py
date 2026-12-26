@@ -47,11 +47,21 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
 
 from ...browser.panetokens import PaneTokenRefused, authorize_mcp
+from ...core.failures import plain_failure
 from ...core.logging import get_logger
+from ...mcpserver.external_tokens import (
+    ExternalTokenStore,
+    PANE_PREFIX as EXT_PANE_PREFIX,
+    create_external_token,
+    external_token_id_of,
+    list_external_tokens,
+    revoke_external_token,
+)
 from ...mcpserver.jsonrpc import (
     INTERNAL_ERROR,
     JSON_CONTENT_TYPE,
@@ -129,6 +139,22 @@ def _bearer(request: Request) -> str:
     return (request.query_params.get("token") or "").strip()
 
 
+#: 403 sentence when an external API token is presented from another computer.
+EXTERNAL_LOCALHOST_ONLY_MESSAGE = (
+    "External API tokens may only be used from this computer (localhost)."
+)
+
+
+class CreateExternalTokenBody(BaseModel):
+    label: str
+    capabilities: list[str] = Field(default_factory=list)
+    local_only: bool = True
+
+
+def _home_of(d) -> Any:
+    return getattr(getattr(getattr(d, "platform", None), "config", None), "home", None)
+
+
 def _tokens(d) -> Any:
     """The :class:`~iron_jarvis.browser.panetokens.PaneTokenStore`, or ``None``.
 
@@ -150,9 +176,12 @@ def _tokens(d) -> Any:
     # v1.528.0: a connected app's key (Claude desktop, Codex) is a third
     # store (``mcpserver/apps.py``), kept across restarts by its digest.
     apps = getattr(getattr(d, "platform", None), "app_connections", None)
+    # v1.806.0: revocable localhost-only external API tokens (SHA-256 hashed on disk).
+    home = _home_of(d)
+    ext = ExternalTokenStore(home) if home else None
     if store is None:
         return store
-    stores = [s for s in (store, code, apps) if s is not None]
+    stores = [s for s in (store, code, apps, ext) if s is not None]
     return stores[0] if len(stores) == 1 else _EitherStore(*stores)
 
 
@@ -254,6 +283,17 @@ def register(app: FastAPI, d) -> None:
                 content={"detail": exc.message, "reason": exc.reason},
                 status_code=exc.status_code,
             )
+        if external_token_id_of(getattr(grant, "pane_id", "")):
+            from ..auth import _peer_is_this_computer
+
+            if not _peer_is_this_computer(request):
+                return None, JSONResponse(
+                    content={
+                        "detail": EXTERNAL_LOCALHOST_ONLY_MESSAGE,
+                        "reason": "localhost_only",
+                    },
+                    status_code=403,
+                )
         return grant, None
 
     @app.post("/mcp")
@@ -336,3 +376,49 @@ def register(app: FastAPI, d) -> None:
         session_id = session_id_from_headers(request.headers)
         closed = bool(_sessions(d).close(session_id, pane_id=grant.pane_id))
         return JSONResponse(content={"closed": closed}, media_type=JSON_CONTENT_TYPE)
+
+    @app.get("/mcpserver/tokens")
+    async def mcpserver_tokens_list() -> dict[str, Any]:
+        """List active external API tokens (metadata only; never returns secrets or hashes)."""
+        home = _home_of(d)
+        if not home:
+            raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
+        tokens_list = await asyncio.to_thread(list_external_tokens, home)
+        return {"tokens": tokens_list}
+
+    @app.post("/mcpserver/tokens")
+    async def mcpserver_tokens_create(body: CreateExternalTokenBody) -> dict[str, Any]:
+        """Mint one revocable localhost-only scoped external API token."""
+        home = _home_of(d)
+        if not home:
+            raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
+        try:
+            return await asyncio.to_thread(
+                create_external_token,
+                home,
+                label=body.label,
+                capabilities=body.capabilities,
+                local_only=body.local_only,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure("That API token could not be created.", exc),
+            )
+
+    @app.delete("/mcpserver/tokens/{token_id}")
+    async def mcpserver_tokens_revoke(token_id: str) -> dict[str, Any]:
+        """Revoke an external API token immediately and close its active MCP sessions."""
+        home = _home_of(d)
+        if not home:
+            raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
+        revoked = await asyncio.to_thread(revoke_external_token, home, token_id)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="That API token was not found.")
+        sessions = _sessions(d)
+        if sessions is not None and hasattr(sessions, "revoke_pane"):
+            try:
+                sessions.revoke_pane(f"{EXT_PANE_PREFIX}{token_id}")
+            except Exception:  # noqa: BLE001
+                logger.debug("could not close sessions for revoked external token %s", token_id, exc_info=True)
+        return {"revoked": True, "id": token_id}

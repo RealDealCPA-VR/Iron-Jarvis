@@ -341,8 +341,11 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
     screens: list[dict[str, Any]] = []
     notices: list[dict[str, Any]] = []
     suggestions: list[dict[str, Any]] = []
+    custom_tools: list[dict[str, Any]] = []
     if home:
         try:
+            from .script_tools import list_custom_script_tools
+
             for k in list_installed_kits(home):
                 kid = k["id"]
                 reach_rec = get_reach(home, "kit", kid)
@@ -361,6 +364,7 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
             screens = list_screens(home)
             notices = list_notices(home)
             suggestions = list_suggestions(home, status="pending")
+            custom_tools = list((list_custom_script_tools(home) or {}).get("tools") or [])
         except Exception:  # noqa: BLE001
             pass
 
@@ -380,6 +384,7 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
         "screens": screens,
         "notices": notices,
         "suggestions": suggestions,
+        "custom_tools": custom_tools,
     }
 
 

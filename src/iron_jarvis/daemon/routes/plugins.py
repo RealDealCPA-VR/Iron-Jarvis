@@ -84,6 +84,13 @@ class MuteUpdatesBody(BaseModel):
     muted: bool = True
 
 
+class ScaffoldBody(BaseModel):
+    folder: str
+    name: str = ""
+    write: bool = False
+    overwrite: bool = False
+
+
 def register(app: FastAPI, d) -> None:
     """Attach the routes to *app*; ``d`` is the create_app deps object."""
 
@@ -291,3 +298,55 @@ def register(app: FastAPI, d) -> None:
 
         dismissed = await asyncio.to_thread(dismiss_suggestion, d.platform.config.home, body.id)
         return {"dismissed": bool(dismissed)}
+
+    @app.get("/plugins/custom-tools")
+    async def plugins_custom_tools_list() -> dict[str, Any]:
+        from ...kits.script_tools import list_custom_script_tools
+
+        data = await asyncio.to_thread(list_custom_script_tools, d.platform.config.home)
+        registry = getattr(d.platform, "registry", None)
+        reg_names = set(registry.names()) if registry is not None else set()
+        for item in data.get("tools") or []:
+            item["registered"] = item.get("name") in reg_names
+        return data
+
+    @app.post("/plugins/custom-tools/reload")
+    async def plugins_custom_tools_reload() -> dict[str, Any]:
+        from ...kits.script_tools import reload_custom_script_tools
+
+        return await asyncio.to_thread(reload_custom_script_tools, d.platform)
+
+    @app.post("/plugins/scaffold")
+    async def plugins_scaffold(body: ScaffoldBody) -> dict[str, Any]:
+        from ...kits.scaffold import scaffold_project_plugin, write_project_plugin_manifest
+
+        def _run() -> dict[str, Any]:
+            preview = scaffold_project_plugin(body.folder, name=body.name)
+            written = False
+            manifest_path: str | None = None
+            if body.write:
+                written_path = write_project_plugin_manifest(
+                    body.folder,
+                    preview["manifest"],
+                    overwrite=body.overwrite,
+                )
+                written = True
+                manifest_path = str(written_path)
+            return {
+                **preview,
+                "written": written,
+                "manifest_path": manifest_path,
+            }
+
+        try:
+            return await asyncio.to_thread(_run)
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=plain_failure("That project folder was not found.", exc),
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure("That project folder could not be scaffolded.", exc),
+            )
