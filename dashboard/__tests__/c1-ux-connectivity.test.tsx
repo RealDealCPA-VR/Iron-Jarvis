@@ -345,7 +345,7 @@ import { YourBrowserCard } from "@/components/browser/YourBrowserCard";
 import { ClientList } from "@/components/clients/ClientList";
 import { YourClients } from "@/components/memory/YourClients";
 import { ExtensionSettings } from "@/components/tools/ExtensionSettings";
-import { ModelServerEditForm } from "@/components/fleet/ModelServersPanel";
+import { CLOUD_SERVER_PRESETS, ModelServerAddForm, ModelServerEditForm } from "@/components/fleet/ModelServersPanel";
 import { LOCAL_SERVER_PRESETS } from "@/lib/localServerPresets";
 import { NAV } from "@/lib/nav";
 import { CONTROLLED_IN_SECTION } from "@/components/settings/SettingsHome";
@@ -646,10 +646,16 @@ describe("Group 2: Plug-ins, Custom Tools, Scaffold, Local Tool Keys & Passthrou
       expect(H.posts.some((p) => p.path === "/mcp/servers/broken-ext/retry")).toBe(true),
     );
 
-    // Export dialog uses <Modal>: opens and closes cleanly on Escape
+    // Export dialog uses <Modal>: nested FilePickerModal stays a sibling so
+    // pressing Escape closes only file-picker while keeping plugins-export-dialog open!
     fireEvent.click(screen.getByTestId("plugins-export-open"));
     await screen.findByTestId("plugins-export-dialog");
-    expect(screen.getByTestId("plugins-export-dir-choose")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("plugins-export-dir-choose"));
+    await screen.findByTestId("file-picker");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("file-picker")).toBeNull());
+    expect(screen.getByTestId("plugins-export-dialog")).toBeTruthy();
+    // Pressing Escape again now closes the Export modal cleanly.
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("plugins-export-dialog")).toBeNull());
   });
@@ -743,8 +749,32 @@ describe("Group 3: Chat › Code Swarm, Office Audit & Save as skill", () => {
     expect(mark.checks[0].label).toBe("Privacy warning");
   });
 
-  it("SaveAsSkillButton links Improvements and subtly dims when reply has no tool steps", async () => {
-    render(<SaveAsSkillButton threadId="thr_1" turnId="turn_1" hasToolSteps={false} />);
+  it("SaveAsSkillButton hides at idle when hoverClass is passed, dims without tool steps, and links Improvements", async () => {
+    const { rerender } = render(
+      <SaveAsSkillButton
+        threadId="thr_1"
+        turnId="turn_1"
+        hasToolSteps={true}
+        hoverClass="group-hover/msg:opacity-100"
+      />,
+    );
+    const btnWithTools = screen.getByTestId("reply-save-as-skill");
+    expect(btnWithTools.className).toContain("opacity-0");
+    expect(btnWithTools.className).toContain("group-hover/msg:opacity-100");
+
+    rerender(
+      <SaveAsSkillButton
+        threadId="thr_1"
+        turnId="turn_1"
+        hasToolSteps={false}
+        hoverClass="group-hover/msg:opacity-100"
+      />,
+    );
+    const btnNoToolsHover = screen.getByTestId("reply-save-as-skill");
+    expect(btnNoToolsHover.className).toContain("opacity-0");
+    expect(btnNoToolsHover.className).toContain("group-hover/msg:opacity-45");
+
+    rerender(<SaveAsSkillButton threadId="thr_1" turnId="turn_1" hasToolSteps={false} />);
     const btn = screen.getByTestId("reply-save-as-skill");
     expect(btn.getAttribute("data-has-tools")).toBe("false");
     expect(btn.className).toContain("opacity-45");
@@ -778,9 +808,19 @@ describe("Group 4: Notifications, Fleet, Peers, Browser, Clients, ExtensionSetti
     );
   });
 
-  it("ModelServerEditForm shows detected stream placeholder + collapsible per-model model_streams editor and presets include vLLM/MLX/DeepSeek/GLM", async () => {
-    const ids = LOCAL_SERVER_PRESETS.map((p) => p.id);
-    expect(ids).toEqual(expect.arrayContaining(["lmstudio", "llamacpp", "vllm", "mlx", "deepseek", "glm"]));
+  it("ModelServerEditForm shows detected stream placeholder + collapsible per-model model_streams editor; local presets stay local-only (Track 1B keys) and cloud presets fill without auto-fetching", async () => {
+    const localIds = LOCAL_SERVER_PRESETS.map((p) => p.id);
+    expect(localIds).toEqual(["lmstudio", "llamacpp", "vllm", "omlx"]);
+    expect(CLOUD_SERVER_PRESETS.map((p) => p.id)).toEqual(["deepseek", "glm"]);
+
+    const { unmount } = render(<ModelServerAddForm onSaved={() => {}} />);
+    const postsBefore = H.posts.length;
+    fireEvent.click(screen.getByTestId("cloud-server-deepseek"));
+    expect((screen.getByPlaceholderText("http://localhost:1234/v1") as HTMLInputElement).value).toBe(
+      "https://api.deepseek.com/v1",
+    );
+    expect(H.posts.length).toBe(postsBefore);
+    unmount();
 
     render(
       <ModelServerEditForm

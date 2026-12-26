@@ -85,8 +85,22 @@ export function SaveAsSkillButton({
     }
   }, [busy, threadId, turnId]);
 
-  const dimClass = !hasToolSteps ? "opacity-45 hover:opacity-100 focus-visible:opacity-100" : "";
-  const cls = [REPLY_ACTION_BTN, dimClass, hoverClass ?? ""].filter(Boolean).join(" ");
+  let visibilityClass: string;
+  if (hoverClass) {
+    if (busy || said) {
+      visibilityClass = "opacity-100";
+    } else {
+      const reveal = hasToolSteps
+        ? hoverClass
+        : hoverClass.includes("opacity-100")
+          ? `${hoverClass.replace(/opacity-100/g, "opacity-45")} hover:opacity-100`
+          : `${hoverClass} opacity-45 hover:opacity-100`;
+      visibilityClass = `opacity-0 transition-opacity focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${reveal}`;
+    }
+  } else {
+    visibilityClass = !hasToolSteps ? "opacity-45 hover:opacity-100 focus-visible:opacity-100" : "";
+  }
+  const cls = [REPLY_ACTION_BTN, visibilityClass].filter(Boolean).join(" ");
 
   return (
     <>

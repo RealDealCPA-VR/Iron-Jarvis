@@ -19,12 +19,12 @@
  */
 
 export interface LocalServerPreset {
-  id: "lmstudio" | "llamacpp" | "vllm" | "mlx" | "deepseek" | "glm";
+  id: "lmstudio" | "llamacpp" | "vllm" | "omlx";
   /** The chip's words. */
   label: string;
   /** The model server's name in pickers when the form has a name box left empty. */
   name: string;
-  /** The server's documented default address. */
+  /** The server's documented default address on this PC. */
   baseUrl: string;
   /** All presets speak the OpenAI-compatible API. */
   protocol: "openai";
@@ -53,24 +53,10 @@ export const LOCAL_SERVER_PRESETS: readonly LocalServerPreset[] = [
     protocol: "openai",
   },
   {
-    id: "mlx",
+    id: "omlx",
     label: "MLX / oMLX",
-    name: "MLX",
+    name: "MLX / oMLX",
     baseUrl: "http://localhost:8000/v1",
-    protocol: "openai",
-  },
-  {
-    id: "deepseek",
-    label: "DeepSeek",
-    name: "DeepSeek",
-    baseUrl: "https://api.deepseek.com/v1",
-    protocol: "openai",
-  },
-  {
-    id: "glm",
-    label: "GLM (Zhipu)",
-    name: "GLM",
-    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
     protocol: "openai",
   },
 ];

@@ -1235,8 +1235,8 @@ export function PluginsList() {
       {exportOpen && (
         <Modal
           label={EXPORT_BUNDLE_BUTTON}
-          onClose={() => !exportBusy && setExportOpen(false)}
-          busy={exportBusy}
+          onClose={() => !exportBusy && !exportPickerOpen && setExportOpen(false)}
+          busy={exportBusy || exportPickerOpen}
           testId="plugins-export-dialog"
           className="w-full max-w-md"
         >
@@ -1252,7 +1252,7 @@ export function PluginsList() {
               </div>
               <button
                 type="button"
-                onClick={() => !exportBusy && setExportOpen(false)}
+                onClick={() => !exportBusy && !exportPickerOpen && setExportOpen(false)}
                 aria-label="Close export dialog"
                 className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
               >
@@ -1394,19 +1394,19 @@ export function PluginsList() {
               </div>
             </form>
           </div>
-          <FilePickerModal
-            open={exportPickerOpen}
-            onClose={() => setExportPickerOpen(false)}
-            onPick={(picked) => {
-              setExportDir(picked);
-              setExportPickerOpen(false);
-            }}
-            pickFolders
-            title="Choose destination folder"
-            start={exportDir.trim() || undefined}
-          />
         </Modal>
       )}
+      <FilePickerModal
+        open={exportPickerOpen}
+        onClose={() => setExportPickerOpen(false)}
+        onPick={(picked) => {
+          setExportDir(picked);
+          setExportPickerOpen(false);
+        }}
+        pickFolders
+        title="Choose destination folder"
+        start={exportDir.trim() || undefined}
+      />
     </div>
   );
 }

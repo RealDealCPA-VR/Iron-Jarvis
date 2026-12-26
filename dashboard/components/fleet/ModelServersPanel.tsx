@@ -94,6 +94,34 @@ interface VerifyResult {
   answered?: boolean;
 }
 
+export interface CloudServerPreset {
+  id: "deepseek" | "glm";
+  label: string;
+  name: string;
+  baseUrl: string;
+  protocol: "openai";
+}
+
+/** Hosted OpenAI-compatible cloud API quick-fills (kept strictly separate from
+ *  `LOCAL_SERVER_PRESETS` / "on this PC" chips, and never auto-fetching `/models`
+ *  before the user enters an API key). */
+export const CLOUD_SERVER_PRESETS: readonly CloudServerPreset[] = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    protocol: "openai",
+  },
+  {
+    id: "glm",
+    label: "GLM (Zhipu)",
+    name: "GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    protocol: "openai",
+  },
+];
+
 export interface ModelServerSaveFeedback {
   test?: ConnectionTestResult | null;
   warn?: string | null;
@@ -136,6 +164,14 @@ export function ModelServerAddForm({
     setLocalError(null);
     onFeedback?.({ error: null });
     fetchModelsSoon();
+  }
+
+  function pickCloudServer(preset: CloudServerPreset) {
+    setBaseUrl(preset.baseUrl);
+    setProtocol(preset.protocol);
+    setEpName((typed) => (typed.trim() ? typed : preset.name));
+    setLocalError(null);
+    onFeedback?.({ error: null });
   }
 
   async function submit(e: React.FormEvent) {
@@ -230,6 +266,26 @@ export function ModelServerAddForm({
   return (
     <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-2.5" data-testid="model-server-add-form">
       <LocalServerChips onPick={pickLocalServer} />
+      <div
+        role="group"
+        aria-label="Fill in a cloud model server"
+        data-testid="cloud-server-chips"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <span className="text-[11px] text-zinc-500">Cloud model server:</span>
+        {CLOUD_SERVER_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            data-testid={`cloud-server-${p.id}`}
+            onClick={() => pickCloudServer(p)}
+            title={`Fill in ${p.baseUrl} (enter your API key below before fetching models)`}
+            className={CALM_ACTION}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
       <label className="block space-y-1">
         <span className="text-[11px] font-medium text-zinc-400">
           Name <span className="font-normal text-zinc-600">(how it shows in pickers)</span>

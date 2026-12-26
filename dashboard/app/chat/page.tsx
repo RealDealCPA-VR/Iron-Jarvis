@@ -265,7 +265,7 @@ import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 import { MemoryUsed, MemoryUsedHidden } from "@/components/chat/MemoryUsed";
 import { linkMinutes, minutesOf } from "@/lib/meetingMinutes";
 import { CheckedWithDoubleCheck } from "@/components/chat/DoubleCheck";
-import { checkedForSave, decodeChecked } from "@/lib/checked";
+import { checkedForSave, decodeChecked, RESULT_WORDS, type CheckedResult } from "@/lib/checked";
 import { decodeDoubleCheck, doubleCheckForSave } from "@/lib/doubleCheck";
 import {
   decodeMemoryUsed,
@@ -4014,7 +4014,9 @@ const MessageRow = memo(function MessageRow({
   // this reply made, decoded again (a reopened thread hands back whatever
   // the disk held); null draws nothing.
   const officeAuditDecoded =
-    typeof decodeOfficeAudit === "function" ? decodeOfficeAudit(m.officeAudit) : null;
+    typeof decodeOfficeAudit === "function"
+      ? decodeOfficeAudit(m.officeAudit ?? (m as { office_audit?: unknown }).office_audit)
+      : null;
   const checkedMark =
     decodeChecked(m.checked) ??
     (officeAuditDecoded && typeof officeAuditToCheckedMark === "function"
@@ -18920,7 +18922,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                     : "text-zinc-500"
                               }
                             >
-                              {c.result || ""}
+                              {c.result ? (RESULT_WORDS[c.result as CheckedResult] ?? c.result) : ""}
                             </span>
                           </div>
                           {c.detail && <p className="mt-0.5 text-zinc-400">{c.detail}</p>}
@@ -18945,7 +18947,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                             <p className="truncate font-medium text-zinc-200">{d.name}</p>
                             {(d.kind || d.result) && (
                               <p className="text-[11px] text-zinc-500">
-                                {[d.kind, d.result].filter(Boolean).join(" · ")}
+                                {[d.kind, d.result ? (RESULT_WORDS[d.result as CheckedResult] ?? d.result) : ""].filter(Boolean).join(" · ")}
                               </p>
                             )}
                           </div>
