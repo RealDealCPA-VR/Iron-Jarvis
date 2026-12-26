@@ -213,6 +213,9 @@ async def _checked(engine: Any, turn: str, thread_id: str, docs: "list[str]", re
         rows += await content.check_made_files(docs, reply, clock=clock, hard_wait_s=files_wait)
     if not escalate:
         rows += existing.required_file_checks(getattr(deliverables, "states", None) or ())
+        rows += existing.office_audit_checks(
+            getattr(deliverables, "office_audit", None), existing_rows=rows,
+        )
         claims = existing.claims_check(until)
         if claims is not None:
             rows.append(claims)
@@ -299,6 +302,9 @@ def _checked_later(engine: Any, turn: str, thread_id: str, docs: "list[str]", un
             rows += content.check_files(docs, clock=clock, deadline_s=content.RUN_DEADLINE_S)
         if not escalate:
             rows += existing.required_file_checks(getattr(deliverables, "states", None) or ())
+            rows += existing.office_audit_checks(
+                getattr(deliverables, "office_audit", None), existing_rows=rows,
+            )
             claims = existing.claims_check(until)
             if claims is not None:
                 rows.append(claims)

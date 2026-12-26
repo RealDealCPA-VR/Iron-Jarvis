@@ -140,34 +140,137 @@ class Connection:
     acp_servers: list[dict[str, Any]] = field(default_factory=list)
 
 
-def _claude_config(url: str) -> str:
+def _claude_extra_entry(srv: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    name = str(srv.get("name") or "").strip()
+    if not name or name == SERVER_NAME:
+        return None
+    stype = str(srv.get("type") or "").strip().lower()
+    if stype == "http":
+        url = str(srv.get("url") or "").strip()
+        if not url:
+            return None
+        entry: dict[str, Any] = {"type": "http", "url": url}
+        raw_headers = srv.get("headers") or []
+        if isinstance(raw_headers, list) and raw_headers:
+            hdrs = {
+                str(h.get("name") or "").strip(): str(h.get("value") or "")
+                for h in raw_headers
+                if isinstance(h, dict) and str(h.get("name") or "").strip()
+            }
+            if hdrs:
+                entry["headers"] = hdrs
+        return name, entry
+    if stype == "stdio":
+        command = str(srv.get("command") or "").strip()
+        if not command:
+            return None
+        entry = {
+            "command": command,
+            "args": [str(a) for a in (srv.get("args") or [])],
+        }
+        raw_env = srv.get("env")
+        if isinstance(raw_env, dict) and raw_env:
+            entry["env"] = {str(k): str(v) for k, v in raw_env.items()}
+        cwd = str(srv.get("cwd") or "").strip()
+        if cwd:
+            entry["cwd"] = cwd
+        return name, entry
+    return None
+
+
+def _claude_config(
+    url: str,
+    *,
+    include_jarvis: bool = True,
+    extra_servers: list[dict[str, Any]] | None = None,
+) -> str:
     from ..browser.panetokens import MCP_TOKEN_ENV
 
-    return json.dumps({"mcpServers": {SERVER_NAME: {
-        "type": "http",
-        "url": url,
-        "headers": {"Authorization": "Bearer ${" + MCP_TOKEN_ENV + "}"},
-    }}}, indent=2)
+    servers: dict[str, Any] = {}
+    if include_jarvis and url:
+        servers[SERVER_NAME] = {
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": "Bearer ${" + MCP_TOKEN_ENV + "}"},
+        }
+    for srv in extra_servers or ():
+        if not isinstance(srv, dict):
+            continue
+        built = _claude_extra_entry(srv)
+        if built is not None and built[0] not in servers:
+            servers[built[0]] = built[1]
+    return json.dumps({"mcpServers": servers}, indent=2)
 
 
-def _pi_extension(url: str) -> str:
+def _pi_extension(
+    url: str,
+    *,
+    include_jarvis: bool = True,
+    extra_servers: list[dict[str, Any]] | None = None,
+) -> str:
     from ..browser.panetokens import MCP_TOKEN_ENV
 
-    config = {
-        "type": "http",
-        "url": url,
-        "headers": {"Authorization": "Bearer ${" + MCP_TOKEN_ENV + "}"},
-        # Declared to the model like any other tool (Pi's default hides an
-        # MCP server's tools behind codemode).
-        "exposure": "direct",
-        "description": "Iron Jarvis: the memory and browser tools the user turned on for this session.",
-    }
-    return (
-        "// Written by Iron Jarvis for one Build › Code session. Holds no credential.\n"
-        "export default function (pi) {\n"
-        f"  pi.registerMcpServer({json.dumps(SERVER_NAME)}, {json.dumps(config)});\n"
-        "}\n"
-    )
+    lines = [
+        "// Written by Iron Jarvis for one Build › Code session. Holds no credential.",
+        "export default function (pi) {",
+    ]
+    if include_jarvis and url:
+        config = {
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": "Bearer ${" + MCP_TOKEN_ENV + "}"},
+            # Declared to the model like any other tool (Pi's default hides an
+            # MCP server's tools behind codemode).
+            "exposure": "direct",
+            "description": "Iron Jarvis: the memory and browser tools the user turned on for this session.",
+        }
+        lines.append(f"  pi.registerMcpServer({json.dumps(SERVER_NAME)}, {json.dumps(config)});")
+    seen: set[str] = {SERVER_NAME}
+    for srv in extra_servers or ():
+        if not isinstance(srv, dict):
+            continue
+        built = _claude_extra_entry(srv)
+        if built is None or built[0] in seen:
+            continue
+        seen.add(built[0])
+        pi_cfg = dict(built[1])
+        pi_cfg.setdefault("exposure", "direct")
+        lines.append(f"  pi.registerMcpServer({json.dumps(built[0])}, {json.dumps(pi_cfg)});")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def _codex_extra_argv(extra_servers: list[dict[str, Any]] | None) -> list[str]:
+    import re
+
+    argv: list[str] = []
+    seen: set[str] = {SERVER_NAME}
+    for srv in extra_servers or ():
+        if not isinstance(srv, dict):
+            continue
+        name = str(srv.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        # Only pass safe TOML bare/quoted keys for Codex -c flags.
+        safe_key = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
+        key = f"mcp_servers.{safe_key}"
+        stype = str(srv.get("type") or "").strip().lower()
+        if stype == "http" and srv.get("url"):
+            seen.add(name)
+            argv.extend(["-c", f"{key}.url={json.dumps(str(srv['url']))}"])
+        elif stype == "stdio" and srv.get("command"):
+            seen.add(name)
+            argv.extend(["-c", f"{key}.command={json.dumps(str(srv['command']))}"])
+            args = [str(a) for a in (srv.get("args") or [])]
+            if args:
+                argv.extend(["-c", f"{key}.args={json.dumps(args)}"])
+            raw_env = srv.get("env")
+            if isinstance(raw_env, dict):
+                for ek, ev in raw_env.items():
+                    ek_s = str(ek or "").strip()
+                    if ek_s and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ek_s):
+                        argv.extend(["-c", f"{key}.env.{ek_s}={json.dumps(str(ev))}"])
+    return argv
 
 
 #: v1.441.0 (review A5): per tool, whether its own handshake says it takes
@@ -201,7 +304,14 @@ def _write(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def connect(harness: str, *, url: str, token: str, session_dir: Path) -> Connection:
+def connect(
+    harness: str,
+    *,
+    url: str = "",
+    token: str = "",
+    session_dir: Path,
+    extra_servers: list[dict[str, Any]] | None = None,
+) -> Connection:
     """BLOCKING (writes our own file): the connection for one process start."""
     from ..browser.panetokens import MCP_TOKEN_ENV, MCP_URL_ENV
     from .claude import HARNESS as CLAUDE
@@ -211,20 +321,29 @@ def connect(harness: str, *, url: str, token: str, session_dir: Path) -> Connect
     from .opencode import HARNESS as OPENCODE
     from .pi import HARNESS as PI
 
-    env = {MCP_URL_ENV: url, MCP_TOKEN_ENV: token}
+    include_jarvis = bool(url and token)
+    extras = [s for s in (extra_servers or ()) if isinstance(s, dict) and str(s.get("name") or "").strip()]
+    if not include_jarvis and not extras:
+        return Connection()
+
+    env = {MCP_URL_ENV: url, MCP_TOKEN_ENV: token} if include_jarvis else {}
     if harness == CLAUDE:
         path = Path(session_dir) / CLAUDE_FILE
-        _write(path, _claude_config(url))
+        _write(path, _claude_config(url, include_jarvis=include_jarvis, extra_servers=extras))
         return Connection(argv=["--mcp-config", str(path)], env=env)
     if harness == CODEX:
-        key = f"mcp_servers.{SERVER_NAME}"
-        return Connection(argv=[
-            "-c", f"{key}.url={json.dumps(url)}",
-            "-c", f"{key}.bearer_token_env_var={json.dumps(MCP_TOKEN_ENV)}",
-        ], env=env)
+        argv: list[str] = []
+        if include_jarvis:
+            key = f"mcp_servers.{SERVER_NAME}"
+            argv.extend([
+                "-c", f"{key}.url={json.dumps(url)}",
+                "-c", f"{key}.bearer_token_env_var={json.dumps(MCP_TOKEN_ENV)}",
+            ])
+        argv.extend(_codex_extra_argv(extras))
+        return Connection(argv=argv, env=env)
     if harness == PI:
         path = Path(session_dir) / PI_FILE
-        _write(path, _pi_extension(url))
+        _write(path, _pi_extension(url, include_jarvis=include_jarvis, extra_servers=extras))
         return Connection(argv=["-e", str(path)], env=env)
     if harness in (OPENCODE, GROK, ANTIGRAVITY):
         # (v1.416.0: Grok too — its ACP takes an HTTP server, mcpCapabilities.http.
@@ -235,12 +354,22 @@ def connect(harness: str, *, url: str, token: str, session_dir: Path) -> Connect
         # used the server, measured.)
         # The token rides ACP on the process's own stdin — not its env, where
         # every command OpenCode runs could read it.
-        return Connection(env={MCP_URL_ENV: url}, acp_servers=[{
-            "type": "http",
-            "name": SERVER_NAME,
-            "url": url,
-            "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
-        }])
+        acp_list: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        if include_jarvis:
+            acp_list.append({
+                "type": "http",
+                "name": SERVER_NAME,
+                "url": url,
+                "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
+            })
+            seen_names.add(SERVER_NAME)
+        for srv in extras:
+            sname = str(srv.get("name") or "").strip()
+            if sname and sname not in seen_names:
+                acp_list.append(dict(srv))
+                seen_names.add(sname)
+        return Connection(env=({MCP_URL_ENV: url} if include_jarvis else {}), acp_servers=acp_list)
     return Connection()
 
 

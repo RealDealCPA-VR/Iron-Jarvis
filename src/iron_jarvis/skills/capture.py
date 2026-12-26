@@ -406,9 +406,11 @@ def _read_turn_snapshot(
                     code="local_only_unreadable",
                 )
             local_only = bool(sess_local)
+            from ..goals.goal_list import shown_task_of
+
             provider = str(getattr(sess, "provider", "") or "").strip()
             model = str(getattr(sess, "model", "") or "").strip()
-            user_prompt = str(getattr(sess, "task", "") or "")
+            user_prompt = shown_task_of(sess)
             assistant_reply = str(getattr(sess, "summary", "") or "")
             thread_title = str(title_override or user_prompt[:120]).strip()
             resolved_turn_id = want_turn or tid

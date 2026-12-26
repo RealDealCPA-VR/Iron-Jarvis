@@ -680,6 +680,7 @@ import { branchInfo, forkTail, switchBranch, type BranchSet } from "@/lib/branch
 import { BranchPicker } from "@/components/chat/BranchPicker";
 import { REPLY_ACTION_BTN, REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
 import { ReplyFixRequest } from "@/components/chat/ReplyFixRequest";
+import { SaveAsSkillButton } from "@/components/chat/SaveAsSkillButton";
 import { QuoteSelection } from "@/components/chat/QuoteSelection";
 import { RegenerateMenu } from "@/components/chat/RegenerateMenu";
 import { insertQuote, quoteBlock } from "@/lib/quote";
@@ -4214,6 +4215,9 @@ const MessageRow = memo(function MessageRow({
             and never on an earlier message drawn read-only. */}
         {m.turnId && threadId && !readOnly && !(isLast && busy) && (
           <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
+        )}
+        {threadId && m.content.trim() && !readOnly && !(isLast && busy) && (
+          <SaveAsSkillButton threadId={threadId} turnId={m.turnId} />
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}
         {versions && !readOnly && (

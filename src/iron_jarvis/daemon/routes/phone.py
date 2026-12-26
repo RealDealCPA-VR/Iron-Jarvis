@@ -682,7 +682,9 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
 
         if sess is not None:
             if not title:
-                title = str(sess.task or "").strip()
+                from ...goals.goal_list import shown_task_of
+
+                title = shown_task_of(sess).strip()
             if not workspace_dir:
                 workspace_dir = str(sess.workspace_path or "").strip()
             if setup_local_only_read(getattr(sess, "options_json", "")) is not False:

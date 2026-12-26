@@ -2676,6 +2676,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'which of my apps have stuff you can read',
         'show the records my apps make available',
     ),
+    'mcp_passthrough_to_harnesses': (
+        'share my enabled app tools with Claude Code',
+        'let Codex use my connected tool servers',
+        'pass my enabled extensions into Build Code sessions',
+        'allow coding sessions to reach my connected app tools',
+        'share enabled tool servers with hosted coding tools',
+        'stop sharing my connected tools with coding sessions',
+        'turn on tool server passthrough for coding harnesses',
+        'let Build Code tools use my enabled extensions',
+    ),
     'mcp_read_resource': (
         'open that document from my app',
         'read the file my app has for you',

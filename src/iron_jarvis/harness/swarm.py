@@ -423,10 +423,12 @@ class SwarmSession:
             self._lead_seat = seat_list[0]
 
         self.board = SwarmBoard(self.home, thread_id, turn_id, title=title, clock=clock)
+        self.title = str(title or "").strip()
         self._workers: dict[str, SwarmWorker] = {}
         self._spawning: set[str] = set()
         self._merge_lock = asyncio.Lock()
         self._last_merge_seq: int = 0
+        self._merged_files: list[str] = []
         self._rr_index = 0
         self._watcher_task: asyncio.Task[None] | None = None
         self._nudged_stalls: set[tuple[str, int]] = set()
@@ -456,6 +458,45 @@ class SwarmSession:
     @property
     def workers(self) -> dict[str, SwarmWorker]:
         return dict(self._workers)
+
+    @property
+    def merged_files(self) -> list[str]:
+        return list(self._merged_files)
+
+    def finish_summary(self) -> dict[str, Any]:
+        """Pure snapshot of worker counts, merged files, and verdict for
+        walk-away completion notices (v1.806.0)."""
+        all_workers = list(self._workers.values())
+        total = len(all_workers)
+        done = sum(
+            1
+            for w in all_workers
+            if (w.state == "done" or w.step_posted_done or w.merged) and not w.failed
+        )
+        failed = sum(1 for w in all_workers if w.failed)
+        rev = self.reviewer_summary()
+        verdict = ""
+        if isinstance(rev, dict):
+            verdict = str(rev.get("verdict") or "")
+        if not verdict:
+            if total == 0:
+                verdict = ""
+            elif failed == 0 and done == total:
+                verdict = "completed"
+            elif failed > 0 and done > 0:
+                verdict = "part_failed"
+            elif failed > 0:
+                verdict = "failed"
+            else:
+                verdict = "completed"
+        return {
+            "title": self.title or f"Team task ({self.workspace.name})",
+            "workers_done": done,
+            "workers_total": total,
+            "merged_files": list(self._merged_files),
+            "verdict": verdict,
+            "thread_id": self.thread_id,
+        }
 
     def reviewer_summary(self) -> dict[str, Any] | None:
         """Return reviewer metadata ONLY when a non-failed Swarm ``reviewer``
@@ -1117,6 +1158,10 @@ class SwarmSession:
             if res.get("ok") and res.get("merged"):
                 worker.merged = True
                 self._last_merge_seq = max(self._last_merge_seq, self.board.head)
+                for fpath in res.get("files") or ():
+                    fstr = str(fpath or "").strip()
+                    if fstr and fstr not in self._merged_files:
+                        self._merged_files.append(fstr)
             self._emit("swarm_merge", {"worker": worker.name, **res})
             return res
 

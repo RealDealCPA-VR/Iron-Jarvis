@@ -1277,6 +1277,11 @@ class Config(BaseModel):
     # form field, reported twice as "the box doesn't stick"). Coarse by design:
     # mcp_call is one permission key, so this trusts EVERY connected plug-in.
     mcp_auto_approve: bool = False
+    # v1.806.0: Global opt-in MCP pass-through into Build › Code sessions
+    # (hosted/jarvis_tools.passthrough_mcp_servers). Strictly OFF by default so
+    # existing hosted coding sessions stay byte-identical unless explicitly
+    # enabled; honors project/folder scoping, Local only, and secret stripping.
+    mcp_passthrough_to_harnesses: bool = False
     # SKILL LEARNING (v1.135.0) — finished sessions feed a suggest-only skill
     # loop: candidate gating is pure-DB and free (so ON by default costs
     # nothing); the distill step additionally requires a REAL provider and

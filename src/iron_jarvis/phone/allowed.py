@@ -133,6 +133,8 @@ REFUSED: tuple[Refusal, ...] = (
        "/settings?section=connections-apps"),
     _r("apps", ANY, r"^/mcp$",
        "Other apps reach Iron Jarvis on your PC only.", "/connections"),
+    _r("apps", ANY, r"^/mcpserver(/|$)",
+       "Local tool keys are managed on your PC only. Open this on your PC: Apps.", "/plugins"),
     _r("apps", WRITES, r"^/connectors/\{connector_id\}(/connect)?$",
        "Apps are connected and removed on your PC. Open this on your PC: Apps.", "/connections"),
     _r("apps", WRITES, r"^/integrations(/\{iid\}/(enable|configure))?$",
@@ -207,7 +209,7 @@ REFUSED: tuple[Refusal, ...] = (
     _r("computers", ANY, r"^/(peers|peer)(/|$)",
        "Paired computers are added and removed on your PC. Open this on your PC: Settings › Connections › "
        "Your other computers.", "/settings?section=connections-computers"),
-    _r("phones", ANY, r"^/phone(/|$)",
+    _r("phones", ANY, r"^/phone(?!/sessions/)(/|$)",
        "Paired phones are added and switched off on your PC. Open this on your PC: Settings › Connections › "
        "Your phone.", "/settings?section=connections-phone"),
     _r("other_doors", ANY, r"^/(agents/task-door/task|comm/slack/events/\{name\}|browser/(ws|pair|forget|setup/.*))$",

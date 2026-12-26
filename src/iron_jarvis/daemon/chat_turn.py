@@ -13944,6 +13944,121 @@ async def client_wall_for(platform: Any, body: Any) -> Any:
     return got if isinstance(got, _clients.TurnWall) else _fail_closed_wall(body)
 
 
+async def deliverables_client_wall(platform: Any, body: Any) -> "tuple[Any, Any] | None":
+    """Return ``(TurnWall, ClientMap)`` for ``TurnDeliverables`` when a client
+    wall is active on this turn, or ``None`` when no client wall applies.
+
+    Off the event loop and fail-closed on unreadable maps. Shared in lock-step
+    by ``chat_turn.run_chat_turn`` and ``routes/chat.py``."""
+    from ..workmap.clients import TurnWall
+    from ..workmap.clients import store as _client_store
+    from ..workmap.clients import wall as _client_wall
+
+    turn = _client_wall.current()
+    active = bool(
+        not getattr(turn, "ok", True)
+        or getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or bool(getattr(turn, "named", ()))
+    )
+    if not active:
+        return None
+    engine = getattr(platform, "engine", None)
+    if engine is None:
+        return (TurnWall(ok=False, folder_key=str(getattr(turn, "folder_key", "") or "")), _client_store.EMPTY_MAP)
+
+    def _load() -> tuple[Any, Any]:
+        try:
+            cmap = _client_store.load_map(engine)
+            return (turn, _client_wall.map_for(turn, cmap))
+        except Exception:  # noqa: BLE001 — fail closed on unreadable client list
+            return (
+                TurnWall(ok=False, folder_key=str(getattr(turn, "folder_key", "") or "")),
+                _client_store.EMPTY_MAP,
+            )
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_load), timeout=4.0)
+    except Exception:  # noqa: BLE001
+        return (TurnWall(ok=False, folder_key=str(getattr(turn, "folder_key", "") or "")), _client_store.EMPTY_MAP)
+
+
+def office_audit_receipt(deliverables: Any) -> "dict[str, Any] | None":
+    """Structured turn-receipt summary for ``TurnDeliverables.office_audit``
+    when Office files were audited; strictly ``None`` on non-office turns.
+
+    Shared in lock-step by ``chat_turn.run_chat_turn`` and ``routes/chat.py``."""
+    rep = getattr(deliverables, "office_audit", None) if deliverables is not None else None
+    if rep is None or int(getattr(rep, "files_checked", 0) or 0) <= 0:
+        return None
+    return {
+        "ok": bool(getattr(rep, "ok", False)),
+        "files_checked": int(getattr(rep, "files_checked", 0) or 0),
+        "formulas_checked": int(getattr(rep, "formulas_checked", 0) or 0),
+        "formula_errors": list(getattr(rep, "formula_errors", ()) or ()),
+        "structural_issues": list(getattr(rep, "structural_issues", ()) or ()),
+        "leak_warnings": list(getattr(rep, "leak_warnings", ()) or ()),
+        "summary_line": str(getattr(rep, "summary_line", "") or ""),
+    }
+
+
+def schedule_office_walkaway_notice(
+    platform: Any,
+    body: Any,
+    deliverables: Any,
+    *,
+    local_only: "bool | None" = None,
+) -> "asyncio.Task[bool] | None":
+    """Fire-and-forget, fail-safe walk-away notice when a turn finishes with
+    audited Office deliverables. Respects Local only, quiet hours, and secret
+    masking; never blocks or fails a turn. Shared in lock-step by both lanes."""
+    rep = getattr(deliverables, "office_audit", None) if deliverables is not None else None
+    if platform is None or rep is None or int(getattr(rep, "files_checked", 0) or 0) <= 0:
+        return None
+    try:
+        from ..comm.notifier import format_office_deliverable_notice, notify_walkaway_event
+        from ..providers import egress as _egress_mod
+
+        files = [
+            str(getattr(fr, "path", "") or getattr(fr, "abs_path", ""))
+            for fr in (getattr(rep, "file_reports", None) or ())
+            if str(getattr(fr, "path", "") or getattr(fr, "abs_path", "")).strip()
+        ]
+        tid = str(getattr(body, "thread_id", "") or "").strip()
+        raw_title = _last_user_text(getattr(body, "messages", None) or [])
+        title = " ".join(str(raw_title or "").split())[:100] or "Your office deliverables"
+        notice = format_office_deliverable_notice(
+            title,
+            files=files,
+            audit_summary=str(getattr(rep, "summary_line", "") or ""),
+            formula_errors=len(getattr(rep, "formula_errors", ()) or ()),
+            thread_id=tid,
+        )
+        effective_local = bool(local_only or _egress_mod.current_scope().on)
+        task = asyncio.create_task(
+            notify_walkaway_event(
+                platform,
+                kind=notice["kind"],
+                title=notice["title"],
+                body=notice["body"],
+                thread_id=notice["thread_id"],
+                local_only=effective_local,
+            )
+        )
+
+        def _swallow(t: "asyncio.Task[Any]") -> None:
+            try:
+                t.exception()
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        task.add_done_callback(_swallow)
+        return task
+    except Exception:  # noqa: BLE001 — walk-away notice never fails a turn
+        return None
+
+
 def _client_turn(turn):
     """Run the POST lane's WHOLE turn inside its CLIENT WALL (v1.499.0,
     ``workmap.clients.wall.turn_scope``): the grounding, every tool round
@@ -14852,7 +14967,8 @@ async def run_chat_turn(
         # rather than a grounding claim tools cannot back.
         _ws_resolved = await _prep.take("workspace")
         if _harness is None and not text_only_pick:
-            _deliv = await TurnDeliverables.start(body.messages, _ws_resolved)
+            _deliv_wall = await deliverables_client_wall(d.platform, body)
+            _deliv = await TurnDeliverables.start(body.messages, _ws_resolved, client_wall=_deliv_wall)
             if _deliv is not None:
                 # The user's paths mean the TASK folder ("`INPUT/`" while the
                 # chat is in INPUT): the tools work there.
@@ -15392,6 +15508,7 @@ async def run_chat_turn(
             local_only=bool(_egress.current_scope().on),
             stream_lane=False,
             emit=None,
+            title=_last_user_text(getattr(body, "messages", None) or [])[:120],
         )
     # (provider_choice/model_choice were resolved above the attachments —
     # budgets needed them early; the values are identical.)
@@ -16798,7 +16915,14 @@ async def run_chat_turn(
         raise
     finally:
         if _swarm is not None or _swarm_tok is not None or _swarm_actor_tok is not None:
-            await _swarm_rt.close_turn_swarm(_swarm_reg_key, _swarm, _swarm_tok, _swarm_actor_tok)
+            await _swarm_rt.close_turn_swarm(
+                _swarm_reg_key,
+                _swarm,
+                _swarm_tok,
+                _swarm_actor_tok,
+                platform=d.platform,
+                local_only=bool(_egress.current_scope().on),
+            )
         if _interactive_cm is not None:
             _interactive_cm.__exit__(None, None, None)
         # The finish check's turn scope (review): nothing is continued after
@@ -17043,6 +17167,9 @@ async def run_chat_turn(
     # routes/chat.py appends the same.
     if _deliv is not None and not escalate:
         reply += await _deliv.final()
+        schedule_office_walkaway_notice(
+            d.platform, body, _deliv, local_only=bool(_egress.current_scope().on),
+        )
     # v1.495.0: a reply the check-again loop sent back and that STILL has
     # a problem says how many times and why it stopped (the notes above
     # say what). MIRROR NOTE (lock-step): routes/chat.py appends the same.
@@ -17243,6 +17370,9 @@ async def run_chat_turn(
         out["checked"] = _checked
         if _second.get("double_check"):
             out["double_check"] = _second["double_check"]
+    _office_audit_rec = office_audit_receipt(_deliv)
+    if _office_audit_rec is not None:
+        out["office_audit"] = _office_audit_rec
     # Third plan CS8 + S4: ensure the usage write finished before returning
     # `out` (mirroring routes/chat.py's P0-8 settle before `done`).
     await settle_usage_writes(_usage_pending, turn_id=_usage_turn)

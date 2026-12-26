@@ -3813,15 +3813,40 @@ class HostedService:
             env, rules_note = await asyncio.to_thread(O.child_env, env, row.mode, row.folder)
         # v1.414.0: Iron Jarvis's own tools (Memory, Browser) — ONLY when the
         # user ticked one this server serves; else no token, no configuration.
+        # v1.806.0: Opt-in MCP pass-through (`config.mcp_passthrough_to_harnesses`,
+        # strictly False by default) passes project-scoped, Local-only-safe,
+        # secret-stripped extensions into the hosted coding tool.
         live.caps = JT.load(getattr(row, "capabilities_json", "") or "")
         live.folder = row.folder or ""
         connection = JT.Connection()
         url = str(getattr(getattr(self.platform, "terminals", None), "mcp_url", "") or "")
         took_before = JT.takes(row.harness)
-        if JT.wanted(live.caps) and url and took_before:
-            token = self.tokens.mint(row.id, live.caps)
+        cfg_obj = getattr(self.platform, "config", None)
+        passthrough_on = bool(getattr(cfg_obj, "mcp_passthrough_to_harnesses", False))
+        active_project_id = getattr(row, "project_id", None) or getattr(cfg_obj, "active_project_id", None)
+        from ..providers import egress as _egress_mod
+
+        session_local_only = bool(getattr(row, "local_only", False) or _egress_mod.current_scope().on)
+        passthrough_servers: list[dict[str, Any]] = []
+        if passthrough_on:
+            passthrough_servers = await asyncio.to_thread(
+                JT.passthrough_mcp_servers,
+                self.platform,
+                folder=str(row.folder or ""),
+                project_id=active_project_id,
+                local_only=session_local_only,
+                enabled=True,
+            )
+        want_jarvis = bool(JT.wanted(live.caps) and url and took_before)
+        if want_jarvis or passthrough_servers:
+            token = self.tokens.mint(row.id, live.caps) if want_jarvis else ""
             connection = await asyncio.to_thread(
-                JT.connect, row.harness, url=url, token=token, session_dir=session_dir(self.home, row.id),
+                JT.connect,
+                row.harness,
+                url=url if want_jarvis else "",
+                token=token,
+                session_dir=session_dir(self.home, row.id),
+                extra_servers=passthrough_servers or None,
             )
             env.update(connection.env)
         resume = bool(row.harness_session_id)
@@ -3840,11 +3865,16 @@ class HostedService:
 
         from ..kits.scope import filter_mcp_servers_for_context
 
-        scoped_acp_servers = filter_mcp_servers_for_context(
-            self.home,
-            list(connection.acp_servers),
-            project_id=getattr(row, "project_id", None),
-            workspace=row.folder,
+        scoped_acp_servers = (
+            await asyncio.to_thread(
+                filter_mcp_servers_for_context,
+                self.home,
+                list(connection.acp_servers),
+                project_id=active_project_id,
+                workspace=row.folder,
+            )
+            if connection.acp_servers
+            else []
         )
         driver = self._new_driver(live, row, write, rules_note=rules_note, acp_servers=scoped_acp_servers)
         # v1.441.0: a Claude Code branch made here (or a rewind not yet sent)
@@ -3871,7 +3901,11 @@ class HostedService:
             # its SHA-256 digest via ``svc.tokens.digests``.
             proc: Any = HL.new_process(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                        ends_left_behind=ends_left_behind, home=self.home, sid=row.id)
-            live.kept = {"rules_note": rules_note}
+            live.kept = (
+                {"rules_note": rules_note, "passthrough_mcp": True, "local_only": session_local_only}
+                if passthrough_on
+                else {"rules_note": rules_note}
+            )
         else:
             proc = HarnessProcess(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                   ends_left_behind=ends_left_behind)

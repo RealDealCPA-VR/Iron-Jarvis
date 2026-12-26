@@ -92,6 +92,37 @@ READONLY_WORKER_TOOLS: tuple[str, ...] = (
     "view_image",
     "git_read",
 )
+#: v1.806.0: Read-only Office inspection tools armed ONLY for ``reviewer``
+#: workers on Office Swarm turns (strictly ``Reversibility.READONLY``; NEVER
+#: mutating tools on ``reviewer``).
+OFFICE_REVIEWER_TOOLS: tuple[str, ...] = (
+    "read_document",
+    "extract_pdf",
+    "list_folder",
+    "redact_scan",
+    "excel_read",
+    "excel_profile",
+    "excel_query",
+    "excel_formula_check",
+    "excel_sheet_spec",
+    "excel_accounts_diff",
+    "excel_trace",
+    "compare_documents",
+    "pdf_form_fields",
+    "document_versions",
+    "calculate",
+)
+#: v1.806.0: Confined Office data/script tool armed for ``doer`` / ``integrator``
+#: workers ONLY on Office Swarm turns (non-office coding swarms stay byte-identical).
+OFFICE_AUTHOR_TOOLS: tuple[str, ...] = ("run_data_script",)
+_OFFICE_FILE_EXTS: frozenset[str] = frozenset({".xlsx", ".xlsm", ".docx", ".pptx", ".pdf"})
+_OFFICE_SIGNAL_RX = re.compile(
+    r"(?:\.(?:xlsx|xlsm|docx|pptx|pdf)\b|\b(?:spreadsheet|workbook|excel|powerpoint|pptx|docx|"
+    r"slide\s+deck|word\s+doc(?:ument)?|office\s+(?:audit|deliverable|files?)|run_data_script|"
+    r"financial\s+model|balance\s+sheet|income\s+statement|cash\s*flow\s+model)\b)",
+    re.IGNORECASE,
+)
+_WORKSPACE_OFFICE_SCAN_CAP = 200
 #: Tools never handed to Swarm workers (Lead-only orchestration, helper recursion,
 #: or interactive-only UI doors).
 _WORKER_FORBIDDEN_TOOLS: frozenset[str] = frozenset({
@@ -613,6 +644,80 @@ def _write_worker_usage_row(
         log.warning("could not persist Swarm worker %s usage row", worker_name, exc_info=True)
 
 
+def _workspace_office_files(workspace: Path | str | None) -> list[Path]:
+    """Bounded shallow scan of top-level Office files in *workspace* (BLOCKING).
+    Never descends into subdirectories or follows symlinks; never raises."""
+    if not workspace:
+        return []
+    found: list[Path] = []
+    try:
+        root = Path(workspace)
+        if not root.is_dir():
+            return []
+        with os.scandir(root) as it:
+            for idx, entry in enumerate(it):
+                if idx >= _WORKSPACE_OFFICE_SCAN_CAP:
+                    break
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if Path(entry.name).suffix.lower() in _OFFICE_FILE_EXTS:
+                    found.append(Path(entry.path))
+    except OSError:
+        return []
+    return sorted(found, key=lambda p: p.name.lower())
+
+
+def is_office_swarm_turn(
+    *,
+    workspace: Path | str | None = None,
+    brief: str = "",
+    title: str = "",
+    extra_text: str = "",
+    worker_tools: tuple[str, ...] = (),
+) -> bool:
+    """True when a Swarm turn involves Office files or Office deliverables.
+
+    Non-office coding swarms return ``False`` so their tool rosters and prompts
+    remain 100% byte-identical. Checking *workspace* is shallow and bounded."""
+    combined = " ".join(s for s in (str(title or ""), str(brief or ""), str(extra_text or "")) if s)
+    if combined and _OFFICE_SIGNAL_RX.search(combined):
+        return True
+    office_tool_set = set(OFFICE_AUTHOR_TOOLS) | set(OFFICE_REVIEWER_TOOLS)
+    if any(str(t) in office_tool_set for t in (worker_tools or ())):
+        return True
+    if workspace is not None and _workspace_office_files(workspace):
+        return True
+    return False
+
+
+def _office_audit_summary_for_workspace(workspace: Path | str | None) -> str:
+    """BLOCKING, read-only Office deliverable audit summary for Swarm reviewers.
+    Returns ``""`` when no top-level Office files exist; never raises."""
+    files = _workspace_office_files(workspace)
+    if not files:
+        return ""
+    try:
+        from ..deliverables.office_audit import audit_office_deliverables
+
+        ws_path = Path(workspace) if workspace else None
+        report = audit_office_deliverables(files, workspace=ws_path)
+        if report.files_checked <= 0:
+            return ""
+        lines = [f"Read-only Office audit ({report.summary_line}):"]
+        for err in report.formula_errors[:8]:
+            lines.append(f"- Formula error: {err}")
+        for issue in report.structural_issues[:8]:
+            lines.append(f"- Structural issue: {issue}")
+        for warn in report.leak_warnings[:8]:
+            lines.append(f"- Safety warning: {warn}")
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001 — read-only helper never breaks a reviewer step
+        return ""
+
+
 def _worker_allowed_tools(
     platform: Any,
     *,
@@ -622,19 +727,26 @@ def _worker_allowed_tools(
     local_only: bool,
     low_trust: bool,
     stream_lane: bool,
+    office_mode: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Compute strict ``(allowed_tool_names, worker_overrides)`` for a worker."""
     from ..core.trust import deny_names, low_trust_overrides
+    from ..tools.base import Reversibility
 
     registry = platform.registry
     permissions = platform.permissions
     is_readonly = swarm_role in READONLY_SWARM_ROLES
+    office_reviewer_set = set(OFFICE_REVIEWER_TOOLS) if (office_mode and swarm_role == "reviewer") else set()
 
     raw_candidates: list[str] = []
     if is_readonly:
         raw_candidates.extend(READONLY_WORKER_TOOLS)
+        if office_reviewer_set:
+            raw_candidates.extend(OFFICE_REVIEWER_TOOLS)
     else:
         raw_candidates.extend(worker_tools)
+        if office_mode and swarm_role in ("doer", "integrator"):
+            raw_candidates.extend(OFFICE_AUTHOR_TOOLS)
     raw_candidates.extend(SWARM_WORKER_TOOLS)
 
     worker_overrides: dict[str, str] = {}
@@ -651,10 +763,18 @@ def _worker_allowed_tools(
         n = str(name or "").strip()
         if not n or n in seen or n in _WORKER_FORBIDDEN_TOOLS:
             continue
-        if is_readonly and n not in READONLY_WORKER_TOOLS and n not in SWARM_WORKER_TOOLS:
+        if (
+            is_readonly
+            and n not in READONLY_WORKER_TOOLS
+            and n not in office_reviewer_set
+            and n not in SWARM_WORKER_TOOLS
+        ):
             continue
         tool = registry.get(n)
         if tool is None:
+            continue
+        # Double-lock: NEVER arm any non-READONLY Office tool on reviewer.
+        if n in office_reviewer_set and getattr(tool, "reversibility", None) is not Reversibility.READONLY:
             continue
         if low_trust and n in low_deny:
             continue
@@ -721,6 +841,7 @@ def make_worker_step_runner(
     local_only: bool,
     stream_lane: bool,
     max_step_rounds: int = DEFAULT_WORKER_STEP_ROUNDS,
+    office_mode: bool = False,
 ) -> WorkerStepRunner:
     """Create a real persistent :data:`WorkerStepRunner` backed by
     ``platform.router`` and ``platform.registry``."""
@@ -769,6 +890,12 @@ def make_worker_step_runner(
                 )
 
         low_trust = bool(low_trust_fn())
+        effective_office = bool(
+            office_mode
+            or is_office_swarm_turn(brief=req.brief, worker_tools=worker_tools)
+        )
+        if not effective_office:
+            effective_office = bool(await asyncio.to_thread(_workspace_office_files, req.workspace))
         allowed_list, worker_overrides = _worker_allowed_tools(
             platform,
             swarm_role=req.swarm_role,
@@ -777,6 +904,7 @@ def make_worker_step_runner(
             local_only=local_only,
             low_trust=low_trust,
             stream_lane=stream_lane,
+            office_mode=effective_office,
         )
         allowed_set = set(allowed_list)
 
@@ -837,6 +965,10 @@ def make_worker_step_runner(
         )
 
         system_prompt = _worker_system_prompt(req, allowed_list)
+        if effective_office and req.swarm_role == "reviewer":
+            audit_note = await asyncio.to_thread(_office_audit_summary_for_workspace, req.workspace)
+            if audit_note:
+                system_prompt = f"{system_prompt}\n\n{audit_note}"
         messages = _history_to_messages(req.history)
         inbox_text = _format_inbox(req.inbox)
         messages.append(LLMMessage(role="user", content=inbox_text))
@@ -1185,6 +1317,7 @@ def start_turn_swarm(
     stream_lane: bool,
     emit: Callable[[str, dict[str, Any]], Any] | None = None,
     title: str = "",
+    office_mode: bool | None = None,
 ) -> tuple[SwarmSession, str, Any, Any]:
     """Create, register, and bind a :class:`SwarmSession` for a Swarm turn.
 
@@ -1193,6 +1326,11 @@ def start_turn_swarm(
     safe_tid = _safe_board_id(thread_id, fallback_prefix="thr")
     safe_turn = _safe_board_id(turn_id, fallback_prefix="turn")
     scheduler = get_stream_scheduler()
+    resolved_office = (
+        bool(office_mode)
+        if office_mode is not None
+        else is_office_swarm_turn(title=title, worker_tools=worker_tools)
+    )
 
     runner = make_worker_step_runner(
         platform=platform,
@@ -1207,6 +1345,7 @@ def start_turn_swarm(
         low_trust_fn=low_trust_fn,
         local_only=local_only,
         stream_lane=stream_lane,
+        office_mode=resolved_office,
     )
 
     swarm_holder: list[SwarmSession] = []
@@ -1248,17 +1387,76 @@ def start_turn_swarm(
     return swarm, (thread_id or safe_tid), swarm_tok, actor_tok
 
 
+def _schedule_swarm_walkaway_notice(
+    platform: Any,
+    swarm: SwarmSession,
+    *,
+    local_only: bool | None = None,
+) -> "asyncio.Task[bool] | None":
+    """Fire-and-forget, fail-safe walk-away completion notice for a finished
+    Swarm turn. Respects Local only, quiet hours, and secret masking; never
+    blocks or raises."""
+    if platform is None or swarm is None:
+        return None
+    try:
+        summary = swarm.finish_summary()
+        if int(summary.get("workers_total") or 0) <= 0:
+            return None
+        from ..comm.notifier import format_swarm_finish_notice, notify_walkaway_event
+
+        notice = format_swarm_finish_notice(
+            str(summary.get("title") or ""),
+            workers_done=int(summary.get("workers_done") or 0),
+            workers_total=int(summary.get("workers_total") or 0),
+            merged_files=list(summary.get("merged_files") or []),
+            verdict=str(summary.get("verdict") or ""),
+            thread_id=str(summary.get("thread_id") or ""),
+        )
+        effective_local = bool(local_only or swarm.local_only or _egress.current_scope().on)
+        task = asyncio.create_task(
+            notify_walkaway_event(
+                platform,
+                kind=notice["kind"],
+                title=notice["title"],
+                body=notice["body"],
+                thread_id=notice["thread_id"],
+                local_only=effective_local,
+            )
+        )
+
+        def _swallow(t: "asyncio.Task[Any]") -> None:
+            try:
+                t.exception()
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        task.add_done_callback(_swallow)
+        return task
+    except Exception:  # noqa: BLE001 — walk-away notice never fails a turn
+        log.debug("could not schedule swarm walk-away notice", exc_info=True)
+        return None
+
+
 async def close_turn_swarm(
     reg_key: str,
     swarm: SwarmSession | None,
     swarm_tok: Any,
     actor_tok: Any,
+    *,
+    platform: Any = None,
+    local_only: bool | None = None,
+    notify: bool = True,
 ) -> None:
-    """Always close the SwarmSession, unregister it, and reset ContextVars."""
+    """Always close the SwarmSession, unregister it, and reset ContextVars.
+
+    When *platform* is provided and at least one worker ran, schedules a
+    non-blocking, fail-safe walk-away finish notice via ``comm.notifier``."""
     try:
         if swarm is not None:
             try:
                 await swarm.close()
+                if notify and platform is not None:
+                    _schedule_swarm_walkaway_notice(platform, swarm, local_only=local_only)
             finally:
                 unregister_active_swarm(reg_key, swarm)
                 unregister_active_swarm(swarm.thread_id, swarm)
@@ -1271,12 +1469,15 @@ async def close_turn_swarm(
 
 __all__ = [
     "DEFAULT_WORKER_STEP_ROUNDS",
+    "OFFICE_AUTHOR_TOOLS",
+    "OFFICE_REVIEWER_TOOLS",
     "READONLY_SWARM_ROLES",
     "READONLY_WORKER_TOOLS",
     "SwarmRefused",
     "close_turn_swarm",
     "get_active_swarm",
     "has_swarm_for_thread",
+    "is_office_swarm_turn",
     "make_worker_step_runner",
     "register_active_swarm",
     "resolve_seat_streams",

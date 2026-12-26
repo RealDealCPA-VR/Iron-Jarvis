@@ -4234,4 +4234,19 @@ def build_platform(
 
     _config_tools_platform.append(platform)  # the settings tools' forwarder (S3)
     registry._platform = platform  # P10 housekeeping circuit-breaker hook
+    # v1.806.0: Load user custom script tools from <config.home>/custom-tools/
+    # via zero-execution AST inspection. Idempotent, fail-safe on malformed
+    # scripts, never touching any home outside config.home.
+    try:
+        from .kits.script_tools import reload_custom_script_tools as _reload_script_tools
+
+        _script_summary = _reload_script_tools(platform)
+        if _script_summary.get("errors"):
+            _log.warning(
+                "custom script tools loaded with %d warning(s) (%d active)",
+                len(_script_summary["errors"]),
+                int(_script_summary.get("total") or 0),
+            )
+    except Exception:  # noqa: BLE001 — malformed user scripts never block startup
+        _log.warning("custom script tools could not be loaded at startup", exc_info=True)
     return platform

@@ -438,6 +438,7 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
         await proc.awrite(obj)
 
     from ..kits.scope import filter_mcp_servers_for_context
+    from ..providers import egress as _egress_mod
 
     kept_service = service.get("kept") if isinstance(service.get("kept"), dict) else {}
     kept_clean = {k: v for k, v in kept_service.items() if k != "acp_servers"}
@@ -452,21 +453,32 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
             for h in (s.get("headers") or [])
         )
     ]
-    scoped_acp = filter_mcp_servers_for_context(
+    plat = getattr(svc, "platform", None)
+    cfg_obj = getattr(plat, "config", None)
+    active_project_id = getattr(row, "project_id", None) or getattr(cfg_obj, "active_project_id", None)
+    scoped_acp = await asyncio.to_thread(
+        filter_mcp_servers_for_context,
         svc.home,
         safe_acp,
-        project_id=getattr(row, "project_id", None),
+        project_id=active_project_id,
         workspace=row.folder,
     )
-    if kept_service.get("passthrough_mcp") is True:
+    passthrough_enabled = bool(getattr(cfg_obj, "mcp_passthrough_to_harnesses", False))
+    if passthrough_enabled:
         from . import jarvis_tools as _JT
 
-        extra_servers = _JT.passthrough_mcp_servers(
-            getattr(svc, "platform", None),
+        adopt_local_only = bool(
+            kept_service.get("local_only", False)
+            or getattr(row, "local_only", False)
+            or _egress_mod.current_scope().on
+        )
+        extra_servers = await asyncio.to_thread(
+            _JT.passthrough_mcp_servers,
+            plat,
             folder=str(row.folder or ""),
-            project_id=getattr(row, "project_id", None),
-            local_only=bool(kept_service.get("local_only", False)),
-            enabled=True,
+            project_id=active_project_id,
+            local_only=adopt_local_only,
+            enabled=passthrough_enabled,
         )
         seen_names = {str(s.get("name") or "") for s in scoped_acp if isinstance(s, dict)}
         for extra in extra_servers:

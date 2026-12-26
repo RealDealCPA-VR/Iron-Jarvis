@@ -49,7 +49,7 @@ _OFFICE_OPTIONAL_INPLACE_TOOLS = frozenset({"docx_edit", "pptx_edit"})
 
 
 class TurnDeliverables:
-    def __init__(self, scope: TaskScope) -> None:
+    def __init__(self, scope: TaskScope, *, client_wall: Any = None) -> None:
         self.scope = scope
         self.steps = StepLog()
         self.nudged = False
@@ -61,6 +61,10 @@ class TurnDeliverables:
         #: Each required file's state as the END check found it
         #: (:meth:`final`), for the record of checks (``checks/existing``).
         self.states: list[Any] = []
+        #: Active ``(TurnWall, ClientMap)`` pair when a client wall is active
+        #: on this turn; passed into ``audit_office_deliverables`` to catch
+        #: cross-client mentions in Office files without leaking client names.
+        self.client_wall: Any = client_wall
         #: Deterministic Office audit report when the turn involves Office
         #: deliverables (``.xlsx``/``.xlsm``/``.docx``/``.pptx``/``.pdf``);
         #: ``None`` for non-office turns.
@@ -71,13 +75,19 @@ class TurnDeliverables:
         self._changed_office_keys: set[str] = set()
 
     @classmethod
-    async def start(cls, messages: Any, ws_resolved: "tuple[Path, bool] | None") -> "TurnDeliverables | None":
+    async def start(
+        cls,
+        messages: Any,
+        ws_resolved: "tuple[Path, bool] | None",
+        *,
+        client_wall: Any = None,
+    ) -> "TurnDeliverables | None":
         """The turn's deliverables, read off the loop; None = nothing to do.
         Only for a folder the chat is really bound to (``ws_resolved[1]``)."""
         if not ws_resolved or not ws_resolved[1]:
             return None
         scope = await asyncio.to_thread(scope_for_turn, messages, ws_resolved[0])
-        return cls(scope) if scope is not None else None
+        return cls(scope, client_wall=client_wall) if scope is not None else None
 
     def resolved(self, ws_resolved: "tuple[Path, bool] | None") -> "tuple[Path, bool] | None":
         """The folder the turn's tools work in: the task folder when the
@@ -124,6 +134,7 @@ class TurnDeliverables:
             left,
             extra_office_paths=tuple(self._changed_office),
             office_out=office_out,
+            client_wall=self.client_wall,
         )
         if office_out:
             self.office_audit = office_out[0]
@@ -142,6 +153,7 @@ class TurnDeliverables:
             None,
             extra_office_paths=tuple(self._changed_office),
             office_out=office_out,
+            client_wall=self.client_wall,
         )
         if office_out:
             self.office_audit = office_out[0]
@@ -161,7 +173,11 @@ class TurnDeliverables:
         office_paths = _office_paths_for(self.scope, states, self._changed_office)
         office_report: "OfficeAuditReport | None" = None
         if office_paths:
-            office_report = audit_office_deliverables(office_paths, workspace=self.scope.root)
+            office_report = audit_office_deliverables(
+                office_paths,
+                workspace=self.scope.root,
+                client_wall=self.client_wall,
+            )
             self.office_audit = office_report
         office_bad = office_report is not None and not office_report.ok
         if not bad and not office_bad:
@@ -240,6 +256,7 @@ class TurnDeliverables:
             self.states,
             extra_office_paths=tuple(self._changed_office),
             office_out=office_out,
+            client_wall=self.client_wall,
         )
         if office_out:
             self.office_audit = office_out[0]

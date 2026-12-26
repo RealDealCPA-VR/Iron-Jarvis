@@ -1643,6 +1643,17 @@ def create_app(project_root: str | None = None) -> FastAPI:
 
         _rehydrate_step("reconcile_tool_calls", _reconcile_tool_calls)
 
+        # v1.806.0: Idempotent off-loop check/reload of <home>/custom-tools/
+        # (mtime-cached, fail-safe on malformed user scripts, never blocks boot).
+        def _reload_custom_scripts() -> None:
+            from ..kits.script_tools import reload_custom_script_tools
+
+            reload_custom_script_tools(platform)
+
+        await _rehydrate_step(
+            "custom_script_tools", _reload_custom_scripts, off_loop_s=10.0
+        )
+
         # Next leaps 21-c: which version of Iron Jarvis runs from now (one
         # small row when it is another than the last one noted), so a kept
         # fix is counted from the first start of a version that holds it.

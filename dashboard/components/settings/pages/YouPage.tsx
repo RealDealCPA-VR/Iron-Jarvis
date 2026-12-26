@@ -53,6 +53,7 @@ interface Profile {
   enforce_language: boolean;
   voice_card: string;
   voice_source: string;
+  office_style?: string;
 }
 
 interface ProfilePayload {
@@ -91,6 +92,7 @@ const EMPTY: Profile = {
   enforce_language: true,
   voice_card: "",
   voice_source: "",
+  office_style: "",
 };
 
 function Toggle({
@@ -236,15 +238,16 @@ export default function YouPage() {
 
   useEffect(() => {
     if (loaded.data) {
-      setDraft(loaded.data.profile);
-      setPreview(loaded.data);
+      const normalized: Profile = { ...EMPTY, ...loaded.data.profile, office_style: loaded.data.profile.office_style ?? "" };
+      setDraft(normalized);
+      setPreview({ ...loaded.data, profile: normalized });
     }
   }, [loaded.data]);
 
   const dirty = useMemo(() => {
     if (!preview) return false;
     return (Object.keys(EMPTY) as (keyof Profile)[]).some(
-      (k) => draft[k] !== preview.profile[k],
+      (k) => (draft[k] ?? "") !== (preview.profile[k] ?? ""),
     );
   }, [draft, preview]);
 
@@ -263,8 +266,9 @@ export default function YouPage() {
     setError(null);
     try {
       const res = await put<ProfilePayload>("/profile", { values: draft });
-      setPreview(res);
-      setDraft(res.profile);
+      const normalized: Profile = { ...EMPTY, ...res.profile, office_style: res.profile.office_style ?? "" };
+      setPreview({ ...res, profile: normalized });
+      setDraft(normalized);
       setSaved(true);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -281,8 +285,9 @@ export default function YouPage() {
     setError(null);
     try {
       const res = await post<ProfilePayload>("/profile/accessibility", { mode });
-      setPreview(res);
-      setDraft(res.profile);
+      const normalized: Profile = { ...EMPTY, ...res.profile, office_style: res.profile.office_style ?? "" };
+      setPreview({ ...res, profile: normalized });
+      setDraft(normalized);
       setSaved(true);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -445,6 +450,16 @@ export default function YouPage() {
               placeholder={"No emoji.\nPut the answer first, then the reasoning."}
               value={draft.formatting_rules}
               onChange={(v) => set("formatting_rules", v)}
+            />
+          </div>
+          <div className="mt-4">
+            <TextArea
+              label="Office & deliverable style"
+              hint="Optional. How you prefer spreadsheets, documents, and slide decks formatted (blank adds nothing)."
+              rows={3}
+              placeholder="Executive summary first, currency as $#,##0, blue inputs and black formulas."
+              value={draft.office_style ?? ""}
+              onChange={(v) => set("office_style", v)}
             />
           </div>
         </Card>

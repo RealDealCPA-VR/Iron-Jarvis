@@ -51,8 +51,8 @@ import re
 from typing import Any, Iterable
 
 from .record import (
-    BY_RULE, CLAIMS, FAILED, LINE_HEAD, LINE_NOT_CHECKED, LOOK, NOT_CHECKED, PASSED, REQUIRED_FILE, REVIEW,
-    STEP_CHECK, TESTS, WORKFLOW_STEP, Check, file_name, plain_words, quoted,
+    BY_RULE, CLAIMS, DOC_TEXT, FAILED, FILE_OPENS, LINE_HEAD, LINE_NOT_CHECKED, LOOK, NOT_CHECKED, PASSED,
+    REQUIRED_FILE, REVIEW, SHEET_ERRORS, STEP_CHECK, TESTS, WORKFLOW_STEP, Check, file_name, plain_words, quoted,
 )
 
 log = logging.getLogger(__name__)
@@ -188,6 +188,53 @@ def required_file_checks(states: Iterable[Any]) -> list[Check]:
             out.append(Check(REQUIRED_FILE, result, said, file=str(getattr(s, "rel", "") or "")))
     except Exception:  # noqa: BLE001
         log.debug("the required files could not be recorded", exc_info=True)
+    return out
+
+
+def office_audit_checks(report: Any, *, existing_rows: Iterable[Check] = ()) -> list[Check]:
+    """Turn a deterministic :class:`OfficeAuditReport` into canonical
+    :class:`Check` rows without duplicating rows already written by
+    ``content.check_made_files``.
+
+    Returns ``[]`` whenever *report* is ``None`` or checked zero files, so
+    non-office turns stay strictly byte-identical. Pure and never raises."""
+    out: list[Check] = []
+    try:
+        if report is None or int(getattr(report, "files_checked", 0) or 0) <= 0:
+            return out
+        already_sheet_err_files = {
+            file_name(r.file) for r in (existing_rows or ()) if r.check == SHEET_ERRORS and r.result == FAILED
+        }
+        already_open_files = {
+            file_name(r.file) for r in (existing_rows or ()) if r.check == FILE_OPENS
+        }
+        for fr in getattr(report, "file_reports", None) or ():
+            fname = file_name(getattr(fr, "path", "") or getattr(fr, "abs_path", ""))
+            f_errs = tuple(getattr(fr, "formula_errors", None) or ())
+            s_issues = tuple(getattr(fr, "structural_issues", None) or ())
+            leaks = tuple(getattr(fr, "leak_warnings", None) or ())
+            if f_errs and fname not in already_sheet_err_files:
+                detail = plain_words("; ".join(str(e) for e in f_errs[:3]))
+                if detail:
+                    out.append(Check(SHEET_ERRORS, FAILED, detail, file=fname))
+            for issue in s_issues[:3]:
+                detail = plain_words(str(issue))
+                if detail:
+                    out.append(Check(DOC_TEXT, LOOK, detail, file=fname))
+            for warn in leaks[:3]:
+                detail = plain_words(str(warn))
+                if detail:
+                    out.append(Check(DOC_TEXT, LOOK, detail, file=fname))
+            if not f_errs and not s_issues and not leaks and fname and fname not in already_open_files:
+                formulas = int(getattr(fr, "formulas_checked", 0) or 0)
+                said = (
+                    f"it opened cleanly ({formulas} formula{'s' if formulas != 1 else ''} checked)"
+                    if formulas > 0
+                    else "it opened cleanly"
+                )
+                out.append(Check(FILE_OPENS, PASSED, said, file=fname))
+    except Exception:  # noqa: BLE001
+        log.debug("the Office audit report could not be recorded", exc_info=True)
     return out
 
 

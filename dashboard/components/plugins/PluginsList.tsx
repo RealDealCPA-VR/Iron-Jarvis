@@ -62,6 +62,7 @@ import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
 import { PopularPlugins, type PopularPluginItem } from "@/components/plugins/PopularPlugins";
 import { PluginAddBox } from "@/components/plugins/PluginAddBox";
+import { PluginsExtras } from "@/components/plugins/PluginsExtras";
 import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
@@ -1019,6 +1020,7 @@ export function PluginsList() {
           </div>
         )}
       </details>
+      <PluginsExtras />
       {openScreen && (
         <PluginScreenFrame screen={openScreen} onClose={() => setOpenScreen(null)} />
       )}

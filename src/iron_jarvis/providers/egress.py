@@ -815,10 +815,11 @@ def reaches_outside(tool: Any, registry: Any = None) -> bool:
             return True
         from ..comm.tools import NotifyTool
         from ..computeruse.tools import BrowseTool, WebActionTool
+        from ..kits.script_tools import ScriptTool
         from ..mcp.tools import MCPRemoteTool
         from ..tools.dynamic import CommandTool
 
-        if isinstance(tool, (NotifyTool, BrowseTool, WebActionTool, MCPRemoteTool, CommandTool)):
+        if isinstance(tool, (NotifyTool, BrowseTool, WebActionTool, MCPRemoteTool, CommandTool, ScriptTool)):
             return True
         if registry is not None:
             try:

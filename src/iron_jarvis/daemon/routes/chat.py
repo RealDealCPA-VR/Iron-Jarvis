@@ -5521,7 +5521,10 @@ async def chat_stream(
         # rather than a grounding claim tools cannot back.
         _ws_resolved = await _prep_group.take("workspace")
         if _harness is None and not text_only_pick:
-            _deliv = await _chat_turn.TurnDeliverables.start(body.messages, _ws_resolved)
+            _deliv_wall = await _chat_turn.deliverables_client_wall(d.platform, body)
+            _deliv = await _chat_turn.TurnDeliverables.start(
+                body.messages, _ws_resolved, client_wall=_deliv_wall,
+            )
             if _deliv is not None:
                 _ws_resolved = _deliv.resolved(_ws_resolved)
         _prompt.folder(_workspace_grounding_block(body.workspace_dir, _ws_resolved))
@@ -6436,7 +6439,14 @@ async def chat_stream(
             return
         _swarm_closed = True
         if _swarm is not None or _swarm_tok is not None or _swarm_actor_tok is not None:
-            await _swarm_rt.close_turn_swarm(_swarm_reg_key, _swarm, _swarm_tok, _swarm_actor_tok)
+            await _swarm_rt.close_turn_swarm(
+                _swarm_reg_key,
+                _swarm,
+                _swarm_tok,
+                _swarm_actor_tok,
+                platform=d.platform,
+                local_only=bool(_egress.current_scope().on),
+            )
 
     if (
         _harness is not None
@@ -6462,6 +6472,7 @@ async def chat_stream(
             local_only=bool(_egress.current_scope().on),
             stream_lane=True,
             emit=_helper_emit,
+            title=_chat_turn._last_user_text(getattr(body, "messages", None) or [])[:120],
         )
 
     # THE WEBSITE RISK DOOR (v1.449.0, G54). A browser or computer-use action
@@ -10144,6 +10155,9 @@ async def chat_stream(
         # chat_turn), drawn from the disk and the turn's own steps.
         if _deliv is not None and not escalate:
             reply += await _deliv.final()
+            _chat_turn.schedule_office_walkaway_notice(
+                d.platform, body, _deliv, local_only=bool(_egress.current_scope().on),
+            )
         # v1.495.0: the check-again loop's line (lock-step: chat_turn).
         if _until is not None and not escalate:
             reply += _until.verdict()
@@ -10368,6 +10382,9 @@ async def chat_stream(
             done_frame["checked"] = _checked
             if _second.get("double_check"):
                 done_frame["double_check"] = _second["double_check"]
+        _office_audit_rec = _chat_turn.office_audit_receipt(_deliv)
+        if _office_audit_rec is not None:
+            done_frame["office_audit"] = _office_audit_rec
         # P0-8: wait for the turn's usage row BEFORE yielding `done` so clients
         # reading usage immediately on `done` see this turn's numbers (the
         # `finally` below remains the fallback for errors, stops and disconnects).

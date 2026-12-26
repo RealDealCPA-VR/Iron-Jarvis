@@ -849,6 +849,11 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Let every tool from your connected apps and extensions run without asking you first. "
       "Not recommended.",
       tier="ask-floor", restart=True, put=False, aliases=("mcp auto approve",)),
+    S("mcp_passthrough_to_harnesses", "Share enabled extensions with Build › Code tools", "permissions", "bool",
+      "Pass your enabled, project-scoped extensions to coding tools started in Build › Code "
+      "(without copying saved keys or breaching Local only). Off by default.",
+      tier="ask", floor_when=(True,), advanced=True,
+      aliases=("share extensions with build code", "mcp passthrough")),
     # -------------------------------------------------------------- automation
     S("max_agent_steps", "Max steps per run", "automation", "number",
       "Safety ceiling on how many steps one agent run may take on a pay-per-use model. Runs "
