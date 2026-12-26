@@ -247,6 +247,22 @@ def entry_line(platform: Any, entry: _index.Capability) -> tuple[str, dict[str, 
     if entry.kind == "page":
         row.update(href=entry.href)
         return f"Needs a page ({entry.title}, {entry.href}): {entry.line}", row
+    if entry.kind == _index.KIND_CUSTOM_SCRIPT:
+        mode = _mode(platform, entry.tool)
+        row.update(tool=entry.tool, mode=mode, changes=entry.changes, permission_key=entry.id)
+        if mode == "deny":
+            how = "The user has set it to Never run."
+        else:
+            from . import join as _join
+
+            explicit_mode = _join.explicit_permission_mode(
+                getattr(platform, "permissions", None), platform, entry.id
+            )
+            if not entry.changes and explicit_mode != "ask":
+                how = "It only reads on this PC."
+            else:
+                how = ASKS_LINE
+        return f"Custom script tool \"{entry.title}\" (tool {entry.tool}): {how}", row
     if entry.kind == _index.KIND_EXTENSION_TOOL:
         # Next leaps 20-b: a connected extension's tool. Its description is
         # searched, never quoted: the line is its name and Iron Jarvis's own

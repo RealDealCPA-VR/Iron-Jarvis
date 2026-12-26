@@ -1010,6 +1010,17 @@ class Config(BaseModel):
     #: DESKTOP SHELL from config.toml at the answer's end
     #: (desktop/main.js ``readQuickAskNotice``); the daemon never acts on it.
     quick_ask_notice: bool = False
+    #: v1.807.0: walk-away phone summaries for finished Swarm runs and audited
+    #: Office files (``comm/notifier.notify_walkaway_event`` +
+    #: ``dashboard/components/settings/BellNotices.tsx``).
+    walkaway_notices: bool = True
+    #: When True, finished Local only work sends only a generic bare ping with
+    #: zero title, file names, or details. Off by default.
+    walkaway_local_ping: bool = False
+    #: Local quiet hours window pausing walk-away phone summaries.
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
     #: Next leaps 03-a (build-out plan R3.1, idea 03; D-03.1 on from the
     #: start): SUGGESTIONS ABOUT YOUR WORK (``motivation/notices``). Every 4
     #: hours, with no model, Iron Jarvis looks at its own record (open items
@@ -1811,6 +1822,16 @@ class Config(BaseModel):
         from ..harness.night_window import clean_time
 
         default = "23:00" if info.field_name == "night_window_start" else "07:00"
+        return clean_time(v) or default
+
+    @field_validator("quiet_hours_start", "quiet_hours_end", mode="before")
+    @classmethod
+    def _clean_quiet_hours_time(cls, v: Any, info: Any) -> str:
+        # v1.807.0: TOLERANT like _clean_night_time — a hand-edited config.toml
+        # never stops a boot; the settings writer refuses invalid times first.
+        from ..harness.night_window import clean_time
+
+        default = "22:00" if info.field_name == "quiet_hours_start" else "07:00"
         return clean_time(v) or default
 
     @field_validator("update_channel", mode="before")

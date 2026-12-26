@@ -721,6 +721,17 @@ def _reads(tool: Any, name: str) -> bool:
     return name in _index.READS_ONLY or rev in (Reversibility.READONLY, Reversibility.READONLY.value)
 
 
+def explicit_permission_mode(perms: Any, platform: Any, pkey: str) -> str:
+    """Explicitly configured permission mode for *pkey* (``""`` if unset)."""
+    base = getattr(perms, "_base", None)
+    if isinstance(base, dict) and pkey in base:
+        return str(base[pkey] or "").strip().lower()
+    cfg_perms = getattr(getattr(platform, "config", None), "permissions", None)
+    if isinstance(cfg_perms, dict) and pkey in cfg_perms:
+        return str(cfg_perms[pkey] or "").strip().lower()
+    return ""
+
+
 def asks_when_found(registry: Any, name: str, platform: Any = None) -> bool:
     """Would a lookup bring *name* as ASK FIRST (it changes something, or
     reaches outside this PC)? What the lookup's own answer line says, so the
@@ -732,6 +743,8 @@ def asks_when_found(registry: Any, name: str, platform: Any = None) -> bool:
         tool = registry.get(name)
         if tool is None:
             return True
+        if _index.is_custom_script_tool(tool):
+            return not _index.custom_script_is_readonly(tool)
         if not _reads(tool, name):
             return True
         from ..providers import egress
@@ -955,6 +968,9 @@ def _wanted(rows: list[dict[str, Any]]) -> list[str]:
             # that removes it too (the calendar link: app_disconnect).
             if row.get("remover"):
                 names.append(str(row["remover"]))
+        elif kind == _index.KIND_CUSTOM_SCRIPT:
+            # v1.807.0 (P0-4): drop-in custom script tool (`custom_script:*`).
+            names = [str(row.get("tool") or "")]
         elif kind == _index.KIND_EXTENSION_TOOL:
             # Next leaps 20-b: a connected extension's tool, in its place in
             # the lookup's order (``extensions.join_one`` decides how).
@@ -1175,7 +1191,8 @@ def join_found(
                     taken += 1
                     continue
                 tool = registry.get(name)
-                if tool is None or name not in can:
+                is_custom_script = tool is not None and _index.is_custom_script_tool(tool)
+                if tool is None or (name not in can and not is_custom_script):
                     if tool is not None:
                         skipped[name] = WHY_NEVER
                     else:
@@ -1194,10 +1211,14 @@ def join_found(
                     skipped[name] = WHY_HELD
                     continue
                 # The permission engine authorizes a grouped tool on its KEY.
+                # Each custom_script:<tool_id> has its own unique key, not a shared group key.
                 group_ready = pkey != name and (
-                    step_lookup and turn_rule != "ask"
-                    and ready_by_words(registry, name, d.platform)
-                    and str(getattr(perms.mode_for(pkey), "value", "ask") or "ask") == "allow"
+                    is_custom_script
+                    or (
+                        step_lookup and turn_rule != "ask"
+                        and ready_by_words(registry, name, d.platform)
+                        and str(getattr(perms.mode_for(pkey), "value", "ask") or "ask") == "allow"
+                    )
                 )
                 if pkey != name and not group_ready:
                     # A permission shared with other tools: granting or
@@ -1209,7 +1230,10 @@ def join_found(
                     # grant it, by name AND key; never asked for.
                     skipped[name] = WHY_SHARED
                     continue
-                if local_only and name in internet:
+                if local_only and (
+                    name in internet
+                    or (is_custom_script and bool(getattr(tool, "reach_hosts", ()) or ()))
+                ):
                     skipped[name] = WHY_LOCAL
                     continue
                 victim = ""
@@ -1226,7 +1250,13 @@ def join_found(
                 # Release 4 (one rule for one tool): what the user's own words
                 # would bring ready to use comes ready to use from the step.
                 words_ready = step_lookup and must_ask and ready_by_words(registry, name, d.platform)
-                if (not must_ask or words_ready) and mode == "allow" and turn_rule != "ask":
+                custom_readonly_ready = (
+                    is_custom_script
+                    and not must_ask
+                    and explicit_permission_mode(perms, d.platform, pkey) != "ask"
+                    and turn_rule != "ask"
+                )
+                if custom_readonly_ready or ((not must_ask or words_ready) and mode == "allow" and turn_rule != "ask"):
                     # Rule 2: a reader that stays on this PC joins and runs,
                     # like the readers chat already brings.
                     if victim:
@@ -1239,9 +1269,10 @@ def join_found(
                     overrides[name] = "allow"
                     armed_grant.add(name)
                     if pkey != name:
-                        # Only a step's pick the words would bring ready
-                        # reaches here with a shared key (above): keyed by
-                        # both, as the lanes key a word-armed grouped tool.
+                        # Only a step's pick the words would bring ready (or a
+                        # pure read+readonly custom script with its own key)
+                        # reaches here: keyed by both, as the lanes key a
+                        # word-armed grouped tool.
                         overrides[pkey] = "allow"
                         armed_grant.add(pkey)
                 else:
@@ -1260,15 +1291,21 @@ def join_found(
                         if gave_way is not None:
                             gave_way.append(victim)
                     overrides[name] = "ask"
+                    if is_custom_script and pkey != name:
+                        overrides[pkey] = "ask"
                     asks_list.append(name)
-                    if name in granted:
+                    if name in granted or (is_custom_script and pkey in granted):
                         # The user already said "Allow for this chat" to THIS
                         # tool on a card: their answer stands (v1.312.0: a
                         # grant applies to a tool the turn armed some other
                         # way). Never for a protected setting.
                         armed_grant.add(name)
+                        if is_custom_script and pkey != name:
+                            armed_grant.add(pkey)
                     else:
                         armed_grant.discard(name)
+                        if is_custom_script and pkey != name:
+                            armed_grant.discard(pkey)
                         found_asks.add(name)
                         asks.append(name)
                 joined.append(name)

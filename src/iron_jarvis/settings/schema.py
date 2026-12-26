@@ -319,6 +319,24 @@ def _profile_voice_source_text(value: Any) -> None:
         raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
 
 
+def _profile_office_style_text(value: Any) -> None:
+    """Cap and promptguard-scan ``profile.office_style`` (reaches Office prompts)."""
+    from ..profile.store import _LIMITS
+
+    text = str(value or "")
+    cap = _LIMITS["office_style"]
+    if len(text) > cap:
+        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
+    if text.strip():
+        from ..core.promptguard import scan_context
+
+        if scan_context(text, source="office style", cap=None).blocked:
+            raise ValueError(
+                "read like an instruction planted for the assistant, so they were not saved; "
+                "write them in your own words"
+            )
+
+
 def _language_options() -> tuple[tuple[str, str], ...]:
     """The answer languages the profile knows (``profile.language.LANGUAGES``),
     with "any" first — the value "" (no constraint, today's behaviour)."""
@@ -1250,6 +1268,12 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="allow", store="profile", attr="voice_source", section="Profile",
       check=_profile_voice_source_text,
       aliases=("voice source", "writing voice source")),
+    S("profile.office_style", "Office deliverable style", "memory", "string",
+      "Your standing preferences for spreadsheets, Word documents, slides and PDFs "
+      "(fonts, colours, number formats, headers, currency and layout conventions).",
+      tier="allow", store="profile", attr="office_style", section="Profile",
+      check=_profile_office_style_text,
+      aliases=("office style", "spreadsheet formatting", "deliverable")),
     S("profile_share_claude_code", "Share my profile with Claude Code", "memory", "bool",
       "Write your profile into Claude Code's own instructions file on this PC.",
       tier="ask", put=False, section="Share with Build"),
@@ -1426,6 +1450,29 @@ SETTINGS: tuple[SettingDef, ...] = (
       tier="allow", section="Notifications",
       aliases=("quick answer notice", "quick ask notice", "tell me when quick ask is done",
                "flash the taskbar when a quick answer is ready", "stop telling me about quick answers")),
+    # v1.807.0: walk-away phone summaries + quiet hours (drawn on BellNotices).
+    S("walkaway_notices", "Tell me on my phone when a Swarm or Office file finishes", "connections", "bool",
+      "Sends a short summary to your phone destinations when a Swarm run or audited Office file finishes. "
+      "Respects Local only and quiet hours below.",
+      tier="allow", section="Notifications",
+      aliases=("walkaway notices", "walk-away notices", "swarm finish notice", "office finish notice")),
+    S("walkaway_local_ping", "Send a bare ping when a Local only task finishes", "connections", "bool",
+      "When on, finished Local only work sends only a generic ping to your phone destinations "
+      "(no title, file names, or details). Off by default so Local only work sends nothing off this PC.",
+      tier="allow", floor_when=(True,), section="Notifications", advanced=True,
+      aliases=("walkaway local ping", "local only finish ping", "generic local ping")),
+    S("quiet_hours_enabled", "Quiet hours", "connections", "bool",
+      "Pause walk-away phone summaries during your local quiet hours window.",
+      tier="allow", section="Notifications",
+      aliases=("quiet hours", "do not disturb hours", "pause phone summaries")),
+    S("quiet_hours_start", "Quiet hours start", "connections", "string",
+      "Local start time for quiet hours (24-hour HH:MM, for example 22:00).",
+      tier="allow", section="Notifications", check=_night_time, placeholder="22:00",
+      aliases=("quiet hours start", "quiet hours from")),
+    S("quiet_hours_end", "Quiet hours end", "connections", "string",
+      "Local end time for quiet hours (24-hour HH:MM, for example 07:00).",
+      tier="allow", section="Notifications", check=_night_time, placeholder="07:00",
+      aliases=("quiet hours end", "quiet hours until")),
     # Next leaps 15-a (master plan R2.7, decision D-15.1): the "From memory"
     # pop-up under a chat reply — by itself and fading (the owner's note), or
     # press-only. Read by the chat page when a reply ends.

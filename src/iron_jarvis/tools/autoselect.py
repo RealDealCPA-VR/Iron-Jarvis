@@ -208,6 +208,13 @@ AUTO_SAFE_TOOLS: frozenset[str] = frozenset(
         # (`tests/test_capability_join_reader_v1487.py`).
         "document_versions",
         "restore_document_version",
+        # v1.807.0 (P0-2): confined zero-network Python data & office script
+        # sandbox (`INPUT_DIR` read-only, `OUTPUT_DIR` workspace-confined, no
+        # network/subprocess/C-extensions, auto-recalculates generated `.xlsx`).
+        # LANDS AS A PAIR with `agents/runtime._WRITE_TIER` and `_CHANGE_TOOLS`
+        # below so read-only agents never gain it and read-only chat turns never
+        # arm it.
+        "run_data_script",
         # Code Lab reuse (v1.97.0): READ-ONLY prior-art lookup — find a script
         # already written for this problem and read its source. Deliberately
         # NOT code_run, which executes saved code and belongs with shell behind
@@ -429,6 +436,9 @@ _CHANGE_TOOLS: frozenset[str] = frozenset({
     "pptx_edit",
     # Idea 34-a: puts an earlier version back over the file itself.
     "restore_document_version",
+    # v1.807.0 (P0-2): writes workspace-confined data/office outputs in
+    # OUTPUT_DIR; imperative-gated in lock-step with `agents/runtime._WRITE_TIER`.
+    "run_data_script",
     # v1.196.0 round 5. `redact_pii` writes a NEW `.redacted` file and is a
     # `_WRITE_TIER` member on the agent side, but until this round NOTHING in
     # this module gated it: the redaction rule fires on the bare NOUN "pii", so
@@ -2654,6 +2664,30 @@ _RULES: list[tuple[re.Pattern[str], dict[str, int]]] = [
             re.IGNORECASE,
         ),
         {"excel_query": 5, "excel_profile": 3},
+    ),
+    # --- confined Python data & office script sandbox (v1.807.0, P0-2) ----
+    # `run_data_script` runs pure-Python scripts in a zero-network confined
+    # child process (`INPUT_DIR` read-only, `OUTPUT_DIR` writable) to
+    # transform CSV/JSON/tabular data and build formatted Excel (.xlsx) or
+    # PDF deliverables. Imperative-gated (member of `_CHANGE_TOOLS` and
+    # `agents/runtime._WRITE_TIER`), so read-only questions and reported
+    # speech never arm it and read-only agents never gain it.
+    (
+        re.compile(
+            _imperative()
+            + r"(?:run|execute|use|write)\b[^.!?\n]{0,40}?\b(?:a\s+)?"
+            r"(?:python\s+)?data\s+script\b"
+            r"|" + _imperative()
+            + r"(?:analy[sz]e|transform|clean|parse|aggregate|pivot|process|"
+            r"crunch|build|generate|create|export)\b[^.!?\n]{0,50}?"
+            r"\b(?:csv|tsv|datasets?|data\s+(?:files?|tables?|sets?)|"
+            r"formatted\s+(?:excel|xlsx|workbooks?|spreadsheets?|pdfs?))\b"
+            r"|" + _imperative()
+            + r"(?:run|write|use)\b[^.!?\n]{0,30}?\bpython\b[^.!?\n]{0,50}?"
+            r"\b(?:csv|tsv|json|excel|xlsx|spreadsheets?|workbooks?|pdfs?|data|tables?)\b",
+            re.IGNORECASE,
+        ),
+        {"run_data_script": 8},
     ),
     # --- PII redaction ----------------------------------------------------
     # SPLIT IN TWO IN v1.196.0 round 5, and this was a hole nothing had ever

@@ -29,8 +29,10 @@ console = Console()
 # v1.363.0: the harness benchmark (`ironjarvis bench-harness run|report`). Its
 # module is light at import; the benchmark itself loads inside the commands.
 from ..harness_bench.cli import bench_app  # noqa: E402
+from . import cli_ext  # noqa: E402
 
 app.add_typer(bench_app, name="bench-harness")
+cli_ext.register_ext_commands(app)
 
 
 def _agent_type(name: str) -> AgentType:

@@ -166,10 +166,6 @@ _OFF_ROSTER_BY_DESIGN = {
     # an agent run at the runtime seam; a custom agent can list it by name.
     # No built-in roster carries it.
     "tool_script",
-    # DATA & OFFICE SANDBOX (v1.806.0): zero-network confined Python data
-    # script runner registered platform-wide for Office/data kits, capability
-    # lookup, and explicit opt-in without inflating every standing agent roster.
-    "run_data_script",
     # Leap 06-a: "rehearse it" is the USER's request about one of their rules
     # or schedules, armed by both chat lanes from their words
     # (settings/records._REHEARSE_WORDS); an agent run has no use for it, and

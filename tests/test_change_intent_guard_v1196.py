@@ -888,6 +888,8 @@ def test_every_gated_mutator_is_actually_gated(platform):
         "pdf_form_fill": "fill in the w-9 form",
         # Idea 34-a: puts a kept version back over the document itself.
         "restore_document_version": "put back version 1 of the report",
+        # v1.807.0 (P0-2): confined data/office script runner writes outputs.
+        "run_data_script": "run a data script on sales.csv",
     }
     assert set(reaching) == set(_CHANGE_TOOLS), (
         f"_CHANGE_TOOLS changed; add a reaching sentence for "

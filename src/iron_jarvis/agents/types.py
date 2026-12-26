@@ -150,6 +150,9 @@ _DOCUMENT_TOOLS = [
     # (tests/test_agent_too_small_v14210.py).
     # Idea 34-a: the versions the canvas keeps, listed and put back.
     "document_versions", "restore_document_version",
+    # v1.807.0 (P0-2): confined zero-network Python data & office script sandbox
+    # for CSV/JSON/tabular transforms and formatted .xlsx/.pdf deliverables.
+    "run_data_script",
 ]
 # Self-correction: record preferences learned mid-task; recall past lessons.
 _LEARNING_TOOLS = ["remember_preference", "recall_lessons"]

@@ -230,7 +230,7 @@ def _listed(entry: Any, can: frozenset) -> bool:
     their own after this list (:func:`extension_catalog`), never here."""
     if entry.kind == "tool":
         return (entry.tool or entry.id) in can
-    if entry.kind in (_index.KIND_EXTENSION_TOOL, _index.KIND_DIRECTORY):
+    if entry.kind in (_index.KIND_CUSTOM_SCRIPT, _index.KIND_EXTENSION_TOOL, _index.KIND_DIRECTORY):
         return False
     return True
 

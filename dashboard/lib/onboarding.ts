@@ -161,12 +161,15 @@ export type HealthRow = ProviderHealth & {
   label?: string;
 };
 
-/** v1.358.0 (lane 8D): the press names of the two model servers people run on
- *  their own PC, in the daemon's words (local_servers_seen.SERVERS labels).
- *  A press posts the KEY; the daemon saves the address and chooses it. */
+/** v1.358.0 (lane 8D) + v1.807.0: the press names of the four local model
+ *  servers people run on their own PC, in the daemon's words
+ *  (local_servers_seen.SERVERS labels). A press posts the KEY; the daemon
+ *  saves the address and chooses it. */
 export const LOCAL_SERVER_PRESS_LABELS: Readonly<Record<string, string>> = {
   lmstudio: "LM Studio (on this PC)",
   llamacpp: "llama.cpp (on this PC)",
+  vllm: "vLLM (on this PC)",
+  omlx: "MLX / oMLX (on this PC)",
 };
 
 /** v1.358.0 (lane 8D): the presses `POST /onboarding/use-model` takes for
@@ -237,9 +240,11 @@ const FRIENDLY: Record<string, string> = {
   openrouter: "OpenRouter",
   ollama: "Ollama",
   custom: "your model server",
-  // v1.358.0 (lane 8D): the one-press names of the two local model servers.
+  // v1.358.0 (lane 8D) + v1.807.0: the one-press names of the four local model servers.
   lmstudio: "LM Studio",
   llamacpp: "llama.cpp",
+  vllm: "vLLM",
+  omlx: "MLX / oMLX",
 };
 
 /** A plain name for a provider id ("claude-cli" → "Claude Code"). */
@@ -608,9 +613,11 @@ const WHERE: Record<string, string> = {
   "grok-cli": "goes to xAI",
   openrouter: "goes to OpenRouter",
   ollama: "stays on this PC",
-  // v1.358.0 (lane 8D): found on THIS PC's own address (localhost).
+  // v1.358.0 (lane 8D) + v1.807.0: found on THIS PC's own address (localhost).
   lmstudio: "stays on this PC",
   llamacpp: "stays on this PC",
+  vllm: "stays on this PC",
+  omlx: "stays on this PC",
 };
 
 /** Rank: a key the user pasted, then a model served through a signed-in CLI,

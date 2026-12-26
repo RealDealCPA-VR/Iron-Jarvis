@@ -1928,6 +1928,11 @@ def test_every_list_of_providers_is_a_named_pick_or_asks_the_rule():
         # servers for inspection and explicit sync (already skips peer nodes
         # and non-private hosts); never picks a model automatically.
         ("hosted/pi_config.py", "_iter_local_candidates"),
+        # v1.807.0: local server auto-detection and one-press connect inspect
+        # existing local fleet nodes (source == "user") to avoid duplicates and
+        # pick a free local node id; never picks a model automatically.
+        ("daemon/routes/connections.py", "register.local_server_connect"),
+        ("providers/local_servers_seen.py", "fleet_node_for"),
     }
     classified = asks | through | named | shows
     found: dict[tuple[str, str], str] = {}

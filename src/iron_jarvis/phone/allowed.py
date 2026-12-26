@@ -169,6 +169,8 @@ REFUSED: tuple[Refusal, ...] = (
        "Webhooks are added on your PC. Open this on your PC: Webhooks.", "/webhooks"),
     _r("destinations", {"DELETE"}, r"^/webhooks/\{slug\}$",
        "Webhooks are removed on your PC. Open this on your PC: Webhooks.", "/webhooks"),
+    _r("destinations", {"POST"}, r"^/webhooks/\{slug\}/test$",
+       "Webhooks are tested on your PC. Open this on your PC: Webhooks.", "/webhooks"),
     _r("other_doors", {"POST"}, r"^/webhooks/\{slug\}$",
        "That door is for another computer or service, not for your phone.", "/settings"),
     _r("secrets", {"POST"}, r"^/connections/endpoints/models$", _SECRETS, _CONNECTIONS),

@@ -423,10 +423,15 @@ def test_the_local_server_presets_list_through_the_existing_fetch():
     assert found == {
         "lmstudio": "http://localhost:1234/v1",
         "llamacpp": "http://localhost:8080/v1",
+        "vllm": "http://localhost:8000/v1",
+        "omlx": "http://localhost:8000/v1",
     }
     assert _model_list_urls(found["lmstudio"])[0] == "http://localhost:1234/v1/models"
     assert _model_list_urls(found["llamacpp"])[0] == "http://localhost:8080/v1/models"
+    assert _model_list_urls(found["vllm"])[0] == "http://localhost:8000/v1/models"
+    assert _model_list_urls(found["omlx"])[0] == "http://localhost:8000/v1/models"
     assert 'label: "LM Studio on this PC"' in presets and 'label: "llama.cpp"' in presets
+    assert 'label: "vLLM"' in presets and 'label: "MLX / oMLX"' in presets
 
 
 # --------------------------------------------------------------------------- #

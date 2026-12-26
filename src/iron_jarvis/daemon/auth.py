@@ -22,6 +22,7 @@ it publicly.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import inspect
 import ipaddress
@@ -51,6 +52,18 @@ _LOOPBACK_HOSTS = frozenset(
 )
 
 
+_LIVE_PRIVATE_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+_TS_DNS_HOST_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.ts\.net$"
+)
+
+
 def _host_label(host: str) -> str:
     """Host header without the port: '127.0.0.1:8787' -> '127.0.0.1'."""
     h = (host or "").strip()
@@ -59,14 +72,79 @@ def _host_label(host: str) -> str:
     return h.split(":", 1)[0]
 
 
-def _host_ok(host: str) -> bool:
+def _plausible_live_host(candidate: str, *, allow_ts_dns: bool) -> bool:
+    """O(1) pre-filter before consulting live NIC / Tailscale addresses.
+
+    Only private RFC1918 IPv4, Tailscale IPv4 CGNAT (100.64/10), Tailscale
+    IPv6 ULA (fd7a:115c:a1e0::/48), or (for Host headers only) a syntactically
+    valid ``*.ts.net`` MagicDNS name can ever match ``live_lan_and_tailscale_hosts()``.
+    Public IPs and arbitrary hostnames are rejected immediately without touching
+    psutil or the Tailscale CLI.
+    """
+    plain = _plain_address(candidate).rstrip(".")
+    if not plain:
+        return False
+    try:
+        ip = ipaddress.ip_address(plain)
+    except ValueError:
+        return bool(allow_ts_dns and _TS_DNS_HOST_RX.match(plain))
+    if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    return any(ip.version == net.version and ip in net for net in _LIVE_PRIVATE_NETWORKS)
+
+
+def _live_host_allowed(candidate: str, *, allow_ts_dns: bool) -> bool:
+    """Resolve active private LAN + Tailscale hosts when ``IRONJARVIS_LAN_ACCESS=1``.
+
+    Consults ``peers.store.live_lan_and_tailscale_hosts`` (short-TTL cached)
+    and refreshes ONCE on miss so DHCP/Wi-Fi IP changes, late Tailscale
+    startup, and verified ``*.ts.net`` MagicDNS names work without restarting
+    the daemon. BLOCKING on cache miss/refresh; fail-closed on any error.
+    """
+    if not _lan_opened():
+        return False
+    if not _plausible_live_host(candidate, allow_ts_dns=allow_ts_dns):
+        return False
+    plain = _plain_address(candidate).rstrip(".")
+    try:
+        from ..peers.store import live_lan_and_tailscale_hosts
+    except Exception:  # noqa: BLE001 — fail closed if peers store cannot load
+        return False
+    for force in (False, True):
+        try:
+            hosts = live_lan_and_tailscale_hosts(force_refresh=force)
+        except Exception:  # noqa: BLE001
+            return False
+        for entry in hosts:
+            normalized = _plain_address(entry).rstrip(".")
+            if not allow_ts_dns:
+                try:
+                    ipaddress.ip_address(normalized)
+                except ValueError:
+                    continue
+            if normalized == plain:
+                return True
+    return False
+
+
+def _host_ok_static(host: str) -> bool:
     label = _host_label(host).lower()
     if label in _LOOPBACK_HOSTS:
         return True
     allow = (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").strip()
     if not allow:  # default: loopback only (local daily driver)
         return False
-    return label in {a.strip().lower() for a in allow.split(",") if a.strip()}
+    plain = _plain_address(label).rstrip(".")
+    entries = {a.strip().lower() for a in allow.split(",") if a.strip()}
+    if label in entries:
+        return True
+    return plain in {_plain_address(a).rstrip(".") for a in entries}
+
+
+def _host_ok(host: str) -> bool:
+    if _host_ok_static(host):
+        return True
+    return _live_host_allowed(_host_label(host), allow_ts_dns=True)
 
 
 def _plain_address(text: str) -> str:
@@ -82,38 +160,57 @@ def _plain_address(text: str) -> str:
     return str(mapped or ip)
 
 
+def _arrived_ok_static(scope) -> tuple[bool, str]:
+    """Fast-path check for ``_arrived_ok``.
+
+    Returns ``(True, "")`` when allowed statically, ``(False, "")`` when
+    definitely rejected (unreadable or non-IP), or ``(False, plain_ip)`` when
+    ``plain_ip`` missed the static allowlist and may be checked against live
+    LAN/Tailscale interfaces.
+    """
+    if not _lan_opened():
+        return True, ""
+    try:
+        server = scope.get("server")
+        local = str(server[0] or "") if server else ""
+    except Exception:  # noqa: BLE001 — unreadable: fail closed
+        return False, ""
+    plain = _plain_address(local)
+    if not plain:
+        return False, ""
+    if plain == "testserver":
+        return True, ""
+    try:
+        if ipaddress.ip_address(plain).is_loopback:
+            return True, ""
+    except ValueError:
+        return False, ""  # not an IP: no socket of ours has that local address
+    allow = (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").strip()
+    if plain in {_plain_address(a) for a in allow.split(",") if a.strip()}:
+        return True, ""
+    return False, plain
+
+
 def _arrived_ok(scope) -> bool:
-    """Second review F10: did this request ARRIVE on an address this daemon
-    serves? Asked only when the desktop opened the network on purpose
+    """Second review F10 + P0-11: did this request ARRIVE on an address this
+    daemon serves? Asked only when the desktop opened the network on purpose
     (``IRONJARVIS_LAN_ACCESS=1``: listening on ``0.0.0.0`` with this PC's
     private addresses in ``IRONJARVIS_HOST_ALLOWLIST``, ``desktop/main.js``
     ``daemonNetwork``). The Host header is the caller's to write; the local
     address (ASGI ``scope["server"]``) is the socket's, so a computer on
     another network the PC joined later cannot reach it by naming an allowed
-    host. Loopback and the allowlist's addresses pass; a missing or
-    unreadable local address fails closed. With the network not opened the
-    answer is always True: the loopback-only default is unchanged.
-    ``testserver`` is Starlette's TestClient (the ``_LOOPBACK_HOSTS`` rule:
-    a real socket's local address is always an IP)."""
-    if not _lan_opened():
+    host. Loopback, the static allowlist, and active private/Tailscale NICs
+    (``live_lan_and_tailscale_hosts``, refreshed once on miss) pass; public
+    IPs, missing or unreadable local addresses fail closed. With the network
+    not opened the answer is always True: the loopback-only default is
+    unchanged. ``testserver`` is Starlette's TestClient (the ``_LOOPBACK_HOSTS``
+    rule: a real socket's local address is always an IP)."""
+    ok, plain = _arrived_ok_static(scope)
+    if ok:
         return True
-    try:
-        server = scope.get("server")
-        local = str(server[0] or "") if server else ""
-    except Exception:  # noqa: BLE001 — unreadable: fail closed
-        return False
-    plain = _plain_address(local)
     if not plain:
         return False
-    if plain == "testserver":
-        return True
-    try:
-        if ipaddress.ip_address(plain).is_loopback:
-            return True
-    except ValueError:
-        return False  # not an IP: no socket of ours has that local address
-    allow = (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").strip()
-    return plain in {_plain_address(a) for a in allow.split(",") if a.strip()}
+    return _live_host_allowed(plain, allow_ts_dns=False)
 
 
 def _origin_ok(origin: str) -> bool:
@@ -277,9 +374,24 @@ class HostOriginGuardMiddleware:
                 k.decode("latin-1").lower(): v.decode("latin-1")
                 for k, v in (scope.get("headers") or [])
             }
-            if not _host_ok(headers.get("host", "")):
+            host_hdr = headers.get("host", "")
+            host_allowed = _host_ok_static(host_hdr)
+            if not host_allowed and _lan_opened():
+                label = _host_label(host_hdr)
+                if _plausible_live_host(label, allow_ts_dns=True):
+                    host_allowed = await asyncio.to_thread(
+                        _live_host_allowed, label, allow_ts_dns=True
+                    )
+            if not host_allowed:
                 return await self._reject(scope, receive, send, "host not allowed")
-            if not _arrived_ok(scope):
+            arrived_allowed, arrived_plain = _arrived_ok_static(scope)
+            if not arrived_allowed and arrived_plain and _plausible_live_host(
+                arrived_plain, allow_ts_dns=False
+            ):
+                arrived_allowed = await asyncio.to_thread(
+                    _live_host_allowed, arrived_plain, allow_ts_dns=False
+                )
+            if not arrived_allowed:
                 return await self._reject(scope, receive, send, "address not allowed")
             origin = headers.get("origin", "")
             # The extension exception is checked ONLY after `_origin_ok` has
@@ -599,6 +711,10 @@ def _exempt_for(request: Request) -> bool:
     # DELETE of a remote that happens to be named "inbound" stays guarded.
     if _is_remote_inbound(path) and request.method != "POST":
         return False
+    # Exact single-segment inbound webhooks are POST-only; DELETE /webhooks/<slug>
+    # and any management routes remain guarded by the install bearer token.
+    if _is_inbound_webhook(path) and request.method != "POST":
+        return False
     if path in _LOCAL_ONLY_EXEMPT and _lan_opened() and not _peer_is_this_computer(request):
         return False
     return True
@@ -806,6 +922,19 @@ def _is_remote_inbound(path: str) -> bool:
     )
 
 
+def _is_inbound_webhook(path: str) -> bool:
+    """Exact single-segment ``/webhooks/<slug>`` (strictly rejects ``/webhooks``,
+    ``/webhooks/``, ``/webhooks/<slug>/test``, and traversal segments)."""
+    parts = str(path or "").split("/")
+    return (
+        len(parts) == 3
+        and parts[0] == ""
+        and parts[1] == "webhooks"
+        and bool(parts[2])
+        and parts[2] not in (".", "..")
+    )
+
+
 def _is_exempt(path: str) -> bool:
     if path in _EXEMPT_EXACT:
         return True
@@ -817,6 +946,16 @@ def _is_exempt(path: str) -> bool:
     # REQUEST SIGNATURE is the auth (verified fail-closed in the handler with
     # the channel's signing secret; no secret configured = 403).
     if path.startswith("/comm/slack/events/"):
+        return True
+    # Inbound webhooks (P0-8): external senders authenticate with HMAC
+    # signatures rather than the install bearer token. Strictly exact
+    # single-segment ``POST /webhooks/<slug>`` (``_exempt_for`` enforces POST);
+    # ``routes/comm_integrations.py:inbound_webhook`` fails closed with
+    # ``401 unsigned_rejected`` whenever ``auth_enabled()`` is True and no
+    # HMAC secret or valid master bearer token is presented. Management routes
+    # (``/webhooks``, ``/webhooks/<slug>/test``, ``DELETE /webhooks/<slug>``)
+    # stay guarded by the install bearer token.
+    if _is_inbound_webhook(path):
         return True
     # A remote agent messaging back (v1.285.0): the remote holds its OWN
     # inbound token, never the install bearer — the handler verifies it

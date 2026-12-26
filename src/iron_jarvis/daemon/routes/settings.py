@@ -214,32 +214,39 @@ def adopt_local_server(d, key: str) -> "tuple[str, str | None]":
     if server is None:
         return "", "I don't know that model server, so nothing changed."
     cfg = d.platform.config
-    slot = lss.slot_state(cfg, server)
+    seen = lss.probe_now((key,)).get(key)
+    if seen is None or not seen.answering:
+        if lss.slot_state(cfg, server) == "taken":
+            return "", (
+                f"Your own model server is already set to {cfg.custom_base_url}, so "
+                f"nothing changed. Add {server.name} on the Connections page instead "
+                f"(Add an endpoint, then {server.name} on this PC)."
+            )
+        return "", (
+            f"{server.name} isn't answering on this PC with a model to use, so "
+            f"nothing changed. Start {server.name}'s server and load a model, then "
+            "press again."
+        )
+    matched_url = seen.effective_base_url
+    slot = lss.slot_state(cfg, server, base_url=matched_url)
     if slot == "taken":
         return "", (
             f"Your own model server is already set to {cfg.custom_base_url}, so "
             f"nothing changed. Add {server.name} on the Connections page instead "
             f"(Add an endpoint, then {server.name} on this PC)."
         )
-    seen = lss.probe_now((key,)).get(key)
-    if seen is None or not seen.answering:
-        return "", (
-            f"{server.name} isn't answering on this PC with a model to use, so "
-            f"nothing changed. Start {server.name}'s server and load a model, then "
-            "press again."
-        )
     saved_model = str(getattr(cfg, "custom_model", "") or "").strip()
     model = saved_model if slot == "saved" and saved_model in seen.models else seen.models[0]
     if slot == "free":
         try:
             config_writer(d).apply(
-                {"custom_base_url": server.base_url, "custom_model": model},
+                {"custom_base_url": matched_url, "custom_model": model},
                 actor="onboarding_press",
             )
         except Exception:  # noqa: BLE001 — the refusal says it plainly
             log.debug("saving the local %s address for the press failed", server.name, exc_info=True)
             return "", f"I couldn't save {server.name}'s address, so nothing changed. Try again."
-        log.info("%s on this PC connected by the user's press: %s", server.name, server.base_url)
+        log.info("%s on this PC connected by the user's press: %s", server.name, matched_url)
     return model, None
 
 

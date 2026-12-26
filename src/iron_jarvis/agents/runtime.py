@@ -1542,6 +1542,10 @@ _WRITE_TIER: frozenset[str] = frozenset(
         "convert_document",
         "image_convert",
         "image_resize",
+        # v1.807.0 (P0-2): confined data/office script runner writes files in
+        # OUTPUT_DIR; paired with `tools/autoselect.AUTO_SAFE_TOOLS` and
+        # `_CHANGE_TOOLS` so read-only REVIEWER/SUPERVISOR agents never gain it.
+        "run_data_script",
     }
 )
 

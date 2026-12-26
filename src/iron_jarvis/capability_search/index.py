@@ -59,6 +59,7 @@ unrelated ``capability`` package holds skill and tool proposals.)
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from dataclasses import dataclass
@@ -119,11 +120,15 @@ SETTING_TOOL = {
 QUERY_CHARS = 300
 MAX_RESULTS = 8
 
+#: v1.807.0 (P0-4): drop-in custom script tools (`<home>/custom-tools/`,
+#: permission key `custom_script:*`), discovered safely with promptguard
+#: scanning and ask-tier defaults unless pure read+readonly.
+KIND_CUSTOM_SCRIPT = "custom_script"
 #: Next leaps 20-b: a connected extension's tool, and a Directory extension
 #: that is not connected. Last on a tie: Iron Jarvis's own entries first.
 KIND_EXTENSION_TOOL = "extension_tool"
 KIND_DIRECTORY = "directory"
-KINDS = ("tool", "setting", "secret", "page", "not_offered", KIND_EXTENSION_TOOL, KIND_DIRECTORY)
+KINDS = ("tool", "setting", "secret", "page", "not_offered", KIND_CUSTOM_SCRIPT, KIND_EXTENSION_TOOL, KIND_DIRECTORY)
 
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = frozenset(
@@ -385,6 +390,102 @@ def _place_entries(_platform: Any = None) -> list[Capability]:
     return out
 
 
+_CUSTOM_SCRIPT_SPLIT = re.compile(r"[_\-\s.:/]+")
+
+
+def is_custom_script_tool(tool: Any) -> bool:
+    """True for a drop-in custom script tool (``custom_script:*`` permission key).
+
+    Deliberately excludes legacy agent-authored ``custom:<name>`` CommandTools.
+    """
+    return str(getattr(tool, "permission_key", "") or "").startswith("custom_script:")
+
+
+def custom_script_is_readonly(tool: Any) -> bool:
+    """True ONLY when a custom script tool is strictly pure read+readonly with
+    no declared network hosts (``reach_hosts``)."""
+    from ..tools.base import Reversibility, RiskClass
+
+    rc = getattr(tool, "risk_class", None)
+    rev = getattr(tool, "reversibility", None)
+    hosts = getattr(tool, "reach_hosts", ()) or ()
+    return (
+        rc in (RiskClass.READ, RiskClass.READ.value)
+        and rev in (Reversibility.READONLY, Reversibility.READONLY.value)
+        and not hosts
+    )
+
+
+def _custom_script_flagged(text: str, source: str) -> bool:
+    """Scan untrusted custom script text with strict promptguard (fail closed)."""
+    if not str(text or "").strip():
+        return False
+    try:
+        from ..core.promptguard import scan_context
+
+        return bool(scan_context(str(text)[:50_000], source=source, cap=None, strict=True).blocked)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _custom_script_entries(platform: Any) -> list[Capability]:
+    """v1.807.0 (P0-4): index drop-in ``custom_script:*`` tools cleanly.
+
+    Names and descriptions are scanned with strict promptguard (a flagged name
+    drops the entry; a flagged description leaves the entry its safe name
+    words only, never quoted). Legacy ``custom:*`` CommandTools remain excluded.
+    """
+    registry = platform.registry
+    out: list[Capability] = []
+    for name in sorted(registry.custom_names()):
+        tool = registry.get(name)
+        if tool is None or not is_custom_script_tool(tool):
+            continue
+        pkey = str(getattr(tool, "permission_key", "") or "")
+        tool_id = pkey.split(":", 1)[1] if ":" in pkey else name
+        title = " ".join(p for p in _CUSTOM_SCRIPT_SPLIT.split(str(name or "")) if p)[:120] or name
+        if _custom_script_flagged(f"{name} {tool_id}", "a custom script tool name") or _custom_script_flagged(
+            title, "a custom script tool name"
+        ):
+            continue
+        desc = _one_line(getattr(tool, "description", ""), 700)
+        if desc and _custom_script_flagged(desc, "a custom script tool description"):
+            desc = ""
+        id_words = " ".join(p for p in _CUSTOM_SCRIPT_SPLIT.split(tool_id) if p)[:120]
+        reads_only = custom_script_is_readonly(tool)
+        out.append(
+            Capability(
+                kind=KIND_CUSTOM_SCRIPT,
+                id=pkey,
+                title=title,
+                tool=name,
+                changes=not reads_only,
+                text=f"{title} {id_words} custom script tool {desc}".strip(),
+            )
+        )
+    return out
+
+
+def _custom_script_signature(registry: Any) -> str:
+    """Digest of registered ``custom_script:*`` metadata for cache invalidation."""
+    digest = hashlib.sha256()
+    for name in sorted(registry.custom_names()):
+        tool = registry.get(name)
+        if tool is None or not is_custom_script_tool(tool):
+            continue
+        digest.update(str(name).encode("utf-8", "replace"))
+        digest.update(b"\x1f")
+        digest.update(str(getattr(tool, "permission_key", "") or "").encode("utf-8", "replace"))
+        digest.update(b"\x1f")
+        digest.update(str(getattr(tool, "description", "") or "").encode("utf-8", "replace"))
+        digest.update(b"\x1f")
+        digest.update(b"1" if custom_script_is_readonly(tool) else b"0")
+        digest.update(b"\x1f")
+        digest.update(",".join(sorted(str(h) for h in (getattr(tool, "reach_hosts", ()) or ()))).encode("utf-8", "replace"))
+        digest.update(b"\x1e")
+    return digest.hexdigest()
+
+
 def _extension_entries(platform: Any = None) -> list[Capability]:
     """Next leaps 20-b: the connected extensions' tools (``extensions.py``)."""
     from .extensions import extension_entries
@@ -407,6 +508,7 @@ PARTS = (
     ("secrets", _secret_entries),
     ("pages", _page_entries),
     ("places", _place_entries),
+    ("custom scripts", _custom_script_entries),
     ("extensions", _extension_entries),
     ("Directory", _directory_entries),
 )
@@ -555,7 +657,11 @@ def _signature(platform: Any) -> tuple:
                 if n not in NOT_FOR_CHAT and not str(n).startswith("mcp__")
             )
         )
-        base = (builtin_names, tuple(sorted(registry.custom_names())))
+        base = (
+            builtin_names,
+            tuple(sorted(registry.custom_names())),
+            _custom_script_signature(registry),
+        )
     except Exception:  # noqa: BLE001
         return ()
     # Next leaps 20-b: an extension reloaded with other words for its tools,
