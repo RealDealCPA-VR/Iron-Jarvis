@@ -31,6 +31,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1241,7 +1242,19 @@ async def test_peer_wake_sync_debounce_lazy_resync_and_route(tmp_path, monkeypat
 
 
 def test_browser_status_forwards_recent_errors_and_closes_stale_socket(tmp_path, monkeypatch):
+    # Production defaults keep exact 2.5x KEEPALIVE_S (50.0 s): floor is a no-op at 20 s.
+    default_min_staleness = browser_routes.KEEPALIVE_MIN_STALENESS_S
+    assert default_min_staleness >= 5.0
+    assert (
+        max(
+            BP.KEEPALIVE_S * browser_routes.KEEPALIVE_STALENESS_FACTOR,
+            default_min_staleness,
+        )
+        == BP.KEEPALIVE_S * 2.5
+    )
+
     monkeypatch.setattr(browser_routes, "KEEPALIVE_S", 0.08)
+    monkeypatch.setattr(browser_routes, "KEEPALIVE_MIN_STALENESS_S", 0.0)
 
     class _FakeCfg:
         browser_access = "interactive"
@@ -1285,8 +1298,13 @@ def test_browser_status_forwards_recent_errors_and_closes_stale_socket(tmp_path,
         st1 = client.get("/browser/status").json()
         assert any("keepalive" in row["detail"].lower() for row in st1["recent_errors"])
 
-        # A paired socket that answers after 2 pings with browser.pong stays open
-        # cleanly (zero premature staleness close, last_pong_at recorded).
+        # Restore default KEEPALIVE_MIN_STALENESS_S (5.0 s) with KEEPALIVE_S = 0.15
+        # (matching test_browser_keepalive_v1268): a 0.30 s pause after Ping #2
+        # (past 2.5x 0.15 = 0.375 s from Ping #1, simulating slow SQLite/CI load)
+        # MUST keep the socket alive and record last_pong_at (falsifiable if
+        # KEEPALIVE_MIN_STALENESS_S is reverted).
+        monkeypatch.setattr(browser_routes, "KEEPALIVE_S", 0.15)
+        monkeypatch.setattr(browser_routes, "KEEPALIVE_MIN_STALENESS_S", default_min_staleness)
         with client.websocket_connect("/browser/ws?pairing=1", headers={"Origin": origin}) as ws2:
             req2 = ws2.receive_json()
             assert req2["type"] == BP.FRAME_PAIRING_REQUIRED
@@ -1299,9 +1317,15 @@ def test_browser_status_forwards_recent_errors_and_closes_stale_socket(tmp_path,
             assert p1["type"] == BP.FRAME_PING
             p2 = ws2.receive_json()
             assert p2["type"] == BP.FRAME_PING
+            time.sleep(0.30)
             ws2.send_json(BP.pong_frame(p2["t"]))
-            p3 = ws2.receive_json()
-            assert p3["type"] == BP.FRAME_PING
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                conn2 = backend.connection
+                if conn2 is not None and conn2.last_pong_at is not None:
+                    break
+                time.sleep(0.01)
+            assert backend.connection is not None and backend.connection.last_pong_at is not None
             st2 = client.get("/browser/status").json()
             assert st2["keepalive"]["last_pong_at"] is not None
 

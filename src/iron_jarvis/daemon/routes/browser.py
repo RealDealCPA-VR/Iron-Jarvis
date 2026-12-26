@@ -196,6 +196,13 @@ KEEPALIVE_STALENESS_FACTOR: float = 2.5
 #: three pings have always been sent on a healthy loop, while an event-loop
 #: stall cannot close a live socket after only 1-2 pings).
 KEEPALIVE_MIN_UNANSWERED_PINGS: int = 3
+#: Minimum wall-clock staleness window (seconds). In production
+#: ``KEEPALIVE_S * KEEPALIVE_STALENESS_FACTOR`` is 50.0 s (>> 5.0 s), so this
+#: floor is a no-op; when a test monkeypatches ``KEEPALIVE_S`` tiny (e.g.
+#: 0.15 s) to read pings quickly, this prevents threadpool/SQLite jitter in
+#: concurrent routes (like ``GET /browser/status``) from tripping staleness
+#: before the test sends ``browser.pong``.
+KEEPALIVE_MIN_STALENESS_S: float = 5.0
 
 #: The pairing socket's path, named once so the doctor can say it out loud.
 WS_PATH = "/browser/ws"
@@ -1046,7 +1053,11 @@ def register(app: FastAPI, d) -> None:
                 or unanswered_pings < KEEPALIVE_MIN_UNANSWERED_PINGS
             ):
                 return None
-            by_first = awaiting_pong_since + KEEPALIVE_S * KEEPALIVE_STALENESS_FACTOR
+            stale_window = max(
+                KEEPALIVE_S * KEEPALIVE_STALENESS_FACTOR,
+                KEEPALIVE_MIN_STALENESS_S,
+            )
+            by_first = awaiting_pong_since + stale_window
             by_last = (
                 last_ping_at + KEEPALIVE_S * 0.5
                 if last_ping_at is not None
