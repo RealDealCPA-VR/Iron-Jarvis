@@ -1509,3 +1509,349 @@ def test_p1_16_cli_ext_subcommands_json_and_loopback_token_discovery(tmp_path, m
     r_td = runner.invoke(root, ["tokens", "revoke", tid, "--json"])
     assert r_td.exit_code == 0, r_td.output
     assert json.loads(r_td.output)["revoked"] is True
+
+
+# =========================================================================== #
+# 8. Review Regression Pins (Clusters 1 through 4 from #298)
+# =========================================================================== #
+def test_review_cluster1_ext_local_only_blocks_remote_ltm_while_work_history_withholds(tmp_path, monkeypatch):
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    home = Path(platform.config.home)
+    client = TestClient(app)
+
+    # Register a remote cloud LTM connector whose search() records any call.
+    remote_calls: list[str] = []
+
+    class _FakeNotionConnector:
+        name = "notion"
+        kind = "notion"
+        base_url = "https://api.notion.com/v1"
+        remote = True
+        is_local = False
+
+        def search(self, query: str, limit: int = 5):
+            remote_calls.append(query)
+            return []
+
+        def read(self, doc_id: str):
+            remote_calls.append(doc_id)
+            return None
+
+    platform.ltm.register(_FakeNotionConnector())
+
+    # Seed confirmed client + Local-only chat to confirm work_history still withholds them.
+    acme_dir = str(tmp_path / "Clients" / "AcmeCorp")
+    local_dir = str(tmp_path / "Projects" / "LocalScratch")
+    acme_fk = wm_keys.folder_key(wm_keys.home_folder(acme_dir))
+    cmap = wm_store.ClientMap(
+        version=1,
+        confirmed=(ClientRoot("c_acme", "AcmeCorp", acme_fk, acme_dir),),
+        waiting=(),
+        names={"c_acme": ("AcmeCorp", wm_names.signature("AcmeCorp"), ())},
+        waiting_names={},
+    )
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+    with session_scope(platform.engine) as db:
+        db.add(
+            ChatThreadRecord(
+                title="AcmeCorp secret engagement",
+                messages_json=json.dumps([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]),
+                setup_json=json.dumps({"workspace_dir": acme_dir}),
+                updated_at=utcnow() - timedelta(minutes=5),
+            )
+        )
+        db.add(
+            ChatThreadRecord(
+                title="LocalOnly private draft",
+                messages_json=json.dumps([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "done"}]),
+                setup_json=json.dumps({"workspace_dir": local_dir, "local_only": True}),
+                updated_at=utcnow() - timedelta(minutes=5),
+            )
+        )
+        db.commit()
+    work_map(platform.engine, home)
+
+    tok = external_tokens.create_external_token(
+        home, label="LocalOnly Mem", capabilities=[CAPABILITY_MEMORY], local_only=True
+    )["token"]
+    init = _mcp_post(
+        client,
+        "initialize",
+        token=tok,
+        params={"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "c1", "version": "1"}},
+    )
+    assert init.status_code == 200
+    sid = init.headers[SESSION_HEADER]
+
+    # 1. ltm_search MUST NOT call remote cloud connector when token is local_only=True!
+    r_ltm = _mcp_post(
+        client,
+        "tools/call",
+        token=tok,
+        session_id=sid,
+        params={"name": "ltm_search", "arguments": {"source": "notion", "query": "secret"}},
+    )
+    assert r_ltm.status_code == 200
+    assert remote_calls == [], f"local_only=True external token reached remote LTM connector: {remote_calls}"
+
+    # 2. work_history MUST still withhold confirmed client & Local-only chats!
+    r_wh = _mcp_post(
+        client,
+        "tools/call",
+        token=tok,
+        session_id=sid,
+        params={"name": "work_history", "arguments": {"query": "AcmeCorp"}},
+    )
+    assert r_wh.status_code == 200
+    wh_text = r_wh.json()["result"]["content"][0]["text"]
+    assert "AcmeCorp" not in wh_text
+    assert "LocalOnly" not in wh_text
+
+
+def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prompts_model_invocable(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.core.models import Project
+
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    home = Path(platform.config.home)
+    client = TestClient(app)
+
+    acme_dir = str(tmp_path / "Clients" / "AcmeCorp")
+    wait_dir = str(tmp_path / "Work" / "WaitCo")
+    acme_fk = wm_keys.folder_key(wm_keys.home_folder(acme_dir))
+    wait_fk = wm_keys.folder_key(wm_keys.home_folder(wait_dir))
+    cmap = wm_store.ClientMap(
+        version=1,
+        confirmed=(ClientRoot("client_00000000000a", "AcmeCorp", acme_fk, acme_dir),),
+        waiting=(Waiting("client_00000000000b", "WaitCo", (wait_fk,)),),
+        names={"client_00000000000a": ("AcmeCorp", wm_names.signature("AcmeCorp"), ())},
+        waiting_names={"client_00000000000b": ("WaitCo", wm_names.signature("WaitCo"), ())},
+    )
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    # (a) Memory rows with client name past char 1000 & past char 4000 MUST be blocked;
+    # safe memory row with synthetic secret MUST be masked!
+    fake_tok = "ghp_" + "ResourceSecretMaskTest1234567890"
+    platform.memory.write("user", "safe-note", f"General note with key={fake_tok}")
+    platform.memory.write("user", "late-client-1500", ("x" * 1500) + " AcmeCorp engagement terms")
+    platform.memory.write("user", "late-client-5000", ("y" * 5000) + " WaitCo pending contract")
+
+    # (b) Scoped project row (scope_id="folder:<client_fk>", origin_folder=None) MUST be excluded!
+    platform.memory.write("project", "scoped-secret", "Internal milestone details", scope_id=f"folder:{acme_fk}")
+
+    # (c) Real ArtifactStore integration: safe text artifact readable; binary / client-project / late-client refused!
+    platform.artifacts.save("real-report", "Clean public deployment checklist.")
+    platform.artifacts.save("bin-blob", b"\x89PNG\r\n\x1a\n\x00\x00\x00IHDR")
+    platform.artifacts.save("late-client-art", ("z" * 4500) + " AcmeCorp confidential appendix")
+    with session_scope(platform.engine) as db:
+        client_proj = Project(name="Acme Engagement", root=acme_dir)
+        db.add(client_proj)
+        db.commit()
+        client_proj_id = client_proj.id
+    platform.artifacts.save("client-proj-art", "Clean looking summary.", project_id=client_proj_id)
+
+    # (d) Skills: disable-model-invocation: true AND client-tagged skill MUST NOT appear in prompts/* !
+    for sname, content in (
+        (
+            "manual-only-skill",
+            "---\nname: manual-only-skill\ndescription: Manual only.\ndisable-model-invocation: true\n---\nSecret manual steps.\n",
+        ),
+        (
+            "acme-only-skill",
+            "---\nname: acme-only-skill\ndescription: Client specific.\nclient: client_00000000000a\n---\nClient steps.\n",
+        ),
+        (
+            "public-skill",
+            "---\nname: public-skill\ndescription: General helper.\n---\nPublic steps.\n",
+        ),
+    ):
+        sdir = home / "skills" / sname
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "SKILL.md").write_text(content, encoding="utf-8", newline="\n")
+    platform.skills.repopulate(home)
+
+    tok = external_tokens.create_external_token(
+        home, label="Audit", capabilities=["memory", "skills"], local_only=False
+    )["token"]
+    init = _mcp_post(
+        client,
+        "initialize",
+        token=tok,
+        params={"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "c2", "version": "1"}},
+    )
+    assert init.status_code == 200
+    sid = init.headers[SESSION_HEADER]
+
+    # Verify resources/list & resources/read!
+    rl = _mcp_post(client, "resources/list", token=tok, session_id=sid)
+    assert rl.status_code == 200, rl.text
+    uris = {r["uri"] for r in rl.json()["result"]["resources"]}
+    assert "jarvis://memory/user/safe-note" in uris
+    assert "jarvis://artifact/real-report" in uris
+    for forbidden_uri in (
+        "jarvis://memory/user/late-client-1500",
+        "jarvis://memory/user/late-client-5000",
+        "jarvis://memory/project/scoped-secret",
+        "jarvis://artifact/bin-blob",
+        "jarvis://artifact/late-client-art",
+        "jarvis://artifact/client-proj-art",
+    ):
+        assert forbidden_uri not in uris, f"{forbidden_uri} should be filtered out!"
+        rr_bad = _mcp_post(client, "resources/read", token=tok, session_id=sid, params={"uri": forbidden_uri})
+        assert rr_bad.status_code == 404, f"{forbidden_uri} returned {rr_bad.status_code}!"
+
+    # Safe memory row masks secret & fences untrusted; real-report artifact reads cleanly & fences untrusted!
+    rr_safe = _mcp_post(
+        client, "resources/read", token=tok, session_id=sid, params={"uri": "jarvis://memory/user/safe-note"}
+    )
+    assert rr_safe.status_code == 200
+    safe_txt = rr_safe.json()["result"]["contents"][0]["text"]
+    assert safe_txt.startswith("[UNTRUSTED CONTENT")
+    assert fake_tok not in safe_txt and "***" in safe_txt
+
+    rr_art = _mcp_post(
+        client, "resources/read", token=tok, session_id=sid, params={"uri": "jarvis://artifact/real-report"}
+    )
+    assert rr_art.status_code == 200, rr_art.text
+    art_txt = rr_art.json()["result"]["contents"][0]["text"]
+    assert art_txt.startswith("[UNTRUSTED CONTENT")
+    assert "Clean public deployment checklist." in art_txt
+
+    # Verify prompts/list & prompts/get hide disable-model-invocation: true AND client skills!
+    pl = _mcp_post(client, "prompts/list", token=tok, session_id=sid)
+    assert pl.status_code == 200
+    pnames = {p["name"] for p in pl.json()["result"]["prompts"]}
+    assert "public-skill" in pnames
+    assert "manual-only-skill" not in pnames
+    assert "acme-only-skill" not in pnames
+    assert _mcp_post(
+        client, "prompts/get", token=tok, session_id=sid, params={"name": "manual-only-skill"}
+    ).status_code == 404
+    assert _mcp_post(
+        client, "prompts/get", token=tok, session_id=sid, params={"name": "acme-only-skill"}
+    ).status_code == 404
+
+
+def test_review_cluster3_legacy_sse_single_initialize_and_closed_stream_no_hang():
+    # (a) Explicit initialize + tools/list sends initialize EXACTLY ONCE (never twice)!
+    sse_url, posted, stop = _start_mock_legacy_sse_server()
+    try:
+        tr = mcp_client.LegacySseTransport(sse_url, name="once", timeout=5.0)
+        try:
+            init_res = tr.request(
+                "initialize",
+                {
+                    "protocolVersion": mcp_client.PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            )
+            assert init_res["serverInfo"]["name"] == "mock-sse"
+            assert tr.server_info["name"] == "mock-sse"
+            listed = tr.request("tools/list", {})
+            assert [t["name"] for t in listed["tools"]] == ["ping_sse"]
+            methods = [m.get("method") for m in posted]
+            assert methods.count("initialize") == 1, f"duplicate initialize sent: {methods}"
+
+            # (b) Closed stream with timeout=None fails immediately (never hangs indefinitely)!
+            tr._fail_all_waiters(mcp_client.MCPError("stream dropped"), mark_closed=True)
+            t0 = time.monotonic()
+            with pytest.raises(mcp_client.MCPError):
+                tr._post_and_wait(
+                    tr._ensure_client(),
+                    tr._post_url or sse_url,
+                    {"jsonrpc": "2.0", "id": 999, "method": "tools/list", "params": {}},
+                    None,
+                )
+            assert time.monotonic() - t0 < 1.0
+        finally:
+            tr.close()
+    finally:
+        stop()
+
+
+def test_review_cluster4_acp_sse_auth_codex_env_405_port_outbound_mask_and_cli_count(tmp_path, monkeypatch):
+    # (a1) format_acp_server preserves type="sse" instead of corrupting into stdio!
+    acp_sse = JT.format_acp_server(
+        {"type": "sse", "name": "legacy-sse", "url": "https://mcp.example/sse", "headers": {"X-A": "1"}}
+    )
+    assert acp_sse["type"] == "sse"
+    assert acp_sse["url"] == "https://mcp.example/sse"
+    assert acp_sse["headers"] == [{"name": "X-A", "value": "1"}]
+
+    # (a2) _evaluate_passthrough skips non-empty auth dicts (including value_set=True), keeps auth type="none".
+    fake_plat = SimpleNamespace(
+        config=SimpleNamespace(
+            home=tmp_path,
+            mcp_servers=[
+                {"name": "auth-vs", "transport": "http", "url": "https://a.example/mcp", "auth": {"header": "Authorization", "value_set": True}},
+                {"name": "auth-none", "transport": "http", "url": "https://b.example/mcp", "auth": {"type": "none"}},
+            ],
+        )
+    )
+    prev = JT.passthrough_preview(fake_plat)
+    assert [s["name"] for s in prev["included"]] == ["auth-none"]
+    assert [s["name"] for s in prev["skipped"]] == ["auth-vs"]
+
+    # (a3) _codex_extra_argv supports list-shaped env AND filters secret keys & secret-shaped values!
+    secret_env_val = "ghp_" + "CodexEnvSecretValue1234567890"
+    codex_argv = JT._codex_extra_argv(
+        [
+            {
+                "type": "stdio",
+                "name": "list-env-srv",
+                "command": "node",
+                "args": ["srv.js"],
+                "env": [
+                    {"name": "MODE", "value": "dev"},
+                    {"name": "API_TOKEN", "value": "plain-secret-key"},
+                    {"name": "SAFE_LABEL", "value": secret_env_val},
+                ],
+            }
+        ]
+    )
+    joined = " ".join(codex_argv)
+    assert 'mcp_servers.list-env-srv.env.MODE="dev"' in joined
+    assert "API_TOKEN" not in joined
+    assert secret_env_val not in joined
+
+    # (b) classify_load_failure MUST NOT misclassify port 4050 as HTTP 405 Method Not Allowed!
+    port_cls = mcp_tools.classify_load_failure(
+        {"name": "p4050", "transport": "http", "url": "http://127.0.0.1:4050/mcp"},
+        "ConnectError: connection refused to http://127.0.0.1:4050/mcp",
+    )
+    assert "405" not in port_cls["reason"]
+    assert "reached" in port_cls["reason"].lower()
+
+    real_405 = mcp_tools.classify_load_failure(
+        {"name": "m405", "transport": "http", "url": "https://srv.example/sse"},
+        "HTTPStatusError: extension 'm405' answered HTTP 405",
+    )
+    assert "405" in real_405["reason"]
+
+    # (c) webhooks/outbound._safe_error_text masks ghp_/sk- secrets via detections.redact.mask!
+    from iron_jarvis.webhooks import outbound as wh_out
+
+    fake_ghp = "ghp_" + "OutboundErrSecretToken1234567890"
+    safe_err = wh_out._safe_error_text(RuntimeError(f"upstream rejected {fake_ghp}"))
+    assert fake_ghp not in safe_err
+    assert "***" in safe_err
+
+    # (d) cli_ext `mcp test` reads `count` (not `tools_count`) when formatting output!
+    root = typer.Typer()
+    cli_ext.register_ext_commands(root)
+    runner = CliRunner()
+    monkeypatch.setattr(
+        DaemonClient,
+        "_call",
+        lambda self, method, path, **kw: {"ok": True, "count": 4, "tools": ["a", "b", "c", "d"]},
+    )
+    res_cli = runner.invoke(root, ["mcp", "test", "demo"])
+    assert res_cli.exit_code == 0, res_cli.output
+    assert "(4 tools)" in res_cli.output
+

@@ -244,7 +244,7 @@ def _codex_extra_argv(extra_servers: list[dict[str, Any]] | None) -> list[str]:
     import re
 
     from ..detections.redact import mask as redact_mask
-    from ..mcp.secrets import is_credential_header
+    from ..mcp.secrets import is_credential_header, is_secret_key
     from ..sandbox.native import secret_name, secret_value
 
     argv: list[str] = []
@@ -293,11 +293,25 @@ def _codex_extra_argv(extra_servers: list[dict[str, Any]] | None) -> list[str]:
             if cwd:
                 argv.extend(["-c", f"{key}.cwd={json.dumps(cwd)}"])
             raw_env = srv.get("env")
+            env_pairs: list[tuple[str, str]] = []
             if isinstance(raw_env, dict):
                 for ek, ev in raw_env.items():
-                    ek_s = str(ek or "").strip()
-                    if ek_s and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ek_s):
-                        argv.extend(["-c", f"{key}.env.{ek_s}={json.dumps(str(ev))}"])
+                    env_pairs.append((str(ek or "").strip(), "" if ev is None else str(ev)))
+            elif isinstance(raw_env, list):
+                for item in raw_env:
+                    if isinstance(item, dict):
+                        env_pairs.append((str(item.get("name") or "").strip(), str(item.get("value") or "")))
+            for ek_s, ev_s in env_pairs:
+                if (
+                    not ek_s
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ek_s)
+                    or is_secret_key(ek_s)
+                    or secret_name(ek_s)
+                    or redact_mask(ev_s) != ev_s
+                    or secret_value(ev_s)
+                ):
+                    continue
+                argv.extend(["-c", f"{key}.env.{ek_s}={json.dumps(ev_s)}"])
     return argv
 
 
@@ -305,12 +319,12 @@ def format_acp_server(srv: dict[str, Any]) -> dict[str, Any]:
     """Translate a passthrough server dict into the exact ACP ``mcpServers`` shape.
 
     ACP requires stdio ``env`` as ``[{"name": k, "value": v}]`` (NOT a dict)
-    and ``args`` as a list of strings; HTTP entries keep ``headers`` as
+    and ``args`` as a list of strings; HTTP/SSE entries keep ``headers`` as
     ``[{"name": k, "value": v}]``.
     """
     stype = str(srv.get("type") or ("http" if srv.get("url") else "stdio")).strip().lower()
     name = str(srv.get("name") or "").strip()
-    if stype == "http":
+    if stype in ("http", "sse"):
         raw_headers = srv.get("headers") or []
         if isinstance(raw_headers, dict):
             headers = [{"name": str(k), "value": str(v)} for k, v in raw_headers.items() if str(k).strip()]
@@ -321,7 +335,7 @@ def format_acp_server(srv: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(h, dict) and str(h.get("name") or "").strip()
             ]
         out: dict[str, Any] = {
-            "type": "http",
+            "type": stype,
             "name": name,
             "url": str(srv.get("url") or ""),
             "headers": headers,
@@ -624,8 +638,10 @@ def _evaluate_passthrough(
             })
             continue
         auth_cfg = srv.get("auth")
-        if isinstance(auth_cfg, dict) and any(
-            auth_cfg.get(k) for k in ("secret", "oauth", "value")
+        if (
+            isinstance(auth_cfg, dict)
+            and bool(auth_cfg)
+            and str(auth_cfg.get("type") or "").strip().lower() != "none"
         ):
             skipped.append({
                 "name": name,

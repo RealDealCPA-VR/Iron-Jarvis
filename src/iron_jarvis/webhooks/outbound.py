@@ -52,7 +52,10 @@ _INLINE_CRED_RX = re.compile(
 
 
 def _safe_error_text(exc: BaseException | str) -> str:
+    from ..detections.redact import mask as redact_mask
+
     text = f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else str(exc or "")
+    text = redact_mask(text)
     text = _INLINE_CRED_RX.sub("[redacted]", text)
     text = " ".join(text.split())
     return text[:MAX_DELIVERY_ERROR_CHARS]

@@ -2925,8 +2925,12 @@ class LegacySseTransport(HttpTransport):
                 pass
         return out
 
-    def _fail_all_waiters(self, exc: BaseException) -> None:
+    def _fail_all_waiters(self, exc: BaseException, *, mark_closed: bool = False) -> None:
         with self._waiters_lock:
+            if mark_closed:
+                self._stream_closed.set()
+                if self._stream_error is None:
+                    self._stream_error = exc
             waiters = list(self._waiters.values())
         for q, _tok, _ka in waiters:
             try:
@@ -3101,8 +3105,7 @@ class LegacySseTransport(HttpTransport):
                     )
                 self._endpoint_ready.set()
             end_err = self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
-            self._stream_closed.set()
-            self._fail_all_waiters(end_err)
+            self._fail_all_waiters(end_err, mark_closed=True)
             closer = getattr(stream_client, "close", None)
             if callable(closer):
                 try:
@@ -3145,7 +3148,7 @@ class LegacySseTransport(HttpTransport):
 
     def close(self) -> None:
         self._closing = True
-        self._fail_all_waiters(MCPError(f"{self.label} SSE transport was closed"))
+        self._fail_all_waiters(MCPError(f"{self.label} SSE transport was closed"), mark_closed=True)
         self._reset_stream()
         super().close()
 
@@ -3212,18 +3215,22 @@ class LegacySseTransport(HttpTransport):
         rid = payload["id"]
         q: queue.Queue[Any] = queue.Queue(maxsize=4)
         token = _progress_token(payload.get("params"))
+        deadline = (time.monotonic() + float(read)) if read is not None else None
         with self._waiters_lock:
+            if self._stream_closed.is_set() or self._closing:
+                raise self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
             self._waiters[rid] = (q, token, keepalive)
         try:
+            post_budget = None if deadline is None else max(0.05, deadline - time.monotonic())
             headers = self._base_headers(bearer, session_id=None)
             response = self._timed(
                 lambda: client.post(
                     post_url,
                     json=payload,
                     headers=headers,
-                    timeout=self._timeout(read),
+                    timeout=self._timeout(post_budget),
                 ),
-                read,
+                post_budget,
             )
             self._check_status(response)
             # Hybrid servers may return the JSON-RPC answer inline on HTTP 200;
@@ -3238,8 +3245,23 @@ class LegacySseTransport(HttpTransport):
                         return inline
                 except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
                     pass
+            if deadline is None:
+                wait_budget: float | None = None
+            else:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    try:
+                        item = q.get_nowait()
+                    except queue.Empty:
+                        raise MCPError(
+                            f"{self.label} did not respond within {float(read):g} s over SSE"
+                        ) from None
+                    if isinstance(item, BaseException):
+                        raise item
+                    return item
+                wait_budget = rem
             try:
-                item = q.get(timeout=None if read is None else max(0.05, float(read)))
+                item = q.get(timeout=wait_budget)
             except queue.Empty:
                 bound = "" if read is None else f" within {float(read):g} s"
                 raise MCPError(f"{self.label} did not respond{bound} over SSE") from None
@@ -3250,19 +3272,9 @@ class LegacySseTransport(HttpTransport):
             with self._waiters_lock:
                 self._waiters.pop(rid, None)
 
-    def _handshake_sse(self, client: Any, post_url: str, read: float | None, bearer: str) -> None:
-        self._id += 1
-        payload = _envelope(
-            self._id,
-            "initialize",
-            {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": client_capabilities(),
-                "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
-            },
-        )
-        msg = self._post_and_wait(client, post_url, payload, read, bearer=bearer)
-        result = _extract_result(msg)
+    def _finish_initialize_sse(
+        self, client: Any, post_url: str, result: dict[str, Any], bearer: str
+    ) -> None:
         (
             self.server_instructions,
             self.server_capabilities,
@@ -3278,6 +3290,21 @@ class LegacySseTransport(HttpTransport):
         except Exception:  # noqa: BLE001 — notification delivery is best-effort
             pass
         self._initialized = True
+
+    def _handshake_sse(self, client: Any, post_url: str, read: float | None, bearer: str) -> None:
+        self._id += 1
+        payload = _envelope(
+            self._id,
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": client_capabilities(),
+                "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
+            },
+        )
+        msg = self._post_and_wait(client, post_url, payload, read, bearer=bearer)
+        result = _extract_result(msg)
+        self._finish_initialize_sse(client, post_url, result, bearer)
 
     def request(
         self,
@@ -3311,7 +3338,7 @@ class LegacySseTransport(HttpTransport):
                             payload = _envelope(self._id, method, params)
                 if use_http_fallback:
                     return super().request(method, params, timeout=timeout, keepalive=keepalive)
-                return _extract_result(
+                result = _extract_result(
                     self._post_and_wait(
                         client,
                         post_url,
@@ -3321,6 +3348,10 @@ class LegacySseTransport(HttpTransport):
                         keepalive=keepalive,
                     )
                 )
+                if method == "initialize":
+                    with self._lock:
+                        self._finish_initialize_sse(client, post_url, result, bearer)
+                return result
             except SignInNeeded:
                 raise
             except Exception as exc:

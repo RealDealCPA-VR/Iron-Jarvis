@@ -1493,7 +1493,14 @@ def classify_load_failure(cfg: dict[str, Any] | None, error: str | None) -> dict
             "reason": "the extension's launcher was refused by the operating system",
             "fix": "Check the file's permissions, or reinstall the extension's program.",
         }
-    if "405" in raw or "method not allowed" in low:
+    if (
+        "method not allowed" in low
+        or re.search(
+            r"(?:http\s+405\b|status(?:\s+code)?\s*[:=]?\s*405\b|\b405\s+method\s+not\s+allowed\b)",
+            low,
+        )
+        is not None
+    ):
         transport_cfg = str((cfg or {}).get("transport") or "").strip().lower()
         if transport_cfg == "sse":
             fix = (

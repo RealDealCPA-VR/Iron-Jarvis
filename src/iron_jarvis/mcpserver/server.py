@@ -1817,7 +1817,14 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             _client_wall.outside_and_map, getattr(platform, "engine", None)
         )
         ext_wall_cm = _client_wall.turn_scope(outside_turn)
-        ext_egress_cm = _egress_mod.local_only_scope(False)
+        if name == "work_history":
+            # work_history only exposes Local-only chats when egress.local_only_scope
+            # is True; force False here so outside external tokens withhold them.
+            ext_egress_cm = _egress_mod.local_only_scope(False)
+        elif _external_local_only(d, grant.pane_id):
+            # Enforce Local only for all other ext:* tool calls (ltm_search,
+            # brain_search, brain_read, etc.) so remote cloud connectors stay blocked.
+            ext_egress_cm = _egress_mod.local_only_scope(True)
     with ext_egress_cm, ext_wall_cm, (door_scope(door) if door is not None else contextlib.nullcontext()):
         result = await registry.invoke(
             name,
@@ -1886,13 +1893,63 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
 _MAX_PROMPTS_LIST = 200
 _MAX_RESOURCES_LIST = 200
 _MAX_RESOURCE_CHARS = 32_000
+_MAX_ARTIFACT_BYTES = 256 * 1024
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _text_allowed_by_wall(
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    text: str = "",
+) -> bool:
+    """Check *text* (up to ``_MAX_RESOURCE_CHARS``) against ``wall.may_tell``
+    in overlapping chunks so client names past char 1000/4000 are never missed."""
+    from ..workmap.clients import wall
+
+    full = str(text or "")[:_MAX_RESOURCE_CHARS]
+    if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=full[:_WALL_CHUNK_CHARS]):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        chunk = full[pos : pos + _WALL_CHUNK_CHARS]
+        if not wall.may_tell(turn, cmap, folder=folder, title="", snippet=chunk):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _skill_allowed_as_prompt(sk: Any, turn: Any, cmap: Any) -> bool:
+    """True iff *sk* may be listed/read over MCP ``prompts/*``."""
+    from ..skills.client_only import may_offer
+
+    if getattr(sk, "archived_at", None):
+        return False
+    if not getattr(sk, "model_invocable", True):
+        return False
+    if not may_offer(sk, turn):
+        return False
+    name = str(getattr(sk, "slug", "") or getattr(sk, "name", "") or "").strip()
+    if not name:
+        return False
+    desc = str(getattr(sk, "description", "") or "")
+    body = str(getattr(sk, "instructions", "") or "")[:_MAX_RESOURCE_CHARS]
+    return _text_allowed_by_wall(turn, cmap, title=name, text=f"{desc}\n{body}")
 
 
 def _list_prompts_sync(platform: Any) -> list[dict[str, Any]]:
     """BLOCKING: List read-only Jarvis skills as MCP prompt descriptors."""
+    from ..workmap.clients import wall
+
     skills_reg = getattr(platform, "skills", None)
     if skills_reg is None:
         return []
+    turn, cmap = wall.outside_and_map(getattr(platform, "engine", None))
     items: list[Any] = []
     if hasattr(skills_reg, "list") and callable(skills_reg.list):
         items = list(skills_reg.list() or [])
@@ -1909,10 +1966,7 @@ def _list_prompts_sync(platform: Any) -> list[dict[str, Any]]:
     for sk in items:
         if len(out) >= _MAX_PROMPTS_LIST:
             break
-        if getattr(sk, "archived_at", None):
-            continue
-        # Never expose client-tagged skills via external MCP prompts.
-        if getattr(sk, "client", None):
+        if not _skill_allowed_as_prompt(sk, turn, cmap):
             continue
         name = str(getattr(sk, "slug", "") or getattr(sk, "name", "") or "").strip()
         if not name or name in seen:
@@ -1940,6 +1994,8 @@ def _get_prompt_sync(
 ) -> dict[str, Any] | None:
     """BLOCKING: Fetch one read-only Jarvis skill as an MCP prompt payload."""
     from ..computeruse.safety import wrap_untrusted
+    from ..detections.redact import mask as redact_mask
+    from ..workmap.clients import wall
 
     wanted = str(name or "").strip()
     if not wanted or "/" in wanted or "\\" in wanted or ".." in wanted:
@@ -1947,6 +2003,7 @@ def _get_prompt_sync(
     skills_reg = getattr(platform, "skills", None)
     if skills_reg is None:
         return None
+    turn, cmap = wall.outside_and_map(getattr(platform, "engine", None))
     items: list[Any] = []
     if hasattr(skills_reg, "list") and callable(skills_reg.list):
         items = list(skills_reg.list() or [])
@@ -1954,12 +2011,11 @@ def _get_prompt_sync(
         items = list(skills_reg.all() or [])
     match = None
     for sk in items:
-        if getattr(sk, "archived_at", None) or getattr(sk, "client", None):
-            continue
         slug = str(getattr(sk, "slug", "") or "").strip()
         sname = str(getattr(sk, "name", "") or "").strip()
         if wanted in (slug, sname):
-            match = sk
+            if _skill_allowed_as_prompt(sk, turn, cmap):
+                match = sk
             break
     if match is None:
         return None
@@ -1975,7 +2031,7 @@ def _get_prompt_sync(
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": wrap_untrusted(body),
+                    "text": wrap_untrusted(redact_mask(body)),
                 },
             }
         ],
@@ -1986,33 +2042,171 @@ def _memory_row_allowed(
     engine: Any,
     row: Any,
     *,
-    outside: bool,
+    outside: bool = True,
     turn_and_map: tuple[Any, Any] | None = None,
 ) -> bool:
-    """Check one MemoryRecord against the Client Wall and Local-only boundary (fail closed)."""
+    """Check one MemoryRecord against scope, Client Wall (chunked), and Local-only (fail closed)."""
     from ..workmap.clients import wall
 
-    if outside and bool(getattr(row, "local_only", False)):
+    if bool(getattr(row, "local_only", False)):
+        return False
+    layer = str(getattr(row, "layer", "") or "").strip().lower()
+    scope_id = getattr(row, "scope_id", None)
+    # Match memory/origin.py:_in_scope: outside MCP has no project/folder scope,
+    # so any scoped project/session row (e.g. "folder:<client_fk>" or "<project_id>")
+    # is never exposed as an MCP resource.
+    if layer in ("project", "session") and scope_id is not None:
         return False
     if turn_and_map is not None:
         turn, cmap = turn_and_map
     else:
-        turn, cmap = wall.outside_and_map(engine) if outside else wall.turn_and_map(engine, "", "")
-    folder = str(getattr(row, "origin_folder", "") or "")
-    text = str(getattr(row, "text", "") or "")[:1000]
+        turn, cmap = wall.outside_and_map(engine)
+    origin_folder = str(getattr(row, "origin_folder", "") or "")
+    scope_folder = ""
+    if isinstance(scope_id, str) and scope_id.startswith("folder:"):
+        scope_folder = scope_id[len("folder:"):]
     key = str(getattr(row, "key", "") or "")
-    return bool(wall.may_tell(turn, cmap, folder=folder, title=key, snippet=text))
+    full_text = str(getattr(row, "text", "") or "")[:_MAX_RESOURCE_CHARS]
+    if scope_folder and not wall.may_tell(turn, cmap, folder=scope_folder, title=key):
+        return False
+    return _text_allowed_by_wall(turn, cmap, folder=origin_folder, title=key, text=full_text)
 
 
-def _list_resources_sync(platform: Any, *, outside: bool) -> list[dict[str, Any]]:
-    """BLOCKING: List read-only non-client layered memory entries (and artifacts) as MCP resources."""
+def _artifact_allowed_and_text(
+    engine: Any,
+    artifacts: Any,
+    name: str,
+    turn: Any,
+    cmap: Any,
+) -> tuple[bool, str]:
+    """Validate an artifact's DB provenance, size/UTF-8 safety, and full chunked
+    Client Wall before exposing it over MCP ``resources/*`` (fail closed)."""
+    import json as _json
+
+    from sqlmodel import select as _select
+
+    from ..artifacts.models import ArtifactRecord
+    from ..core.db import session_scope
+    from ..core.models import ChatThreadRecord, Project, Session
+    from ..workmap.clients import wall
+
+    clean = str(name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or ".." in clean:
+        return False, ""
+    if not hasattr(artifacts, "latest") or not hasattr(artifacts, "read"):
+        return False, ""
+    try:
+        latest = artifacts.latest(clean)
+    except Exception:  # noqa: BLE001
+        return False, ""
+    if latest is None:
+        return False, ""
+    size = int(getattr(latest, "size", 0) or 0)
+    if size <= 0 or size > _MAX_ARTIFACT_BYTES:
+        return False, ""
+
+    art_folder = ""
+    if engine is not None:
+        try:
+            with session_scope(engine) as db:
+                recs = list(
+                    db.exec(
+                        _select(ArtifactRecord).where(
+                            (ArtifactRecord.name == clean)
+                            | (ArtifactRecord.path == str(getattr(latest, "path", "")))
+                        )
+                    ).all()
+                )
+                checked_projects: set[str] = set()
+                checked_sessions: set[str] = set()
+                for rec in recs:
+                    pid = getattr(rec, "project_id", None)
+                    sid = getattr(rec, "session_id", None)
+                    if pid and pid not in checked_projects:
+                        checked_projects.add(pid)
+                        proj = db.get(Project, pid)
+                        if proj is None:
+                            return False, ""
+                        proot = str(getattr(proj, "root", "") or "")
+                        pname = str(getattr(proj, "name", "") or "")
+                        pbrief = str(getattr(proj, "brief", "") or "")[:1000]
+                        if not wall.may_tell(turn, cmap, folder=proot, title=pname, snippet=pbrief):
+                            return False, ""
+                        if proot and not art_folder:
+                            art_folder = proot
+                    if sid and sid != "chat" and sid not in checked_sessions:
+                        checked_sessions.add(sid)
+                        if sid.startswith("chat:"):
+                            tid = sid[len("chat:"):]
+                            ct = db.get(ChatThreadRecord, tid)
+                            if ct is None:
+                                return False, ""
+                            setup = {}
+                            try:
+                                setup = _json.loads(ct.setup_json or "{}") if ct.setup_json else {}
+                            except ValueError:
+                                setup = {}
+                            if isinstance(setup, dict) and setup.get("local_only"):
+                                return False, ""
+                            ws_dir = str(setup.get("workspace_dir") or "") if isinstance(setup, dict) else ""
+                            if not wall.may_tell(turn, cmap, folder=ws_dir, title=str(ct.title or "")):
+                                return False, ""
+                            if ws_dir and not art_folder:
+                                art_folder = ws_dir
+                        else:
+                            sess = db.get(Session, sid)
+                            if sess is None:
+                                return False, ""
+                            if bool(getattr(sess, "local_only", False)):
+                                return False, ""
+                            spid = getattr(sess, "project_id", None)
+                            if spid and spid not in checked_projects:
+                                checked_projects.add(spid)
+                                proj = db.get(Project, spid)
+                                if proj is None:
+                                    return False, ""
+                                if not wall.may_tell(
+                                    turn,
+                                    cmap,
+                                    folder=str(getattr(proj, "root", "") or ""),
+                                    title=str(getattr(proj, "name", "") or ""),
+                                    snippet=str(getattr(proj, "brief", "") or "")[:1000],
+                                ):
+                                    return False, ""
+                            sws = str(getattr(sess, "workspace_path", "") or "")
+                            stask = str(getattr(sess, "task", "") or "")
+                            if not wall.may_tell(turn, cmap, folder=sws, title=stask):
+                                return False, ""
+                            if sws and not art_folder:
+                                art_folder = sws
+        except Exception:  # noqa: BLE001 — fail closed when provenance cannot be verified
+            return False, ""
+
+    try:
+        raw = artifacts.read(clean)
+    except Exception:  # noqa: BLE001
+        return False, ""
+    if not isinstance(raw, (bytes, bytearray)) or b"\x00" in raw:
+        return False, ""
+    try:
+        decoded = bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return False, ""
+    text = decoded[:_MAX_RESOURCE_CHARS]
+    if not _text_allowed_by_wall(turn, cmap, folder=art_folder, title=clean, text=text):
+        return False, ""
+    return True, text
+
+
+def _list_resources_sync(platform: Any, *, outside: bool = True) -> list[dict[str, Any]]:
+    """BLOCKING: List read-only non-client layered memory entries & text artifacts as MCP resources."""
     from urllib.parse import quote
 
     from ..workmap.clients import wall
 
     engine = getattr(platform, "engine", None)
     memory = getattr(platform, "memory", None)
-    turn, cmap = wall.outside_and_map(engine) if outside else wall.turn_and_map(engine, "", "")
+    turn, cmap = wall.outside_and_map(engine)
     out: list[dict[str, Any]] = []
     if memory is not None and hasattr(memory, "list"):
         for layer in ("user", "org", "project"):
@@ -2025,7 +2219,7 @@ def _list_resources_sync(platform: Any, *, outside: bool) -> list[dict[str, Any]
             for row in rows:
                 if len(out) >= _MAX_RESOURCES_LIST:
                     break
-                if not _memory_row_allowed(engine, row, outside=outside, turn_and_map=(turn, cmap)):
+                if not _memory_row_allowed(engine, row, outside=True, turn_and_map=(turn, cmap)):
                     continue
                 key = str(getattr(row, "key", "") or "").strip()
                 if not key:
@@ -2039,36 +2233,23 @@ def _list_resources_sync(platform: Any, *, outside: bool) -> list[dict[str, Any]
                         "mimeType": "text/plain",
                     }
                 )
-    # Include non-client saved artifacts if the platform exposes a read-only artifact store.
+    # Real ArtifactStore wiring (list_names + latest + read + ArtifactRecord provenance).
     artifacts = getattr(platform, "artifacts", None)
-    if artifacts is not None and hasattr(artifacts, "list") and len(out) < _MAX_RESOURCES_LIST:
+    if artifacts is not None and hasattr(artifacts, "list_names") and len(out) < _MAX_RESOURCES_LIST:
         try:
-            art_rows = list(artifacts.list(limit=50) or [])
+            names = list(artifacts.list_names() or [])[:50]
         except Exception:  # noqa: BLE001
-            art_rows = []
-        for art in art_rows:
+            names = []
+        for aname in names:
             if len(out) >= _MAX_RESOURCES_LIST:
                 break
-            is_lo = bool(getattr(art, "local_only", False) or (art.get("local_only") if isinstance(art, dict) else False))
-            if outside and is_lo:
-                continue
-            aid = str(getattr(art, "id", "") or (art.get("id") if isinstance(art, dict) else "") or "").strip()
-            title = str(getattr(art, "title", "") or (art.get("title") if isinstance(art, dict) else "") or aid).strip()
-            folder = str(getattr(art, "folder", "") or (art.get("folder") if isinstance(art, dict) else "") or "").strip()
-            snippet = str(
-                getattr(art, "content", "")
-                or getattr(art, "text", "")
-                or (art.get("content") or art.get("text") if isinstance(art, dict) else "")
-                or ""
-            )[:1000]
-            if not aid:
-                continue
-            if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=snippet):
+            allowed, _text = _artifact_allowed_and_text(engine, artifacts, aname, turn, cmap)
+            if not allowed:
                 continue
             out.append(
                 {
-                    "uri": f"jarvis://artifact/{quote(aid, safe='')}",
-                    "name": title[:80],
+                    "uri": f"jarvis://artifact/{quote(aname, safe='')}",
+                    "name": aname[:80],
                     "description": "Read-only Jarvis artifact.",
                     "mimeType": "text/plain",
                 }
@@ -2076,14 +2257,17 @@ def _list_resources_sync(platform: Any, *, outside: bool) -> list[dict[str, Any]
     return out
 
 
-def _read_resource_sync(platform: Any, uri: str, *, outside: bool) -> dict[str, Any] | None:
-    """BLOCKING: Read one MCP resource URI, enforcing Client Wall and wrapping as untrusted data."""
+def _read_resource_sync(platform: Any, uri: str, *, outside: bool = True) -> dict[str, Any] | None:
+    """BLOCKING: Read one MCP resource URI, enforcing full Client Wall, masking & untrusted fence."""
     from urllib.parse import unquote
 
     from ..computeruse.safety import wrap_untrusted
+    from ..detections.redact import mask as redact_mask
+    from ..workmap.clients import wall
 
     raw_uri = str(uri or "").strip()
     engine = getattr(platform, "engine", None)
+    turn, cmap = wall.outside_and_map(engine)
     if raw_uri.startswith("jarvis://memory/"):
         tail = raw_uri[len("jarvis://memory/"):]
         layer, sep, enc_key = tail.partition("/")
@@ -2098,10 +2282,10 @@ def _read_resource_sync(platform: Any, uri: str, *, outside: bool) -> dict[str, 
             row = memory.find(layer, key, None)
             if row is None and hasattr(memory, "list"):
                 for cand in memory.list(layer, limit=200) or []:
-                    if str(getattr(cand, "key", "")) == key:
+                    if str(getattr(cand, "key", "")) == key and getattr(cand, "scope_id", None) is None:
                         row = cand
                         break
-        if row is None or not _memory_row_allowed(engine, row, outside=outside):
+        if row is None or not _memory_row_allowed(engine, row, outside=True, turn_and_map=(turn, cmap)):
             return None
         text = str(getattr(row, "text", "") or "")[:_MAX_RESOURCE_CHARS]
         return {
@@ -2109,46 +2293,25 @@ def _read_resource_sync(platform: Any, uri: str, *, outside: bool) -> dict[str, 
                 {
                     "uri": raw_uri,
                     "mimeType": "text/plain",
-                    "text": wrap_untrusted(text),
+                    "text": wrap_untrusted(redact_mask(text)),
                 }
             ]
         }
 
     if raw_uri.startswith("jarvis://artifact/"):
-        aid = unquote(raw_uri[len("jarvis://artifact/"):]).strip()
-        if not aid or "/" in aid or "\\" in aid or ".." in aid:
-            return None
+        aname = unquote(raw_uri[len("jarvis://artifact/"):]).strip()
         artifacts = getattr(platform, "artifacts", None)
-        if artifacts is None or not hasattr(artifacts, "get"):
+        if artifacts is None:
             return None
-        try:
-            art = artifacts.get(aid)
-        except Exception:  # noqa: BLE001
-            art = None
-        if art is None:
-            return None
-        is_lo = bool(getattr(art, "local_only", False) or (art.get("local_only") if isinstance(art, dict) else False))
-        if outside and is_lo:
-            return None
-        from ..workmap.clients import wall
-
-        turn, cmap = wall.outside_and_map(engine) if outside else wall.turn_and_map(engine, "", "")
-        title = str(getattr(art, "title", "") or (art.get("title") if isinstance(art, dict) else "") or aid)
-        folder = str(getattr(art, "folder", "") or (art.get("folder") if isinstance(art, dict) else "") or "")
-        body = str(
-            getattr(art, "content", "")
-            or getattr(art, "text", "")
-            or (art.get("content") or art.get("text") if isinstance(art, dict) else "")
-            or ""
-        )[:_MAX_RESOURCE_CHARS]
-        if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=body[:1000]):
+        allowed, text = _artifact_allowed_and_text(engine, artifacts, aname, turn, cmap)
+        if not allowed:
             return None
         return {
             "contents": [
                 {
                     "uri": raw_uri,
                     "mimeType": "text/plain",
-                    "text": wrap_untrusted(body),
+                    "text": wrap_untrusted(redact_mask(text)),
                 }
             ]
         }
@@ -2346,7 +2509,9 @@ async def dispatch(
                 status_code=403,
             )
         platform_ref = getattr(d, "platform", None)
-        outside_mode = bool(external_token_of_grant(grant.pane_id) or app_of_grant(grant.pane_id))
+        # Always enforce the strict outside-app Client Wall on MCP resources/*
+        # (including Build > Code panes, which must never bypass waiting clients).
+        outside_mode = True
         if method == "resources/list":
             resources = await asyncio.to_thread(_list_resources_sync, platform_ref, outside=outside_mode)
             return McpReply(payload=result_response(request.id, {"resources": resources}))

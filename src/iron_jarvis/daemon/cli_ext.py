@@ -293,7 +293,8 @@ def mcp_test(
         _emit_json(data)
         return
     ok = data.get("ok")
-    console.print(f"{name}: {'OK' if ok else 'FAILED'} ({data.get('tools_count', 0)} tools)")
+    tool_count = data.get("count", data.get("tools_count", len(data.get("tools") or [])))
+    console.print(f"{name}: {'OK' if ok else 'FAILED'} ({tool_count} tools)")
     if data.get("reason") or data.get("error"):
         console.print(f"Reason: {data.get('reason') or data.get('error')}")
 
