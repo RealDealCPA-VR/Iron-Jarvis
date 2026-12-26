@@ -550,6 +550,9 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
         initialBaseUrl={node.base_url || ""}
         existingKeyName={node.api_key_name || ""}
         initialMaxStreams={node.max_streams ?? null}
+        detectedStreams={snap.total_slots ?? snap.effective_max_streams ?? null}
+        initialModelStreams={node.model_streams ?? null}
+        modelNames={(snap.models ?? []).map((mod) => mod.id)}
         onSaved={onChanged}
         onCancel={() => setEditing(false)}
       />
@@ -612,6 +615,16 @@ function NodeCard({
   const children = snap.children ?? [];
   const secondhand = snap.evidence === "proxy";
   const unchecked = isUnchecked(snap);
+  const effectiveStreams =
+    snap.effective_max_streams ?? snap.node.max_streams ?? snap.total_slots ?? null;
+  const streamsSource =
+    snap.node.max_streams != null || snap.effective_max_streams_source === "manual"
+      ? "custom"
+      : snap.total_slots != null ||
+          snap.effective_max_streams_source === "detected" ||
+          snap.effective_max_streams_source === "probed"
+        ? "detected"
+        : "auto";
 
   return (
     <Card
@@ -642,6 +655,15 @@ function NodeCard({
           >
             <Badge variant="calm" value={chatLabel(snap.node)} tone={chatTone(snap.node)} keepCase />
           </span>
+          {effectiveStreams != null && effectiveStreams > 0 && (
+            <span
+              data-testid={`fleet-node-streams-${snap.node.id}`}
+              title="Parallel streams used for Swarm workers and concurrent requests"
+              className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] font-normal text-zinc-400"
+            >
+              {effectiveStreams} parallel {effectiveStreams === 1 ? "stream" : "streams"} ({streamsSource})
+            </span>
+          )}
           <span
             className="min-w-0 max-w-full truncate font-mono text-[11px] font-normal text-zinc-600"
             title={snap.node.base_url}
@@ -1192,7 +1214,7 @@ export default function FleetPage() {
                 Settings' Ollama/custom URLs stay as the second way in. */}
             <Empty
               icon={<Server size={26} />}
-              title="No machines yet"
+              title="No model servers yet"
               action={{ label: "Add a model server", onClick: () => setAddServerOpen(true) }}
               secondary={{ label: "Open Settings", href: "/settings" }}
             >

@@ -236,7 +236,7 @@ const NAME_RULE = "Use letters, numbers, - and _, starting with a letter.";
 /** The alert choice a destination already holds, as the boxes to tick:
  * a saved list keeps only the alerts this page offers; none saved = all. */
 function savedAlertChoice(events?: string[]): string[] {
-  const all = EVENT_LABELS.map((e) => e.key);
+  const all = DESTINATION_EVENT_OPTIONS.map((e) => e.key);
   if (!events || events.length === 0) return all;
   return all.filter((k) => events.includes(k));
 }
@@ -269,6 +269,17 @@ const EVENT_LABELS: Array<{ key: string; label: string }> = [
   // v1.446.0 (ease-of-use review item 20): a rule that could not start its
   // action (comm/notifier.DEFAULT_ALERT_EVENTS gained it in the same release).
   { key: "reflex.failed", label: "A rule couldn't start" },
+];
+
+/** Per-destination walk-away filter option (kept outside EVENT_LABELS so the
+ *  DEFAULT_ALERT_EVENTS parity test stays exact). */
+const WALKAWAY_EVENT = {
+  key: "walkaway",
+  label: "A Swarm or Office file finished (walk-away)",
+};
+const DESTINATION_EVENT_OPTIONS: ReadonlyArray<{ key: string; label: string }> = [
+  ...EVENT_LABELS,
+  WALKAWAY_EVENT,
 ];
 
 /** v1.420.0 (C6.6): what the user READS on the email fields. The server's
@@ -361,7 +372,7 @@ export default function ChannelsPage() {
   const [advOpen, setAdvOpen] = useState(false);
   // Per-destination event routing (N5). Full set = "everything" = omitted on
   // the wire, which is the pre-v1.118 behaviour for every existing channel.
-  const [addEvents, setAddEvents] = useState<string[]>(EVENT_LABELS.map((e) => e.key));
+  const [addEvents, setAddEvents] = useState<string[]>(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
   // Telegram chat-id auto-detect (N3): poll getUpdates while the user goes and
   // messages their bot — the classic "what is my chat id" wall, removed.
   const [detecting, setDetecting] = useState(false);
@@ -517,11 +528,11 @@ export default function ChannelsPage() {
         // v1.446.0: an edit always says its alert choice — every box ticked
         // is an empty list (= everything). Omitting it keeps what is saved
         // (the daemon's rule), which is what an edit with no box ticked does.
-        if (addEvents.length >= EVENT_LABELS.length) config["events"] = [];
+        if (addEvents.length >= DESTINATION_EVENT_OPTIONS.length) config["events"] = [];
         else if (addEvents.length) config["events"] = addEvents;
       } else {
         // Full set = everything = omit (the server treats absent as all).
-        if (addEvents.length && addEvents.length < EVENT_LABELS.length)
+        if (addEvents.length && addEvents.length < DESTINATION_EVENT_OPTIONS.length)
           config["events"] = addEvents;
         // A name already in use is refused, never quietly replaced.
         config[NEW_FLAG] = "true";
@@ -562,7 +573,7 @@ export default function ChannelsPage() {
       setAddName("");
       setAddType("");
       setAddValues({});
-      setAddEvents(EVENT_LABELS.map((e) => e.key));
+      setAddEvents(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
       setAdvOpen(false);
       setShowAdd(false);
       setEditing(null);
@@ -609,7 +620,7 @@ export default function ChannelsPage() {
     const primary = PRIMARY_KEYS[c.type];
     setAdvOpen(
       (!!primary && (c.saved_fields ?? []).some((k) => !primary.includes(k))) ||
-        alerts.length < EVENT_LABELS.length,
+        alerts.length < DESTINATION_EVENT_OPTIONS.length,
     );
     setShowAdd(true);
     setAddError(null);
@@ -729,6 +740,12 @@ export default function ChannelsPage() {
                         icon: <Megaphone size={15} />,
                       }))}
                   />
+                  <p
+                    data-testid="notifications-whatsapp-sms-hint"
+                    className="mt-2 text-[11px] leading-relaxed text-zinc-500"
+                  >
+                    Looking for WhatsApp or SMS? Use Telegram (quickest phone setup) or Email above — direct WhatsApp and SMS destinations aren&apos;t built in yet.
+                  </p>
                 </div>
               )}
 
@@ -971,7 +988,7 @@ export default function ChannelsPage() {
                               Send this destination
                             </p>
                             <div className="grid gap-1.5 sm:grid-cols-2">
-                              {EVENT_LABELS.map((ev) => {
+                              {DESTINATION_EVENT_OPTIONS.map((ev) => {
                                 const on = addEvents.includes(ev.key);
                                 return (
                                   <label
@@ -984,6 +1001,7 @@ export default function ChannelsPage() {
                                   >
                                     <input
                                       type="checkbox"
+                                      data-testid={`channel-event-${ev.key}`}
                                       checked={on}
                                       onChange={() =>
                                         setAddEvents((prev) =>

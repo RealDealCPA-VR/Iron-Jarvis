@@ -363,10 +363,36 @@ function PeerRow({
   onChanged: (said: string) => void;
 }) {
   const [checking, setChecking] = useState(false);
+  const [editingAddr, setEditingAddr] = useState(false);
+  const [nextAddr, setNextAddr] = useState(peer.address);
+  const [savingAddr, setSavingAddr] = useState(false);
   const [problem, setProblem] = useState("");
   const status = peerStatusLine(peer, timeAgo);
   const moved = movedWords(peer);
   const name = encodeURIComponent(peer.name);
+
+  async function saveAddress(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = nextAddr.trim();
+    if (!cleaned || savingAddr) return;
+    setSavingAddr(true);
+    setProblem("");
+    try {
+      const out = await patch<{ said?: unknown }>(`/peers/${name}/address`, {
+        address: cleaned,
+      });
+      setEditingAddr(false);
+      onChanged(
+        typeof out?.said === "string" && out.said
+          ? out.said
+          : `Updated ${peer.name}'s address to ${cleaned}.`,
+      );
+    } catch (err) {
+      setProblem(failureWords(err, "Couldn't update that computer's address. Try again."));
+    } finally {
+      setSavingAddr(false);
+    }
+  }
 
   async function check() {
     setChecking(true);
@@ -401,6 +427,19 @@ function PeerRow({
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            onClick={() => {
+              setNextAddr(peer.address);
+              setEditingAddr((v) => !v);
+              setProblem("");
+            }}
+            data-testid={`peer-update-address-${peer.name}`}
+            title={`Update ${peer.name}'s IP or Tailscale address without re-pairing`}
+            className="rounded-md px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+          >
+            Update address
+          </button>
+          <button
+            type="button"
             onClick={() => void check()}
             disabled={checking}
             data-testid={`peer-check-${peer.name}`}
@@ -418,6 +457,40 @@ function PeerRow({
           />
         </span>
       </div>
+      {editingAddr && (
+        <form
+          onSubmit={(e) => void saveAddress(e)}
+          data-testid={`peer-update-address-form-${peer.name}`}
+          className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border hairline bg-white/[0.02] p-2"
+        >
+          <input
+            type="text"
+            value={nextAddr}
+            onChange={(e) => setNextAddr(e.target.value)}
+            placeholder={ADDRESS_PLACEHOLDER}
+            aria-label={`New address for ${peer.name}`}
+            data-testid={`peer-update-address-input-${peer.name}`}
+            disabled={savingAddr}
+            className="field min-w-[14rem] flex-1 font-mono text-xs"
+          />
+          <button
+            type="submit"
+            disabled={savingAddr || !nextAddr.trim()}
+            data-testid={`peer-update-address-save-${peer.name}`}
+            className="btn-accent btn-sm"
+          >
+            {savingAddr ? "Verifying…" : "Save address"}
+          </button>
+          <button
+            type="button"
+            disabled={savingAddr}
+            onClick={() => setEditingAddr(false)}
+            className="btn-ghost btn-sm"
+          >
+            Cancel
+          </button>
+        </form>
+      )}
       <p
         data-testid={`peer-status-${peer.name}`}
         className={`mt-1 text-[12px] leading-relaxed ${status.warn ? "text-tone-warn" : "text-zinc-500"}`}
@@ -795,6 +868,20 @@ export function OtherComputers() {
                     if (canJoin) void join();
                   }}
                 >
+                  {!net.applied && (
+                    <div
+                      role="alert"
+                      data-testid="other-computers-no-answers"
+                      className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-[12px] text-tone-warn space-y-1.5"
+                    >
+                      <p>{net.saved ? ANSWERS_AFTER_RESTART : ANSWERS_CANNOT_COME_BACK}</p>
+                      <p className="text-[11px] text-zinc-300">
+                        {net.saved
+                          ? "Restart Iron Jarvis on this computer before pairing so replies can come back."
+                          : "Turn on network access on this computer and restart before pairing so replies can come back."}
+                      </p>
+                    </div>
+                  )}
                   <Field label={ADDRESS_LABEL}>
                     <input
                       data-testid="other-computers-address"
@@ -829,11 +916,6 @@ export function OtherComputers() {
                       className="field w-full max-w-xs text-[13px]"
                     />
                   </Field>
-                  {!net.applied && (
-                    <p data-testid="other-computers-no-answers" className="text-[12px] text-tone-warn">
-                      {net.saved ? ANSWERS_AFTER_RESTART : ANSWERS_CANNOT_COME_BACK}
-                    </p>
-                  )}
                   <Button
                     type="submit"
                     variant="primary"

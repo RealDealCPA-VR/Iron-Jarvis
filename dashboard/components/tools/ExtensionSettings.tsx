@@ -37,6 +37,8 @@ export interface ExtensionPolicy {
   trust_all?: boolean;
   pinned_tools?: string[];
   lazy?: boolean;
+  resource_timeout_s?: number | null;
+  resource_max_chars?: number | null;
 }
 
 /** Only the fields that differ from what is saved (omitted = keep). */
@@ -48,6 +50,12 @@ export function policyPatch(saved: ExtensionPolicy, now: ExtensionPolicy): Exten
   const a = [...(saved.pinned_tools ?? [])].sort().join("\n");
   const b = [...(now.pinned_tools ?? [])].sort().join("\n");
   if (a !== b) out.pinned_tools = [...(now.pinned_tools ?? [])];
+  if ((now.resource_timeout_s ?? null) !== (saved.resource_timeout_s ?? null)) {
+    out.resource_timeout_s = now.resource_timeout_s ?? null;
+  }
+  if ((now.resource_max_chars ?? null) !== (saved.resource_max_chars ?? null)) {
+    out.resource_max_chars = now.resource_max_chars ?? null;
+  }
   return out;
 }
 
@@ -71,10 +79,11 @@ export function ExtensionSettings({
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const pins = useMemo(() => new Set(now.pinned_tools ?? []), [now.pinned_tools]);
-  const shown = useMemo(() => {
+  const filteredTools = useMemo(() => {
     const f = filter.trim().toLowerCase();
-    return toolNames.filter((t) => !f || t.toLowerCase().includes(f)).slice(0, 60);
+    return toolNames.filter((t) => !f || t.toLowerCase().includes(f));
   }, [toolNames, filter]);
+  const shown = useMemo(() => filteredTools.slice(0, 60), [filteredTools]);
   const changes = policyPatch(saved, now);
   const dirty = Object.keys(changes).length > 0;
 
@@ -196,6 +205,11 @@ export function ExtensionSettings({
               onChange={(e) => setFilter(e.target.value)}
             />
           )}
+          {filteredTools.length > 60 && (
+            <p data-testid={`extension-pin-cap-${name}`} className="mb-1 text-[11px] text-zinc-500">
+              Showing 60 of {filteredTools.length} — filter to see more
+            </p>
+          )}
           <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto">
             {shown.map((t) => (
               <button
@@ -217,6 +231,60 @@ export function ExtensionSettings({
           </div>
         </div>
       )}
+      <details
+        data-testid={`extension-resource-limits-${name}`}
+        className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.015] px-2.5 py-1.5"
+      >
+        <summary className="cursor-pointer select-none text-[11px] font-medium text-zinc-400 hover:text-zinc-200">
+          Resource read limits
+        </summary>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Read timeout (seconds)</span>
+            <input
+              type="number"
+              min={1}
+              max={300}
+              step={1}
+              placeholder="Default"
+              data-testid={`extension-resource-timeout-${name}`}
+              value={now.resource_timeout_s ?? ""}
+              onChange={(e) => {
+                setDone(false);
+                const raw = e.target.value.trim();
+                const parsed = raw ? Number(raw) : null;
+                setNow((p) => ({
+                  ...p,
+                  resource_timeout_s: parsed && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null,
+                }));
+              }}
+              className="w-full rounded-lg border border-white/10 bg-ink-900 px-2 py-1 font-mono text-xs text-zinc-100"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-zinc-400">Max characters per read</span>
+            <input
+              type="number"
+              min={500}
+              max={500000}
+              step={500}
+              placeholder="Default"
+              data-testid={`extension-resource-chars-${name}`}
+              value={now.resource_max_chars ?? ""}
+              onChange={(e) => {
+                setDone(false);
+                const raw = e.target.value.trim();
+                const parsed = raw ? Number(raw) : null;
+                setNow((p) => ({
+                  ...p,
+                  resource_max_chars: parsed && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null,
+                }));
+              }}
+              className="w-full rounded-lg border border-white/10 bg-ink-900 px-2 py-1 font-mono text-xs text-zinc-100"
+            />
+          </label>
+        </div>
+      </details>
       <div className="mt-3 flex items-center gap-2">
         <button
           type="button"

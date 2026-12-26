@@ -9,8 +9,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { wsUrl } from "./api";
+import * as apiClient from "./api";
+import { useDaemon } from "./daemon";
+import { apiBase, onPhoneDoor } from "./phoneDoor";
 import type { IJEvent } from "./types";
+
+function optionalPhoneSignedOut(): typeof apiClient.phoneSignedOut | undefined {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(apiClient, "phoneSignedOut")) return undefined;
+    return typeof apiClient.phoneSignedOut === "function" ? apiClient.phoneSignedOut : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface EventsState {
   events: IJEvent[];
@@ -22,6 +33,10 @@ export interface EventsState {
 export const RECONNECT_BASE_MS = 2_500;
 export const RECONNECT_CAP_MS = 30_000;
 export const RECONNECT_JITTER = 0.2;
+/** Server emits a lightweight keepalive ping roughly every 25 s; if an open
+ *  socket hears nothing for 65 s (>2.5x), treat it as half-open (e.g. after
+ *  OS sleep/wake or a dropped mobile tunnel) and reconnect cleanly. */
+export const HEARTBEAT_STALE_MS = 65_000;
 
 /**
  * Delay before reconnect attempt number `attempt` (0 = the first retry after
@@ -60,14 +75,21 @@ export class EventsHub {
   private listeners = new Set<Listener>();
   private ws: WebSocket | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private staleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastActivityAt = 0;
   private attempts = 0;
   private lastId: string | null = null;
+  private signedOut = false;
+  private probingAuth = false;
   connected = false;
 
   /** Subscribe; returns the unsubscribe. The first subscriber opens the socket. */
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
-    if (this.listeners.size === 1) this.connect();
+    if (this.listeners.size === 1) {
+      this.signedOut = false;
+      this.connect();
+    }
     listener.state?.(this.connected);
     return () => {
       if (!this.listeners.delete(listener)) return;
@@ -75,13 +97,64 @@ export class EventsHub {
     };
   }
 
+  private clearStaleTimer() {
+    if (this.staleTimer) {
+      clearTimeout(this.staleTimer);
+      this.staleTimer = null;
+    }
+  }
+
+  private armStaleTimer() {
+    this.clearStaleTimer();
+    this.lastActivityAt = Date.now();
+    const activeWs = this.ws;
+    if (!activeWs) return;
+    this.staleTimer = setTimeout(() => {
+      this.staleTimer = null;
+      if (this.ws !== activeWs || this.listeners.size === 0 || this.signedOut) return;
+      this.forceReconnect();
+    }, HEARTBEAT_STALE_MS);
+  }
+
+  private async probePhoneAuth() {
+    if (this.probingAuth || this.listeners.size === 0) return;
+    this.probingAuth = true;
+    try {
+      const base = apiBase().replace(/\/$/, "");
+      const res = await fetch(`${base}/health`, { credentials: "same-origin" });
+      let body: unknown = null;
+      try {
+        body = await res.json();
+      } catch {
+        /* ignore */
+      }
+      if (res.status === 401 || res.status === 403) {
+        this.signedOut = true;
+        const signOut = optionalPhoneSignedOut();
+        if (signOut) {
+          const redirected = signOut(res.status, body);
+          if (!redirected) signOut(401, { code: "phone_signed_out" });
+        }
+        return;
+      }
+      // Still signed in — close 1008 was transient or policy-limited; retry cleanly.
+      if (this.listeners.size > 0 && !this.signedOut) this.scheduleRetry();
+    } catch {
+      // Network offline while probing; retry cleanly rather than mis-signing out.
+      if (this.listeners.size > 0 && !this.signedOut) this.scheduleRetry();
+    } finally {
+      this.probingAuth = false;
+    }
+  }
+
   private connect() {
-    if (this.listeners.size === 0) return;
+    if (this.listeners.size === 0 || this.signedOut) return;
+    this.clearStaleTimer();
     let ws: WebSocket;
     try {
       const since = this.lastId;
       ws = new WebSocket(
-        wsUrl(since ? `/events?since=${encodeURIComponent(since)}` : "/events"),
+        apiClient.wsUrl(since ? `/events?since=${encodeURIComponent(since)}` : "/events"),
       );
     } catch {
       this.scheduleRetry();
@@ -92,25 +165,37 @@ export class EventsHub {
     ws.onopen = () => {
       if (ws !== this.ws) return;
       this.attempts = 0;
+      this.signedOut = false;
       this.setConnected(true);
+      this.armStaleTimer();
     };
     ws.onmessage = (ev) => {
       // v1.226.0 (F-D-7): a socket the hub no longer owns (closed on the last
       // unsubscribe, but its events are still in flight) must not feed the
       // listeners or schedule a retry that orphans the live socket.
       if (ws !== this.ws) return;
+      this.armStaleTimer();
       let data: IJEvent;
       try {
         data = JSON.parse(ev.data) as IJEvent;
       } catch {
         return; // malformed frame
       }
+      // Ignore server heartbeat frames cleanly without advancing the replay cursor.
+      if (data && (data.type === "ping" || data.type === "keepalive")) return;
       if (typeof data.id === "string" && data.id) this.lastId = data.id;
       for (const l of this.listeners) l.frame?.(data);
     };
-    ws.onclose = () => {
+    ws.onclose = (ev?: CloseEvent) => {
       if (ws !== this.ws) return;
+      this.clearStaleTimer();
       this.setConnected(false);
+      // On a paired phone, close code 1008 means the door rejected or turned off
+      // this device: probe auth / redirect instead of retrying in an infinite loop.
+      if (ev?.code === 1008 && onPhoneDoor()) {
+        void this.probePhoneAuth();
+        return;
+      }
       this.scheduleRetry();
     };
     ws.onerror = () => {
@@ -123,7 +208,7 @@ export class EventsHub {
   }
 
   private scheduleRetry() {
-    if (this.listeners.size === 0) return;
+    if (this.listeners.size === 0 || this.signedOut) return;
     if (this.retry) clearTimeout(this.retry);
     const delay = reconnectDelay(this.attempts);
     this.attempts += 1;
@@ -136,6 +221,7 @@ export class EventsHub {
   /** Last listener gone: close the socket and forget the cursor — nobody is
    * left to resume for. (Under `EventsProvider` this never runs.) */
   private teardown() {
+    this.clearStaleTimer();
     if (this.retry) {
       clearTimeout(this.retry);
       this.retry = null;
@@ -151,14 +237,38 @@ export class EventsHub {
     }
     this.attempts = 0;
     this.lastId = null;
+    this.lastActivityAt = 0;
+    this.signedOut = false;
     this.connected = false;
+  }
+
+  /** Close a stale/half-open socket and open a fresh connection immediately. */
+  forceReconnect() {
+    if (this.listeners.size === 0 || this.signedOut) return;
+    this.clearStaleTimer();
+    if (this.retry) {
+      clearTimeout(this.retry);
+      this.retry = null;
+    }
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      try {
+        old.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.setConnected(false);
+    this.attempts = 0;
+    this.connect();
   }
 
   /** Immediately retry connecting when the desktop shell signals that the
    *  daemon is ready (eliminates the up-to-2.5s reconnect wait on pre-warmed
    *  startup windows). No-op if already connected or actively connecting. */
   reconnectNow() {
-    if (this.listeners.size === 0 || this.connected) return;
+    if (this.listeners.size === 0 || this.connected || this.signedOut) return;
     if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
     if (this.retry) {
       clearTimeout(this.retry);
@@ -166,6 +276,28 @@ export class EventsHub {
     }
     this.attempts = 0;
     this.connect();
+  }
+
+  /** Called on `visibilitychange` (visible) and `online`: reconnect if dropped
+   *  or if the open socket has gone stale across sleep/wake. */
+  checkAliveOrReconnect() {
+    if (this.listeners.size === 0 || this.signedOut) return;
+    if (!this.connected) {
+      this.reconnectNow();
+      return;
+    }
+    const ws = this.ws;
+    const isStale =
+      this.lastActivityAt > 0 && Date.now() - this.lastActivityAt >= HEARTBEAT_STALE_MS;
+    const notOpen =
+      ws !== null &&
+      typeof ws.readyState === "number" &&
+      typeof WebSocket !== "undefined" &&
+      typeof WebSocket.OPEN === "number" &&
+      ws.readyState !== WebSocket.OPEN;
+    if (!ws || notOpen || isStale) {
+      this.forceReconnect();
+    }
   }
 
   private setConnected(value: boolean) {
@@ -192,12 +324,45 @@ export function EventsProvider({ children, hub }: { children?: ReactNode; hub?: 
   const ref = useRef<EventsHub | null>(null);
   if (!ref.current) ref.current = hub ?? new EventsHub();
   const owned = ref.current;
-  useEffect(() => owned.subscribe({}), [owned]);
+  const daemon = useDaemon();
+  const [serviceReady, setServiceReady] = useState(false);
+
+  // Gate initial cold-start connect until DaemonProvider finishes its first
+  // readiness check (or desktop signals `ij-service-ready`), avoiding doomed
+  // WS errors while the pre-warmed window waits for the service to boot.
+  // Outside DaemonProvider (e.g. isolated component tests), connect immediately.
+  const canConnect =
+    !daemon.provided || !daemon.checking || daemon.online || serviceReady;
+
+  useEffect(() => {
+    if (!canConnect) return;
+    return owned.subscribe({});
+  }, [owned, canConnect]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onReady = () => owned.reconnectNow();
+    const onReady = () => {
+      setServiceReady(true);
+      owned.reconnectNow();
+    };
+    const onOnline = () => owned.checkAliveOrReconnect();
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        owned.checkAliveOrReconnect();
+      }
+    };
     window.addEventListener("ij-service-ready", onReady);
-    return () => window.removeEventListener("ij-service-ready", onReady);
+    window.addEventListener("online", onOnline);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("online", onOnline);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
   }, [owned]);
   return createElement(EventsContext.Provider, { value: owned }, children);
 }

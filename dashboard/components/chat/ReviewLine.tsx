@@ -17,6 +17,7 @@
 import { useEffect } from "react";
 import Link from "next/link";
 import { Lightbulb } from "lucide-react";
+import { onPhoneDoor } from "@/lib/phoneDoor";
 import {
   REVIEW_LINE_LINK,
   noteNightSeen,
@@ -32,6 +33,7 @@ export function ReviewLine({ line }: { line: ReviewLineMark | null }) {
     if (night) noteNightSeen(night);
   }, [night]);
   if (!line) return null;
+  const phone = onPhoneDoor();
   return (
     <div
       data-testid="review-line"
@@ -39,13 +41,19 @@ export function ReviewLine({ line }: { line: ReviewLineMark | null }) {
     >
       <Lightbulb size={10} aria-hidden="true" className="shrink-0 text-accent-soft" />
       <span data-testid="review-line-words">{reviewLineWords(line.made)}.</span>
-      <Link
-        href={line.href}
-        data-testid="review-line-open"
-        className="text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
-      >
-        {REVIEW_LINE_LINK}
-      </Link>
+      {phone ? (
+        <span data-testid="review-line-pc-only" className="text-zinc-400">
+          Open this on your PC.
+        </span>
+      ) : (
+        <Link
+          href={line.href}
+          data-testid="review-line-open"
+          className="text-accent-soft underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+        >
+          {REVIEW_LINE_LINK}
+        </Link>
+      )}
     </div>
   );
 }

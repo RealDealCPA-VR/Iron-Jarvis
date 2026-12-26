@@ -1025,6 +1025,46 @@ export function YourBrowserCard() {
               </div>
             )}
 
+            {/* P2-4: collapsible disconnect/error ledger forwarded by GET /browser/status. */}
+            {(() => {
+              const rawLedger = (data as { recent_errors?: unknown } | null)?.recent_errors;
+              const entries = Array.isArray(rawLedger)
+                ? rawLedger.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+                : [];
+              if (entries.length === 0) return null;
+              return (
+                <details
+                  data-testid="browser-recent-errors"
+                  className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-[12px] text-zinc-400"
+                >
+                  <summary className="cursor-pointer select-none font-medium text-zinc-300 hover:text-zinc-100">
+                    Recent disconnect history ({entries.length})
+                  </summary>
+                  <ul className="mt-2 space-y-1.5 border-t border-white/[0.06] pt-2 text-[11px]">
+                    {entries.map((entry, idx) => {
+                      const at = typeof entry.at === "string" ? entry.at : typeof entry.ts === "string" ? entry.ts : "";
+                      const code = typeof entry.code === "string" ? entry.code : "";
+                      const msg =
+                        typeof entry.message === "string"
+                          ? entry.message
+                          : typeof entry.detail === "string"
+                            ? entry.detail
+                            : typeof entry.error === "string"
+                              ? entry.error
+                              : "";
+                      return (
+                        <li key={`${at}-${code}-${idx}`} className="flex flex-wrap items-baseline gap-x-2 text-zinc-400">
+                          {at && <span className="font-mono text-[10px] text-zinc-500">{at}</span>}
+                          {code && <code className="code-inline text-[10px] text-tone-warn">{code}</code>}
+                          <span className="min-w-0 flex-1 break-words text-zinc-300">{msg || "Connection dropped"}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              );
+            })()}
+
             {note && <SuccessNote>{note}</SuccessNote>}
             {actionError && <ErrorNote>{actionError}</ErrorNote>}
 

@@ -21,7 +21,10 @@
  */
 
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import Link from "next/link";
 import { get, patch, put } from "@/lib/api";
+import { PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
+import { getMcpPassthroughSetting } from "@/lib/v1806Client";
 import {
   JARVIS_TOOL_LABELS,
   jarvisToolKeysFor,
@@ -54,10 +57,27 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [passthrough, setPassthrough] = useState<"idle" | "on" | "off" | "err">("idle");
   const boxRef = useRef<HTMLDivElement | null>(null);
   const id = useId();
   const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false, delegate: false };
   const keys = jarvisToolKeysFor(session);
+
+  // Lazy-read extension passthrough status only when the popover opens.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    getMcpPassthroughSetting()
+      .then((on) => {
+        if (alive) setPassthrough(on ? "on" : "off");
+      })
+      .catch(() => {
+        if (alive) setPassthrough("err");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -154,6 +174,31 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
               {error}
             </p>
           ) : null}
+          <div
+            data-testid="code-jarvis-tools-passthrough"
+            className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] text-zinc-400"
+          >
+            <span>
+              Extensions from {PLUGINS_LABEL}:{" "}
+              <span className={passthrough === "on" ? "text-tone-success" : "text-zinc-300"}>
+                {passthrough === "on"
+                  ? "on"
+                  : passthrough === "off"
+                    ? "off"
+                    : passthrough === "err"
+                      ? "not checked"
+                      : "…"}
+              </span>
+            </span>
+            <Link
+              href={PLUGINS_HREF}
+              data-testid="code-jarvis-tools-manage-extensions"
+              onClick={() => setOpen(false)}
+              className="text-accent-soft underline-offset-2 hover:underline"
+            >
+              Manage
+            </Link>
+          </div>
         </div>
       ) : null}
     </div>

@@ -121,8 +121,11 @@ export function SessionRail({
   compacting = false,
   onMakeDefault,
   onOpenPage,
+  onOpenSwarm,
 }: {
   view: BuildSessionView;
+  /** Open the Swarm pane tab directly when this session uses Swarm mode. */
+  onOpenSwarm?: () => void;
   /** 29-b: open a sealed room's page door in the session's Browser pane
    *  (absent: the door's address is said, with no button). */
   onOpenPage?: (url: string) => void;
@@ -167,7 +170,13 @@ export function SessionRail({
   return (
     <div data-testid="pane-session" className="space-y-5 pb-4">
       <WhereItWorks view={view} messages={messages} opening={opening} onOpen={(p) => void openPath(p)} />
-      <WhatAnswers view={view} modelWords={modelWords} account={account} onMakeDefault={onMakeDefault} />
+      <WhatAnswers
+        view={view}
+        modelWords={modelWords}
+        account={account}
+        onMakeDefault={onMakeDefault}
+        onOpenSwarm={onOpenSwarm}
+      />
       <Instructions view={view} messages={messages} />
       <HowFull view={view} busy={busy} compacting={compacting} onCompact={onCompact} />
       <LastAttachmentSection messages={messages} opening={opening} onOpen={(p) => void openPath(p)} />
@@ -250,11 +259,13 @@ function WhatAnswers({
   modelWords,
   account,
   onMakeDefault,
+  onOpenSwarm,
 }: {
   view: BuildSessionView;
   modelWords: string;
   account: BuildAccount | null;
   onMakeDefault?: (account: BuildAccount) => Promise<string | null>;
+  onOpenSwarm?: () => void;
 }) {
   const [defaulting, setDefaulting] = useState(false);
   const [defaultError, setDefaultError] = useState<string | null>(null);
@@ -331,7 +342,34 @@ function WhatAnswers({
               {REVIEWER_WORDS}: {team.reviewer.label || team.reviewer.name}
             </p>
           ) : null}
+          {team.mode === "swarm" || view.setup.team?.mode === "swarm" ? (
+            <p data-testid="session-rail-mode" className="flex items-center gap-2 pt-0.5">
+              <span>Mode: Swarm</span>
+              {onOpenSwarm ? (
+                <button
+                  type="button"
+                  data-testid="session-rail-open-swarm"
+                  onClick={onOpenSwarm}
+                  className="text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+                >
+                  Open Swarm
+                </button>
+              ) : null}
+            </p>
+          ) : null}
         </div>
+      ) : view.hasSwarm && onOpenSwarm ? (
+        <p data-testid="session-rail-mode" className={`${QUIET} flex items-center gap-2`}>
+          <span>Mode: Swarm</span>
+          <button
+            type="button"
+            data-testid="session-rail-open-swarm"
+            onClick={onOpenSwarm}
+            className="text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          >
+            Open Swarm
+          </button>
+        </p>
       ) : null}
     </Section>
   );

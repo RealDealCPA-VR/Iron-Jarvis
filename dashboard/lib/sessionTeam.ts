@@ -176,9 +176,13 @@ export function teamCount(names: TeamNames | null): number {
   return 1 + names.workers.length + (names.reviewer ? 1 : 0);
 }
 
-/** The chip's words: "Team" alone, "Team · 3" with a team. */
-export function teamChipWords(count: number): string {
-  return count > 0 ? `Team · ${count}` : "Team";
+/** Plain-English hint when no worker is added yet for Swarm mode. */
+export const TEAM_MODE_NEEDS_WORKER_HINT = "Add a worker to turn on Swarm.";
+
+/** The chip's words: "Team" alone, "Team · 3" with a standard team, "Swarm · 3" in Swarm mode. */
+export function teamChipWords(count: number, mode?: TeamMode): string {
+  if (count <= 0) return "Team";
+  return mode === "swarm" ? `Swarm · ${count}` : `Team · ${count}`;
 }
 
 /** A member's state in words. */

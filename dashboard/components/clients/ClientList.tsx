@@ -41,6 +41,7 @@ import {
   type DeclinedName,
 } from "@/lib/clients";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { FilePickerModal } from "@/components/FilePickerModal";
 import { ClientReview } from "./ClientReview";
 
 /** How many folder names a client row shows. */
@@ -53,6 +54,7 @@ export function ClientList() {
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
   const [name, setName] = useState("");
   const [folder, setFolder] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const alive = useRef(true);
   const seq = useRef(0);
 
@@ -195,6 +197,15 @@ export function ClientList() {
             onChange={(e) => setFolder(e.target.value)}
             className="min-w-[16rem] flex-1 rounded border border-white/[0.08] bg-white/[0.03] px-2 py-1 text-[13px] text-zinc-200 outline-none focus:border-accent/40"
           />
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="client-add-folder-choose"
+            onClick={() => setPickerOpen(true)}
+            className="btn-ghost btn-sm"
+          >
+            Choose…
+          </button>
           <input
             aria-label={ADD_NAME_LABEL}
             placeholder={ADD_NAME_LABEL}
@@ -209,9 +220,20 @@ export function ClientList() {
             {ADD_A_CLIENT}
           </button>
         </form>
+        <FilePickerModal
+          open={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          onPick={(picked) => {
+            setFolder(picked);
+            setPickerOpen(false);
+          }}
+          pickFolders
+          title="Choose a client folder"
+          start={folder.trim() || undefined}
+        />
       </section>
 
-      <div>
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           data-testid="client-look-again"
@@ -221,6 +243,14 @@ export function ClientList() {
         >
           {LOOK_AGAIN_NOW}
         </button>
+        {!data.noticing && (
+          <span data-testid="client-noticing-off-link" className="text-[12px] text-zinc-500">
+            Client noticing is off.{" "}
+            <Link href="/settings?section=memory" className="text-accent-soft underline-offset-2 hover:underline">
+              Turn it on in Settings › Memory &amp; you
+            </Link>
+          </span>
+        )}
       </div>
 
       {data.declined.length > 0 && (

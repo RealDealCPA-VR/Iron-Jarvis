@@ -30,6 +30,10 @@ import { failedSteps, finishWarn, finishWords } from "@/lib/stepWords";
 import { replyShapeFor, replyWorkSteps, settledReplyItems } from "@/lib/replyItems";
 import { ReplyChanges } from "@/components/chat/ReplyChanges";
 import { ReplyCopy } from "@/components/chat/ReplyCopy";
+import { SaveAsSkillButton } from "@/components/chat/SaveAsSkillButton";
+import { CheckedLine } from "@/components/chat/CheckedLine";
+import { decodeChecked } from "@/lib/checked";
+import { decodeOfficeAudit, officeAuditToCheckedMark } from "@/lib/v1806Client";
 import { TurnReceipt } from "@/components/chat/TurnReceipt";
 import { PreferenceSuggestion } from "@/components/chat/PreferenceSuggestion";
 import { decodeSuggestion } from "@/lib/preferences";
@@ -633,6 +637,14 @@ function HarnessMessageRowImpl({
               getText={() => m.content}
             />
           ) : null}
+          {m.content.trim() && threadId && !readOnly && !archived && !busy ? (
+            <SaveAsSkillButton
+              threadId={threadId}
+              turnId={m.turnId}
+              hasToolSteps={(Array.isArray(m.toolsUsed) && m.toolsUsed.length > 0) || (Array.isArray(m.steps) && m.steps.length > 0)}
+              hoverClass="group-hover/msg:opacity-100"
+            />
+          ) : null}
           {/* v1.377.0: a new session with the conversation up to
               and including this reply. v1.510.0 (S2): not from a reply
               the session could not keep (it has no such reply yet). */}
@@ -648,6 +660,12 @@ function HarnessMessageRowImpl({
             </>
           }
         />
+        {(() => {
+          const extra = m as unknown as { checked?: unknown; officeAudit?: unknown; office_audit?: unknown };
+          const audit = decodeOfficeAudit(extra.officeAudit ?? extra.office_audit);
+          const mark = decodeChecked(extra.checked) ?? (audit ? officeAuditToCheckedMark(audit) : null);
+          return mark ? <CheckedLine mark={mark} /> : null;
+        })()}
         {/* R2.15 (27-a): a reply that changed a screen file — its before
             and after pictures, or Show me (only when you ask, and only
             under the newest reply: it pictures the page as it is now). */}

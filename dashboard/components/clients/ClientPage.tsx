@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { del, get, patch, post } from "@/lib/api";
+import { FilePickerModal } from "@/components/FilePickerModal";
 import { timeAgo } from "@/lib/format";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { RECAP_STALE, countWords } from "@/lib/workRecord";
@@ -573,6 +574,7 @@ function Header({ data, busy, press }: { data: ClientPageData; busy: boolean; pr
 function Folders({ data, busy, press }: { data: ClientPageData; busy: boolean; press: Press }) {
   const c = data.client;
   const [folder, setFolder] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
   return (
     <Section id="client-folders" title={FOLDERS_HEADING}>
       {data.folders.length === 0 ? (
@@ -639,10 +641,30 @@ function Folders({ data, busy, press }: { data: ClientPageData; busy: boolean; p
           onChange={(e) => setFolder(e.target.value)}
           className={INPUT}
         />
+        <button
+          type="button"
+          data-testid="client-folder-add-choose"
+          disabled={busy}
+          onClick={() => setPickerOpen(true)}
+          className="btn-ghost btn-sm"
+        >
+          Choose…
+        </button>
         <button type="submit" data-testid="client-folder-add" disabled={busy || !folder.trim()} className="btn-ghost btn-sm">
           {ADD_FOLDER}
         </button>
       </form>
+      <FilePickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onPick={(picked) => {
+          setFolder(picked);
+          setPickerOpen(false);
+        }}
+        pickFolders
+        title={`Choose a folder for ${c.name}`}
+        start={folder.trim() || undefined}
+      />
     </Section>
   );
 }

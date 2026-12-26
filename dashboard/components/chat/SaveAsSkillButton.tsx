@@ -11,25 +11,37 @@
  */
 
 import { useCallback, useState } from "react";
+import Link from "next/link";
 import { Loader2, Sparkles } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { onPhoneDoor } from "@/lib/phoneDoor";
 import { REPLY_ACTION_BTN } from "@/components/chat/replyActions";
 import { captureSkillFromTurn } from "@/lib/v1806Client";
 
 export const SAVE_AS_SKILL_LABEL = "Save as skill";
 export const SAVE_AS_SKILL_TITLE = "Save this reply's steps as a reusable skill";
 
-type Said = { tone: "ok" | "warn"; text: string } | null;
+type Said =
+  | { tone: "ok"; text: string; linkHref?: string; linkLabel?: string; suffix?: string }
+  | { tone: "warn"; text: string }
+  | null;
 
 export function SaveAsSkillButton({
   threadId,
   turnId,
+  hasToolSteps = true,
+  hoverClass,
 }: {
   threadId: string;
   turnId?: string;
+  /** Plain-text replies with no tool steps keep the button subtly dimmed. */
+  hasToolSteps?: boolean;
+  /** Optional hover visibility class (e.g. inside HarnessMessageRow's inline row). */
+  hoverClass?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<Said>(null);
+  const phone = onPhoneDoor();
 
   const handleSave = useCallback(async () => {
     if (busy || !threadId) return;
@@ -44,14 +56,20 @@ export function SaveAsSkillButton({
       if (res?.saved_directly) {
         setSaid({
           tone: "ok",
-          text: name ? `Saved skill “${name}”.` : "Saved skill.",
+          text: name ? `Saved skill “${name}”. View it on ` : "Saved skill. View it on ",
+          linkHref: "/skills",
+          linkLabel: "Skills",
+          suffix: ".",
         });
       } else {
         setSaid({
           tone: "ok",
           text: name
-            ? `Saved skill draft “${name}”. Review it on Improvements.`
-            : "Saved skill draft. Review it on Improvements.",
+            ? `Saved skill draft “${name}”. Review it on `
+            : "Saved skill draft. Review it on ",
+          linkHref: "/improvements",
+          linkLabel: "Improvements",
+          suffix: ".",
         });
       }
     } catch (err) {
@@ -67,17 +85,21 @@ export function SaveAsSkillButton({
     }
   }, [busy, threadId, turnId]);
 
+  const dimClass = !hasToolSteps ? "opacity-45 hover:opacity-100 focus-visible:opacity-100" : "";
+  const cls = [REPLY_ACTION_BTN, dimClass, hoverClass ?? ""].filter(Boolean).join(" ");
+
   return (
     <>
       <button
         type="button"
         data-testid="reply-save-as-skill"
+        data-has-tools={hasToolSteps ? "true" : "false"}
         onClick={() => void handleSave()}
         disabled={busy}
         aria-busy={busy || undefined}
         title={SAVE_AS_SKILL_TITLE}
         aria-label={SAVE_AS_SKILL_LABEL}
-        className={REPLY_ACTION_BTN}
+        className={cls}
       >
         {busy ? (
           <Loader2 size={12} className="animate-spin" aria-hidden />
@@ -97,7 +119,29 @@ export function SaveAsSkillButton({
             : ""
         }
       >
-        {said?.text ?? ""}
+        {said ? (
+          said.tone === "ok" && said.linkHref && said.linkLabel ? (
+            <>
+              {said.text}
+              {phone ? (
+                <span>{said.linkLabel} (on your PC)</span>
+              ) : (
+                <Link
+                  href={said.linkHref}
+                  data-testid="reply-save-as-skill-link"
+                  className="text-accent-soft underline-offset-2 hover:underline"
+                >
+                  {said.linkLabel}
+                </Link>
+              )}
+              {said.suffix ?? ""}
+            </>
+          ) : (
+            said.text
+          )
+        ) : (
+          ""
+        )}
       </span>
     </>
   );

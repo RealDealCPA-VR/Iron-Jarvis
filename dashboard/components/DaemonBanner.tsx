@@ -8,6 +8,7 @@ import { CircleCheck, FolderOpen, RefreshCw, RotateCcw, ServerCrash, ShieldAlert
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { API_BASE } from "@/lib/api";
+import { onPhoneDoor } from "@/lib/phoneDoor";
 import { useDaemon } from "@/lib/daemon";
 import { useInterruptedJobs } from "@/components/InterruptedJobs";
 import {
@@ -57,6 +58,22 @@ export function shellKnowsDown(d: ShellDaemonState | null): boolean {
  *  there; quitting and reopening is the way back that always exists. */
 export const RESTART_REFUSED_NOTE =
   "This window could not restart it. Use Restart Iron Jarvis in the tray menu instead (the Iron Jarvis icon by the clock — it may be under the ^ arrow), or quit Iron Jarvis and open it again.";
+
+/** OS-accurate location of the packaged access token file shown in the browser
+ *  auth banner (P2-4). Defaults to Windows when platform cannot be read. */
+export function tokenPathForPlatform(platform?: string): string {
+  const hint =
+    platform ??
+    (typeof navigator !== "undefined" ? `${navigator.platform || ""} ${navigator.userAgent || ""}` : "");
+  const low = hint.toLowerCase();
+  if (low.includes("mac") || low.includes("darwin")) {
+    return "~/Library/Application Support/Iron Jarvis/token.txt";
+  }
+  if (low.includes("linux") && !low.includes("android")) {
+    return "~/.config/Iron Jarvis/token.txt";
+  }
+  return "%APPDATA%\\Iron Jarvis\\token.txt";
+}
 
 /** The port the dashboard is pointed at, surfaced in the "start it" hint. */
 function apiPort(): string {
@@ -156,6 +173,7 @@ export function DaemonBanner() {
   // "restarting its local service…" even after the supervisor had stopped
   // restarting a crash-looping daemon, beside a Retry that only re-probes.
   const desktop = isDesktopShell();
+  const phone = onPhoneDoor();
   const [daemonState, setDaemonState] = useState<ShellDaemonState | null>(null);
   const [restartPending, setRestartPending] = useState(false);
   const [shellNote, setShellNote] = useState<string | null>(null);
@@ -371,10 +389,16 @@ export function DaemonBanner() {
               {/* v1.354.0 (G30): the app's own name, never "Daemon offline." */}
               <span className="notice-warn-title font-semibold">{OFFLINE_TITLE}</span>{" "}
               <span className="notice-warn-body">
-                {/* v1.226.0: the packaged app supervises its own daemon — the
-                    CLI line only makes sense in a browser tab. */}
+                {/* v1.226.0: the packaged app supervises its own daemon; a paired
+                    phone connects over Tailscale to the PC — never tell a phone to
+                    run a local CLI command. */}
                 {desktop ? (
                   <DesktopOfflineWords view={shellView} daemon={daemonState} />
+                ) : phone ? (
+                  <span data-testid="daemon-banner-phone-offline">
+                    Can&apos;t reach Iron Jarvis on your PC right now. Check that Iron Jarvis is
+                    open on your PC and Tailscale is connected on both devices.
+                  </span>
                 ) : (
                   <>
                     Start it with{" "}
@@ -473,8 +497,11 @@ export function DaemonBanner() {
                   <>
                     This page was opened in a browser, so it has no token — data below may look
                     empty. Open it in the Iron Jarvis app instead, or paste the token from{" "}
-                    <code className="rounded bg-rose-500/10 px-1 py-0.5 font-mono text-[11px]">
-                      %APPDATA%\Iron Jarvis\token.txt
+                    <code
+                      data-testid="daemon-banner-token-path"
+                      className="rounded bg-rose-500/10 px-1 py-0.5 font-mono text-[11px]"
+                    >
+                      {tokenPathForPlatform()}
                     </code>
                     .
                   </>

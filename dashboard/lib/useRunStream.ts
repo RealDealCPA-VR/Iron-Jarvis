@@ -10,8 +10,38 @@
 // `done` (or any transport error).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sseUrl } from "./api";
+import * as apiClient from "./api";
 import { sseEventFrom, upsertTool, type TextStore, type ToolCard } from "./useChatStream";
+
+function optionalApiGet(): typeof apiClient.get | undefined {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(apiClient, "get")) return undefined;
+    return typeof apiClient.get === "function" ? apiClient.get : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const ACTIVE_SESSION_STATUSES = new Set([
+  "running",
+  "pending",
+  "queued",
+  "waiting",
+  "waiting_approval",
+  "in_progress",
+  "started",
+]);
+export const MAX_RUN_STREAM_RETRIES = 5;
+export const RUN_STREAM_RETRY_BASE_MS = 1_000;
+
+/** Extract normalized session status from GET /sessions/{id} (nested `{session}`
+ *  or flat `{status}`). */
+function readSessionStatus(raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  const r = raw as { session?: { status?: unknown }; status?: unknown };
+  const s = r.session && typeof r.session === "object" ? r.session.status : r.status;
+  return typeof s === "string" ? s.trim().toLowerCase() : "";
+}
 
 /** Where a run is in its own lifecycle (v1.149.0), straight from the daemon. */
 export interface RunPhase {
@@ -139,33 +169,40 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
     }
   }, []);
 
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runSeqRef = useRef(0);
+  const retriesRef = useRef(0);
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
   const stop = useCallback(() => {
+    runSeqRef.current += 1;
+    clearRetryTimer();
     cancelFrame();
     closeSource();
     setActive(false);
-  }, [cancelFrame, closeSource]);
+  }, [cancelFrame, clearRetryTimer, closeSource]);
 
-  const start = useCallback(
-    (sessionId: string) => {
+  const openStream = useCallback(
+    (sessionId: string, seq: number) => {
       closeSource();
-      cancelFrame();
-      accRef.current = "";
-      setText("");
-      for (const cb of [...listenersRef.current]) cb(); // subscribers see the reset
-      setTools([]);
-      setPhase(null);
-      setActive(true);
-
       let es: EventSource;
       try {
-        es = new EventSource(sseUrl(`/sessions/${sessionId}/stream`));
+        es = new EventSource(apiClient.sseUrl(`/sessions/${sessionId}/stream`));
       } catch {
-        setActive(false);
+        if (runSeqRef.current === seq) setActive(false);
         return;
       }
       esRef.current = es;
 
       es.addEventListener("token", (e) => {
+        if (runSeqRef.current !== seq) return;
+        retriesRef.current = 0;
         const ev = frameFrom("token", (e as MessageEvent).data);
         if (ev?.type === "token") {
           accRef.current += ev.text;
@@ -173,6 +210,8 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
         }
       });
       es.addEventListener("tool_call", (e) => {
+        if (runSeqRef.current !== seq) return;
+        retriesRef.current = 0;
         const ev = frameFrom("tool_call", (e as MessageEvent).data);
         if (ev?.type === "tool_call") setTools((prev) => upsertTool(prev, ev));
       });
@@ -181,6 +220,8 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       // from the chat lane's preparation phases (v1.312.0, decoded by
       // useChatStream), so this listener keeps its own shape.
       es.addEventListener("phase", (e) => {
+        if (runSeqRef.current !== seq) return;
+        retriesRef.current = 0;
         try {
           const d = JSON.parse((e as MessageEvent).data) as Record<string, unknown>;
           const name = typeof d.phase === "string" ? d.phase : "";
@@ -192,26 +233,76 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
         }
       });
       es.addEventListener("done", () => {
+        if (runSeqRef.current !== seq) return;
         flushText(); // the final token must land BEFORE the stream is torn down
         stop();
       });
-      // EventSource fires `error` on a transport drop AND surfaces a server-sent
-      // `error` event the same way — either way the live run is over.
+      // EventSource fires `error` on a transient transport drop (e.g. OS
+      // sleep/wake) AND on a terminal stream end. Flush what arrived at once,
+      // then verify session status before permanently stopping so a still-live
+      // run reconnects cleanly instead of being abandoned.
       es.addEventListener("error", () => {
+        if (runSeqRef.current !== seq) return;
         flushText(); // a dropped transport still keeps whatever did arrive
-        stop();
+        closeSource();
+        const getFn = optionalApiGet();
+        if (retriesRef.current >= MAX_RUN_STREAM_RETRIES || !getFn) {
+          stop();
+          return;
+        }
+        void getFn<unknown>(`/sessions/${encodeURIComponent(sessionId)}`, { timeoutMs: 8000 })
+          .then((raw) => {
+            if (runSeqRef.current !== seq) return;
+            const status = readSessionStatus(raw);
+            if (ACTIVE_SESSION_STATUSES.has(status)) {
+              const attempt = retriesRef.current;
+              retriesRef.current += 1;
+              const delay = Math.min(8_000, RUN_STREAM_RETRY_BASE_MS * 2 ** attempt);
+              clearRetryTimer();
+              retryTimerRef.current = setTimeout(() => {
+                retryTimerRef.current = null;
+                if (runSeqRef.current !== seq) return;
+                openStream(sessionId, seq);
+              }, delay);
+              return;
+            }
+            stop();
+          })
+          .catch(() => {
+            if (runSeqRef.current === seq) stop();
+          });
       });
     },
-    [closeSource, cancelFrame, stop, scheduleText, flushText],
+    [clearRetryTimer, closeSource, flushText, scheduleText, stop],
+  );
+
+  const start = useCallback(
+    (sessionId: string) => {
+      const seq = ++runSeqRef.current;
+      clearRetryTimer();
+      closeSource();
+      cancelFrame();
+      retriesRef.current = 0;
+      accRef.current = "";
+      setText("");
+      for (const cb of [...listenersRef.current]) cb(); // subscribers see the reset
+      setTools([]);
+      setPhase(null);
+      setActive(true);
+      openStream(sessionId, seq);
+    },
+    [cancelFrame, clearRetryTimer, closeSource, openStream],
   );
 
   // Close the stream and cancel any queued frame/timer if the component unmounts mid-run (FE-P2-2).
   useEffect(
     () => () => {
+      runSeqRef.current += 1;
+      clearRetryTimer();
       cancelFrame();
       closeSource();
     },
-    [cancelFrame, closeSource],
+    [cancelFrame, clearRetryTimer, closeSource],
   );
 
   return { text, tools, phase, active, start, stop, textStore: storeRef.current ?? undefined };

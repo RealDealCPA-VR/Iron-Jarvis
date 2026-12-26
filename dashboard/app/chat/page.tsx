@@ -111,6 +111,16 @@ import {
   MonitorUp,
 } from "lucide-react";
 import { get, post, put, del, ApiError, API_BASE, ijToken } from "@/lib/api";
+import { onPhoneDoor } from "@/lib/phoneDoor";
+import { Modal } from "@/components/Modal";
+import {
+  CUSTOM_TOOLS_RELOADED_EVENT,
+  decodeOfficeAudit,
+  getPhoneSessionDeliverables,
+  officeAuditToCheckedMark,
+  phoneDeliverableDownloadUrl,
+  type PhoneSessionDeliverablesResponse,
+} from "@/lib/v1806Client";
 import { deleteArmedWords } from "@/lib/deleteWords";
 import {
   ARCHIVED_THREADS_PATH,
@@ -992,6 +1002,8 @@ interface ChatMessage {
    *  daemon sent it, so a reopened chat still shows it; absent on a reply
    *  that made no file. */
   checked?: unknown;
+  /** Structured Office deliverable audit (`done_frame.office_audit`). */
+  officeAudit?: unknown;
   /** The intelligence plan, 5b: the daemon's `double_check` (lib/doubleCheck):
    *  the once-only offer of a second model's double-check, or the one started
    *  after this reply (its line is read again while it runs). Absent on a
@@ -2000,8 +2012,9 @@ const HANDOFF_CLIP = 600; // chars kept per message
 
 // "+" tool menu grouping: bucket the flat registry into a few friendly
 // categories by name/description. Heuristic — "other" catches the rest.
-type ToolCategory = "integrations" | "files" | "web" | "media" | "documents" | "other";
+type ToolCategory = "custom" | "integrations" | "files" | "web" | "media" | "documents" | "other";
 const TOOL_CATEGORY_ORDER: ToolCategory[] = [
+  "custom",
   "integrations",
   "files",
   "web",
@@ -2010,6 +2023,7 @@ const TOOL_CATEGORY_ORDER: ToolCategory[] = [
   "other",
 ];
 const TOOL_CATEGORY_LABEL: Record<ToolCategory, string> = {
+  custom: "Custom tools",
   integrations: "Extensions (MCP)",
   files: "Files",
   web: "Web",
@@ -2017,11 +2031,12 @@ const TOOL_CATEGORY_LABEL: Record<ToolCategory, string> = {
   documents: "Documents",
   other: "Other",
 };
-// Checked in order — first match wins. Integrations (external MCP tools, named
-// mcp__server__tool) come first so a connected Gmail/Drive tool never lands in
-// a generic bucket. Media/documents precede the broad Files bucket so
-// "read_pdf" / "image_convert" don't fall into it.
+// Checked in order — first match wins. Custom script tools come first, then
+// Integrations (external MCP tools, named mcp__server__tool) so a connected
+// Gmail/Drive tool never lands in a generic bucket. Media/documents precede
+// the broad Files bucket so "read_pdf" / "image_convert" don't fall into it.
 const TOOL_CATEGORY_RULES: { cat: ToolCategory; rx: RegExp }[] = [
+  { cat: "custom", rx: /^custom_script:/ },
   { cat: "integrations", rx: /^mcp__/ },
   {
     cat: "media",
@@ -3998,7 +4013,13 @@ const MessageRow = memo(function MessageRow({
   // The intelligence plan, release 5: what Iron Jarvis checked on the files
   // this reply made, decoded again (a reopened thread hands back whatever
   // the disk held); null draws nothing.
-  const checkedMark = decodeChecked(m.checked);
+  const officeAuditDecoded =
+    typeof decodeOfficeAudit === "function" ? decodeOfficeAudit(m.officeAudit) : null;
+  const checkedMark =
+    decodeChecked(m.checked) ??
+    (officeAuditDecoded && typeof officeAuditToCheckedMark === "function"
+      ? officeAuditToCheckedMark(officeAuditDecoded)
+      : null);
   // v1.499.0: decoded again, like the suggestion (a reopened thread hands
   // back whatever the disk held). One question line at most: a preference
   // suggestion goes first, so a reply carrying one shows no client line.
@@ -4217,7 +4238,11 @@ const MessageRow = memo(function MessageRow({
           <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
         )}
         {(m.turnId || isLast) && threadId && m.content.trim() && !readOnly && !(isLast && busy) && (
-          <SaveAsSkillButton threadId={threadId} turnId={m.turnId} />
+          <SaveAsSkillButton
+            threadId={threadId}
+            turnId={m.turnId}
+            hasToolSteps={(m.toolsUsed?.length ?? 0) > 0 || (m.steps?.length ?? 0) > 0}
+          />
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}
         {versions && !readOnly && (
@@ -5217,6 +5242,41 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   commMetaRef.current = commMeta;
   // Share dialog for the OPEN thread (full transcript / compacted digest).
   const [shareOpen, setShareOpen] = useState(false);
+  // Paired-phone mode: quiet Deliverables drawer & PC-only control gating.
+  const [phoneDoor, setPhoneDoor] = useState(false);
+  useEffect(() => {
+    setPhoneDoor(onPhoneDoor());
+  }, []);
+  const [deliverablesOpen, setDeliverablesOpen] = useState(false);
+  const [deliverablesBusy, setDeliverablesBusy] = useState(false);
+  const [deliverablesErr, setDeliverablesErr] = useState<string | null>(null);
+  const [deliverablesData, setDeliverablesData] = useState<PhoneSessionDeliverablesResponse | null>(null);
+  useEffect(() => {
+    if (!deliverablesOpen || !threadId) return;
+    let alive = true;
+    setDeliverablesBusy(true);
+    setDeliverablesErr(null);
+    getPhoneSessionDeliverables(threadId)
+      .then((res) => {
+        if (!alive) return;
+        setDeliverablesData(res);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        const bodyCode = (e as { body?: { code?: unknown } } | null)?.body?.code;
+        if (bodyCode === "phone_refused") {
+          setDeliverablesErr("Open this on your PC.");
+        } else {
+          setDeliverablesErr(e instanceof Error && e.message ? e.message : "Could not load deliverables.");
+        }
+      })
+      .finally(() => {
+        if (alive) setDeliverablesBusy(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [deliverablesOpen, threadId]);
   // v1.322.0: what an "Edit and resend" cut away, until the next send, so a
   // stray press can be undone (borrowed idea: assistant-ui's edit composer,
   // which changes nothing until Send — here the cut stays immediate, as
@@ -8928,10 +8988,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   }, [toolCatalog, toolQuery]);
 
   // The capped, visible matches bucketed into ordered categories for the "+"
-  // menu's collapsible groups (empty categories are dropped).
+  // menu's collapsible groups (empty categories are dropped). Custom script
+  // tools (`custom_script:*`) are placed ahead of TOOL_LIST_CAP so they never
+  // get hidden behind the 100-tool cap.
   const toolGroups = useMemo(() => {
+    const customFirst: ToolOption[] = [];
+    const rest: ToolOption[] = [];
+    for (const t of toolMatches) {
+      if (t.name.startsWith("custom_script:")) customFirst.push(t);
+      else rest.push(t);
+    }
+    const visible = [...customFirst, ...rest.slice(0, Math.max(0, TOOL_LIST_CAP - customFirst.length))];
     const buckets = new Map<ToolCategory, ToolOption[]>();
-    for (const t of toolMatches.slice(0, TOOL_LIST_CAP)) {
+    for (const t of visible) {
       const cat = categorizeTool(t);
       const arr = buckets.get(cat);
       if (arr) arr.push(t);
@@ -9226,7 +9295,18 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       });
   }, []);
 
-  // Lazily fetch + cache the tool registry the first time the "+" menu opens.
+  // Lazily fetch + cache the tool registry the first time the "+" menu opens,
+  // and refresh whenever custom tools are reloaded on Plug-ins.
+  const [toolsReloadSeq, setToolsReloadSeq] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onReloaded = () => {
+      toolsFetchedRef.current = false;
+      setToolsReloadSeq((n) => n + 1);
+    };
+    window.addEventListener(CUSTOM_TOOLS_RELOADED_EVENT, onReloaded);
+    return () => window.removeEventListener(CUSTOM_TOOLS_RELOADED_EVENT, onReloaded);
+  }, []);
   useEffect(() => {
     if (!toolsOpen || toolsFetchedRef.current) return;
     toolsFetchedRef.current = true;
@@ -9237,7 +9317,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         toolsFetchedRef.current = false; // reopening retries
         setToolsError(e instanceof ApiError ? e.message : String(e));
       });
-  }, [toolsOpen]);
+  }, [toolsOpen, toolsReloadSeq]);
 
   // Keeping the highlighted skill row pinned to the top as the query changes
   // moved into SlashPicker (v1.250.0, S-05) — it is the only thing that reads
@@ -11164,7 +11244,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         // The intelligence plan, release 5: what Iron Jarvis checked on the
         // files this reply made (the done frame's `checked`, whitelisted).
         // MIRROR NOTE: the POST lane's receiptPost below decodes the same key.
-        const checkedStream = decodeChecked((streamRes as unknown as { checked?: unknown }).checked);
+        const officeAuditStream =
+          typeof decodeOfficeAudit === "function"
+            ? decodeOfficeAudit((streamRes as unknown as { officeAudit?: unknown }).officeAudit)
+            : null;
+        const checkedStream =
+          decodeChecked((streamRes as unknown as { checked?: unknown }).checked) ??
+          (officeAuditStream && typeof officeAuditToCheckedMark === "function"
+            ? officeAuditToCheckedMark(officeAuditStream)
+            : null);
         // 5b: the once-only offer, or the second model's double-check that
         // started after this reply (the done frame's `double_check`). MIRROR
         // NOTE: the POST lane's receiptPost below decodes the same key.
@@ -11230,6 +11318,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           ...(memoryMore ? { usedMore: memoryMore } : {}),
           // Release 5 of the intelligence plan: what was checked. MIRROR NOTE.
           ...(checkedStream ? { checked: checkedForSave(checkedStream) } : {}),
+          ...(officeAuditStream ? { officeAudit: officeAuditStream } : {}),
           ...(doubleCheckStream ? { doubleCheck: doubleCheckForSave(doubleCheckStream) } : {}),
           // v1.323.0: the reply's own details (kept last: the trust pin reads
           // the head of this object).
@@ -11560,7 +11649,15 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // The intelligence plan, release 5: the POST lane's copy of the stream
       // lane's `checked` (present only for a reply that made a file).
       // MIRROR NOTE: keep in step.
-      const checkedPost = decodeChecked((res as { checked?: unknown }).checked);
+      const officeAuditPost =
+        typeof decodeOfficeAudit === "function"
+          ? decodeOfficeAudit((res as { office_audit?: unknown }).office_audit)
+          : null;
+      const checkedPost =
+        decodeChecked((res as { checked?: unknown }).checked) ??
+        (officeAuditPost && typeof officeAuditToCheckedMark === "function"
+          ? officeAuditToCheckedMark(officeAuditPost)
+          : null);
       // 5b: MIRROR NOTE — the stream lane's `double_check` above.
       const doubleCheckPost = checkedPost ? decodeDoubleCheck((res as { double_check?: unknown }).double_check) : null;
       const receiptPost = {
@@ -11604,6 +11701,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         ...(usedMorePost ? { usedMore: usedMorePost } : {}),
         // Release 5 of the intelligence plan: what was checked. MIRROR NOTE.
         ...(checkedPost ? { checked: checkedForSave(checkedPost) } : {}),
+        ...(officeAuditPost ? { officeAudit: officeAuditPost } : {}),
         ...(doubleCheckPost ? { doubleCheck: doubleCheckForSave(doubleCheckPost) } : {}),
         // v1.324.0: the apps' resources this turn read (whitelisted).
         ...(decodeResourceReceipts((res as { resources?: unknown }).resources).length
@@ -13294,6 +13392,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setSendTo(null);
     setSentWords(null);
     setShareOpen(false);
+    setDeliverablesOpen(false);
+    setDeliverablesData(null);
+    setDeliverablesErr(null);
     chatFolderPicker.close();
     // v1.324.0: an app resource picked for one conversation is not sent in
     // another.
@@ -13709,6 +13810,19 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           {activeProject ? <FolderKanban size={14} /> : <PanelRight size={14} />}
           <span className="hidden sm:inline">Project</span>
         </button>
+        {phoneDoor && threadId && (
+          <button
+            type="button"
+            data-testid="chat-phone-deliverables-btn"
+            onClick={() => setDeliverablesOpen(true)}
+            aria-label="Deliverables"
+            title="View checked Office files and workspace deliverables"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[13px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+          >
+            <FileText size={14} aria-hidden />
+            <span>Deliverables</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setShareOpen(true)}
@@ -14428,6 +14542,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // v1.426.0 review: a Local only chat's request starts its coding session
     // Local only too (the door must not carry the words out of that promise).
     openDoor: (index, door) => {
+      if (onPhoneDoor()) {
+        const pathOnly = (door.href.split(/[?#]/, 1)[0] || "/").replace(/\/+$/, "") || "/";
+        if (pathOnly !== "/" && pathOnly !== "/chat") {
+          setNotice("Open this on your PC.");
+          return true;
+        }
+      }
       // 36-a review: in Quick Ask's window a door's page opens in the MAIN
       // window with the request it carries (lib/quickAnswer.doorToMainWindow):
       // staged here, then handed over with the page, Local only kept. Never
@@ -14487,7 +14608,16 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           });
       return post(coding ? "/build/sessions" : "/missions", body)
         .then(() => rereadOpenThread())
-        .catch((e) => setNotice(e instanceof ApiError ? e.message : "That could not start."));
+        .catch((e) => {
+          const bodyCode = (e as { body?: { code?: unknown } } | null)?.body?.code;
+          setNotice(
+            bodyCode === "phone_refused"
+              ? "Open this on your PC."
+              : e instanceof ApiError
+                ? e.message
+                : "That could not start.",
+          );
+        });
     },
     // v1.455.0 (Wave F, item 16): the failed media job's own request, made
     // again as the next message (every card and spend check applies to it).
@@ -16723,12 +16853,16 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               ),
                             )}{" "}
                             Then press Retry.{" "}
-                            <Link
-                              href={paneHref(cliSignIns[turnFix.cli.cli]?.paneId)}
-                              className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:text-accent"
-                            >
-                              Open the Build terminal
-                            </Link>
+                            {phoneDoor ? (
+                              <span className="text-zinc-400">Open this on your PC.</span>
+                            ) : (
+                              <Link
+                                href={paneHref(cliSignIns[turnFix.cli.cli]?.paneId)}
+                                className="text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:text-accent"
+                              >
+                                Open the Build terminal
+                              </Link>
+                            )}
                           </div>
                         )}
                         {failedTurn && !busy && turnFix?.kind === "sign_in" && signInHere &&
@@ -18641,28 +18775,35 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           >
                             <FolderPen size={13} /> Change
                           </button>
-                          <button
-                            type="button"
-                            data-testid="project-panel-terminal"
-                            onClick={() => void folderTerminal.open()}
-                            disabled={folderTerminal.busy}
-                            title="Open a new Build terminal in this folder"
-                            aria-label="Open a terminal in this folder"
-                            className={PANEL_GHOST}
-                          >
-                            {folderTerminal.busy ? (
-                              <Loader2 size={13} className="animate-spin" />
-                            ) : (
-                              <SquareTerminal size={13} />
-                            )}
-                            Terminal
-                          </button>
+                          {!phoneDoor && (
+                            <button
+                              type="button"
+                              data-testid="project-panel-terminal"
+                              onClick={() => void folderTerminal.open()}
+                              disabled={folderTerminal.busy}
+                              title="Open a new Build terminal in this folder"
+                              aria-label="Open a terminal in this folder"
+                              className={PANEL_GHOST}
+                            >
+                              {folderTerminal.busy ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : (
+                                <SquareTerminal size={13} />
+                              )}
+                              Terminal
+                            </button>
+                          )}
                         </>
                       }
                     >
                       <p className="text-[12px] text-zinc-500">
                         Files the chat&apos;s tools create land here.
                       </p>
+                      {phoneDoor && (
+                        <p data-testid="project-panel-pc-only" className="mt-1 text-[12px] text-zinc-400">
+                          Open this on your PC to launch a terminal.
+                        </p>
+                      )}
                       {folderTerminal.error && (
                         <p role="alert" className="mt-1 text-[12px] text-tone-danger">
                           No terminal opened. {folderTerminal.error}
@@ -18719,6 +18860,155 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           title={shareTitle}
           onClose={() => setShareOpen(false)}
         />
+      )}
+      {deliverablesOpen && threadId && (
+        <Modal
+          label="Deliverables"
+          onClose={() => setDeliverablesOpen(false)}
+          testId="chat-phone-deliverables-modal"
+          className="w-full max-w-lg"
+        >
+          <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+            <h2 className="text-sm font-semibold text-zinc-100">Deliverables</h2>
+            <button
+              type="button"
+              onClick={() => setDeliverablesOpen(false)}
+              aria-label="Close deliverables"
+              className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+            >
+              <X size={15} aria-hidden />
+            </button>
+          </div>
+          <div className="space-y-4 overflow-y-auto p-4 text-xs">
+            {deliverablesBusy ? (
+              <p className="text-zinc-400">Loading deliverables…</p>
+            ) : deliverablesErr ? (
+              <p role="alert" data-testid="phone-deliverables-error" className="text-tone-danger">
+                {deliverablesErr}
+              </p>
+            ) : deliverablesData ? (
+              <>
+                {deliverablesData.summary_line && (
+                  <p
+                    data-testid="phone-deliverables-summary"
+                    className={`rounded-lg border px-3 py-2 ${
+                      deliverablesData.summary_tone === "warn"
+                        ? "border-tone-warn/30 bg-tone-warn/10 text-tone-warn"
+                        : "border-white/[0.08] bg-white/[0.03] text-zinc-200"
+                    }`}
+                  >
+                    {deliverablesData.summary_line}
+                  </p>
+                )}
+
+                {deliverablesData.checks.length > 0 && (
+                  <section className="space-y-1.5" data-testid="phone-deliverables-checks">
+                    <h3 className="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                      Checks
+                    </h3>
+                    <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08]">
+                      {deliverablesData.checks.map((c, idx) => (
+                        <li key={c.id || `${c.file}-${idx}`} className="px-3 py-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-zinc-200">{c.file || c.check || "Check"}</span>
+                            <span
+                              className={
+                                c.result === "failed" || c.result === "look"
+                                  ? "text-tone-warn"
+                                  : c.result === "passed"
+                                    ? "text-tone-success"
+                                    : "text-zinc-500"
+                              }
+                            >
+                              {c.result || ""}
+                            </span>
+                          </div>
+                          {c.detail && <p className="mt-0.5 text-zinc-400">{c.detail}</p>}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+                {deliverablesData.deliverables.length > 0 && (
+                  <section className="space-y-1.5" data-testid="phone-deliverables-items">
+                    <h3 className="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                      Deliverables
+                    </h3>
+                    <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08]">
+                      {deliverablesData.deliverables.map((d, idx) => (
+                        <li
+                          key={`${d.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-zinc-200">{d.name}</p>
+                            {(d.kind || d.result) && (
+                              <p className="text-[11px] text-zinc-500">
+                                {[d.kind, d.result].filter(Boolean).join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                          {d.rel_path && (
+                            <a
+                              href={phoneDeliverableDownloadUrl(threadId, d.rel_path, true)}
+                              download
+                              data-testid={`phone-deliverable-download-${idx}`}
+                              className="btn-ghost btn-sm inline-flex shrink-0 items-center gap-1"
+                            >
+                              <Download size={12} aria-hidden />
+                              Download
+                            </a>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+                {deliverablesData.workspace_files.length > 0 && (
+                  <section className="space-y-1.5" data-testid="phone-deliverables-files">
+                    <h3 className="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                      Workspace files
+                    </h3>
+                    <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08]">
+                      {deliverablesData.workspace_files.map((f, idx) => (
+                        <li
+                          key={f.rel_path || `${f.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 px-3 py-2"
+                        >
+                          <span className="min-w-0 truncate text-zinc-200" title={f.rel_path}>
+                            {f.rel_path || f.name}
+                          </span>
+                          {f.rel_path && (
+                            <a
+                              href={phoneDeliverableDownloadUrl(threadId, f.rel_path, true)}
+                              download
+                              data-testid={`phone-workspace-file-download-${idx}`}
+                              className="btn-ghost btn-sm inline-flex shrink-0 items-center gap-1"
+                            >
+                              <Download size={12} aria-hidden />
+                              Download
+                            </a>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+
+                {!deliverablesData.summary_line &&
+                  deliverablesData.checks.length === 0 &&
+                  deliverablesData.deliverables.length === 0 &&
+                  deliverablesData.workspace_files.length === 0 && (
+                    <p data-testid="phone-deliverables-empty" className="text-zinc-500">
+                      No deliverables or checked files recorded for this chat yet.
+                    </p>
+                  )}
+              </>
+            ) : null}
+          </div>
+        </Modal>
       )}
       {/* v1.328.0 (calm chat W3-3): the chat is still working. The dialog
           lists what would stop; confirming re-sends the archive with

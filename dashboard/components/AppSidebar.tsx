@@ -15,7 +15,7 @@ import {
   Plus,
 } from "lucide-react";
 import { recordOpen } from "@/lib/appTiles";
-import { popoutBridge, type PopoutBridge } from "@/lib/desktopShell";
+import { hotkeysOf, isDesktopShell, popoutBridge, shellBridge, type PopoutBridge } from "@/lib/desktopShell";
 import { onPhoneDoor } from "@/lib/phoneDoor";
 import { useDaemon } from "@/lib/daemon";
 import { useChatProjects } from "@/lib/chatList";
@@ -384,6 +384,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
   const { online, health } = useDaemon();
   const version = health?.version;
   const [helpOpen, setHelpOpen] = useState(false);
+  const [quickAskKey, setQuickAskKey] = useState<string | null>(null);
   const [runningOpen, setRunningOpen] = useState(false);
   const runningId = useId();
   const runningHeadingId = `${runningId}-heading`;
@@ -395,6 +396,25 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [helpOpen]);
+  // Lazy-read the desktop app's live Quick Ask shortcut only when Help opens.
+  useEffect(() => {
+    if (!helpOpen || phoneDoor || !isDesktopShell()) return;
+    const getState = shellBridge()?.getState;
+    if (typeof getState !== "function") return;
+    let alive = true;
+    Promise.resolve(getState())
+      .then((raw) => {
+        if (!alive) return;
+        const hk = hotkeysOf(raw);
+        setQuickAskKey(hk?.spotlight ?? hk?.preferred.spotlight ?? null);
+      })
+      .catch(() => {
+        if (alive) setQuickAskKey(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [helpOpen, phoneDoor]);
   // Running now: focus moves in on open; Escape / a press outside the footer
   // closes it, Escape also puts focus back on the orb.
   useEffect(() => {
@@ -532,8 +552,15 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
               Help and guides, and Updates, open on your PC.
             </div>
           ) : (
-            <div className="px-3 py-1.5 text-[11px] text-zinc-500">
-              <kbd className="rounded border border-white/10 px-1 font-sans">Ctrl K</kbd> searches everything
+            <div className="space-y-1 px-3 py-1.5 text-[11px] text-zinc-500">
+              <div>
+                <kbd className="rounded border border-white/10 px-1 font-sans">Ctrl K</kbd> searches everything
+              </div>
+              {quickAskKey && (
+                <div data-testid="sidebar-help-quick-ask">
+                  <kbd className="rounded border border-white/10 px-1 font-sans">{quickAskKey}</kbd> opens Quick Ask
+                </div>
+              )}
             </div>
           )}
         </div>

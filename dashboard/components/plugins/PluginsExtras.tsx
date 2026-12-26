@@ -1,38 +1,68 @@
 "use client";
 
 /**
- * Two collapsed-by-default disclosures at the foot of the Plug-ins page
- * (v1.806.0):
+ * Collapsed-by-default disclosures at the foot of the Plug-ins page
+ * (v1.806.0 / v1.807.0):
  *
- *  1. **Custom script tools** — loaded script tools + warnings, a Reload
- *     button (`POST /plugins/custom-tools/reload`), and a compact form to
- *     scaffold a `plugin.json` for a local folder (`POST /plugins/scaffold`).
- *  2. **Local tool keys** — revocable localhost-only keys (`GET`/`POST`/
- *     `DELETE /mcpserver/tokens`), showing a newly minted secret ONCE with a
- *     Copy button, plus a quiet opt-in toggle to share enabled plug-in tools
- *     with Build › Code tools (`mcp_passthrough_to_harnesses`, off by default).
+ *  1. **Custom script tools** — directory path with Copy + Open folder, loaded
+ *     script tools with safe inline Test preview, Create starter, Reload, and
+ *     "Turn a local folder into a plug-in" (scaffold with folder picker,
+ *     detected units & warnings, and 1-click "Inspect & add").
+ *  2. **Build › Code extensions** — opt-in toggle to share enabled extensions
+ *     with Build › Code tools (`mcp_passthrough_to_harnesses`), honest read
+ *     error state (disables checkbox when unread), and optional preview of
+ *     included/skipped extensions.
+ *  3. **Local tool keys** — keys for other tools on this PC, explicit
+ *     `Local only` toggle, optional expiry, plain-English scope labels,
+ *     real `last_used_at`, Rotate, ConfirmButton Revoke, and copy-once secret
+ *     banner with server address & tabbed client config snippets (still cleared
+ *     on Done, disclosure collapse, revoke, and unmount).
  *
- * Zero network fetches on initial mount: each disclosure loads only when
+ * Zero network fetches on initial mount: every disclosure loads only when
  * expanded. Semantic design tokens only (no raw pale hues).
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, FolderPlus, KeyRound, RefreshCw, Trash2, Wrench } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  FolderOpen,
+  FolderPlus,
+  KeyRound,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Share2,
+  Wrench,
+} from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { apiBase } from "@/lib/phoneDoor";
+import { ConfirmButton } from "@/components/ui";
+import { FilePickerModal } from "@/components/FilePickerModal";
 import {
   EXTERNAL_TOKEN_SCOPES,
+  createCustomToolStarter,
   createExternalToken,
+  formatExternalScopeLabel,
+  getMcpPassthroughPreview,
   getMcpPassthroughSetting,
   listCustomScriptTools,
   listExternalTokens,
+  notifyCustomToolsReloaded,
+  openLocalFolder,
   reloadCustomScriptTools,
   revokeExternalToken,
+  rotateExternalToken,
   scaffoldProjectPlugin,
   setMcpPassthroughSetting,
+  testCustomScriptTool,
   type CustomScriptToolError,
   type CustomScriptToolSummary,
+  type CustomToolTestResponse,
   type ExternalTokenScope,
   type ExternalTokenSummary,
+  type McpPassthroughPreviewResponse,
   type ScaffoldPluginResponse,
 } from "@/lib/v1806Client";
 
@@ -42,24 +72,130 @@ function errorWords(err: unknown, fallback: string): string {
   return fallback;
 }
 
-function shortDate(iso: string | null | undefined): string {
-  if (!iso) return "Never used";
+function shortDate(iso: string | null | undefined, emptyLabel = "Never used"): string {
+  if (!iso) return emptyLabel;
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-export function PluginsExtras() {
+type SnippetClient = "claude" | "cursor" | "vscode" | "codex" | "curl";
+
+const SNIPPET_TABS: readonly { id: SnippetClient; label: string }[] = [
+  { id: "claude", label: "Claude Desktop" },
+  { id: "cursor", label: "Cursor" },
+  { id: "vscode", label: "VS Code" },
+  { id: "codex", label: "Codex" },
+  { id: "curl", label: "curl" },
+];
+
+function buildClientSnippet(client: SnippetClient, serverUrl: string): string {
+  if (client === "claude") {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "iron-jarvis": {
+            url: serverUrl,
+            headers: { Authorization: "Bearer ${IRONJARVIS_LOCAL_KEY}" },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+  if (client === "cursor") {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "iron-jarvis": {
+            url: serverUrl,
+            headers: { Authorization: "Bearer ${env:IRONJARVIS_LOCAL_KEY}" },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+  if (client === "vscode") {
+    return JSON.stringify(
+      {
+        servers: {
+          "iron-jarvis": {
+            type: "http",
+            url: serverUrl,
+            headers: { Authorization: "Bearer ${env:IRONJARVIS_LOCAL_KEY}" },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+  if (client === "codex") {
+    return [
+      "[mcp_servers.iron_jarvis]",
+      `url = "${serverUrl}"`,
+      'bearer_token_env_var = "IRONJARVIS_LOCAL_KEY"',
+    ].join("\n");
+  }
+  return `curl -H "Authorization: Bearer $IRONJARVIS_LOCAL_KEY" "${serverUrl}"`;
+}
+
+async function copyText(value: string): Promise<boolean> {
+  try {
+    const { copyPlain } = await import("@/components/settings/MaintenanceTools");
+    const outcome = await copyPlain(value);
+    if (outcome === "copied") return true;
+  } catch {
+    // fall back below
+  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function detectedUnitsOf(res: ScaffoldPluginResponse | null): { kind: string; name: string; path: string }[] {
+  if (!res) return [];
+  if (Array.isArray(res.units)) return res.units;
+  const manifestUnits = (res.manifest as { units?: unknown } | undefined)?.units;
+  if (Array.isArray(manifestUnits)) {
+    return manifestUnits.filter(
+      (u): u is { kind: string; name: string; path: string } =>
+        Boolean(u && typeof u === "object" && "name" in u),
+    );
+  }
+  return [];
+}
+
+export interface PluginsExtrasProps {
+  /** Called when the user clicks "Inspect & add" after scaffolding a folder. */
+  onInspectTarget?: (folder: string) => void;
+}
+
+export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   // --- Disclosure 1: Custom script tools -----------------------------------
   const [scriptsOpen, setScriptsOpen] = useState(false);
   const [scriptsLoaded, setScriptsLoaded] = useState(false);
   const [scriptsBusy, setScriptsBusy] = useState(false);
+  const [scriptDir, setScriptDir] = useState("");
+  const [copiedDir, setCopiedDir] = useState(false);
   const [scripts, setScripts] = useState<CustomScriptToolSummary[]>([]);
   const [scriptErrors, setScriptErrors] = useState<CustomScriptToolError[]>([]);
   const [scriptNote, setScriptNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  const [testingTool, setTestingTool] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, CustomToolTestResponse>>({});
 
   const [scaffoldFolder, setScaffoldFolder] = useState("");
   const [scaffoldName, setScaffoldName] = useState("");
+  const [scaffoldPickerOpen, setScaffoldPickerOpen] = useState(false);
   const [scaffoldBusy, setScaffoldBusy] = useState(false);
   const [scaffoldResult, setScaffoldResult] = useState<ScaffoldPluginResponse | null>(null);
   const [scaffoldErr, setScaffoldErr] = useState<string | null>(null);
@@ -68,6 +204,7 @@ export function PluginsExtras() {
     setScriptsBusy(true);
     try {
       const res = await listCustomScriptTools();
+      setScriptDir(typeof res?.directory === "string" ? res.directory : "");
       setScripts(Array.isArray(res?.tools) ? res.tools : []);
       setScriptErrors(Array.isArray(res?.errors) ? res.errors : []);
       setScriptsLoaded(true);
@@ -94,15 +231,79 @@ export function PluginsExtras() {
         tone: errs.length > 0 ? "warn" : "ok",
       });
       const fresh = await listCustomScriptTools();
+      setScriptDir(typeof fresh?.directory === "string" ? fresh.directory : "");
       setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
       if (Array.isArray(fresh?.errors) && fresh.errors.length > 0) {
         setScriptErrors(fresh.errors);
       }
       setScriptsLoaded(true);
+      notifyCustomToolsReloaded();
     } catch (err) {
       setScriptNote({ text: errorWords(err, "Could not reload custom script tools."), tone: "warn" });
     } finally {
       setScriptsBusy(false);
+    }
+  }
+
+  async function handleCopyScriptDir() {
+    if (!scriptDir) return;
+    const ok = await copyText(scriptDir);
+    if (ok) {
+      setCopiedDir(true);
+      window.setTimeout(() => setCopiedDir(false), 2000);
+    } else {
+      setScriptNote({ text: "Could not copy the folder path. Select and copy it above.", tone: "warn" });
+    }
+  }
+
+  async function handleOpenScriptDir() {
+    if (!scriptDir) return;
+    setScriptNote(null);
+    try {
+      await openLocalFolder(scriptDir);
+    } catch (err) {
+      setScriptNote({ text: errorWords(err, "Could not open that folder."), tone: "warn" });
+    }
+  }
+
+  async function handleCreateStarter() {
+    setScriptsBusy(true);
+    setScriptNote(null);
+    try {
+      const res = await createCustomToolStarter();
+      setScriptNote({
+        text:
+          res?.message ||
+          (res?.path
+            ? `Starter script ready at ${res.path}.`
+            : "Starter script created and loaded."),
+        tone: "ok",
+      });
+      const fresh = await listCustomScriptTools();
+      setScriptDir(typeof fresh?.directory === "string" ? fresh.directory : scriptDir);
+      setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
+      setScriptErrors(Array.isArray(fresh?.errors) ? fresh.errors : []);
+      setScriptsLoaded(true);
+      notifyCustomToolsReloaded();
+    } catch (err) {
+      setScriptNote({ text: errorWords(err, "Could not create a starter script."), tone: "warn" });
+    } finally {
+      setScriptsBusy(false);
+    }
+  }
+
+  async function handleTestTool(tool: CustomScriptToolSummary) {
+    setTestingTool(tool.name);
+    try {
+      const res = await testCustomScriptTool(tool.name, {});
+      setTestResults((prev) => ({ ...prev, [tool.name]: res }));
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [tool.name]: { ok: false, error: errorWords(err, "Test failed.") },
+      }));
+    } finally {
+      setTestingTool(null);
     }
   }
 
@@ -121,25 +322,110 @@ export function PluginsExtras() {
       });
       setScaffoldResult(res);
     } catch (err) {
-      setScaffoldErr(errorWords(err, "Could not scaffold plugin.json for that folder."));
+      setScaffoldErr(errorWords(err, "Could not prepare a plug-in file for that folder."));
     } finally {
       setScaffoldBusy(false);
     }
   }
 
-  // --- Disclosure 2: Local tool keys ---------------------------------------
+  // --- Disclosure 2: Build › Code extensions passthrough -------------------
+  const [passthroughOpen, setPassthroughOpen] = useState(false);
+  const [passthroughLoaded, setPassthroughLoaded] = useState(false);
+  const [passthroughOn, setPassthroughOn] = useState(false);
+  const [passthroughReadable, setPassthroughReadable] = useState(false);
+  const [passthroughBusy, setPassthroughBusy] = useState(false);
+  const [passthroughError, setPassthroughError] = useState<string | null>(null);
+  const [passthroughNote, setPassthroughNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  const [passthroughPreview, setPassthroughPreview] = useState<McpPassthroughPreviewResponse | null>(null);
+
+  const loadPassthrough = useCallback(async () => {
+    setPassthroughBusy(true);
+    setPassthroughError(null);
+    try {
+      const [settingRes, previewRes] = await Promise.allSettled([
+        getMcpPassthroughSetting(),
+        getMcpPassthroughPreview(),
+      ]);
+      if (settingRes.status === "fulfilled") {
+        setPassthroughOn(Boolean(settingRes.value));
+        setPassthroughReadable(true);
+      } else {
+        setPassthroughReadable(false);
+        setPassthroughError(
+          errorWords(settingRes.reason, "Could not read the Build › Code sharing setting."),
+        );
+      }
+      if (previewRes.status === "fulfilled" && previewRes.value && typeof previewRes.value === "object") {
+        setPassthroughPreview({
+          enabled: previewRes.value.enabled,
+          included: Array.isArray(previewRes.value.included) ? previewRes.value.included : [],
+          skipped: Array.isArray(previewRes.value.skipped) ? previewRes.value.skipped : [],
+        });
+      } else {
+        setPassthroughPreview(null);
+      }
+      setPassthroughLoaded(true);
+    } finally {
+      setPassthroughBusy(false);
+    }
+  }, []);
+
+  async function handleTogglePassthrough(next: boolean) {
+    if (!passthroughReadable) return;
+    setPassthroughBusy(true);
+    setPassthroughNote(null);
+    setPassthroughError(null);
+    try {
+      await setMcpPassthroughSetting(next);
+      setPassthroughOn(next);
+      setPassthroughNote({
+        text: next
+          ? "Enabled extensions will be shared with Build › Code tools."
+          : "Stopped sharing extensions with Build › Code tools.",
+        tone: "ok",
+      });
+      try {
+        const preview = await getMcpPassthroughPreview();
+        if (preview && typeof preview === "object") {
+          setPassthroughPreview({
+            enabled: preview.enabled,
+            included: Array.isArray(preview.included) ? preview.included : [],
+            skipped: Array.isArray(preview.skipped) ? preview.skipped : [],
+          });
+        }
+      } catch {
+        /* preview optional */
+      }
+    } catch (err) {
+      setPassthroughNote({ text: errorWords(err, "Could not update that setting."), tone: "warn" });
+    } finally {
+      setPassthroughBusy(false);
+    }
+  }
+
+  // --- Disclosure 3: Local tool keys ---------------------------------------
   const [keysOpen, setKeysOpen] = useState(false);
   const [keysLoaded, setKeysLoaded] = useState(false);
   const [keysBusy, setKeysBusy] = useState(false);
   const [tokens, setTokens] = useState<ExternalTokenSummary[]>([]);
+  const [serverUrl, setServerUrl] = useState("");
   const [keysNote, setKeysNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
 
   const [newLabel, setNewLabel] = useState("");
   const [selectedScopes, setSelectedScopes] = useState<ReadonlySet<ExternalTokenScope>>(
     () => new Set<ExternalTokenScope>(["memory", "office"]),
   );
-  const [mintedSecret, setMintedSecret] = useState<{ id: string; label: string; token: string } | null>(null);
+  const [keyLocalOnly, setKeyLocalOnly] = useState(true);
+  const [expiryDays, setExpiryDays] = useState<string>("");
+  const [mintedSecret, setMintedSecret] = useState<{
+    id: string;
+    label: string;
+    token: string;
+    endpointUrl?: string;
+  } | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
+  const [snippetTab, setSnippetTab] = useState<SnippetClient>("claude");
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
 
   // Never keep a copy-once secret in memory across unmount.
   useEffect(() => {
@@ -149,24 +435,17 @@ export function PluginsExtras() {
     };
   }, []);
 
-  const [passthroughOn, setPassthroughOn] = useState(false);
-  const [passthroughBusy, setPassthroughBusy] = useState(false);
-
-  const loadKeysAndPassthrough = useCallback(async () => {
+  const loadKeys = useCallback(async () => {
     setKeysBusy(true);
     try {
-      const [tokRes, passRes] = await Promise.allSettled([
-        listExternalTokens(),
-        getMcpPassthroughSetting(),
-      ]);
-      if (tokRes.status === "fulfilled") {
-        setTokens(Array.isArray(tokRes.value?.tokens) ? tokRes.value.tokens : []);
-      } else {
-        setKeysNote({ text: errorWords(tokRes.reason, "Could not load local tool keys."), tone: "warn" });
+      const tokRes = await listExternalTokens();
+      setTokens(Array.isArray(tokRes?.tokens) ? tokRes.tokens : []);
+      if (typeof tokRes?.endpoint_url === "string" && tokRes.endpoint_url.trim()) {
+        setServerUrl(tokRes.endpoint_url.trim());
       }
-      if (passRes.status === "fulfilled") {
-        setPassthroughOn(Boolean(passRes.value));
-      }
+      setKeysLoaded(true);
+    } catch (err) {
+      setKeysNote({ text: errorWords(err, "Could not load local tool keys."), tone: "warn" });
       setKeysLoaded(true);
     } finally {
       setKeysBusy(false);
@@ -195,12 +474,28 @@ export function PluginsExtras() {
     setMintedSecret(null);
     setCopiedSecret(false);
     try {
-      const created = await createExternalToken({
+      const parsedDays = expiryDays ? Number(expiryDays) : undefined;
+      const body: {
+        label: string;
+        capabilities: string[];
+        local_only?: boolean;
+        expires_in_days?: number;
+      } = {
         label,
         capabilities: caps,
-        local_only: true,
+        local_only: keyLocalOnly,
+      };
+      if (parsedDays && Number.isFinite(parsedDays) && parsedDays > 0) {
+        body.expires_in_days = parsedDays;
+      }
+      const created = await createExternalToken(body);
+      setMintedSecret({
+        id: created.id,
+        label: created.label,
+        token: created.token,
+        endpointUrl: created.endpoint_url,
       });
-      setMintedSecret({ id: created.id, label: created.label, token: created.token });
+      if (created.endpoint_url) setServerUrl(created.endpoint_url);
       setNewLabel("");
       const fresh = await listExternalTokens();
       setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
@@ -211,26 +506,34 @@ export function PluginsExtras() {
     }
   }
 
+  async function handleRotateKey(tok: ExternalTokenSummary) {
+    setKeysBusy(true);
+    setKeysNote(null);
+    setMintedSecret(null);
+    setCopiedSecret(false);
+    try {
+      const rotated = await rotateExternalToken(tok.id);
+      setMintedSecret({
+        id: rotated.id || tok.id,
+        label: rotated.label || tok.label,
+        token: rotated.token,
+        endpointUrl: rotated.endpoint_url,
+      });
+      if (rotated.endpoint_url) setServerUrl(rotated.endpoint_url);
+      const fresh = await listExternalTokens();
+      setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
+    } catch (err) {
+      setKeysNote({ text: errorWords(err, "Could not rotate that key."), tone: "warn" });
+    } finally {
+      setKeysBusy(false);
+    }
+  }
+
   async function handleCopyMintedSecret() {
     if (!mintedSecret) return;
-    try {
-      const { copyPlain } = await import("@/components/settings/MaintenanceTools");
-      const outcome = await copyPlain(mintedSecret.token);
-      if (outcome === "copied") {
-        setCopiedSecret(true);
-        return;
-      }
-    } catch {
-      // fall back to navigator.clipboard below
-    }
-    try {
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(mintedSecret.token);
-        setCopiedSecret(true);
-        return;
-      }
-    } catch {
-      // ignore and show honest status
+    if (await copyText(mintedSecret.token)) {
+      setCopiedSecret(true);
+      return;
     }
     setKeysNote({
       text: "Your clipboard could not be reached. Select the key above and copy it by hand.",
@@ -259,24 +562,14 @@ export function PluginsExtras() {
     }
   }
 
-  async function handleTogglePassthrough(next: boolean) {
-    setPassthroughBusy(true);
-    setKeysNote(null);
-    try {
-      await setMcpPassthroughSetting(next);
-      setPassthroughOn(next);
-      setKeysNote({
-        text: next
-          ? "Enabled plug-in tools will be shared with Build › Code tools."
-          : "Stopped sharing plug-in tools with Build › Code tools.",
-        tone: "ok",
-      });
-    } catch (err) {
-      setKeysNote({ text: errorWords(err, "Could not update that setting."), tone: "warn" });
-    } finally {
-      setPassthroughBusy(false);
-    }
-  }
+  const resolvedServerUrl =
+    mintedSecret?.endpointUrl || serverUrl || `${apiBase().replace(/\/$/, "") || "http://127.0.0.1:8787"}/mcp`;
+  const activeSnippet = useMemo(
+    () => buildClientSnippet(snippetTab, resolvedServerUrl),
+    [snippetTab, resolvedServerUrl],
+  );
+  const scaffoldUnits = useMemo(() => detectedUnitsOf(scaffoldResult), [scaffoldResult]);
+  const scaffoldWarnings = Array.isArray(scaffoldResult?.warnings) ? scaffoldResult.warnings : [];
 
   return (
     <div className="space-y-3" data-testid="plugins-extras">
@@ -299,19 +592,59 @@ export function PluginsExtras() {
           <div className="mt-3 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-zinc-400">
-                Local script tools discovered from your custom-tools folder.
+                Drop Python scripts with <code className="code-inline text-[11px]">@jarvis_tool</code> in your custom-tools folder, then click Reload.
               </p>
-              <button
-                type="button"
-                disabled={scriptsBusy}
-                onClick={() => void handleReloadScripts()}
-                data-testid="plugins-custom-tools-reload"
-                className="btn-ghost btn-sm inline-flex items-center gap-1.5"
-              >
-                <RefreshCw size={12} className={scriptsBusy ? "animate-spin" : ""} aria-hidden />
-                Reload
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={scriptsBusy}
+                  onClick={() => void handleCreateStarter()}
+                  data-testid="plugins-custom-tools-starter"
+                  className="btn-ghost btn-sm inline-flex items-center gap-1"
+                >
+                  <Plus size={12} aria-hidden />
+                  Create starter
+                </button>
+                <button
+                  type="button"
+                  disabled={scriptsBusy}
+                  onClick={() => void handleReloadScripts()}
+                  data-testid="plugins-custom-tools-reload"
+                  className="btn-ghost btn-sm inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw size={12} className={scriptsBusy ? "animate-spin" : ""} aria-hidden />
+                  Reload
+                </button>
+              </div>
             </div>
+
+            {scriptDir && (
+              <div
+                data-testid="plugins-custom-tools-dir"
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
+              >
+                <span className="text-zinc-500">Folder:</span>
+                <code className="code-inline min-w-0 flex-1 break-all text-[11px]">{scriptDir}</code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyScriptDir()}
+                  data-testid="plugins-custom-tools-copy-dir"
+                  className="btn-ghost btn-sm inline-flex items-center gap-1"
+                >
+                  {copiedDir ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+                  {copiedDir ? "Copied" : "Copy path"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenScriptDir()}
+                  data-testid="plugins-custom-tools-open-dir"
+                  className="btn-ghost btn-sm inline-flex items-center gap-1"
+                >
+                  <FolderOpen size={12} aria-hidden />
+                  Open folder
+                </button>
+              </div>
+            )}
 
             {scriptNote && (
               <p
@@ -324,22 +657,71 @@ export function PluginsExtras() {
             )}
 
             {scripts.length > 0 ? (
-              <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06]" data-testid="plugins-custom-tools-list">
-                {scripts.map((t) => (
-                  <li key={t.id || t.name} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-medium text-zinc-100">{t.name}</div>
-                      {t.description && <p className="mt-0.5 text-zinc-400">{t.description}</p>}
-                    </div>
-                    <div className="shrink-0 text-[11px] text-zinc-500">
-                      {t.script_file} · {t.runtime}
-                    </div>
-                  </li>
-                ))}
+              <ul
+                className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06]"
+                data-testid="plugins-custom-tools-list"
+              >
+                {scripts.map((t) => {
+                  const testRes = testResults[t.name];
+                  return (
+                    <li key={t.id || t.name} className="space-y-1.5 px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-medium text-zinc-100">{t.name}</div>
+                          {t.description && <p className="mt-0.5 text-zinc-400">{t.description}</p>}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="text-[11px] text-zinc-500">
+                            {t.script_file} · {t.runtime}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={testingTool === t.name}
+                            onClick={() => void handleTestTool(t)}
+                            data-testid={`plugins-custom-tool-test-${t.name}`}
+                            className="btn-ghost btn-sm inline-flex items-center gap-1"
+                          >
+                            <Play size={11} aria-hidden />
+                            {testingTool === t.name ? "Testing…" : "Test"}
+                          </button>
+                        </div>
+                      </div>
+                      {testRes && (
+                        <div
+                          role="status"
+                          data-testid={`plugins-custom-tool-test-result-${t.name}`}
+                          className={`rounded-md border px-2.5 py-1.5 font-mono text-[11px] ${
+                            testRes.ok
+                              ? "border-tone-success/30 bg-tone-success/10 text-tone-success"
+                              : "border-tone-warn/30 bg-tone-warn/10 text-tone-warn"
+                          }`}
+                        >
+                          {testRes.ok ? (
+                            <div className="space-y-1">
+                              <div>{testRes.output || "Passed."}</div>
+                              {testRes.stdout && (
+                                <pre className="whitespace-pre-wrap break-words text-zinc-300">{testRes.stdout}</pre>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <div>{testRes.error || "Test did not pass."}</div>
+                              {testRes.traceback && (
+                                <pre className="whitespace-pre-wrap break-words text-zinc-300">
+                                  {testRes.traceback}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-xs text-zinc-500" data-testid="plugins-custom-tools-empty">
-                No custom script tools loaded yet.
+                No custom script tools loaded yet. Click Create starter to add a ready-to-edit example.
               </p>
             )}
 
@@ -347,10 +729,10 @@ export function PluginsExtras() {
               <div
                 role="alert"
                 data-testid="plugins-custom-tools-warnings"
-                className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn space-y-1"
+                className="space-y-1 rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn"
               >
                 <div className="font-medium">Load warnings</div>
-                <ul className="list-disc pl-4 space-y-0.5">
+                <ul className="list-disc space-y-0.5 pl-4">
                   {scriptErrors.map((err, idx) => (
                     <li key={`${err.file}-${idx}`}>
                       <span className="font-medium">{err.file}:</span> {err.refusals.join("; ")}
@@ -360,12 +742,15 @@ export function PluginsExtras() {
               </div>
             )}
 
-            <div className="border-t border-white/[0.06] pt-3 space-y-2" data-testid="plugins-scaffold-form">
+            <div className="space-y-2 border-t border-white/[0.06] pt-3" data-testid="plugins-scaffold-form">
               <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
                 <FolderPlus size={12} aria-hidden />
-                <span>Create plugin.json for a local folder</span>
+                <span>Turn a local folder into a plug-in</span>
               </div>
-              <div className="grid gap-2 sm:grid-cols-[1fr_12rem]">
+              <p className="text-[11px] text-zinc-500">
+                Inspects a project folder and writes a <code className="code-inline text-[11px]">plugin.json</code> file so you can add it above.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-[1fr_auto_12rem]">
                 <input
                   type="text"
                   value={scaffoldFolder}
@@ -375,6 +760,14 @@ export function PluginsExtras() {
                   data-testid="plugins-scaffold-folder"
                   className="field py-1.5 text-xs"
                 />
+                <button
+                  type="button"
+                  onClick={() => setScaffoldPickerOpen(true)}
+                  data-testid="plugins-scaffold-choose"
+                  className="btn-ghost btn-sm"
+                >
+                  Choose…
+                </button>
                 <input
                   type="text"
                   value={scaffoldName}
@@ -402,7 +795,7 @@ export function PluginsExtras() {
                   data-testid="plugins-scaffold-write"
                   className="btn-accent btn-sm"
                 >
-                  {scaffoldBusy ? "Working…" : "Write plugin.json"}
+                  {scaffoldBusy ? "Working…" : "Save plug-in file"}
                 </button>
               </div>
               {scaffoldErr && (
@@ -411,18 +804,161 @@ export function PluginsExtras() {
                 </p>
               )}
               {scaffoldResult && (
-                <p role="status" data-testid="plugins-scaffold-result" className="text-xs text-tone-success">
-                  {scaffoldResult.written
-                    ? `Wrote ${scaffoldResult.manifest_path || "plugin.json"}.`
-                    : `Preview ready for "${scaffoldResult.name}": ${(scaffoldResult.units ?? []).length} part${(scaffoldResult.units ?? []).length === 1 ? "" : "s"} found.`}
-                </p>
+                <div className="space-y-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p role="status" data-testid="plugins-scaffold-result" className="text-tone-success">
+                      {scaffoldResult.written
+                        ? `Wrote ${scaffoldResult.manifest_path || "plugin.json"}.`
+                        : `Preview ready for "${scaffoldResult.name}": ${scaffoldUnits.length} part${scaffoldUnits.length === 1 ? "" : "s"} found.`}
+                    </p>
+                    {onInspectTarget && (scaffoldResult.folder || scaffoldFolder.trim()) && (
+                      <button
+                        type="button"
+                        data-testid="plugins-scaffold-inspect-add"
+                        onClick={() => onInspectTarget(scaffoldResult.folder || scaffoldFolder.trim())}
+                        className="btn-accent btn-sm"
+                      >
+                        Inspect &amp; add
+                      </button>
+                    )}
+                  </div>
+                  {scaffoldUnits.length > 0 && (
+                    <ul
+                      data-testid="plugins-scaffold-units"
+                      className="space-y-0.5 pl-4 list-disc text-[11px] text-zinc-300"
+                    >
+                      {scaffoldUnits.map((u, idx) => (
+                        <li key={`${u.kind}:${u.name}:${idx}`}>
+                          <span className="font-medium text-zinc-200">{u.name}</span>{" "}
+                          <span className="text-zinc-500">
+                            ({u.kind}{u.path ? ` · ${u.path}` : ""})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {scaffoldWarnings.length > 0 && (
+                    <ul
+                      data-testid="plugins-scaffold-warnings"
+                      className="space-y-0.5 pl-4 list-disc text-[11px] text-tone-warn"
+                    >
+                      {scaffoldWarnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
+              <FilePickerModal
+                open={scaffoldPickerOpen}
+                onClose={() => setScaffoldPickerOpen(false)}
+                onPick={(picked) => {
+                  setScaffoldFolder(picked);
+                  setScaffoldPickerOpen(false);
+                }}
+                pickFolders
+                title="Choose a local project folder"
+                start={scaffoldFolder.trim() || undefined}
+              />
             </div>
           </div>
         )}
       </details>
 
-      {/* Disclosure 2: Local tool keys */}
+      {/* Disclosure 2: Build › Code extensions passthrough (moved out of Local tool keys) */}
+      <details
+        open={passthroughOpen}
+        onToggle={(e) => {
+          const isOpen = e.currentTarget.open;
+          setPassthroughOpen(isOpen);
+          if (isOpen && !passthroughLoaded) void loadPassthrough();
+        }}
+        data-testid="plugins-passthrough-drawer"
+        className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
+      >
+        <summary className="flex cursor-pointer select-none items-center gap-2 text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-200">
+          <Share2 size={13} aria-hidden />
+          <span>Share enabled extensions with Build › Code tools</span>
+        </summary>
+        {passthroughOpen && (
+          <div className="mt-3 space-y-3">
+            {passthroughError && (
+              <div
+                role="alert"
+                data-testid="plugins-passthrough-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn"
+              >
+                <span>{passthroughError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadPassthrough()}
+                  disabled={passthroughBusy}
+                  className="btn-ghost btn-sm"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            <label className="flex cursor-pointer select-none items-start gap-2.5 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={passthroughOn}
+                disabled={passthroughBusy || !passthroughReadable}
+                onChange={(e) => void handleTogglePassthrough(e.target.checked)}
+                data-testid="plugins-mcp-passthrough-toggle"
+                className="mt-0.5 rounded border-white/20"
+              />
+              <span>
+                <span className="font-medium text-zinc-200">
+                  Share enabled extensions with Build › Code tools
+                </span>
+                <span className="mt-0.5 block text-[11px] text-zinc-500">
+                  Off by default. Shares enabled extensions with Claude Code, Codex, and other Build › Code tools without copying saved keys or breaching Local only.
+                </span>
+              </span>
+            </label>
+
+            {passthroughNote && (
+              <p
+                role="status"
+                data-testid="plugins-passthrough-note"
+                className={`text-xs ${passthroughNote.tone === "warn" ? "text-tone-warn" : "text-tone-success"}`}
+              >
+                {passthroughNote.text}
+              </p>
+            )}
+
+            {passthroughPreview && (passthroughPreview.included.length > 0 || passthroughPreview.skipped.length > 0) && (
+              <div
+                data-testid="plugins-passthrough-preview"
+                className="space-y-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11px]"
+              >
+                {passthroughPreview.included.length > 0 && (
+                  <p className="text-zinc-300">
+                    <span className="font-medium text-zinc-200">Shared: </span>
+                    {passthroughPreview.included.map((item) => item.name).join(", ")}
+                  </p>
+                )}
+                {passthroughPreview.skipped.length > 0 && (
+                  <div className="space-y-0.5 text-zinc-400">
+                    <span className="font-medium text-zinc-300">Kept private (skipped):</span>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {passthroughPreview.skipped.map((item, idx) => (
+                        <li key={`${item.name}-${idx}`}>
+                          <span className="text-zinc-200">{item.name}</span> — {item.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </details>
+
+      {/* Disclosure 3: Local tool keys */}
       <details
         open={keysOpen}
         onToggle={(e) => {
@@ -432,7 +968,7 @@ export function PluginsExtras() {
             setMintedSecret(null);
             setCopiedSecret(false);
           } else if (!keysLoaded) {
-            void loadKeysAndPassthrough();
+            void loadKeys();
           }
         }}
         data-testid="plugins-local-keys-drawer"
@@ -445,7 +981,7 @@ export function PluginsExtras() {
         {keysOpen && (
           <div className="mt-3 space-y-4">
             <p className="text-xs text-zinc-400">
-              Scoped, revocable keys for external tool connections on this PC.
+              Keys that let other apps on this PC use the parts of Iron Jarvis you choose. You can rotate or revoke any key at any time.
             </p>
 
             {keysNote && (
@@ -462,10 +998,10 @@ export function PluginsExtras() {
               <div
                 role="status"
                 data-testid="plugins-key-once-banner"
-                className="rounded-lg border border-tone-success/30 bg-tone-success/10 p-3 space-y-2 text-xs"
+                className="space-y-3 rounded-lg border border-tone-success/30 bg-tone-success/10 p-3 text-xs"
               >
                 <div className="font-medium text-tone-success">
-                  Key created for &ldquo;{mintedSecret.label}&rdquo; — copy it now (shown once).
+                  Key ready for &ldquo;{mintedSecret.label}&rdquo; — copy it now (shown once).
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="code-inline break-all text-[11px]" data-testid="plugins-key-once-value">
@@ -492,32 +1028,119 @@ export function PluginsExtras() {
                     Done
                   </button>
                 </div>
+
+                <div className="space-y-2 border-t border-tone-success/20 pt-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                    <span className="font-medium text-zinc-200">Address:</span>
+                    <code data-testid="plugins-key-endpoint-url" className="code-inline break-all text-[11px]">
+                      {resolvedServerUrl}
+                    </code>
+                  </div>
+                  <div
+                    role="tablist"
+                    aria-label="Client setup snippets"
+                    data-testid="plugins-key-snippet-tabs"
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {SNIPPET_TABS.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={snippetTab === t.id}
+                        data-testid={`plugins-key-snippet-tab-${t.id}`}
+                        onClick={() => {
+                          setSnippetTab(t.id);
+                          setCopiedSnippet(false);
+                        }}
+                        className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                          snippetTab === t.id
+                            ? "bg-white/15 font-medium text-zinc-100"
+                            : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative">
+                    <pre
+                      data-testid="plugins-key-snippet-code"
+                      className="overflow-x-auto rounded-lg border border-white/10 bg-ink-950/70 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200"
+                    >
+                      {activeSnippet}
+                    </pre>
+                    <button
+                      type="button"
+                      data-testid="plugins-key-snippet-copy"
+                      onClick={async () => {
+                        if (await copyText(activeSnippet)) {
+                          setCopiedSnippet(true);
+                          window.setTimeout(() => setCopiedSnippet(false), 2000);
+                        }
+                      }}
+                      className="btn-ghost btn-sm mt-1.5 inline-flex items-center gap-1"
+                    >
+                      {copiedSnippet ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
+                      {copiedSnippet ? "Copied snippet" : "Copy snippet"}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 
             {tokens.length > 0 ? (
-              <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06]" data-testid="plugins-keys-list">
-                {tokens.map((tok) => (
-                  <li key={tok.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-medium text-zinc-100">{tok.label}</div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">
-                        Scopes: {tok.capabilities.join(", ")} · Created {shortDate(tok.created_at)} · Last used{" "}
-                        {shortDate(tok.last_used_at)}
+              <ul
+                className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06]"
+                data-testid="plugins-keys-list"
+              >
+                {tokens.map((tok) => {
+                  const scopesText = tok.capabilities.map(formatExternalScopeLabel).join(", ");
+                  return (
+                    <li key={tok.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-zinc-100">{tok.label}</span>
+                          {tok.local_only && (
+                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                              Local only
+                            </span>
+                          )}
+                          {tok.expired && (
+                            <span className="rounded bg-tone-warn/15 px-1.5 py-0.5 text-[10px] text-tone-warn">
+                              Expired
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          Access: {scopesText} · Created {shortDate(tok.created_at, "Unknown")} · Last used{" "}
+                          {shortDate(tok.last_used_at)}
+                          {typeof tok.use_count === "number" && tok.use_count > 0 ? ` (${tok.use_count})` : ""}
+                          {tok.expires_at ? ` · Expires ${shortDate(tok.expires_at, "")}` : ""}
+                        </div>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={keysBusy}
-                      onClick={() => void handleRevokeKey(tok)}
-                      data-testid={`plugins-key-revoke-${tok.id}`}
-                      className="btn-ghost btn-sm inline-flex items-center gap-1 text-zinc-400 hover:text-tone-danger"
-                    >
-                      <Trash2 size={12} aria-hidden />
-                      Revoke
-                    </button>
-                  </li>
-                ))}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={keysBusy}
+                          onClick={() => void handleRotateKey(tok)}
+                          data-testid={`plugins-key-rotate-${tok.id}`}
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100"
+                        >
+                          <RotateCw size={12} aria-hidden />
+                          Rotate
+                        </button>
+                        <ConfirmButton
+                          variant="calm"
+                          label="Revoke"
+                          confirmLabel="Confirm?"
+                          onConfirm={() => handleRevokeKey(tok)}
+                          testId={`plugins-key-revoke-${tok.id}`}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-xs text-zinc-500" data-testid="plugins-keys-empty">
@@ -528,22 +1151,36 @@ export function PluginsExtras() {
             <form
               onSubmit={(e) => void handleCreateKey(e)}
               data-testid="plugins-key-create-form"
-              className="border-t border-white/[0.06] pt-3 space-y-2.5"
+              className="space-y-2.5 border-t border-white/[0.06] pt-3"
             >
               <div className="text-xs font-medium text-zinc-300">Create a local tool key</div>
-              <input
-                type="text"
-                value={newLabel}
-                onChange={(e) => setNewLabel(e.target.value)}
-                placeholder="Key label (e.g. Local script client)"
-                aria-label="Key label"
-                data-testid="plugins-key-label-input"
-                className="field py-1.5 text-xs"
-              />
+              <div className="grid gap-2 sm:grid-cols-[1fr_10rem]">
+                <input
+                  type="text"
+                  value={newLabel}
+                  onChange={(e) => setNewLabel(e.target.value)}
+                  placeholder="Key label (e.g. Local script client)"
+                  aria-label="Key label"
+                  data-testid="plugins-key-label-input"
+                  className="field py-1.5 text-xs"
+                />
+                <select
+                  value={expiryDays}
+                  onChange={(e) => setExpiryDays(e.target.value)}
+                  aria-label="Key expiry"
+                  data-testid="plugins-key-expiry"
+                  className="field py-1.5 text-xs"
+                >
+                  <option value="">Never expires</option>
+                  <option value="7">Expires in 7 days</option>
+                  <option value="30">Expires in 30 days</option>
+                  <option value="90">Expires in 90 days</option>
+                </select>
+              </div>
               <fieldset className="flex flex-wrap items-center gap-3 text-xs text-zinc-300">
                 <legend className="sr-only">Key scopes</legend>
                 {EXTERNAL_TOKEN_SCOPES.map((s) => (
-                  <label key={s.id} className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <label key={s.id} className="inline-flex cursor-pointer select-none items-center gap-1.5">
                     <input
                       type="checkbox"
                       checked={selectedScopes.has(s.id)}
@@ -555,6 +1192,21 @@ export function PluginsExtras() {
                   </label>
                 ))}
               </fieldset>
+              <label className="flex cursor-pointer select-none items-start gap-2 text-xs text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={keyLocalOnly}
+                  onChange={(e) => setKeyLocalOnly(e.target.checked)}
+                  data-testid="plugins-key-local-only"
+                  className="mt-0.5 rounded border-white/20"
+                />
+                <span>
+                  <span className="font-medium text-zinc-200">Local only</span>
+                  <span className="block text-[11px] text-zinc-500">
+                    Keeps requests on this PC or your own network. Turn this off if this key uses Browser tools on websites.
+                  </span>
+                </span>
+              </label>
               <button
                 type="submit"
                 disabled={keysBusy || !newLabel.trim() || selectedScopes.size === 0}
@@ -564,27 +1216,6 @@ export function PluginsExtras() {
                 {keysBusy ? "Creating…" : "Create key"}
               </button>
             </form>
-
-            <div className="border-t border-white/[0.06] pt-3">
-              <label className="flex items-start gap-2.5 cursor-pointer select-none text-xs text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={passthroughOn}
-                  disabled={passthroughBusy}
-                  onChange={(e) => void handleTogglePassthrough(e.target.checked)}
-                  data-testid="plugins-mcp-passthrough-toggle"
-                  className="mt-0.5 rounded border-white/20"
-                />
-                <span>
-                  <span className="font-medium text-zinc-200">
-                    Share enabled plug-in tools with Build › Code tools
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-zinc-500">
-                    Off by default. Shares enabled, project-scoped tools without copying saved keys or breaching Local only.
-                  </span>
-                </span>
-              </label>
-            </div>
           </div>
         )}
       </details>
