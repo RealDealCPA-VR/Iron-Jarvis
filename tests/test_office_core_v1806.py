@@ -955,3 +955,82 @@ async def test_turn_deliverables_observe_ignores_read_only_office_inputs(tmp_pat
     expected = DC.final_note(dv.scope, DC.check_deliverables(dv.scope))
     assert actual == expected
     assert dv.office_audit is None
+
+
+@pytest.mark.asyncio
+async def test_run_data_script_blocks_stdlib_named_pyd_hijack_and_preserves_refusal_reasons(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside data", encoding="utf-8")
+    (ws / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+    # 1. Writing a fake stdlib-named .pyd in OUTPUT_DIR and prepending OUTPUT_DIR
+    #    to sys.path must be blocked by the audit hook BEFORE LoadLibraryExW runs.
+    hijack_syspath = """
+import sys
+(OUTPUT_DIR / "winsound.pyd").write_bytes(b"MZ" + b"\\x00" * 64)
+sys.path.insert(0, str(OUTPUT_DIR))
+import winsound
+"""
+    r1 = await SB.run_data_script(hijack_syspath, ws)
+    assert r1.ok is False
+    assert "PermissionError" in r1.stderr, r1.stderr
+    assert "Native library loading" in r1.stderr, r1.stderr
+    assert "not a valid Win32 application" not in r1.stderr, r1.stderr
+
+    # 2. Direct ExtensionFileLoader targeting a forged .pyd in OUTPUT_DIR or a
+    #    host DLL (e.g. kernel32.dll) must also fail with PermissionError BEFORE load.
+    hijack_loader = """
+import importlib.machinery
+import importlib.util
+p = OUTPUT_DIR / "json.pyd"
+p.write_bytes(b"MZ" + b"\\x00" * 64)
+loader = importlib.machinery.ExtensionFileLoader("json", str(p))
+spec = importlib.util.spec_from_loader("json", loader)
+loader.create_module(spec)
+"""
+    r2 = await SB.run_data_script(hijack_loader, ws)
+    assert r2.ok is False
+    assert "PermissionError" in r2.stderr, r2.stderr
+    assert "Native library loading" in r2.stderr, r2.stderr
+    assert "not a valid Win32 application" not in r2.stderr, r2.stderr
+
+    # 3. Direct ExtensionFileLoader targeting fontTools allowed name from OUTPUT_DIR
+    #    must also be blocked BEFORE load.
+    hijack_ft = """
+import importlib.machinery
+import importlib.util
+p = OUTPUT_DIR / "bezierTools.cp312-win_amd64.pyd"
+p.write_bytes(b"MZ" + b"\\x00" * 64)
+loader = importlib.machinery.ExtensionFileLoader("fontTools.misc.bezierTools", str(p))
+spec = importlib.util.spec_from_loader("fontTools.misc.bezierTools", loader)
+loader.create_module(spec)
+"""
+    r3 = await SB.run_data_script(hijack_ft, ws)
+    assert r3.ok is False
+    assert "PermissionError" in r3.stderr, r3.stderr
+    assert "Native library loading" in r3.stderr, r3.stderr
+    assert "not a valid Win32 application" not in r3.stderr, r3.stderr
+
+    # 4. Control: legitimate stdlib native extension (unicodedata) still imports cleanly.
+    r_ok = await SB.run_data_script("import unicodedata; print(unicodedata.name('A'))", ws)
+    assert r_ok.ok is True, r_ok.stderr
+    assert "LATIN CAPITAL LETTER A" in r_ok.stdout
+
+    # 5. Re-entrancy polish: refusal errors preserve exact clear reasons rather than
+    #    wrapping as "Path could not be resolved safely".
+    r_out = await SB.run_data_script(f"open({str(outside)!r}).read()", ws)
+    assert r_out.ok is False
+    assert "Reads outside INPUT_DIR are blocked" in r_out.stderr, r_out.stderr
+    assert "Path could not be resolved safely" not in r_out.stderr
+
+    r_env = await SB.run_data_script("open(INPUT_DIR / '.env').read()", ws)
+    assert r_env.ok is False
+    assert "Reading sensitive path is blocked" in r_env.stderr, r_env.stderr
+    assert "Path could not be resolved safely" not in r_env.stderr
+
+    r_write = await SB.run_data_script("open(INPUT_DIR / 'src.txt', 'w').write('x')", ws)
+    assert r_write.ok is False
+    assert "Writes outside OUTPUT_DIR are blocked" in r_write.stderr, r_write.stderr
+    assert "Path could not be resolved safely" not in r_write.stderr

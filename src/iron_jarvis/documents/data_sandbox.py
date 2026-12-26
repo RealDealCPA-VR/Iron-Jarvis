@@ -595,6 +595,44 @@ def _is_stdlib_secrets_module(canonical_path, rt_roots):
     return any(_within(canonical_path, r) for r in rt_roots)
 
 
+def _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots):
+    cand = []
+    ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    for base in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
+        if not base:
+            continue
+        cand.append(os.path.join(base, "DLLs"))
+        cand.append(os.path.join(base, "lib", ver, "lib-dynload"))
+        cand.append(os.path.join(base, "lib64", ver, "lib-dynload"))
+        cand.append(os.path.join(base, "Lib", "lib-dynload"))
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        cand.append(meipass)
+    for loaded_mod in ("_socket", "_json", "math", "select"):
+        m = sys.modules.get(loaded_mod)
+        mf = getattr(m, "__file__", None)
+        if mf:
+            cand.append(os.path.dirname(mf))
+    roots = []
+    for part in cand:
+        if not part:
+            continue
+        try:
+            c = _canonical(part)
+        except Exception:
+            continue
+        if (
+            _within(c, input_root)
+            or _within(c, output_root)
+            or (scratch_root and _within(c, scratch_root))
+            or any(_within(c, ex) for ex in exclude_roots)
+            or os.path.basename(c).lower() == "site-packages"
+        ):
+            continue
+        roots.append(c)
+    return tuple(dict.fromkeys(roots))
+
+
 def _runtime_roots(input_root, output_root, exclude_roots):
     raw = [
         sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix,
@@ -749,6 +787,7 @@ def _main():
     rt_roots = _runtime_roots(input_root, output_root, exclude_roots)
     if scratch_root:
         rt_roots = tuple(r for r in rt_roots if not _within(r, scratch_root))
+    stdlib_dynload_roots = _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots)
     os.chdir(input_dir)
     # Initialize stdlib MIME types from in-memory defaults only (no host /etc/mime.types
     # probes or Windows registry lookups when openpyxl.packaging.manifest loads).
@@ -767,10 +806,14 @@ def _main():
             raise PermissionError(f"Network or device path is blocked inside run_data_script: {target}")
         if _has_reserved_or_ads(target):
             raise PermissionError(f"Reserved Windows name or alternate data stream is blocked: {target}")
+        prev_checking = getattr(_tls, "checking", False)
+        _tls.checking = True
         try:
             canonical = _canonical(target)
         except Exception as exc:
             raise PermissionError(f"Path could not be resolved safely: {target}") from exc
+        finally:
+            _tls.checking = prev_checking
         if _has_reserved_or_ads(canonical):
             raise PermissionError(f"Reserved Windows name or alternate data stream is blocked: {target}")
         for droot in deny_roots:
@@ -847,14 +890,46 @@ def _main():
             if top in _NO_IMPORT_GUI:
                 raise PermissionError("GUI toolkit imports are disabled inside run_data_script")
             native = len(args) > 1 and args[1] is not None
-            if _STDLIB and (
-                (top not in _STDLIB and top not in _SCRIPT_MODULES)
-                or (
-                    native
-                    and name not in _ALLOW_NATIVE_MODULES
-                    and ("." in name or top not in _STDLIB)
-                )
-            ):
+            if native:
+                mod_path = _as_path(args[1])
+                if mod_path is None or _network_spelled(mod_path) or _has_reserved_or_ads(mod_path):
+                    raise PermissionError(_FFI_MSG)
+                prev_checking = getattr(_tls, "checking", False)
+                _tls.checking = True
+                try:
+                    c_mod = _canonical(mod_path)
+                except Exception as exc:
+                    raise PermissionError(_FFI_MSG) from exc
+                finally:
+                    _tls.checking = prev_checking
+                if (
+                    _has_reserved_or_ads(c_mod)
+                    or any(_within(c_mod, d) for d in deny_roots)
+                    or _within(c_mod, input_root)
+                    or _within(c_mod, output_root)
+                    or (scratch_root and _within(c_mod, scratch_root))
+                    or any(_within(c_mod, ex) for ex in exclude_roots)
+                ):
+                    raise PermissionError(_FFI_MSG)
+                leaf = name.rpartition(".")[2].lower()
+                base_low = os.path.basename(c_mod).lower()
+                if not base_low.startswith(leaf + "."):
+                    raise PermissionError(_FFI_MSG)
+                if name in _ALLOW_NATIVE_MODULES:
+                    if not (
+                        any(_within(c_mod, r) for r in rt_roots)
+                        and (os.sep + "fonttools" + os.sep) in c_mod
+                    ):
+                        raise PermissionError(_FFI_MSG)
+                elif _STDLIB and top in _STDLIB and "." not in name:
+                    if not any(_within(c_mod, r) for r in stdlib_dynload_roots):
+                        raise PermissionError(_FFI_MSG)
+                else:
+                    raise ImportError(
+                        f"Importing {name[:80]} is disabled inside run_data_script"
+                    )
+                return
+            if _STDLIB and (top not in _STDLIB and top not in _SCRIPT_MODULES):
                 raise ImportError(
                     f"Importing {name[:80]} is disabled inside run_data_script"
                 )
