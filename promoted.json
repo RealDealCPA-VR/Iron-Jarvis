@@ -1912,5 +1912,11 @@
     "promoted_at": "2026-12-26T00:41:12.124225Z",
     "published_at": "2026-12-25T00:06:46Z",
     "why": "v1.801.0 has been out for 24 h and its Tests passed."
+  },
+  {
+    "version": "1.802.2",
+    "promoted_at": "2026-12-26T04:28:05.809309Z",
+    "published_at": "2026-12-25T03:28:45Z",
+    "why": "v1.802.2 has been out for 24 h and its Tests passed."
   }
 ]
