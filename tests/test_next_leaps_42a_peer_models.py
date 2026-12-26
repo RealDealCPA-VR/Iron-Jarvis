@@ -2917,6 +2917,8 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # v1.805.0 (Native Swarm): seat validation and worker steps check peer_gone_name before Local only.
         ("harness/swarm.py", "seats_from_team"),
         ("harness/swarm_runtime.py", "make_worker_step_runner.run_worker_step"),
+        # v1.806.0 (Instant skill capture): egress check asks peer_gone_name before Local only.
+        ("skills/capture.py", "_check_model_egress"),
         ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),
         ("workmap/recap.py", "_run_still_ready"), ("workmap/recap.py", "_still_ready"),
     }

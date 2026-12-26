@@ -14,14 +14,54 @@ Two behaviours worth stating up front, because the seams depend on them:
 
 from __future__ import annotations
 
+import threading
+import weakref
 from typing import Any
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from ..core.db import session_scope
 from ..core.ids import utcnow
 from .models import PROFILE_ID, UserProfileRecord
 from .presets import ACCESSIBILITY
+
+#: Per-engine migration tracker (weakly held so engines are never pinned).
+_MIGRATED_ENGINES: "weakref.WeakSet[Engine]" = weakref.WeakSet()
+_MIGRATE_LOCK = threading.Lock()
+
+
+def _ensure_office_style_column(engine: Engine) -> None:
+    """Idempotent SQLite additive column migration for ``office_style``.
+
+    Fresh databases and ``init_db`` already include the column; this safely
+    upgrades an existing SQLite table opened directly through ``ProfileStore``
+    without creating any row on a read. Never holds a strong ref to *engine*.
+    """
+    try:
+        if engine in _MIGRATED_ENGINES:
+            return
+    except TypeError:
+        return
+    with _MIGRATE_LOCK:
+        try:
+            if engine in _MIGRATED_ENGINES:
+                return
+        except TypeError:
+            return
+        try:
+            with engine.connect() as conn:
+                rows = conn.execute(text('PRAGMA table_info("userprofilerecord")')).all()
+                if not rows:
+                    return
+                cols = {str(r[1]) for r in rows}
+                if "office_style" not in cols:
+                    conn.execute(
+                        text('ALTER TABLE "userprofilerecord" ADD COLUMN "office_style" VARCHAR DEFAULT \'\'')
+                    )
+                    conn.commit()
+            _MIGRATED_ENGINES.add(engine)
+        except Exception:  # noqa: BLE001 — never block profile reads/writes
+            pass
 
 #: field -> max characters. Everything the user types is capped at the STORE,
 #: not at the renderer, so the cap is visible in the API response and cannot be
@@ -29,6 +69,7 @@ from .presets import ACCESSIBILITY
 _LIMITS: dict[str, int] = {
     "about": 2000,
     "formatting_rules": 1200,
+    "office_style": 1200,
     "voice_card": 1500,
     "voice_source": 200,
     "tone": 200,
@@ -52,22 +93,33 @@ class ProfileStore:
 
     def get(self) -> UserProfileRecord:
         """The stored profile, or a default (UNSAVED) record — never writes."""
+        _ensure_office_style_column(self.engine)
         with session_scope(self.engine) as db:
             row = db.get(UserProfileRecord, PROFILE_ID)
             if row is not None:
                 # Detach a plain copy: callers read this outside the session.
-                return UserProfileRecord(**row.model_dump())
+                data = row.model_dump()
+                for key in _LIMITS:
+                    if data.get(key) is None:
+                        data[key] = ""
+                return UserProfileRecord(**data)
         return UserProfileRecord(id=PROFILE_ID)
 
     def save(self, values: dict[str, Any]) -> UserProfileRecord:
         """Partial-update the profile. Unknown keys are ignored; strings are
         stripped + capped; booleans are coerced. Returns the saved record."""
+        _ensure_office_style_column(self.engine)
         clean: dict[str, Any] = {}
         for key, raw in (values or {}).items():
             if key in _BOOLS:
                 clean[key] = bool(raw)
             elif key in _LIMITS:
-                clean[key] = str(raw or "").strip()[: _LIMITS[key]]
+                text_val = str(raw or "")
+                if key == "office_style" and text_val.strip():
+                    from ..detections.redact import mask
+
+                    text_val = str(mask(text_val) or "")
+                clean[key] = text_val.strip()[: _LIMITS[key]]
         with session_scope(self.engine) as db:
             row = db.get(UserProfileRecord, PROFILE_ID)
             if row is None:
@@ -78,7 +130,11 @@ class ProfileStore:
             db.add(row)
             db.commit()
             db.refresh(row)
-            saved = UserProfileRecord(**row.model_dump())
+            data = row.model_dump()
+            for key in _LIMITS:
+                if data.get(key) is None:
+                    data[key] = ""
+            saved = UserProfileRecord(**data)
         # v1.306.0: a switched-on "share with Build" re-renders (debounced).
         from .share import notify_changed
 
@@ -121,6 +177,7 @@ def as_dict(record: UserProfileRecord) -> dict[str, Any]:
         "writing_style": record.writing_style,
         "formatting": record.formatting,
         "formatting_rules": record.formatting_rules,
+        "office_style": str(getattr(record, "office_style", "") or ""),
         "reading_level": record.reading_level,
         "response_length": record.response_length,
         "accessibility": record.accessibility,
