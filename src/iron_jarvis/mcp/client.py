@@ -2859,3 +2859,511 @@ class HttpTransport:
                     auth_retried = True
                     continue
                 raise SignInNeeded(self.label, again=True, challenge=challenge) from None
+
+
+# --------------------------------------------------------------------------- #
+# LegacySseTransport — MCP 2024-11-05 HTTP+SSE transport (P0-7).
+# --------------------------------------------------------------------------- #
+class LegacySseTransport(HttpTransport):
+    """Bounded MCP legacy HTTP+SSE transport (selected when ``transport == "sse"``).
+
+    Opens ``GET self.url`` with ``Accept: text/event-stream``, waits for the
+    server's ``event: endpoint`` advertisement, verifies SAME-ORIGIN via
+    :meth:`HttpTransport._origin` (refusing cross-origin redirects/endpoints),
+    POSTs JSON-RPC requests to the advertised endpoint, and dispatches
+    responses, server requests, and notifications arriving on the GET stream.
+
+    Shares :class:`HttpTransport`'s URL redaction (:meth:`_scrub`), 401 token
+    renewal (:class:`SignInNeeded`), connect/read deadline controls, and
+    ``initialize`` capability capture.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = 30.0,
+        connect_timeout: float = HTTP_CONNECT_TIMEOUT_S,
+        client_factory: Callable[[], Any] | None = None,
+        name: str | None = None,
+        token_source: Any = None,
+        bare: bool = False,
+    ) -> None:
+        super().__init__(
+            url,
+            headers=headers,
+            timeout=timeout,
+            connect_timeout=connect_timeout,
+            client_factory=client_factory,
+            name=name,
+            token_source=token_source,
+            bare=bare,
+        )
+        self._post_url: str | None = None
+        self._stream_client: Any | None = None
+        self._stream_response: Any | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._endpoint_ready = threading.Event()
+        self._stream_error: BaseException | None = None
+        self._stream_closed = threading.Event()
+        self._closing = False
+        self._fallback_streamable_http = False
+        self._waiters_lock = threading.Lock()
+        #: request_id -> (result_queue, progress_token, keepalive_cb)
+        self._waiters: dict[Any, tuple[queue.Queue[Any], str | None, Callable[[], None] | None]] = {}
+
+    def _scrub(self, text: Any) -> str:
+        out = super()._scrub(text)
+        post_url = str(self._post_url or "")
+        if post_url:
+            try:
+                out = out.replace(post_url, redact_address(post_url))
+                for piece in _address_pieces(post_url):
+                    out = out.replace(piece, _ADDRESS_MASK)
+            except Exception:  # noqa: BLE001
+                pass
+        return out
+
+    def _fail_all_waiters(self, exc: BaseException, *, mark_closed: bool = False) -> None:
+        with self._waiters_lock:
+            if mark_closed:
+                self._stream_closed.set()
+                if self._stream_error is None:
+                    self._stream_error = exc
+            waiters = list(self._waiters.values())
+        for q, _tok, _ka in waiters:
+            try:
+                q.put_nowait(exc)
+            except queue.Full:
+                pass
+
+    def _deliver_message(self, msg: Any, bearer: str) -> None:
+        if not isinstance(msg, dict):
+            return
+        if "method" in msg:
+            if msg.get("id") is not None:
+                # Server -> client request: answer asynchronously so reader never stalls.
+                def _reply() -> None:
+                    post_target = self._post_url
+                    if not post_target:
+                        return
+                    reply_body = serve_server_request(self._pack(), msg, None)
+                    try:
+                        client = self._ensure_client()
+                        client.post(
+                            post_target,
+                            json=reply_body,
+                            headers=self._base_headers(bearer),
+                            timeout=self._timeout(self.connect_timeout),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning(
+                            "could not answer %s's %r request over legacy SSE: %s",
+                            self.label,
+                            msg.get("method"),
+                            self._scrub(f"{type(exc).__name__}: {exc}"),
+                        )
+
+                t = threading.Thread(target=_reply, name=f"mcp-sse-reply-{self._pack()}", daemon=True)
+                t.start()
+                return
+            # Notification
+            handle_notification(self._pack(), msg)
+            note_tok = _note_token(msg)
+            if note_tok is not None:
+                with self._waiters_lock:
+                    callbacks = [ka for _q, tok, ka in self._waiters.values() if ka is not None and tok == note_tok]
+                for ka in callbacks:
+                    try:
+                        ka()
+                    except Exception:  # noqa: BLE001
+                        pass
+            sink = self.notification_sink
+            if callable(sink):
+                try:
+                    sink(msg)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("%s: legacy SSE notification sink failed: %s", self.label, exc)
+            return
+
+        rid = msg.get("id")
+        if rid is None:
+            return
+        with self._waiters_lock:
+            entry = self._waiters.get(rid)
+            if entry is None and isinstance(rid, str):
+                for k, v in self._waiters.items():
+                    if str(k) == rid:
+                        entry = v
+                        break
+        if entry is not None:
+            q, _tok, _ka = entry
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                pass
+
+    def _sse_reader(self, stream_client: Any, bearer: str) -> None:
+        from urllib.parse import urljoin, urlsplit
+
+        max_event_chars = 16 * 1024 * 1024
+        sse_headers = {
+            "Accept": "text/event-stream",
+            "Cache-Control": "no-cache",
+            **self.headers,
+        }
+        if bearer:
+            sse_headers["Authorization"] = f"Bearer {bearer}"
+
+        def _dispatch_event(ev_type: str, data_lines: list[str]) -> bool:
+            """Process one completed SSE event. Returns False to terminate stream."""
+            if not data_lines:
+                return True
+            if ev_type == "endpoint":
+                raw_ep = "\n".join(data_lines).strip()
+                if not raw_ep:
+                    return True
+                ep_parts = urlsplit(raw_ep)
+                if ep_parts.username is not None or ep_parts.password is not None:
+                    self._stream_error = MCPError(
+                        f"{self.label} advertised an SSE endpoint with embedded credentials (refused for security)"
+                    )
+                    self._endpoint_ready.set()
+                    return False
+                resolved = urljoin(self.url, raw_ep)
+                expected_origin = self._origin(self.url)
+                got_origin = self._origin(resolved)
+                if not expected_origin or got_origin != expected_origin:
+                    self._stream_error = MCPError(
+                        f"{self.label} advertised a cross-origin SSE endpoint (refused for security)"
+                    )
+                    self._endpoint_ready.set()
+                    return False
+                self._post_url = resolved
+                self._endpoint_ready.set()
+                return True
+            for msg in _decode_sse_event(data_lines):
+                self._deliver_message(msg, bearer)
+            return True
+
+        try:
+            import httpx
+
+            stream_timeout = httpx.Timeout(None, connect=self.connect_timeout)
+            with stream_client.stream("GET", self.url, headers=sse_headers, timeout=stream_timeout) as response:
+                self._stream_response = response
+                status = getattr(response, "status_code", 200)
+                if isinstance(status, int) and status in (405, 501):
+                    # Endpoint explicitly refuses GET (Streamable HTTP server
+                    # configured as legacy transport="sse"); degrade cleanly to
+                    # Streamable HTTP instead of failing.
+                    self._fallback_streamable_http = True
+                    self._endpoint_ready.set()
+                    return
+                self._check_status(response)
+                event_type = ""
+                data_lines: list[str] = []
+                event_chars = 0
+                for raw in response.iter_lines():
+                    if self._closing:
+                        break
+                    line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).rstrip("\r\n")
+                    if not line:
+                        if not _dispatch_event(event_type, data_lines):
+                            break
+                        event_type = ""
+                        data_lines = []
+                        event_chars = 0
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        event_type = line[len("event:"):].strip()
+                    elif line.startswith("data:"):
+                        chunk = line[len("data:"):]
+                        piece = chunk[1:] if chunk.startswith(" ") else chunk
+                        event_chars += len(piece)
+                        if event_chars > max_event_chars:
+                            self._stream_error = MCPError(
+                                f"{self.label} sent an oversized SSE event (>16 MB)"
+                            )
+                            break
+                        data_lines.append(piece)
+                if data_lines and not self._closing:
+                    _dispatch_event(event_type, data_lines)
+        except Exception as exc:  # noqa: BLE001
+            if not self._closing:
+                rebuilt = self._outward(exc, self.connect_timeout)
+                self._stream_error = rebuilt if rebuilt is not None else exc
+        finally:
+            self._stream_response = None
+            if not self._endpoint_ready.is_set():
+                if self._stream_error is None:
+                    self._stream_error = MCPError(
+                        f"{self.label} closed its SSE stream before sending an endpoint event"
+                    )
+                self._endpoint_ready.set()
+            end_err = self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
+            self._fail_all_waiters(end_err, mark_closed=True)
+            closer = getattr(stream_client, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _reset_stream(self, *, keep_fallback: bool = False) -> None:
+        self._closing = True
+        resp = self._stream_response
+        if resp is not None:
+            closer = getattr(resp, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._stream_response = None
+        sc = self._stream_client
+        if sc is not None:
+            closer = getattr(sc, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._stream_client = None
+        t = self._reader_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.0)
+        self._reader_thread = None
+        self._post_url = None
+        self._initialized = False
+        self._stream_error = None
+        if not keep_fallback:
+            self._fallback_streamable_http = False
+        self._endpoint_ready.clear()
+        self._stream_closed.clear()
+        self._closing = False
+
+    def close(self) -> None:
+        self._closing = True
+        self._fail_all_waiters(MCPError(f"{self.label} SSE transport was closed"), mark_closed=True)
+        self._reset_stream()
+        super().close()
+
+    def _ensure_sse_open(self, read: float | None, bearer: str) -> str:
+        if self._fallback_streamable_http:
+            return ""
+        if (
+            self._post_url
+            and self._reader_thread is not None
+            and self._reader_thread.is_alive()
+            and not self._stream_closed.is_set()
+        ):
+            return self._post_url
+        self._reset_stream()
+        if self._client_factory is not None:
+            stream_client = self._client_factory()
+        else:
+            import httpx
+
+            stream_client = httpx.Client(
+                timeout=httpx.Timeout(None, connect=self.connect_timeout),
+                follow_redirects=False,
+            )
+        self._stream_client = stream_client
+        self._endpoint_ready.clear()
+        self._stream_closed.clear()
+        self._stream_error = None
+        reader = threading.Thread(
+            target=self._sse_reader,
+            args=(stream_client, bearer),
+            name=f"mcp-sse-reader-{self._pack()}",
+            daemon=True,
+        )
+        self._reader_thread = reader
+        reader.start()
+        wait_s = self.connect_timeout if read is None else min(self.connect_timeout, max(0.1, float(read)))
+        if not self._endpoint_ready.wait(timeout=wait_s):
+            self._reset_stream()
+            raise MCPError(
+                f"{self.label} did not send an SSE endpoint event within {wait_s:g} s"
+            )
+        if self._fallback_streamable_http:
+            self._reset_stream(keep_fallback=True)
+            return ""
+        if self._stream_error is not None:
+            err = self._stream_error
+            self._reset_stream()
+            raise err
+        if not self._post_url:
+            self._reset_stream()
+            raise MCPError(f"{self.label} did not advertise a valid SSE POST endpoint")
+        return self._post_url
+
+    def _post_and_wait(
+        self,
+        client: Any,
+        post_url: str,
+        payload: dict[str, Any],
+        read: float | None,
+        *,
+        bearer: str = "",
+        keepalive: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        rid = payload["id"]
+        q: queue.Queue[Any] = queue.Queue(maxsize=4)
+        token = _progress_token(payload.get("params"))
+        deadline = (time.monotonic() + float(read)) if read is not None else None
+        with self._waiters_lock:
+            if self._stream_closed.is_set() or self._closing:
+                raise self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
+            self._waiters[rid] = (q, token, keepalive)
+        try:
+            post_budget = None if deadline is None else max(0.05, deadline - time.monotonic())
+            headers = self._base_headers(bearer, session_id=None)
+            response = self._timed(
+                lambda: client.post(
+                    post_url,
+                    json=payload,
+                    headers=headers,
+                    timeout=self._timeout(post_budget),
+                ),
+                post_budget,
+            )
+            self._check_status(response)
+            # Hybrid servers may return the JSON-RPC answer inline on HTTP 200;
+            # standard legacy SSE returns 202 Accepted and delivers on the GET stream.
+            raw_text = getattr(response, "text", "") or ""
+            if getattr(response, "status_code", 202) == 200 and raw_text.strip():
+                try:
+                    inline = self._parse_body(response, rid, None, self.label, None)
+                    if isinstance(inline, dict) and (
+                        "result" in inline or "error" in inline
+                    ):
+                        return inline
+                except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
+                    pass
+            if deadline is None:
+                wait_budget: float | None = None
+            else:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    try:
+                        item = q.get_nowait()
+                    except queue.Empty:
+                        raise MCPError(
+                            f"{self.label} did not respond within {float(read):g} s over SSE"
+                        ) from None
+                    if isinstance(item, BaseException):
+                        raise item
+                    return item
+                wait_budget = rem
+            try:
+                item = q.get(timeout=wait_budget)
+            except queue.Empty:
+                bound = "" if read is None else f" within {float(read):g} s"
+                raise MCPError(f"{self.label} did not respond{bound} over SSE") from None
+            if isinstance(item, BaseException):
+                raise item
+            return item
+        finally:
+            with self._waiters_lock:
+                self._waiters.pop(rid, None)
+
+    def _finish_initialize_sse(
+        self, client: Any, post_url: str, result: dict[str, Any], bearer: str
+    ) -> None:
+        (
+            self.server_instructions,
+            self.server_capabilities,
+            self.server_info,
+        ) = _init_fields(result)
+        try:
+            client.post(
+                post_url,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers=self._base_headers(bearer, session_id=None),
+                timeout=self._timeout(self.connect_timeout),
+            )
+        except Exception:  # noqa: BLE001 — notification delivery is best-effort
+            pass
+        self._initialized = True
+
+    def _handshake_sse(self, client: Any, post_url: str, read: float | None, bearer: str) -> None:
+        self._id += 1
+        payload = _envelope(
+            self._id,
+            "initialize",
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": client_capabilities(),
+                "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
+            },
+        )
+        msg = self._post_and_wait(client, post_url, payload, read, bearer=bearer)
+        result = _extract_result(msg)
+        self._finish_initialize_sse(client, post_url, result, bearer)
+
+    def request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None | EllipsisType = ...,
+        keepalive: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        if self._fallback_streamable_http:
+            return super().request(method, params, timeout=timeout, keepalive=keepalive)
+        read = self.timeout if timeout is ... else timeout
+        client = self._ensure_client()
+        source = self.token_source
+        auth_retried = False
+        while True:
+            bearer = str(source.current()) if source is not None else ""
+            try:
+                use_http_fallback = False
+                with self._lock:
+                    if self._fallback_streamable_http:
+                        use_http_fallback = True
+                    else:
+                        post_url = self._ensure_sse_open(read, bearer)
+                        if self._fallback_streamable_http or not post_url:
+                            use_http_fallback = True
+                        else:
+                            if not self._initialized and method != "initialize":
+                                self._handshake_sse(client, post_url, read, bearer)
+                            self._id += 1
+                            payload = _envelope(self._id, method, params)
+                if use_http_fallback:
+                    return super().request(method, params, timeout=timeout, keepalive=keepalive)
+                result = _extract_result(
+                    self._post_and_wait(
+                        client,
+                        post_url,
+                        payload,
+                        read,
+                        bearer=bearer,
+                        keepalive=keepalive,
+                    )
+                )
+                if method == "initialize":
+                    with self._lock:
+                        self._finish_initialize_sse(client, post_url, result, bearer)
+                return result
+            except SignInNeeded:
+                raise
+            except Exception as exc:
+                refused, challenge = _http_401(exc)
+                if not refused:
+                    raise
+                self._reset_stream()
+                if source is None:
+                    if self.bare:
+                        raise SignInNeeded(self.label, bare=True, challenge=challenge) from None
+                    raise
+                if not auth_retried and source.after_unauthorized(bearer):
+                    auth_retried = True
+                    continue
+                raise SignInNeeded(self.label, again=True, challenge=challenge) from None

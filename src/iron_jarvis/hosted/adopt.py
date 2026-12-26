@@ -486,7 +486,7 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
         for extra in extra_servers:
             ename = str(extra.get("name") or "")
             if ename and ename not in seen_names:
-                scoped_acp.append(extra)
+                scoped_acp.append(_JT.format_acp_server(extra))
                 seen_names.add(ename)
     driver = svc._new_driver(live, row, write, emit=emit, ask=ask,
                              rules_note=str(kept_clean.get("rules_note") or ""),

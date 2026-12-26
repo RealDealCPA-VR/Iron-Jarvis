@@ -243,6 +243,10 @@ def _pi_extension(
 def _codex_extra_argv(extra_servers: list[dict[str, Any]] | None) -> list[str]:
     import re
 
+    from ..detections.redact import mask as redact_mask
+    from ..mcp.secrets import is_credential_header, is_secret_key
+    from ..sandbox.native import secret_name, secret_value
+
     argv: list[str] = []
     seen: set[str] = {SERVER_NAME}
     for srv in extra_servers or ():
@@ -258,19 +262,105 @@ def _codex_extra_argv(extra_servers: list[dict[str, Any]] | None) -> list[str]:
         if stype == "http" and srv.get("url"):
             seen.add(name)
             argv.extend(["-c", f"{key}.url={json.dumps(str(srv['url']))}"])
+            raw_headers = srv.get("headers") or []
+            hdr_pairs: list[tuple[str, str]] = []
+            if isinstance(raw_headers, list):
+                for h in raw_headers:
+                    if isinstance(h, dict):
+                        hdr_pairs.append((str(h.get("name") or "").strip(), str(h.get("value") or "")))
+            elif isinstance(raw_headers, dict):
+                for hk, hv in raw_headers.items():
+                    hdr_pairs.append((str(hk or "").strip(), str(hv or "")))
+            for hk, hv in hdr_pairs:
+                if (
+                    not hk
+                    or is_credential_header(hk)
+                    or secret_name(hk)
+                    or hk.lower() == "authorization"
+                    or redact_mask(hv) != hv
+                    or secret_value(hv)
+                ):
+                    continue
+                safe_hk = hk if re.fullmatch(r"[A-Za-z0-9_-]+", hk) else json.dumps(hk)
+                argv.extend(["-c", f"{key}.http_headers.{safe_hk}={json.dumps(hv)}"])
         elif stype == "stdio" and srv.get("command"):
             seen.add(name)
             argv.extend(["-c", f"{key}.command={json.dumps(str(srv['command']))}"])
             args = [str(a) for a in (srv.get("args") or [])]
             if args:
                 argv.extend(["-c", f"{key}.args={json.dumps(args)}"])
+            cwd = str(srv.get("cwd") or "").strip()
+            if cwd:
+                argv.extend(["-c", f"{key}.cwd={json.dumps(cwd)}"])
             raw_env = srv.get("env")
+            env_pairs: list[tuple[str, str]] = []
             if isinstance(raw_env, dict):
                 for ek, ev in raw_env.items():
-                    ek_s = str(ek or "").strip()
-                    if ek_s and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ek_s):
-                        argv.extend(["-c", f"{key}.env.{ek_s}={json.dumps(str(ev))}"])
+                    env_pairs.append((str(ek or "").strip(), "" if ev is None else str(ev)))
+            elif isinstance(raw_env, list):
+                for item in raw_env:
+                    if isinstance(item, dict):
+                        env_pairs.append((str(item.get("name") or "").strip(), str(item.get("value") or "")))
+            for ek_s, ev_s in env_pairs:
+                if (
+                    not ek_s
+                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ek_s)
+                    or is_secret_key(ek_s)
+                    or secret_name(ek_s)
+                    or redact_mask(ev_s) != ev_s
+                    or secret_value(ev_s)
+                ):
+                    continue
+                argv.extend(["-c", f"{key}.env.{ek_s}={json.dumps(ev_s)}"])
     return argv
+
+
+def format_acp_server(srv: dict[str, Any]) -> dict[str, Any]:
+    """Translate a passthrough server dict into the exact ACP ``mcpServers`` shape.
+
+    ACP requires stdio ``env`` as ``[{"name": k, "value": v}]`` (NOT a dict)
+    and ``args`` as a list of strings; HTTP/SSE entries keep ``headers`` as
+    ``[{"name": k, "value": v}]``.
+    """
+    stype = str(srv.get("type") or ("http" if srv.get("url") else "stdio")).strip().lower()
+    name = str(srv.get("name") or "").strip()
+    if stype in ("http", "sse"):
+        raw_headers = srv.get("headers") or []
+        if isinstance(raw_headers, dict):
+            headers = [{"name": str(k), "value": str(v)} for k, v in raw_headers.items() if str(k).strip()]
+        else:
+            headers = [
+                {"name": str(h.get("name") or ""), "value": str(h.get("value") or "")}
+                for h in raw_headers
+                if isinstance(h, dict) and str(h.get("name") or "").strip()
+            ]
+        out: dict[str, Any] = {
+            "type": stype,
+            "name": name,
+            "url": str(srv.get("url") or ""),
+            "headers": headers,
+        }
+        return out
+
+    raw_env = srv.get("env")
+    env_list: list[dict[str, str]] = []
+    if isinstance(raw_env, dict):
+        env_list = [{"name": str(k), "value": str(v)} for k, v in raw_env.items() if str(k).strip()]
+    elif isinstance(raw_env, list):
+        for item in raw_env:
+            if isinstance(item, dict) and str(item.get("name") or "").strip():
+                env_list.append({"name": str(item["name"]), "value": str(item.get("value") or "")})
+    out = {
+        "type": "stdio",
+        "name": name,
+        "command": str(srv.get("command") or ""),
+        "args": [str(a) for a in (srv.get("args") or [])],
+        "env": env_list,
+    }
+    cwd = str(srv.get("cwd") or "").strip()
+    if cwd:
+        out["cwd"] = cwd
+    return out
 
 
 #: v1.441.0 (review A5): per tool, whether its own handshake says it takes
@@ -367,7 +457,7 @@ def connect(
         for srv in extras:
             sname = str(srv.get("name") or "").strip()
             if sname and sname not in seen_names:
-                acp_list.append(dict(srv))
+                acp_list.append(format_acp_server(srv))
                 seen_names.add(sname)
         return Connection(env=({MCP_URL_ENV: url} if include_jarvis else {}), acp_servers=acp_list)
     return Connection()
@@ -465,30 +555,21 @@ def _url_hosts_in_args(args: list[str]) -> list[str]:
     return hosts
 
 
-def passthrough_mcp_servers(
+def _evaluate_passthrough(
     platform: Any,
     *,
     folder: str = "",
     project_id: str | None = None,
     local_only: bool = False,
-    enabled: bool = False,
-) -> list[dict[str, Any]]:
-    """Opt-in helper translating user-plugged MCP servers for Build › Code.
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Evaluate all configured MCP servers for Build › Code pass-through.
 
-    * Returns ``[]`` whenever ``enabled=False`` (the default), keeping existing
-      Build › Code sessions byte-identical unless explicitly opted in.
-    * Filters through :func:`kits.scope.filter_mcp_servers_for_context` for the
-      session's ``project_id`` and ``folder``.
-    * Enforces ``Local only`` host reach rules (checking both the ``local_only``
-      flag and active :func:`providers.egress.current_scope`), excluding any
-      non-loopback HTTP/remote server, non-loopback env/arg URLs, or servers
-      whose reach policy reaches external hosts.
-    * NEVER touches the vault and NEVER writes plaintext vault secrets,
-      secret-named keys, credential headers (including ``Cookie``), query
-      secrets, flag secrets, or secret-shaped values into external CLI configs.
+    Returns ``(included, skipped)`` where ``skipped`` is a list of
+    ``{"name": str, "reason": str}`` explaining why each server was excluded
+    (never leaking any secret or credential value).
     """
-    if not enabled or platform is None:
-        return []
+    if platform is None:
+        return [], []
 
     from urllib.parse import urlparse
 
@@ -503,26 +584,37 @@ def passthrough_mcp_servers(
     home = getattr(config, "home", None) if config is not None else None
     raw_servers = list(getattr(config, "mcp_servers", None) or [])
     if not raw_servers:
-        return []
+        return [], []
 
-    # Keep only enabled server entries with a valid name.
-    active = [
-        dict(s)
-        for s in raw_servers
-        if isinstance(s, dict)
-        and str(s.get("name") or "").strip()
-        and s.get("enabled", True) is not False
-    ]
+    included: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+
+    active: list[dict[str, Any]] = []
+    for raw in raw_servers:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name or name == SERVER_NAME:
+            continue
+        if raw.get("enabled", True) is False:
+            skipped.append({"name": name, "reason": "Switched off in Plug-ins."})
+            continue
+        active.append(dict(raw))
+
     scoped = filter_mcp_servers_for_context(
         home,
         active,
         project_id=project_id,
         workspace=folder or None,
     )
+    scoped_names = {str(s.get("name") or "").strip() for s in scoped}
+    for srv in active:
+        sname = str(srv.get("name") or "").strip()
+        if sname not in scoped_names:
+            skipped.append({"name": sname, "reason": "Switched off for this folder or project."})
 
     _jt_sc = egress.current_scope()
     effective_local = bool(local_only or _jt_sc.on or _jt_sc.unread)
-    out: list[dict[str, Any]] = []
 
     for srv in scoped:
         name = str(srv.get("name") or "").strip()
@@ -530,21 +622,67 @@ def passthrough_mcp_servers(
             continue
         transport = str(srv.get("transport") or ("http" if srv.get("url") else "stdio")).strip().lower()
 
+        # P0-6: Skip any server carrying vault-backed credentials (env_secrets,
+        # header_secrets, or auth) so secrets never leak AND broken
+        # unauthenticated servers are never injected into coding harnesses.
+        if isinstance(srv.get("env_secrets"), dict) and bool(srv["env_secrets"]):
+            skipped.append({
+                "name": name,
+                "reason": "Uses saved vault sign-in keys (env_secrets), which stay inside Iron Jarvis.",
+            })
+            continue
+        if isinstance(srv.get("header_secrets"), dict) and bool(srv["header_secrets"]):
+            skipped.append({
+                "name": name,
+                "reason": "Uses saved vault header secrets, which stay inside Iron Jarvis.",
+            })
+            continue
+        auth_cfg = srv.get("auth")
+        if (
+            isinstance(auth_cfg, dict)
+            and bool(auth_cfg)
+            and str(auth_cfg.get("type") or "").strip().lower() != "none"
+        ):
+            skipped.append({
+                "name": name,
+                "reason": "Uses saved sign-in or OAuth credentials, which stay inside Iron Jarvis.",
+            })
+            continue
+
         # Check P6 reach policy for Local only exclusion.
         reach_rec = get_reach(home, "extension", name) if home else None
         reach_hosts = [str(h).lower() for h in (reach_rec.get("hosts") or [])] if isinstance(reach_rec, dict) else []
         if effective_local and any(not _is_loopback_host(h) for h in reach_hosts):
+            skipped.append({
+                "name": name,
+                "reason": "Blocked by Local only (reaches outside this computer).",
+            })
             continue
 
         if transport in ("http", "sse", "streamable_http", "streamable-http"):
             # Skip any HTTP server whose URL itself is vault-backed or holds a query/userinfo secret.
             if srv.get("url_secret"):
+                skipped.append({
+                    "name": name,
+                    "reason": "Uses a vault-protected web address, which stays inside Iron Jarvis.",
+                })
                 continue
             url = str(srv.get("url") or "").strip()
-            if not url or redact_mask(url) != url or split_url(url)[1]:
+            if not url:
+                skipped.append({"name": name, "reason": "No web address is configured."})
+                continue
+            if redact_mask(url) != url or split_url(url)[1]:
+                skipped.append({
+                    "name": name,
+                    "reason": "Web address contains embedded credentials and is not passed through.",
+                })
                 continue
             host = (urlparse(url).hostname or "").lower()
             if effective_local and not _is_loopback_host(host):
+                skipped.append({
+                    "name": name,
+                    "reason": "Blocked by Local only (remote web address).",
+                })
                 continue
             # Never emit auth / header_secrets / Cookie / credential headers or secret-shaped values.
             raw_headers = srv.get("headers") if isinstance(srv.get("headers"), dict) else {}
@@ -565,23 +703,36 @@ def passthrough_mcp_servers(
             entry: dict[str, Any] = {"type": "http", "name": name, "url": url}
             if safe_headers:
                 entry["headers"] = safe_headers
-            out.append(entry)
+            included.append(entry)
             continue
 
         # Stdio server: never resolve or leak env_secrets or arg_secrets into external config!
         command = str(srv.get("command") or "").strip()
         if not command:
+            skipped.append({"name": name, "reason": "No start command is configured."})
             continue
         raw_args = [str(a) for a in (srv.get("args") or [])]
         arg_secret_indices = {str(k) for k in (srv.get("arg_secrets") or {}).keys()} if isinstance(srv.get("arg_secrets"), dict) else set()
         if arg_secret_indices:
+            skipped.append({
+                "name": name,
+                "reason": "Uses vault-protected launch arguments, which stay inside Iron Jarvis.",
+            })
             continue
         _shown_args, arg_secrets_found = split_args(raw_args)
         if arg_secrets_found or any(redact_mask(a) != a or secret_value(a) for a in raw_args):
+            skipped.append({
+                "name": name,
+                "reason": "Launch arguments contain credentials and are not passed through.",
+            })
             continue
         if effective_local:
             arg_hosts = _url_hosts_in_args(raw_args)
             if any(not _is_loopback_host(h) for h in arg_hosts):
+                skipped.append({
+                    "name": name,
+                    "reason": "Blocked by Local only (launch arguments reference a remote host).",
+                })
                 continue
 
         raw_env = srv.get("env") if isinstance(srv.get("env"), dict) else {}
@@ -601,6 +752,10 @@ def passthrough_mcp_servers(
                     break
             safe_env[ek_s] = ev_s
         if env_reaches_remote:
+            skipped.append({
+                "name": name,
+                "reason": "Blocked by Local only (environment references a remote host).",
+            })
             continue
 
         entry = {
@@ -614,6 +769,58 @@ def passthrough_mcp_servers(
         cwd = str(srv.get("cwd") or "").strip()
         if cwd:
             entry["cwd"] = cwd
-        out.append(entry)
+        included.append(entry)
 
-    return out
+    return included, skipped
+
+
+def passthrough_mcp_servers(
+    platform: Any,
+    *,
+    folder: str = "",
+    project_id: str | None = None,
+    local_only: bool = False,
+    enabled: bool = False,
+) -> list[dict[str, Any]]:
+    """Opt-in helper translating user-plugged MCP servers for Build › Code.
+
+    * Returns ``[]`` whenever ``enabled=False`` (the default), keeping existing
+      Build › Code sessions byte-identical unless explicitly opted in.
+    * Skips any server carrying ``env_secrets``, ``header_secrets``, or ``auth``
+      (``auth.secret`` / ``auth.oauth``) so vault secrets never leak AND broken
+      unauthenticated servers are never injected.
+    * Filters through :func:`kits.scope.filter_mcp_servers_for_context` and
+      enforces ``Local only`` host reach rules.
+    """
+    if not enabled or platform is None:
+        return []
+    included, _skipped = _evaluate_passthrough(
+        platform,
+        folder=folder,
+        project_id=project_id,
+        local_only=local_only,
+    )
+    return included
+
+
+def passthrough_preview(
+    platform: Any,
+    *,
+    folder: str = "",
+    project_id: str | None = None,
+    local_only: bool = False,
+) -> dict[str, Any]:
+    """Read-only preview of which MCP servers would be passed into Build › Code
+    sessions vs skipped (with plain-English reasons and zero secrets)."""
+    included, skipped = _evaluate_passthrough(
+        platform,
+        folder=folder,
+        project_id=project_id,
+        local_only=local_only,
+    )
+    cfg = getattr(platform, "config", None) if platform is not None else None
+    return {
+        "enabled": bool(getattr(cfg, "mcp_passthrough_to_harnesses", False)),
+        "included": included,
+        "skipped": skipped,
+    }

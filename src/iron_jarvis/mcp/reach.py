@@ -35,8 +35,11 @@ Nothing joins a reply at low trust. Never raises.
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Iterable
 
 from ..core.logging import get_logger
@@ -45,6 +48,7 @@ from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 log = get_logger("mcp")
 
 FINDER = "app_tools_find"
+RECENT_FILENAME = "recent-reach.json"
 
 #: Tools one search may bring, and searches per reply that may bring any.
 MAX_PER_SEARCH = 8
@@ -72,29 +76,133 @@ def _app_names(names: Iterable[str]) -> list[str]:
 # --------------------------------------------------------------------------- #
 # continuity: what the last reply of a chat used
 # --------------------------------------------------------------------------- #
+def _home_of(d: Any = None, ctx: Any = None) -> Path | None:
+    for holder in (getattr(d, "platform", None), ctx):
+        cfg = getattr(holder, "config", None)
+        home = getattr(cfg, "home", None)
+        if home:
+            return Path(home)
+    return None
+
+
 class _Recent:
+    """Capped per-thread continuity of recently used MCP app tools.
+
+    Persists atomically to ``<home>/mcp/recent-reach.json`` (names only — never
+    arguments or secrets; capped at :data:`MAX_THREADS` threads and
+    :data:`MAX_CONTINUED` ``mcp__*`` tool names per thread) so continuity
+    survives daemon restarts safely.
+    """
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._by: "OrderedDict[str, list[str]]" = OrderedDict()
+        self._state_dir: Path | None = None
+        self._loaded_homes: set[str] = set()
 
-    def note(self, thread: str, names: Iterable[str]) -> None:
+    @staticmethod
+    def _file_for(home: Path | str) -> Path:
+        return Path(home) / "mcp" / RECENT_FILENAME
+
+    def set_state_dir(self, home: Path | str | None) -> None:
+        with self._lock:
+            self._state_dir = Path(home) if home else None
+        if home:
+            self.load(home)
+
+    def _load_locked(self, home: Path | str) -> None:
+        hkey = str(Path(home))
+        if hkey in self._loaded_homes:
+            return
+        self._loaded_homes.add(hkey)
+        path = self._file_for(home)
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        entries = raw.get("threads") if isinstance(raw, dict) else None
+        if not isinstance(entries, list):
+            return
+        for item in entries[-MAX_THREADS:]:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            tid = str(item[0] or "").strip()
+            names_raw = item[1]
+            if not tid or not isinstance(names_raw, list):
+                continue
+            used = list(dict.fromkeys(_app_names(str(n) for n in names_raw)))[-MAX_CONTINUED:]
+            if not used:
+                continue
+            if tid not in self._by:
+                self._by[tid] = used
+        while len(self._by) > MAX_THREADS:
+            self._by.popitem(last=False)
+
+    def _save_locked(self, home: Path | str) -> None:
+        path = self._file_for(home)
+        payload = {
+            "version": 1,
+            "threads": [[tid, list(names)[-MAX_CONTINUED:]] for tid, names in list(self._by.items())[-MAX_THREADS:]],
+        }
+        tmp = path.parent / f".{RECENT_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def load(self, home: Path | str) -> None:
+        if not home:
+            return
+        with self._lock:
+            self._load_locked(home)
+
+    def save(self, home: Path | str) -> None:
+        if not home:
+            return
+        with self._lock:
+            self._save_locked(home)
+
+    def note(self, thread: str, names: Iterable[str], *, home: Path | str | None = None) -> None:
         thread = str(thread or "").strip()
         used = list(dict.fromkeys(_app_names(names)))[-MAX_CONTINUED:]
         if not thread or not used:
             return
         with self._lock:
+            target_home = Path(home) if home else self._state_dir
+            if target_home is not None:
+                self._load_locked(target_home)
             self._by[thread] = used
             self._by.move_to_end(thread)
             while len(self._by) > MAX_THREADS:
                 self._by.popitem(last=False)
+            if target_home is not None:
+                self._save_locked(target_home)
 
-    def get(self, thread: str) -> list[str]:
+    def get(self, thread: str, *, home: Path | str | None = None) -> list[str]:
+        tid = str(thread or "").strip()
+        if not tid:
+            return []
         with self._lock:
-            return list(self._by.get(str(thread or "").strip(), ()))
+            target_home = Path(home) if home else self._state_dir
+            if target_home is not None:
+                self._load_locked(target_home)
+            return list(self._by.get(tid, ()))
 
     def clear(self) -> None:
         with self._lock:
             self._by.clear()
+            self._loaded_homes.clear()
+            self._state_dir = None
 
 
 RECENT = _Recent()
@@ -195,7 +303,7 @@ def widen(
         for app in sorted(apps):
             for name in pinned_names(app):
                 _add(name)
-        for name in RECENT.get(thread_of(body)):
+        for name in RECENT.get(thread_of(body), home=_home_of(d)):
             _add(name)
         # Release 7 (``daemon/chat_prefix``): an app tool the chat's last
         # reply was SENT stays in the next one (saved with the chat, so a
@@ -541,7 +649,11 @@ def join_app_tools(
     tools the reply used for the chat's next reply. Returns the names that
     joined. Never raises, and a fault leaves every list as it was."""
     try:
-        RECENT.note(thread_of(body, ctx), [n for n in tools_used or () if server_of(str(n))])
+        RECENT.note(
+            thread_of(body, ctx),
+            [n for n in tools_used or () if server_of(str(n))],
+            home=_home_of(d, ctx),
+        )
     except Exception:  # noqa: BLE001
         pass
     key = _turn_key(ctx)

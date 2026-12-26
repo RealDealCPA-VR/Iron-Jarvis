@@ -19,8 +19,12 @@ in-memory ``_secrets`` dict is used for back-compat.
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from sqlalchemy import Engine
@@ -38,6 +42,44 @@ from .validate import assert_safe_webhook_url
 HttpPost = Callable[[str, dict, dict], Any]
 #: Bounded background queue size for outbound webhook deliveries (P0-6).
 MAX_PENDING_DELIVERIES = 256
+#: Max persisted last-delivery records and error string length (P1-14).
+MAX_DELIVERY_STATUS_ROWS = 256
+MAX_DELIVERY_ERROR_CHARS = 400
+DELIVERY_STATUS_FILENAME = "webhook-delivery-status.json"
+_INLINE_CRED_RX = re.compile(
+    r"(?i)(bearer\s+\S+|(?:api[_-]?key|token|secret|password|sig)\s*[:=]\s*[^\s,&;]+|://[^/\s:@]+:[^/\s@]+@)"
+)
+
+
+def _safe_error_text(exc: BaseException | str) -> str:
+    from ..detections.redact import mask as redact_mask
+
+    text = f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else str(exc or "")
+    text = redact_mask(text)
+    text = _INLINE_CRED_RX.sub("[redacted]", text)
+    text = " ".join(text.split())
+    return text[:MAX_DELIVERY_ERROR_CHARS]
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _response_status(response: Any) -> tuple[bool, int | None, str]:
+    """Extract ``(ok, status_code, error)`` from an injected or httpx response."""
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        if status >= 400:
+            return False, status, f"HTTP {status}"
+        return True, status, ""
+    if isinstance(response, dict):
+        st = response.get("status_code") or response.get("status")
+        code = st if isinstance(st, int) and not isinstance(st, bool) else None
+        if response.get("ok") is False or (code is not None and code >= 400):
+            err = _safe_error_text(str(response.get("error") or (f"HTTP {code}" if code else "delivery failed")))
+            return False, code, err
+        return True, code, ""
+    return True, None, ""
 #: the plain-language refusal for an outbound webhook with no event types
 #: (surfaced verbatim by ``POST /webhooks`` and the ``webhook_add`` tool).
 EMPTY_EVENT_TYPES = (
@@ -215,6 +257,99 @@ class OutboundWebhooks:
         )
         #: Optional pooled HTTP client owned by this instance (closed on close()).
         self._owned_http: Any = None
+        #: Bounded last-delivery status per slug (in-memory + atomic JSON sidecar).
+        self._status_lock = threading.Lock()
+        self._last_deliveries: dict[str, dict[str, Any]] = {}
+        self._status_loaded = False
+
+    def _status_file_path(self) -> Path | None:
+        try:
+            db_path = getattr(getattr(self.engine, "url", None), "database", None)
+            if db_path and str(db_path) != ":memory:":
+                p = Path(str(db_path))
+                if p.parent.exists():
+                    return p.parent / DELIVERY_STATUS_FILENAME
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def _load_statuses_locked(self) -> None:
+        if self._status_loaded:
+            return
+        self._status_loaded = True
+        path = self._status_file_path()
+        if path is None or not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        entries = raw.get("deliveries") if isinstance(raw, dict) else None
+        if isinstance(entries, dict):
+            for slug, info in list(entries.items())[:MAX_DELIVERY_STATUS_ROWS]:
+                if isinstance(slug, str) and isinstance(info, dict):
+                    self._last_deliveries.setdefault(slug, dict(info))
+
+    def _persist_statuses_locked(self) -> None:
+        path = self._status_file_path()
+        if path is None:
+            return
+        while len(self._last_deliveries) > MAX_DELIVERY_STATUS_ROWS:
+            oldest = next(iter(self._last_deliveries))
+            self._last_deliveries.pop(oldest, None)
+        tmp = path.parent / f".{DELIVERY_STATUS_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
+        payload = {"version": 1, "deliveries": self._last_deliveries}
+        try:
+            tmp.write_bytes((json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def _record_delivery(
+        self,
+        slug: str,
+        *,
+        ok: bool,
+        event_type: str,
+        signed: bool,
+        status_code: int | None = None,
+        error: str = "",
+        blocked: bool = False,
+    ) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "at": _utc_iso(),
+            "event_type": str(event_type or ""),
+            "ok": bool(ok),
+            "signed": bool(signed),
+            "status_code": status_code,
+            "blocked": bool(blocked),
+            "error": _safe_error_text(error) if error else "",
+        }
+        with self._status_lock:
+            self._load_statuses_locked()
+            self._last_deliveries.pop(slug, None)
+            self._last_deliveries[slug] = entry
+            self._persist_statuses_locked()
+        return dict(entry)
+
+    def last_delivery(self, slug: str) -> dict[str, Any] | None:
+        """Return the bounded last delivery status/error for ``slug``, or None."""
+        with self._status_lock:
+            self._load_statuses_locked()
+            found = self._last_deliveries.get(str(slug or ""))
+            return dict(found) if isinstance(found, dict) else None
+
+    def delivery_statuses(self) -> dict[str, dict[str, Any]]:
+        """Return a shallow copy of all persisted bounded last-delivery statuses."""
+        with self._status_lock:
+            self._load_statuses_locked()
+            return {k: dict(v) for k, v in self._last_deliveries.items()}
 
     def known_types(self) -> frozenset[str]:
         """Every name a webhook here may subscribe to (v1.433.0, W1)."""
@@ -364,6 +499,11 @@ class OutboundWebhooks:
         ``secret_name`` may be shared with another webhook. Returns True when a
         row was removed (v1.292.0, platform-06: a webhook can be deleted)."""
         self._secrets.pop(slug, None)
+        with self._status_lock:
+            self._load_statuses_locked()
+            if slug in self._last_deliveries:
+                self._last_deliveries.pop(slug, None)
+                self._persist_statuses_locked()
         with session_scope(self.engine) as db:
             row = db.exec(select(WebhookRecord).where(WebhookRecord.slug == slug)).first()
             if row is None:
@@ -372,30 +512,172 @@ class OutboundWebhooks:
             db.commit()
         return True
 
-    def _resolve_secret(self, rec: WebhookRecord) -> str | None:
-        """Return the live HMAC secret for ``rec`` (or ``None`` if unsigned).
+    def _resolve_secret_checked(self, rec: WebhookRecord) -> tuple[bool, str | None]:
+        """Return ``(secret_expected, live_secret)`` for ``rec``.
 
-        With a ``secret_resolver`` injected, the persisted ``secret_name`` (vault
-        key) is resolved through it — so a fresh instance after a restart still
-        signs. Otherwise the legacy in-memory cache keyed by slug is used.
+        Fails CLOSED: when ``rec.secret_name`` is configured (a signing secret
+        is expected), a missing or raising vault lookup returns ``(True, None)``
+        so delivery is REFUSED rather than silently degraded to unsigned.
         """
         if self._secret_resolver is None:
-            return self._secrets.get(rec.slug)
+            secret = self._secrets.get(rec.slug)
+            if secret:
+                return (True, secret)
+            if rec.secret_name:
+                return (True, None)
+            return (False, None)
         if not rec.secret_name:
-            return None
+            return (False, None)
         try:
-            return self._secret_resolver(rec.secret_name)
+            resolved = self._secret_resolver(rec.secret_name)
         except Exception:
-            # A misconfigured/unavailable vault must not crash delivery; just
-            # send the payload unsigned rather than dropping the event.
-            return None
+            return (True, None)
+        if not resolved:
+            return (True, None)
+        return (True, str(resolved))
+
+    def _resolve_secret(self, rec: WebhookRecord) -> str | None:
+        """Return the live HMAC secret for ``rec`` (or ``None`` if unsigned/unavailable)."""
+        _expected, secret = self._resolve_secret_checked(rec)
+        return secret
+
+    def _deliver_one(
+        self,
+        rec: WebhookRecord,
+        payload: dict[str, Any],
+        body_bytes: bytes,
+        event_type: str,
+    ) -> dict[str, Any]:
+        """Deliver one event to one subscriber with fail-closed signing, SSRF
+        re-validation, exception isolation, and bounded status persistence."""
+        headers: dict[str, str] = {}
+        secret_expected, secret = self._resolve_secret_checked(rec)
+        if secret_expected and not secret:
+            err = "webhook signing secret unavailable (refused unsigned delivery)"
+            self._record_delivery(
+                rec.slug,
+                ok=False,
+                event_type=event_type,
+                signed=False,
+                error=err,
+                blocked=True,
+            )
+            return {
+                "slug": rec.slug,
+                "url": rec.target_url,
+                "signed": False,
+                "ok": False,
+                "failed": True,
+                "blocked": True,
+                "error": err,
+            }
+        if secret:
+            headers["X-IronJarvis-Signature"] = sign(body_bytes, secret)
+
+        # Re-validate at delivery time (the persisted row, or the DNS it
+        # resolves to, may have changed since registration) to defeat DNS
+        # rebinding. A blocked target is skipped, not POSTed.
+        try:
+            assert_safe_webhook_url(
+                rec.target_url, allow_internal=self.allow_internal
+            )
+        except ValueError as exc:
+            err = _safe_error_text(exc)
+            self._record_delivery(
+                rec.slug,
+                ok=False,
+                event_type=event_type,
+                signed=bool(secret),
+                error=err,
+                blocked=True,
+            )
+            return {
+                "slug": rec.slug,
+                "url": rec.target_url,
+                "signed": bool(secret),
+                "ok": False,
+                "blocked": True,
+                "error": str(exc),
+            }
+
+        try:
+            response = self.http_post(rec.target_url, payload, headers)
+        except Exception as exc:  # noqa: BLE001 — isolate per-subscriber transport faults
+            err = _safe_error_text(exc)
+            self._record_delivery(
+                rec.slug,
+                ok=False,
+                event_type=event_type,
+                signed=bool(secret),
+                error=err,
+            )
+            return {
+                "slug": rec.slug,
+                "url": rec.target_url,
+                "signed": bool(secret),
+                "ok": False,
+                "failed": True,
+                "error": err,
+            }
+
+        ok, status_code, resp_err = _response_status(response)
+        self._record_delivery(
+            rec.slug,
+            ok=ok,
+            event_type=event_type,
+            signed=bool(secret),
+            status_code=status_code,
+            error=resp_err,
+        )
+        descriptor: dict[str, Any] = {
+            "slug": rec.slug,
+            "url": rec.target_url,
+            "signed": bool(secret),
+            "ok": ok,
+            "response": response,
+        }
+        if status_code is not None:
+            descriptor["status_code"] = status_code
+        if resp_err:
+            descriptor["error"] = resp_err
+        return descriptor
+
+    def test_delivery(self, slug: str) -> dict[str, Any]:
+        """Send one synthetic ``webhook.test`` event to outbound webhook ``slug``.
+
+        Raises ``KeyError`` if ``slug`` is not a registered outbound webhook.
+        Enforces fail-closed HMAC signing, delivery-time SSRF validation,
+        per-subscriber exception isolation, and persists bounded status.
+        """
+        with session_scope(self.engine) as db:
+            rec = db.exec(
+                select(WebhookRecord).where(
+                    WebhookRecord.slug == slug,
+                    WebhookRecord.direction == "outbound",
+                )
+            ).first()
+        if rec is None:
+            raise KeyError(slug)
+        evt = Event(
+            type="webhook.test",
+            payload={
+                "slug": slug,
+                "test": True,
+                "message": "Iron Jarvis outbound webhook test delivery",
+            },
+        )
+        payload = evt.to_dict()
+        body_bytes = canonical_bytes(payload)
+        return self._deliver_one(rec, payload, body_bytes, evt.type)
 
     def on_event(self, event: Event) -> list[dict[str, Any]]:
         """POST the event to every enabled outbound webhook that matches.
 
         Reads the durable registry (so a disabled row is skipped), resolves the
         live secret (via the injected resolver from the persisted ``secret_name``
-        or the in-memory cache), signs the body when present, and returns one
+        or the in-memory cache; failing closed if a configured secret cannot
+        be resolved), signs the body when present, isolates exceptions per
+        subscriber, persists bounded last delivery status, and returns one
         delivery descriptor per webhook fired.
         """
         # v1.311.0: the in-memory index answers "does any webhook want this
@@ -430,39 +712,7 @@ class OutboundWebhooks:
 
         deliveries: list[dict[str, Any]] = []
         for rec in records:
-            headers: dict[str, str] = {}
-            secret = self._resolve_secret(rec)
-            if secret:
-                headers["X-IronJarvis-Signature"] = sign(body_bytes, secret)
-
-            # Re-validate at delivery time (the persisted row, or the DNS it
-            # resolves to, may have changed since registration) to defeat DNS
-            # rebinding. A blocked target is skipped, not POSTed.
-            try:
-                assert_safe_webhook_url(
-                    rec.target_url, allow_internal=self.allow_internal
-                )
-            except ValueError as exc:
-                deliveries.append(
-                    {
-                        "slug": rec.slug,
-                        "url": rec.target_url,
-                        "signed": bool(secret),
-                        "blocked": True,
-                        "error": str(exc),
-                    }
-                )
-                continue
-
-            response = self.http_post(rec.target_url, payload, headers)
-            deliveries.append(
-                {
-                    "slug": rec.slug,
-                    "url": rec.target_url,
-                    "signed": bool(secret),
-                    "response": response,
-                }
-            )
+            deliveries.append(self._deliver_one(rec, payload, body_bytes, event.type))
         return deliveries
 
     def enqueue_event(self, event: Event) -> bool:

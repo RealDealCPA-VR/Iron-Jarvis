@@ -84,8 +84,27 @@ APP_CODEX = "codex"
 #: Claude Code rewrites its settings file all the time, so Iron Jarvis only
 #: READS it, to check the entry.
 APP_CLAUDE_CODE = "claude-code"
-APPS: tuple[str, ...] = (APP_CLAUDE, APP_CODEX, APP_CLAUDE_CODE)
-LABELS = {APP_CLAUDE: "Claude desktop", APP_CODEX: "Codex", APP_CLAUDE_CODE: "Claude Code"}
+#: v1.807.0 (P2-10): Cursor, VS Code, and OpenCode one-click Connect targets
+#: reusing ``mcp/import_sources.py`` config paths.
+APP_CURSOR = "cursor"
+APP_VSCODE = "vscode"
+APP_OPENCODE = "opencode"
+APPS: tuple[str, ...] = (
+    APP_CLAUDE,
+    APP_CODEX,
+    APP_CLAUDE_CODE,
+    APP_CURSOR,
+    APP_VSCODE,
+    APP_OPENCODE,
+)
+LABELS = {
+    APP_CLAUDE: "Claude desktop",
+    APP_CODEX: "Codex",
+    APP_CLAUDE_CODE: "Claude Code",
+    APP_CURSOR: "Cursor",
+    APP_VSCODE: "VS Code",
+    APP_OPENCODE: "OpenCode",
+}
 #: The most one ``claude mcp`` command may take.
 CLI_TIMEOUT_S = 30.0
 #: The connector's name in the other app's own list.
@@ -179,7 +198,7 @@ CLAUDE_MAYBE_IN_USE = (
     "may still be running in the background. {fix}")
 #: The write went through but the file read back different.
 NOT_KEPT_WHY = "the file did not keep the change"
-UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
+UNKNOWN_APP = "Iron Jarvis connects to Claude desktop, Claude Code, Codex, Cursor, VS Code or OpenCode."
 #: 44-a: the switch "Let <app> hand Jarvis tasks" needs the app connected.
 NOT_CONNECTED_FOR_TASKS = "{label} is not connected, so it cannot hand Jarvis tasks. Connect it first."
 CLI_FAILED = "Claude Code did not take the change, so nothing was changed: {why}"
@@ -216,6 +235,9 @@ AFTER_CONNECT = {
     APP_CLAUDE: "Restart Claude desktop to start using it.",
     APP_CODEX: "New Codex chats use it; restart Codex if it is open.",
     APP_CLAUDE_CODE: "New Claude Code sessions use it; one that is open now needs a restart.",
+    APP_CURSOR: "Restart Cursor (or reload its MCP servers) to start using it.",
+    APP_VSCODE: "New VS Code chats use it; reload VS Code if it is open.",
+    APP_OPENCODE: "New OpenCode sessions use it; restart OpenCode if it is open.",
 }
 
 
@@ -366,6 +388,47 @@ def claude_code_config_path() -> Path:
     return Path(home) / ".claude.json" if home else Path.home() / ".claude.json"
 
 
+def cursor_config_path() -> Path:
+    """Cursor's global ``~/.cursor/mcp.json`` (reusing ``mcp/import_sources.py``)."""
+    if TEST_ROOT:
+        return Path(TEST_ROOT) / ".cursor" / "mcp.json"
+    from ..mcp import import_sources as _imp
+
+    home = _imp._home() or Path.home()
+    return home / ".cursor" / "mcp.json"
+
+
+def vscode_config_path() -> Path:
+    """VS Code's user ``Code/User/mcp.json`` (reusing ``mcp/import_sources.py``)."""
+    if TEST_ROOT:
+        return Path(TEST_ROOT) / "Code" / "User" / "mcp.json"
+    from ..mcp import import_sources as _imp
+
+    base = _imp.app_data_dir()
+    if base is None:
+        base = Path.home() / ".config"
+    return base / "Code" / "User" / "mcp.json"
+
+
+def opencode_config_path() -> Path:
+    """OpenCode's global ``opencode.json`` (reusing ``mcp/import_sources.py``)."""
+    if TEST_ROOT:
+        return Path(TEST_ROOT) / "opencode" / "opencode.json"
+    from ..mcp import import_sources as _imp
+
+    candidates = [p for p in _imp._opencode_global_files() if p.suffix.lower() == ".json"]
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            continue
+    if candidates:
+        return candidates[0]
+    base = _imp.app_data_dir() or (Path.home() / ".config")
+    return base / "opencode" / "opencode.json"
+
+
 def config_path(app: str) -> Path:
     if app == APP_CLAUDE:
         return claude_config_path()
@@ -373,6 +436,12 @@ def config_path(app: str) -> Path:
         return codex_config_path()
     if app == APP_CLAUDE_CODE:
         return claude_code_config_path()
+    if app == APP_CURSOR:
+        return cursor_config_path()
+    if app == APP_VSCODE:
+        return vscode_config_path()
+    if app == APP_OPENCODE:
+        return opencode_config_path()
     raise AppConnectError(UNKNOWN_APP)
 
 
@@ -1051,12 +1120,28 @@ def _keep_copy(path: Path, home: Path) -> None:
 
 
 def _ours(entry: Any) -> bool:
-    env = entry.get("env") if isinstance(entry, dict) else None
-    return isinstance(env, dict) and TOKEN_FILE_ENV in env
+    if not isinstance(entry, dict):
+        return False
+    env = entry.get("env")
+    if isinstance(env, dict) and TOKEN_FILE_ENV in env:
+        return True
+    environment = entry.get("environment")
+    if isinstance(environment, dict) and TOKEN_FILE_ENV in environment:
+        return True
+    return False
 
 
-def _read_claude(app_label: str) -> tuple[dict[str, Any], str]:
-    path = claude_config_path()
+def _json_section_key(app: str) -> str:
+    if app == APP_VSCODE:
+        return "servers"
+    if app == APP_OPENCODE:
+        return "mcp"
+    return "mcpServers"
+
+
+def _read_json_app(app: str, app_label: str) -> tuple[dict[str, Any], str]:
+    path = config_path(app)
+    section = _json_section_key(app)
     try:
         raw = path.read_text(encoding="utf-8") if path.is_file() else ""
     except OSError as exc:
@@ -1072,11 +1157,15 @@ def _read_claude(app_label: str) -> tuple[dict[str, Any], str]:
     if not isinstance(data, dict):
         why = "it is not a settings object"
         raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why)
-    servers = data.get("mcpServers", {})
+    servers = data.get(section, {})
     if not isinstance(servers, dict):
         why = "its list of tools is not a list of names"
         raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why)
     return data, raw
+
+
+def _read_claude(app_label: str) -> tuple[dict[str, Any], str]:
+    return _read_json_app(APP_CLAUDE, app_label)
 
 
 def _codex_text() -> str:
@@ -1217,9 +1306,10 @@ def _claude_code_entry() -> Any:
 
 
 def _entry_present(app: str) -> bool:
-    if app == APP_CLAUDE:
-        data, _raw = _read_claude(LABELS[app])
-        return _ours((data.get("mcpServers") or {}).get(SERVER_NAME))
+    if app in (APP_CLAUDE, APP_CURSOR, APP_VSCODE, APP_OPENCODE):
+        data, _raw = _read_json_app(app, LABELS[app])
+        section = _json_section_key(app)
+        return _ours((data.get(section) or {}).get(SERVER_NAME))
     if app == APP_CODEX:
         return bool(_BLOCK.search(_codex_text()))
     if app == APP_CLAUDE_CODE:
@@ -1231,9 +1321,10 @@ def _our_entry(app: str) -> "dict[str, Any] | None":
     """Iron Jarvis's own entry in the app's list (``command``, ``args``,
     ``env``), or None (none, not ours, or the file cannot be read)."""
     try:
-        if app == APP_CLAUDE:
-            data, _raw = _read_claude(LABELS[app])
-            entry = (data.get("mcpServers") or {}).get(SERVER_NAME)
+        if app in (APP_CLAUDE, APP_CURSOR, APP_VSCODE, APP_OPENCODE):
+            data, _raw = _read_json_app(app, LABELS[app])
+            section = _json_section_key(app)
+            entry = (data.get(section) or {}).get(SERVER_NAME)
         elif app == APP_CODEX:
             import tomllib
 
@@ -1258,7 +1349,11 @@ def _same_file(a: str, b: str) -> bool:
 def _stale(entry: dict[str, Any], current: Path) -> bool:
     """MS2 / MS3: the entry names another program than ``current`` (an older
     install's daemon, a mount that is gone), or a program that is not there."""
-    command = str(entry.get("command") or "")
+    raw_cmd = entry.get("command")
+    if isinstance(raw_cmd, list):
+        command = str(raw_cmd[0] or "") if raw_cmd else ""
+    else:
+        command = str(raw_cmd or "")
     if not command:
         return True
     return not _same_file(command, str(current)) or not Path(command).is_file()
@@ -1331,6 +1426,39 @@ def _add_entry(app: str, entry: dict[str, Any], home: Path) -> None:
         path = claude_config_path()
         _change_claude(label, path, data, home, connecting=True)
         return
+    if app in (APP_CURSOR, APP_VSCODE, APP_OPENCODE):
+        section = _json_section_key(app)
+        data, _raw = _read_json_app(app, label)
+        servers = dict(data.get(section) or {})
+        if SERVER_NAME in servers and not _ours(servers[SERVER_NAME]):
+            raise AppConnectError(NOT_ANOTHER.format(label=label))
+        if app == APP_VSCODE:
+            formatted: dict[str, Any] = {
+                "type": "stdio",
+                "command": entry["command"],
+                "args": list(entry["args"]),
+                "env": dict(entry["env"]),
+            }
+        elif app == APP_OPENCODE:
+            formatted = {
+                "type": "local",
+                "command": [entry["command"], *list(entry["args"])],
+                "environment": dict(entry["env"]),
+                "enabled": True,
+            }
+        else:
+            formatted = dict(entry)
+        servers[SERVER_NAME] = formatted
+        data[section] = servers
+        path = config_path(app)
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        try:
+            _keep_copy(path, home)
+            _write_other(path, text, in_place=True)
+        except OSError as exc:
+            why = _os_why(exc)
+            raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc
+        return
     import tomllib
 
     text = _codex_text()
@@ -1378,6 +1506,26 @@ def _remove_entry(app: str, home: Path) -> None:
         path = claude_config_path()
         _change_claude(label, path, data, home, connecting=False)
         return
+    if app in (APP_CURSOR, APP_VSCODE, APP_OPENCODE):
+        section = _json_section_key(app)
+        data, _raw = _read_json_app(app, label)
+        servers = dict(data.get(section) or {})
+        if not _ours(servers.get(SERVER_NAME)):
+            return  # not ours (or gone): left as it is
+        servers.pop(SERVER_NAME, None)
+        if servers:
+            data[section] = servers
+        else:
+            data.pop(section, None)
+        path = config_path(app)
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        try:
+            _keep_copy(path, home)
+            _write_other(path, text, in_place=True)
+        except OSError as exc:
+            why = _os_why(exc)
+            raise AppConnectError(NOT_WRITTEN.format(label=label, why=why), why=why) from exc
+        return
     text = _codex_text()
     if not _BLOCK.search(text):
         return
@@ -1392,8 +1540,10 @@ def _remove_entry(app: str, home: Path) -> None:
 
 
 __all__ = [
-    "APPS", "APP_CLAUDE", "APP_CLAUDE_CODE", "APP_CODEX", "AppConnectError", "claude_cli", "claude_code_config_path", "run_cli", "AppConnections", "CAPABILITY", "LABELS",
+    "APPS", "APP_CLAUDE", "APP_CLAUDE_CODE", "APP_CODEX", "APP_CURSOR", "APP_OPENCODE", "APP_VSCODE",
+    "AppConnectError", "claude_cli", "claude_code_config_path", "run_cli", "AppConnections", "CAPABILITY", "LABELS",
     "PANE_PREFIX", "SERVER_NAME", "TOKEN_FILE_ENV", "claude_config_path", "codex_config_path",
+    "cursor_config_path", "opencode_config_path", "vscode_config_path",
     "config_path", "installed", "launch_argv",
     "AFTER_CONNECT", "BRIDGE_DIR_ENV", "BRIDGE_ID_FILE", "BRIDGE_OK_LINE", "BridgeState", "bridge_content_id",
     "bridge_name", "bridge_path", "ensure_bridge", "installed_bridge", "migrate_entries", "shipped_bridge_dir",

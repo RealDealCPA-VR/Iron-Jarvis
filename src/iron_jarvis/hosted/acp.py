@@ -455,11 +455,26 @@ class AcpDriver(Driver):
         return caps
 
     def acp_servers(self, caps: dict[str, Any]) -> list[dict[str, Any]]:
-        """v1.414.0: Iron Jarvis's own tools for THIS session, given the ACP
-        way — only to a tool that says it takes an HTTP MCP server."""
+        """v1.414.0 / v1.807.0 (P0-6): MCP servers for THIS session, given the
+        ACP way — gate ONLY HTTP entries on ``mcpCapabilities.http`` so stdio
+        servers still pass on ACP harnesses, and ensure stdio ``env`` is
+        emitted as ``[{"name": k, "value": v}]``."""
+        from . import jarvis_tools as _JT
+
         mcp_caps = caps.get("mcpCapabilities") if isinstance(caps.get("mcpCapabilities"), dict) else {}
-        servers = list(self.mcp_servers) if mcp_caps.get("http") else []
-        if self.mcp_servers and not servers:
+        takes_http = bool(mcp_caps.get("http"))
+        servers: list[dict[str, Any]] = []
+        dropped_http = False
+        for srv in self.mcp_servers:
+            if not isinstance(srv, dict):
+                continue
+            stype = str(srv.get("type") or ("http" if srv.get("url") else "stdio")).strip().lower()
+            is_http = stype in ("http", "sse")
+            if is_http and not takes_http:
+                dropped_http = True
+                continue
+            servers.append(_JT.format_acp_server(srv))
+        if dropped_http:
             self.emit(make("notice", text=JARVIS_TOOLS_NOT_TAKEN.format(label=self.LABEL)))
         return servers
 

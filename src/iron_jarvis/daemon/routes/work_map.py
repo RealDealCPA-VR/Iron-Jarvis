@@ -145,10 +145,10 @@ def _with_clients(platform, folders: list[dict[str, Any]]) -> None:
 OTHER_TOOLS_UNREADABLE = "Your chats in other tools could not be read right now. Try again in a moment."
 APPS_NOT_READY = "Iron Jarvis is still starting. Try again in a moment."
 WATCH_GONE = "That session is not on this PC any more, or it is not one Iron Jarvis lists."
-#: v1.538.0 (MS5): the same words as ``mcpserver/apps.UNKNOWN_APP`` (all three
-#: apps; spelled here because this module never imports ``mcpserver`` at load,
-#: and a test ties the two).
-APPS_UNKNOWN = "Iron Jarvis connects to Claude desktop, Claude Code or Codex."
+#: v1.538.0 (MS5), extended v1.807.0 (P2-10): the same words as
+#: ``mcpserver/apps.UNKNOWN_APP`` (all connected apps; spelled here because
+#: this module never imports ``mcpserver`` at load, and a test ties the two).
+APPS_UNKNOWN = "Iron Jarvis connects to Claude desktop, Claude Code, Codex, Cursor, VS Code or OpenCode."
 
 
 def _apps_view(d) -> list[dict[str, Any]]:
@@ -176,14 +176,14 @@ def _apps_view(d) -> list[dict[str, Any]]:
 async def _apps_change(d, name: str, *, connect: bool) -> dict[str, Any]:
     import asyncio
 
-    from ...mcpserver.apps import AFTER_CONNECT, APPS, LABELS, AppConnectError
+    from ...mcpserver.apps import AFTER_CONNECT, APPS, LABELS, UNKNOWN_APP, AppConnectError
     from ...platform import own_mcp_url
 
     apps = getattr(d.platform, "app_connections", None)
     if apps is None:
         raise HTTPException(status_code=503, detail=APPS_NOT_READY)
     if name not in APPS:
-        raise HTTPException(status_code=404, detail=APPS_UNKNOWN)
+        raise HTTPException(status_code=404, detail=UNKNOWN_APP)
     try:
         if connect:
             row = await asyncio.to_thread(apps.connect, name, own_mcp_url())

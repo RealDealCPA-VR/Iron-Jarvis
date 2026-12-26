@@ -18,6 +18,7 @@ legacy in-memory ``_secrets`` dict is used for back-compat.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import time
 from typing import Awaitable, Callable, Optional, Union
@@ -210,27 +211,38 @@ class InboundWebhooks:
         raw: bytes | None = None,
         signature: str | None = None,
         timestamp: str | int | None = None,
+        *,
+        require_secret: bool = False,
     ) -> dict:
         """Verify (if signed) and invoke the handler registered for ``slug``.
 
         Returns the handler's result on success, or an ``{"ok": False, ...}``
         error dict for an unknown slug or an invalid/missing signature. Those
         dispatch-level refusals also carry ``rejected`` (``unknown_slug`` |
-        ``bad_signature`` | ``replayed`` | ``secret_unavailable``) so a route
-        can tell a REFUSED request from a handler that merely answered
-        ``ok: False`` (v1.231.0, audit AE15) and answer 401/404 + an event.
+        ``bad_signature`` | ``replayed`` | ``secret_unavailable`` |
+        ``unsigned_rejected``) so a route can tell a REFUSED request from a
+        handler that merely answered ``ok: False`` (v1.231.0, audit AE15) and
+        answer 401/404 + an event.
 
         When ``timestamp`` is supplied the hardened v2 path is used: the
         signature must cover the timestamp, fall within the freshness window,
         and not have been seen before (replay protection). With no timestamp the
         legacy body-only :func:`verify` path is used so existing callers keep
         working unchanged.
+
+        When ``require_secret=True`` (used by the daemon route whenever daemon
+        token auth is enabled and the caller did not present the master bearer
+        token), a webhook without a configured HMAC secret is refused fail-closed
+        with ``rejected: "unsigned_rejected"``.
         """
         handler = self._handlers.get(slug)
         if handler is None:
             return {"ok": False, "error": f"unknown webhook: {slug}", "rejected": "unknown_slug"}
 
-        secret_expected, secret = self._resolve_secret(slug)
+        if self._secret_resolver is not None:
+            secret_expected, secret = await asyncio.to_thread(self._resolve_secret, slug)
+        else:
+            secret_expected, secret = self._resolve_secret(slug)
         if secret:
             payload = raw if raw is not None else canonical_bytes(body)
             if timestamp is not None:
@@ -260,6 +272,14 @@ class InboundWebhooks:
                 "ok": False,
                 "error": "webhook secret unavailable",
                 "rejected": "secret_unavailable",
+            }
+        elif require_secret:
+            # Daemon auth is enabled and caller presented no master bearer token:
+            # fail closed on webhooks with no configured HMAC signing secret.
+            return {
+                "ok": False,
+                "error": "webhook requires a configured HMAC secret or daemon bearer token",
+                "rejected": "unsigned_rejected",
             }
 
         result = handler(body)

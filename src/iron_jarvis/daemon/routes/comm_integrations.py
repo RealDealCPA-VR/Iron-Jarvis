@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -214,7 +215,19 @@ def register_webhooks(app: FastAPI, d) -> None:
 
         with session_scope(d.platform.engine) as db:
             rows = list(db.exec(select(WebhookRecord)))
-        return {"webhooks": [r.model_dump() for r in rows]}
+        outbound = getattr(d.platform, "outbound_webhooks", None)
+        statuses = (
+            outbound.delivery_statuses()
+            if outbound is not None and hasattr(outbound, "delivery_statuses")
+            else {}
+        )
+        out_rows: list[dict[str, Any]] = []
+        for r in rows:
+            item = r.model_dump()
+            if r.direction == "outbound" and r.slug in statuses:
+                item["last_delivery"] = statuses[r.slug]
+            out_rows.append(item)
+        return {"webhooks": out_rows}
 
     @app.post("/webhooks")
     def create_webhook(body: WebhookCreate) -> dict[str, Any]:
@@ -290,18 +303,82 @@ def register_webhooks(app: FastAPI, d) -> None:
             )
         return {"ok": True, "slug": slug, "direction": direction, "action_id": action_id}
 
+    @app.post("/webhooks/{slug}/test")
+    async def test_webhook(slug: str) -> dict[str, Any]:
+        """Trigger a safe synthetic test delivery for an outbound webhook (or
+        readiness check for an inbound webhook)."""
+        from ...detections.redact import mask as redact_mask
+        from ...webhooks.models import WebhookRecord
+
+        def _lookup() -> WebhookRecord | None:
+            with session_scope(d.platform.engine) as db:
+                return db.exec(select(WebhookRecord).where(WebhookRecord.slug == slug)).first()
+
+        row = await asyncio.to_thread(_lookup)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"no webhook named '{slug}'")
+
+        if row.direction == "outbound":
+            try:
+                delivery = await asyncio.to_thread(d.platform.outbound_webhooks.test_delivery, slug)
+            except KeyError:
+                raise HTTPException(status_code=404, detail=f"no outbound webhook named '{slug}'")
+            return {
+                "ok": bool(delivery.get("ok")),
+                "slug": slug,
+                "direction": "outbound",
+                "signed": bool(delivery.get("signed")),
+                "blocked": bool(delivery.get("blocked", False)),
+                "status_code": delivery.get("status_code"),
+                "error": redact_mask(str(delivery.get("error") or "")),
+            }
+
+        secret_expected, _ = await asyncio.to_thread(
+            d.platform.inbound_webhooks._resolve_secret, slug
+        )
+        return {
+            "ok": True,
+            "slug": slug,
+            "direction": "inbound",
+            "handler_active": slug in getattr(d.platform.inbound_webhooks, "_handlers", {}),
+            "has_secret": bool(secret_expected),
+            "endpoint": f"/webhooks/{slug}",
+        }
+
     @app.post("/webhooks/{slug}")
     async def inbound_webhook(slug: str, request: Request) -> Any:
+        from ..auth import _configured_token, auth_enabled, token_matches
+
         raw = await request.body()
         sig = request.headers.get("X-IronJarvis-Signature") or request.headers.get(
             "X-Signature"
+        )
+        ts = request.headers.get("X-IronJarvis-Timestamp") or request.headers.get(
+            "X-Timestamp"
         )
         try:
             body = json.loads(raw or b"{}")
         except Exception:
             body = {}
+
+        # P0-8: When daemon auth is enabled, fail closed (401) on webhooks with
+        # no configured HMAC secret unless a valid master bearer token is presented.
+        require_secret = False
+        if auth_enabled():
+            auth_hdr = request.headers.get("authorization") or ""
+            cand = auth_hdr[7:].strip() if auth_hdr[:7].lower() == "bearer " else ""
+            if not cand:
+                cand = (request.query_params.get("token") or "").strip()
+            has_master_token = bool(cand) and token_matches(cand, _configured_token())
+            require_secret = not has_master_token
+
         result = await d.platform.inbound_webhooks.dispatch(
-            slug, body, raw=raw, signature=sig
+            slug,
+            body,
+            raw=raw,
+            signature=sig,
+            timestamp=ts,
+            require_secret=require_secret,
         )
         rejected = result.get("rejected") if isinstance(result, dict) else None
         if rejected:

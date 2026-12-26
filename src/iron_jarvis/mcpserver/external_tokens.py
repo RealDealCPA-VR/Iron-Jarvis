@@ -19,7 +19,8 @@ import json
 import os
 import secrets
 import threading
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -31,6 +32,9 @@ TOKEN_PREFIX = "ij_ext_"
 PANE_PREFIX = "ext:"
 TOKEN_BYTES = 32
 MAX_EXTERNAL_TOKENS = 64
+MAX_EXPIRES_DAYS = 3650
+#: Minimum seconds between disk flushes of token usage counters (first use always flushes immediately).
+USAGE_FLUSH_INTERVAL_S = 30.0
 
 #: The ONLY capabilities an external API token may hold.
 ALLOWED_CAPABILITIES: frozenset[str] = frozenset(
@@ -46,10 +50,18 @@ _LOCK = threading.RLock()
 #: populated strictly by off-loop disk reads/writes so event-loop checks
 #: (:func:`is_local_only_cached`, :func:`get_cached_label`) do ZERO disk I/O.
 _META_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+#: Throttled in-memory usage tracker keyed by ``(str(Path(home)), token_id)``:
+#: ``{"last_used_at": iso, "use_count": int, "last_flush": monotonic}``.
+_USAGE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+#: Injectable clocks (tests replace these; never sleep).
+_now_fn = lambda: datetime.now(timezone.utc).replace(microsecond=0)
+_monotonic = time.monotonic
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(microsecond=0)
+    dt = _now_fn()
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _utc_iso(dt: datetime) -> str:
@@ -62,6 +74,35 @@ def _parse_iso(raw: str) -> datetime:
         return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return _utc_now()
+
+
+def _parse_optional_iso(raw: Any) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _is_expired(row: dict[str, Any], *, now: datetime | None = None) -> bool:
+    exp = _parse_optional_iso(row.get("expires_at"))
+    if exp is None:
+        return False
+    return (now or _utc_now()) >= exp
+
+
+def _validate_expires_in_days(expires_in_days: int | float | None) -> str | None:
+    if expires_in_days is None:
+        return None
+    if isinstance(expires_in_days, bool) or not isinstance(expires_in_days, (int, float)):
+        raise ValueError("expires_in_days must be a positive number of days.")
+    val = float(expires_in_days)
+    if val <= 0 or val > MAX_EXPIRES_DAYS:
+        raise ValueError(f"expires_in_days must be between 1 and {MAX_EXPIRES_DAYS} days.")
+    return _utc_iso(_utc_now() + timedelta(days=val))
 
 
 def _tokens_path(home: Path | str) -> Path:
@@ -93,6 +134,8 @@ def _sync_cache_locked(home: Path | str, rows: list[dict[str, Any]]) -> None:
         }
     for k in [k for k in list(_META_CACHE) if k[0] == home_key and k[1] not in keep_ids]:
         _META_CACHE.pop(k, None)
+    for k in [k for k in list(_USAGE_CACHE) if k[0] == home_key and k[1] not in keep_ids]:
+        _USAGE_CACHE.pop(k, None)
 
 
 def _read_store(home: Path | str) -> list[dict[str, Any]]:
@@ -197,12 +240,93 @@ def _validate_capabilities(capabilities: list[str] | tuple[str, ...]) -> list[st
     return clean
 
 
+def _public_row(home: Path | str, row: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    tid = str(row.get("id") or "").strip()
+    usage = _USAGE_CACHE.get((str(Path(home)), tid))
+    disk_last = row.get("last_used_at") or None
+    disk_count = int(row.get("use_count") or 0)
+    if usage is not None:
+        use_count = max(disk_count, int(usage.get("use_count") or 0))
+        last_used_at = usage.get("last_used_at") or disk_last
+    else:
+        use_count = disk_count
+        last_used_at = disk_last
+    expires_at = row.get("expires_at") or None
+    out: dict[str, Any] = {
+        "id": tid,
+        "label": str(row.get("label") or ""),
+        "capabilities": [
+            str(c).strip().lower()
+            for c in (row.get("capabilities") or [])
+            if str(c).strip().lower() in ALLOWED_CAPABILITIES
+        ],
+        "created_at": str(row.get("created_at") or ""),
+        "local_only": bool(row.get("local_only", True)),
+        "last_used_at": str(last_used_at) if last_used_at else None,
+        "use_count": use_count,
+        "expires_at": str(expires_at) if expires_at else None,
+        "expired": _is_expired(row, now=now),
+    }
+    if row.get("rotated_at"):
+        out["rotated_at"] = str(row["rotated_at"])
+    return out
+
+
+def _note_usage_locked(
+    home: Path | str,
+    rows: list[dict[str, Any]],
+    matched_row: dict[str, Any],
+    *,
+    flush_interval_s: float = USAGE_FLUSH_INTERVAL_S,
+) -> None:
+    """Update ``last_used_at`` and ``use_count`` in memory and flush atomically
+    to disk on first use or once ``flush_interval_s`` has elapsed."""
+    tid = str(matched_row.get("id") or "").strip()
+    if not tid:
+        return
+    key = (str(Path(home)), tid)
+    now_iso = _utc_iso(_utc_now())
+    mono = float(_monotonic())
+    prev = _USAGE_CACHE.get(key)
+    disk_count = int(matched_row.get("use_count") or 0)
+    prev_count = max(disk_count, int(prev.get("use_count") or 0)) if prev else disk_count
+    first_use = not matched_row.get("last_used_at") and (prev is None or not prev.get("last_used_at"))
+    new_count = prev_count + 1
+    last_flush = float(prev.get("last_flush") or 0.0) if prev else 0.0
+    should_flush = first_use or (mono - last_flush >= float(flush_interval_s))
+    _USAGE_CACHE[key] = {
+        "last_used_at": now_iso,
+        "use_count": new_count,
+        "last_flush": mono if should_flush else last_flush,
+    }
+    if should_flush:
+        matched_row["last_used_at"] = now_iso
+        matched_row["use_count"] = new_count
+        # Also apply any pending usage updates for sibling rows while writing.
+        home_key = str(Path(home))
+        for r in rows:
+            rtid = str(r.get("id") or "").strip()
+            if not rtid or rtid == tid:
+                continue
+            sib = _USAGE_CACHE.get((home_key, rtid))
+            if sib is not None:
+                r["use_count"] = max(int(r.get("use_count") or 0), int(sib.get("use_count") or 0))
+                if sib.get("last_used_at"):
+                    r["last_used_at"] = sib["last_used_at"]
+                sib["last_flush"] = mono
+        try:
+            _write_store(home, rows)
+        except OSError:
+            pass
+
+
 def create_external_token(
     home: Path | str,
     *,
     label: str,
     capabilities: list[str] | tuple[str, ...],
     local_only: bool = True,
+    expires_in_days: int | float | None = None,
 ) -> dict[str, Any]:
     """Create a revocable localhost-only external API token.
 
@@ -213,19 +337,23 @@ def create_external_token(
     if not clean_label:
         raise ValueError("A label is required for an external API token.")
     clean_caps = _validate_capabilities(capabilities)
+    expires_at = _validate_expires_in_days(expires_in_days)
 
     raw_token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(TOKEN_BYTES)}"
     digest = _sha256_hex(raw_token)
     token_id = f"ext_{secrets.token_hex(6)}"
     created_at = _utc_iso(_utc_now())
 
-    row = {
+    row: dict[str, Any] = {
         "id": token_id,
         "label": clean_label,
         "token_sha256": digest,
         "capabilities": clean_caps,
         "local_only": bool(local_only),
         "created_at": created_at,
+        "last_used_at": None,
+        "use_count": 0,
+        "expires_at": expires_at,
     }
     with _LOCK:
         rows = _read_store(home)
@@ -242,12 +370,62 @@ def create_external_token(
         "capabilities": clean_caps,
         "created_at": created_at,
         "local_only": bool(local_only),
+        "last_used_at": None,
+        "use_count": 0,
+        "expires_at": expires_at,
+        "expired": False,
     }
+
+
+def rotate_external_token(
+    home: Path | str,
+    token_id: str,
+    *,
+    expires_in_days: int | float | None = None,
+) -> dict[str, Any] | None:
+    """Atomically rotate the secret of an existing external API token.
+
+    Returns metadata plus the new raw ``ij_ext_<random>`` secret ONCE, or
+    ``None`` when ``token_id`` does not exist. The previous secret stops
+    working immediately.
+    """
+    tid = str(token_id or "").strip()
+    if not tid:
+        return None
+    new_expires_at = _validate_expires_in_days(expires_in_days) if expires_in_days is not None else None
+    raw_token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(TOKEN_BYTES)}"
+    digest = _sha256_hex(raw_token)
+    rotated_at = _utc_iso(_utc_now())
+
+    with _LOCK:
+        rows = _read_store(home)
+        target: dict[str, Any] | None = None
+        for row in rows:
+            if str(row.get("id") or "") == tid:
+                target = row
+                break
+        if target is None:
+            return None
+        # Flush any buffered usage counts into the row before writing.
+        usage = _USAGE_CACHE.get((str(Path(home)), tid))
+        if usage is not None:
+            target["use_count"] = max(int(target.get("use_count") or 0), int(usage.get("use_count") or 0))
+            if usage.get("last_used_at"):
+                target["last_used_at"] = usage["last_used_at"]
+        target["token_sha256"] = digest
+        target["rotated_at"] = rotated_at
+        if expires_in_days is not None:
+            target["expires_at"] = new_expires_at
+        _write_store(home, rows)
+        _sync_cache_locked(home, rows)
+        meta = _public_row(home, target)
+
+    return {**meta, "token": raw_token}
 
 
 def _grant_from_row(row: dict[str, Any]) -> PaneGrant | None:
     tid = str(row.get("id") or "").strip()
-    if not tid:
+    if not tid or _is_expired(row):
         return None
     safe_caps = {
         str(c).strip().lower(): True
@@ -263,31 +441,36 @@ def _grant_from_row(row: dict[str, Any]) -> PaneGrant | None:
 
 
 def resolve_external_token(home: Path | str, bearer: str) -> PaneGrant | None:
-    """Resolve an ``ij_ext_*`` bearer token in constant time via SHA-256."""
+    """Resolve an ``ij_ext_*`` bearer token in constant time via SHA-256.
+
+    Enforces optional ``expires_at`` TTL and records throttled ``last_used_at``
+    and ``use_count`` on valid authentications.
+    """
     token = str(bearer or "").strip()
     if not token or not token.startswith(TOKEN_PREFIX):
         return None
     candidate = _sha256_hex(token).encode("ascii")
     with _LOCK:
         rows = _read_store(home)
-    match: dict[str, Any] | None = None
-    for row in rows:
-        stored = str(row.get("token_sha256") or "").strip().lower()
-        if len(stored) != 64:
-            continue
-        try:
-            stored_b = stored.encode("ascii")
-        except UnicodeEncodeError:
-            continue
-        if hmac.compare_digest(stored_b, candidate):
-            match = row
-    if match is None:
-        return None
-    return _grant_from_row(match)
+        match: dict[str, Any] | None = None
+        for row in rows:
+            stored = str(row.get("token_sha256") or "").strip().lower()
+            if len(stored) != 64:
+                continue
+            try:
+                stored_b = stored.encode("ascii")
+            except UnicodeEncodeError:
+                continue
+            if hmac.compare_digest(stored_b, candidate):
+                match = row
+        if match is None or _is_expired(match):
+            return None
+        _note_usage_locked(home, rows, match)
+        return _grant_from_row(match)
 
 
 def grant_now(home: Path | str, pane_id: str) -> PaneGrant | None:
-    """Re-read a live grant for ``ext:<id>`` (returns None once revoked)."""
+    """Re-read a live grant for ``ext:<id>`` (returns None once revoked or expired)."""
     tid = external_token_id_of(pane_id)
     if not tid:
         return None
@@ -306,45 +489,22 @@ def get_token_metadata(home: Path | str, token_id: str) -> dict[str, Any] | None
         return None
     with _LOCK:
         rows = _read_store(home)
-    for row in rows:
-        if str(row.get("id") or "") == tid:
-            return {
-                "id": tid,
-                "label": str(row.get("label") or ""),
-                "capabilities": [
-                    str(c).strip().lower()
-                    for c in (row.get("capabilities") or [])
-                    if str(c).strip().lower() in ALLOWED_CAPABILITIES
-                ],
-                "created_at": str(row.get("created_at") or ""),
-                "local_only": bool(row.get("local_only", True)),
-            }
+        for row in rows:
+            if str(row.get("id") or "") == tid:
+                return _public_row(home, row)
     return None
 
 
 def list_external_tokens(home: Path | str) -> list[dict[str, Any]]:
     """List all active external API tokens without exposing secrets or digests."""
+    now = _utc_now()
     with _LOCK:
         rows = _read_store(home)
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        tid = str(row.get("id") or "").strip()
-        if not tid:
-            continue
-        out.append(
-            {
-                "id": tid,
-                "label": str(row.get("label") or ""),
-                "capabilities": [
-                    str(c).strip().lower()
-                    for c in (row.get("capabilities") or [])
-                    if str(c).strip().lower() in ALLOWED_CAPABILITIES
-                ],
-                "created_at": str(row.get("created_at") or ""),
-                "local_only": bool(row.get("local_only", True)),
-            }
-        )
-    return out
+        return [
+            _public_row(home, row, now=now)
+            for row in rows
+            if str(row.get("id") or "").strip()
+        ]
 
 
 def revoke_external_token(home: Path | str, token_id: str) -> bool:
@@ -376,10 +536,12 @@ __all__ = [
     "ALLOWED_CAPABILITIES",
     "DISALLOWED_CAPABILITIES",
     "ExternalTokenStore",
+    "MAX_EXPIRES_DAYS",
     "MAX_EXTERNAL_TOKENS",
     "PANE_PREFIX",
     "TOKENS_FILENAME",
     "TOKEN_PREFIX",
+    "USAGE_FLUSH_INTERVAL_S",
     "create_external_token",
     "external_token_id_of",
     "get_cached_label",
@@ -389,4 +551,5 @@ __all__ = [
     "list_external_tokens",
     "resolve_external_token",
     "revoke_external_token",
+    "rotate_external_token",
 ]
