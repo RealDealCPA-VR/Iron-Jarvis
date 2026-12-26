@@ -1643,23 +1643,24 @@ def register(app: FastAPI, d) -> None:
         so multiple local servers (e.g. LM Studio + vLLM + oMLX + llama.cpp) can
         coexist cleanly. Sync: the probe runs on the threadpool."""
         from ...providers import local_servers_seen
-        from .settings import adopt_local_server
+        from .settings import config_writer
 
         server = local_servers_seen.server_for(key)
         if server is None:
             raise HTTPException(status_code=404, detail="no such model server")
+        seen = local_servers_seen.probe_now((key,)).get(key)
+        if seen is None or not seen.answering:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{server.name} isn't answering on this PC with a model to use, "
+                    "so nothing changed. Start its server and load a model, then press again."
+                ),
+            )
         cfg = d.platform.config
-        if local_servers_seen.slot_state(cfg, server) == "taken":
-            seen = local_servers_seen.probe_now((key,)).get(key)
-            if seen is None or not seen.answering:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"{server.name} isn't answering on this PC with a model to use, "
-                        "so nothing changed. Start its server and load a model, then press again."
-                    ),
-                )
-            matched_url = seen.effective_base_url
+        matched_url = seen.effective_base_url
+        slot = local_servers_seen.slot_state(cfg, server, base_url=matched_url)
+        if slot == "taken":
             model = seen.models[0]
             fleet = getattr(d, "fleet", None)
             if fleet is None:
@@ -1730,15 +1731,25 @@ def register(app: FastAPI, d) -> None:
                     "Pick it in any model menu."
                 ),
             }
-        model, refusal = adopt_local_server(d, key)
-        if refusal is not None:
-            raise HTTPException(status_code=409, detail=refusal)
+        saved_model = str(getattr(cfg, "custom_model", "") or "").strip()
+        model = saved_model if slot == "saved" and saved_model in seen.models else seen.models[0]
+        if slot == "free":
+            try:
+                config_writer(d).apply(
+                    {"custom_base_url": matched_url, "custom_model": model},
+                    actor="onboarding_press",
+                )
+            except Exception as exc:  # noqa: BLE001 — plain refusal
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"I couldn't save {server.name}'s address, so nothing changed. Try again.",
+                ) from exc
         invalidate_model_catalog(discovery=True, provider="custom")
         return {
             "ok": True,
             "key": key,
             "name": server.name,
-            "base_url": server.base_url,
+            "base_url": matched_url,
             "model": model,
             "detail": (
                 f"{server.name} is connected. Pick it in any model menu as your own "

@@ -188,7 +188,7 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
             resp = httpx.post(url, headers=headers, timeout=_TIMEOUT_SECONDS)
         else:
             resp = httpx.get(
-                url, headers=headers, params=params, timeout=_TIMEOUT_SECONDS
+                url, headers=headers, params=params or None, timeout=_TIMEOUT_SECONDS
             )
     except httpx.HTTPError as exc:
         return ProbeResult(

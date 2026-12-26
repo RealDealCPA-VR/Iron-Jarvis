@@ -259,11 +259,13 @@ def _python_interpreter() -> str | None:
 
 
 _NON_FROZEN_TRAMPOLINE = (
-    "import json,sys;"
+    "import json,sys,types;"
     "_p=json.loads(sys.stdin.read());"
     "_b=_p.pop('_bootstrap');"
-    "exec(compile(_b,'<data_sandbox_bootstrap>','exec'),"
-    "{'__name__':'__main__','_PRELOADED_PAYLOAD':_p})"
+    "_ns={'__name__':'__sandbox_bootstrap__','_PRELOADED_PAYLOAD':_p};"
+    "del _p;"
+    "sys.modules['__main__']=types.ModuleType('__main__');"
+    "exec(compile(_b,'<data_sandbox_bootstrap>','exec'),_ns,_ns)"
 )
 
 
@@ -415,6 +417,7 @@ import subprocess
 import sys
 import sysconfig
 import threading
+import types
 import urllib.request
 
 _NET_MSG = "Network access is disabled inside run_data_script"
@@ -1228,14 +1231,16 @@ def _main():
                 except Exception:
                     pass
 
-    ns = {
+    user_main = types.ModuleType("__main__")
+    user_main.__dict__.update({
         "__name__": "__main__",
         "__builtins__": builtins,
         "INPUT_DIR": pathlib.Path(input_dir),
         "OUTPUT_DIR": pathlib.Path(output_dir),
-    }
+    })
+    sys.modules["__main__"] = user_main
     compiled = compile(code, "<data_script>", "exec")
-    exec(compiled, ns, ns)
+    exec(compiled, user_main.__dict__, user_main.__dict__)
 
 
 _main()
@@ -1245,22 +1250,21 @@ _main()
 def worker_main(argv: list[str] | None = None) -> int:
     """Entry point for the frozen ``data-sandbox-worker`` child subcommand.
 
-    Replaces ``__main__`` with a fresh empty module so entry-point globals
-    (e.g. ``multiprocessing`` in ``ironjarvis_entry``) are never exposed to user
-    scripts, then executes :data:`_BOOTSTRAP_SOURCE` with all Windows & Linux
-    confinement guards active. Returns an integer process exit code.
+    Replaces ``__main__`` with a fresh empty module and executes
+    :data:`_BOOTSTRAP_SOURCE` inside a private namespace (never attached to
+    ``sys.modules["__main__"]``) so entry-point globals and sandbox helpers are
+    never exposed to user scripts, with all Windows & Linux confinement guards
+    active. Returns an integer process exit code.
     """
     del argv
     import traceback
     import types
 
     source = _BOOTSTRAP_SOURCE
-    fresh_main = types.ModuleType("__main__")
-    sys.modules["__main__"] = fresh_main
-    ns: dict[str, Any] = fresh_main.__dict__
-    ns["__name__"] = "__main__"
+    sys.modules["__main__"] = types.ModuleType("__main__")
+    boot_ns: dict[str, Any] = {"__name__": "__sandbox_bootstrap__"}
     try:
-        exec(compile(source, "<data_sandbox_bootstrap>", "exec"), ns, ns)  # noqa: S102
+        exec(compile(source, "<data_sandbox_bootstrap>", "exec"), boot_ns, boot_ns)  # noqa: S102
         return 0
     except SystemExit as exc:
         code = exc.code

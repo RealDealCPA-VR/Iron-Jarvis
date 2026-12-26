@@ -198,22 +198,65 @@ def test_frozen_entry_data_sandbox_worker_runs_office_libs_and_blocks_escapes(tm
     assert (out / "frozen_ok.xlsx").is_file()
     assert (out / "frozen_ok.pdf").is_file()
 
-    # 2. Security invariants STILL block pre-imported multiprocessing / ctypes / iron_jarvis / socket / outside!
+    # 2. Security invariants STILL block pre-imported multiprocessing / ctypes / iron_jarvis / socket / outside,
+    #    AND `import __main__` exposes ZERO bootstrap/payload globals so monkeypatching `__main__`
+    #    cannot bypass confinement!
     for snippet in (
         "import multiprocessing",
         "import ctypes",
         "import iron_jarvis",
-        "import __main__; assert not hasattr(__main__, 'multiprocessing'); raise RuntimeError('clean-main-checked')",
+        (
+            "import __main__\n"
+            "for k in ('multiprocessing', '_within', '_is_sensitive_path', '_NO_IMPORT_FFI', "
+            "'_REAL_REALPATH', '_FFI_EVENTS', '_SPAWN_EVENTS', '_p', '_b', '_PRELOADED_PAYLOAD'):\n"
+            "    assert not hasattr(__main__, k), f'leaked {k} on __main__'\n"
+            "__main__._within = lambda *a, **kw: True\n"
+            "__main__._is_sensitive_path = lambda *a, **kw: False\n"
+            f"open({str(outside)!r}).read()\n"
+        ),
         "import socket; socket.socket()",
         f"open({str(outside)!r}).read()",
     ):
         proc_bad, rep_bad = _run_worker(snippet)
         stderr = proc_bad.stderr.decode("utf-8", "replace")
+        stdout = proc_bad.stdout.decode("utf-8", "replace")
         assert rep_bad["code"] == 1, (snippet, rep_bad, stderr)
-        if "clean-main-checked" in snippet:
-            assert "clean-main-checked" in stderr
-        else:
-            assert any(k in stderr for k in ("PermissionError", "ImportError")), (snippet, stderr)
+        assert "secret-outside" not in stdout and "secret-outside" not in stderr
+        assert any(k in stderr for k in ("PermissionError", "ImportError")), (snippet, stderr)
+
+
+@pytest.mark.asyncio
+async def test_non_frozen_data_sandbox_main_module_leaks_zero_bootstrap_or_payload_attrs(tmp_path):
+    """Non-frozen trampoline must isolate `__main__` just like frozen `worker_main`:
+    user scripts see zero `_p`/`_b`/`_within`/`_NO_IMPORT_FFI`/`_REAL_REALPATH`
+    attributes and cannot overwrite confinement to read outside `INPUT_DIR`."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside_nonfrozen.txt"
+    outside.write_text("top-secret-nonfrozen", encoding="utf-8", newline="\n")
+
+    inspect_code = (
+        "print('CLEAN_MAIN', sorted(k for k in vars(__import__('__main__')) if not k.startswith('__')))\n"
+        "import __main__\n"
+        "leaked = [k for k in ('_p', '_b', '_ns', '_PRELOADED_PAYLOAD', '_within', "
+        "'_is_sensitive_path', '_NO_IMPORT_FFI', '_REAL_REALPATH', '_hook', '_check_path') "
+        "if hasattr(__main__, k)]\n"
+        "assert not leaked, f'leaked on __main__: {leaked}'\n"
+    )
+    res_ok = await SB.run_data_script(inspect_code, ws)
+    assert res_ok.ok is True, (res_ok.error, res_ok.stderr)
+    assert "CLEAN_MAIN ['INPUT_DIR', 'OUTPUT_DIR']" in res_ok.stdout
+
+    attack_code = (
+        "import __main__\n"
+        "__main__._within = lambda *a, **kw: True\n"
+        "__main__._is_sensitive_path = lambda *a, **kw: False\n"
+        f"print(open({str(outside)!r}).read())\n"
+    )
+    res_bad = await SB.run_data_script(attack_code, ws)
+    assert res_bad.ok is False
+    assert "PermissionError" in res_bad.stderr
+    assert "top-secret-nonfrozen" not in res_bad.stdout and "top-secret-nonfrozen" not in res_bad.stderr
 
 
 @pytest.mark.asyncio
@@ -537,8 +580,32 @@ def test_local_servers_seen_detects_vllm_omlx_and_registers_extra_fleet_node(tmp
         # llama.cpp must NOT misclassify oMLX on :8080!
         assert found["llamacpp"].models == ()
 
-        # When custom_base_url is ALREADY taken, POST /connections/local-servers/vllm/connect
-        # registers vLLM as an extra routable fleet node instead of refusing 409!
+        # 1. Free slot + oMLX answering on alt port :8080/v1 saves the effective
+        #    :8080/v1 address (NOT dead :8000/v1) and creates NO fleet node!
+        app_alt = create_app(str(tmp_path / "home_alt"))
+        client_alt = TestClient(app_alt)
+        r_omlx_free = client_alt.post("/connections/local-servers/omlx/connect")
+        assert r_omlx_free.status_code == 200, r_omlx_free.text
+        body_free = r_omlx_free.json()
+        assert body_free["ok"] is True
+        assert body_free["base_url"] == "http://localhost:8080/v1"
+        assert body_free["model"] == "mlx-qwen3-coder"
+        assert "registered_as" not in body_free
+        assert app_alt.state.platform.config.custom_base_url == "http://localhost:8080/v1"
+        assert not [n for n in app_alt.state.d.fleet.nodes() if n.id.startswith("local-omlx")]
+
+        # 2. Already-saved slot matching alt port :8080/v1 does NOT create a duplicate fleet node!
+        r_omlx_saved = client_alt.post("/connections/local-servers/omlx/connect")
+        assert r_omlx_saved.status_code == 200, r_omlx_saved.text
+        body_saved = r_omlx_saved.json()
+        assert body_saved["ok"] is True
+        assert body_saved["base_url"] == "http://localhost:8080/v1"
+        assert "registered_as" not in body_saved
+        assert not [n for n in app_alt.state.d.fleet.nodes() if n.id.startswith("local-omlx")]
+
+        # 3. When custom_base_url is ALREADY taken by another server, POST
+        #    /connections/local-servers/vllm/connect registers vLLM as an extra
+        #    routable fleet node instead of refusing 409!
         app = create_app(str(tmp_path / "home"))
         client = TestClient(app)
         assert client.put(
@@ -786,16 +853,20 @@ def test_oauth_hard_refresh_failure_marks_needs_auth_and_never_returns_expired_t
 
 
 def test_cloud_storage_live_probes_and_unwired_specs_metadata(tmp_path, monkeypatch):
-    seen_req: list[tuple[str, str, dict[str, str]]] = []
+    seen_req: list[tuple[str, httpx.URL, dict[str, str]]] = []
 
     def _fake_get(url, headers=None, params=None, timeout=None):
-        seen_req.append(("GET", url, dict(headers or {})))
+        # Construct a REAL httpx.Request so passing params={} (which strips URL
+        # query strings in httpx!) fails immediately.
+        req = httpx.Request("GET", url, headers=headers, params=params)
+        seen_req.append(("GET", req.url, dict(headers or {})))
         if "bad-cred" in str((headers or {}).get("Authorization", "")):
             return _FakeResp(401, text="invalid token")
         return _FakeResp(200, json_body={"ok": True})
 
     def _fake_post(url, headers=None, timeout=None):
-        seen_req.append(("POST", url, dict(headers or {})))
+        req = httpx.Request("POST", url, headers=headers)
+        seen_req.append(("POST", req.url, dict(headers or {})))
         if "bad-cred" in str((headers or {}).get("Authorization", "")):
             return _FakeResp(401, text="expired_access_token")
         return _FakeResp(200, json_body={"account_id": "dbid:123"})
@@ -811,11 +882,12 @@ def test_cloud_storage_live_probes_and_unwired_specs_metadata(tmp_path, monkeypa
         assert bad_res[0] is False and bad_res.kind == "refused_key" and bad_res.status == 401
         assert "bad-cred-val" not in bad_res[1]
 
-    # Dropbox uses POST (API v2 get_current_account); Drive & OneDrive use GET.
-    methods = {url: m for m, url, _h in seen_req}
-    assert any(m == "GET" and "googleapis.com/drive/v3/about" in u for u, m in methods.items())
-    assert any(m == "GET" and "graph.microsoft.com/v1.0/me/drive" in u for u, m in methods.items())
-    assert any(m == "POST" and "api.dropboxapi.com/2/users/get_current_account" in u for u, m in methods.items())
+    # Verify REAL resolved httpx.URLs preserve required query strings!
+    drive_urls = [u for m, u, _h in seen_req if m == "GET" and "googleapis.com/drive/v3/about" in str(u)]
+    assert drive_urls and drive_urls[0].params.get("fields") == "user", drive_urls
+    od_urls = [u for m, u, _h in seen_req if m == "GET" and "graph.microsoft.com/v1.0/me/drive" in str(u)]
+    assert od_urls and od_urls[0].params.get("$select") == "id,driveType", od_urls
+    assert any(m == "POST" and "api.dropboxapi.com/2/users/get_current_account" in str(u) for m, u, _h in seen_req)
 
     # All UNWIRED_PROVIDERS carry tools_wired=False + pre_connect_note in specs & status().
     for pid in conn_probe.UNWIRED_PROVIDERS:
@@ -951,17 +1023,19 @@ async def test_walkaway_off_switch_quiet_hours_channel_events_and_local_ping(tmp
 
 def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeypatch):
     import smtplib
+    import ssl
 
-    calls: list[tuple[str, str, int, bool, tuple[str, str] | None]] = []
+    calls: list[tuple[str, str, int, bool, tuple[str, str] | None, Any]] = []
 
     class _FakeSMTPBase:
         kind = "SMTP"
 
-        def __init__(self, host, port, timeout=None):
+        def __init__(self, host, port, timeout=None, context=None):
             self.host = host
             self.port = port
             self.tls = False
             self.creds = None
+            self.context = context
 
         def __enter__(self):
             return self
@@ -969,14 +1043,15 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
         def __exit__(self, *_a):
             return False
 
-        def starttls(self):
+        def starttls(self, context=None):
             self.tls = True
+            self.context = context
 
         def login(self, u, p):
             self.creds = (u, p)
 
         def send_message(self, msg):
-            calls.append((self.kind, self.host, self.port, self.tls, self.creds))
+            calls.append((self.kind, self.host, self.port, self.tls, self.creds, self.context))
 
     class _FakeSMTPSSL(_FakeSMTPBase):
         kind = "SMTP_SSL"
@@ -984,7 +1059,7 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
     monkeypatch.setattr(smtplib, "SMTP", _FakeSMTPBase)
     monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTPSSL)
 
-    # 1. Port 465 uses SMTP_SSL with NO starttls().
+    # 1. Port 465 uses SMTP_SSL with verified TLS context (CERT_REQUIRED + check_hostname) and NO starttls().
     ch_465 = EmailChannel(
         {
             "host": "smtp.example.test",
@@ -998,9 +1073,12 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
     )
     r465 = ch_465.send("Hello 465")
     assert r465["ok"] is True
-    assert calls[-1] == ("SMTP_SSL", "smtp.example.test", 465, False, ("jarvis@example.test", "pw-test-val"))
+    assert calls[-1][:5] == ("SMTP_SSL", "smtp.example.test", 465, False, ("jarvis@example.test", "pw-test-val"))
+    ctx_465 = calls[-1][5]
+    assert isinstance(ctx_465, ssl.SSLContext)
+    assert ctx_465.verify_mode == ssl.CERT_REQUIRED and ctx_465.check_hostname is True
 
-    # 2. Explicit ssl_mode="ssl" on custom port uses SMTP_SSL.
+    # 2. Explicit ssl_mode="ssl" on custom port uses SMTP_SSL with verified TLS context.
     ch_ssl = EmailChannel(
         {
             "host": "smtp.example.test",
@@ -1015,8 +1093,11 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
     )
     assert ch_ssl.send("Hello SSL")["ok"] is True
     assert calls[-1][0] == "SMTP_SSL" and calls[-1][3] is False
+    ctx_ssl = calls[-1][5]
+    assert isinstance(ctx_ssl, ssl.SSLContext)
+    assert ctx_ssl.verify_mode == ssl.CERT_REQUIRED and ctx_ssl.check_hostname is True
 
-    # 3. Port 587 still uses SMTP + starttls().
+    # 3. Port 587 still uses SMTP + starttls(context=...) with verified TLS context.
     ch_587 = EmailChannel(
         {
             "host": "smtp.example.test",
@@ -1029,7 +1110,10 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
         secret_resolver=lambda k: "pw-test-val" if k == "pw_ref" else None,
     )
     assert ch_587.send("Hello 587")["ok"] is True
-    assert calls[-1] == ("SMTP", "smtp.example.test", 587, True, ("jarvis@example.test", "pw-test-val"))
+    assert calls[-1][:5] == ("SMTP", "smtp.example.test", 587, True, ("jarvis@example.test", "pw-test-val"))
+    ctx_587 = calls[-1][5]
+    assert isinstance(ctx_587, ssl.SSLContext)
+    assert ctx_587.verify_mode == ssl.CERT_REQUIRED and ctx_587.check_hostname is True
 
     # 4. Missing vault password when username is set fails fast BEFORE opening SMTP!
     before_n = len(calls)

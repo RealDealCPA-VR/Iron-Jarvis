@@ -1267,9 +1267,11 @@ class EmailChannel(Channel):
 
     def _smtp_send(self, msg: Any) -> None:
         """Send one built message over SMTP or SMTPS (port 465 / ``ssl_mode='ssl'``).
-        BLOCKING; raises on failure, failing fast when ``username`` is set but
-        the vault password cannot be resolved."""
+        BLOCKING; raises on failure, failing fast when ``username`` and
+        ``password_secret`` are configured but the vault password cannot be resolved."""
+        import inspect
         import smtplib
+        import ssl
 
         cfg = self.config
         username = str(cfg.get("username") or "").strip()
@@ -1283,10 +1285,21 @@ class EmailChannel(Channel):
         port = int(cfg.get("port") or 587)
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
         use_ssl = port == 465 or ssl_mode == "ssl"
+        tls_context = ssl.create_default_context()
         smtp_cls = getattr(smtplib, "SMTP_SSL") if use_ssl else smtplib.SMTP
-        with smtp_cls(cfg.get("host"), port, timeout=15) as smtp:
+        smtp_kw: dict[str, Any] = {"timeout": 15}
+        if use_ssl:
+            smtp_kw["context"] = tls_context
+        with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
             if not use_ssl and cfg.get("use_tls", True):
-                smtp.starttls()
+                try:
+                    takes_ctx = "context" in inspect.signature(smtp.starttls).parameters
+                except (TypeError, ValueError):
+                    takes_ctx = False
+                if takes_ctx:
+                    smtp.starttls(context=tls_context)
+                else:
+                    smtp.starttls()
             if username and password:
                 smtp.login(username, password)
             smtp.send_message(msg)
