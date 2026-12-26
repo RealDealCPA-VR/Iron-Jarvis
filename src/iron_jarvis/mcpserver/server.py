@@ -2088,6 +2088,7 @@ def _artifact_allowed_and_text(
     from ..artifacts.models import ArtifactRecord
     from ..core.db import session_scope
     from ..core.models import ChatThreadRecord, Project, Session
+    from ..providers import egress as _egress_mod
     from ..workmap.clients import wall
 
     clean = str(name or "").strip()
@@ -2119,21 +2120,29 @@ def _artifact_allowed_and_text(
                 )
                 checked_projects: set[str] = set()
                 checked_sessions: set[str] = set()
+
+                def _check_project(pid_val: str) -> bool:
+                    nonlocal art_folder
+                    if not pid_val or pid_val in checked_projects:
+                        return True
+                    checked_projects.add(pid_val)
+                    proj = db.get(Project, pid_val)
+                    if proj is None:
+                        return False
+                    proot = str(getattr(proj, "root", "") or "")
+                    pname = str(getattr(proj, "name", "") or "")
+                    pbrief = str(getattr(proj, "brief", "") or "")[:1000]
+                    if not wall.may_tell(turn, cmap, folder=proot, title=pname, snippet=pbrief):
+                        return False
+                    if proot and not art_folder:
+                        art_folder = proot
+                    return True
+
                 for rec in recs:
                     pid = getattr(rec, "project_id", None)
                     sid = getattr(rec, "session_id", None)
-                    if pid and pid not in checked_projects:
-                        checked_projects.add(pid)
-                        proj = db.get(Project, pid)
-                        if proj is None:
-                            return False, ""
-                        proot = str(getattr(proj, "root", "") or "")
-                        pname = str(getattr(proj, "name", "") or "")
-                        pbrief = str(getattr(proj, "brief", "") or "")[:1000]
-                        if not wall.may_tell(turn, cmap, folder=proot, title=pname, snippet=pbrief):
-                            return False, ""
-                        if proot and not art_folder:
-                            art_folder = proot
+                    if pid and not _check_project(str(pid)):
+                        return False, ""
                     if sid and sid != "chat" and sid not in checked_sessions:
                         checked_sessions.add(sid)
                         if sid.startswith("chat:"):
@@ -2141,13 +2150,15 @@ def _artifact_allowed_and_text(
                             ct = db.get(ChatThreadRecord, tid)
                             if ct is None:
                                 return False, ""
-                            setup = {}
-                            try:
-                                setup = _json.loads(ct.setup_json or "{}") if ct.setup_json else {}
-                            except ValueError:
-                                setup = {}
-                            if isinstance(setup, dict) and setup.get("local_only"):
+                            # H-17 fail-closed: local_only OR corrupt/unreadable setup_json -> withhold.
+                            if _egress_mod.setup_local_only_or_unread(ct.setup_json or ""):
                                 return False, ""
+                            ct_pid = getattr(ct, "project_id", None)
+                            if ct_pid and not _check_project(str(ct_pid)):
+                                return False, ""
+                            setup = {}
+                            if (ct.setup_json or "").strip():
+                                setup = _json.loads(ct.setup_json)
                             ws_dir = str(setup.get("workspace_dir") or "") if isinstance(setup, dict) else ""
                             if not wall.may_tell(turn, cmap, folder=ws_dir, title=str(ct.title or "")):
                                 return False, ""
@@ -2159,20 +2170,17 @@ def _artifact_allowed_and_text(
                                 return False, ""
                             if bool(getattr(sess, "local_only", False)):
                                 return False, ""
+                            raw_opts = str(getattr(sess, "options_json", "") or "").strip()
+                            if raw_opts:
+                                try:
+                                    opts = _json.loads(raw_opts)
+                                except ValueError:
+                                    return False, ""
+                                if not isinstance(opts, dict) or opts.get("local_only") is True:
+                                    return False, ""
                             spid = getattr(sess, "project_id", None)
-                            if spid and spid not in checked_projects:
-                                checked_projects.add(spid)
-                                proj = db.get(Project, spid)
-                                if proj is None:
-                                    return False, ""
-                                if not wall.may_tell(
-                                    turn,
-                                    cmap,
-                                    folder=str(getattr(proj, "root", "") or ""),
-                                    title=str(getattr(proj, "name", "") or ""),
-                                    snippet=str(getattr(proj, "brief", "") or "")[:1000],
-                                ):
-                                    return False, ""
+                            if spid and not _check_project(str(spid)):
+                                return False, ""
                             sws = str(getattr(sess, "workspace_path", "") or "")
                             stask = str(getattr(sess, "task", "") or "")
                             if not wall.may_tell(turn, cmap, folder=sws, title=stask):

@@ -1613,7 +1613,7 @@ def test_review_cluster1_ext_local_only_blocks_remote_ltm_while_work_history_wit
 def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prompts_model_invocable(
     tmp_path, monkeypatch
 ):
-    from iron_jarvis.core.models import Project
+    from iron_jarvis.core.models import Project, Session
 
     monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
     app = create_app(str(tmp_path / "home"))
@@ -1653,7 +1653,25 @@ def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prom
         db.add(client_proj)
         db.commit()
         client_proj_id = client_proj.id
+
+        # Local-only agent Session (local_only stored in options_json!)
+        lo_sess = Session(task="Private run", options_json=json.dumps({"local_only": True}))
+        db.add(lo_sess)
+        # ChatThreadRecord linked to client project (empty setup_json!)
+        client_chat = ChatThreadRecord(title="Neutral title", project_id=client_proj_id, setup_json="")
+        db.add(client_chat)
+        # ChatThreadRecord with corrupt setup_json (must fail closed per H-17!)
+        corrupt_chat = ChatThreadRecord(title="Corrupt setup chat", setup_json="{not valid json")
+        db.add(corrupt_chat)
+        db.commit()
+        lo_sess_id = lo_sess.id
+        client_chat_sid = f"chat:{client_chat.id}"
+        corrupt_chat_sid = f"chat:{corrupt_chat.id}"
+
     platform.artifacts.save("client-proj-art", "Clean looking summary.", project_id=client_proj_id)
+    platform.artifacts.save("lo-sess-art", "Clean looking session artifact.", session_id=lo_sess_id)
+    platform.artifacts.save("client-chat-art", "Clean looking chat artifact.", session_id=client_chat_sid)
+    platform.artifacts.save("corrupt-chat-art", "Clean looking corrupt-setup artifact.", session_id=corrupt_chat_sid)
 
     # (d) Skills: disable-model-invocation: true AND client-tagged skill MUST NOT appear in prompts/* !
     for sname, content in (
@@ -1700,6 +1718,9 @@ def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prom
         "jarvis://artifact/bin-blob",
         "jarvis://artifact/late-client-art",
         "jarvis://artifact/client-proj-art",
+        "jarvis://artifact/lo-sess-art",
+        "jarvis://artifact/client-chat-art",
+        "jarvis://artifact/corrupt-chat-art",
     ):
         assert forbidden_uri not in uris, f"{forbidden_uri} should be filtered out!"
         rr_bad = _mcp_post(client, "resources/read", token=tok, session_id=sid, params={"uri": forbidden_uri})
