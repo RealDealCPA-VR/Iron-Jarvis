@@ -457,10 +457,10 @@ def offer(platform: Any) -> dict[str, Any]:
 def _offer_pressed(platform: Any) -> dict[str, Any]:
     view: dict[str, Any] = {"program": False, "running": False, "name": "", "https": False, "serving": False,
                             "taken": False, "address": "", "words": "", "ask": "", "stale": False}
-    rec = recorded(platform)
     port = _door_port(platform)
-    if rec and port is not None and int(rec.get("port") or 0) == port:
-        view["address"] = f"https://{rec['name']}"
+    live_name = recorded_name(platform, port) if port is not None else ""
+    if live_name:
+        view["address"] = f"https://{live_name}"
     program = find_program()
     if not program:
         return view

@@ -1612,6 +1612,9 @@ function validateOpenFolderPath(rawPath, stateHome) {
   if (slashNorm.startsWith("//") || trimmed.startsWith("\\\\")) {
     return { ok: false, error: "Network share paths cannot be opened here." };
   }
+  if (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return { ok: false, error: "An absolute local drive folder path is required." };
+  }
   if (!path.isAbsolute(trimmed)) {
     return { ok: false, error: "An absolute local folder path is required." };
   }
@@ -1635,7 +1638,16 @@ function validateOpenFolderPath(rawPath, stateHome) {
   }
   if (stateHome) {
     try {
-      const secretsDir = path.resolve(stateHome, "secrets");
+      let secretsDir;
+      try {
+        secretsDir = fs.realpathSync(path.join(stateHome, "secrets"));
+      } catch {
+        try {
+          secretsDir = path.join(fs.realpathSync(stateHome), "secrets");
+        } catch {
+          secretsDir = path.resolve(stateHome, "secrets");
+        }
+      }
       const cmpA = process.platform === "win32" ? real.toLowerCase() : real;
       const cmpS = process.platform === "win32" ? secretsDir.toLowerCase() : secretsDir;
       if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
@@ -3153,6 +3165,26 @@ function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid) {
   return out;
 }
 
+const LINUX_SWEEP_WAIT_MS = 1000;
+const LINUX_SWEEP_POLL_MS = 50;
+
+function _sleepSyncMs(ms) {
+  const wait = Math.max(0, Number(ms) || 0);
+  if (wait <= 0) return;
+  try {
+    if (typeof SharedArrayBuffer === "function" && typeof Atomics === "object") {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+      return;
+    }
+  } catch {
+    /* fallback below */
+  }
+  const until = Date.now() + wait;
+  while (Date.now() < until) {
+    /* bounded synchronous wait */
+  }
+}
+
 function sweepLinuxOrphanDaemons(opts = {}) {
   const spare = opts.spareCodeHost ? (codeHostRecord(codeHostHome()) || {}).pid : 0;
   const rows = listLinuxDaemonProcesses();
@@ -3163,28 +3195,52 @@ function sweepLinuxOrphanDaemons(opts = {}) {
     pids = knownDaemonPids().filter((pid) => pid !== spare);
     desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
   }
+  if (!pids.length) return;
+  const remaining = [];
   for (const pid of pids) {
+    let sent = false;
     try {
       process.kill(-pid, "SIGTERM");
+      sent = true;
     } catch {
       try {
         process.kill(pid, "SIGTERM");
+        sent = true;
       } catch {
         /* already gone */
       }
     }
-    const t = setTimeout(() => {
+    if (sent) remaining.push(pid);
+  }
+  if (!remaining.length) return;
+  // Wait synchronously in bounded slices so SIGKILL actually lands before
+  // app.quit() / handleCorruptInstall exits immediately after sweepOrphanDaemons().
+  const deadline = Date.now() + LINUX_SWEEP_WAIT_MS;
+  let alive = remaining;
+  while (alive.length > 0) {
+    const nextAlive = [];
+    for (const pid of alive) {
       try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          /* already exited */
-        }
+        process.kill(pid, 0);
+        nextAlive.push(pid);
+      } catch (err) {
+        if (err && err.code === "EPERM") nextAlive.push(pid);
       }
-    }, KILL_GRACE_MS);
-    if (t && typeof t.unref === "function") t.unref();
+    }
+    alive = nextAlive;
+    if (!alive.length || Date.now() >= deadline) break;
+    _sleepSyncMs(Math.min(LINUX_SWEEP_POLL_MS, Math.max(1, deadline - Date.now())));
+  }
+  for (const pid of alive) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already exited */
+      }
+    }
   }
 }
 
@@ -3997,6 +4053,8 @@ function _scheduleDaemonEventsRetry() {
   }
 }
 
+let _daemonEventsForceReconnected = false;
+
 function _connectDaemonEvents() {
   if (shuttingDown || isQuitting || !_daemonEventsStarted || _daemonEventsWs) return;
   const WS = typeof WebSocket === "function" ? WebSocket : null;
@@ -4015,7 +4073,8 @@ function _connectDaemonEvents() {
   _daemonEventsWs = ws;
   ws.onopen = () => {
     if (ws !== _daemonEventsWs) return;
-    const reconnected = _daemonEventsAttempts > 0;
+    const reconnected = _daemonEventsAttempts > 0 || _daemonEventsForceReconnected;
+    _daemonEventsForceReconnected = false;
     _daemonEventsAttempts = 0;
     _daemonEventsConnected = true;
     if (reconnected) {
@@ -4091,6 +4150,7 @@ function reconnectDaemonEvents() {
       /* ignore */
     }
   }
+  _daemonEventsForceReconnected = true;
   _daemonEventsAttempts = 0;
   _connectDaemonEvents();
 }
@@ -4098,6 +4158,7 @@ function reconnectDaemonEvents() {
 function closeDaemonEvents() {
   _daemonEventsStarted = false;
   _daemonEventsConnected = false;
+  _daemonEventsForceReconnected = false;
   if (_daemonEventsRetryTimer) {
     clearTimeout(_daemonEventsRetryTimer);
     _daemonEventsRetryTimer = null;

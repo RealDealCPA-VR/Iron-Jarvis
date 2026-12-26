@@ -80,7 +80,21 @@ def _read_lf(path: Path) -> str:
 
 def _lift_js_block(src: str, header: str) -> str:
     start = src.index(header)
-    brace = src.index("{", start)
+    # Skip parameter list (which may contain default object literals like `opts = {}`)
+    # before locating the function body opening brace.
+    open_paren = src.find("(", start)
+    scan_from = start
+    if open_paren != -1:
+        pdepth = 0
+        for idx in range(open_paren, len(src)):
+            if src[idx] == "(":
+                pdepth += 1
+            elif src[idx] == ")":
+                pdepth -= 1
+                if pdepth == 0:
+                    scan_from = idx + 1
+                    break
+    brace = src.index("{", scan_from)
     depth = 0
     in_str: str | None = None
     in_line_comment = False
@@ -215,12 +229,45 @@ def test_deliverables_file_zero_stat_lexical_rejects_before_db_or_fs(tmp_path, m
         "report.pdf:stream",
         "report\x00.pdf",
         "node_modules/pkg/index.js",
+        # Windows trailing dot / space normalization bypass attempts rejected lexically (zero stat/DB)
+        "token.txt.",
+        "credentials.json ",
+        " .env",
+        "sub /ok.txt",
+        "sub./ok.txt",
     ]
     for bad in bad_paths:
         r = client.get("/phone/sessions/chat_any/deliverables/file", params={"rel_path": bad})
         assert r.status_code == 400, (bad, r.status_code, r.text)
         assert str(tmp_path) not in r.text
     assert called["resolve"] == 0
+
+
+def test_deliverables_file_cross_thread_isolation_and_no_content_length(tmp_path):
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    ws_a = tmp_path / "ws_a"
+    ws_b = tmp_path / "ws_b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    (ws_a / "alpha.txt").write_text("alpha-only", encoding="utf-8")
+    (ws_b / "beta.txt").write_text("beta-only", encoding="utf-8")
+
+    tid_a = _seed_thread(platform, thread_id="chat_iso_a", setup_json=json.dumps({"workspace_dir": str(ws_a)}))
+    tid_b = _seed_thread(platform, thread_id="chat_iso_b", setup_json=json.dumps({"workspace_dir": str(ws_b)}))
+
+    client = TestClient(app)
+    r_a_ok = client.get(f"/phone/sessions/{tid_a}/deliverables/file", params={"rel_path": "alpha.txt"})
+    assert r_a_ok.status_code == 200 and r_a_ok.text == "alpha-only"
+    assert "content-length" not in {k.lower() for k in r_a_ok.headers}
+    r_a_cross = client.get(f"/phone/sessions/{tid_a}/deliverables/file", params={"rel_path": "beta.txt"})
+    assert r_a_cross.status_code == 404
+    assert str(ws_a) not in r_a_cross.text and str(ws_b) not in r_a_cross.text
+
+    r_b_ok = client.get(f"/phone/sessions/{tid_b}/deliverables/file", params={"rel_path": "beta.txt"})
+    assert r_b_ok.status_code == 200 and r_b_ok.text == "beta-only"
+    r_b_cross = client.get(f"/phone/sessions/{tid_b}/deliverables/file", params={"rel_path": "alpha.txt"})
+    assert r_b_cross.status_code == 404
 
 
 def test_deliverables_file_enforces_local_only_and_corrupt_setup_fail_closed(tmp_path):
@@ -587,6 +634,15 @@ def test_tailscale_ipv6_support_and_secure_target_revalidation(tmp_path, monkeyp
         assert PSEC.recorded_name(plat, 8789) == ""
         assert PSEC.recorded(plat) is not None  # preserved for turn_off cleanup
 
+        # Even if tailscale CLI is missing/unreadable, offer() must NOT pre-fill stale address!
+        plat_with_door = SimpleNamespace(
+            config=SimpleNamespace(home=str(home)),
+            phone_door=SimpleNamespace(running=True, port=8789),
+        )
+        monkeypatch.setattr(PSEC, "find_program", lambda: "")
+        offer_stale = PSEC.offer(plat_with_door)
+        assert offer_stale["address"] == ""
+
         # Live IP matches again -> valid!
         res_ok = PSEC.revalidate_target(plat, live_ips=["100.64.0.2"])
         assert res_ok["valid"] is True and res_ok["stale_ip"] is False
@@ -637,24 +693,30 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
                 "let shuttingDown = false, isQuitting = false, updateInstallInFlight = false;",
                 "let _systemSuspended = false, _resumeGraceUntil = 0, _dwMissed = 2;",
                 "const RESUME_WATCHDOG_GRACE_MS = 15000;",
-                "let _daemonEventsStarted = true, _daemonEventsConnected = true, _daemonEventsAttempts = 3;",
+                "let _daemonEventsStarted = true, _daemonEventsConnected = true, _daemonEventsAttempts = 0;",
+                "let _daemonEventsForceReconnected = false;",
                 "let _daemonEventsRetryTimer = null, _daemonEventsLastId = 'ev_42';",
                 "const calls = [];",
                 "let closedOld = false;",
                 "let _daemonEventsWs = { close() { closedOld = true; } };",
                 "const _daemonEventListeners = [(d) => calls.push(['event', d])];",
-                "const _daemonEventConnectListeners = [];",
+                "const _daemonEventConnectListeners = [() => calls.push(['onReconnectListener'])];",
                 "const DAEMON_PORT = 8787; const authToken = 'tok_test';",
+                "const DAEMON_EVENTS_RETRY_CAP_MS = 10000, DAEMON_EVENTS_RETRY_BASE_MS = 1000;",
+                "function _scheduleDaemonEventsRetry() {}",
+                "let createdWs = null;",
+                "class FakeWS { constructor(url) { this.url = url; createdWs = this; } close() {} }",
+                "global.WebSocket = FakeWS;",
                 "let mainWin = { isDestroyed() { return false; }, webContents: { executeJavaScript(js) { calls.push(['mainWin', js]); return Promise.resolve(); } } };",
                 "const popouts = new Map([['/chat', { isDestroyed() { return false; }, webContents: { executeJavaScript(js) { calls.push(['popout', js]); return Promise.resolve(); } } }]]);",
                 "let quickAnswerWin = null;",
                 "function desktopLog() {}",
                 "const http = { request(opts) { calls.push(['http', opts.method, opts.path]); return { on() {}, setTimeout() {}, end() {} }; } };",
-                "function _connectDaemonEvents() { calls.push(['reconnect', _daemonEventsAttempts]); }",
                 _lift_js_block(src, "function daemonWatchdogPaused("),
                 _lift_js_block(src, "function notifyWindowDaemonReady("),
                 _lift_js_block(src, "function notifyAllWindowsDaemonReady("),
                 _lift_js_block(src, "function kickPeerSyncOnResume("),
+                _lift_js_block(src, "function _connectDaemonEvents("),
                 _lift_js_block(src, "function reconnectDaemonEvents("),
                 _lift_js_block(src, "function handlePowerSuspend("),
                 _lift_js_block(src, "function handlePowerResume("),
@@ -664,7 +726,10 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
                 "handlePowerResume();",
                 "const pausedOnResumeGrace = daemonWatchdogPaused();",
                 "const graceRemaining = _resumeGraceUntil - Date.now();",
-                "console.log(JSON.stringify({ pausedOnSuspend, missedAfterSuspend, pausedOnResumeGrace, graceRemaining, closedOld, calls }));",
+                "if (createdWs && createdWs.onopen) createdWs.onopen();",
+                "if (createdWs && createdWs.onmessage) createdWs.onmessage({ data: JSON.stringify({ type: 'ping', ts: 1 }) });",
+                "const lastIdAfterPing = _daemonEventsLastId;",
+                "console.log(JSON.stringify({ pausedOnSuspend, missedAfterSuspend, pausedOnResumeGrace, graceRemaining, closedOld, lastIdAfterPing, calls }));",
             ]
         ),
         tmp_path,
@@ -675,14 +740,12 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
     assert out["pausedOnResumeGrace"] is True
     assert 10000 <= out["graceRemaining"] <= 15500
     assert out["closedOld"] is True
-    assert ["reconnect", 0] in out["calls"]
+    assert out["lastIdAfterPing"] == "ev_42"
+    assert ["onReconnectListener"] in out["calls"]
+    assert not any(c[0] == "event" for c in out["calls"])
     assert ["http", "POST", "/peers/sync"] in out["calls"]
     assert any(c[0] == "mainWin" and "ij-service-ready" in c[1] for c in out["calls"])
     assert any(c[0] == "popout" and "ij-service-ready" in c[1] for c in out["calls"])
-
-    # Also verify _connectDaemonEvents ignores keepalive ping without overwriting cursor.
-    connect_fn = _lift_js_block(src, "function _connectDaemonEvents(")
-    assert 'if (data.type === "ping") return;' in connect_fn
 
 
 @requires_node
@@ -735,13 +798,30 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
                 _lift_js_block(src, "function pickLinuxOwnDaemonPids("),
                 "const rows = listLinuxDaemonProcesses('/proc');",
                 "const picked = pickLinuxOwnDaemonPids(rows, ['/opt/IronJarvis/resources/daemon'], 404, 101);",
-                "console.log(JSON.stringify({ rows, picked }));",
+                "const sigs = [];",
+                "const LINUX_SWEEP_WAIT_MS = 80, LINUX_SWEEP_POLL_MS = 20;",
+                "function codeHostHome() { return ''; } function codeHostRecord() { return { pid: 404 }; }",
+                "function ownDaemonDirs() { return ['/opt/IronJarvis/resources/daemon']; }",
+                "function knownDaemonPids() { return []; } function desktopLog() {}",
+                "Object.defineProperty(process, 'pid', { value: 101 });",
+                "process.kill = (pid, sig) => { sigs.push([pid, sig]); };",
+                _lift_js_block(src, "function _sleepSyncMs("),
+                _lift_js_block(src, "function sweepLinuxOrphanDaemons("),
+                "sweepLinuxOrphanDaemons({ spareCodeHost: true });",
+                "const sigsAtReturn = sigs.slice();",
+                "console.log(JSON.stringify({ rows, picked, sigsAtReturn }));",
             ]
         ),
         tmp_path,
         "linux_proc_sweep_pin.js",
     )
     assert sweep_out["picked"] == [202]
+    # Synchronous SIGTERM -> liveness poll -> SIGKILL before sweepLinuxOrphanDaemons returns,
+    # while code host PID 404 is spared!
+    assert sweep_out["sigsAtReturn"][0] == [-202, "SIGTERM"]
+    assert [202, 0] in sweep_out["sigsAtReturn"]
+    assert sweep_out["sigsAtReturn"][-1] == [-202, "SIGKILL"]
+    assert not any(abs(p) == 404 for p, _s in sweep_out["sigsAtReturn"])
 
     # 4. findCachedInstaller reads XDG_CACHE_HOME on Linux and verifies sha512
     xdg = tmp_path / "xdg_cache"
@@ -823,6 +903,8 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
                 "  unc: validateOpenFolderPath('\\\\\\\\server\\\\share', home).ok,",
                 "  rel: validateOpenFolderPath('relative/dir', home).ok,",
                 "  nul: validateOpenFolderPath('/tmp/a\\0b', home).ok,",
+                "  winRootRel: (() => { const orig = process.platform; Object.defineProperty(process, 'platform', { value: 'win32', configurable: true }); const r = validateOpenFolderPath('/Windows', home).ok; Object.defineProperty(process, 'platform', { value: orig, configurable: true }); return r; })(),",
+                "  symlinkedStateHomeSecrets: (() => { const realHome = fs.realpathSync(home); const origReal = fs.realpathSync; fs.realpathSync = (p) => (p === '/sym/state' ? realHome : origReal(p)); const r = validateOpenFolderPath(path.join(realHome, 'secrets'), '/sym/state').ok; fs.realpathSync = origReal; return r; })(),",
                 "}));",
             ]
         ),
@@ -836,6 +918,8 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
         "unc": False,
         "rel": False,
         "nul": False,
+        "winRootRel": False,
+        "symlinkedStateHomeSecrets": False,
     }
     for channel in ("shell:openCustomTools", "shell:openFolder", "shell:quickAskShortcut"):
         assert f'ipcMain.handle("{channel}"' in src
@@ -933,6 +1017,8 @@ async def test_patch_peer_address_proves_token_and_preserves_switches_and_folder
     store = PS.store_for(platform)
     folder = tmp_path / "shared_records"
     folder.mkdir()
+    code_folder = tmp_path / "shared_code"
+    code_folder.mkdir()
 
     peer = store.add(
         name="Desk",
@@ -944,7 +1030,13 @@ async def test_patch_peer_address_proves_token_and_preserves_switches_and_folder
     )
     store.set_allows(
         peer.id,
-        {"may_send_tasks": True, "may_use_models": True, "record_folders": [str(folder)]},
+        {
+            "may_send_tasks": True,
+            "may_use_models": True,
+            "may_code": True,
+            "record_folders": [str(folder)],
+            "code_folders": [str(code_folder)],
+        },
     )
     store.set_send_queued(peer.id, True)
 
@@ -962,14 +1054,36 @@ async def test_patch_peer_address_proves_token_and_preserves_switches_and_folder
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787"
     ) as ac:
-        # 1. Failed proof leaves address and remote URL completely untouched.
+        # 0. SSRF / token-exfiltration guard: public IPs, loopback, link-local/metadata,
+        #    obfuscated numeric/octal/hex IPs, and public domains MUST fail 400 with ZERO L.check calls!
+        ssrf_targets = [
+            "8.8.8.8",
+            "[2001:db8::1]:8787",
+            "[::ffff:8.8.8.8]:8787",
+            "169.254.169.254",
+            "[fe80::1]:8787",
+            "127.0.0.1",
+            "localhost",
+            "[::1]:8787",
+            "2130706433",
+            "0x7f000001",
+            "0177.0.0.1",
+            "https://evil.example.com",
+            "http://evil.example.com:8787",
+        ]
+        for bad_addr in ssrf_targets:
+            r_ssrf = await ac.patch("/peers/Desk/address", json={"address": bad_addr})
+            assert r_ssrf.status_code == 400, (bad_addr, r_ssrf.status_code, r_ssrf.text)
+        assert checked == [], f"SSRF targets must never trigger L.check: {checked}"
+
+        # 1. Failed proof on a valid LAN IP leaves address and remote URL completely untouched.
         r_fail = await ac.patch("/peers/Desk/address", json={"address": "192.168.1.99:8787"})
         assert r_fail.status_code == 409
         still = store.get("Desk")
         assert still is not None and still.address == "http://192.168.1.10:8787"
 
         # 2. Proven Tailscale .ts.net HTTPS address updates PeerRecord + RemoteAgentRecord
-        #    WITHOUT wiping switches, folders, tokens, or send_queued!
+        #    WITHOUT wiping switches, record_folders, code_folders, may_code, tokens, or send_queued!
         r_ok = await ac.patch("/peers/Desk/address", json={"address": "https://desk.tail123.ts.net"})
         assert r_ok.status_code == 200, r_ok.text
         data = r_ok.json()
@@ -983,7 +1097,9 @@ async def test_patch_peer_address_proves_token_and_preserves_switches_and_folder
         allows = store.allows(updated)
         assert allows["may_send_tasks"] is True
         assert allows["may_use_models"] is True
+        assert allows["may_code"] is True
         assert allows["record_folders"] == [str(folder.resolve())]
+        assert allows["code_folders"] == [str(code_folder.resolve())]
         assert updated.send_queued is True
         assert store.out_token(updated) == "out_token_placeholder_0123456789abcdef"
 
@@ -991,6 +1107,11 @@ async def test_patch_peer_address_proves_token_and_preserves_switches_and_folder
         assert rem is not None
         assert rem.base_url == "https://desk.tail123.ts.net/agents/task-door/task"
         assert rem.secret_name == updated.out_secret
+
+        # Private LAN hostnames (.local, .lan, .home.arpa) and Tailscale IPv6 also pass validation.
+        for valid_addr in ("desk.local:8787", "desk.lan:8787", "desk.home.arpa:8787", "[fd7a:115c:a1e0::5]:8787"):
+            r_v = await ac.patch("/peers/Desk/address", json={"address": valid_addr})
+            assert r_v.status_code == 200, (valid_addr, r_v.status_code, r_v.text)
 
     # 3. Route is PC-only on paired phones.
     matcher = PA.RouteMatcher(app)
@@ -1188,9 +1309,32 @@ async function load(entry, defines = {{}}) {{
     sidePanel: {{ setPanelBehavior: async () => {{}} }},
     commands: {{ onCommand: {{ addListener() {{}} }} }},
   }};
+  const transcriptChildren = [];
+  const fakeTranscript = {{
+    appendChild(node) {{ transcriptChildren.push(node); return node; }},
+    querySelector(sel) {{ return transcriptChildren.find((n) => n.className === "turn" || n.className === "work") || null; }},
+    querySelectorAll(sel) {{ return transcriptChildren.filter((n) => n.className === "turn" || n.className === "work"); }},
+    scrollTo() {{}},
+    scrollHeight: 0,
+    scrollTop: 0,
+    clientHeight: 0,
+  }};
   global.document = {{
     body: {{ dataset: {{}} }},
-    getElementById: () => null,
+    getElementById: (id) => (id === "transcript" ? fakeTranscript : null),
+    createElement(tag) {{
+      const node = {{
+        tagName: tag.toUpperCase(),
+        className: "",
+        dataset: {{}},
+        textContent: "",
+        remove() {{
+          const idx = transcriptChildren.indexOf(node);
+          if (idx >= 0) transcriptChildren.splice(idx, 1);
+        }},
+      }};
+      return node;
+    }},
     addEventListener() {{}},
   }};
   global.window = {{ addEventListener() {{}} }};
@@ -1244,7 +1388,8 @@ async function load(entry, defines = {{}}) {{
   const timedOutClose = lastWs.closedWith;
   await bridge.suspend();
 
-  // 3. paintHistory reconciliation decision
+  // 3. paintHistory reconciliation decision + live DOM check: notice survives reconcile
+  //    and live bubbles / PANEL_EVENT_RESET do NOT inflate lastPaintedTurns!
   const recSameTab = panelMod.shouldReconcileHistory({{
     hasExistingNodes: true, needsSync: false, incomingTurns: 2, paintedTurns: 2,
     incomingLiveSig: "", paintedLiveSig: "", currentlyRunning: false,
@@ -1257,6 +1402,25 @@ async function load(entry, defines = {{}}) {{
     hasExistingNodes: true, needsSync: false, incomingTurns: 4, paintedTurns: 2,
     incomingLiveSig: "", paintedLiveSig: "", currentlyRunning: false,
   }});
+
+  // Drive applyPanelEvent("history", ...) with BOTH notice + turns + live
+  // on an already-populated transcript so `hasExisting === true` runs `clearTranscript()`.
+  panelMod.applyPanelEvent("history", {{
+    turns: [{{ role: "user", text: "Old" }}],
+  }});
+  panelMod.applyPanelEvent("history", {{
+    notice: "Previous conversation was reset.",
+    turns: [{{ role: "user", text: "Hi" }}, {{ role: "assistant", text: "Hello" }}],
+    live: {{ question: "In progress?", answer: "Working..." }},
+  }});
+  const noticeKept = transcriptChildren.some((n) => n.dataset.who === "tool" && n.textContent === "Previous conversation was reset.");
+  const turnsCountWithLive = panelMod._historyDebugState().lastPaintedTurns;
+
+  // PANEL_EVENT_DELTA + PANEL_EVENT_RESET must not inflate lastPaintedTurns
+  panelMod.applyPanelEvent("done", {{}});
+  panelMod.applyPanelEvent("delta", {{ text: "draft" }});
+  panelMod.applyPanelEvent("reset", {{}});
+  const turnsCountAfterReset = panelMod._historyDebugState().lastPaintedTurns;
 
   // 4. Open Jarvis prefers ironjarvis://computeruse, falls back on error or dev override port
   const protoOk = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8788/computeruse");
@@ -1272,6 +1436,9 @@ async function load(entry, defines = {{}}) {{
     recSameTab,
     recReconnect,
     recMissedTurn,
+    noticeKept,
+    turnsCountWithLive,
+    turnsCountAfterReset,
     protoOk,
     protoDev,
     protoFallback,
@@ -1292,6 +1459,9 @@ async function load(entry, defines = {{}}) {{
     assert out["recSameTab"] is False
     assert out["recReconnect"] is True
     assert out["recMissedTurn"] is True
+    assert out["noticeKept"] is True
+    assert out["turnsCountWithLive"] == 2
+    assert out["turnsCountAfterReset"] == 2
     assert out["protoOk"] == {"tab_id": 42, "reused": False}
     assert out["protoDev"] is None
     assert out["protoFallback"] is None

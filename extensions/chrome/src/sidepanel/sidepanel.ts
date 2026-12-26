@@ -286,13 +286,13 @@ export function errorEndsTurn(payload: Record<string, unknown>): boolean {
   return !reason.startsWith("voice") && !ERRORS_THAT_KEEP_THE_TURN.includes(reason);
 }
 
-function say(who: string, text: string, autoScroll = true): HTMLElement {
+function say(who: string, text: string, autoScroll = true, countTurn = true): HTMLElement {
   const node = document.createElement("p");
   node.className = "turn";
   node.dataset["who"] = who;
   node.textContent = text;
   el.transcript?.appendChild(node);
-  if (who === "you" || who === "jarvis") {
+  if (countTurn && (who === "you" || who === "jarvis")) {
     lastPaintedTurns += 1;
   }
   if (autoScroll) el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
@@ -489,6 +489,7 @@ function clearTranscript(): void {
     node.remove();
   }
   streaming = null;
+  streamingCounted = false;
   work = null;
   stepCount = 0;
   lastPaintedTurns = 0;
@@ -500,6 +501,17 @@ function clearTranscript(): void {
 let needsHistorySync = false;
 let lastPaintedTurns = 0;
 let lastPaintedLive = "";
+/** Whether the current `streaming` bubble incremented `lastPaintedTurns`. */
+let streamingCounted = false;
+
+/** Read-only snapshot for tests verifying history reconciliation & turn count accuracy. */
+export function _historyDebugState(): {
+  needsHistorySync: boolean;
+  lastPaintedTurns: number;
+  lastPaintedLive: string;
+} {
+  return { needsHistorySync, lastPaintedTurns, lastPaintedLive };
+}
 
 /**
  * Pure decision helper (P1-7): should `paintHistory` reconcile the transcript
@@ -533,9 +545,9 @@ export function shouldReconcileHistory(args: {
 function paintHistory(payload: Record<string, unknown>): void {
   // Third review SB3: the conversation this panel shows could not be carried on
   // (its chat was deleted in Iron Jarvis, or could not be read after a
-  // restart). One plain line says so, whatever the transcript already holds.
+  // restart). Read before inspecting existing DOM nodes and painted AFTER any
+  // reconciliation clear so `clearTranscript()` never wipes the notice.
   const notice = typeof payload["notice"] === "string" ? (payload["notice"] as string) : "";
-  if (notice) say("tool", notice);
   const rawTurns = Array.isArray(payload["turns"])
     ? (payload["turns"] as Array<Record<string, unknown>>)
     : [];
@@ -546,11 +558,12 @@ function paintHistory(payload: Record<string, unknown>): void {
   const question = live && typeof live.question === "string" ? live.question : "";
   const answer = live && typeof live.answer === "string" ? live.answer : "";
   const liveSig = question ? `${question}\0${answer}` : "";
+  const hasExisting = Boolean(el.transcript?.querySelector(".turn, .work"));
   if (turns.length === 0 && !question) {
     needsHistorySync = false;
+    if (notice) say("tool", notice);
     return;
   }
-  const hasExisting = Boolean(el.transcript?.querySelector(".turn, .work"));
   const reconcile = shouldReconcileHistory({
     hasExistingNodes: hasExisting,
     needsSync: needsHistorySync,
@@ -561,10 +574,14 @@ function paintHistory(payload: Record<string, unknown>): void {
     currentlyRunning: turnState() === "running",
   });
   needsHistorySync = false;
-  if (!reconcile) return;
+  if (!reconcile) {
+    if (notice) say("tool", notice);
+    return;
+  }
   if (hasExisting) {
     clearTranscript();
   }
+  if (notice) say("tool", notice);
   for (const turn of turns) {
     const text = turn["text"] as string;
     say(turn["role"] === "user" ? "you" : "jarvis", text);
@@ -572,11 +589,15 @@ function paintHistory(payload: Record<string, unknown>): void {
   lastPaintedTurns = turns.length;
   lastPaintedLive = liveSig;
   if (question) {
-    say("you", question);
-    streaming = answer ? say("jarvis", answer) : null;
+    // Live bubbles are not yet part of completed `turns`, so do not inflate
+    // `lastPaintedTurns` (keeps `incomingTurns > paintedTurns` accurate).
+    say("you", question, true, false);
+    streaming = answer ? say("jarvis", answer, true, false) : null;
+    streamingCounted = false;
     setTurn(true);
   } else {
     streaming = null;
+    streamingCounted = false;
     setTurn(false);
   }
 }
@@ -869,6 +890,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       if (payload["running"] !== true) {
         flushPendingDelta();
         streaming = null;
+        streamingCounted = false;
       }
       // v1.266.0: whether the tab the user is looking at holds an approval grant.
       // Absent (an older daemon) reads as not allowed — the line stays hidden.
@@ -919,7 +941,8 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       setTurn(true);
       if (!streaming) {
         deltaFollow = isTranscriptAtBottom();
-        streaming = say("jarvis", "", deltaFollow);
+        streaming = say("jarvis", "", deltaFollow, true);
+        streamingCounted = true;
       }
       queueDelta(text);
       return;
@@ -930,8 +953,12 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       // text, a final reply that does not continue what was shown). The bubble
       // goes; the deltas that follow start a new one in its place.
       discardPendingDelta();
+      if (streaming && streamingCounted) {
+        lastPaintedTurns = Math.max(0, lastPaintedTurns - 1);
+      }
       streaming?.remove();
       streaming = null;
+      streamingCounted = false;
       return;
     }
     case PANEL_EVENT_TOOL: {
@@ -939,6 +966,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       const name = typeof payload["name"] === "string" ? (payload["name"] as string) : "a tool";
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       if (name === "route") {
         // A failover or the mock answered: accountability stays a visible line
         // (v1.267.0), never folded away with the steps.
@@ -978,6 +1006,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       setTurn(false);
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       clearApproval();
       finishWork();
       // Third review SB13: a reply that was stopped says so — in every window,
@@ -1034,6 +1063,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       }
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       // Third review SB8: only an error that ENDS the reply ends the turn here;
       // any other (an answer that came too late, a refused second Send) is a
       // line, and the reply stays running until its own end frame.

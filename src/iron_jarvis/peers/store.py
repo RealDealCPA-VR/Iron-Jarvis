@@ -239,6 +239,51 @@ _TS_NET_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
 _TS_DNS_RX = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.ts\.net$"
 )
+_PRIVATE_LAN_HOST_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:local|lan|home\.arpa)$"
+)
+_OBFUSCATED_IP_RX = re.compile(
+    r"^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+))*$"
+)
+
+
+def validate_peer_address_target(address: str) -> None:
+    """P0-11 security guard: verify that a normalized peer address targets ONLY
+    this local network or Tailscale (never public IPs, loopback, link-local /
+    cloud metadata, obfuscated numeric/octal/hex IPs, or public domains) BEFORE
+    sending a peer ``out_token`` in ``PATCH /peers/{name}/address``.
+
+    Raises :class:`AddressProblem` in plain words on any disallowed target."""
+    try:
+        parsed = urlparse(str(address or "").strip())
+    except ValueError:
+        raise AddressProblem("That is not a valid computer address.") from None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise AddressProblem("Type the other computer's address, shown on its pairing screen.")
+    clean = host.rstrip(".")
+    if clean == "localhost" or clean.endswith(".localhost"):
+        raise AddressProblem("Use the other computer's network or Tailscale address, not localhost.")
+    ip = _plain_ip(host)
+    if ip is not None:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            raise AddressProblem(
+                "That address is loopback or link-local. Type the other computer's private network or Tailscale address."
+            )
+        if not any(ip.version == net.version and ip in net for net in _LIVE_ALLOWED_NETWORKS):
+            raise AddressProblem(
+                "Only private network addresses (10.x, 172.16-31.x, 192.168.x) and Tailscale addresses are allowed."
+            )
+        return
+    if _OBFUSCATED_IP_RX.match(clean):
+        raise AddressProblem(
+            "Use a standard private network IP address (for example 192.168.1.20) or a Tailscale name."
+        )
+    if _TS_DNS_RX.match(clean) or _PRIVATE_LAN_HOST_RX.match(clean):
+        return
+    raise AddressProblem(
+        "Only a private network IP, a Tailscale (.ts.net) name, or a local network name (.local, .lan, .home.arpa) is allowed."
+    )
 
 
 def _plain_ip(text: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:

@@ -954,6 +954,7 @@ def register(app: FastAPI, d: Any) -> None:
         switches, folders, tokens, and remote-agent settings intact."""
         try:
             new_address = S.normalize_address(body.address)
+            S.validate_peer_address_target(new_address)
         except S.AddressProblem as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         store = await asyncio.to_thread(_store)

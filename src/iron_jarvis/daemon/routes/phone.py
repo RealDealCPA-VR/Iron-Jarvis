@@ -339,21 +339,22 @@ def register(app: FastAPI, d: Any) -> None:
         if opened_info is None:
             raise HTTPException(status_code=status_code, detail=detail)
 
-        fh, leaf_name, suffix, size_bytes = opened_info
+        fh, leaf_name, suffix, _size_bytes = opened_info
         safe_inline = (not download) and (suffix in _DELIVERABLE_INLINE_MEDIA)
         media_type = _DELIVERABLE_INLINE_MEDIA[suffix] if safe_inline else "application/octet-stream"
         disposition_kind = "inline" if safe_inline else "attachment"
+        # Omit hard-coded Content-Length on StreamingResponse so a file shrinking
+        # mid-stream never raises an ASGI Content-Length protocol mismatch.
         headers = {
             "Content-Disposition": _safe_content_disposition(disposition_kind, leaf_name),
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
             "Content-Security-Policy": "default-src 'none'; sandbox",
-            "Content-Length": str(size_bytes),
         }
 
         async def _stream_chunks():
             try:
-                remaining = size_bytes
+                remaining = _DELIVERABLE_MAX_DOWNLOAD_BYTES
                 while remaining > 0:
                     chunk = await asyncio.to_thread(fh.read, min(_DELIVERABLE_CHUNK_BYTES, remaining))
                     if not chunk:
@@ -579,6 +580,11 @@ def _validate_deliverable_rel_path(raw: Any) -> str:
         return ""
     for part in parts:
         if not part or part in (".", ".."):
+            return ""
+        # Reject leading/trailing whitespace or trailing dots so Windows path
+        # normalization (e.g. "token.txt." or "credentials.json ") fails at the
+        # zero-stat lexical gate before touching DB or disk.
+        if part != part.strip() or part.endswith("."):
             return ""
         if part.startswith(".") or part.lower() in _DELIVERABLES_PRUNE_DIRS:
             return ""
