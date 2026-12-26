@@ -13970,7 +13970,7 @@ async def deliverables_client_wall(platform: Any, body: Any) -> "tuple[Any, Any]
 
     def _load() -> tuple[Any, Any]:
         try:
-            cmap = _client_store.load_map(engine)
+            cmap = _client_store.load_wall_map(engine)
             return (turn, _client_wall.map_for(turn, cmap))
         except Exception:  # noqa: BLE001 — fail closed on unreadable client list
             return (

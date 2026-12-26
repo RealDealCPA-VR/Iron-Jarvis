@@ -1982,6 +1982,23 @@ def _thread_or_session_local_only(engine: Any, ref_id: str) -> bool:
         return True
 
 
+def _session_is_rehearsal(engine: Any, ref_id: str) -> bool:
+    """True when *ref_id* names a Session that belongs to a rehearsal (or
+    cannot be read safely). BLOCKING."""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from ..tools import rehearsal as _rehearsal
+
+        with session_scope(engine) as db:
+            sess = db.get(Session, ref_id)
+            if sess is None:
+                return False
+            return bool(_rehearsal.rehearsal_of(sess))
+    except Exception:  # noqa: BLE001 — fail closed: never send during unreadable rehearsal check
+        return True
+
+
 async def notify_walkaway_event(
     platform: Any,
     *,
@@ -1995,11 +2012,12 @@ async def notify_walkaway_event(
     """Safely send a walk-away notice through ``platform.notifier`` / paired-phone
     channels without ever raising.
 
-    Strictly honors ``Local only`` (explicit flag, active egress scope, platform
-    config, or the thread/session's saved setup — failing closed if unreadable)
-    and configured quiet hours: never sends over external cloud channels when
-    ``local_only=True`` or inside quiet hours. Runs channel I/O off the event
-    loop via :func:`asyncio.to_thread`.
+    Strictly honors rehearsals (zero outbound sends while a rehearsal is active
+    or for a rehearsed session), ``Local only`` (explicit flag, active egress
+    scope, platform config, or the thread/session's saved setup — failing closed
+    if unreadable), and configured quiet hours: never sends over external cloud
+    channels when ``local_only=True`` or inside quiet hours. Runs channel I/O
+    off the event loop via :func:`asyncio.to_thread`.
     """
     import asyncio
 
@@ -2009,6 +2027,15 @@ async def notify_walkaway_event(
         cfg = getattr(platform, "config", None)
         engine = getattr(platform, "engine", None)
         tid = str(thread_id or "").strip()
+
+        # 0. Rehearsal gate: rehearsals NEVER fire real outbound walk-away notices.
+        from ..tools import rehearsal as _rehearsal
+
+        if _rehearsal.current():
+            return False
+        if tid and engine is not None:
+            if await asyncio.to_thread(_session_is_rehearsal, engine, tid):
+                return False
 
         # 1. Local only gate (FAIL CLOSED): zero external channel sends.
         from ..providers import egress

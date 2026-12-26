@@ -57,6 +57,8 @@ ALLOWED: dict[str, str] = {
     "DELETE /peers/{name}": "removes a paired computer and its tokens; a token is never journaled",
     # Next leaps 11-a: a phone's key is never journaled; it is added again with a new code.
     "DELETE /phone/devices/{phone_id}": "forgets a paired phone and its key's fingerprint; a key is never journaled",
+    # v1.806.0: scoped localhost-only external MCP token (hashed on disk; never journaled).
+    "DELETE /mcpserver/tokens/{token_id}": "revokes a scoped external MCP token and its hash; a token is never journaled",
     "DELETE /agents/remote/{name}": "removes a remote agent and its saved token; a token is never journaled",
     # Next leaps 07-a: Forget on the Jarvis browser card. The site's row goes
     # (the next task that opens it asks again, by name) and its cookies and

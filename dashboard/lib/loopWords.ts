@@ -353,6 +353,12 @@ const ROWS: Readonly<Record<string, Row>> = {
     problem: "The starter templates weren't added",
     href: "/templates",
   },
+  // v1.806.0: local custom script tools discovered on start-up.
+  custom_script_tools: {
+    label: "Custom script tools",
+    problem: "Your custom script tools weren't loaded",
+    href: "/plugins",
+  },
 };
 
 const UNKNOWN: Row = { label: "A background task", problem: "A background task isn't working", href: STATUS_HREF };

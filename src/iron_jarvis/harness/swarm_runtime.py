@@ -730,7 +730,7 @@ def _office_audit_summary_for_workspace(
                             _client_store.EMPTY_MAP,
                         )
                     else:
-                        cmap = _client_store.load_map(engine)
+                        cmap = _client_store.load_wall_map(engine)
                         resolved_wall = (turn, _client_wall.map_for(turn, cmap))
             except Exception:  # noqa: BLE001 — fail closed when wall active but unreadable
                 from ..workmap.clients import TurnWall

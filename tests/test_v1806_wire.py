@@ -933,6 +933,45 @@ async def test_walkaway_notices_swarm_and_office_respect_local_only_quiet_hours_
     assert await task_qh is False
     assert ch.sent == []
 
+    # Rehearsal -> NEVER sends outbound walk-away notices (active scope OR rehearsed Session)!
+    platform.config.comm = {}
+    ch.sent.clear()
+    from iron_jarvis.comm.notifier import notify_walkaway_event
+    from iron_jarvis.core.models import Session
+    from iron_jarvis.tools import rehearsal as _rehearsal
+
+    with _rehearsal.scope("reh-wire-1"):
+        sent_reh_scope = await notify_walkaway_event(
+            platform,
+            kind="office_deliverable",
+            title="Rehearsal notice",
+            body="Should never leave during a rehearsal",
+            local_only=False,
+        )
+    assert sent_reh_scope is False
+    assert ch.sent == []
+
+    reh_sid = "sess_rehearsal_walkaway"
+    with session_scope(platform.engine) as db:
+        db.add(
+            Session(
+                id=reh_sid,
+                task="Dry run task",
+                options_json=json.dumps({"rehearsal_id": "reh-wire-2"}),
+            )
+        )
+        db.commit()
+    sent_reh_sess = await notify_walkaway_event(
+        platform,
+        kind="office_deliverable",
+        title="Rehearsal session notice",
+        body="Should never leave for a rehearsed session",
+        thread_id=reh_sid,
+        local_only=False,
+    )
+    assert sent_reh_sess is False
+    assert ch.sent == []
+
     # Exploding channel -> fail-safe, never raises!
     platform.config.comm = {}
     platform.notifier.add_channel("telegram", _FakeWalkawayChannel("telegram", boom=True))

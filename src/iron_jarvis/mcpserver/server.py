@@ -166,11 +166,12 @@ OFFICE_READ_TOOLS: frozenset[str] = frozenset(
     }
 )
 
-#: v1.806.0: Exact-name set of verified read-only workmap and client query
-#: tools registered in Iron Jarvis. Writers (``open_item_close``,
+#: v1.806.0: Exact-name set of verified read-only client/workmap query
+#: tools registered in Iron Jarvis. ``work_history`` stays strictly inside
+#: :data:`MEMORY_READ_TOOLS` (D-14.2); writers (``open_item_close``,
 #: ``open_item_reopen``, ``client_update``, ``chat_record``, etc.) are
 #: deliberately excluded. NEVER a prefix.
-WORKMAP_READ_TOOLS: frozenset[str] = frozenset({"work_history", "client_list"})
+WORKMAP_READ_TOOLS: frozenset[str] = frozenset({"client_list"})
 
 #: v1.806.0: Exact-name set of verified read-only skill discovery tools.
 #: Writers (``skill_create``, ``skill_update``) are deliberately excluded.

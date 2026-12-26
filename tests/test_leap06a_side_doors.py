@@ -462,16 +462,22 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         2, "Notifier.notify's own fan-out to each destination (its callers are listed), on one "
            "line: with an approval's Approve and Deny buttons (10-b) or without"),
     ("comm/notifier.py", "notify"): (
-        3, "11-c: Notifier.notify_linked's own three lines (with buttons or without when there is no "
+        4, "11-c: Notifier.notify_linked's own three lines (with buttons or without when there is no "
            "link; and one line said twice, H-24: the destinations that reach you alone get the link, "
-           "the rest none), reached only through the three notify_linked calls listed under direct_send"),
+           "the rest none), reached only through the three notify_linked calls listed under direct_send; "
+           "and v1.806.0 _deliver_walkaway_sync's notifier.notify fallback, reached only through "
+           "notify_walkaway_event which refuses active rehearsals (rehearsal.current) and rehearsed "
+           "sessions (_session_is_rehearsal) before calling it"),
     ("comm/notifier.py", "direct_send"): (
-        3, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
-           "send_to_phone (its callers are listed there); and 11-c's two notify_linked calls, the "
+        4, "10-c: Notifier.notify_file's channel.send_files, called only by comm/media."
+           "send_to_phone (its callers are listed there); 11-c's two notify_linked calls, the "
            "bus alerts (_fan_out): they say nothing for a rehearsal's run (comm/notifier."
            "is_rehearsal_run, checked above both); the second (10-b) is the same approval alert "
            "with Approve and Deny under it, and a rehearsal never asks: registry.invoke holds a "
-           "call that would ask as \"would ask first\", never parked, so no approval is requested"),
+           "call that would ask as \"would ask first\", never parked, so no approval is requested; "
+           "and v1.806.0 _deliver_walkaway_sync's notifier.notify_linked call, reached only through "
+           "notify_walkaway_event which refuses active rehearsals (rehearsal.current) and rehearsed "
+           "sessions (_session_is_rehearsal) before calling it"),
     ("comm/phone_send.py", "direct_send"): (
         2, "10-c: the phone_send tool's import and call of media.send_to_phone inside its "
            "execute: a tool that sends (tools/rehearsal: its effect is a send), so "

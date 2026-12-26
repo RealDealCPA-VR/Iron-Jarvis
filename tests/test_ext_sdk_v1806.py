@@ -508,6 +508,10 @@ def test_external_tokens_hashed_storage_localhost_only_exact_capabilities_and_re
             assert tname in registered, f"{tname} is not registered in build_platform"
             assert platform.registry.get(tname).reversibility is Reversibility.READONLY
 
+    # D-14.2: work_history belongs strictly to memory, never workmap.
+    assert "work_history" not in WORKMAP_READ_TOOLS
+    assert "client_list" in WORKMAP_READ_TOOLS
+
     # Disallowed capabilities MUST be refused!
     for forbidden in ("record", "work", "delegate", "handoff", "unknown_cap"):
         with pytest.raises(ValueError):
