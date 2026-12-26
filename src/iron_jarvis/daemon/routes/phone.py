@@ -32,7 +32,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from ...peers import codes as C
@@ -297,10 +297,91 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=404, detail="That session could not be found.")
         return payload
 
+    @app.get("/phone/sessions/{thread_id}/deliverables/file")
+    async def phone_session_deliverable_file(
+        request: Request, thread_id: str, rel_path: str = "", download: bool = False
+    ) -> StreamingResponse:
+        """P0-9: scoped, phone-safe download/preview stream for one workspace
+        deliverable of ``thread_id``.
+
+        Enforces:
+        1. Re-verification of ``from_phone()`` + ``_phone_device_active`` (fail
+           closed 403 on unknown, unreadable, or switched-off devices).
+        2. Zero-stat lexical validation of ``rel_path`` BEFORE any DB/FS I/O
+           (rejecting traversal, UNC, drive letters/ADS, NUL, dotfiles,
+           ``.git``/pruned dirs, and secret filenames).
+        3. ``Local only`` boundary (fail-closed 403 when Local only is on or
+           the session's setup JSON cannot be parsed).
+        4. Strict workspace confinement (rejecting symlinks, Windows NTFS
+           junctions, reparse points, and non-regular files).
+        5. Off-loop chunked streaming through ``StreamingResponse`` (never
+           ``pathsend``/``FileResponse``) so ``PhoneDoor._Masker`` masks every
+           byte and zero host paths are ever exposed in headers or errors.
+        """
+        phone_id = from_phone(request.scope)
+        if phone_id:
+            if phone_id == UNREADABLE:
+                raise HTTPException(status_code=403, detail=NO_SUCH_PHONE)
+            active = await asyncio.to_thread(_phone_device_active, d.platform, phone_id)
+            if not active:
+                raise HTTPException(status_code=403, detail=NO_SUCH_PHONE)
+
+        # 1. Zero-stat lexical check FIRST (zero DB or filesystem I/O).
+        clean_rel = _validate_deliverable_rel_path(rel_path)
+        if not clean_rel:
+            raise HTTPException(status_code=400, detail="That file path is not allowed.")
+
+        # 2. Off-loop session/Local-only/workspace resolution + O_NOFOLLOW open
+        #    (eliminates TOCTOU between path validation and file open).
+        status_code, detail, opened_info = await asyncio.to_thread(
+            _open_deliverable_file, d.platform, thread_id, clean_rel
+        )
+        if opened_info is None:
+            raise HTTPException(status_code=status_code, detail=detail)
+
+        fh, leaf_name, suffix, size_bytes = opened_info
+        safe_inline = (not download) and (suffix in _DELIVERABLE_INLINE_MEDIA)
+        media_type = _DELIVERABLE_INLINE_MEDIA[suffix] if safe_inline else "application/octet-stream"
+        disposition_kind = "inline" if safe_inline else "attachment"
+        headers = {
+            "Content-Disposition": _safe_content_disposition(disposition_kind, leaf_name),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Length": str(size_bytes),
+        }
+
+        async def _stream_chunks():
+            try:
+                remaining = size_bytes
+                while remaining > 0:
+                    chunk = await asyncio.to_thread(fh.read, min(_DELIVERABLE_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+            finally:
+                await asyncio.to_thread(fh.close)
+
+        return StreamingResponse(_stream_chunks(), media_type=media_type, headers=headers)
+
 
 _DELIVERABLES_MAX_FILES = 50
 _DELIVERABLES_MAX_VISITED = 500
 _DELIVERABLES_MAX_DEPTH = 3
+_DELIVERABLE_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+_DELIVERABLE_CHUNK_BYTES = 64 * 1024
+_DELIVERABLE_INLINE_MEDIA: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+_LOCAL_ONLY_FILE_REFUSAL = (
+    "Local only is on for this chat, so its files stay on your PC. Open this on your PC to view or download it."
+)
 _DELIVERABLES_PRUNE_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", "dist", "build",
@@ -470,6 +551,211 @@ def _safe_rel_inside_workspace(candidate: Any, workspace_root: Any) -> str:
     if _is_secret_filename(parts[-1]):
         return ""
     return "/".join(parts)
+
+
+def _validate_deliverable_rel_path(raw: Any) -> str:
+    """Pure ZERO-STAT lexical guard for ``rel_path`` on deliverable download.
+
+    Returns a clean POSIX relative path or ``""`` on any disallowed input
+    (empty, too long, absolute/drive/UNC, NUL/control chars, ADS ``:``,
+    ``..``/``.`` segments, dotfiles, pruned dirs, or secret filenames).
+    Never touches the filesystem."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s or len(s) > 400:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return ""
+    if _is_unc_or_unsafe_raw(s) or _is_root_or_drive_relative(s):
+        return ""
+    if ":" in s:
+        return ""
+    norm = s.replace("\\", "/")
+    if norm.startswith("/") or norm.endswith("/") or "//" in norm:
+        return ""
+    parts = norm.split("/")
+    if not parts or len(parts) > _DELIVERABLES_MAX_DEPTH + 4:
+        return ""
+    for part in parts:
+        if not part or part in (".", ".."):
+            return ""
+        if part.startswith(".") or part.lower() in _DELIVERABLES_PRUNE_DIRS:
+            return ""
+    if _is_secret_filename(parts[-1]):
+        return ""
+    return "/".join(parts)
+
+
+def _safe_content_disposition(kind: str, leaf_name: str) -> str:
+    """Build a safe ``Content-Disposition`` header using ONLY the sanitized
+    leaf filename (zero directory segments, zero CR/LF/quote injection)."""
+    from urllib.parse import quote
+
+    clean = "".join(ch for ch in str(leaf_name or "file") if 32 <= ord(ch) < 127 and ch not in '/\\";\r\n')
+    clean = clean.strip() or "file"
+    ascii_name = clean[:180]
+    utf8_name = quote("".join(ch for ch in str(leaf_name or "file") if ord(ch) >= 32 and ch not in '/\\\r\n')[:180], safe="")
+    return f'{kind}; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name or "file"}'
+
+
+def _open_deliverable_nofollow(file_path: str):
+    """Open a verified regular file read-only without following symlinks when
+    the OS supports ``O_NOFOLLOW``. BLOCKING."""
+    import os
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(file_path, flags)
+    return os.fdopen(fd, "rb")
+
+
+def _resolve_deliverable_file(
+    platform: Any, thread_id: str, clean_rel: str
+) -> tuple[int, str, tuple[str, str, str, int] | None]:
+    """Resolve ``clean_rel`` strictly inside ``thread_id``'s workspace while
+    enforcing Local only, link/junction rejection, and fs policy. BLOCKING.
+    Returns ``(status, detail, (abs_path, leaf_name, suffix, size) | None)``
+    with ZERO host paths in any error detail."""
+    import json
+    import os
+    import stat
+    from pathlib import Path
+
+    from ...core.db import session_scope
+    from ...core.fs_policy import fs_read_ok, is_protected_path
+    from ...core.models import ChatThreadRecord, Project, Session
+    from ...providers.egress import setup_local_only_read
+
+    tid = str(thread_id or "").strip()
+    if not tid:
+        return 404, "That session could not be found.", None
+
+    workspace_dir = ""
+    local_only = False
+
+    with session_scope(platform.engine) as db:
+        thread = db.get(ChatThreadRecord, tid)
+        sess = db.get(Session, tid)
+        if thread is None and sess is None:
+            return 404, "That session could not be found.", None
+
+        if thread is not None:
+            if setup_local_only_read(thread.setup_json) is not False:
+                local_only = True
+            try:
+                setup = json.loads(thread.setup_json or "{}")
+                if not isinstance(setup, dict):
+                    setup = {}
+            except (TypeError, ValueError):
+                setup = {}
+                local_only = True
+            workspace_dir = str(setup.get("workspace_dir") or "").strip()
+            if not workspace_dir and thread.project_id:
+                proj = db.get(Project, thread.project_id)
+                if proj is not None:
+                    workspace_dir = str(getattr(proj, "root", "") or "").strip()
+
+        if sess is not None:
+            if setup_local_only_read(getattr(sess, "options_json", "")) is not False:
+                local_only = True
+            if not workspace_dir:
+                workspace_dir = str(sess.workspace_path or "").strip()
+
+    if local_only:
+        return 403, _LOCAL_ONLY_FILE_REFUSAL, None
+
+    if not workspace_dir or _is_unc_or_unsafe_raw(workspace_dir):
+        return 404, "This session has no workspace folder.", None
+
+    try:
+        ws_raw = Path(workspace_dir)
+        if _is_reparse_or_link(ws_raw):
+            return 403, "That file path is not allowed.", None
+        ws = ws_raw.resolve(strict=True)
+        if not ws.is_dir():
+            return 404, "This session has no workspace folder.", None
+    except OSError:
+        return 404, "This session has no workspace folder.", None
+
+    # Walk every segment from workspace root down to the leaf, rejecting any
+    # symlink, Windows NTFS junction, or reparse point at every hop.
+    cur = ws
+    for seg in clean_rel.split("/"):
+        cur = cur / seg
+        try:
+            st_hop = os.lstat(cur)
+        except FileNotFoundError:
+            return 404, "That file could not be found.", None
+        except OSError:
+            return 403, "That file path is not allowed.", None
+        if stat.S_ISLNK(st_hop.st_mode) or _is_reparse_or_link(cur):
+            return 403, "That file path is not allowed.", None
+
+    try:
+        resolved = cur.resolve(strict=True)
+        rel = resolved.relative_to(ws)
+    except (ValueError, OSError):
+        return 403, "That file path is not allowed.", None
+
+    rel_posix = "/".join(rel.parts)
+    if not _safe_rel_inside_workspace(resolved, ws) or (
+        rel_posix.lower() != clean_rel.lower() if os.name == "nt" else rel_posix != clean_rel
+    ):
+        return 403, "That file path is not allowed.", None
+
+    try:
+        st_final = os.lstat(resolved)
+    except OSError:
+        return 404, "That file could not be found.", None
+
+    if not stat.S_ISREG(st_final.st_mode) or _is_reparse_or_link(resolved):
+        return 403, "That file path is not allowed.", None
+
+    ok_read, _reason = fs_read_ok(str(resolved))
+    if not ok_read or is_protected_path(str(resolved)):
+        return 403, "That file path is not allowed.", None
+
+    size_bytes = int(st_final.st_size)
+    if size_bytes > _DELIVERABLE_MAX_DOWNLOAD_BYTES:
+        return 413, "That file is too large to download on your phone. Open it on your PC.", None
+
+    return 200, "", (str(resolved), resolved.name, resolved.suffix.lower(), size_bytes)
+
+
+def _open_deliverable_file(
+    platform: Any, thread_id: str, clean_rel: str
+) -> tuple[int, str, tuple[Any, str, str, int] | None]:
+    """Resolve and immediately open a deliverable file via ``O_NOFOLLOW``,
+    verifying ``fstat`` on the opened descriptor before streaming. BLOCKING."""
+    import os
+    import stat
+
+    status_code, detail, info = _resolve_deliverable_file(platform, thread_id, clean_rel)
+    if info is None:
+        return status_code, detail, None
+    file_path, leaf_name, suffix, _size_bytes = info
+    try:
+        fh = _open_deliverable_nofollow(file_path)
+    except FileNotFoundError:
+        return 404, "That file could not be found.", None
+    except OSError:
+        return 403, "That file path is not allowed.", None
+    try:
+        st_fd = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st_fd.st_mode):
+            fh.close()
+            return 403, "That file path is not allowed.", None
+        size_fd = int(st_fd.st_size)
+        if size_fd > _DELIVERABLE_MAX_DOWNLOAD_BYTES:
+            fh.close()
+            return 413, "That file is too large to download on your phone. Open it on your PC.", None
+        return 200, "", (fh, leaf_name, suffix, size_fd)
+    except OSError:
+        try:
+            fh.close()
+        except OSError:
+            pass
+        return 403, "That file path is not allowed.", None
 
 
 def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]], bool]:

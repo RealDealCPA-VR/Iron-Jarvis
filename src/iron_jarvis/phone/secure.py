@@ -81,6 +81,12 @@ STALE = (
     "The secure address still leads to the door for your phone at its old port, so phones cannot use it. "
     "Press Stop using the secure address, then Use a secure address again."
 )
+#: This PC's Tailscale IP changed after the secure address was given: Tailscale's
+#: entry still points at the old IP address.
+STALE_IP = (
+    "The secure address still leads to an old Tailscale address for this PC, so phones cannot reach it. "
+    "Press Stop using the secure address, then Use a secure address again."
+)
 NO_DOOR = (
     "Turn on “Let a paired phone reach this PC” first: the secure address leads to the door for your phone. "
     "Nothing was changed."
@@ -226,18 +232,53 @@ def pair_url(name: str) -> str:
 
 def door_target(ip: str, port: int) -> str:
     """Where the secure address hands each request: the door at this PC's own
-    Tailscale address (so the door still sees Tailscale at both ends)."""
-    return f"http://{ip}:{int(port)}"
+    Tailscale address (so the door still sees Tailscale at both ends). Brackets
+    IPv6 literals cleanly."""
+    parsed = N.plain_ip(ip)
+    host = f"[{parsed}]" if parsed is not None and parsed.version == 6 else str(parsed or ip).strip().strip("[]")
+    return f"http://{host}:{int(port)}"
+
+
+def _target_host_port(proxy: str) -> tuple[str, str]:
+    """Extract ``(plain_host, port_str)`` from an ``http://ip:port`` or
+    ``http://[ipv6]:port`` proxy target, else ``("", "")``."""
+    raw = str(proxy or "").strip().rstrip("/")
+    if not raw.startswith("http://"):
+        return "", ""
+    hostport = raw[len("http://"):]
+    if hostport.startswith("["):
+        end = hostport.find("]")
+        if end < 0:
+            return "", ""
+        host = hostport[1:end]
+        rest = hostport[end + 1:]
+        if not rest.startswith(":"):
+            return "", ""
+        return host, rest[1:]
+    host, sep, port = hostport.rpartition(":")
+    if not sep or not host:
+        return "", ""
+    return host, port
+
+
+def _target_ip_matches_live(target: str, live_ips: list[str]) -> bool:
+    """True when ``live_ips`` is empty (Tailscale offline/unprobed) OR the
+    target URL's host IP matches one of ``live_ips``."""
+    if not live_ips:
+        return True
+    host, _p = _target_host_port(target)
+    tip = N.plain_ip(host)
+    if tip is None:
+        return False
+    live_set = {p for ip in live_ips if (p := N.plain_ip(ip)) is not None}
+    return tip in live_set
 
 
 def _serves_door(serving: dict[str, Any], name: str, port: int) -> bool:
     """Does Tailscale send ``https://name`` to the door (this PC's Tailscale
     address, the door's port)?"""
     proxy = str((serving.get("proxies") or {}).get(f"{name}:{HTTPS_PORT}") or "").rstrip("/")
-    if not proxy.startswith("http://"):
-        return False
-    hostport = proxy[len("http://"):]
-    host, _, p = hostport.rpartition(":")
+    host, p = _target_host_port(proxy)
     return bool(host) and p == str(int(port)) and N.allowed(host)
 
 
@@ -268,6 +309,8 @@ _PRESS = threading.Lock()
 _LOCK = threading.Lock()
 #: home -> the record read from disk (None = no address), read once.
 _CACHE: dict[str, dict[str, Any] | None] = {}
+#: home -> True when the recorded target IP did not match live Tailscale IPs.
+_STALE_IP: dict[str, bool] = {}
 
 
 def _home(platform: Any) -> str:
@@ -310,6 +353,7 @@ def _save(home: str, rec: dict[str, Any] | None) -> None:
     _write_file(home, rec)
     with _LOCK:
         _CACHE[home] = rec
+        _STALE_IP.pop(home, None)
 
 
 def _write_file(home: str, rec: dict[str, Any] | None) -> None:
@@ -343,7 +387,11 @@ def recorded(platform: Any) -> dict[str, Any] | None:
 
 def recorded_name(platform: Any, port: int | None = None) -> str:
     """The secure address's name, when one is recorded (for the door's port
-    when ``port`` is given), else ""."""
+    when ``port`` is given) and its target IP has not gone stale, else ""."""
+    home = _home(platform)
+    with _LOCK:
+        if _STALE_IP.get(home):
+            return ""
     rec = recorded(platform)
     if not rec:
         return ""
@@ -352,10 +400,38 @@ def recorded_name(platform: Any, port: int | None = None) -> str:
     return str(rec.get("name") or "")
 
 
+def revalidate_target(platform: Any, live_ips: list[str] | None = None) -> dict[str, Any]:
+    """Re-validate ``phone_secure_address.json`` target IP against this PC's
+    live Tailscale addresses on door start/wake. BLOCKING (``psutil`` when
+    ``live_ips`` is omitted). Never raises.
+
+    When ``live_ips`` is non-empty and the recorded ``target`` IP is no longer
+    present on this PC, marks the home stale so ``recorded_name()`` stops
+    advertising the dead HTTPS address while preserving the record for
+    ``turn_off()`` cleanup."""
+    try:
+        home = _home(platform)
+        rec = recorded(platform)
+        if not rec or not rec.get("target"):
+            with _LOCK:
+                _STALE_IP.pop(home, None)
+            return {"valid": True, "stale_ip": False, "record": rec}
+        ips = list(live_ips) if live_ips is not None else N.tailscale_addresses()
+        if not ips:
+            return {"valid": True, "stale_ip": False, "reason": "no_tailscale_address", "record": rec}
+        ok = _target_ip_matches_live(str(rec.get("target") or ""), ips)
+        with _LOCK:
+            _STALE_IP[home] = not ok
+        return {"valid": ok, "stale_ip": not ok, "record": rec, "live_ips": ips}
+    except Exception:  # noqa: BLE001 — never breaks door start/wake
+        return {"valid": True, "stale_ip": False, "record": None}
+
+
 def forget_cache() -> None:
     """Tests: read the record from disk again."""
     with _LOCK:
         _CACHE.clear()
+        _STALE_IP.clear()
 
 
 # ----------------------------------------------------------------- the card
@@ -400,15 +476,25 @@ def _offer_pressed(platform: Any) -> dict[str, Any]:
     if not serving.get("read"):
         return view
     serves = _serves_door(serving, st["name"], port)
-    view["serving"] = serves
+    proxy_target = str(serving["proxies"].get(f"{st['name']}:{HTTPS_PORT}") or "")
+    live_ips = N.tailscale_addresses()
+    ip_stale = serves and bool(live_ips) and not _target_ip_matches_live(proxy_target, live_ips)
+    view["serving"] = serves and not ip_stale
     view["taken"] = bool(serving.get("port443")) and not serves
     home = _home(platform)
     now = _load(home)
-    if serves:
-        want = {"name": st["name"], "port": port, "target": str(serving["proxies"].get(f"{st['name']}:443"))}
+    if serves and not ip_stale:
+        want = {"name": st["name"], "port": port, "target": proxy_target}
         if now != want:
             _save(home, want)
+        else:
+            with _LOCK:
+                _STALE_IP[home] = False
         view["address"] = f"https://{st['name']}"
+    elif ip_stale:
+        with _LOCK:
+            _STALE_IP[home] = True
+        view.update(address="", taken=False, stale=True, words=STALE_IP)
     elif _own_old_entry(serving, st["name"], now, port):
         # The door moved to another port after the press: Tailscale's entry
         # is still Iron Jarvis's own (by the record), so the record is kept
@@ -464,12 +550,20 @@ def turn_on(platform: Any, *, confirmed: bool, run_check: Callable[[], str] | No
         had = _load(home)
         before = read_serving(program)
         if _serves_door(before, st["name"], port):
+            existing_target = str(before["proxies"].get(f"{st['name']}:{HTTPS_PORT}") or "")
+            if not _target_ip_matches_live(existing_target, ips):
+                with _LOCK:
+                    _STALE_IP[home] = True
+                raise SecureError(STALE_IP)
             # Tailscale already leads it to the door: adopted. ``changed``
             # (decided here, under the press lock) says whether the record
             # moved, so the activity record is written once, never twice.
-            want = {"name": st["name"], "port": port, "target": str(before["proxies"].get(f"{st['name']}:443"))}
+            want = {"name": st["name"], "port": port, "target": existing_target}
             if had != want:
                 _save(home, want)
+            else:
+                with _LOCK:
+                    _STALE_IP[home] = False
             return {"name": st["name"], "address": f"https://{st['name']}", "said": ON_WORDS.format(name=st["name"]),
                     "changed": had != want}
         if _own_old_entry(before, st["name"], had, port):

@@ -196,6 +196,12 @@ contextBridge.exposeInMainWorld("ironjarvis", {
     // Settings → Maintenance → "Open logs folder". Resolves { ok, path,
     // error? }, or null when the main process refuses the sender.
     openLogs: () => ipcRenderer.invoke("shell:openLogs"),
+    // P0-4 / P1-9: open <stateHome>/custom-tools in the OS file manager.
+    openCustomTools: () => ipcRenderer.invoke("shell:openCustomTools"),
+    // Strictly constrained local folder opener (existing directories only).
+    openFolder: (dirPath) => ipcRenderer.invoke("shell:openFolder", String(dirPath ?? "")),
+    // Live Quick Ask shortcut label (e.g. "Ctrl+Shift+Space" or active fallback).
+    quickAskShortcut: () => ipcRenderer.invoke("shell:quickAskShortcut"),
     // Restart ONLY the daemon (v1.312.0) — the offline banner's way forward
     // once the supervisor has stopped restarting it. Never the dashboard (that
     // would reload this page). Resolves true when a (re)spawn started, false
@@ -254,6 +260,7 @@ contextBridge.exposeInMainWorld("ironjarvis", {
   // hears the hotkey pressed while the window is open. All sender-checked in
   // main.js (the answer window's own frame only) and null when refused.
   quickAsk: {
+    shortcut: () => ipcRenderer.invoke("shell:quickAskShortcut"),
     take: () => ipcRenderer.invoke("quick-ask:take"),
     isAnswerWindow: QUICK_ANSWER,
     toMain: (target) => ipcRenderer.invoke("quick-ask:to-main", quickTarget(target)),

@@ -269,7 +269,11 @@ def host_ok(headers: dict[str, str]) -> bool:
 
 
 def set_cookie_header(scope: dict[str, Any], value: str, *, secure: bool = False) -> tuple[bytes, bytes]:
-    parts = [f"{D.COOKIE}={value}", "HttpOnly", "SameSite=Strict", "Path=/",
+    # P1-2: SameSite=Lax lets top-level alert/deep-link navigations from
+    # Telegram/Slack/email carry the session cookie without forcing a re-pair,
+    # while strict origin_ok() enforces CSRF defense on every mutating method
+    # (POST/PUT/PATCH/DELETE) and every WebSocket.
+    parts = [f"{D.COOKIE}={value}", "HttpOnly", "SameSite=Lax", "Path=/",
              f"Max-Age={D.IDLE_DAYS * 86400}"]
     if _scheme(scope, secure) == "https":
         parts.append("Secure")
@@ -277,7 +281,7 @@ def set_cookie_header(scope: dict[str, Any], value: str, *, secure: bool = False
 
 
 def clear_cookie_header() -> tuple[bytes, bytes]:
-    return b"set-cookie", f"{D.COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0".encode("latin-1")
+    return b"set-cookie", f"{D.COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0".encode("latin-1")
 
 
 class _Masker:
@@ -448,15 +452,23 @@ def _page(title: str, body: str) -> bytes:
     ).encode("utf-8")
 
 
-def pair_page(words: str = "", again: str = "", signed_in: bool = False) -> bytes:
+def pair_page(words: str = "", again: str = "", signed_in: bool = False, next_path: str = "") -> bytes:
     """The pairing page: the six digits and a name for the phone. No script.
     ``again`` (11-c): the page a link named, offered as "Open the page" (a
     plain link from the door's own page, so a browser that holds the sign-in
-    sends it). ``signed_in`` (11-c review round 2): a phone this PC has
+    sends it). ``next_path`` (P1-2): validated destination carried across
+    ``POST /pair`` as a hidden field so deep links survive pairing.
+    ``signed_in`` (11-c review round 2): a phone this PC has
     signed in reached it while the PC shows a code: it may type the code to
     sign in again (D-11.2), or open Iron Jarvis."""
     warn = f"<p class=\"w\" role=\"alert\">{html.escape(words)}</p>" if words else ""
     target = linked_page(again)
+    carry_next = linked_page(next_path) or target
+    hidden_next = (
+        f"<input type=\"hidden\" name=\"next\" value=\"{html.escape(carry_next, quote=True)}\">"
+        if carry_next
+        else ""
+    )
     back = (f"<p><a class=\"b\" href=\"{html.escape(target, quote=True)}\">{html.escape(OPEN_AGAIN)}</a></p>"
             if target else "")
     if signed_in:
@@ -467,6 +479,7 @@ def pair_page(words: str = "", again: str = "", signed_in: bool = False) -> byte
         "<h1>Pair this phone with Iron Jarvis</h1>"
         "<p class=\"q\">Type the six digits shown on your PC, in Settings › Connections › Your phone.</p>"
         f"{warn}{back}<form method=\"post\" action=\"/pair\">"
+        f"{hidden_next}"
         "<label for=\"code\">Code from your PC</label>"
         "<input id=\"code\" name=\"code\" inputmode=\"numeric\" autocomplete=\"one-time-code\" maxlength=\"9\" required>"
         "<label for=\"name\">Name this phone</label>"
@@ -602,15 +615,18 @@ class PhoneDoor:
         # (the store itself is built in the thread too: it creates its table).
         await asyncio.to_thread(lambda: self.store().list())
         # 11-c: the secure address's record too, so a request read on the
-        # loop never waits for its file (``_via_secure``).
+        # loop never waits for its file (``_via_secure``), and P2-5: re-validate
+        # the target IP against live Tailscale addresses on start.
         from . import secure as S
 
         await asyncio.to_thread(S.recorded, self.platform)
+        await asyncio.to_thread(S.revalidate_target, self.platform)
         import httpx
         import uvicorn
 
+        bind_host = "::" if sock.family == socket.AF_INET6 else "0.0.0.0"
         config = uvicorn.Config(
-            self, host="0.0.0.0", port=port, lifespan="off", log_config=None, access_log=False,
+            self, host=bind_host, port=port, lifespan="off", log_config=None, access_log=False,
             proxy_headers=False, server_header=False, date_header=False, ws_max_size=16 * 1024 * 1024,
         )
         server = _quiet_server_class()(config)
@@ -686,6 +702,13 @@ class PhoneDoor:
                 await self._stop()
             except Exception:  # noqa: BLE001
                 log.debug("stopping the phone's door failed", exc_info=True)
+
+    async def revalidate_secure(self) -> dict[str, Any]:
+        """P2-5: re-validate ``phone_secure_address.json`` target IP against
+        live Tailscale addresses (called on wake/sync). Off-loop, never raises."""
+        from . import secure as S
+
+        return await asyncio.to_thread(S.revalidate_target, self.platform)
 
     async def switch_off(self, phone_id: str) -> dict[str, Any] | None:
         """Switch one phone off and close its open sockets at once."""
@@ -764,15 +787,17 @@ class PhoneDoor:
 
     # -------------------------------------------------------------- /pair
     async def _pair(self, scope, receive, send, headers, method, secure=False) -> None:  # noqa: ANN001
+        query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
         if method in ("GET", "HEAD"):
             # A phone the door signed out comes back here as ``?why=off`` or
             # ``?why=idle`` (``_no_cookie``) and is told why.
-            query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
             why = (query.get("why") or [""])[-1]
             # 11-c: a link opened without the sign-in (``?why=link``) is
             # offered again as "Open the page" (only a page this door lets
             # a phone open, ``linked_page``).
-            again = (query.get("next") or [""])[-1] if why == WHY_LINK else ""
+            raw_next = (query.get("next") or [""])[-1]
+            again = raw_next if why == WHY_LINK else ""
+            next_target = linked_page(raw_next)
             # 11-c review round 2: a phone this PC has signed in goes on to
             # Iron Jarvis (a home-screen entry that starts at /pair opens the
             # app): to the page a link named, else to "/" while the PC shows
@@ -784,7 +809,7 @@ class PhoneDoor:
                 address = _caller_address(scope, headers, secure)
                 seen, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
                 if seen.id:
-                    target = linked_page(again)
+                    target = linked_page(again) or next_target
                     if target or self.codes.active() is None:
                         extra = [set_cookie_header(scope, cookie, secure=secure)] if renew else []
                         await _see_other(send, target or "/", extra)
@@ -792,7 +817,7 @@ class PhoneDoor:
                     signed_in = True
             # Why a phone was signed out is never said to one that is signed in.
             words = "" if signed_in else PAIR_WHY.get(why, "")
-            await _html(send, 200, pair_page(words, again=again, signed_in=signed_in))
+            await _html(send, 200, pair_page(words, again=again, signed_in=signed_in, next_path=next_target))
             return
         if method != "POST":
             await _html(send, 405, pair_page(ONLY_READS))
@@ -811,6 +836,8 @@ class PhoneDoor:
             form = {k: v[-1] for k, v in parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True).items()}
         except Exception:  # noqa: BLE001
             form = {}
+        # P1-2: carry a validated deep-link destination through POST /pair.
+        dest_next = linked_page(form.get("next") or (query.get("next") or [""])[-1])
         from ..peers import codes as C
 
         verdict = self.codes.check(form.get("code"))
@@ -818,7 +845,7 @@ class PhoneDoor:
             if verdict == C.USED_UP:
                 await self._publish("phone.code_ended", {"why": "wrong_tries"})
             words = {C.NO_CODE: NOT_SHOWING, C.EXPIRED: CODE_EXPIRED, C.USED_UP: CODE_USED_UP}.get(verdict, CODE_WRONG)
-            await _html(send, 401 if verdict == C.WRONG else 403, pair_page(words))
+            await _html(send, 401 if verdict == C.WRONG else 403, pair_page(words, next_path=dest_next))
             return
         address = _caller_address(scope, headers, secure)
         held = _cookie_value(headers)
@@ -838,18 +865,13 @@ class PhoneDoor:
         try:
             view, value, again = await asyncio.to_thread(_sign_in)
         except D.PhoneError as exc:
-            await _html(send, 409, pair_page(str(exc)))
+            await _html(send, 409, pair_page(str(exc), next_path=dest_next))
             return
         if again:
             await self._publish("phone.changed", {"phone_id": view["id"], "what": "signed_in"})
         else:
             await self._publish("phone.paired", {"phone_id": view["id"], "name": view["name"]})
-        await send({
-            "type": "http.response.start", "status": 303,
-            "headers": [(b"location", b"/chat"), set_cookie_header(scope, value, secure=secure),
-                        (b"cache-control", b"no-store"), (b"content-length", b"0")],
-        })
-        await send({"type": "http.response.body", "body": b""})
+        await _see_other(send, dest_next or "/chat", extra=[set_cookie_header(scope, value, secure=secure)])
 
     async def _publish(self, kind: str, payload: dict[str, Any]) -> None:
         try:
@@ -1081,8 +1103,45 @@ class PhoneDoor:
 
 # --------------------------------------------------------------------- helpers
 def _bind(port: int) -> socket.socket:
-    """The door's listening socket on every address (BLOCKING). Raises
-    OSError when the port is taken."""
+    """The door's listening socket on every address (BLOCKING): prefers
+    dual-stack IPv6 (``::`` with ``IPV6_V6ONLY=0``, serving both Tailscale
+    IPv4 and ``fd7a:115c:a1e0::/48`` IPv6), with graceful fallback to IPv4
+    ``0.0.0.0`` when IPv6 dual-stack is unavailable. Raises OSError when the
+    port is taken."""
+    import errno as _errno
+
+    v6_unsupported = {
+        getattr(_errno, name, None)
+        for name in (
+            "EAFNOSUPPORT", "EPROTONOSUPPORT", "EOPNOTSUPP", "ENOPROTOOPT", "EINVAL",
+            "WSAEAFNOSUPPORT", "WSAEPROTONOSUPPORT", "WSAEOPNOTSUPP", "WSAENOPROTOOPT", "WSAEINVAL",
+        )
+    } - {None}
+
+    if socket.has_ipv6 and hasattr(socket, "IPV6_V6ONLY"):
+        sock6: socket.socket | None = None
+        try:
+            sock6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            if os.name == "nt":
+                sock6.setsockopt(
+                    socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", 0) or socket.SO_REUSEADDR, 1
+                )
+            else:
+                sock6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            sock6.bind(("::", int(port)))
+            sock6.listen(64)
+            sock6.setblocking(False)
+            return sock6
+        except OSError as exc:
+            if sock6 is not None:
+                try:
+                    sock6.close()
+                except OSError:
+                    pass
+            if exc.errno not in v6_unsupported:
+                raise
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if os.name == "nt":

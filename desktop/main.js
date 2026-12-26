@@ -1582,6 +1582,81 @@ function openLogsFolder() {
   );
 }
 
+// P0-4 / P1-9: open the daemon's <stateHome>/custom-tools folder in the OS
+// file manager (creates it first, no caller-supplied path).
+function openCustomToolsFolder() {
+  const home = codeHostHome();
+  const dir = path.join(home || path.join(userDataDir || "", ".ironjarvis"), "custom-tools");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    /* openPath reports the real failure below */
+  }
+  return shell.openPath(dir).then(
+    (err) => (err ? { ok: false, path: dir, error: String(err) } : { ok: true, path: dir }),
+    (e) => ({ ok: false, path: dir, error: String((e && e.message) || e) })
+  );
+}
+
+// Strictly constrained local-folder opener for trusted dashboard IPC
+// (`shell:openFolder`): rejects relative paths, UNC/network shares, NUL bytes,
+// symlinks/reparse points, the secrets vault folder, and any non-directory so
+// it can NEVER launch an executable or file.
+function validateOpenFolderPath(rawPath, stateHome) {
+  if (typeof rawPath !== "string") return { ok: false, error: "Folder path must be a string." };
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 500 || trimmed.includes("\0")) {
+    return { ok: false, error: "Folder path is invalid." };
+  }
+  const slashNorm = trimmed.replace(/\\/g, "/");
+  if (slashNorm.startsWith("//") || trimmed.startsWith("\\\\")) {
+    return { ok: false, error: "Network share paths cannot be opened here." };
+  }
+  if (!path.isAbsolute(trimmed)) {
+    return { ok: false, error: "An absolute local folder path is required." };
+  }
+  let lstat;
+  try {
+    lstat = fs.lstatSync(trimmed);
+  } catch {
+    return { ok: false, error: "That folder does not exist." };
+  }
+  if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
+    return { ok: false, error: "Only an existing local folder can be opened." };
+  }
+  let real;
+  try {
+    real = fs.realpathSync(trimmed);
+    if (!fs.statSync(real).isDirectory()) {
+      return { ok: false, error: "Only an existing local folder can be opened." };
+    }
+  } catch {
+    return { ok: false, error: "That folder could not be verified." };
+  }
+  if (stateHome) {
+    try {
+      const secretsDir = path.resolve(stateHome, "secrets");
+      const cmpA = process.platform === "win32" ? real.toLowerCase() : real;
+      const cmpS = process.platform === "win32" ? secretsDir.toLowerCase() : secretsDir;
+      if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
+        return { ok: false, error: "The secrets folder cannot be opened from here." };
+      }
+    } catch {
+      /* continue */
+    }
+  }
+  return { ok: true, path: real };
+}
+
+function openVerifiedFolder(rawPath) {
+  const check = validateOpenFolderPath(rawPath, codeHostHome());
+  if (!check.ok) return Promise.resolve({ ok: false, path: "", error: check.error });
+  return shell.openPath(check.path).then(
+    (err) => (err ? { ok: false, path: check.path, error: String(err) } : { ok: true, path: check.path }),
+    (e) => ({ ok: false, path: check.path, error: String((e && e.message) || e) })
+  );
+}
+
 // Main-process errors went to the console ONLY — and a Start-Menu launch has
 // no console, so every console.error/warn in this file was written NOWHERE in
 // the packaged app (v1.226.0, F-E-6). Same sink as the children get:
@@ -1634,6 +1709,9 @@ function spawnChild(label, command, args, cwd, extraEnv, useShell = true) {
     // Dev resolves uv/pnpm via cmd.exe (shell:true); packaged spawns the frozen
     // exe and Electron's node binary directly (shell:false).
     shell: useShell,
+    // P1-9: on Linux/macOS run children in their own process group so killChild
+    // can signal the whole tree (-pid) and never leave orphan sub-processes.
+    detached: process.platform !== "win32",
     windowsHide: true,
     env: { ...process.env, ...(extraEnv || {}) },
   });
@@ -2270,6 +2348,8 @@ function commandExists(cmd) {
   });
 }
 
+const KILL_GRACE_MS = 2000;
+
 function killChild(child, label, reason = "quit") {
   if (!child) return;
   // Already exited?
@@ -2284,7 +2364,35 @@ function killChild(child, label, reason = "quit") {
       // until taskkill has force-terminated the tree. /T = tree, /F = force.
       spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
     } else {
-      child.kill("SIGTERM");
+      // P1-9: children are spawned detached on Linux/macOS (pgid === pid), so
+      // signal the entire process group (-pid) first with bounded SIGKILL fallback.
+      let signaledGroup = false;
+      try {
+        process.kill(-pid, "SIGTERM");
+        signaledGroup = true;
+      } catch {
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          /* already gone */
+        }
+      }
+      const killTimer = setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          process.kill(signaledGroup ? -pid : pid, "SIGKILL");
+        } catch {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            /* already exited */
+          }
+        }
+      }, KILL_GRACE_MS);
+      if (killTimer && typeof killTimer.unref === "function") killTimer.unref();
+      if (typeof child.once === "function") {
+        child.once("exit", () => clearTimeout(killTimer));
+      }
     }
     console.log(`[${label}] killed (pid=${pid}, reason=${reason})`);
     // The file used to show only "exited (code=1)" for a kill AND for a crash
@@ -2608,6 +2716,11 @@ let _dwProbeInFlight = false;
 // the old 60-90s (tick-phase dependent) grace killed a booting daemon three
 // times in a row, tripped the breaker and left the app down for minutes.
 let _dwBooting = false;
+// P0-10 / P2-7: OS sleep/wake pause & post-resume grace window so a waking PC
+// never trips the daemon watchdog before sockets and timers settle.
+const RESUME_WATCHDOG_GRACE_MS = 15000;
+let _systemSuspended = false;
+let _resumeGraceUntil = 0;
 
 // GET /health with the bearer. Resolves the parsed body when it is OUR daemon's
 // healthy shape (status ok + version) — the same acceptance as the boot gate —
@@ -2653,7 +2766,7 @@ function probeDaemonHealth(timeoutMs) {
 }
 
 function daemonWatchdogPaused() {
-  return shuttingDown || isQuitting || updateInstallInFlight;
+  return shuttingDown || isQuitting || updateInstallInFlight || _systemSuspended || Date.now() < _resumeGraceUntil;
 }
 
 function daemonWatchdogTick() {
@@ -2972,6 +3085,10 @@ function verifyInstallIntegrity(opts = {}) {
 // Best-effort, synchronous (the installer must not start until the locks are
 // gone), the listing bounded by SWEEP_LIST_TIMEOUT_MS.
 function sweepOrphanDaemons(opts = {}) {
+  if (process.platform === "linux") {
+    sweepLinuxOrphanDaemons(opts);
+    return;
+  }
   if (process.platform !== "win32") return;
   // v1.422.0: a RESTART-type sweep (a wedged adopted daemon) spares the code
   // host — it runs Build › Code's tools on purpose and the next daemon takes
@@ -2991,6 +3108,83 @@ function sweepOrphanDaemons(opts = {}) {
     } catch {
       /* best effort */
     }
+  }
+}
+
+// P1-9: Linux /proc-verified own-folder orphan daemon listing and sweep.
+// Only signals PIDs whose /proc/<pid>/exe resolves inside THIS app's own daemon
+// folder (stripping Linux's " (deleted)" suffix after in-place upgrades) and
+// never touches other checkouts, other users' processes, or our own PID.
+function listLinuxDaemonProcesses(procDir = "/proc") {
+  try {
+    const entries = fs.readdirSync(procDir);
+    const rows = [];
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      const pid = Number(entry);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      try {
+        const rawExe = fs.readlinkSync(path.join(procDir, entry, "exe"));
+        const exe = String(rawExe || "").replace(/ \(deleted\)$/, "");
+        if (exe) rows.push({ ProcessId: pid, ExecutablePath: exe });
+      } catch {
+        /* EACCES (another user) or ENOENT (process exited) — skip */
+      }
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid) {
+  const norm = (p) => path.posix.normalize(String(p).replace(/\\/g, "/")).replace(/\/+$/, "");
+  const dirs = (ownDirs || []).filter(Boolean).map((d) => norm(d) + "/");
+  const out = [];
+  for (const r of rows || []) {
+    const pid = Number(r && r.ProcessId);
+    const exe = r && r.ExecutablePath;
+    if (!Number.isInteger(pid) || pid <= 0 || typeof exe !== "string" || !exe) continue;
+    if (Number.isInteger(selfPid) && pid === selfPid) continue;
+    if (Number.isInteger(spareHostPid) && spareHostPid > 0 && pid === spareHostPid) continue;
+    const e = norm(exe);
+    if (dirs.some((d) => e.startsWith(d))) out.push(pid);
+  }
+  return out;
+}
+
+function sweepLinuxOrphanDaemons(opts = {}) {
+  const spare = opts.spareCodeHost ? (codeHostRecord(codeHostHome()) || {}).pid : 0;
+  const rows = listLinuxDaemonProcesses();
+  let pids;
+  if (rows) {
+    pids = pickLinuxOwnDaemonPids(rows, ownDaemonDirs(), spare, process.pid);
+  } else {
+    pids = knownDaemonPids().filter((pid) => pid !== spare);
+    desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        /* already gone */
+      }
+    }
+    const t = setTimeout(() => {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already exited */
+        }
+      }
+    }, KILL_GRACE_MS);
+    if (t && typeof t.unref === "function") t.unref();
   }
 }
 
@@ -3030,7 +3224,7 @@ function knownDaemonPids() {
 //: dev run (never the packaged app) its own checkout's venv.
 function ownDaemonDirs() {
   const dirs = [path.dirname(DAEMON_EXE)];
-  if (!IS_PACKAGED) dirs.push(path.join(REPO_ROOT, ".venv", "Scripts"));
+  if (!IS_PACKAGED) dirs.push(path.join(REPO_ROOT, ".venv", process.platform === "win32" ? "Scripts" : "bin"));
   return dirs;
 }
 
@@ -3158,7 +3352,11 @@ function quitCodeHost(stateHome, timeoutMs) {
 // run a half-downloaded installer.
 function findCachedInstaller() {
   try {
-    const base = process.env.LOCALAPPDATA;
+    // P1-9: match cachedInstallerState() — Linux reads XDG_CACHE_HOME / ~/.cache.
+    const base =
+      UPDATE_PLATFORM === "linux"
+        ? process.env.XDG_CACHE_HOME || path.join(require("os").homedir(), ".cache")
+        : process.env.LOCALAPPDATA;
     if (!base) return null;
     const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
     const info = JSON.parse(fs.readFileSync(path.join(pending, "update-info.json"), "utf8"));
@@ -3337,6 +3535,59 @@ function notifyWindowDaemonReady(win) {
   } catch {
     /* renderer not ready yet — it will poll on mount */
   }
+}
+
+// P0-10: notify every live dashboard window (main window, pop-outs, quick answer).
+function notifyAllWindowsDaemonReady() {
+  notifyWindowDaemonReady(mainWin);
+  if (typeof popouts !== "undefined" && popouts && typeof popouts.values === "function") {
+    for (const win of popouts.values()) notifyWindowDaemonReady(win);
+  }
+  if (typeof quickAnswerWin !== "undefined" && quickAnswerWin) {
+    notifyWindowDaemonReady(quickAnswerWin);
+  }
+}
+
+// P0-10 / P1-10: best-effort background peer model & phone-secure sync on wake.
+function kickPeerSyncOnResume() {
+  if (shuttingDown || isQuitting) return false;
+  try {
+    const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: DAEMON_PORT,
+        path: "/peers/sync",
+        method: "POST",
+        headers,
+      },
+      (res) => res.resume()
+    );
+    req.on("error", () => {
+      /* best effort on resume */
+    });
+    req.setTimeout(3000, () => req.destroy());
+    req.end();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function handlePowerSuspend() {
+  _systemSuspended = true;
+  _dwMissed = 0;
+  desktopLog("warn", "[power] system suspended — pausing daemon watchdog");
+}
+
+function handlePowerResume() {
+  _systemSuspended = false;
+  _resumeGraceUntil = Date.now() + RESUME_WATCHDOG_GRACE_MS;
+  _dwMissed = 0;
+  desktopLog("warn", "[power] system resumed — 15s watchdog grace, reconnecting events and syncing peers");
+  reconnectDaemonEvents();
+  notifyAllWindowsDaemonReady();
+  kickPeerSyncOnResume();
 }
 
 function prewarmMainWindow() {
@@ -3786,6 +4037,8 @@ function _connectDaemonEvents() {
       return;
     }
     if (!data || typeof data !== "object") return;
+    // P0-10: ignore lightweight /events keepalive pings cleanly (no cursor overwrite).
+    if (data.type === "ping") return;
     if (typeof data.id === "string" && data.id) _daemonEventsLastId = data.id;
     for (const fn of _daemonEventListeners) {
       try {
@@ -3813,6 +4066,32 @@ function _connectDaemonEvents() {
 function installDaemonEvents() {
   if (_daemonEventsStarted) return;
   _daemonEventsStarted = true;
+  _connectDaemonEvents();
+}
+
+// P0-10: force-drop any stale half-open /events socket on OS wake and
+// reconnect immediately with backoff reset.
+function reconnectDaemonEvents() {
+  if (shuttingDown || isQuitting || !_daemonEventsStarted) return;
+  if (_daemonEventsRetryTimer) {
+    clearTimeout(_daemonEventsRetryTimer);
+    _daemonEventsRetryTimer = null;
+  }
+  const ws = _daemonEventsWs;
+  _daemonEventsWs = null;
+  _daemonEventsConnected = false;
+  if (ws) {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    try {
+      ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  _daemonEventsAttempts = 0;
   _connectDaemonEvents();
 }
 
@@ -7427,6 +7706,21 @@ function installSpotlightIpc() {
     if (!isTrustedDashboardSender(event)) return null;
     return openLogsFolder();
   });
+  // P0-4 / P1-9: open <stateHome>/custom-tools (no arbitrary path).
+  ipcMain.handle("shell:openCustomTools", (event) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return openCustomToolsFolder();
+  });
+  // Strictly constrained local folder opener (directories only; never files/UNC).
+  ipcMain.handle("shell:openFolder", (event, rawPath) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return openVerifiedFolder(rawPath);
+  });
+  // Live Quick Ask shortcut label (e.g. "Ctrl+Shift+Space" or active ladder rung).
+  ipcMain.handle("shell:quickAskShortcut", (event) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return quickAskShortcutLabel();
+  });
   // Restart the DAEMON from the window's offline banner (v1.312.0). Sender-
   // checked like every privileged handler (it spawns a process); resolves null
   // when refused. Daemon only — never the tray's whole restart, which would
@@ -10568,8 +10862,12 @@ async function startup() {
   createTray();
   // v1.249.0 (R-04): on the platforms that emit it, the OS says the session is
   // ending before it kills anything (Windows also tells the window itself).
+  // P0-10 / P2-7: also wire suspend/resume so sleep/wake pauses the watchdog,
+  // reconnects /events, refreshes all windows, and re-syncs peers.
   try {
     powerMonitor.on("shutdown", () => markWindowsSessionEnding("shutting down"));
+    powerMonitor.on("suspend", () => handlePowerSuspend());
+    powerMonitor.on("resume", () => handlePowerResume());
   } catch {
     /* powerMonitor unavailable — the exit-code path still covers it */
   }
@@ -11020,6 +11318,10 @@ function serviceState(label) {
   };
 }
 
+function quickAskShortcutLabel() {
+  return accelLabel(hotkeyState.spotlight) || accelLabel(SPOTLIGHT_HOTKEY);
+}
+
 /** What the dashboard is told (`shell:getState`): labels, never the internal accelerator strings. */
 function shellState() {
   return {
@@ -11030,6 +11332,7 @@ function shellState() {
       // 37-b: the talk key while it is really held, else null.
       talk: accelLabel(hotkeyState.talk),
     },
+    quickAskShortcut: quickAskShortcutLabel(),
     // The preferred keys, so a page can say WHICH one was taken. 37-b: the
     // talk key's is the one the user picked (null when off or not set).
     preferred: { window: accelLabel(HOTKEY), spotlight: accelLabel(SPOTLIGHT_HOTKEY), talk: accelLabel(hotkeyState.talkWanted) },
@@ -11936,6 +12239,23 @@ if (!gotLock) {
     // Intentionally empty: stay resident in the tray.
   });
 
+// P1-9: verify a pending quit-time installer asynchronously before marking
+// update-pending or sweeping daemons; cancels autoInstallOnAppQuit if the
+// cached download is missing or corrupt.
+async function verifyPendingUpdateBeforeQuit() {
+  if (!pendingUpdateInfo) return;
+  const st = await cachedInstallerStateAsync();
+  if (st === "missing" || st === "corrupt") {
+    desktopLog("warn", `[update] cached installer is ${st} on quit — skipping install on quit`);
+    pendingUpdateInfo = null;
+    try {
+      if (_autoUpdater) _autoUpdater.autoInstallOnAppQuit = false;
+    } catch {
+      /* updater gone */
+    }
+  }
+}
+
   // Quit path: ask the daemon to exit CLEANLY first (drains requests, runs the
   // FastAPI lifespan shutdown) and only force-kill as the fallback. The auto-
   // update path never gets here with work to do — it runs shutdown() itself
@@ -11961,11 +12281,17 @@ if (!gotLock) {
           // (v1.226.0, F-E-2) — but only OURS is swept (contract C2 as amended).
           sweepOwnDaemonOnQuit().finally(() => {
             dropPendingIfOffChannel();
-            if (pendingUpdateInfo) {
-              markUpdatePending(pendingUpdateInfo.version);
-              sweepOrphanDaemons();
-            }
-            app.quit(); // re-enters before-quit; falls through this time
+            const checked =
+              pendingUpdateInfo && typeof verifyPendingUpdateBeforeQuit === "function"
+                ? verifyPendingUpdateBeforeQuit()
+                : Promise.resolve();
+            checked.catch(() => {}).finally(() => {
+              if (pendingUpdateInfo) {
+                markUpdatePending(pendingUpdateInfo.version);
+                sweepOrphanDaemons();
+              }
+              app.quit(); // re-enters before-quit; falls through this time
+            });
           });
         });
     });

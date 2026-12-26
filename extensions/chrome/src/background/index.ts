@@ -129,6 +129,28 @@ import {
 // (IJ_ADDON_JARVIS_URL, refused by the build script unless loopback).
 declare const __IJ_JARVIS_URL__: string;
 const JARVIS_URL: string = __IJ_JARVIS_URL__;
+const DEFAULT_JARVIS_HTTP_URL = "http://127.0.0.1:8788/computeruse";
+const JARVIS_PROTOCOL_URL = "ironjarvis://computeruse";
+
+/**
+ * P1-7: prefer launching/focusing the authenticated Electron desktop app via
+ * `ironjarvis://computeruse` when using the production `:8788` URL, falling
+ * back to `focusOrOpen(JARVIS_URL, sitePattern(JARVIS_URL))` if the custom
+ * scheme cannot be opened or a dev loopback port override is active.
+ */
+export async function openJarvisDesktopProtocol(
+  jarvisUrl: string = JARVIS_URL,
+): Promise<{ tab_id: number | null; reused: boolean } | null> {
+  if (jarvisUrl !== DEFAULT_JARVIS_HTTP_URL) {
+    return null;
+  }
+  try {
+    const created = await chrome.tabs.create({ url: JARVIS_PROTOCOL_URL, active: true });
+    return { tab_id: created?.id ?? null, reused: false };
+  } catch {
+    return null;
+  }
+}
 
 /** Messages the side panel and the setup page send this worker.
  *
@@ -677,9 +699,12 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
         respond(lastStatus ?? socket.status());
         return;
       case "open_jarvis": {
-        // v1.277.0: the dashboard tab the user already has — on any of its
-        // pages — comes to the front; a new tab only when there is none.
-        const opened = await focusOrOpen(JARVIS_URL, sitePattern(JARVIS_URL));
+        // P1-7: open ironjarvis://computeruse (focusing the authenticated
+        // desktop app) when available, falling back to focusing/opening the
+        // loopback dashboard tab (v1.277.0).
+        const opened =
+          (await openJarvisDesktopProtocol()) ??
+          (await focusOrOpen(JARVIS_URL, sitePattern(JARVIS_URL)));
         respond({ opened: true, reused: opened.reused });
         return;
       }

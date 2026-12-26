@@ -10,7 +10,7 @@ as a press of Pair would: H-33, see the test), and then:
 
   B1 the page does not pan sideways at 375 px;
   B2 the form post pairs: the browser lands on ``/chat`` holding the cookie
-     (HttpOnly, SameSite=Strict), with no token anywhere in the page;
+     (HttpOnly, SameSite=Lax), with no token anywhere in the page;
   B3 the page's own script reaches the daemon through ``/api`` with the
      cookie alone, a read AND a change (a change needs the door's Origin,
      which the browser sends itself);
@@ -178,7 +178,7 @@ async def test_real_edge_pairs_through_the_real_form_at_375px(tmp_path, monkeypa
             cookies = {c["name"]: c for c in await context.cookies()}
             jar = cookies.get(D.COOKIE)
             assert jar is not None, cookies
-            assert jar["httpOnly"] is True and jar["sameSite"] == "Strict"
+            assert jar["httpOnly"] is True and jar["sameSite"] == "Lax"
             # B3 a read and a change through /api, with the cookie alone
             await page.wait_for_selector("body[data-done='1']", timeout=30_000)
             got = await page.evaluate("({...document.body.dataset})")

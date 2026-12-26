@@ -186,6 +186,10 @@ _EXTENSION_ORIGIN_PREFIX = "chrome-extension://"
 #: Read at each tick rather than captured, so a test can shorten it on the
 #: module instead of waiting out twenty real seconds.
 KEEPALIVE_S: float = P.KEEPALIVE_S
+#: P1-7: close a paired/waiting add-on socket that sends no inbound frame
+#: (including ``browser.pong``) for 2.5x ``KEEPALIVE_S`` so half-open sockets
+#: after sleep/wake or worker eviction do not linger as falsely connected.
+KEEPALIVE_STALENESS_FACTOR: float = 2.5
 
 #: The pairing socket's path, named once so the doctor can say it out loud.
 WS_PATH = "/browser/ws"
@@ -509,6 +513,7 @@ def _disconnected_status() -> dict[str, Any]:
         "pending_pairing": None,
         "paired": False,
         "last_error": None,
+        "recent_errors": [],
         "keepalive": {"interval_s": P.KEEPALIVE_S, "last_pong_at": None},
         # v1.270.0: the sidebar's one switch. False with no runtime to ask.
         "auto_allow": False,
@@ -1003,7 +1008,13 @@ def register(app: FastAPI, d) -> None:
         announced_access = backend.access_word()
         # v1.268.0: the first heartbeat is one interval out; the add-on has just
         # greeted us, so nothing needs saying sooner.
-        next_ping = loop.time() + KEEPALIVE_S
+        now_start = loop.time()
+        next_ping = now_start + KEEPALIVE_S
+        # P1-7: track when the first unanswered keepalive ping was sent so a
+        # silent half-open socket is closed 2.5x KEEPALIVE_S after pings go
+        # unanswered (reset on any inbound frame, including browser.pong).
+        awaiting_pong_since: float | None = None
+        was_paired = bool(conn.paired)
         reason, detail = "closed", ""
         recv = asyncio.ensure_future(ws.receive())
         # v1.333.0 (D6): an idle paired or inert socket sleeps until a frame,
@@ -1013,13 +1024,31 @@ def register(app: FastAPI, d) -> None:
         access_signal.add(loop, access_changed)
         access_wait: asyncio.Future | None = None
 
+        def _stale_deadline() -> float | None:
+            if awaiting_pong_since is None:
+                return None
+            return awaiting_pong_since + KEEPALIVE_S * KEEPALIVE_STALENESS_FACTOR
+
+        async def _send_keepalive_ping() -> None:
+            nonlocal next_ping, awaiting_pong_since
+            now = loop.time()
+            before = next_ping
+            next_ping = await _keepalive(conn, loop, next_ping)
+            if next_ping != before and awaiting_pong_since is None:
+                awaiting_pong_since = now
+
         async def _idle_wait() -> bool:
             """Wait for a frame or an idle tick; True when ``recv`` is done."""
             nonlocal access_wait
             if access_wait is None or access_wait.done():
                 access_changed.clear()
                 access_wait = asyncio.ensure_future(access_changed.wait())
-            timeout = max(0.0, min(next_ping - loop.time(), _ACCESS_POLL_S))
+            now = loop.time()
+            waits = [next_ping - now, _ACCESS_POLL_S]
+            stale_at = _stale_deadline()
+            if stale_at is not None:
+                waits.append(stale_at - now)
+            timeout = max(0.0, min(waits))
             await asyncio.wait(
                 {recv, access_wait}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
             )
@@ -1038,10 +1067,20 @@ def register(app: FastAPI, d) -> None:
                     # Closed from elsewhere (Forget, Disconnect, a refused
                     # promotion): never read or act on this socket again.
                     break
+                if conn.paired and not was_paired:
+                    was_paired = True
+                    awaiting_pong_since = None
+                    next_ping = loop.time() + KEEPALIVE_S
                 if _waiting():
                     if not await _idle_wait():
+                        stale_at = _stale_deadline()
+                        if stale_at is not None and loop.time() + _CLOCK_SLACK_S >= stale_at:
+                            backend.note_error("browser connection timed out (no keepalive pong)")
+                            await conn.close(4000)
+                            reason, detail = "closed", "the browser stopped answering keepalive pings"
+                            break
                         if _access_off(runtime):
-                            next_ping = await _keepalive(conn, loop, next_ping)
+                            await _send_keepalive_ping()
                             continue
                         # The user turned Browser access back on. The ONE way a
                         # waiting socket goes live: its pairing is verified again,
@@ -1067,10 +1106,17 @@ def register(app: FastAPI, d) -> None:
                         break
                     if message.get("type") == "websocket.disconnect":
                         break
+                    awaiting_pong_since = None
                     recv = asyncio.ensure_future(ws.receive())
                     continue
                 if conn.paired:
                     if not await _idle_wait():
+                        stale_at = _stale_deadline()
+                        if stale_at is not None and loop.time() + _CLOCK_SLACK_S >= stale_at:
+                            backend.note_error("browser connection timed out (no keepalive pong)")
+                            await conn.close(4000)
+                            reason, detail = "closed", "the browser stopped answering keepalive pings"
+                            break
                         # THE ACCESS WORD IS PUSHED ON EVERY CHANGE (v1.242.0).
                         # `access` reached the add-on only in `browser.ready`,
                         # sent at adopt() and on the off->on recovery above —
@@ -1093,7 +1139,7 @@ def register(app: FastAPI, d) -> None:
                             await conn.send(
                                 backend.ready_frame(active=not _access_off(runtime))
                             )
-                        next_ping = await _keepalive(conn, loop, next_ping)
+                        await _send_keepalive_ping()
                         continue
                 else:
                     done, _ = await asyncio.wait(
@@ -1111,6 +1157,7 @@ def register(app: FastAPI, d) -> None:
                     break
                 if message.get("type") == "websocket.disconnect":
                     break
+                awaiting_pong_since = None
                 raw = message.get("text")
                 if raw is None:
                     raw = message.get("bytes") or b""
@@ -1303,6 +1350,9 @@ def register(app: FastAPI, d) -> None:
                     "browser_version": str(view.get("browser_version") or ""),
                     "active_tab": view.get("active_tab") or None,
                     "last_error": view.get("last_error") or None,
+                    # P2-4: forward the transport's bounded fault history ledger
+                    # so diagnostics and the Browser card can explain repeated drops.
+                    "recent_errors": list(view.get("recent_errors") or []),
                     # v1.268.0: the heartbeat, so a wedged bridge can be told
                     # from a quiet one on the card and in the doctor.
                     "keepalive": view.get("keepalive")

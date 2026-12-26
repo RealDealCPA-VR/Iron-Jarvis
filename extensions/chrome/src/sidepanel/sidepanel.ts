@@ -77,6 +77,16 @@ export function describe(status: BridgeStatus): Rendered {
   const toggle = TOGGLE_LABELS[toggleAction(status.state)];
   switch (status.state) {
     case "connected":
+      // P1-7: when Browser access is off in Iron Jarvis (`active: false`),
+      // render a neutral off state rather than green "Connected".
+      if (status.active === false) {
+        return {
+          tone: "off",
+          word: "Browser access is off",
+          note: "Turn on Browser access in Iron Jarvis to use this add-on.",
+          toggle,
+        };
+      }
       return status.hostPermission
         ? { tone: "connected", word: "Connected", note: "", toggle }
         : {
@@ -282,6 +292,9 @@ function say(who: string, text: string, autoScroll = true): HTMLElement {
   node.dataset["who"] = who;
   node.textContent = text;
   el.transcript?.appendChild(node);
+  if (who === "you" || who === "jarvis") {
+    lastPaintedTurns += 1;
+  }
   if (autoScroll) el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
   return node;
 }
@@ -478,14 +491,44 @@ function clearTranscript(): void {
   streaming = null;
   work = null;
   stepCount = 0;
+  lastPaintedTurns = 0;
+  lastPaintedLive = "";
   pendingSteers.clear();
 }
 
+/** P1-7: reconciliation state for `paintHistory` across socket reconnects. */
+let needsHistorySync = false;
+let lastPaintedTurns = 0;
+let lastPaintedLive = "";
+
 /**
- * The conversation the daemon holds, painted into an EMPTY transcript only. A
- * side panel is destroyed when it closes; on reopen the daemon replays what was
- * said. On a tab switch the same frame arrives again and the transcript already
- * holds it, so nothing is painted twice.
+ * Pure decision helper (P1-7): should `paintHistory` reconcile the transcript
+ * from the daemon's authoritative `history` frame rather than skipping it?
+ * True on empty transcript, after a reconnect (`needsSync`), when the daemon
+ * holds more turns than painted (completed turns missed while disconnected),
+ * or when the live turn snapshot changed (missed deltas or finished turn).
+ */
+export function shouldReconcileHistory(args: {
+  hasExistingNodes: boolean;
+  needsSync: boolean;
+  incomingTurns: number;
+  paintedTurns: number;
+  incomingLiveSig: string;
+  paintedLiveSig: string;
+  currentlyRunning?: boolean;
+}): boolean {
+  if (!args.hasExistingNodes) return true;
+  if (args.needsSync) return true;
+  if (args.incomingTurns > args.paintedTurns) return true;
+  if (args.incomingLiveSig && !args.currentlyRunning) return true;
+  if (args.incomingLiveSig !== args.paintedLiveSig && args.paintedLiveSig !== "") return true;
+  return false;
+}
+
+/**
+ * The conversation the daemon holds. Paints into an empty transcript on reopen,
+ * and reconciles missed deltas / completed turns after a reconnect (P1-7)
+ * while remaining a no-op on ordinary tab switches when nothing changed.
  */
 function paintHistory(payload: Record<string, unknown>): void {
   // Third review SB3: the conversation this panel shows could not be carried on
@@ -493,23 +536,48 @@ function paintHistory(payload: Record<string, unknown>): void {
   // restart). One plain line says so, whatever the transcript already holds.
   const notice = typeof payload["notice"] === "string" ? (payload["notice"] as string) : "";
   if (notice) say("tool", notice);
-  const turns = Array.isArray(payload["turns"]) ? (payload["turns"] as Array<Record<string, unknown>>) : [];
+  const rawTurns = Array.isArray(payload["turns"])
+    ? (payload["turns"] as Array<Record<string, unknown>>)
+    : [];
+  const turns = rawTurns.filter((t) => typeof t["text"] === "string" && (t["text"] as string).length > 0);
   // v1.339.0: the turn still running when this panel was reopened — its
   // question and the answer so far. The deltas that follow extend that answer.
   const live = (payload["live"] ?? null) as { question?: unknown; answer?: unknown } | null;
   const question = live && typeof live.question === "string" ? live.question : "";
-  if (turns.length === 0 && !question) return;
-  if (el.transcript?.querySelector(".turn, .work")) return;
+  const answer = live && typeof live.answer === "string" ? live.answer : "";
+  const liveSig = question ? `${question}\0${answer}` : "";
+  if (turns.length === 0 && !question) {
+    needsHistorySync = false;
+    return;
+  }
+  const hasExisting = Boolean(el.transcript?.querySelector(".turn, .work"));
+  const reconcile = shouldReconcileHistory({
+    hasExistingNodes: hasExisting,
+    needsSync: needsHistorySync,
+    incomingTurns: turns.length,
+    paintedTurns: lastPaintedTurns,
+    incomingLiveSig: liveSig,
+    paintedLiveSig: lastPaintedLive,
+    currentlyRunning: turnState() === "running",
+  });
+  needsHistorySync = false;
+  if (!reconcile) return;
+  if (hasExisting) {
+    clearTranscript();
+  }
   for (const turn of turns) {
-    const text = typeof turn["text"] === "string" ? (turn["text"] as string) : "";
-    if (!text) continue;
+    const text = turn["text"] as string;
     say(turn["role"] === "user" ? "you" : "jarvis", text);
   }
+  lastPaintedTurns = turns.length;
+  lastPaintedLive = liveSig;
   if (question) {
     say("you", question);
-    const answer = live && typeof live.answer === "string" ? live.answer : "";
     streaming = answer ? say("jarvis", answer) : null;
     setTurn(true);
+  } else {
+    streaming = null;
+    setTurn(false);
   }
 }
 
@@ -562,6 +630,9 @@ function paintStatus(status: BridgeStatus): void {
   const before = lastBridgeState;
   lastBridgeState = status.state;
   if (status.state === "connected" && before !== null && before !== "connected") {
+    // P1-7: mark transcript dirty so the upcoming history frame reconciles
+    // any missed deltas or completed turns from while the socket was down.
+    needsHistorySync = true;
     // The same one sender as the mount's and a tab switch's open (SB4).
     sendOpen().catch(() => false);
   }
@@ -769,6 +840,7 @@ async function refresh(): Promise<void> {
       state: "offline",
       paired: false,
       hostPermission: false,
+      active: true,
       access: "",
       lastError: "Waking up. Reopen this panel.",
       pendingCommands: 0,

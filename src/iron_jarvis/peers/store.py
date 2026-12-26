@@ -26,6 +26,7 @@ import json
 import re
 import socket
 import threading
+import time
 import weakref
 from pathlib import Path
 from typing import Any
@@ -177,6 +178,10 @@ def normalize_address(typed: object) -> str:
     host = parsed.hostname or ""
     if not host:
         raise AddressProblem("Type the other computer's address, shown on its pairing screen.")
+    # P2-6: Tailscale HTTPS Serve (https://<host>.ts.net) listens on standard
+    # HTTPS port 443 by default unless the user typed an explicit port.
+    if parsed.scheme == "https" and port is None and host.lower().rstrip(".").endswith(".ts.net"):
+        return f"https://{_host_for_url(host)}"
     port = port or DEFAULT_PORT
     return f"{parsed.scheme}://{_host_for_url(host)}:{port}"
 
@@ -212,26 +217,179 @@ def inbound_url(address: str, remote_name: str) -> str:
     return address.rstrip("/") + f"/agents/remote/{quote(remote_name, safe='')}/inbound"
 
 
+#: P0-11: short-TTL cache for live LAN + Tailscale interface resolution.
+LIVE_HOSTS_TTL_S = 15.0
+_LIVE_HOSTS_LOCK = threading.Lock()
+_LIVE_HOSTS_CACHE: tuple[float, frozenset[str]] | None = None
+_live_hosts_clock = time.monotonic
+
+#: Strictly allowed local/private networks for peer & LAN access:
+#: RFC1918 IPv4 + Tailscale IPv4 CGNAT (100.64.0.0/10) + Tailscale IPv6 ULA.
+_LIVE_ALLOWED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+_TS_NET_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+)
+_TS_DNS_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\.ts\.net$"
+)
+
+
+def _plain_ip(text: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    h = str(text or "").strip().split("%", 1)[0].strip("[]")
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return None
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return mapped or ip
+
+
+def _find_tailscale_program() -> str:
+    """Locate the local ``tailscale`` CLI without introducing a ``peers -> phone``
+    package cycle. BLOCKING; never raises."""
+    import os
+    import shutil
+
+    try:
+        found = shutil.which("tailscale")
+        if found:
+            return found
+        for place in (
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe"),
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/bin/tailscale",
+            "/usr/local/bin/tailscale",
+        ):
+            if place and os.path.isfile(place):
+                return place
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _verified_tailscale_dns_name() -> str:
+    """Return this PC's verified ``*.ts.net`` DNSName when Tailscale is
+    running locally, else ``""``. Uses ``core/procs`` (bounded, tree-killed)
+    with no cross-package dependency on ``phone``. BLOCKING; never raises."""
+    try:
+        from ..core import procs
+
+        program = _find_tailscale_program()
+        if not program:
+            return ""
+        res = procs.run([program, "status", "--json"], timeout=4.0, input=b"")
+        if res.timed_out or res.returncode != 0:
+            return ""
+        data = json.loads(procs.text(res.stdout) or "{}")
+        if not isinstance(data, dict) or str(data.get("BackendState") or "") != "Running":
+            return ""
+        me = data.get("Self") if isinstance(data.get("Self"), dict) else {}
+        name = str(me.get("DNSName") or "").strip().rstrip(".").lower()
+        return name if _TS_DNS_RX.match(name) else ""
+    except Exception:  # noqa: BLE001 — optional diagnostic/DNS lookup
+        return ""
+
+
+def forget_live_hosts_cache() -> None:
+    """Tests: clear the cached result of :func:`live_lan_and_tailscale_hosts`."""
+    global _LIVE_HOSTS_CACHE
+    with _LIVE_HOSTS_LOCK:
+        _LIVE_HOSTS_CACHE = None
+
+
+def live_lan_and_tailscale_hosts(*, force_refresh: bool = False) -> frozenset[str]:
+    """P0-11: short-TTL cached live private LAN + Tailscale hosts on this PC.
+
+    Reads network cards via ``psutil.net_if_addrs()`` and keeps STRICTLY:
+    - RFC1918 IPv4 (``10/8``, ``172.16/12``, ``192.168/16``)
+    - Tailscale IPv4 CGNAT (``100.64/10``)
+    - Tailscale IPv6 ULA (``fd7a:115c:a1e0::/48``)
+    - Verified Tailscale ``*.ts.net`` DNSName (only when Tailscale is live on
+      this PC).
+
+    Never returns loopback, link-local, unspecified, or public internet
+    addresses. Exported for both :func:`this_computers_addresses` and
+    ``daemon/auth.py``. BLOCKING on cache miss; never raises.
+    """
+    global _LIVE_HOSTS_CACHE
+    now = _live_hosts_clock()
+    if not force_refresh:
+        with _LIVE_HOSTS_LOCK:
+            cached = _LIVE_HOSTS_CACHE
+            if cached is not None and now - cached[0] < LIVE_HOSTS_TTL_S:
+                return cached[1]
+    hosts: set[str] = set()
+    has_tailscale_ip = False
+    try:
+        import psutil
+
+        cards = psutil.net_if_addrs()
+    except Exception:  # noqa: BLE001 — no psutil / permission
+        cards = {}
+    for _iface, addrs in sorted(cards.items()):
+        for a in addrs:
+            ip = _plain_ip(getattr(a, "address", ""))
+            if ip is None or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+                continue
+            if not any(ip.version == net.version and ip in net for net in _LIVE_ALLOWED_NETWORKS):
+                continue
+            hosts.add(str(ip))
+            if any(ip.version == net.version and ip in net for net in _TS_NET_NETWORKS):
+                has_tailscale_ip = True
+    if has_tailscale_ip:
+        ts_name = _verified_tailscale_dns_name()
+        if ts_name:
+            hosts.add(ts_name)
+    result = frozenset(hosts)
+    with _LIVE_HOSTS_LOCK:
+        _LIVE_HOSTS_CACHE = (_live_hosts_clock(), result)
+    return result
+
+
 def this_computers_addresses(port: int) -> list[str]:
     """The addresses another computer can type to reach this one: the private
-    addresses the desktop app opened (``IRONJARVIS_HOST_ALLOWLIST``, set only
-    while "Let other computers on my network reach this Iron Jarvis" is on and
-    applied), each with the port. Empty while other computers cannot reach it."""
+    addresses from ``IRONJARVIS_HOST_ALLOWLIST`` plus (when
+    ``IRONJARVIS_LAN_ACCESS=1``) live LAN and Tailscale addresses from
+    :func:`live_lan_and_tailscale_hosts`, each with the port. Empty while other
+    computers cannot reach it."""
     import os
 
-    out: list[str] = []
-    for name in (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").split(","):
-        name = name.strip()
-        try:
-            ip = ipaddress.ip_address(name)
-        except ValueError:
-            continue
-        if ip.is_loopback or ip.is_unspecified:
-            continue
-        addr = f"{_host_for_url(name)}:{int(port)}"
-        if addr not in out:
-            out.append(addr)
-    return out
+    v4: list[str] = []
+    v6: list[str] = []
+    names: list[str] = []
+
+    def _add_candidate(raw: str) -> None:
+        item = raw.strip()
+        if not item:
+            return
+        ip = _plain_ip(item)
+        if ip is not None:
+            if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+                return
+            addr = f"{_host_for_url(str(ip))}:{int(port)}"
+            bucket = v4 if ip.version == 4 else v6
+            if addr not in bucket:
+                bucket.append(addr)
+            return
+        low = item.rstrip(".").lower()
+        if _TS_DNS_RX.match(low):
+            addr = f"{low}:{int(port)}"
+            if addr not in names:
+                names.append(addr)
+
+    for entry in (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").split(","):
+        _add_candidate(entry)
+    if (os.environ.get("IRONJARVIS_LAN_ACCESS") or "").strip().lower() in ("1", "true", "yes", "on"):
+        for host in sorted(live_lan_and_tailscale_hosts()):
+            _add_candidate(host)
+    return v4 + v6 + names
 
 
 # --------------------------------------------------------------------------- #
@@ -606,6 +764,40 @@ class PeerStore:
                     db.commit()
         except Exception:  # noqa: BLE001
             log.warning("paired computer: could not take back a half-made record", exc_info=True)
+
+    def update_address(
+        self, name: str, new_address: str, *, my_address: str | None = None
+    ) -> PeerRecord:
+        """P0-11: update a paired computer's address and its paired remote
+        agent's task-door URL WITHOUT wiping its tokens, switches, folders, or
+        ``send_queued``. Raises ``LookupError`` when ``name`` does not exist.
+        BLOCKING."""
+        from ..agents.remote import RemoteAgentRegistry
+
+        now = utcnow()
+        with _LOCK:
+            with session_scope(self.engine) as db:
+                row = db.exec(select(PeerRecord).where(PeerRecord.name == name)).first()
+                if row is None:
+                    raise LookupError(name)
+                row.address = new_address
+                row.last_ok_at = now
+                row.last_error = ""
+                row.last_error_at = None
+                row.heard_from = ""
+                row.heard_from_at = None
+                db.add(row)
+                db.commit()
+                db.refresh(row)
+                db.expunge(row)
+            reg = RemoteAgentRegistry(self.engine)
+            rec = reg.get(name)
+            if rec is not None:
+                patch_kwargs: dict[str, Any] = {"base_url": door_url(new_address)}
+                if my_address:
+                    patch_kwargs["inbound_url"] = inbound_url(my_address, name)
+                reg.update(name, **patch_kwargs)
+            return row
 
     def remove(self, name: str) -> bool:
         """End a pairing here: its record, its tokens and its remote agent."""

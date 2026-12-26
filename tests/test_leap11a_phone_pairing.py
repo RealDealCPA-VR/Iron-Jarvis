@@ -7,8 +7,8 @@ is the network (an httpx ASGI transport from a Tailscale address).
   P1 the code: six digits, one use, ten minutes, five wrong tries end it
      (with a ``phone.code_ended`` event), ten tries a minute, and the paired
      computers' code is not the phone's.
-  P2 the cookie: HttpOnly, SameSite=Strict, Path=/, kept 30 days; Secure
-     only on https.
+  P2 the cookie: HttpOnly, SameSite=Lax, Path=/, kept 30 days; Secure
+     only on https (strict origin_ok() defends mutating requests and sockets).
   P3 only the key's hash is stored, and no view of a phone carries the key
      or its hash.
   P4 the QR code holds only the address of the pairing page, never the code.
@@ -132,7 +132,7 @@ async def test_the_paired_computers_code_is_not_the_phones(setup):
         assert r.status_code == 403 and PD.NOT_SHOWING in r.text
 
 
-async def test_the_cookie_is_httponly_samesite_strict_and_kept_thirty_days(setup):
+async def test_the_cookie_is_httponly_samesite_lax_and_kept_thirty_days(setup):
     _app, door = setup
     async with phone_client(door) as c:
         code, _ = door.codes.make()
@@ -140,7 +140,7 @@ async def test_the_cookie_is_httponly_samesite_strict_and_kept_thirty_days(setup
     raw = r.headers["set-cookie"]
     parts = [p.strip() for p in raw.split(";")]
     assert parts[0].startswith(f"{D.COOKIE}=")
-    assert "HttpOnly" in parts and "SameSite=Strict" in parts and "Path=/" in parts
+    assert "HttpOnly" in parts and "SameSite=Lax" in parts and "Path=/" in parts
     assert f"Max-Age={30 * 86400}" in parts
     assert "Secure" not in parts  # plain http over Tailscale
     secure = PD.set_cookie_header({"scheme": "https"}, "x.y")[1].decode()
