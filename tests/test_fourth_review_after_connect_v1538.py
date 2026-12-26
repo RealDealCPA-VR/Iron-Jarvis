@@ -38,8 +38,10 @@ def client(tmp_path, monkeypatch):
     apps.claude_code_config_path().parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(apps, "run_cli", FakeClaude(apps.claude_code_config_path()))
     apps._cc_cache.clear()
-    # Claude desktop and Codex: installed (their settings folders exist).
-    for app in (apps.APP_CLAUDE, apps.APP_CODEX):
+    # File-backed apps: installed (their settings folders exist under TEST_ROOT / CODEX_HOME).
+    for app in apps.APPS:
+        if app == apps.APP_CLAUDE_CODE:
+            continue
         Path(apps.config_path(app)).parent.mkdir(parents=True, exist_ok=True)
     app = create_app(str(tmp_path / "home"))
     yield TestClient(app, headers={"Authorization": f"Bearer {INSTALL}"})

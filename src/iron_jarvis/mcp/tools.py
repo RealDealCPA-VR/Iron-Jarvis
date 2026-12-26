@@ -852,8 +852,20 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
         # vault row; the real url is put back here, at connect time.
         from .secrets import resolve_url as _resolve_url
 
+        resolved_url = _resolve_url(cfg["url"], cfg.get("url_secret"), secret_resolver)
+        if kind == "sse":
+            from .client import LegacySseTransport
+
+            return LegacySseTransport(
+                resolved_url,
+                headers=headers,
+                connect_timeout=HTTP_CONNECT_TIMEOUT_S,
+                name=str(cfg.get("name") or "") or None,
+                token_source=token_source,
+                bare=bare,
+            )
         return HttpTransport(
-            _resolve_url(cfg["url"], cfg.get("url_secret"), secret_resolver),
+            resolved_url,
             headers=headers,
             connect_timeout=HTTP_CONNECT_TIMEOUT_S,
             name=str(cfg.get("name") or "") or None,
@@ -1480,6 +1492,22 @@ def classify_load_failure(cfg: dict[str, Any] | None, error: str | None) -> dict
         return {
             "reason": "the extension's launcher was refused by the operating system",
             "fix": "Check the file's permissions, or reinstall the extension's program.",
+        }
+    if "405" in raw or "method not allowed" in low:
+        transport_cfg = str((cfg or {}).get("transport") or "").strip().lower()
+        if transport_cfg == "sse":
+            fix = (
+                "Edit the extension in Settings → Tools and switch its transport to Streamable HTTP "
+                "(or check its endpoint URL), then press Retry."
+            )
+        else:
+            fix = (
+                "Edit the extension in Settings → Tools and switch its transport to Legacy SSE "
+                "(or check its endpoint URL), then press Retry."
+            )
+        return {
+            "reason": "the extension's server refused the HTTP method (HTTP 405 Method Not Allowed) — its transport mode or URL may not match",
+            "fix": fix,
         }
     if "401" in raw or "403" in raw or "unauthorized" in low or "forbidden" in low:
         return {

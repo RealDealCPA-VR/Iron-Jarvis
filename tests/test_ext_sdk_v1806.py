@@ -494,7 +494,8 @@ def test_external_tokens_hashed_storage_localhost_only_exact_capabilities_and_re
     home = Path(platform.config.home)
     client = TestClient(app)
 
-    # Every tool in OFFICE_READ_TOOLS, WORKMAP_READ_TOOLS, SKILLS_READ_TOOLS must be REAL & READONLY!
+    # Every tool in OFFICE_READ_TOOLS and SKILLS_READ_TOOLS must be REAL & READONLY;
+    # WORKMAP_READ_TOOLS uses outside-walled MCP virtual readers (never bare client_list).
     registered = set(platform.registry.names())
     for cap_name, expected_set in (
         (CAPABILITY_OFFICE, OFFICE_READ_TOOLS),
@@ -504,13 +505,16 @@ def test_external_tokens_hashed_storage_localhost_only_exact_capabilities_and_re
         fam = CAPABILITY_TOOLS[cap_name]
         assert fam.prefix == "", f"{cap_name} must be an exact-name set, never a prefix"
         assert fam.names == expected_set
-        for tname in expected_set:
-            assert tname in registered, f"{tname} is not registered in build_platform"
-            assert platform.registry.get(tname).reversibility is Reversibility.READONLY
+        if cap_name != CAPABILITY_WORKMAP:
+            for tname in expected_set:
+                assert tname in registered, f"{tname} is not registered in build_platform"
+                assert platform.registry.get(tname).reversibility is Reversibility.READONLY
 
     # D-14.2: work_history belongs strictly to memory, never workmap.
     assert "work_history" not in WORKMAP_READ_TOOLS
-    assert "client_list" in WORKMAP_READ_TOOLS
+    # P0-5: bare client_list is replaced by outside-walled workmap readers.
+    assert "client_list" not in WORKMAP_READ_TOOLS
+    assert WORKMAP_READ_TOOLS == frozenset({"workmap_summary", "workmap_search"})
 
     # Disallowed capabilities MUST be refused!
     for forbidden in ("record", "work", "delegate", "handoff", "unknown_cap"):
@@ -634,7 +638,14 @@ def test_passthrough_mcp_servers_opt_in_scope_local_only_and_no_secrets(tmp_path
                         "LOG_LEVEL": "info",
                         "API_TOKEN": leaked_env_token,
                     },
-                    "env_secrets": {"SECRET_KEY": "mcp.local-tools.SECRET_KEY"},
+                },
+                {
+                    "name": "vault-env-stdio",
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["auth_server.js"],
+                    "env": {"LOG_LEVEL": "info"},
+                    "env_secrets": {"SECRET_KEY": "mcp.vault-env-stdio.SECRET_KEY"},
                 },
                 {
                     "name": "cloud-http",
@@ -682,10 +693,12 @@ def test_passthrough_mcp_servers_opt_in_scope_local_only_and_no_secrets(tmp_path
     assert leaked_env_token not in dumped_a
     assert "Authorization" not in dumped_a
 
-    # Folder B (cloud allowed): local-tools included with ONLY safe plain env!
+    # Folder B (cloud allowed): local-tools included with ONLY safe plain env;
+    # vault-env-stdio (env_secrets) MUST be skipped so it never passes broken/unauthenticated!
     res_b = passthrough_mcp_servers(fake_platform, folder=str(folder_b), local_only=False, enabled=True)
     by_name_b = {s["name"]: s for s in res_b}
     assert set(by_name_b) == {"local-tools", "cloud-http", "loopback-http"}
+    assert "vault-env-stdio" not in by_name_b
     assert by_name_b["local-tools"]["env"] == {"LOG_LEVEL": "info"}
     assert "env_secrets" not in by_name_b["local-tools"]
     assert vault_secret not in json.dumps(res_b)

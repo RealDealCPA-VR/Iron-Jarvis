@@ -21,9 +21,11 @@ All blocking disk/SQLite calls run off the event loop via ``asyncio.to_thread``.
 from __future__ import annotations
 
 import asyncio
+import time
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -89,6 +91,15 @@ class ScaffoldBody(BaseModel):
     name: str = ""
     write: bool = False
     overwrite: bool = False
+
+
+class StarterScriptBody(BaseModel):
+    name: str = ""
+
+
+class CustomToolTestBody(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    workspace: str = ""
 
 
 def register(app: FastAPI, d) -> None:
@@ -316,6 +327,126 @@ def register(app: FastAPI, d) -> None:
 
         return await asyncio.to_thread(reload_custom_script_tools, d.platform)
 
+    @app.post("/plugins/custom-tools/starter")
+    async def plugins_custom_tools_starter(body: StarterScriptBody | None = None) -> dict[str, Any]:
+        from ...kits.script_tools import ScriptToolError, create_starter_script, reload_custom_script_tools
+
+        name = body.name if body is not None else ""
+
+        def _make() -> dict[str, Any]:
+            created = create_starter_script(d.platform.config.home, name=name)
+            reload_res = reload_custom_script_tools(d.platform)
+            return {**created, "reload": reload_res}
+
+        try:
+            return await asyncio.to_thread(_make)
+        except ScriptToolError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure("Could not create a starter custom tool script.", exc),
+            )
+
+    @app.post("/plugins/custom-tools/{name}/test")
+    async def plugins_custom_tools_test(
+        name: str,
+        request: Request,
+        body: CustomToolTestBody | None = None,
+    ) -> dict[str, Any]:
+        from ...detections.redact import mask as redact_mask
+        from ...kits.script_tools import (
+            ScriptTool,
+            has_link_or_junction_ancestor,
+            is_unsafe_path_spelling,
+        )
+        from ...tools.base import ToolContext
+        from ..auth import _peer_is_this_computer
+
+        if not _peer_is_this_computer(request):
+            raise HTTPException(
+                status_code=403,
+                detail="Testing custom script tools is only available on this computer.",
+            )
+        registry = getattr(d.platform, "registry", None)
+        tool = registry.get(name) if registry is not None else None
+        if tool is None or not (
+            isinstance(tool, ScriptTool)
+            or str(getattr(tool, "permission_key", "")).startswith("custom_script:")
+        ):
+            raise HTTPException(status_code=404, detail=f"Custom script tool '{name}' was not found.")
+
+        payload = body if body is not None else CustomToolTestBody()
+
+        def _resolve_ws() -> Path:
+            raw_ws = str(payload.workspace or "").strip()
+            if raw_ws:
+                why = is_unsafe_path_spelling(raw_ws)
+                if why:
+                    raise ValueError(why)
+                ws_p = Path(raw_ws).expanduser()
+                if has_link_or_junction_ancestor(ws_p):
+                    raise ValueError("Symbolic link and junction folders are refused.")
+                if not ws_p.is_dir():
+                    raise ValueError(f"Workspace folder '{ws_p}' does not exist.")
+                return ws_p.resolve()
+            fallback = Path(d.platform.config.home) / "uploads"
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+
+        try:
+            workspace = await asyncio.to_thread(_resolve_ws)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=plain_failure("Invalid workspace folder.", exc))
+
+        ctx = ToolContext(
+            workspace=workspace,
+            session_id="custom_tool_test",
+            agent_run_id="",
+            config=d.platform.config,
+            event_bus=d.platform.event_bus,
+            engine=d.platform.engine,
+        )
+        cfg_cap = getattr(d.platform.config, "tool_call_timeout_s", None)
+        eff_deadline = min(float(getattr(tool, "timeout_s", 30.0)), 120.0)
+        if isinstance(cfg_cap, (int, float)) and not isinstance(cfg_cap, bool) and cfg_cap > 0:
+            eff_deadline = min(eff_deadline, float(cfg_cap))
+        started = time.monotonic()
+        res = await registry.invoke(
+            name,
+            dict(payload.arguments or {}),
+            ctx,
+            d.platform.permissions,
+            allowed_names={name},
+            session_allow={name, tool.perm_key()},
+            deadline_s=max(1.0, eff_deadline),
+        )
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        data = res.data if isinstance(res.data, dict) else {}
+        return {
+            "ok": bool(res.ok),
+            "name": name,
+            "output": redact_mask(str(res.output or "")),
+            "error": redact_mask(str(res.error or "")),
+            "stdout": redact_mask(str(data.get("stdout") or "")),
+            "traceback": redact_mask(str(data.get("traceback") or "")),
+            "duration_ms": elapsed_ms,
+        }
+
+    @app.get("/plugins/passthrough-preview")
+    async def plugins_passthrough_preview(
+        folder: str = Query(default=""),
+        project: str | None = Query(default=None),
+        local_only: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        from ...hosted.jarvis_tools import passthrough_preview
+
+        return await asyncio.to_thread(
+            passthrough_preview,
+            d.platform,
+            folder=folder,
+            project_id=project,
+            local_only=local_only,
+        )
+
     @app.post("/plugins/scaffold")
     async def plugins_scaffold(body: ScaffoldBody) -> dict[str, Any]:
         from ...kits.scaffold import scaffold_project_plugin, write_project_plugin_manifest
@@ -334,6 +465,7 @@ def register(app: FastAPI, d) -> None:
                 manifest_path = str(written_path)
             return {
                 **preview,
+                "units": list(preview.get("units") or (preview.get("manifest") or {}).get("units") or []),
                 "written": written,
                 "manifest_path": manifest_path,
             }

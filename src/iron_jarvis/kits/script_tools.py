@@ -59,8 +59,9 @@ from .contract import (
 CUSTOM_TOOLS_DIR = "custom-tools"
 SCRIPT_EXTENSIONS: frozenset[str] = frozenset({".py", ".js", ".mjs", ".ts", ".ps1", ".sh"})
 DEFAULT_TIMEOUT_S = 30.0
-MAX_TIMEOUT_S = 30.0
+MAX_TIMEOUT_S = 120.0
 MAX_OUTPUT_BYTES = 64 * 1024
+MAX_PREVIEW_BYTES = 16 * 1024
 MAX_SCRIPT_BYTES = 256 * 1024
 MAX_SIDECAR_BYTES = 64 * 1024
 
@@ -99,6 +100,7 @@ _ALLOWED_SPEC_KEYS: frozenset[str] = frozenset(
         "entrypoint",
         "runtime",
         "func",
+        "inject_workspace",
     }
 )
 _RISK_VALUES: frozenset[str] = frozenset({r.value for r in RiskClass})
@@ -144,6 +146,15 @@ def _emit(real_out, payload):
     real_out.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
     real_out.flush()
 
+def _concise_traceback(exc, script_path):
+    frames = traceback.extract_tb(exc.__traceback__) or []
+    script_str = str(script_path)
+    script_frames = [f for f in frames if Path(f.filename).resolve() == script_path] if frames else []
+    selected = script_frames[-5:] if script_frames else frames[-5:]
+    lines = [f"{Path(f.filename).name}:{f.lineno} in {f.name}" for f in selected]
+    lineno = script_frames[-1].lineno if script_frames else (frames[-1].lineno if frames else None)
+    return "\n".join(lines), lineno
+
 def main():
     real_out = sys.stdout
     script_path = Path(sys.argv[1]).resolve()
@@ -160,6 +171,7 @@ def main():
     if not isinstance(arguments, dict):
         arguments = {}
     workspace = str(req.get("workspace") or "")
+    inject_workspace = req.get("inject_workspace", True) is not False
 
     captured = io.StringIO()
     try:
@@ -186,7 +198,7 @@ def main():
 
             sig = inspect.signature(fn)
             call_kwargs = dict(arguments)
-            if "workspace" in sig.parameters and "workspace" not in call_kwargs:
+            if inject_workspace and "workspace" in sig.parameters:
                 call_kwargs["workspace"] = workspace
             has_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
@@ -198,13 +210,28 @@ def main():
             if inspect.isawaitable(res):
                 res = asyncio.run(res)
     except Exception as exc:
-        _emit(real_out, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        tb_text, lineno = _concise_traceback(exc, script_path)
+        loc = f" (at {script_path.name}:{lineno})" if lineno is not None else ""
+        payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}{loc}"}
+        if tb_text:
+            payload["traceback"] = tb_text
+        printed = captured.getvalue()
+        if printed:
+            payload["stdout"] = printed
+        _emit(real_out, payload)
         return 1
 
+    printed = captured.getvalue()
     if isinstance(res, dict) and isinstance(res.get("ok"), bool):
-        _emit(real_out, res)
-        return 0 if res["ok"] else 1
-    _emit(real_out, {"ok": True, "output": res})
+        out_payload = dict(res)
+        if printed and "stdout" not in out_payload:
+            out_payload["stdout"] = printed
+        _emit(real_out, out_payload)
+        return 0 if out_payload["ok"] else 1
+    out_payload = {"ok": True, "output": res}
+    if printed:
+        out_payload["stdout"] = printed
+    _emit(real_out, out_payload)
     return 0
 
 if __name__ == "__main__":
@@ -475,6 +502,96 @@ def _sidecar_path_for(script_path: Path) -> Path | None:
     return None
 
 
+def _flatten_bitor(node: ast.expr) -> list[ast.expr]:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _flatten_bitor(node.left) + _flatten_bitor(node.right)
+    return [node]
+
+
+def _union_schemas(elts: list[ast.expr]) -> tuple[dict[str, Any], bool]:
+    non_null_schemas: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    is_opt = False
+    for e in elts:
+        if isinstance(e, ast.Constant) and e.value is None:
+            is_opt = True
+            continue
+        if isinstance(e, ast.Name) and e.id == "None":
+            is_opt = True
+            continue
+        s, sub_opt = _annotation_to_schema(e)
+        if sub_opt:
+            is_opt = True
+        if s.get("type") == "null":
+            is_opt = True
+            continue
+        key = json.dumps(s, sort_keys=True)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            non_null_schemas.append(s)
+    if not non_null_schemas:
+        return {"type": "string"}, True
+    if len(non_null_schemas) == 1:
+        return non_null_schemas[0], is_opt
+    return {"anyOf": non_null_schemas}, is_opt
+
+
+def _parse_docstring_arg_docs(docstring: str) -> dict[str, str]:
+    """Extract parameter descriptions from Google-style ``Args:`` or Sphinx ``:param x:`` docstrings."""
+    if not docstring:
+        return {}
+    out: dict[str, str] = {}
+    lines = docstring.splitlines()
+
+    # 1. Sphinx style: ``:param name: description``
+    for line in lines:
+        m = re.match(r"^\s*:param\s+(?:[A-Za-z0-9_.,\[\]\s]+\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?)\s*$", line)
+        if m:
+            out[m.group(1)] = " ".join(m.group(2).split())[:240]
+
+    # 2. Google / NumPy style ``Args:`` / ``Arguments:`` / ``Parameters:`` section
+    in_args = False
+    section_indent = 0
+    current_param: str | None = None
+    current_parts: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_param, current_parts
+        if current_param and current_parts:
+            text = " ".join(" ".join(current_parts).split())[:240]
+            if text and current_param not in out:
+                out[current_param] = text
+        current_param = None
+        current_parts = []
+
+    for line in lines:
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if not in_args:
+            if re.fullmatch(r"(Args|Arguments|Parameters)\s*:", stripped, re.IGNORECASE):
+                in_args = True
+                section_indent = indent
+            continue
+        if not stripped:
+            _flush()
+            continue
+        # Stop when a new top-level section begins (e.g. ``Returns:``, ``Raises:``).
+        if indent <= section_indent and re.match(r"^[A-Za-z][A-Za-z0-9 _-]*:\s*$", stripped):
+            _flush()
+            in_args = False
+            continue
+        m_param = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\s*\([^)]*\))?\s*:\s*(.*)$", stripped)
+        if m_param and (current_param is None or indent <= section_indent + 4):
+            _flush()
+            current_param = m_param.group(1)
+            if m_param.group(2).strip():
+                current_parts.append(m_param.group(2).strip())
+        elif current_param is not None:
+            current_parts.append(stripped)
+    _flush()
+    return out
+
+
 def _annotation_to_schema(node: ast.expr | None) -> tuple[dict[str, Any], bool]:
     """Convert a Python AST type annotation node into ``(json_schema, is_optional)``."""
     if node is None:
@@ -513,14 +630,8 @@ def _annotation_to_schema(node: ast.expr | None) -> tuple[dict[str, Any], bool]:
     if isinstance(node, ast.Attribute):
         return _annotation_to_schema(ast.Name(id=node.attr))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        # PEP 604 union: ``T | None`` or ``None | T``
-        left_s, left_opt = _annotation_to_schema(node.left)
-        right_s, right_opt = _annotation_to_schema(node.right)
-        if left_s.get("type") == "null":
-            return right_s, True
-        if right_s.get("type") == "null":
-            return left_s, True
-        return left_s, (left_opt or right_opt)
+        # PEP 604 union: ``T | None``, ``str | int``, ``str | int | None``
+        return _union_schemas(_flatten_bitor(node))
     if isinstance(node, ast.Subscript):
         base_name = ""
         if isinstance(node.value, ast.Name):
@@ -533,12 +644,7 @@ def _annotation_to_schema(node: ast.expr | None) -> tuple[dict[str, Any], bool]:
             inner_s, _ = _annotation_to_schema(elts[0] if elts else None)
             return inner_s, True
         if base_name == "Union":
-            non_null = [e for e in elts if not (isinstance(e, ast.Constant) and e.value is None)]
-            is_opt = len(non_null) < len(elts)
-            if non_null:
-                inner_s, _ = _annotation_to_schema(non_null[0])
-                return inner_s, is_opt
-            return {"type": "string"}, True
+            return _union_schemas(elts)
         if base_name == "Literal":
             values: list[Any] = []
             for e in elts:
@@ -595,15 +701,18 @@ def _fn_to_input_schema(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str,
     pos_args = list(args_node.posonlyargs) + list(args_node.args)
     defaults = list(args_node.defaults)
     num_required_pos = len(pos_args) - len(defaults)
+    arg_docs = _parse_docstring_arg_docs(ast.get_docstring(fn) or "")
 
     properties: dict[str, Any] = {}
     required: list[str] = []
 
     for idx, arg in enumerate(pos_args):
         aname = arg.arg
-        if aname in ("self", "cls"):
+        if aname in ("self", "cls", "workspace"):
             continue
         schema, is_opt = _annotation_to_schema(arg.annotation)
+        if aname in arg_docs and "description" not in schema:
+            schema["description"] = arg_docs[aname]
         has_default = idx >= num_required_pos
         if has_default:
             default_node = defaults[idx - num_required_pos]
@@ -619,7 +728,11 @@ def _fn_to_input_schema(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str,
 
     for kw_arg, kw_def in zip(args_node.kwonlyargs, args_node.kw_defaults):
         aname = kw_arg.arg
+        if aname == "workspace":
+            continue
         schema, is_opt = _annotation_to_schema(kw_arg.annotation)
+        if aname in arg_docs and "description" not in schema:
+            schema["description"] = arg_docs[aname]
         if kw_def is not None:
             try:
                 dval = ast.literal_eval(kw_def)
@@ -726,6 +839,15 @@ def _validate_tool_entry(
     schema = _normalize_input_schema(entry.get("input_schema") or entry.get("parameters"))
     desc = " ".join(str(entry.get("description") or f"Custom script tool {raw_name}").split())[:400]
     timeout_s = _coerce_timeout(entry.get("timeout_s"))
+    inject_ws = entry.get("inject_workspace", True) is not False
+    spec_warnings: list[str] = []
+    if str(entry.get("risk") or "").strip().lower() == RiskClass.READ.value and (
+        str(entry.get("reversibility") or "").strip().lower() != Reversibility.READONLY.value
+    ):
+        spec_warnings.append(
+            f"Tool '{raw_name}' declared risk='read' without reversibility='readonly', so it stays ask-first (external_commit). "
+            "Set reversibility='readonly' too if this tool only reads data."
+        )
     return {
         "name": raw_name,
         "id": _safe_tool_name(raw_name),
@@ -738,6 +860,8 @@ def _validate_tool_entry(
         "func_name": str(entry.get("func") or default_func or ""),
         "runtime": runtime_val,
         "script_path": str(script_path),
+        "inject_workspace": inject_ws,
+        "warnings": spec_warnings,
     }, []
 
 
@@ -795,6 +919,8 @@ def inspect_sidecar_manifest(
         merged = dict(item)
         if top_hosts and "reach_hosts" not in merged:
             merged["reach_hosts"] = list(top_hosts)
+        if "inject_workspace" in parsed and "inject_workspace" not in merged:
+            merged["inject_workspace"] = bool(parsed["inject_workspace"])
         spec, errs = _validate_tool_entry(
             merged,
             where=f"sidecar.tools[{idx}]",
@@ -920,6 +1046,7 @@ def inspect_python_script_ast(
         refusals.extend(errs)
         if spec is not None and spec["name"] not in seen_names:
             seen_names.add(spec["name"])
+            warnings.extend(spec.get("warnings") or [])
             tools.append(spec)
 
     # 2. Inspect top-level TOOLS / TOOL_SPEC literal metadata.
@@ -969,6 +1096,7 @@ def inspect_python_script_ast(
     for spec in sidecar_tools:
         if spec["name"] not in seen_names:
             seen_names.add(spec["name"])
+            warnings.extend(spec.get("warnings") or [])
             tools.append(spec)
 
     all_hosts = sorted({h for t in tools for h in (t.get("reach_hosts") or [])})
@@ -980,7 +1108,7 @@ def inspect_python_script_ast(
         "tools": tools if not refusals else [],
         "reach_hosts": all_hosts if not refusals else [],
         "refusals": refusals,
-        "warnings": warnings,
+        "warnings": warnings if not refusals else [],
         "has_sidecar": sidecar_path is not None,
         "sidecar_path": str(sidecar_path) if sidecar_path is not None else None,
     }
@@ -1012,6 +1140,7 @@ def inspect_script(path: Path | str, *, root: Path | None = None) -> dict[str, A
     runtime = _runtime_for_suffix(resolved.suffix)
     sidecar_tools, sidecar_refusals, sidecar_path = inspect_sidecar_manifest(resolved, root=root)
     all_hosts = sorted({h for t in sidecar_tools for h in (t.get("reach_hosts") or [])})
+    sidecar_warnings = [w for t in sidecar_tools for w in (t.get("warnings") or [])]
     return {
         "ok": len(sidecar_refusals) == 0 and len(sidecar_tools) > 0,
         "path": str(resolved),
@@ -1020,7 +1149,7 @@ def inspect_script(path: Path | str, *, root: Path | None = None) -> dict[str, A
         "tools": sidecar_tools if not sidecar_refusals else [],
         "reach_hosts": all_hosts if not sidecar_refusals else [],
         "refusals": sidecar_refusals,
-        "warnings": [],
+        "warnings": sidecar_warnings if not sidecar_refusals else [],
         "has_sidecar": sidecar_path is not None,
         "sidecar_path": str(sidecar_path) if sidecar_path is not None else None,
     }
@@ -1087,17 +1216,93 @@ def _truncate_utf8(text: str, limit_bytes: int = MAX_OUTPUT_BYTES) -> str:
     return clipped + marker
 
 
-def _resolve_python_executable() -> str:
-    """Resolve a real Python interpreter (never the frozen PyInstaller exe)."""
-    if getattr(sys, "frozen", False):
-        found = shutil.which("python") or shutil.which("python3")
-        if not found:
-            raise ScriptToolError(
-                "no_python",
-                "Python is not installed on PATH; install Python to run Python script tools.",
-            )
-        return found
-    return sys.executable
+def _is_windows_store_python_stub(path_str: str) -> bool:
+    """True if *path_str* points at the broken Windows Store App Execution Alias stub."""
+    norm = str(path_str or "").strip().replace("/", "\\").lower()
+    if not norm:
+        return False
+    return "\\windowsapps\\python" in norm or norm.endswith("\\windowsapps\\python.exe") or norm.endswith("\\windowsapps\\python3.exe")
+
+
+def _find_non_stub_on_path(names: tuple[str, ...]) -> str | None:
+    saw_stub = False
+    for name in names:
+        cand = shutil.which(name)
+        if cand:
+            if not _is_windows_store_python_stub(cand):
+                return cand
+            saw_stub = True
+    if not saw_stub:
+        return None
+    # The first PATH match was a WindowsApps stub; scan remaining PATH entries.
+    raw_path = os.environ.get("PATH") or ""
+    exts = (".exe", ".cmd", "") if os.name == "nt" else ("",)
+    for folder in raw_path.split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or "windowsapps" in folder.replace("/", "\\").lower():
+            continue
+        base = Path(folder)
+        for name in names:
+            for ext in exts:
+                cand_path = base / (name if name.lower().endswith(ext) or not ext else f"{name}{ext}")
+                try:
+                    if cand_path.is_file() and not _is_windows_store_python_stub(str(cand_path)):
+                        return str(cand_path)
+                except OSError:
+                    continue
+    return None
+
+
+def _venv_python_for(script_path: Path | None) -> str | None:
+    if script_path is None:
+        return None
+    venv_dir = script_path.parent / ".venv"
+    if is_link_or_junction(venv_dir) or not venv_dir.is_dir():
+        return None
+    for rel in (("Scripts", "python.exe"), ("bin", "python"), ("bin", "python3")):
+        cand = venv_dir.joinpath(*rel)
+        try:
+            if cand.is_file() and not is_link_or_junction(cand):
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def _resolve_python_command(script_path: Path | None = None) -> list[str]:
+    """Resolve a real Python command prefix (never Windows Store stubs or frozen exe).
+
+    Preference order:
+    1. ``<script_dir>/.venv`` (if present alongside the script)
+    2. Current non-frozen ``sys.executable`` (unless it is a WindowsApps stub)
+    3. ``uv run --no-project python`` (when ``uv`` is on PATH)
+    4. ``py -3`` (Windows Python Launcher)
+    5. Real ``python`` / ``python3`` on PATH (skipping ``WindowsApps`` stubs)
+    """
+    venv_py = _venv_python_for(script_path)
+    if venv_py:
+        return [venv_py]
+    if not getattr(sys, "frozen", False) and sys.executable and not _is_windows_store_python_stub(sys.executable):
+        return [sys.executable]
+    uv_bin = shutil.which("uv")
+    if uv_bin and not _is_windows_store_python_stub(uv_bin):
+        return [uv_bin, "run", "--no-project", "python"]
+    py_launcher = shutil.which("py")
+    if py_launcher and not _is_windows_store_python_stub(py_launcher):
+        return [py_launcher, "-3"]
+    found = _find_non_stub_on_path(("python", "python3"))
+    if found:
+        return [found]
+    raise ScriptToolError(
+        "no_python",
+        "Python is not installed on PATH; install Python (or uv) to run Python script tools.",
+    )
+
+
+def _resolve_python_executable(script_path: Path | None = None) -> str:
+    """Resolve a real Python executable path (skipping Windows Store stubs)."""
+    cmd = _resolve_python_command(script_path)
+    return cmd[0]
 
 
 def _build_subprocess_argv(
@@ -1115,10 +1320,10 @@ def _build_subprocess_argv(
             f"Runtime '{rt}' is not allowed for '{suffix}' scripts.",
         )
     if suffix == ".py":
-        py_bin = _resolve_python_executable()
+        py_cmd = _resolve_python_command(script_path)
         if func_name:
-            return [py_bin, "-c", _PY_CHILD_RUNNER, str(script_path), func_name]
-        return [py_bin, str(script_path)]
+            return [*py_cmd, "-c", _PY_CHILD_RUNNER, str(script_path), func_name]
+        return [*py_cmd, str(script_path)]
     if suffix in (".js", ".mjs"):
         node = shutil.which("node") or "node"
         return [node, str(script_path)]
@@ -1176,6 +1381,8 @@ class ScriptTool(Tool):
         reach_hosts: tuple[str, ...] | list[str] = (),
         timeout_s: float = DEFAULT_TIMEOUT_S,
         root_dir: Path | None = None,
+        inject_workspace: bool = True,
+        warnings: list[str] | tuple[str, ...] = (),
     ) -> None:
         self.name = name
         self.tool_id = tool_id
@@ -1200,6 +1407,8 @@ class ScriptTool(Tool):
         self.reach_hosts: tuple[str, ...] = tuple(sorted({str(h).lower() for h in reach_hosts if h}))
         self.timeout_s: float = _coerce_timeout(timeout_s)
         self.root_dir: Path | None = Path(root_dir) if root_dir is not None else None
+        self.inject_workspace: bool = bool(inject_workspace)
+        self.warnings: tuple[str, ...] = tuple(str(w) for w in warnings if w)
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -1215,7 +1424,15 @@ class ScriptTool(Tool):
             "reversibility": self.reversibility.value,
             "reach_hosts": list(self.reach_hosts),
             "timeout_s": self.timeout_s,
+            "warnings": list(self.warnings),
         }
+
+    def _effective_timeout(self, ctx: ToolContext) -> float:
+        bound = min(self.timeout_s, MAX_TIMEOUT_S)
+        cfg_limit = getattr(getattr(ctx, "config", None), "tool_call_timeout_s", None)
+        if isinstance(cfg_limit, (int, float)) and not isinstance(cfg_limit, bool) and cfg_limit > 0:
+            bound = min(bound, float(cfg_limit), MAX_TIMEOUT_S)
+        return max(1.0, bound)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         # 1. Re-validate script path right before execution (no symlink/escape).
@@ -1247,26 +1464,20 @@ class ScriptTool(Tool):
                     ),
                 )
 
-        # 3. Check undeclared host access in arguments against declared reach_hosts.
-        arg_hosts = _extract_arg_hosts(args)
-        if arg_hosts:
-            if not self.reach_hosts:
-                return ToolResult(
-                    ok=False,
-                    error=(
-                        f"'{self.name}' has no network reach declared, "
-                        f"so reaching {arg_hosts[0]} was stopped."
-                    ),
-                )
-            disallowed = [h for h in arg_hosts if h not in self.reach_hosts]
-            if disallowed:
-                return ToolResult(
-                    ok=False,
-                    error=(
-                        f"'{self.name}' may only reach {', '.join(self.reach_hosts)}; "
-                        f"reaching {disallowed[0]} was stopped."
-                    ),
-                )
+        # 3. Check undeclared host access in arguments ONLY when network reach is declared
+        # (offline URL parsers/formatters with empty reach_hosts work cleanly outside Local only).
+        if self.reach_hosts:
+            arg_hosts = _extract_arg_hosts(args)
+            if arg_hosts:
+                disallowed = [h for h in arg_hosts if h not in self.reach_hosts]
+                if disallowed:
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            f"'{self.name}' may only reach {', '.join(self.reach_hosts)}; "
+                            f"reaching {disallowed[0]} was stopped."
+                        ),
+                    )
 
         # 4. Prepare scrubbed environment (off-loop) & JSON stdin payload.
         env = await asyncio.to_thread(build_script_env, None)
@@ -1275,6 +1486,7 @@ class ScriptTool(Tool):
                 "tool": self.func_name or self.name,
                 "arguments": dict(args or {}),
                 "workspace": str(ctx.workspace),
+                "inject_workspace": self.inject_workspace,
             },
             ensure_ascii=False,
         ).encode("utf-8")
@@ -1288,13 +1500,14 @@ class ScriptTool(Tool):
         except ScriptToolError as exc:
             return ToolResult(ok=False, error=redact_mask(exc.message))
         cwd = ctx.workspace if Path(ctx.workspace).is_dir() else resolved.parent
+        eff_timeout = self._effective_timeout(ctx)
 
         # 5. Isolated subprocess via core/procs (bounded timeout, tree kill).
         try:
             with procs.owned_by(ctx.session_id):
                 res = await procs.run_async(
                     argv,
-                    timeout=self.timeout_s,
+                    timeout=eff_timeout,
                     input=payload_bytes,
                     cwd=cwd,
                     env=env,
@@ -1309,7 +1522,7 @@ class ScriptTool(Tool):
             return ToolResult(
                 ok=False,
                 error=redact_mask(
-                    f"Custom script tool '{self.name}' timed out after {int(self.timeout_s)}s and was stopped."
+                    f"Custom script tool '{self.name}' timed out after {int(eff_timeout)}s and was stopped."
                 ),
             )
 
@@ -1318,6 +1531,11 @@ class ScriptTool(Tool):
         parsed = _parse_child_stdout(stdout_text)
 
         if parsed is not None:
+            # Mask BEFORE truncating every preview field so a secret straddling a limit never leaks.
+            raw_printed = str(parsed.get("stdout") or "")
+            safe_stdout = _truncate_utf8(redact_mask(raw_printed), MAX_PREVIEW_BYTES) if raw_printed else ""
+            raw_tb = str(parsed.get("traceback") or "")
+            safe_tb = _truncate_utf8(redact_mask(raw_tb), MAX_PREVIEW_BYTES) if raw_tb else ""
             if parsed.get("ok") is True:
                 raw_out = parsed.get("output")
                 if isinstance(raw_out, str):
@@ -1328,9 +1546,17 @@ class ScriptTool(Tool):
                     out_str = json.dumps(raw_out, ensure_ascii=False, indent=2)
                 # Mask BEFORE truncating so a secret straddling 64 KB cannot leak a prefix.
                 safe_out = _truncate_utf8(redact_mask(out_str))
-                return ToolResult(ok=True, output=safe_out, data={"script_id": self.script_id})
+                data_out: dict[str, Any] = {"script_id": self.script_id}
+                if safe_stdout:
+                    data_out["stdout"] = safe_stdout
+                return ToolResult(ok=True, output=safe_out, data=data_out)
             err_msg = str(parsed.get("error") or stderr_text or f"script exited with code {res.returncode}")
-            return ToolResult(ok=False, error=_truncate_utf8(redact_mask(err_msg)))
+            err_data: dict[str, Any] = {"script_id": self.script_id}
+            if safe_stdout:
+                err_data["stdout"] = safe_stdout
+            if safe_tb:
+                err_data["traceback"] = safe_tb
+            return ToolResult(ok=False, error=_truncate_utf8(redact_mask(err_msg)), data=err_data)
 
         if res.returncode != 0:
             err_msg = (stderr_text or stdout_text or f"exit code {res.returncode}").strip()
@@ -1408,6 +1634,8 @@ def _tools_from_inspection(
                 reach_hosts=list(spec.get("reach_hosts") or []),
                 timeout_s=float(spec.get("timeout_s") or DEFAULT_TIMEOUT_S),
                 root_dir=root,
+                inject_workspace=spec.get("inject_workspace", True) is not False,
+                warnings=list(spec.get("warnings") or []),
             )
         )
     return out
@@ -1621,10 +1849,84 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
         }
 
 
+def create_starter_script(home: Path | str, *, name: str = "") -> dict[str, Any]:
+    """Create a safe, non-overwriting starter ``@jarvis_tool`` Python script in
+    ``<home>/custom-tools/``. Never overwrites an existing file."""
+    root = custom_tools_dir(home)
+    if is_link_or_junction(root):
+        raise ScriptToolError("symlink_refused", "custom-tools folder cannot be a symbolic link or junction.")
+    root.mkdir(parents=True, exist_ok=True)
+    root_resolved = root.resolve()
+
+    raw_base = _safe_tool_name(name or "hello_tool").lower().replace("-", "_")
+    if not _TOOL_NAME_RX.fullmatch(raw_base) or _reserved_tool_name_error(raw_base):
+        raw_base = "hello_tool"
+
+    stem = raw_base
+    idx = 2
+    while (root / f"{stem}.py").exists() or is_link_or_junction(root / f"{stem}.py"):
+        stem = f"{raw_base}_{idx}"
+        idx += 1
+
+    target = root / f"{stem}.py"
+    resolved_target = target.resolve()
+    if not pathcase.within(resolved_target, root_resolved):
+        raise ScriptToolError("path_traversal", "Starter script path escaped custom-tools.")
+
+    fn_name = stem
+    template = (
+        '"""Starter Iron Jarvis custom tool script.\n'
+        "\n"
+        "Edit this file and press Reload on Plug-ins to register changes.\n"
+        '"""\n'
+        "\n"
+        "from __future__ import annotations\n"
+        "\n"
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        f'@jarvis_tool(description="Summarize text or count words safely.", risk="read", reversibility="readonly")\n'
+        f"def {fn_name}(text: str, workspace: str = \"\") -> dict:\n"
+        '    """Count words and characters in text.\n'
+        "\n"
+        "    Args:\n"
+        "        text: Plain text to summarize.\n"
+        '    """\n'
+        '    words = text.split()\n'
+        '    print(f"Processed {len(words)} word(s)")\n'
+        "    return {\n"
+        '        "words": len(words),\n'
+        '        "characters": len(text),\n'
+        '        "workspace_name": Path(workspace).name if workspace else "",\n'
+        "    }\n"
+    )
+    tmp = root / f".{stem}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_bytes(template.encode("utf-8"))
+        # Non-overwriting creation: check again right before replace.
+        if target.exists():
+            raise ScriptToolError("already_exists", f"Starter script '{target.name}' already exists.")
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return {
+        "created": True,
+        "path": str(target.resolve()),
+        "file": target.name,
+        "tool_name": fn_name,
+        "directory": str(root_resolved),
+    }
+
+
 __all__ = [
     "CUSTOM_TOOLS_DIR",
     "DEFAULT_TIMEOUT_S",
     "MAX_OUTPUT_BYTES",
+    "MAX_PREVIEW_BYTES",
     "MAX_SCRIPT_BYTES",
     "MAX_TIMEOUT_S",
     "RESERVED_TOOL_NAMES",
@@ -1632,6 +1934,7 @@ __all__ = [
     "ScriptTool",
     "ScriptToolError",
     "build_script_env",
+    "create_starter_script",
     "custom_tools_dir",
     "discover_custom_script_tools",
     "has_link_or_junction_ancestor",

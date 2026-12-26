@@ -230,6 +230,24 @@ def inspect_openapi_spec(raw: bytes, source_label: str) -> dict[str, Any]:
         "logins": "vault",
         "units": [{"kind": "web_service", "name": kit_id, "path": f"services/{kit_id}.json"}],
     }
+    base_url = ""
+    if servers and isinstance(servers[0], dict) and servers[0].get("url"):
+        base_url = str(servers[0].get("url") or "").strip()
+    elif isinstance(doc.get("host"), str) and doc["host"].strip():
+        schemes = doc.get("schemes") if isinstance(doc.get("schemes"), list) else []
+        scheme = "https"
+        if schemes:
+            lowered = [str(s).strip().lower() for s in schemes if isinstance(s, str)]
+            if "https" in lowered:
+                scheme = "https"
+            elif "http" in lowered:
+                scheme = "http"
+        base_path = str(doc.get("basePath") or "").strip()
+        if base_path and not base_path.startswith("/"):
+            base_path = "/" + base_path
+        base_path = base_path.rstrip("/")
+        base_url = f"{scheme}://{doc['host'].strip()}{base_path}"
+
     return {
         "target": source_label,
         "detected_kind": "openapi_app",
@@ -254,7 +272,7 @@ def inspect_openapi_spec(raw: bytes, source_label: str) -> dict[str, Any]:
             "use_finder": use_finder,
             "proposed_reads": proposed_reads,
             "held_writes_sample": write_ops[:8],
-            "base_url": str(servers[0].get("url") or "") if servers and isinstance(servers[0], dict) else "",
+            "base_url": base_url,
         },
         "manifest": manifest,
         "fingerprint": fingerprint,
@@ -408,6 +426,20 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
                 return inspect_openapi_spec(raw, str(path))
             if "contract" in parsed and "units" in parsed:
                 refusals = validate_manifest(parsed)
+                units_list = list(parsed.get("units") or [])
+                source_obj = parsed.get("source") if isinstance(parsed.get("source"), dict) else {}
+                gives_parts: list[str] = []
+                if units_list:
+                    by_kind: dict[str, int] = {}
+                    for u in units_list:
+                        if isinstance(u, dict) and u.get("kind"):
+                            k = str(u["kind"])
+                            by_kind[k] = by_kind.get(k, 0) + 1
+                    gives_parts = [f"{len(units_list)} declared parts"] + [
+                        f"{cnt} {k.replace('_', ' ')}(s)" for k, cnt in by_kind.items()
+                    ]
+                else:
+                    gives_parts = ["0 declared parts"]
                 return {
                     "target": str(path),
                     "detected_kind": "kit_manifest",
@@ -415,7 +447,7 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
                     "id": str(parsed.get("id") or _safe_id(path.stem)),
                     "name": _clean_text(str(parsed.get("name") or path.stem), 80),
                     "what_it_is": _clean_text(str(parsed.get("description") or "Plug-in bundle manifest"), 240),
-                    "gives": [f"{len(parsed.get('units') or [])} declared parts"],
+                    "gives": gives_parts,
                     "needs": [],
                     "installs_packages": int((parsed.get("installs") or {}).get("packages") or 0),
                     "reach": {
@@ -425,6 +457,9 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
                     "logins": str(parsed.get("logins") or "none"),
                     "warnings": [f"Manifest refused: {r.code} at {r.where}" for r in refusals],
                     "refusal_reason": "" if not refusals else f"Manifest check failed: {refusals[0].code}",
+                    "bundle_root": str(path.parent),
+                    "source_kind": str(source_obj.get("kind") or ""),
+                    "units": units_list,
                     "manifest": parsed if not refusals else None,
                 }
             if "steps" in parsed and isinstance(parsed.get("steps"), list):

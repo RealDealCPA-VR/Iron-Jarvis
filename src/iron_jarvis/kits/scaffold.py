@@ -233,12 +233,14 @@ def _detect_mcp(root: Path, files: list[Path]) -> tuple[list[dict[str, Any]], li
                             continue
                         cmd = str(scfg.get("command") or "").strip()
                         args = [str(a) for a in (scfg.get("args") or []) if isinstance(a, (str, int, float))]
+                        raw_url = str(scfg.get("url") or "").strip()
                         mcp_entries.append(
                             {
                                 "name": _clean_text(str(sname), 80),
-                                "transport": "http" if scfg.get("url") else "stdio",
+                                "transport": "http" if raw_url else "stdio",
                                 "command": cmd,
                                 "args": args,
+                                "url": raw_url if raw_url.startswith(("http://", "https://")) else "",
                                 "source_file": str(cfg_path),
                             }
                         )
@@ -439,7 +441,26 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
     used_paths: set[str] = set()
     units_capped = False
 
-    def _add_unit(kind: str, unit_name: str, folder_prefix: str, ext: str, source_file: str) -> None:
+    def _rel_source(source_file: str) -> str:
+        try:
+            src_p = Path(source_file).resolve()
+            if src_p == root:
+                return "."
+            if pathcase.within(src_p, root):
+                return src_p.relative_to(root).as_posix()
+        except (OSError, ValueError):
+            pass
+        return ""
+
+    def _add_unit(
+        kind: str,
+        unit_name: str,
+        folder_prefix: str,
+        ext: str,
+        source_file: str,
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         nonlocal units_capped
         if len(units) >= UNITS_MAX:
             units_capped = True
@@ -451,7 +472,19 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
             candidate = f"{folder_prefix}/{seg}-{idx}{ext}"
             idx += 1
         used_paths.add(candidate.lower())
-        units.append({"kind": kind, "name": _clean_text(unit_name, 80) or seg, "path": candidate})
+        unit_obj: dict[str, Any] = {
+            "kind": kind,
+            "name": _clean_text(unit_name, 80) or seg,
+            "path": candidate,
+        }
+        rel_src = _rel_source(source_file)
+        if rel_src:
+            unit_obj["x-source"] = rel_src
+        if extra:
+            for ek, ev in extra.items():
+                if str(ek).startswith("x-") and ev is not None:
+                    unit_obj[str(ek)] = ev
+        units.append(unit_obj)
         unit_sources[candidate] = source_file
 
     for sk in skills_found:
@@ -462,7 +495,16 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
     for oa in openapi_found:
         _add_unit("web_service", oa["title"], "services", ".json", oa["file"])
     for mcp in mcp_found:
-        _add_unit("extension", mcp["name"], "extensions", ".json", mcp["source_file"])
+        mcp_extra: dict[str, Any] = {
+            "x-transport": str(mcp.get("transport") or "stdio"),
+        }
+        if mcp.get("command"):
+            mcp_extra["x-command"] = str(mcp["command"])
+        if mcp.get("args"):
+            mcp_extra["x-args"] = [str(a) for a in mcp["args"]]
+        if mcp.get("url"):
+            mcp_extra["x-url"] = str(mcp["url"])
+        _add_unit("extension", mcp["name"], "extensions", ".json", mcp["source_file"], extra=mcp_extra)
     for scr in screens_found[:10]:
         _add_unit("screen", scr["title"], "screens", ".html", scr["file"])
     if units_capped:
@@ -538,6 +580,7 @@ def scaffold_project_plugin(folder: Path | str, *, name: str = "") -> dict[str, 
             "skills": skills_found,
         },
         "unit_sources": unit_sources,
+        "units": list(units),
         "warnings": warnings,
         "manifest": manifest,
     }

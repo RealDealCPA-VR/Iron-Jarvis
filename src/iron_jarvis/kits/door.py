@@ -207,8 +207,59 @@ def add_from_target(
 
     src_path = Path(target).expanduser()
     bundle_root = src_path.parent if (kind == "kit_manifest" and src_path.is_file()) else src_path
+    bundle_root_resolved = bundle_root.resolve() if bundle_root.exists() else bundle_root
     scaffold_data = report.get("scaffold") if isinstance(report.get("scaffold"), dict) else {}
     unit_sources: dict[str, str] = dict(scaffold_data.get("unit_sources") or {})
+    lazy_scaffold_cache: dict[str, Any] = {}
+
+    def _lazy_scaffold() -> dict[str, Any]:
+        """Recover source mappings for local folder manifests written without x-source."""
+        if "loaded" not in lazy_scaffold_cache:
+            source_obj = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+            if kind == "kit_manifest" and source_obj.get("kind") == "folder" and bundle_root.is_dir():
+                try:
+                    from .scaffold import scaffold_project_plugin
+
+                    lazy_scaffold_cache["data"] = scaffold_project_plugin(bundle_root)
+                except Exception:  # noqa: BLE001
+                    lazy_scaffold_cache["data"] = {}
+            else:
+                lazy_scaffold_cache["data"] = {}
+            lazy_scaffold_cache["loaded"] = True
+        return lazy_scaffold_cache["data"]
+
+    def _safe_x_source(unit_obj: dict[str, Any]) -> Path | None:
+        """Resolve a project-relative ``x-source`` path strictly inside ``bundle_root``."""
+        raw_x = unit_obj.get("x-source")
+        if not isinstance(raw_x, str) or not raw_x.strip():
+            return None
+        from ..core import pathcase
+        from .script_tools import has_link_or_junction_ancestor, is_unsafe_path_spelling
+
+        x_clean = raw_x.strip()
+        if x_clean == ".":
+            return bundle_root_resolved
+        if x_clean.startswith(("/", "\\")) or ":" in x_clean or ".." in x_clean.replace("\\", "/").split("/"):
+            raise KitLifecycleError("path_traversal", f"Unit x-source '{x_clean}' must be a safe project-relative path.")
+        why = is_unsafe_path_spelling(x_clean)
+        if why:
+            raise KitLifecycleError("path_traversal", why)
+        cand = bundle_root / Path(*x_clean.replace("\\", "/").split("/"))
+        if has_link_or_junction_ancestor(cand, stop_at=bundle_root):
+            raise KitLifecycleError("symlink_refused", f"Unit source '{x_clean}' cannot traverse a symbolic link or junction.")
+        resolved = cand.resolve()
+        if not pathcase.within(resolved, bundle_root_resolved):
+            raise KitLifecycleError("path_traversal", f"Unit x-source '{x_clean}' escapes the project folder.")
+        return resolved
+
+    def _fallback_unit_source(rel_path: str) -> Path | None:
+        if rel_path in unit_sources:
+            return Path(unit_sources[rel_path])
+        scaf_sources = (_lazy_scaffold().get("unit_sources") or {})
+        if rel_path in scaf_sources:
+            return Path(scaf_sources[rel_path])
+        return None
+
     unit_files: dict[str, bytes] = {}
     side_effects: list[dict[str, Any]] = []
     custom_tool_effect_by_dir: dict[str, dict[str, Any]] = {}
@@ -219,10 +270,15 @@ def add_from_target(
             ukind = str(unit["kind"])
             rel = str(unit["path"])
             uname = str(unit.get("name") or report["name"])
+            x_src = _safe_x_source(unit) if isinstance(unit, dict) else None
 
             if ukind == "screen":
-                if kind == "kit_manifest":
-                    scr_src = bundle_root / Path(*rel.split("/"))
+                if x_src is not None and x_src.is_file():
+                    scr_src = x_src
+                elif kind == "kit_manifest":
+                    direct = bundle_root / Path(*rel.split("/"))
+                    fb = _fallback_unit_source(rel)
+                    scr_src = direct if direct.is_file() else (fb if fb is not None else direct)
                 elif kind == "project_plugin" and rel in unit_sources:
                     scr_src = Path(unit_sources[rel])
                 else:
@@ -243,8 +299,22 @@ def add_from_target(
 
                 if kind == "script_tool":
                     script_src_raw = str(src_path)
+                elif x_src is not None and x_src.is_file():
+                    script_src_raw = str(x_src)
                 elif kind == "project_plugin" and rel in unit_sources:
                     script_src_raw = str(unit_sources[rel])
+                elif kind == "kit_manifest":
+                    fb = _fallback_unit_source(rel)
+                    direct = bundle_root / Path(*rel.split("/"))
+                    if fb is not None and fb.is_file():
+                        script_src_raw = str(fb)
+                    elif direct.is_file() and direct.suffix.lower() != ".json":
+                        script_src_raw = str(direct)
+                    else:
+                        raise KitLifecycleError(
+                            "missing_file",
+                            f"Script source for tool '{uname}' was not found.",
+                        )
                 else:
                     raise KitLifecycleError(
                         "missing_file",
@@ -337,8 +407,12 @@ def add_from_target(
                         )
 
             elif ukind == "skill":
-                if kind == "kit_manifest":
-                    skill_src = bundle_root / Path(*rel.split("/")) / "SKILL.md"
+                if x_src is not None:
+                    skill_src = x_src if x_src.is_file() else (x_src / "SKILL.md")
+                elif kind == "kit_manifest":
+                    direct = bundle_root / Path(*rel.split("/")) / "SKILL.md"
+                    fb = _fallback_unit_source(rel)
+                    skill_src = direct if direct.is_file() else (fb if fb is not None else direct)
                 elif kind == "project_plugin" and rel in unit_sources:
                     skill_src = Path(unit_sources[rel])
                 else:
@@ -367,7 +441,10 @@ def add_from_target(
                 })
 
             elif ukind == "workflow":
-                wf_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+                if x_src is not None and x_src.is_file():
+                    wf_src = x_src
+                else:
+                    wf_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
                 if not wf_src.is_file():
                     raise KitLifecycleError("missing_file", f"Workflow file '{rel}' was not found.")
                 raw_wf = wf_src.read_bytes()
@@ -385,15 +462,45 @@ def add_from_target(
                     })
 
             elif ukind == "web_service":
-                openapi_meta = report.get("openapi") or {}
+                openapi_meta = dict(report.get("openapi") or {})
                 svc_name = report["name"]
-                if kind == "project_plugin" and rel in unit_sources:
-                    from .inspect import inspect_openapi_spec
-
+                oa_path: Path | None = None
+                if x_src is not None and x_src.is_file():
+                    oa_path = x_src
+                elif kind == "project_plugin" and rel in unit_sources:
                     oa_path = Path(unit_sources[rel])
-                    oa_report = inspect_openapi_spec(oa_path.read_bytes(), str(oa_path))
-                    openapi_meta = oa_report.get("openapi") or {}
-                    svc_name = oa_report.get("name") or uname
+                elif kind == "kit_manifest":
+                    direct = bundle_root / Path(*rel.split("/"))
+                    fb = _fallback_unit_source(rel)
+                    if direct.is_file():
+                        oa_path = direct
+                    elif fb is not None and fb.is_file():
+                        oa_path = fb
+                if oa_path is not None and oa_path.is_file():
+                    raw_svc = oa_path.read_bytes()
+                    parsed_svc: Any = None
+                    try:
+                        text_svc = raw_svc.decode("utf-8", errors="replace")
+                        parsed_svc = (
+                            json.loads(text_svc)
+                            if oa_path.suffix.lower() == ".json"
+                            else yaml.safe_load(text_svc)
+                        )
+                    except Exception:  # noqa: BLE001
+                        parsed_svc = None
+                    if isinstance(parsed_svc, dict) and (parsed_svc.get("openapi") or parsed_svc.get("swagger")):
+                        from .inspect import inspect_openapi_spec
+
+                        oa_report = inspect_openapi_spec(raw_svc, str(oa_path))
+                        openapi_meta = dict(oa_report.get("openapi") or {})
+                        svc_name = str(oa_report.get("name") or uname)
+                    elif isinstance(parsed_svc, dict):
+                        if isinstance(parsed_svc.get("openapi"), dict):
+                            openapi_meta = dict(parsed_svc["openapi"])
+                        if parsed_svc.get("base_url") and not openapi_meta.get("base_url"):
+                            openapi_meta["base_url"] = str(parsed_svc["base_url"])
+                        if parsed_svc.get("name"):
+                            svc_name = str(parsed_svc["name"])
                 base_url = str(openapi_meta.get("base_url") or "").strip()
                 if not base_url:
                     raise KitLifecycleError(
@@ -423,7 +530,8 @@ def add_from_target(
                 })
 
             elif ukind == "memory_base":
-                folder_abs = str(src_path.resolve())
+                folder_target = x_src if (x_src is not None and x_src.is_dir()) else bundle_root_resolved
+                folder_abs = str(folder_target.resolve())
                 meta = {"id": report["id"], "name": report["name"], "path": folder_abs}
                 unit_files[rel] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
                 if getattr(platform, "engine", None) is not None and getattr(platform, "ltm", None) is not None:
@@ -439,20 +547,60 @@ def add_from_target(
 
                 if kind == "kit_manifest":
                     ext_src = bundle_root / Path(*rel.split("/"))
-                    if not ext_src.is_file():
-                        raise KitLifecycleError("missing_file", f"Extension file '{rel}' was not found.")
-                    raw_ext = ext_src.read_bytes()
-                    unit_files[rel] = raw_ext
-                    ext_cfg = json.loads(raw_ext.decode("utf-8", errors="replace"))
-                    pack_name = str(ext_cfg.get("name") or uname)
-                    transport = str(ext_cfg.get("transport") or "stdio")
-                    body = _make_mcp_body(
-                        name=pack_name,
-                        transport=transport,
-                        url=str(ext_cfg.get("url") or ""),
-                        command=str(ext_cfg.get("command") or ""),
-                        args=[str(a) for a in (ext_cfg.get("args") or [])],
-                    )
+                    if ext_src.is_file():
+                        raw_ext = ext_src.read_bytes()
+                        unit_files[rel] = raw_ext
+                        ext_cfg = json.loads(raw_ext.decode("utf-8", errors="replace"))
+                        pack_name = str(ext_cfg.get("name") or uname)
+                        transport = str(ext_cfg.get("transport") or "stdio")
+                        body = _make_mcp_body(
+                            name=pack_name,
+                            transport=transport,
+                            url=str(ext_cfg.get("url") or ""),
+                            command=str(ext_cfg.get("command") or ""),
+                            args=[str(a) for a in (ext_cfg.get("args") or [])],
+                            cwd=str(ext_cfg.get("cwd") or ""),
+                        )
+                    else:
+                        # Local project folder manifest (written by scaffold with x-command/x-args or source.kind == "folder").
+                        x_cmd = str(unit.get("x-command") or "").strip() if isinstance(unit, dict) else ""
+                        x_args = [str(a) for a in (unit.get("x-args") or [])] if isinstance(unit, dict) else []
+                        x_url = str(unit.get("x-url") or "").strip() if isinstance(unit, dict) else ""
+                        x_transport = str(unit.get("x-transport") or ("http" if x_url else "stdio")).strip() if isinstance(unit, dict) else "stdio"
+                        if not x_cmd and not x_url:
+                            mcp_entries = list((_lazy_scaffold().get("detected") or {}).get("mcp") or [])
+                            match_mcp = next(
+                                (m for m in mcp_entries if str(m.get("name") or "") == uname),
+                                mcp_entries[0] if mcp_entries else None,
+                            )
+                            if isinstance(match_mcp, dict):
+                                x_cmd = str(match_mcp.get("command") or "").strip()
+                                x_args = [str(a) for a in (match_mcp.get("args") or [])]
+                                x_url = str(match_mcp.get("url") or "").strip()
+                                x_transport = str(match_mcp.get("transport") or ("http" if x_url else "stdio")).strip()
+                        if not x_cmd and not x_url:
+                            raise KitLifecycleError("missing_file", f"Extension file '{rel}' was not found.")
+                        from ..mcp.import_config import safe_name as _safe_pack_name
+
+                        pack_name = _safe_pack_name(uname) or str(report["id"])
+                        ext_meta = {
+                            "id": pack_name,
+                            "name": pack_name,
+                            "transport": x_transport,
+                            "command": x_cmd,
+                            "args": x_args,
+                            "url": x_url,
+                            "cwd": str(bundle_root_resolved),
+                        }
+                        unit_files[rel] = (json.dumps(ext_meta, indent=2) + "\n").encode("utf-8")
+                        body = _make_mcp_body(
+                            name=pack_name,
+                            transport=x_transport,
+                            url=x_url,
+                            command=x_cmd,
+                            args=x_args,
+                            cwd=ext_meta["cwd"],
+                        )
                     # Imported bundle extensions start switched off so the user can review/fill any keys first.
                     try:
                         add_pack(platform, body, enabled=False)
@@ -470,7 +618,9 @@ def add_from_target(
                             "no_start_command",
                             f"Could not work out how to start extension '{uname}'.",
                         )
-                    pack_name = str(match_mcp.get("name") or uname)
+                    from ..mcp.import_config import safe_name as _safe_pack_name
+
+                    pack_name = _safe_pack_name(str(match_mcp.get("name") or uname)) or str(report["id"])
                     ext_meta = {
                         "id": pack_name,
                         "name": pack_name,

@@ -55,12 +55,14 @@ from ...browser.panetokens import PaneTokenRefused, authorize_mcp
 from ...core.failures import plain_failure
 from ...core.logging import get_logger
 from ...mcpserver.external_tokens import (
+    ALLOWED_CAPABILITIES,
     ExternalTokenStore,
     PANE_PREFIX as EXT_PANE_PREFIX,
     create_external_token,
     external_token_id_of,
     list_external_tokens,
     revoke_external_token,
+    rotate_external_token,
 )
 from ...mcpserver.jsonrpc import (
     INTERNAL_ERROR,
@@ -149,6 +151,47 @@ class CreateExternalTokenBody(BaseModel):
     label: str
     capabilities: list[str] = Field(default_factory=list)
     local_only: bool = True
+    expires_in_days: int | None = None
+
+
+class RotateExternalTokenBody(BaseModel):
+    expires_in_days: int | None = None
+
+
+def _tokens_connection_meta(d, request: Request, home: Any) -> dict[str, Any]:
+    """Build non-secret connection metadata for external MCP API tokens."""
+    from ...mcpserver.apps import bridge_path, installed_bridge, launch_argv
+    from ...mcpserver.server import CAPABILITY_TOOLS
+
+    mcp_url = str(getattr(getattr(getattr(d, "platform", None), "terminals", None), "mcp_url", "") or "").strip()
+    if not mcp_url:
+        base = str(request.base_url).rstrip("/")
+        mcp_url = f"{base}/mcp" if base else "http://127.0.0.1:8787/mcp"
+
+    bridge_exe = installed_bridge(home)
+    bpath = str(bridge_exe or bridge_path(home))
+    cmd, args = launch_argv(mcp_url, home)
+
+    registry = getattr(getattr(d, "platform", None), "registry", None)
+    reg_names = list(registry.names()) if registry is not None else []
+    scope_tools: dict[str, list[str]] = {}
+    for cap in sorted(ALLOWED_CAPABILITIES):
+        fam = CAPABILITY_TOOLS.get(cap)
+        if fam is None:
+            scope_tools[cap] = []
+        elif fam.names:
+            scope_tools[cap] = sorted(fam.names)
+        else:
+            matched = sorted(n for n in reg_names if fam.admits(n))
+            scope_tools[cap] = matched or [f"{fam.prefix}*"]
+
+    return {
+        "endpoint_url": mcp_url,
+        "bridge_path": bpath,
+        "bridge_command": cmd,
+        "bridge_args": args,
+        "scope_tools": scope_tools,
+    }
 
 
 def _home_of(d) -> Any:
@@ -378,33 +421,72 @@ def register(app: FastAPI, d) -> None:
         return JSONResponse(content={"closed": closed}, media_type=JSON_CONTENT_TYPE)
 
     @app.get("/mcpserver/tokens")
-    async def mcpserver_tokens_list() -> dict[str, Any]:
+    async def mcpserver_tokens_list(request: Request) -> dict[str, Any]:
         """List active external API tokens (metadata only; never returns secrets or hashes)."""
         home = _home_of(d)
         if not home:
             raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
         tokens_list = await asyncio.to_thread(list_external_tokens, home)
-        return {"tokens": tokens_list}
+        meta = await asyncio.to_thread(_tokens_connection_meta, d, request, home)
+        return {"tokens": tokens_list, **meta}
 
     @app.post("/mcpserver/tokens")
-    async def mcpserver_tokens_create(body: CreateExternalTokenBody) -> dict[str, Any]:
+    async def mcpserver_tokens_create(body: CreateExternalTokenBody, request: Request) -> dict[str, Any]:
         """Mint one revocable localhost-only scoped external API token."""
         home = _home_of(d)
         if not home:
             raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
         try:
-            return await asyncio.to_thread(
+            created = await asyncio.to_thread(
                 create_external_token,
                 home,
                 label=body.label,
                 capabilities=body.capabilities,
                 local_only=body.local_only,
+                expires_in_days=body.expires_in_days,
             )
         except ValueError as exc:
             raise HTTPException(
                 status_code=400,
                 detail=plain_failure("That API token could not be created.", exc),
             )
+        meta = await asyncio.to_thread(_tokens_connection_meta, d, request, home)
+        return {**created, **meta}
+
+    @app.post("/mcpserver/tokens/{token_id}/rotate")
+    async def mcpserver_tokens_rotate(
+        token_id: str,
+        request: Request,
+        body: RotateExternalTokenBody | None = None,
+    ) -> dict[str, Any]:
+        """Atomically rotate an external API token's secret (returns new secret once)
+        and close active MCP sessions bound to the old secret."""
+        home = _home_of(d)
+        if not home:
+            raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
+        exp_days = body.expires_in_days if body is not None else None
+        try:
+            rotated = await asyncio.to_thread(
+                rotate_external_token,
+                home,
+                token_id,
+                expires_in_days=exp_days,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure("That API token could not be rotated.", exc),
+            )
+        if rotated is None:
+            raise HTTPException(status_code=404, detail="That API token was not found.")
+        sessions = _sessions(d)
+        if sessions is not None and hasattr(sessions, "revoke_pane"):
+            try:
+                sessions.revoke_pane(f"{EXT_PANE_PREFIX}{token_id}")
+            except Exception:  # noqa: BLE001
+                logger.debug("could not close sessions for rotated external token %s", token_id, exc_info=True)
+        meta = await asyncio.to_thread(_tokens_connection_meta, d, request, home)
+        return {**rotated, **meta}
 
     @app.delete("/mcpserver/tokens/{token_id}")
     async def mcpserver_tokens_revoke(token_id: str) -> dict[str, Any]:
