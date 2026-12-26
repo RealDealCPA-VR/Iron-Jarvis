@@ -48,14 +48,32 @@ class LocalServer:
     #: When set, a row of its model list must carry this ``owned_by`` before
     #: the server is called by this name (a shared port).
     owned_by: str = ""
+    #: Optional fallback URLs probed in order when ``base_url`` does not answer
+    #: (for example MLX / oMLX on ``:8000/v1`` or ``:8080/v1``).
+    alt_base_urls: tuple[str, ...] = ()
+    #: Optional accepted ``owned_by`` aliases (case-insensitive) when a local
+    #: server family reports more than one owner string (e.g. ``omlx``/``mlx``).
+    owned_by_any: tuple[str, ...] = ()
 
 
-#: The two servers (lib/localServerPresets.ts names the same addresses for the
-#: endpoint forms' chips; a test holds the two equal).
+#: Detected local OpenAI-compatible model servers (Stage 2 aligns
+#: ``dashboard/lib/onboarding.ts`` and ``dashboard/lib/localServerPresets.ts``).
 SERVERS: tuple[LocalServer, ...] = (
     LocalServer("lmstudio", "LM Studio", "LM Studio (on this PC)", "http://localhost:1234/v1"),
     LocalServer(
         "llamacpp", "llama.cpp", "llama.cpp (on this PC)", "http://localhost:8080/v1", owned_by="llamacpp"
+    ),
+    LocalServer(
+        "vllm", "vLLM", "vLLM (on this PC)", "http://localhost:8000/v1", owned_by="vllm"
+    ),
+    LocalServer(
+        "omlx",
+        "MLX / oMLX",
+        "MLX / oMLX (on this PC)",
+        "http://localhost:8000/v1",
+        owned_by="omlx",
+        alt_base_urls=("http://localhost:8080/v1",),
+        owned_by_any=("omlx", "mlx", "mlx-lm", "mlx_lm"),
     ),
 )
 KEYS: tuple[str, ...] = tuple(s.key for s in SERVERS)
@@ -81,6 +99,11 @@ class Seen:
 
     server: LocalServer
     models: tuple[str, ...] = field(default_factory=tuple)
+    base_url: str = ""
+
+    @property
+    def effective_base_url(self) -> str:
+        return self.base_url or self.server.base_url
 
     @property
     def answering(self) -> bool:
@@ -88,8 +111,8 @@ class Seen:
 
 
 _lock = threading.Lock()
-#: (monotonic time of the answer, key -> models) — None until first asked.
-_answer: tuple[float, dict[str, tuple[str, ...]]] | None = None
+#: (monotonic time of the answer, key -> models, key -> matched base_url) — None until first asked.
+_answer: tuple[float, dict[str, tuple[str, ...]], dict[str, str]] | None = None
 _refreshing = False
 
 
@@ -97,14 +120,22 @@ def server_for(key: str) -> LocalServer | None:
     return next((s for s in SERVERS if s.key == key), None)
 
 
-def _chat_models(body: Any, owned_by: str = "") -> tuple[str, ...]:
+def _chat_models(
+    body: Any,
+    owned_by: str = "",
+    owned_by_any: tuple[str, ...] = (),
+) -> tuple[str, ...]:
     """The chat model ids of an OpenAI-compatible model list (embedding /
-    reranker names dropped). With ``owned_by``, nothing unless a row says it."""
+    reranker names dropped). With ``owned_by`` / ``owned_by_any``, nothing
+    unless a row carries one of the expected owner tags."""
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list):
         return ()
-    if owned_by and not any(
-        isinstance(r, dict) and str(r.get("owned_by") or "").strip().lower() == owned_by
+    wanted_owners = {
+        o.strip().lower() for o in ((owned_by,) + tuple(owned_by_any or ())) if o and o.strip()
+    }
+    if wanted_owners and not any(
+        isinstance(r, dict) and str(r.get("owned_by") or "").strip().lower() in wanted_owners
         for r in rows
     ):
         return ()
@@ -120,33 +151,50 @@ def _chat_models(body: Any, owned_by: str = "") -> tuple[str, ...]:
     return tuple(out)
 
 
-def probe_one(server: LocalServer, *, timeout_s: float | None = None) -> tuple[str, ...]:
-    """The chat models ``server`` lists right now (``()`` when it does not
-    answer that way). One read-only GET, bounded by ``timeout_s`` — else
-    :data:`PROBE_TIMEOUT_S` read when it RUNS (a default bound at import
-    would ignore the module's own knob, which :func:`probe_now`'s join
-    honours); never raises."""
+def probe_one_detail(
+    server: LocalServer, *, timeout_s: float | None = None
+) -> tuple[tuple[str, ...], str]:
+    """Probe ``server`` across its primary ``base_url`` and any
+    ``alt_base_urls``, returning ``(models, matched_base_url)``. Never raises."""
     if PROBE_FORCED_OFF:
-        return ()
+        return (), server.base_url
     if timeout_s is None:
         timeout_s = PROBE_TIMEOUT_S
-    try:
-        from ..core import http as _http
+    urls = [server.base_url, *[u for u in server.alt_base_urls if u and u != server.base_url]]
+    from ..core import http as _http
 
-        with _http.client(timeout=timeout_s, follow_redirects=False, trust_env=False) as c:
-            r = c.get(f"{server.base_url.rstrip('/')}/models")
-            if r.status_code != 200:
-                return ()
-            return _chat_models(r.json(), server.owned_by)
-    except Exception:  # noqa: BLE001 — not running is the normal case
-        return ()
+    for base in urls:
+        try:
+            with _http.client(timeout=timeout_s, follow_redirects=False, trust_env=False) as c:
+                r = c.get(f"{base.rstrip('/')}/models")
+                if r.status_code != 200:
+                    continue
+                models = _chat_models(r.json(), server.owned_by, server.owned_by_any)
+                if models:
+                    return models, base
+        except Exception:  # noqa: BLE001 — not running is the normal case
+            continue
+    return (), server.base_url
 
 
-def record(found: dict[str, tuple[str, ...]]) -> None:
+def probe_one(server: LocalServer, *, timeout_s: float | None = None) -> tuple[str, ...]:
+    """The chat models ``server`` lists right now (``()`` when it does not
+    answer that way). One read-only GET per candidate URL, bounded by
+    ``timeout_s`` — else :data:`PROBE_TIMEOUT_S` read when it RUNS (a default
+    bound at import would ignore the module's own knob, which :func:`probe_now`'s
+    join honours); never raises."""
+    return probe_one_detail(server, timeout_s=timeout_s)[0]
+
+
+def record(
+    found: dict[str, tuple[str, ...]],
+    urls: dict[str, str] | None = None,
+) -> None:
     """Remember an answer someone just probed."""
     global _answer
     with _lock:
-        _answer = (time.monotonic(), {k: tuple(v) for k, v in found.items()})
+        url_map = dict(urls or {})
+        _answer = (time.monotonic(), {k: tuple(v) for k, v in found.items()}, url_map)
 
 
 def probe_now(keys: "tuple[str, ...] | None" = None) -> dict[str, Seen]:
@@ -154,22 +202,30 @@ def probe_now(keys: "tuple[str, ...] | None" = None) -> dict[str, Seen]:
     side by side), remember and return what each answered."""
     wanted = [s for s in SERVERS if keys is None or s.key in keys]
     found: dict[str, tuple[str, ...]] = {}
+    matched_urls: dict[str, str] = {}
     threads = []
 
     def _one(s: LocalServer) -> None:
-        found[s.key] = probe_one(s)
+        models, matched = probe_one_detail(s)
+        found[s.key] = models
+        matched_urls[s.key] = matched
 
     for s in wanted:
         t = threading.Thread(target=_one, args=(s,), name=f"local-server-{s.key}", daemon=True)
         t.start()
         threads.append(t)
     for t in threads:
-        t.join(PROBE_TIMEOUT_S + 2.0)
+        t.join(PROBE_TIMEOUT_S * 2 + 2.0)
     with _lock:
         merged = dict(_answer[1]) if _answer is not None else {}
+        merged_urls = dict(_answer[2]) if _answer is not None else {}
     merged.update({k: found.get(k, ()) for k in (s.key for s in wanted)})
-    record(merged)
-    return {s.key: Seen(s, merged.get(s.key, ())) for s in wanted}
+    merged_urls.update({s.key: matched_urls.get(s.key, s.base_url) for s in wanted})
+    record(merged, merged_urls)
+    return {
+        s.key: Seen(s, merged.get(s.key, ()), merged_urls.get(s.key, s.base_url))
+        for s in wanted
+    }
 
 
 def seen(*, spawn: Callable[[Callable[[], None]], None] | None = None) -> dict[str, Seen]:
@@ -202,7 +258,11 @@ def seen(*, spawn: Callable[[Callable[[], None]], None] | None = None) -> dict[s
         with _lock:
             answer = _answer
     models = answer[1] if answer is not None else {}
-    return {s.key: Seen(s, tuple(models.get(s.key, ()))) for s in SERVERS}
+    urls = answer[2] if answer is not None else {}
+    return {
+        s.key: Seen(s, tuple(models.get(s.key, ())), urls.get(s.key, s.base_url))
+        for s in SERVERS
+    }
 
 
 def _thread(fn: Callable[[], None]) -> None:
@@ -221,10 +281,31 @@ def forget() -> None:
 # What the surfaces read.
 # --------------------------------------------------------------------------- #
 def _norm(url: str) -> str:
-    return str(url or "").strip().rstrip("/").lower().replace("127.0.0.1", "localhost")
+    u = str(url or "").strip().rstrip("/").lower().replace("127.0.0.1", "localhost")
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)].rstrip("/")
+            break
+    return u
 
 
-def slot_state(cfg, server: LocalServer) -> str:
+def fleet_node_for(fleet: Any, base_url: str) -> Any:
+    """Return an existing top-level FleetNode matching *base_url*, or None."""
+    if fleet is None or not base_url:
+        return None
+    want = _norm(base_url)
+    try:
+        for node in fleet.nodes():
+            if getattr(node, "parent_id", None) or getattr(node, "source", "") == "peer":
+                continue
+            if _norm(getattr(node, "base_url", "")) == want:
+                return node
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def slot_state(cfg, server: LocalServer, *, base_url: str = "") -> str:
     """Where this server stands against the ONE "your own model server" slot
     (``custom_base_url``): ``"free"`` (nothing saved — one press saves it),
     ``"saved"`` (this server is what is saved) or ``"taken"`` (another address
@@ -232,25 +313,33 @@ def slot_state(cfg, server: LocalServer) -> str:
     saved = _norm(getattr(cfg, "custom_base_url", None) or "")
     if not saved:
         return "free"
-    return "saved" if saved == _norm(server.base_url) else "taken"
+    cand = _norm(base_url or server.base_url)
+    return "saved" if saved == cand else "taken"
 
 
-def rows(cfg) -> list[dict[str, Any]]:
+def rows(cfg, *, fleet: Any = None) -> list[dict[str, Any]]:
     """Every server for the Connections page: ``{key, name, label, base_url,
-    running, models (count), slot}`` — from the cached answer only."""
+    running, models (count), slot, fleet_node_id, can_add_as_fleet}`` — from
+    the cached answer only."""
     out: list[dict[str, Any]] = []
     for key, s in seen().items():
-        out.append(
-            {
-                "key": key,
-                "name": s.server.name,
-                "label": s.server.label,
-                "base_url": s.server.base_url,
-                "running": s.answering,
-                "models": len(s.models),
-                "slot": slot_state(cfg, s.server),
-            }
-        )
+        eff_url = s.effective_base_url
+        slot = slot_state(cfg, s.server, base_url=eff_url)
+        existing = fleet_node_for(fleet, eff_url)
+        node_id = str(getattr(existing, "id", "") or "") if existing is not None else ""
+        row: dict[str, Any] = {
+            "key": key,
+            "name": s.server.name,
+            "label": s.server.label,
+            "base_url": eff_url,
+            "running": s.answering,
+            "models": len(s.models),
+            "slot": slot,
+        }
+        if fleet is not None:
+            row["fleet_node_id"] = node_id
+            row["can_add_as_fleet"] = bool(s.answering and slot == "taken" and not node_id)
+        out.append(row)
     return out
 
 
@@ -259,11 +348,24 @@ def press_ready(cfg) -> list[LocalServer]:
     this PC with a chat model, and the model-server slot free (the press saves
     it) — the same rule as a detected Ollama with no address saved. Cached
     answer only; never blocks."""
-    return [
-        s.server
-        for s in seen().values()
-        if s.answering and slot_state(cfg, s.server) == "free"
-    ]
+    out: list[LocalServer] = []
+    for s in seen().values():
+        if s.answering and slot_state(cfg, s.server, base_url=s.effective_base_url) == "free":
+            if s.base_url and s.base_url != s.server.base_url:
+                out.append(
+                    LocalServer(
+                        s.server.key,
+                        s.server.name,
+                        s.server.label,
+                        s.base_url,
+                        owned_by=s.server.owned_by,
+                        alt_base_urls=s.server.alt_base_urls,
+                        owned_by_any=s.server.owned_by_any,
+                    )
+                )
+            else:
+                out.append(s.server)
+    return out
 
 
 def health_field(cfg) -> list[dict[str, str]]:

@@ -421,9 +421,10 @@ class ProviderManager:
         # keep_alive, think control, exact prefill/decode tok/s telemetry) with
         # clean 404/405 fallback to OpenAI /v1/chat/completions. Subclasses
         # OpenAIAdapter so existing isinstance checks and _endpoint stay intact.
-        self.register(
-            "ollama",
-            lambda model=None: OllamaAdapter(
+        def _make_ollama(model: str | None = None) -> OllamaAdapter:
+            from .reply_budget import LOCAL_OFFLOAD_COMPLETE_READ_S
+
+            adapter = OllamaAdapter(
                 model=model or self._ollama_model,
                 base_url=self._ollama_base_url,
                 api_key=None,
@@ -431,22 +432,29 @@ class ProviderManager:
                 # v1.387.0: a LOCAL endpoint's reply budget (providers/
                 # reply_budget.py) — never the hosted providers above.
                 reply_budget=self._reply_budget("ollama", self._ollama_base_url),
-            ),
-        )
+            )
+            adapter._complete_timeout_s = float(LOCAL_OFFLOAD_COMPLETE_READ_S)
+            return adapter
+
+        self.register("ollama", _make_ollama)
+
         # CUSTOM endpoint — user-pointed OpenAI-compatible server/aggregator
         # (Ollama Cloud, LM Studio, vLLM, llama.cpp...). Key optional: resolved
         # from the vault when the user connected one on the Connections page.
-        self.register(
-            "custom",
-            lambda model=None: OpenAIAdapter(
+        def _make_custom(model: str | None = None) -> OpenAIAdapter:
+            from .reply_budget import LOCAL_OFFLOAD_COMPLETE_READ_S
+
+            return OpenAIAdapter(
                 model=model or self._custom_model or "default",
                 base_url=self._custom_base_url,
                 credential=lambda: self._cred("custom"),
                 provider_name="custom",
                 # v1.387.0 — the user's local endpoint's reply budget.
                 reply_budget=self._reply_budget("custom", self._custom_base_url),
-            ),
-        )
+                complete_timeout_s=LOCAL_OFFLOAD_COMPLETE_READ_S,
+            )
+
+        self.register("custom", _make_custom)
         # LOCALLY-INSTALLED CLI provider: Grok (xAI's `grok` CLI). Detected on
         # disk (~/.grok) rather than configured — routes through its own account
         # session against the CLI chat proxy. Always registered so get() works

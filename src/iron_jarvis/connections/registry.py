@@ -248,6 +248,13 @@ class ConnectionRegistry:
                         and record.method in ("oauth", "api_key")
                         else ""
                     ),
+                    # True when a previous OAuth sign-in failed refresh hard
+                    # (invalid_grant / 400 / 401) or needs re-authentication.
+                    "needs_reconnect": status == "needs_auth",
+                    # Pre-connect honesty metadata (e.g. practice connectors
+                    # whose vault slot exists before tools/live probes are wired).
+                    "tools_wired": bool(getattr(spec, "tools_wired", True)),
+                    "pre_connect_note": str(getattr(spec, "pre_connect_note", "") or ""),
                 }
             )
         return out
@@ -559,21 +566,42 @@ class ConnectionRegistry:
         token = self.secrets.get_oauth(secret_name)
         if not token:
             return None
-        if _is_expired(token) and token.get("refresh_token"):
+        if _is_expired(token):
+            if not token.get("refresh_token"):
+                rec = self._get_record(provider)
+                if rec is not None and rec.status == "needs_auth":
+                    return None
+                return token.get("access_token")
             app = self._oauth_app(provider) or {}
             http = self._http_factory()
             fresh = None
+            last_status: list[int] = []
+            last_body: list[object] = []
+            refresh_exc: BaseException | None = None
+
+            class _InspectHttp:
+                def post(self, *args, **kwargs):
+                    resp = http.post(*args, **kwargs)
+                    try:
+                        last_status.append(int(getattr(resp, "status_code", 0) or 0))
+                    except (TypeError, ValueError):
+                        pass
+                    try:
+                        last_body.append(resp.json())
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return resp
+
             try:
                 fresh = OAuthClient.refresh(
                     spec,
                     refresh_token=token["refresh_token"],
                     client_id=app.get("client_id") or spec.oauth_client_id,
                     client_secret=app.get("client_secret") or "",
-                    http=http,
+                    http=_InspectHttp(),
                 )
-            except Exception:
-                # A failed refresh must not pollute the stored token with an
-                # error body — leave the existing token untouched and return it.
+            except Exception as exc:  # noqa: BLE001
+                refresh_exc = exc
                 fresh = None
             finally:
                 _close(http)
@@ -583,8 +611,26 @@ class ConnectionRegistry:
                 if not merged.get("refresh_token"):
                     merged["refresh_token"] = token.get("refresh_token")
                 merged = self._stamp_expiry(merged, force=True)
-                self.secrets.set_oauth(secret_name, merged)
+                with self._lock:
+                    self.secrets.set_oauth(secret_name, merged)
+                    rec = self._get_record(provider)
+                    if rec is not None and rec.status == "needs_auth":
+                        self._upsert(provider, status="connected")
                 token = merged
+            else:
+                if _is_hard_oauth_refresh_failure(
+                    last_status[-1] if last_status else 0,
+                    last_body[-1] if last_body else fresh,
+                    refresh_exc,
+                ):
+                    # Hard auth failure (invalid_grant / HTTP 400 / 401): mark
+                    # the connection as needing re-auth and NEVER silently
+                    # return the expired token.
+                    with self._lock:
+                        self._upsert(provider, status="needs_auth")
+                    return None
+                # Transient network/5xx/429 error: keep existing token untouched
+                # without forcing a destructive reconnect.
         return token.get("access_token")
 
     # --- test / disconnect ------------------------------------------------
@@ -641,6 +687,16 @@ class ConnectionRegistry:
                     ),
                     "kind": "own_server",
                 }
+            if record is not None and record.status == "needs_auth" and self.has_credential(provider):
+                return {
+                    "ok": False,
+                    "detail": (
+                        f"{spec.display_name} sign-in expired — "
+                        "reconnect it on the Connections page"
+                    ),
+                    "kind": "refused_key",
+                    "status": 401,
+                }
             return {
                 "ok": False,
                 "detail": (
@@ -651,6 +707,17 @@ class ConnectionRegistry:
             }
         cred = self.credential(provider) or env_key
         if not cred:
+            refreshed_rec = self._get_record(provider)
+            if refreshed_rec is not None and refreshed_rec.status == "needs_auth":
+                return {
+                    "ok": False,
+                    "detail": (
+                        f"{spec.display_name} sign-in expired — "
+                        "reconnect it on the Connections page"
+                    ),
+                    "kind": "refused_key",
+                    "status": 401,
+                }
             return {
                 "ok": False,
                 "detail": (
@@ -864,6 +931,43 @@ def _loads_list(raw: str) -> list:
     except (TypeError, ValueError):
         return []
     return value if isinstance(value, list) else []
+
+
+#: OAuth error codes indicating a permanent/revoked refresh failure that
+#: requires user re-authentication rather than a retry.
+_HARD_OAUTH_ERRORS = frozenset({
+    "invalid_grant",
+    "invalid_client",
+    "unauthorized_client",
+    "invalid_token",
+    "access_denied",
+    "expired_token",
+})
+
+
+def _is_hard_oauth_refresh_failure(
+    status_code: int,
+    body: object,
+    exc: BaseException | None,
+) -> bool:
+    """True when an OAuth refresh failed due to a hard auth rejection
+    (``invalid_grant``, HTTP 400/401, revoked token) rather than a transient
+    network/timeout/5xx/429 blip."""
+    if status_code in (429, 500, 502, 503, 504):
+        return False
+    if status_code in (400, 401):
+        return True
+    if isinstance(body, dict):
+        err = str(body.get("error") or "").strip().lower()
+        if err in _HARD_OAUTH_ERRORS:
+            return True
+    if isinstance(exc, ValueError):
+        msg = str(exc).lower()
+        if any(code in msg for code in _HARD_OAUTH_ERRORS):
+            return True
+        if "http 400" in msg or "http 401" in msg:
+            return True
+    return False
 
 
 #: Refresh an OAuth token this many seconds BEFORE its hard expiry, to absorb

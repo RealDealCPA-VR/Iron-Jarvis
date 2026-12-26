@@ -68,15 +68,32 @@ COPY_KEEP_DAYS = 14
 UNDO_KIND = "office_live_restore"
 APPS = ("excel", "word", "powerpoint")
 _PROCESS = {"excel.exe": "excel", "winword.exe": "word", "powerpnt.exe": "powerpoint"}
-NOT_WINDOWS = "Working in an open Word document needs Word on Windows."
+NOT_WINDOWS = (
+    "Working in an open Word document needs Word on Windows. "
+    "Use docx_edit (or write_document) to edit the saved .docx file instead."
+)
 NO_ANSWER = (
     "Word did not answer in time. If a dialog box is open in Word, close it and try again."
 )
 #: Idea 32-b: the same for the deck open in PowerPoint.
-PPT_NOT_WINDOWS = "Working in a deck open in PowerPoint needs PowerPoint on Windows."
+PPT_NOT_WINDOWS = (
+    "Working in a deck open in PowerPoint needs PowerPoint on Windows. "
+    "Use pptx_edit (or write_document) to edit the saved .pptx file instead."
+)
 PPT_NO_ANSWER = (
     "PowerPoint did not answer in time. If a dialog box is open in PowerPoint, close it and try again."
 )
+
+
+def rot_miss_hint(program: str) -> str:
+    """Targeted Windows hint when an Office executable is running but COM ROT
+    could not attach (typically a UAC elevation mismatch or modal dialog)."""
+    return (
+        f"{program} is running on this PC, but Iron Jarvis could not attach to it. "
+        f"Close any open modal dialog box in {program}, and check that {program} "
+        "and Iron Jarvis run at the same Windows privilege level (neither started "
+        "as Administrator while the other is not), then try again."
+    )
 EDIT_OPS = ("replace_range", "insert_after", "set_style", "set_cell")
 #: "off" = never start the child (the test suite: a test must not look into the
 #: developer's own Word). The tests of the real Word take it away.
@@ -520,8 +537,11 @@ def render_look(out: dict) -> str:
     for name in out.get("protected_view") or []:
         lines.append(f"open in Protected View (cannot be read or changed until the user presses Enable Editing): {name}")
     if not docs:
-        lines.insert(0, "Word is not open on this PC (or no document is open in it)." if not out.get("word_open")
-                     else "Word is open, but no document is open in it that Jarvis can work in.")
+        if out.get("hint") or out.get("process_running"):
+            lines.insert(0, str(out.get("hint") or rot_miss_hint("Word")))
+        else:
+            lines.insert(0, "Word is not open on this PC (or no document is open in it)." if not out.get("word_open")
+                         else "Word is open, but no document is open in it that Jarvis can work in.")
         return "\n".join(lines)
     for d in docs:
         if d.get("not_readable"):
@@ -811,7 +831,12 @@ class WordLiveLookTool(Tool):
             note_look(ctx, _LOOKS, path=str(sel.get("path") or ""), name=str(sel.get("document") or ""),
                       front=args.get("document") in (None, ""))
         await asyncio.to_thread(hide_unreadable, out)
-        data = {k: out[k] for k in ("word_open", "documents", "selection", "protected_view") if k in out}
+        if not out.get("documents") and not out.get("word_open") and not out.get("hint"):
+            running = await asyncio.to_thread(apps_running)
+            if running.get("word"):
+                out["process_running"] = True
+                out["hint"] = rot_miss_hint("Word")
+        data = {k: out[k] for k in ("word_open", "documents", "selection", "protected_view", "process_running", "hint") if k in out}
         return ToolResult(ok=True, output=render_look(out), data=data)
 
 
@@ -1136,7 +1161,11 @@ def _word_now_of(part: Any) -> dict:
         return {"open": False, "busy": str(part.get("error") or NO_ANSWER)[:300]}
     if not part.get("open"):
         pv = [str(x) for x in part.get("protected_view") or []]
-        return {"open": False, "busy": f"{pv[0]} is open in Protected View in Word."[:300]} if pv else {"open": False}
+        if pv:
+            return {"open": False, "busy": f"{pv[0]} is open in Protected View in Word."[:300]}
+        if part.get("hint") or (part.get("process_running") and not part.get("running")):
+            return {"open": False, "hint": str(part.get("hint") or rot_miss_hint("Word"))[:300]}
+        return {"open": False}
     name = str(part.get("document") or "")[:260]
     if _read_refusal(str(part.get("path") or "")):
         return {"open": False, "busy": f"{name} is open from a folder that is not one Jarvis may read."}
@@ -1152,6 +1181,8 @@ def _powerpoint_now_of(part: Any) -> dict:
     if not part.get("ok"):
         return {"open": False, "busy": str(part.get("error") or NO_ANSWER)[:300]}
     if not part.get("open"):
+        if part.get("hint") or (part.get("process_running") and not part.get("running")):
+            return {"open": False, "hint": str(part.get("hint") or rot_miss_hint("PowerPoint"))[:300]}
         return {"open": False}
     name = str(part.get("presentation") or "")[:260]
     if _read_refusal(str(part.get("path") or "")):
@@ -1176,11 +1207,35 @@ async def now() -> dict:
         return {a: ({"open": False, "busy": busy} if a in want else {"open": False}) for a in APPS}
     answer = dict(closed)
     if "excel" in want:
-        answer["excel"] = await excel_live.now_of_look(out.get("excel") if isinstance(out.get("excel"), dict) else {})
+        excel_part = out.get("excel") if isinstance(out.get("excel"), dict) else {}
+        excel_ans = await excel_live.now_of_look(excel_part)
+        if not excel_ans.get("open") and not excel_ans.get("busy") and not excel_part.get("excel_open"):
+            excel_ans = {**excel_ans, "hint": str(excel_part.get("hint") or rot_miss_hint("Excel"))[:300]}
+        answer["excel"] = excel_ans
     if "word" in want:
-        answer["word"] = await asyncio.to_thread(_word_now_of, out.get("word"))
+        word_part = out.get("word")
+        word_ans = await asyncio.to_thread(_word_now_of, word_part)
+        if (
+            not word_ans.get("open")
+            and not word_ans.get("busy")
+            and not word_ans.get("hint")
+            and isinstance(word_part, dict)
+            and not word_part.get("running")
+        ):
+            word_ans = {**word_ans, "hint": rot_miss_hint("Word")[:300]}
+        answer["word"] = word_ans
     if "powerpoint" in want:
-        answer["powerpoint"] = await asyncio.to_thread(_powerpoint_now_of, out.get("powerpoint"))
+        ppt_part = out.get("powerpoint")
+        ppt_ans = await asyncio.to_thread(_powerpoint_now_of, ppt_part)
+        if (
+            not ppt_ans.get("open")
+            and not ppt_ans.get("busy")
+            and not ppt_ans.get("hint")
+            and isinstance(ppt_part, dict)
+            and not ppt_part.get("running")
+        ):
+            ppt_ans = {**ppt_ans, "hint": rot_miss_hint("PowerPoint")[:300]}
+        answer["powerpoint"] = ppt_ans
     return answer
 
 
@@ -1250,8 +1305,11 @@ def render_slides_look(out: dict) -> str:
     for name in out.get("protected_view") or []:
         lines.append(f"open in Protected View (cannot be read or changed until the user presses Enable Editing): {name}")
     if not decks:
-        lines.insert(0, "PowerPoint is not open on this PC." if not out.get("powerpoint_open")
-                     else "PowerPoint is open, but no presentation is open in it that Jarvis can work in.")
+        if out.get("hint") or out.get("process_running"):
+            lines.insert(0, str(out.get("hint") or rot_miss_hint("PowerPoint")))
+        else:
+            lines.insert(0, "PowerPoint is not open on this PC." if not out.get("powerpoint_open")
+                         else "PowerPoint is open, but no presentation is open in it that Jarvis can work in.")
         return "\n".join(lines)
     for d in decks:
         if d.get("not_readable"):
@@ -1428,7 +1486,12 @@ class SlidesLiveLookTool(Tool):
             note_look(ctx, _DECK_LOOKS, path=str(deck.get("path") or ""), name=str(deck.get("presentation") or ""),
                       front=args.get("presentation") in (None, ""))
         await asyncio.to_thread(hide_unreadable_deck, out)
-        data = {k: out[k] for k in ("powerpoint_open", "presentations", "deck", "protected_view") if k in out}
+        if not out.get("presentations") and not out.get("powerpoint_open") and not out.get("hint"):
+            running = await asyncio.to_thread(apps_running)
+            if running.get("powerpoint"):
+                out["process_running"] = True
+                out["hint"] = rot_miss_hint("PowerPoint")
+        data = {k: out[k] for k in ("powerpoint_open", "presentations", "deck", "protected_view", "process_running", "hint") if k in out}
         return ToolResult(ok=True, output=render_slides_look(out), data=data)
 
 

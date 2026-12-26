@@ -539,9 +539,12 @@ def detect_kind(
         except ProbeUnreachable:
             pass
 
-    # 5. llama.cpp's router mode (next leaps 43-c): ``/models`` whose entries
-    #    carry a status (loaded / unloaded / loading). One model served on
-    #    its own (no router) has no status and reads as a plain server.
+    # 5. llama.cpp (router mode OR single-model ``/models`` carrying
+    #    ``owned_by == "llamacpp"``). Record whether ``/models`` answered 200
+    #    so older single-model llama-server builds without ``owned_by`` still
+    #    get the ``/props`` fallback below without adding a round-trip for
+    #    ordinary OpenAI-compatible servers.
+    models_200 = False
     resp = _try("/models")
     if refused:
         return "unknown", NEEDS_KEY_REASON
@@ -550,13 +553,23 @@ def detect_kind(
             data = _payload(resp).get("data")
         except ProbeUnreachable:
             data = None
-        if isinstance(data, list) and any(_router_entry(e) for e in data[:200]):
-            return "llamacpp", ""
+        if isinstance(data, list):
+            models_200 = True
+            if any(_router_entry(e) for e in data[:200]):
+                return "llamacpp", ""
+            if any(
+                isinstance(e, dict)
+                and str(e.get("owned_by") or "").strip().lower() == "llamacpp"
+                for e in data[:200]
+            ):
+                return "llamacpp", ""
 
     # 6. Anything else speaking the OpenAI API — inspect ``owned_by`` to tell
-    #    oMLX, TensorFold, and Strata apart with zero extra round-trips, else
-    #    fall back honestly to ``openai-compat`` (older LM Studio, single-model
-    #    llama.cpp, TGI…).
+    #    oMLX, TensorFold, Strata, and single-model llama-server apart with
+    #    zero extra round-trips; only probe ``/props`` when the response has
+    #    llama-server clues (``/models`` answered 200, ``owned_by`` is blank,
+    #    or entries carry llama.cpp ``meta``) so generic OpenAI-compat servers
+    #    keep the exact 6-request budget.
     resp = _try("/v1/models")
     if refused:
         return "unknown", NEEDS_KEY_REASON
@@ -577,6 +590,31 @@ def detect_kind(
                 return "tensorfold", ""
             if "strata" in owners:
                 return "strata", ""
+            if "llamacpp" in owners:
+                return "llamacpp", ""
+            # Single-model llama-server whose /v1/models omits owned_by="llamacpp"
+            # (or served /models 200 / carries llama.cpp ``meta``) still serves
+            # /props (default_generation_settings or total_slots). Never turn an
+            # auth-refused /props into NEEDS_KEY_REASON since /v1/models succeeded.
+            maybe_llamacpp = (
+                models_200
+                or not owners
+                or "" in owners
+                or any(isinstance(e, dict) and isinstance(e.get("meta"), dict) for e in data[:200])
+            )
+            if maybe_llamacpp:
+                try:
+                    props_resp = get(f"{root}/props", headers=None)
+                    props_code = int(getattr(props_resp, "status_code", 0) or 0)
+                    if 200 <= props_code < 300:
+                        props_body = _payload(props_resp)
+                        if isinstance(props_body, dict) and (
+                            isinstance(props_body.get("default_generation_settings"), dict)
+                            or _strict_pos_int(props_body.get("total_slots")) is not None
+                        ):
+                            return "llamacpp", ""
+                except Exception:  # noqa: BLE001 — optional llama.cpp /props fallback
+                    pass
             return "openai-compat", ""
 
     return "unknown", last or last_status
@@ -1627,11 +1665,10 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
     if (
         health_loaded is not False
         and models
-        and any(
-            m.loaded is not False and m.max_model_len is None and m.context_length is None
-            for m in models
-        )
+        and any(m.loaded is not False for m in models)
     ):
+        # Always probe /props for total_slots (and n_ctx fallback) whenever at
+        # least one model may be active, even if max_model_len is already set.
         n_ctx, total_slots = _llamacpp_props(root, get)
         if n_ctx is not None:
             models = [
@@ -1644,18 +1681,27 @@ def _probe_strata(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
 
 
 def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
-    fallback_v1 = False
+    single_model = False
+    raw_models_rows: list[Any] | None = None
     try:
-        models = llamacpp_models(_payload(_fetch(get, f"{root}/models")))
+        raw_payload = _payload(_fetch(get, f"{root}/models"))
+        models = llamacpp_models(raw_payload)
+        if not models and isinstance(raw_payload.get("data"), list):
+            raw_models_rows = raw_payload.get("data")
     except ProbeUnreachable as exc_models:
+        models = []
         try:
             listing = _payload(_fetch(get, f"{root}/v1/models"))
         except ProbeUnreachable:
             raise exc_models from None
-        fallback_v1 = True
-        models = []
-        for m in listing.get("data") or []:
-            if not isinstance(m, dict) or not m.get("id"):
+        raw_models_rows = listing.get("data") if isinstance(listing.get("data"), list) else []
+
+    if not models and raw_models_rows:
+        # Single-model llama-server exposes /models or /v1/models entries
+        # without router "status" dicts; all listed models are loaded.
+        single_model = True
+        for m in raw_models_rows:
+            if not isinstance(m, dict) or not str(m.get("id") or "").strip():
                 continue
             max_len, ctx_len = _v1_model_windows(m)
             models.append(
@@ -1668,7 +1714,9 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                 )
             )
     total_slots: int | None = None
-    should_probe_props = bool(models) and any((m.loaded or fallback_v1) for m in models)
+    # Probe /props for total_slots (and n_ctx fallback) even when max_model_len
+    # is already populated on /models or /v1/models.
+    should_probe_props = bool(models) and any((m.loaded or single_model) for m in models)
     if should_probe_props:
         n_ctx, total_slots = _llamacpp_props(root, get)
         if n_ctx is not None:
@@ -1677,7 +1725,7 @@ def _probe_llamacpp(node: FleetNode, root: str, get: Getter) -> NodeSnapshot:
                     id=m.id,
                     loaded=m.loaded,
                     size_bytes=m.size_bytes,
-                    context_length=n_ctx if ((m.loaded or fallback_v1) and m.context_length is None) else m.context_length,
+                    context_length=n_ctx if ((m.loaded or single_model) and m.context_length is None) else m.context_length,
                     parameter_size=m.parameter_size,
                     quantization=m.quantization,
                     max_model_len=m.max_model_len,

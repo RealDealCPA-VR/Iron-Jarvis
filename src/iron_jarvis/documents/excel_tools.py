@@ -309,11 +309,17 @@ def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
 
         only = wb.sheetnames[0] if len(wb.sheetnames) == 1 else None
         feature_lines = apply_features(wb, sheet or only, features)
+    formulas = _count_formulas(wb)
+    if formulas:
+        # Ensure openpyxl writes fullCalcOnLoad="1" even when editing an
+        # existing Excel-saved workbook whose <calcPr> omitted it (openpyxl
+        # strips cached <v> values on save, so store_results must be able to
+        # compute & write them back and Excel must recalculate on open).
+        wb.calculation.fullCalcOnLoad = True
     # v1.504.0 (4.4): saved beside, then swapped — a save that fails half-way
     # (a full disk) leaves the workbook as it was, never a truncated file.
     with atomic_target(path) as tmp:
         wb.save(str(tmp))
-    formulas = _count_formulas(wb)
     sheets = list(wb.sheetnames)
     wb.close()
     out: dict[str, Any] = {"applied": applied, "sheets": sheets, "formulas": formulas}
@@ -325,7 +331,7 @@ def _apply_edits(path: Path, sheet: "str | None", edits: list[dict[str, Any]],
         # this edit wrote is answered with what it comes to.
         from .excel_recalc import store_results, summary_note
 
-        res = store_results(path)
+        res = store_results(path, force_recalc=True)
         results = []
         for title, cell, text in written:
             col, row = _cell_cr(cell)
@@ -1699,14 +1705,17 @@ class ExcelApplySpecTool(Tool):
                 if beauty.get("theme") and theme is None:
                     warnings.append(f"unknown theme {beauty['theme']!r}")
                 xlsx_apply_beauty(ws, theme, beauty, warnings)
+            total_formulas = _count_formulas(wb)
+            if formula_cells or total_formulas:
+                wb.calculation.fullCalcOnLoad = True
             with atomic_target(target) as tmp:  # v1.504.0 (4.4): beside, then swap
                 wb.save(str(tmp))
             wb.close()
             recalc = None
-            if formula_cells:
+            if formula_cells or total_formulas:
                 from .excel_recalc import store_results
 
-                recalc = store_results(target)  # v1.465.0: results kept in the file
+                recalc = store_results(target, force_recalc=True)  # v1.465.0: results kept in the file
 
             # VALIDATE: reuse results computed by store_results where available,
             # opening Grid(target) lazily only for cells not covered by recalc.

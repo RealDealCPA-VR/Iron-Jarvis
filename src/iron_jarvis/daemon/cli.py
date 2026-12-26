@@ -269,6 +269,26 @@ def repl_worker() -> None:
     _worker_main()
 
 
+@app.command("data-sandbox-worker", hidden=True)
+def data_sandbox_worker() -> None:
+    """Run ONE confined zero-network data/Office Python script on stdin/stdout
+    (internal).
+
+    ``documents/data_sandbox`` spawns ``sys.executable`` with this subcommand
+    when running inside the frozen packaged build so bundled pure-Python
+    document packages (``openpyxl``, ``fpdf``, ``pypdf``, ``defusedxml``,
+    ``fontTools``) remain available without ever invoking system/Store Python.
+    The frozen exe serves it from ``packaging/ironjarvis_entry._fast_path``
+    without importing this CLI; keep the two identical (same module, same
+    ``worker_main()``).
+    """
+    from ..documents.data_sandbox import worker_main as _data_sandbox_main
+
+    code = _data_sandbox_main()
+    if code:
+        raise typer.Exit(code)
+
+
 @app.command("mcp-stdio", hidden=True)
 def mcp_stdio(
     url: str = typer.Argument("", help="The daemon's /mcp URL (else IRONJARVIS_MCP_URL)."),

@@ -1240,6 +1240,10 @@ class EmailChannel(Channel):
     supports_files = True
     display_name = "email"
     ALL_FILES_MAX_BYTES = 20 * _MB
+    #: Bounded diagnostic surfaced on ``GET /comm/channels`` when an inbound
+    #: message claiming to be from an allowlisted sender lacked DKIM/DMARC/SPF proof.
+    last_unverified_at: str | None = None
+    unverified_note: str | None = None
 
     def send(self, message: str, **kw: Any) -> dict[str, Any]:
         cfg = self.config
@@ -1262,17 +1266,42 @@ class EmailChannel(Channel):
             return self._fail(f"email: {type(exc).__name__}: {exc}")
 
     def _smtp_send(self, msg: Any) -> None:
-        """Send one built message over SMTP. BLOCKING; raises on failure."""
+        """Send one built message over SMTP or SMTPS (port 465 / ``ssl_mode='ssl'``).
+        BLOCKING; raises on failure, failing fast when ``username`` and
+        ``password_secret`` are configured but the vault password cannot be resolved."""
+        import inspect
         import smtplib
+        import ssl
 
         cfg = self.config
-        password = self._resolve_secret(cfg.get("password_secret"))
+        username = str(cfg.get("username") or "").strip()
+        password_secret = str(cfg.get("password_secret") or "").strip()
+        password = self._resolve_secret(password_secret or None)
+        if username and password_secret and not password:
+            raise ValueError(
+                "SMTP password could not be loaded from the vault — "
+                "re-save your email password on Notifications."
+            )
         port = int(cfg.get("port") or 587)
-        with smtplib.SMTP(cfg.get("host"), port, timeout=15) as smtp:
-            if cfg.get("use_tls", True):
-                smtp.starttls()
-            if cfg.get("username") and password:
-                smtp.login(cfg["username"], password)
+        ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
+        use_ssl = port == 465 or ssl_mode == "ssl"
+        tls_context = ssl.create_default_context()
+        smtp_cls = getattr(smtplib, "SMTP_SSL") if use_ssl else smtplib.SMTP
+        smtp_kw: dict[str, Any] = {"timeout": 15}
+        if use_ssl:
+            smtp_kw["context"] = tls_context
+        with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
+            if not use_ssl and cfg.get("use_tls", True):
+                try:
+                    takes_ctx = "context" in inspect.signature(smtp.starttls).parameters
+                except (TypeError, ValueError):
+                    takes_ctx = False
+                if takes_ctx:
+                    smtp.starttls(context=tls_context)
+                else:
+                    smtp.starttls()
+            if username and password:
+                smtp.login(username, password)
             smtp.send_message(msg)
 
     def send_file(self, path: str, *, chat_id: Any = None, caption: str = "") -> dict[str, Any]:
@@ -1404,6 +1433,17 @@ class EmailChannel(Channel):
                 verified, how = sender_proof(em, sender)
                 if not verified:
                     _log_unproven_once(sender, how)
+                    sender_low = str(sender or "").strip().lower()
+                    allow_low = {str(a).strip().lower() for a in self.allowed_senders()}
+                    if sender_low and sender_low in allow_low:
+                        from datetime import datetime, timezone
+
+                        self.last_unverified_at = datetime.now(timezone.utc).isoformat()
+                        reason = " ".join(str(how or "missing DKIM/DMARC/SPF proof").split())[:120]
+                        self.unverified_note = (
+                            "An incoming email claiming to be from an allowed sender was ignored "
+                            f"because the mail provider did not confirm it ({reason})."
+                        )[:240]
                 # 10-a: the attachments are listed (never decoded here) only
                 # for a sender the provider vouched for AND on the allowlist.
                 files = self._files_for(em, sender, verified=verified)

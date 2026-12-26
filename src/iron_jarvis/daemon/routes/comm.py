@@ -309,6 +309,10 @@ def register(app: FastAPI, d) -> None:
                     # three days ago".
                     "last_poll_error": poll_err.get("detail"),
                     "last_poll_error_at": poll_err.get("at"),
+                    # Bounded diagnostic when an allowlisted email sender failed
+                    # DKIM/DMARC/SPF verification on inbound poll.
+                    "last_unverified_at": getattr(live, "last_unverified_at", None),
+                    "unverified_note": getattr(live, "unverified_note", None),
                     # v1.427.6: field keys that hold something (names only),
                     # the plain values the edit form may show, and why
                     # two-way cannot hear the user yet ("" = it can, or off).

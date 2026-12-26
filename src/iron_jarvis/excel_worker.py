@@ -305,6 +305,76 @@ BUSY_WORDS = (
     "Excel is busy and did not take the request. Finish typing in the cell (press Enter or Esc) "
     "or close the dialog box that is open in Excel, then try again."
 )
+EXCEL_ROT_HINT = (
+    "Excel is running on this PC, but Iron Jarvis could not attach to it. "
+    "Close any open dialog box or cell edit in Excel, and check that Excel "
+    "and Iron Jarvis run at the same Windows privilege level (neither started "
+    "as Administrator while the other is not), then try again."
+)
+NOT_WINDOWS_WORDS = (
+    "Working in an open Excel workbook needs Excel on Windows. "
+    "Use excel_edit (or write_document) to edit the saved .xlsx file instead."
+)
+
+
+def _running_office_processes() -> "dict[str, bool]":
+    """Detect running Excel/Word/PowerPoint processes on Windows via stdlib
+    ``ctypes`` Toolhelp snapshot (zero heavy or cross-package imports; never raises)."""
+    found = {"excel": False, "word": False, "powerpoint": False}
+    if sys.platform != "win32":
+        return found
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        class _PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        invalid = ctypes.c_void_p(-1).value
+        if not snap or snap == invalid:
+            return found
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            names = {"excel.exe": "excel", "winword.exe": "word", "powerpnt.exe": "powerpoint"}
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                app = names.get(str(entry.szExeFile).lower())
+                if app:
+                    found[app] = True
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+def _excel_process_running() -> bool:
+    """True when ``excel.exe`` is running on Windows (never raises)."""
+    return bool(_running_office_processes().get("excel"))
 
 
 def _com():
@@ -412,6 +482,8 @@ def _find_book(apps: "list[Any]", ref: Any, *, exact: bool = False) -> "tuple[An
     ``exact``: only the workbook open from exactly that place."""
     books = _books(apps)
     if not apps:
+        if _excel_process_running():
+            raise Refusal(EXCEL_ROT_HINT, "no_excel")
         raise Refusal("Excel is not open on this PC. Open the workbook in Excel first.", "no_excel")
     if not books:
         raise Refusal("Excel is open but no workbook is open in it.", "no_workbook")
@@ -660,6 +732,8 @@ def _book_info(app: Any, wb: Any, active_wb: Any) -> dict:
 def op_look(req: dict) -> dict:
     apps = _apps()
     if not apps:
+        if _excel_process_running():
+            return {"ok": True, "excel_open": False, "process_running": True, "hint": EXCEL_ROT_HINT, "workbooks": []}
         return {"ok": True, "excel_open": False, "workbooks": []}
     out: dict[str, Any] = {"ok": True, "excel_open": True, "instances": len(apps), "workbooks": [], "protected_view": []}
     front = apps[0]
@@ -2667,7 +2741,7 @@ def answer(request: Any) -> dict:
     if not isinstance(request, dict) or request.get("op") not in HANDLERS:
         return {"ok": False, "code": "bad_request", "error": "unknown request"}
     if sys.platform != "win32":
-        return {"ok": False, "code": "not_windows", "error": "Working in an open Excel workbook needs Excel on Windows."}
+        return {"ok": False, "code": "not_windows", "error": NOT_WINDOWS_WORDS}
     try:
         pythoncom, _ = _com()
     except Exception:  # noqa: BLE001

@@ -344,7 +344,7 @@ def build_selectable_models(d, *, providers: Any = None) -> list[dict[str, Any]]
     from ...providers import discovery as _discovery
 
     discovering: list[str] = []
-    for prov in ("anthropic", "openai", "openrouter", "ollama", "custom"):
+    for prov in ("anthropic", "openai", "google", "xai", "openrouter", "ollama", "custom"):
         try:
             if providers.available(prov):
                 discovering.append(prov)
@@ -1623,37 +1623,133 @@ def register(app: FastAPI, d) -> None:
     # --- v1.358.0 (lane 8D): model servers already running on this PC ------
     @app.get("/connections/local-servers")
     def local_servers() -> dict[str, Any]:
-        """LM Studio and llama.cpp on this PC (``providers/local_servers_seen``):
-        ``{servers: [{key, name, label, base_url, running, models, slot}]}``.
+        """Local model servers on this PC (``providers/local_servers_seen``):
+        ``{servers: [{key, name, label, base_url, running, models, slot, ...}]}``.
         The cached probe only — never waits on a port; a stale answer is
         re-asked behind this read."""
         from ...providers import local_servers_seen
 
-        return {"servers": local_servers_seen.rows(d.platform.config)}
+        return {
+            "servers": local_servers_seen.rows(
+                d.platform.config, fleet=getattr(d, "fleet", None)
+            )
+        }
 
     @app.post("/connections/local-servers/{key}/connect")
     def local_server_connect(key: str) -> dict[str, Any]:
         """The Accounts row's one press: connect a model server running on this
-        PC into the "your own model server" slot (the same helper as the
-        first-run press, ``routes.settings.adopt_local_server``: a fresh
-        bounded probe, saved through the one settings writer, never replacing
-        another address). It connects; which model answers stays the user's
-        choice (the Ollama row's rule). Sync: the probe runs on the threadpool."""
+        PC into the "your own model server" slot when free, or register it as an
+        additional routable fleet node when ``custom_base_url`` is already taken
+        so multiple local servers (e.g. LM Studio + vLLM + oMLX + llama.cpp) can
+        coexist cleanly. Sync: the probe runs on the threadpool."""
         from ...providers import local_servers_seen
-        from .settings import adopt_local_server
+        from .settings import config_writer
 
         server = local_servers_seen.server_for(key)
         if server is None:
             raise HTTPException(status_code=404, detail="no such model server")
-        model, refusal = adopt_local_server(d, key)
-        if refusal is not None:
-            raise HTTPException(status_code=409, detail=refusal)
+        seen = local_servers_seen.probe_now((key,)).get(key)
+        if seen is None or not seen.answering:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{server.name} isn't answering on this PC with a model to use, "
+                    "so nothing changed. Start its server and load a model, then press again."
+                ),
+            )
+        cfg = d.platform.config
+        matched_url = seen.effective_base_url
+        slot = local_servers_seen.slot_state(cfg, server, base_url=matched_url)
+        if slot == "taken":
+            model = seen.models[0]
+            fleet = getattr(d, "fleet", None)
+            if fleet is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Your own model server is already set to {cfg.custom_base_url}, "
+                        f"and the fleet registry is unavailable."
+                    ),
+                )
+            existing = local_servers_seen.fleet_node_for(fleet, matched_url)
+            if existing is not None:
+                return {
+                    "ok": True,
+                    "key": key,
+                    "name": server.name,
+                    "base_url": matched_url,
+                    "model": existing.default_model or model,
+                    "fleet_node_id": existing.id,
+                    "registered_as": "fleet",
+                    "detail": (
+                        f"{server.name} is already registered as a model server ({existing.label})."
+                    ),
+                }
+            import time as _time
+
+            from ...fleet.models import KIND_RULES, FleetNode
+            from ...fleet.probes import detect_kind
+
+            existing_ids = {n.id for n in fleet.nodes()}
+            base_id = f"local-{key}"
+            node_id = base_id
+            suffix = 2
+            while node_id in existing_ids:
+                node_id = f"{base_id}-{suffix}"
+                suffix += 1
+            kind, _why = detect_kind(matched_url)
+            if kind in ("unknown", "openai-compat") and key in ("lmstudio", "llamacpp", "vllm", "omlx"):
+                kind = key
+            node = FleetNode(
+                id=node_id,
+                label=server.name,
+                base_url=matched_url,
+                kind=kind,
+                kind_detected_at=_time.time(),
+                kind_rules=KIND_RULES,
+                source="user",
+                routable=True,
+                default_model=model,
+                protocol="openai",
+            )
+            node = fleet.add(node) or node
+            try:
+                fleet.register_providers(d.platform.providers)
+            except Exception:  # noqa: BLE001 — registration cannot fail the connect
+                pass
+            invalidate_model_catalog(discovery=True, provider=f"fleet-{node.id}")
+            return {
+                "ok": True,
+                "key": key,
+                "name": server.name,
+                "base_url": matched_url,
+                "model": model,
+                "fleet_node_id": node.id,
+                "registered_as": "fleet",
+                "detail": (
+                    f"{server.name} was added as an extra model server ({node.label}). "
+                    "Pick it in any model menu."
+                ),
+            }
+        saved_model = str(getattr(cfg, "custom_model", "") or "").strip()
+        model = saved_model if slot == "saved" and saved_model in seen.models else seen.models[0]
+        if slot == "free":
+            try:
+                config_writer(d).apply(
+                    {"custom_base_url": matched_url, "custom_model": model},
+                    actor="onboarding_press",
+                )
+            except Exception as exc:  # noqa: BLE001 — plain refusal
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"I couldn't save {server.name}'s address, so nothing changed. Try again.",
+                ) from exc
         invalidate_model_catalog(discovery=True, provider="custom")
         return {
             "ok": True,
             "key": key,
             "name": server.name,
-            "base_url": server.base_url,
+            "base_url": matched_url,
             "model": model,
             "detail": (
                 f"{server.name} is connected. Pick it in any model menu as your own "
