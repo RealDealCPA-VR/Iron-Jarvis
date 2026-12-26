@@ -1,30 +1,39 @@
 """Confined, zero-network Python data & office script sandbox (``run_data_script``).
 
 Runs short-lived Python scripts for deterministic data processing and Office
-document creation (CSV/JSON/Excel/Word/PowerPoint/PDF) in an isolated child
-process started through :mod:`iron_jarvis.core.procs` — never in-process
-``exec()``.
+document creation (CSV/JSON/Excel ``.xlsx``/PDF) in an isolated child process
+started through :mod:`iron_jarvis.core.procs` — never in-process ``exec()``.
 
 Security & honesty guarantees:
 
 * **Zero network**: the child bootstrap installs a strict ``sys.addaudithook``
-  AND monkeypatches ``socket``, ``urllib.request``, and ``http.client`` to
-  raise ``PermissionError("Network access is disabled inside run_data_script")``.
+  AND monkeypatches ``socket``, ``urllib.request``, ``http.client``, and
+  ``asyncio`` network APIs to raise
+  ``PermissionError("Network access is disabled inside run_data_script")``.
   Proxy, cloud, and API-key environment variables are stripped via
   :func:`iron_jarvis.sandbox.native.build_env` plus an explicit proxy/cloud drop
   list. Because the sandbox never reaches outside this PC, it works safely
   under ``Local only`` without requiring network egress.
+* **Strict pure-Python import allowlist**: allows Python's standard library
+  (minus ``tkinter``/``ctypes``/``multiprocessing``) plus audited pure-Python
+  data/office packages (``openpyxl``, ``xlsxwriter``, ``et_xmlfile``,
+  ``defusedxml``, ``pypdf``, ``fpdf``, ``fontTools``, ``dateutil``, ``six``,
+  ``tzdata``). Blocks native extensions with C-level file/network/OS bypasses
+  (``lxml``, ``docx``, ``pptx``, ``pywin32``/``win32*``, ``winpty``, ``psutil``,
+  ``cffi``, ``playwright``, ``PIL``, ``numpy``, ``iron_jarvis``, etc.).
 * **Read-only workspace inputs, confined outputs**: the bootstrap exposes
   ``INPUT_DIR`` (the bound workspace, read-only) and ``OUTPUT_DIR``
   (``<workspace>/<safe_output_subdir>``, writable). Writes outside
-  ``OUTPUT_DIR`` are refused. Reads outside ``INPUT_DIR`` (except the Python
-  runtime's own stdlib / site-packages roots), reads into ``.git/``,
+  ``OUTPUT_DIR`` are refused. Reads and metadata probes (``os.stat``,
+  ``os.path.exists``, ``nt._getfinalpathname``, etc.) outside ``INPUT_DIR``
+  (except Python runtime stdlib/site-packages roots), reads into ``.git/``,
   ``.env``, ``.env.*``, ``*.pem``, ``*.key``, ``secrets.*``, ``id_rsa*``,
   protected Iron Jarvis roots, symlink/junction escapes, network/device paths,
   and Windows reserved device names are refused.
 * **Zero subprocess spawning / native FFI loading**: the audit hook and
   wrappers block ``subprocess.Popen``, ``os.system``, ``os.popen``,
-  ``os.spawn*``, ``os.exec*``, ``os.fork*``, ``_winapi.CreateProcess``, and
+  ``os.spawn*``, ``os.exec*``, ``os.fork*``, ``os.startfile``,
+  ``_winapi.CreateProcess``, ``multiprocessing``, ``os.add_dll_directory``, and
   ``ctypes`` DLL loading.
 * **Automatic Excel recalculation**: after a clean exit, any ``.xlsx`` or
   ``.xlsm`` file created or modified inside ``OUTPUT_DIR`` is recalculated off
@@ -365,15 +374,20 @@ def _recalc_xlsx_outputs(
 # --------------------------------------------------------------------------- #
 
 _BOOTSTRAP_SOURCE = r'''
+import asyncio
 import builtins
 import http.client
+import importlib
 import io
 import json
+import mimetypes
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import urllib.request
 
 _NET_MSG = "Network access is disabled inside run_data_script"
@@ -385,6 +399,29 @@ _RESERVED = frozenset({
     "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
     "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 })
+
+# Strict third-party import allowlist (mirroring repl/worker.py): audited
+# pure-Python data/office packages whose file I/O routes through Python open().
+# Blocks lxml, docx, pptx, pywin32/win32*, winpty, psutil, cffi, playwright,
+# PIL, numpy, cryptography, iron_jarvis, and all other non-allowlisted modules.
+_SCRIPT_MODULES = frozenset({
+    "openpyxl", "et_xmlfile", "defusedxml", "xlsxwriter",
+    "pypdf", "fpdf", "fontTools",
+    "dateutil", "six", "tzdata",
+})
+# Pure-math Cython helpers shipped inside fontTools (used by fpdf2; zero OS/file/net I/O).
+_ALLOW_NATIVE_MODULES = frozenset({
+    "fontTools.cu2qu.cu2qu",
+    "fontTools.feaLib.lexer",
+    "fontTools.misc.bezierTools",
+    "fontTools.pens.momentsPen",
+    "fontTools.qu2cu.qu2cu",
+    "fontTools.varLib.iup",
+})
+_STDLIB = frozenset(getattr(sys, "stdlib_module_names", ()) or ())
+_NO_IMPORT_FFI = frozenset({"ctypes", "_ctypes"})
+_NO_IMPORT_SUBPROC = frozenset({"multiprocessing", "_multiprocessing"})
+_NO_IMPORT_GUI = frozenset({"tkinter", "_tkinter"})
 
 _WRITE_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
@@ -430,7 +467,7 @@ _SPAWN_EVENTS = frozenset({
 })
 
 _FFI_EVENTS = frozenset({
-    "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle",
+    "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "os.add_dll_directory",
 })
 
 _NETWORK_EVENTS = frozenset({
@@ -438,6 +475,24 @@ _NETWORK_EVENTS = frozenset({
     "imaplib.open", "poplib.connect", "nntplib.connect", "telnetlib.Telnet.open",
     "webbrowser.open",
 })
+
+_UNAUDITED_NT = {
+    "os": ("stat", "lstat", "access", "readlink"),
+    "nt": (
+        "stat", "lstat", "access", "readlink", "_path_exists", "_path_isdir",
+        "_path_isfile", "_path_islink", "_path_isdevdrive", "_getfinalpathname",
+        "_getvolumepathname", "_getdiskusage",
+    ),
+    "ntpath": (
+        "exists", "isdir", "isfile", "islink", "isdevdrive", "_getfinalpathname",
+        "_getvolumepathname", "_nt_readlink",
+    ),
+}
+
+_UNAUDITED_POSIX = {
+    "os": ("stat", "lstat", "access", "readlink"),
+    "posixpath": ("exists", "isdir", "isfile", "islink"),
+}
 
 
 def _canonical(path):
@@ -533,7 +588,14 @@ def _is_sensitive_path(raw_path, canonical_path):
     return False
 
 
-def _runtime_roots(input_root, output_root):
+def _is_stdlib_secrets_module(canonical_path, rt_roots):
+    base = os.path.basename(canonical_path).lower()
+    if not (base == "secrets.py" or (base.startswith("secrets.") and base.endswith(".pyc"))):
+        return False
+    return any(_within(canonical_path, r) for r in rt_roots)
+
+
+def _runtime_roots(input_root, output_root, exclude_roots):
     raw = [
         sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix,
         getattr(sys, "_MEIPASS", ""), os.path.dirname(sys.executable or ""),
@@ -548,6 +610,8 @@ def _runtime_roots(input_root, output_root):
         except Exception:
             continue
         if _within(c, input_root) or _within(c, output_root):
+            continue
+        if any(_within(c, ex) for ex in exclude_roots):
             continue
         roots.append(c)
     if os.name != "nt":
@@ -586,6 +650,39 @@ def _patch_network_and_subproc():
     http.client.HTTPConnection.request = _deny_net
     http.client.HTTPSConnection.request = _deny_net
 
+    # Patch asyncio network entrypoints synchronously so asyncio.run(asyncio.open_connection(...))
+    # raises PermissionError immediately before constructing ProactorEventLoop.
+    for name in ("open_connection", "start_server", "open_unix_connection", "start_unix_server"):
+        if hasattr(asyncio, name):
+            setattr(asyncio, name, _deny_net)
+    for name in (
+        "create_connection", "create_server", "create_datagram_endpoint",
+        "getaddrinfo", "getnameinfo", "connect_accepted_socket",
+        "sock_connect", "sock_accept", "sock_recv", "sock_sendall",
+        "sock_sendto", "sock_recvfrom",
+    ):
+        if hasattr(asyncio.BaseEventLoop, name):
+            setattr(asyncio.BaseEventLoop, name, _deny_net)
+
+    # Guard BaseProactorEventLoop / BaseSelectorEventLoop cleanup so a failed
+    # loop init (blocked socketpair) never emits AttributeError in __del__.
+    for mod_name, cls_name in (
+        ("asyncio.proactor_events", "BaseProactorEventLoop"),
+        ("asyncio.selector_events", "BaseSelectorEventLoop"),
+    ):
+        try:
+            mod = importlib.import_module(mod_name)
+            cls = getattr(mod, cls_name, None)
+            orig_close = getattr(cls, "_close_self_pipe", None)
+            if callable(orig_close):
+                def _safe_close(self, _orig=orig_close):
+                    if not hasattr(self, "_ssock") or not hasattr(self, "_csock"):
+                        return
+                    return _orig(self)
+                setattr(cls, "_close_self_pipe", _safe_close)
+        except Exception:
+            pass
+
     def _deny_subproc(*_a, **_kw):
         raise PermissionError(_SUBPROC_MSG)
 
@@ -594,6 +691,7 @@ def _patch_network_and_subproc():
             raise PermissionError(_SUBPROC_MSG)
 
     subprocess.Popen = _BlockedPopen
+    shutil.which = lambda *_a, **_kw: None
     for name in (
         "system", "popen", "spawnl", "spawnle", "spawnlp", "spawnlpe",
         "spawnv", "spawnve", "spawnvp", "spawnvpe",
@@ -620,13 +718,16 @@ def _main():
     output_dir = str(payload["output_dir"])
     scratch_dir = str(payload.get("scratch_dir") or "")
     deny_raw = list(payload.get("deny_roots") or [])
+    exclude_raw = list(payload.get("exclude_roots") or [])
 
     input_root = _canonical(input_dir)
     output_root = _canonical(output_dir)
     scratch_root = _canonical(scratch_dir) if scratch_dir else ""
     deny_roots = tuple(_canonical(r) for r in deny_raw if r)
+    exclude_roots = tuple(_canonical(r) for r in exclude_raw if r)
 
-    # Remove CWD / workspace from sys.path so workspace files cannot hijack imports.
+    # Remove CWD, workspace, scratch, and editable app source dirs from sys.path
+    # so workspace files or Iron Jarvis internals cannot be imported.
     clean_path = []
     for entry in sys.path:
         if not entry or entry == ".":
@@ -635,24 +736,29 @@ def _main():
             c = _canonical(entry)
         except Exception:
             continue
-        if _within(c, input_root) or _within(c, output_root) or (scratch_root and _within(c, scratch_root)):
+        if (
+            _within(c, input_root)
+            or _within(c, output_root)
+            or (scratch_root and _within(c, scratch_root))
+            or any(_within(c, ex) for ex in exclude_roots)
+        ):
             continue
         clean_path.append(entry)
     sys.path[:] = clean_path
 
-    rt_roots = _runtime_roots(input_root, output_root)
+    rt_roots = _runtime_roots(input_root, output_root, exclude_roots)
     if scratch_root:
         rt_roots = tuple(r for r in rt_roots if not _within(r, scratch_root))
     os.chdir(input_dir)
-    # Pre-import ctypes before arming the audit hook (mirrors repl/worker.py):
-    # on Windows ctypes/__init__.py loads kernel32.GetLastError at import time,
-    # which numpy/openpyxl trigger on import; any subsequent DLL load or symbol
-    # lookup from user code is still blocked by the audit hook below.
+    # Initialize stdlib MIME types from in-memory defaults only (no host /etc/mime.types
+    # probes or Windows registry lookups when openpyxl.packaging.manifest loads).
     try:
-        import ctypes  # noqa: F401
+        mimetypes.init(files=[])
     except Exception:
         pass
     _patch_network_and_subproc()
+
+    _tls = threading.local()
 
     def _check_path(target, writing):
         if target is None:
@@ -670,20 +776,19 @@ def _main():
         for droot in deny_roots:
             if _within(canonical, droot):
                 raise PermissionError(f"Access to protected path is blocked: {target}")
+        in_runtime = (not writing) and any(_within(canonical, r) for r in rt_roots)
+        if _is_sensitive_path(target, canonical):
+            if not (in_runtime and _is_stdlib_secrets_module(canonical, rt_roots)):
+                action = "Writing" if writing else "Reading"
+                raise PermissionError(f"{action} sensitive path is blocked inside run_data_script: {target}")
         if writing:
-            if _is_sensitive_path(target, canonical):
-                raise PermissionError(f"Writing sensitive path is blocked inside run_data_script: {target}")
             if not (_within(canonical, output_root) or (scratch_root and _within(canonical, scratch_root))):
                 raise PermissionError(
                     f"Writes outside OUTPUT_DIR are blocked inside run_data_script: {target}"
                 )
             return
-        # Reading: allow Python runtime roots (stdlib / site-packages) unless sensitive/denied.
-        in_runtime = any(_within(canonical, r) for r in rt_roots)
         if in_runtime:
             return
-        if _is_sensitive_path(target, canonical):
-            raise PermissionError(f"Reading sensitive path is blocked inside run_data_script: {target}")
         if not (
             _within(canonical, input_root)
             or _within(canonical, output_root)
@@ -728,54 +833,72 @@ def _main():
             raise PermissionError(_SUBPROC_MSG)
         if event in _FFI_EVENTS:
             raise PermissionError(_FFI_MSG)
-        if event == "os.add_dll_directory":
-            dll_dir = _as_path(args[0]) if args else None
-            if dll_dir is None or _network_spelled(dll_dir):
-                raise PermissionError(_FFI_MSG)
-            try:
-                c_dll = _canonical(dll_dir)
-            except Exception as exc:
-                raise PermissionError(_FFI_MSG) from exc
-            if not any(_within(c_dll, r) for r in rt_roots):
-                raise PermissionError(_FFI_MSG)
-            return
         if event in _NETWORK_EVENTS or (event.startswith("socket.") and event != "socket.gethostname"):
             raise PermissionError(_NET_MSG)
         if event.startswith("winreg.") or event.startswith("sqlite3.") or event == "_wmi.exec_query":
             raise PermissionError(f"Operation {event} is disabled inside run_data_script")
         if event == "import" and args:
-            top = str(args[0]).partition(".")[0]
-            if top in ("tkinter", "_tkinter"):
+            name = str(args[0])
+            top = name.partition(".")[0]
+            if top in _NO_IMPORT_FFI:
+                raise PermissionError(_FFI_MSG)
+            if top in _NO_IMPORT_SUBPROC:
+                raise PermissionError(_SUBPROC_MSG)
+            if top in _NO_IMPORT_GUI:
                 raise PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            native = len(args) > 1 and args[1] is not None
+            if _STDLIB and (
+                (top not in _STDLIB and top not in _SCRIPT_MODULES)
+                or (
+                    native
+                    and name not in _ALLOW_NATIVE_MODULES
+                    and ("." in name or top not in _STDLIB)
+                )
+            ):
+                raise ImportError(
+                    f"Importing {name[:80]} is disabled inside run_data_script"
+                )
 
     sys.addaudithook(_hook)
-    if os.name == "nt":
-        import importlib
 
-        def _guard_net(real):
-            def _wrapped(path=None, *a, **kw):
-                text = _as_path(path)
-                if text is not None and _network_spelled(text):
-                    raise PermissionError(f"Network or device path is blocked inside run_data_script: {text}")
-                return real(path, *a, **kw)
-            return _wrapped
-
-        for mod_name, fn_names in (
-            ("os", ("stat", "lstat", "access", "readlink")),
-            ("nt", ("stat", "lstat", "access", "readlink", "_path_exists", "_path_isdir", "_path_isfile", "_path_islink")),
-            ("ntpath", ("exists", "isdir", "isfile", "islink")),
-        ):
-            try:
-                mod = importlib.import_module(mod_name)
-            except Exception:
-                continue
-            for fn_name in fn_names:
-                fn = getattr(mod, fn_name, None)
-                if callable(fn):
+    def _guard_unaudited_fn(real):
+        def _wrapped(path=None, *a, **kw):
+            raw_arg = path if path is not None else kw.get("path")
+            text = _as_path(raw_arg)
+            if text is not None and _network_spelled(text):
+                raise PermissionError(
+                    f"Network or device path is blocked inside run_data_script: {text}"
+                )
+            if not getattr(_tls, "checking", False):
+                if kw.get("dir_fd") is not None:
+                    raise PermissionError("dir_fd path lookups are disabled inside run_data_script")
+                if text is not None:
+                    _tls.checking = True
                     try:
-                        setattr(mod, fn_name, _guard_net(fn))
-                    except Exception:
-                        pass
+                        _check_path(text, writing=False)
+                    finally:
+                        _tls.checking = False
+            if path is None and "path" in kw:
+                return real(*a, **kw)
+            return real(path, *a, **kw)
+
+        _wrapped.__name__ = getattr(real, "__name__", "guarded")
+        _wrapped.__doc__ = getattr(real, "__doc__", None)
+        return _wrapped
+
+    unaudited_map = _UNAUDITED_NT if os.name == "nt" else _UNAUDITED_POSIX
+    for mod_name, fn_names in unaudited_map.items():
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for fn_name in fn_names:
+            fn = getattr(mod, fn_name, None)
+            if callable(fn):
+                try:
+                    setattr(mod, fn_name, _guard_unaudited_fn(fn))
+                except Exception:
+                    pass
 
     ns = {
         "__name__": "__main__",
@@ -883,6 +1006,14 @@ async def run_data_script(
     env = await asyncio.to_thread(build_sandbox_env, env_base)
     deny_roots = sorted(str(r) for r in _PROTECTED_ROOTS)
 
+    # Exclude the iron_jarvis package (and editable src/ parent if outside site-packages)
+    # from the child's sys.path and runtime roots.
+    pkg_root = Path(__file__).resolve().parents[1]
+    src_parent = pkg_root.parent
+    exclude_roots: list[str] = [str(pkg_root)]
+    if src_parent.name.lower() != "site-packages":
+        exclude_roots.append(str(src_parent))
+
     scratch_ctx = tempfile.TemporaryDirectory(prefix="ij-data-sandbox-")
     try:
         scratch_dir = os.path.realpath(os.path.abspath(scratch_ctx.name))
@@ -898,6 +1029,7 @@ async def run_data_script(
             "output_dir": str(output_dir),
             "scratch_dir": scratch_dir,
             "deny_roots": deny_roots,
+            "exclude_roots": exclude_roots,
         }).encode("utf-8")
 
         try:
@@ -994,10 +1126,11 @@ class DataSandboxTool(Tool):
     returns_untrusted_content = True
     description = (
         "Run a short Python script inside a confined, zero-network sandbox to "
-        "transform data (CSV, JSON, tables) and build formatted Office files "
-        "(Excel .xlsx, Word .docx, PowerPoint .pptx, PDF). The script receives "
-        "INPUT_DIR (read-only workspace) and OUTPUT_DIR (<workspace>/<output_subdir>, "
-        "writable). Network access, subprocess spawning, and reading sensitive files "
+        "transform data (CSV, JSON, tables) and build formatted Excel (.xlsx) or "
+        "PDF (.pdf) files (use write_document, docx_edit, or pptx_edit for Word "
+        "and PowerPoint). The script receives INPUT_DIR (read-only workspace) and "
+        "OUTPUT_DIR (<workspace>/<output_subdir>, writable). Network access, "
+        "subprocess spawning, native extensions, and reading sensitive files "
         "(.env, .git, *.key, *.pem) are disabled. Any .xlsx created or updated in "
         "OUTPUT_DIR is automatically recalculated so formula cells hold real cached values."
     )

@@ -46,6 +46,7 @@ EXCEL_ERROR_CODES: frozenset[str] = frozenset({
     "#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!",
 })
 _ERROR_CODE_RX = re.compile(r"#(?:REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)")
+_QUOTED_STR_RX = re.compile(r'"(?:""|[^"])*"')
 _UNSUPPORTED_FUNC_RX = re.compile(r"^function\s+([A-Za-z_][A-Za-z0-9_.]*)\s+is not supported", re.I)
 
 #: Real Excel-only functions that the local formula engine intentionally leaves
@@ -64,6 +65,7 @@ _EXCEL_ONLY_FUNCS: frozenset[str] = frozenset({
 #: Hard bounds so auditing never hangs or blows memory.
 DEFAULT_DEADLINE_S = 12.0
 MAX_AUDIT_BYTES = 50 * 1024 * 1024
+MAX_ZIP_UNCOMPRESSED_BYTES = MAX_AUDIT_BYTES
 MAX_TEXT_SCAN_CHARS = 200_000
 MAX_XML_PARTS_CHECKED = 200
 MAX_XLSX_SCAN_ROWS = 20_000
@@ -256,21 +258,42 @@ def _verify_zip_xml(
     required_parts: tuple[str, ...],
     xml_prefix: str,
     label: str,
+    *,
+    deadline: float | None = None,
 ) -> list[str]:
-    """Verify ZIP container integrity, required parts, and XML well-formedness."""
+    """Verify ZIP container integrity, cumulative uncompressed bounds, required
+    parts, and XML well-formedness."""
     issues: list[str] = []
     if not zipfile.is_zipfile(path):
         return [f"{label}: not a valid Office package (corrupt or not a ZIP archive)"]
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            names = {info.filename for info in infos}
             for req in required_parts:
                 if req not in names:
                     issues.append(f"{label}: missing required package part {req}")
             if issues:
                 return issues
+
+            # Upfront cumulative uncompressed-size check across ALL members.
+            total_declared = 0
+            for info in infos:
+                if deadline is not None and time.monotonic() > deadline:
+                    return [f"{label}: audit ran out of time while checking package contents"]
+                part_size = max(0, int(info.file_size))
+                if part_size > MAX_AUDIT_BYTES:
+                    return [f"{label}: package member {info.filename} is too large to audit safely"]
+                total_declared += part_size
+                if total_declared > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    return [f"{label}: uncompressed package size exceeds audit safety limit"]
+
             xml_checked = 0
-            for info in zf.infolist():
+            total_read = 0
+            for info in infos:
+                if deadline is not None and time.monotonic() > deadline:
+                    issues.append(f"{label}: audit ran out of time while checking XML parts")
+                    break
                 if xml_checked >= MAX_XML_PARTS_CHECKED:
                     break
                 if not info.filename.endswith(".xml"):
@@ -278,15 +301,17 @@ def _verify_zip_xml(
                 if info.filename not in required_parts and not info.filename.startswith(xml_prefix):
                     continue
                 xml_checked += 1
+                remaining = MAX_ZIP_UNCOMPRESSED_BYTES - total_read
+                if remaining <= 0:
+                    issues.append(f"{label}: uncompressed package size exceeds audit safety limit")
+                    break
                 try:
-                    if info.file_size > MAX_AUDIT_BYTES:
-                        issues.append(f"{label}: XML part {info.filename} is too large to audit safely")
-                        break
                     with zf.open(info, "r") as zstream:
-                        raw = zstream.read(MAX_AUDIT_BYTES + 1)
-                    if len(raw) > MAX_AUDIT_BYTES:
-                        issues.append(f"{label}: XML part {info.filename} is too large to audit safely")
+                        raw = zstream.read(remaining + 1)
+                    if len(raw) > remaining:
+                        issues.append(f"{label}: uncompressed package size exceeds audit safety limit")
                         break
+                    total_read += len(raw)
                     ET.fromstring(raw)
                 except (ET.ParseError, zipfile.BadZipFile, RuntimeError, OSError) as exc:
                     issues.append(f"{label}: corrupt XML in {info.filename} ({type(exc).__name__})")
@@ -321,7 +346,7 @@ def _audit_excel(
 ) -> OfficeFileAudit:
     kind = path.suffix.lower().lstrip(".")
     struct_issues = _verify_zip_xml(
-        path, ("[Content_Types].xml", "xl/workbook.xml"), "xl/worksheets/", label
+        path, ("[Content_Types].xml", "xl/workbook.xml"), "xl/", label, deadline=deadline
     )
     if struct_issues:
         return OfficeFileAudit(
@@ -357,60 +382,62 @@ def _audit_excel(
             if time.monotonic() > deadline:
                 break
             vws = vwb[fws.title]
-            max_r = min(int(fws.max_row or 0), MAX_XLSX_SCAN_ROWS)
-            max_c = min(int(fws.max_column or 0), MAX_XLSX_SCAN_COLS)
-            for r in range(1, max_r + 1):
+            f_cells = getattr(fws, "_cells", None) or {}
+            v_cells = getattr(vws, "_cells", None) or {}
+            for (r, c), fcell in sorted(f_cells.items()):
+                if r > MAX_XLSX_SCAN_ROWS or c > MAX_XLSX_SCAN_COLS:
+                    continue
                 if time.monotonic() > deadline:
                     break
-                for c in range(1, max_c + 1):
-                    fcell = fws.cell(row=r, column=c)
-                    val = fcell.value
-                    if val is None:
-                        continue
-                    nonempty_cells += 1
-                    coord = f"{_col_letters(c)}{r}"
-                    where = f"{fws.title}!{coord}"
-                    cached = vws.cell(row=r, column=c).value
+                val = fcell.value
+                if val is None:
+                    continue
+                nonempty_cells += 1
+                coord = f"{_col_letters(c)}{r}"
+                where = f"{fws.title}!{coord}"
+                vcell = v_cells.get((r, c))
+                cached = vcell.value if vcell is not None else None
 
-                    is_formula = fcell.data_type == "f" or (isinstance(val, str) and val.startswith("="))
-                    if is_formula:
-                        formulas_checked += 1
-                        if isinstance(cached, str) and cached.strip() in EXCEL_ERROR_CODES:
+                is_formula = fcell.data_type == "f" or (isinstance(val, str) and val.startswith("="))
+                if is_formula:
+                    formulas_checked += 1
+                    formula_no_strings = _QUOTED_STR_RX.sub("", val) if isinstance(val, str) else ""
+                    if isinstance(cached, str) and cached.strip() in EXCEL_ERROR_CODES:
+                        if where not in seen_error_cells:
+                            seen_error_cells.add(where)
+                            formula_errors.append(f"{where}: {cached.strip()}")
+                    elif formula_no_strings and (m := _ERROR_CODE_RX.search(formula_no_strings)) is not None:
+                        # Explicit error token inside the formula (e.g. =#REF!+1), ignoring quoted strings.
+                        err_code = m.group(0)
+                        if where in recalc.failed:
+                            err_code = _classify_recalc_failure(recalc.failed[where])
+                        if where not in seen_error_cells:
+                            seen_error_cells.add(where)
+                            formula_errors.append(f"{where}: {err_code}")
+                    elif cached is None:
+                        if where in recalc.failed:
+                            err_label = _classify_recalc_failure(recalc.failed[where])
                             if where not in seen_error_cells:
                                 seen_error_cells.add(where)
-                                formula_errors.append(f"{where}: {cached.strip()}")
-                        elif isinstance(val, str) and (m := _ERROR_CODE_RX.search(val)) is not None:
-                            # Explicit error token inside the formula (e.g. =#REF!+1).
-                            err_code = m.group(0)
-                            if where in recalc.failed:
-                                err_code = _classify_recalc_failure(recalc.failed[where])
+                                formula_errors.append(f"{where}: {err_label}")
+                        elif (fws.title, r, c) not in recalc.values:
                             if where not in seen_error_cells:
                                 seen_error_cells.add(where)
-                                formula_errors.append(f"{where}: {err_code}")
-                        elif cached is None:
-                            if where in recalc.failed:
-                                err_label = _classify_recalc_failure(recalc.failed[where])
-                                if where not in seen_error_cells:
-                                    seen_error_cells.add(where)
-                                    formula_errors.append(f"{where}: {err_label}")
-                            elif (fws.title, r, c) not in recalc.values:
-                                if where not in seen_error_cells:
-                                    seen_error_cells.add(where)
-                                    formula_errors.append(f"{where}: uncomputed formula blank")
-                        # Collect cached/computed text for safety scanning.
-                        shown = cached if cached is not None else recalc.values.get((fws.title, r, c))
-                        if isinstance(shown, str) and text_len < MAX_TEXT_SCAN_CHARS:
-                            text_chunks.append(shown)
-                            text_len += len(shown) + 1
-                    else:
-                        if fcell.data_type == "e" or (isinstance(val, str) and val.strip() in EXCEL_ERROR_CODES):
-                            err_code = str(val).strip()
-                            if where not in seen_error_cells:
-                                seen_error_cells.add(where)
-                                formula_errors.append(f"{where}: {err_code}")
-                        elif isinstance(val, str) and text_len < MAX_TEXT_SCAN_CHARS:
-                            text_chunks.append(val)
-                            text_len += len(val) + 1
+                                formula_errors.append(f"{where}: uncomputed formula blank")
+                    # Collect cached/computed text for safety scanning.
+                    shown = cached if cached is not None else recalc.values.get((fws.title, r, c))
+                    if isinstance(shown, str) and text_len < MAX_TEXT_SCAN_CHARS:
+                        text_chunks.append(shown)
+                        text_len += len(shown) + 1
+                else:
+                    if fcell.data_type == "e" or (isinstance(val, str) and val.strip() in EXCEL_ERROR_CODES):
+                        err_code = str(val).strip()
+                        if where not in seen_error_cells:
+                            seen_error_cells.add(where)
+                            formula_errors.append(f"{where}: {err_code}")
+                    elif isinstance(val, str) and text_len < MAX_TEXT_SCAN_CHARS:
+                        text_chunks.append(val)
+                        text_len += len(val) + 1
     except Exception as exc:  # noqa: BLE001
         struct_issues.append(f"{label}: workbook could not be opened ({type(exc).__name__})")
     finally:
@@ -451,7 +478,7 @@ def _audit_docx(
     deadline: float,
 ) -> OfficeFileAudit:
     struct_issues = _verify_zip_xml(
-        path, ("[Content_Types].xml", "word/document.xml"), "word/", label
+        path, ("[Content_Types].xml", "word/document.xml"), "word/", label, deadline=deadline
     )
     if struct_issues:
         return OfficeFileAudit(
@@ -558,7 +585,7 @@ def _audit_pptx(
     deadline: float,
 ) -> OfficeFileAudit:
     struct_issues = _verify_zip_xml(
-        path, ("[Content_Types].xml", "ppt/presentation.xml"), "ppt/", label
+        path, ("[Content_Types].xml", "ppt/presentation.xml"), "ppt/", label, deadline=deadline
     )
     if struct_issues:
         return OfficeFileAudit(

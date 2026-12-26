@@ -284,6 +284,8 @@ def _office_paths_for(
         p = Path(raw)
         if not is_office_file(p):
             continue
+        if any(_inside(p, ro) for ro in scope.read_only):
+            continue
         try:
             if not p.is_file():
                 continue

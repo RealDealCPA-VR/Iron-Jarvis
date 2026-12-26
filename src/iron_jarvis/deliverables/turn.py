@@ -12,6 +12,7 @@ byte-identical.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,15 @@ _OFFICE_WRITE_TOOLS = frozenset({
     "pdf_arrange", "pdf_split", "pdf_form_fill", "redact_pii",
     "restore_document_version", "run_data_script", "rename_file",
 })
-_OFFICE_WRITE_ARG_KEYS = ("path", "target", "output", "output_path", "new_path", "save_as")
+#: Explicit output-only argument keys (never an input path).
+_OFFICE_EXPLICIT_OUTPUT_ARG_KEYS = ("output", "output_path", "target", "new_path", "save_as")
+#: Tools whose ``args["path"]`` is the file written/edited in place.
+_OFFICE_INPLACE_TOOLS = frozenset({
+    "write_document", "write_file", "excel_edit", "excel_apply_spec",
+    "restore_document_version",
+})
+#: Tools that only edit ``args["path"]`` in place when ``in_place=True`` and no output arg is given.
+_OFFICE_OPTIONAL_INPLACE_TOOLS = frozenset({"docx_edit", "pptx_edit"})
 
 
 class TurnDeliverables:
@@ -90,7 +99,12 @@ class TurnDeliverables:
             return
         if not _inside(p, self.scope.root):
             return
-        key = str(p).lower()
+        if any(_inside(p, ro) for ro in self.scope.read_only):
+            return
+        try:
+            key = os.path.normcase(str(p.resolve()))
+        except OSError:
+            key = os.path.normcase(os.path.abspath(str(p)))
         if key not in self._changed_office_keys:
             self._changed_office_keys.add(key)
             self._changed_office.append(p)
@@ -182,19 +196,38 @@ class TurnDeliverables:
         if result is None or not getattr(result, "ok", False):
             return
         try:
-            for p in getattr(result, "created_paths", None) or ():
+            recorded_from_result = False
+            created = getattr(result, "created_paths", None) or ()
+            for p in created:
+                recorded_from_result = True
                 self._note_office_path(p)
+            if name not in _OFFICE_WRITE_TOOLS:
+                return
             data = getattr(result, "data", None)
             if isinstance(data, dict):
                 if data.get("abs_path"):
+                    recorded_from_result = True
                     self._note_office_path(data["abs_path"])
+                for p in data.get("abs_paths") or ():
+                    recorded_from_result = True
+                    self._note_office_path(p)
                 for entry in data.get("output_files") or ():
                     if isinstance(entry, dict) and entry.get("path"):
+                        recorded_from_result = True
                         self._note_office_path(entry["path"])
-            if name in _OFFICE_WRITE_TOOLS and isinstance(args, dict):
-                for key in _OFFICE_WRITE_ARG_KEYS:
-                    if key in args:
-                        self._note_office_path(args[key])
+            if not recorded_from_result and isinstance(args, dict):
+                found_explicit = False
+                for key in _OFFICE_EXPLICIT_OUTPUT_ARG_KEYS:
+                    val = args.get(key)
+                    if isinstance(val, (str, Path)) and str(val).strip():
+                        found_explicit = True
+                        self._note_office_path(val)
+                if not found_explicit:
+                    if name in _OFFICE_INPLACE_TOOLS or (
+                        name in _OFFICE_OPTIONAL_INPLACE_TOOLS and bool(args.get("in_place"))
+                    ):
+                        if "path" in args:
+                            self._note_office_path(args["path"])
         except Exception:  # noqa: BLE001 — observation never breaks a turn
             pass
 
