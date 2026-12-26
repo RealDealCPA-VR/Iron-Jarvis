@@ -749,7 +749,7 @@ describe("Group 3: Chat › Code Swarm, Office Audit & Save as skill", () => {
     expect(mark.checks[0].label).toBe("Privacy warning");
   });
 
-  it("SaveAsSkillButton hides at idle when hoverClass is passed, dims without tool steps, and links Improvements", async () => {
+  it("SaveAsSkillButton hides at idle via static hover wrapper, dims without tool steps, and links Improvements", async () => {
     const { rerender } = render(
       <SaveAsSkillButton
         threadId="thr_1"
@@ -758,9 +758,10 @@ describe("Group 3: Chat › Code Swarm, Office Audit & Save as skill", () => {
         hoverClass="group-hover/msg:opacity-100"
       />,
     );
-    const btnWithTools = screen.getByTestId("reply-save-as-skill");
-    expect(btnWithTools.className).toContain("opacity-0");
-    expect(btnWithTools.className).toContain("group-hover/msg:opacity-100");
+    const wrapWithTools = screen.getByTestId("reply-save-as-skill-wrap");
+    expect(wrapWithTools.className).toContain("opacity-0");
+    expect(wrapWithTools.className).toContain("group-hover/msg:opacity-100");
+    expect(screen.getByTestId("reply-save-as-skill").className).not.toContain("opacity-45");
 
     rerender(
       <SaveAsSkillButton
@@ -770,11 +771,13 @@ describe("Group 3: Chat › Code Swarm, Office Audit & Save as skill", () => {
         hoverClass="group-hover/msg:opacity-100"
       />,
     );
-    const btnNoToolsHover = screen.getByTestId("reply-save-as-skill");
-    expect(btnNoToolsHover.className).toContain("opacity-0");
-    expect(btnNoToolsHover.className).toContain("group-hover/msg:opacity-45");
+    const wrapNoTools = screen.getByTestId("reply-save-as-skill-wrap");
+    expect(wrapNoTools.className).toContain("opacity-0");
+    expect(wrapNoTools.className).toContain("group-hover/msg:opacity-100");
+    expect(screen.getByTestId("reply-save-as-skill").className).toContain("opacity-45");
 
     rerender(<SaveAsSkillButton threadId="thr_1" turnId="turn_1" hasToolSteps={false} />);
+    expect(screen.queryByTestId("reply-save-as-skill-wrap")).toBeNull();
     const btn = screen.getByTestId("reply-save-as-skill");
     expect(btn.getAttribute("data-has-tools")).toBe("false");
     expect(btn.className).toContain("opacity-45");

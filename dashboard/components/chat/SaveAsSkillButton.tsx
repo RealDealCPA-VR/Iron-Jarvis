@@ -85,42 +85,43 @@ export function SaveAsSkillButton({
     }
   }, [busy, threadId, turnId]);
 
-  let visibilityClass: string;
-  if (hoverClass) {
-    if (busy || said) {
-      visibilityClass = "opacity-100";
-    } else {
-      const reveal = hasToolSteps
-        ? hoverClass
-        : hoverClass.includes("opacity-100")
-          ? `${hoverClass.replace(/opacity-100/g, "opacity-45")} hover:opacity-100`
-          : `${hoverClass} opacity-45 hover:opacity-100`;
-      visibilityClass = `opacity-0 transition-opacity focus-visible:opacity-100 [@media(hover:none)]:opacity-100 ${reveal}`;
-    }
-  } else {
-    visibilityClass = !hasToolSteps ? "opacity-45 hover:opacity-100 focus-visible:opacity-100" : "";
-  }
-  const cls = [REPLY_ACTION_BTN, visibilityClass].filter(Boolean).join(" ");
+  const dimClass = !hasToolSteps ? "opacity-45 hover:opacity-100 focus-visible:opacity-100" : "";
+  const cls = [REPLY_ACTION_BTN, dimClass].filter(Boolean).join(" ");
+  const hoverWrapClass = hoverClass
+    ? busy || said
+      ? "inline-flex items-center opacity-100"
+      : `inline-flex items-center opacity-0 transition-opacity focus-within:opacity-100 ${hoverClass} [@media(hover:none)]:opacity-100`
+    : "";
+
+  const button = (
+    <button
+      type="button"
+      data-testid="reply-save-as-skill"
+      data-has-tools={hasToolSteps ? "true" : "false"}
+      onClick={() => void handleSave()}
+      disabled={busy}
+      aria-busy={busy || undefined}
+      title={SAVE_AS_SKILL_TITLE}
+      aria-label={SAVE_AS_SKILL_LABEL}
+      className={cls}
+    >
+      {busy ? (
+        <Loader2 size={12} className="animate-spin" aria-hidden />
+      ) : (
+        <Sparkles size={12} aria-hidden />
+      )}
+    </button>
+  );
 
   return (
     <>
-      <button
-        type="button"
-        data-testid="reply-save-as-skill"
-        data-has-tools={hasToolSteps ? "true" : "false"}
-        onClick={() => void handleSave()}
-        disabled={busy}
-        aria-busy={busy || undefined}
-        title={SAVE_AS_SKILL_TITLE}
-        aria-label={SAVE_AS_SKILL_LABEL}
-        className={cls}
-      >
-        {busy ? (
-          <Loader2 size={12} className="animate-spin" aria-hidden />
-        ) : (
-          <Sparkles size={12} aria-hidden />
-        )}
-      </button>
+      {hoverClass ? (
+        <span data-testid="reply-save-as-skill-wrap" className={hoverWrapClass}>
+          {button}
+        </span>
+      ) : (
+        button
+      )}
       <span
         role="status"
         aria-live="polite"
