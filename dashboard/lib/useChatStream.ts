@@ -75,7 +75,6 @@ import {
   officeAuditToCheckedMark,
   type OfficeAuditMark,
 } from "./v1806Client";
-export { decodeOfficeAudit, officeAuditToCheckedMark, type OfficeAuditMark };
 import { stepTarget } from "./workTarget";
 import { capStepDetails, cleanStepDetail, type StepDetail } from "./stepDetail";
 import { onceReasonOf, type OnceReason } from "./onceReason";

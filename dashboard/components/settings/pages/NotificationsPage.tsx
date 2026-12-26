@@ -659,7 +659,7 @@ export default function ChannelsPage() {
                   setAddType("");
                   setAddName("");
                   setAddValues({});
-                  setAddEvents(EVENT_LABELS.map((e) => e.key));
+                  setAddEvents(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
                   setAdvOpen(false);
                   setShowAdd(true);
                 } else {
@@ -1101,7 +1101,7 @@ export default function ChannelsPage() {
                     setEditing(null);
                     setAddError(null);
                     // An edit's alert choice must not ride into the next Add.
-                    setAddEvents(EVENT_LABELS.map((e) => e.key));
+                    setAddEvents(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
                   }}
                   className="btn-ghost"
                 >

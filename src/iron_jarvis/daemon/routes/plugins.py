@@ -102,6 +102,31 @@ class CustomToolTestBody(BaseModel):
     workspace: str = ""
 
 
+async def _custom_tool_own_check_refusal(
+    registry: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    ctx: Any,
+) -> str:
+    """Honour a tool's own spend/file-guard check before the custom-tool test
+    button invokes it: any call whose own check asks is refused, never run."""
+    from types import SimpleNamespace
+
+    from ...tools.base import spend_checks_for
+
+    call = SimpleNamespace(name=tool_name, arguments=args)
+    checks = await spend_checks_for(registry, [call], ctx, {tool_name})
+    check = checks.get(id(call))
+    if check is None or not getattr(check, "ask", False):
+        return ""
+    reason = str(
+        getattr(check, "reason", "")
+        or getattr(check, "question", "")
+        or "needs your approval"
+    ).strip()
+    return f"`{tool_name}` requires approval in chat ({reason}) — not run from the test button."
+
+
 def register(app: FastAPI, d) -> None:
     """Attach the routes to *app*; ``d`` is the create_app deps object."""
 
@@ -409,14 +434,21 @@ def register(app: FastAPI, d) -> None:
         eff_deadline = min(float(getattr(tool, "timeout_s", 30.0)), 120.0)
         if isinstance(cfg_cap, (int, float)) and not isinstance(cfg_cap, bool) and cfg_cap > 0:
             eff_deadline = min(eff_deadline, float(cfg_cap))
+        clean_args = dict(payload.arguments or {})
+        own_refusal = await _custom_tool_own_check_refusal(
+            registry, name, clean_args, ctx
+        )
         started = time.monotonic()
         res = await registry.invoke(
             name,
-            dict(payload.arguments or {}),
+            clean_args,
             ctx,
             d.platform.permissions,
+            deny_reason=own_refusal,
+            deny_label="needs approval" if own_refusal else "permission denied",
             allowed_names={name},
             session_allow={name, tool.perm_key()},
+            card_allow=frozenset(),
             deadline_s=max(1.0, eff_deadline),
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)

@@ -678,6 +678,17 @@ def _exempt_for(request: Request) -> bool:
     """``_is_exempt`` for THIS request: a local-only read asked from another
     computer while the desktop opened the network is not exempt."""
     path = request.url.path
+    # Inbound webhooks (P0-8): external senders authenticate with HMAC
+    # signatures rather than the install bearer token. Strictly exact
+    # single-segment ``POST /webhooks/<slug>``; ``routes/comm_integrations.py``
+    # fails closed with ``401 unsigned_rejected`` whenever ``auth_enabled()``
+    # is True and no HMAC secret or valid master bearer token is presented.
+    # Checked here rather than in ``_is_exempt(path)`` so bare path checks
+    # never treat ``/webhooks/<slug>`` as method-independent exempt; DELETE
+    # and management routes (``/webhooks``, ``/webhooks/<slug>/test``) stay
+    # guarded by the install bearer token.
+    if _is_inbound_webhook(path):
+        return request.method == "POST"
     if not _is_exempt(path):
         return False
     # The pairing doors are POSTs. Any other method there falls through to the
@@ -710,10 +721,6 @@ def _exempt_for(request: Request) -> bool:
     # The remote inbound door is a POST too (routes/agents.py); PATCH or
     # DELETE of a remote that happens to be named "inbound" stays guarded.
     if _is_remote_inbound(path) and request.method != "POST":
-        return False
-    # Exact single-segment inbound webhooks are POST-only; DELETE /webhooks/<slug>
-    # and any management routes remain guarded by the install bearer token.
-    if _is_inbound_webhook(path) and request.method != "POST":
         return False
     if path in _LOCAL_ONLY_EXEMPT and _lan_opened() and not _peer_is_this_computer(request):
         return False
@@ -946,16 +953,6 @@ def _is_exempt(path: str) -> bool:
     # REQUEST SIGNATURE is the auth (verified fail-closed in the handler with
     # the channel's signing secret; no secret configured = 403).
     if path.startswith("/comm/slack/events/"):
-        return True
-    # Inbound webhooks (P0-8): external senders authenticate with HMAC
-    # signatures rather than the install bearer token. Strictly exact
-    # single-segment ``POST /webhooks/<slug>`` (``_exempt_for`` enforces POST);
-    # ``routes/comm_integrations.py:inbound_webhook`` fails closed with
-    # ``401 unsigned_rejected`` whenever ``auth_enabled()`` is True and no
-    # HMAC secret or valid master bearer token is presented. Management routes
-    # (``/webhooks``, ``/webhooks/<slug>/test``, ``DELETE /webhooks/<slug>``)
-    # stay guarded by the install bearer token.
-    if _is_inbound_webhook(path):
         return True
     # A remote agent messaging back (v1.285.0): the remote holds its OWN
     # inbound token, never the install bearer — the handler verifies it

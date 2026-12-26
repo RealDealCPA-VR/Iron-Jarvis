@@ -336,7 +336,7 @@ import { JarvisToolsChip } from "@/components/buildCode/JarvisTools";
 import { TeamControl } from "@/components/harness/HarnessTeam";
 import { SessionRail } from "@/components/harness/HarnessSessionRail";
 import { teamChipWords } from "@/lib/sessionTeam";
-import { decodeOfficeAudit, officeAuditToCheckedMark, sseEventFrom } from "@/lib/useChatStream";
+import { sseEventFrom } from "@/lib/useChatStream";
 import { EventsHub, EventsProvider, HEARTBEAT_STALE_MS, useEvents } from "@/lib/useEvents";
 import { useRunStream } from "@/lib/useRunStream";
 import { BellNotices } from "@/components/settings/BellNotices";
@@ -350,8 +350,10 @@ import { LOCAL_SERVER_PRESETS } from "@/lib/localServerPresets";
 import { NAV } from "@/lib/nav";
 import { CONTROLLED_IN_SECTION } from "@/components/settings/SettingsHome";
 import {
+  decodeOfficeAudit,
   formatExternalScopeLabel,
   getPhoneSessionDeliverables,
+  officeAuditToCheckedMark,
   phoneDeliverableDownloadUrl,
 } from "@/lib/v1806Client";
 

@@ -643,13 +643,16 @@ def test_get_authenticates_before_it_refuses_the_verb(harness):
 def test_an_unknown_method_is_a_protocol_error_naming_what_is_supported(harness):
     session_id = harness.initialize()
     response = harness.post(
-        {"jsonrpc": "2.0", "id": 17, "method": "resources/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 17, "method": "sampling/createMessage", "params": {}},
         session_id=session_id,
     )
     assert response.status_code == 200, response.text
     error = response.json()["error"]
     assert error["code"] == jsonrpc.METHOD_NOT_FOUND
-    assert "tools/call" in error["data"]["supported"]
+    supported = error["data"]["supported"]
+    assert "tools/call" in supported
+    assert "resources/list" in supported
+    assert "prompts/list" in supported
 
 
 def test_a_client_that_asks_only_for_sse_gets_an_sse_body_the_client_can_parse(harness):

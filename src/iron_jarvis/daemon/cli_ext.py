@@ -97,7 +97,7 @@ def plugins_list(
     if not kits and not items:
         console.print("No plug-ins or extensions installed.")
         return
-    table = Table(title="Plug-ins")
+    table = Table(title="Extensions")
     table.add_column("ID")
     table.add_column("Kind")
     table.add_column("Name")

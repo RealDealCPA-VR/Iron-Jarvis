@@ -597,7 +597,7 @@ def _evaluate_passthrough(
         if not name or name == SERVER_NAME:
             continue
         if raw.get("enabled", True) is False:
-            skipped.append({"name": name, "reason": "Switched off in Plug-ins."})
+            skipped.append({"name": name, "reason": "Switched off in settings."})
             continue
         active.append(dict(raw))
 

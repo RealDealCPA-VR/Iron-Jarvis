@@ -260,8 +260,8 @@ contextBridge.exposeInMainWorld("ironjarvis", {
   // hears the hotkey pressed while the window is open. All sender-checked in
   // main.js (the answer window's own frame only) and null when refused.
   quickAsk: {
-    shortcut: () => ipcRenderer.invoke("shell:quickAskShortcut"),
     take: () => ipcRenderer.invoke("quick-ask:take"),
+    shortcut: () => ipcRenderer.invoke("shell:quickAskShortcut"),
     isAnswerWindow: QUICK_ANSWER,
     toMain: (target) => ipcRenderer.invoke("quick-ask:to-main", quickTarget(target)),
     hide: () => ipcRenderer.invoke("quick-ask:hide"),

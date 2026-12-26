@@ -1245,227 +1245,36 @@ def test_browser_status_forwards_recent_errors_and_closes_stale_socket(tmp_path,
         assert any("keepalive" in row["detail"].lower() for row in st1["recent_errors"])
 
 
-@requires_node
-def test_chrome_addon_staleness_active_false_reconcile_and_protocol_open(tmp_path):
-    # Bundle our TS modules into testable ESM/CJS via esbuild (installed in extensions/chrome).
-    esbuild_js = ADDON_DIR / "node_modules" / "esbuild" / "lib" / "main.js"
-    assert esbuild_js.is_file(), "extensions/chrome node_modules missing; run pnpm install"
+def test_chrome_addon_staleness_active_false_reconcile_and_protocol_open():
+    """Source-contract pin for the Chrome add-on bridge (P1-7).
 
-    out = _run_node_json(
-        f"""
-const esbuild = require({json.dumps(str(esbuild_js))});
-const path = require("path");
-const root = {json.dumps(str(ADDON_DIR))};
+    Backend CI shards intentionally run Python-only without installing
+    ``extensions/chrome/node_modules``. Live esbuild-bundled runtime execution
+    of ``socket.ts``, ``sidepanel.ts``, and ``background/index.ts`` runs in
+    ``dashboard/__tests__/c1-addon-bridge.test.ts`` (executed in CI's
+    ``dashboard`` job after ``extensions/chrome`` builds).
+    """
+    sock_src = _read_lf(ADDON_DIR / "src" / "bridge" / "socket.ts")
+    panel_src = _read_lf(ADDON_DIR / "src" / "sidepanel" / "sidepanel.ts")
+    bg_src = _read_lf(ADDON_DIR / "src" / "background" / "index.ts")
+    vitest_pin = _read_lf(REPO_ROOT / "dashboard" / "__tests__" / "c1-addon-bridge.test.ts")
 
-async function load(entry, defines = {{}}) {{
-  const res = await esbuild.build({{
-    entryPoints: [path.join(root, entry)],
-    bundle: true,
-    write: false,
-    format: "cjs",
-    platform: "node",
-    define: {{
-      __IJ_DAEMON_WS__: JSON.stringify("ws://127.0.0.1:8787/browser/ws"),
-      __IJ_JARVIS_URL__: JSON.stringify("http://127.0.0.1:8788/computeruse"),
-      ...defines,
-    }},
-  }});
-  const mod = {{ exports: {{}} }};
-  const fn = new Function("require", "module", "exports", res.outputFiles[0].text);
-  fn(require, mod, mod.exports);
-  return mod.exports;
-}}
-
-(async () => {{
-  // Fake browser globals
-  global.chrome = {{
-    runtime: {{
-      id: "ext_test",
-      getManifest: () => ({{ version: "1.806.1" }}),
-      onMessage: {{ addListener() {{}} }},
-      onStartup: {{ addListener() {{}} }},
-      onInstalled: {{ addListener() {{}} }},
-      sendMessage: () => Promise.resolve({{}}),
-      getURL: (p) => "chrome-extension://ext_test/" + p,
-    }},
-    storage: {{
-      local: {{ get: async () => ({{ "ij.browser.pairing_token": "tok_1" }}), set: async () => {{}}, remove: async () => {{}} }},
-      session: {{ get: async () => ({{ "ij.browser.session": "sess_1" }}), set: async () => {{}} }},
-    }},
-    tabs: {{
-      _created: [],
-      async create(opts) {{
-        this._created.push(opts);
-        if (this._failProtocol && String(opts.url).startsWith("ironjarvis://")) throw new Error("scheme blocked");
-        return {{ id: 42 }};
-      }},
-      async query() {{ return []; }},
-      onActivated: {{ addListener() {{}} }},
-      onRemoved: {{ addListener() {{}} }},
-      onUpdated: {{ addListener() {{}} }},
-    }},
-    downloads: {{ onChanged: {{ addListener() {{}} }}, onCreated: {{ addListener() {{}} }} }},
-    permissions: {{ contains: async () => true, onAdded: {{ addListener() {{}} }}, onRemoved: {{ addListener() {{}} }} }},
-    sidePanel: {{ setPanelBehavior: async () => {{}} }},
-    commands: {{ onCommand: {{ addListener() {{}} }} }},
-  }};
-  const transcriptChildren = [];
-  const fakeTranscript = {{
-    appendChild(node) {{ transcriptChildren.push(node); return node; }},
-    querySelector(sel) {{ return transcriptChildren.find((n) => n.className === "turn" || n.className === "work") || null; }},
-    querySelectorAll(sel) {{ return transcriptChildren.filter((n) => n.className === "turn" || n.className === "work"); }},
-    scrollTo() {{}},
-    scrollHeight: 0,
-    scrollTop: 0,
-    clientHeight: 0,
-  }};
-  global.document = {{
-    body: {{ dataset: {{}} }},
-    getElementById: (id) => (id === "transcript" ? fakeTranscript : null),
-    createElement(tag) {{
-      const node = {{
-        tagName: tag.toUpperCase(),
-        className: "",
-        dataset: {{}},
-        textContent: "",
-        remove() {{
-          const idx = transcriptChildren.indexOf(node);
-          if (idx >= 0) transcriptChildren.splice(idx, 1);
-        }},
-      }};
-      return node;
-    }},
-    addEventListener() {{}},
-  }};
-  global.window = {{ addEventListener() {{}} }};
-
-  // Fake WebSocket to verify staleness timer + active:false handling
-  let lastWs = null;
-  class FakeWS {{
-    constructor(url) {{
-      this.url = url;
-      this.readyState = 1;
-      this.sent = [];
-      this.closedWith = null;
-      this._listeners = {{}};
-      lastWs = this;
-      setTimeout(() => this._emit("open", {{}}), 5);
-    }}
-    addEventListener(ev, cb) {{ (this._listeners[ev] ||= []).push(cb); }}
-    _emit(ev, payload) {{ for (const cb of this._listeners[ev] || []) cb(payload); }}
-    send(d) {{ this.sent.push(d); }}
-    close(code, reason) {{
-      this.readyState = 3;
-      this.closedWith = [code, reason];
-      this._emit("close", {{ code, reason }});
-    }}
-  }}
-  FakeWS.OPEN = 1;
-  FakeWS.CONNECTING = 0;
-  global.WebSocket = FakeWS;
-
-  const sockMod = await load("src/bridge/socket.ts");
-  const panelMod = await load("src/sidepanel/sidepanel.ts");
-  const bgMod = await load("src/background/index.ts");
-
-  // 1. active:false -> BridgeStatus.active === false & neutral "Browser access is off"
-  const bridge = new sockMod.BridgeSocket({{
-    dispatcher: {{ pending: 0, dispatch: async () => ({{}}) }},
-    hostPermission: async () => true,
-    onDirective: async () => ({{}}),
-    extensionId: "ext_test",
-    extensionVersion: "1.806.1",
-    stalenessMs: 40,
-  }});
-  await bridge.start();
-  await new Promise((r) => setTimeout(r, 15));
-  lastWs._emit("message", {{ data: JSON.stringify({{ type: "browser.ready", active: false, access: "off" }}) }});
-  const inactiveStatus = bridge.status();
-  const inactiveDescribed = panelMod.describe(inactiveStatus);
-
-  // 2. Keepalive staleness deadline closes silent socket with 4000
-  await new Promise((r) => setTimeout(r, 65));
-  const timedOutClose = lastWs.closedWith;
-  await bridge.suspend();
-
-  // 3. paintHistory reconciliation decision + live DOM check: notice survives reconcile
-  //    and live bubbles / PANEL_EVENT_RESET do NOT inflate lastPaintedTurns!
-  const recSameTab = panelMod.shouldReconcileHistory({{
-    hasExistingNodes: true, needsSync: false, incomingTurns: 2, paintedTurns: 2,
-    incomingLiveSig: "", paintedLiveSig: "", currentlyRunning: false,
-  }});
-  const recReconnect = panelMod.shouldReconcileHistory({{
-    hasExistingNodes: true, needsSync: true, incomingTurns: 2, paintedTurns: 2,
-    incomingLiveSig: "", paintedLiveSig: "", currentlyRunning: false,
-  }});
-  const recMissedTurn = panelMod.shouldReconcileHistory({{
-    hasExistingNodes: true, needsSync: false, incomingTurns: 4, paintedTurns: 2,
-    incomingLiveSig: "", paintedLiveSig: "", currentlyRunning: false,
-  }});
-
-  // Drive applyPanelEvent("history", ...) with BOTH notice + turns + live
-  // on an already-populated transcript so `hasExisting === true` runs `clearTranscript()`.
-  panelMod.applyPanelEvent("history", {{
-    turns: [{{ role: "user", text: "Old" }}],
-  }});
-  panelMod.applyPanelEvent("history", {{
-    notice: "Previous conversation was reset.",
-    turns: [{{ role: "user", text: "Hi" }}, {{ role: "assistant", text: "Hello" }}],
-    live: {{ question: "In progress?", answer: "Working..." }},
-  }});
-  const noticeKept = transcriptChildren.some((n) => n.dataset.who === "tool" && n.textContent === "Previous conversation was reset.");
-  const turnsCountWithLive = panelMod._historyDebugState().lastPaintedTurns;
-
-  // PANEL_EVENT_DELTA + PANEL_EVENT_RESET must not inflate lastPaintedTurns
-  panelMod.applyPanelEvent("done", {{}});
-  panelMod.applyPanelEvent("delta", {{ text: "draft" }});
-  panelMod.applyPanelEvent("reset", {{}});
-  const turnsCountAfterReset = panelMod._historyDebugState().lastPaintedTurns;
-
-  // 4. Open Jarvis prefers ironjarvis://computeruse, falls back on error or dev override port
-  const protoOk = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8788/computeruse");
-  const protoDev = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8798/computeruse");
-  global.chrome.tabs._failProtocol = true;
-  const protoFallback = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8788/computeruse");
-
-  console.log(JSON.stringify({{
-    stalenessMs: sockMod.STALENESS_DEADLINE_MS,
-    inactiveActive: inactiveStatus.active,
-    inactiveDescribed,
-    timedOutClose,
-    recSameTab,
-    recReconnect,
-    recMissedTurn,
-    noticeKept,
-    turnsCountWithLive,
-    turnsCountAfterReset,
-    protoOk,
-    protoDev,
-    protoFallback,
-    createdUrls: global.chrome.tabs._created.map((c) => c.url),
-  }}));
-  process.exit(0);
-}})();
-""",
-        tmp_path,
-        "addon_pin.js",
-    )
-
-    assert out["stalenessMs"] == 50000
-    assert out["inactiveActive"] is False
-    assert out["inactiveDescribed"]["word"] == "Browser access is off"
-    assert out["inactiveDescribed"]["tone"] == "off"
-    assert out["timedOutClose"] == [4000, "keepalive timeout"]
-    assert out["recSameTab"] is False
-    assert out["recReconnect"] is True
-    assert out["recMissedTurn"] is True
-    assert out["noticeKept"] is True
-    assert out["turnsCountWithLive"] == 2
-    assert out["turnsCountAfterReset"] == 2
-    assert out["protoOk"] == {"tab_id": 42, "reused": False}
-    assert out["protoDev"] is None
-    assert out["protoFallback"] is None
-    assert out["createdUrls"] == ["ironjarvis://computeruse", "ironjarvis://computeruse"]
+    # 1. Keepalive staleness deadline (2.5x * 20s = 50s) closes silent socket with 4000
+    assert "STALENESS_DEADLINE_MS = Math.round(KEEPALIVE_S * STALENESS_FACTOR * 1_000)" in sock_src
+    assert 'ws.close(CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout")' in sock_src
+    # 2. active:false -> neutral "Browser access is off" (tone: "off")
+    assert "active: boolean;" in sock_src
+    assert 'word: "Browser access is off"' in panel_src
+    # 3. History reconciliation helper & debug state exported for live runtime test
+    assert "export function shouldReconcileHistory(" in panel_src
+    assert "export function applyPanelEvent(" in panel_src
+    assert "export function _historyDebugState(" in panel_src
+    # 4. Open Jarvis prefers ironjarvis://computeruse with fallback
+    assert 'const JARVIS_PROTOCOL_URL = "ironjarvis://computeruse";' in bg_src
+    assert "export async function openJarvisDesktopProtocol(" in bg_src
+    # 5. Twin live runtime test exists in dashboard Vitest suite
+    assert "openJarvisDesktopProtocol" in vitest_pin
+    assert "STALENESS_DEADLINE_MS" in vitest_pin
 
 
 def test_edge_host_windows_edge_only_linux_chromium_fallback_and_pgroup_kill(monkeypatch):

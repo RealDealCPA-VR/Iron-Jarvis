@@ -278,7 +278,7 @@ class InboundWebhooks:
             # fail closed on webhooks with no configured HMAC signing secret.
             return {
                 "ok": False,
-                "error": "webhook requires a configured HMAC secret or daemon bearer token",
+                "error": "webhook requires a configured HMAC secret or bearer token",
                 "rejected": "unsigned_rejected",
             }
 

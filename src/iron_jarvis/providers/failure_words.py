@@ -205,10 +205,12 @@ PLAIN_NAMES: dict[str, str] = {
     "openrouter": "OpenRouter",
     "ollama": "Ollama",
     "custom": "your model server",
-    # v1.358.0: the two local model servers the dashboard now names (lane
-    # 8D's FRIENDLY rows) — kept equal by tests/test_integrate_wave4_v13540.
+    # v1.358.0 + v1.807.0: the four local model servers the dashboard names
+    # (lib/onboarding.ts FRIENDLY rows) — kept equal by tests/test_integrate_wave4_v13540.
     "lmstudio": "LM Studio",
     "llamacpp": "llama.cpp",
+    "vllm": "vLLM",
+    "omlx": "MLX / oMLX",
     "mock": "the demo model",
     "auto": "Auto",
 }

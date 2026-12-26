@@ -2778,7 +2778,13 @@ function probeDaemonHealth(timeoutMs) {
 }
 
 function daemonWatchdogPaused() {
-  return shuttingDown || isQuitting || updateInstallInFlight || _systemSuspended || Date.now() < _resumeGraceUntil;
+  return (
+    shuttingDown ||
+    isQuitting ||
+    updateInstallInFlight ||
+    (typeof _systemSuspended !== "undefined" && _systemSuspended) ||
+    (typeof _resumeGraceUntil !== "undefined" && Date.now() < _resumeGraceUntil)
+  );
 }
 
 function daemonWatchdogTick() {
@@ -11393,7 +11399,10 @@ function shellState() {
       // 37-b: the talk key while it is really held, else null.
       talk: accelLabel(hotkeyState.talk),
     },
-    quickAskShortcut: quickAskShortcutLabel(),
+    quickAskShortcut:
+      typeof quickAskShortcutLabel === "function"
+        ? quickAskShortcutLabel()
+        : accelLabel(hotkeyState.spotlight) || accelLabel(SPOTLIGHT_HOTKEY),
     // The preferred keys, so a page can say WHICH one was taken. 37-b: the
     // talk key's is the one the user picked (null when off or not set).
     preferred: { window: accelLabel(HOTKEY), spotlight: accelLabel(SPOTLIGHT_HOTKEY), talk: accelLabel(hotkeyState.talkWanted) },

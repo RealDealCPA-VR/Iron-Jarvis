@@ -995,13 +995,9 @@ class OpenAIAdapter(LLMAdapter):
         return {} if timeout is None else {"timeout": timeout}
 
     def _client(self) -> Any:
-        eff = self._effective_complete_timeout_s()
-        if eff is not None:
-            import httpx  # lazy: keep import cost off the offline path
-
-            return self._loop_http_client(
-                timeout=httpx.Timeout(60.0, read=eff), follow_redirects=False
-            )
+        # Base client keeps the 60.0 s read timeout (pinned by
+        # test_output_budget_review_v1387); local non-streaming calls widen
+        # their per-request read timeout to 180.0 s via ``_complete_kw()``.
         return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
     def probe_headers(self) -> dict[str, str]:
