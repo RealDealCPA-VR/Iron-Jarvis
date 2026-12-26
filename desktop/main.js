@@ -8154,6 +8154,7 @@ const TOOL_WORDS_BUILTIN = {
   rest_call: "call one of your saved web services",
   restore_document_version: "put an earlier version of a document back",
   run_code: "run some code",
+  run_data_script: "run a data script",
   run_doctor: "run the health checks",
   schedule_create: "make a schedule",
   schedule_delete: "remove a schedule",

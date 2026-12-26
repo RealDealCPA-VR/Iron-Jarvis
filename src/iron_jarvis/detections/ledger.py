@@ -86,6 +86,7 @@ _ROWID = literal_column("toolinvocation.rowid")
 COMMAND_TOOLS: dict[str, tuple[str, ...]] = {
     "shell": ("command",),
     "run_code": ("code",),
+    "run_data_script": ("code",),
     "repl": ("code", "source", "expression"),
     "pane_send": ("text",),
     # v1.364.0 (IJ harness): a long-running program is a command, and what

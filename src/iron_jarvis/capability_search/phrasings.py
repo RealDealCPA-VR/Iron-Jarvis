@@ -4838,6 +4838,16 @@ PHRASINGS: dict[str, tuple[str, ...]] = {
         'write and run a throwaway program',
         'use code to sort out this data',
     ),
+    'run_data_script': (
+        'run a python data script on my files',
+        'process a csv into an excel workbook',
+        'transform spreadsheet data with a script',
+        'build a formatted excel report from data',
+        'run a safe offline data analysis script',
+        'generate office tables or charts from csv',
+        'clean and summarize tabular files offline',
+        'run a confined script to build reports',
+    ),
     'run_doctor': (
         'check if everything is working properly',
         'is the app healthy right now',

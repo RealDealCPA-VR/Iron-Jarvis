@@ -992,6 +992,10 @@
       "ok": "ran 1 command",
       "failed": "tried a command and it failed"
     },
+    "run_data_script": {
+      "ok": "ran a data script",
+      "failed": "tried a data script and it failed"
+    },
     "run_doctor": {
       "ok": "ran the health checks",
       "failed": "tried a health check run and it failed"

@@ -276,6 +276,7 @@
     "rest_call",
     "restore_document_version",
     "run_code",
+    "run_data_script",
     "run_doctor",
     "schedule_create",
     "schedule_delete",
@@ -620,6 +621,7 @@
     "rest_call": "call one of your saved web services",
     "restore_document_version": "put an earlier version of a document back",
     "run_code": "run some code",
+    "run_data_script": "run a data script",
     "run_doctor": "run the health checks",
     "schedule_create": "make a schedule",
     "schedule_delete": "remove a schedule",
@@ -1585,6 +1587,10 @@
       "Put an earlier version of a document back",
       "Putting an earlier version of a document back"
     ],
+    "run_data_script": [
+      "Ran a data script",
+      "Running a data script"
+    ],
     "run_doctor": [
       "Ran the health checks",
       "Running the health checks"
@@ -2102,6 +2108,7 @@
     "rest_call": "service",
     "restore_document_version": "",
     "run_code": "command",
+    "run_data_script": "",
     "run_doctor": "",
     "schedule_create": "",
     "schedule_delete": "",

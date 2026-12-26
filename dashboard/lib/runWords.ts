@@ -153,6 +153,8 @@ const AGENT_TOOLS: Readonly<Record<string, AgentToolWords>> = {
   find_capability: { did: "Looked up what Iron Jarvis can do", noun: "capability lookup" },
   // v1.470.0 (agents/mission.py _RUN_TOOL_WORDS is the twin).
   tool_script: { did: "Ran a script over its tools", noun: "tool script" },
+  // v1.806.0 (agents/mission.py _RUN_TOOL_WORDS is the twin).
+  run_data_script: { did: "Ran a data script", noun: "data script" },
   excel_trace: { did: "Traced how a number is built", noun: "number trace" },
   excel_reconcile: { did: "Matched two lists of transactions", noun: "transaction match" },
   // v1.564.0 (idea 31-a; twin: agents/mission.py _RUN_TOOL_WORDS).

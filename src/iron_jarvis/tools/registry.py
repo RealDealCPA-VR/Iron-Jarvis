@@ -956,7 +956,7 @@ _READ_CACHE_MAX_TOTAL_CHARS = 8_000_000
 #: still drops the scope even if nobody remembered to list it here.
 _MUTATING_TOOLS: frozenset[str] = frozenset({
     # arbitrary code / commands
-    "shell", "run_code", "code_run", "repl",
+    "shell", "run_code", "code_run", "repl", "run_data_script",
     # direct file writes
     "write_file", "edit_file", "write_document", "convert_document",
     "redact_pii", "pdf_arrange", "pdf_split",

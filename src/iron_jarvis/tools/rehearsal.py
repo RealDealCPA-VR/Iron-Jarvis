@@ -71,7 +71,9 @@ REHEARSAL_HELPERS = frozenset({"delegate", "spawn_agent"})
 #: here), yet it sends a question to another computer and waits for a person.
 #: ``swarm_plan`` and ``swarm_post`` (v1.805.0) write the Swarm board to disk
 #: and wake workers / emit SSE, so a rehearsal holds them too.
-REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender", "swarm_plan", "swarm_post"})
+#: ``run_data_script`` (v1.806.0) writes output files inside the workspace, so
+#: a rehearsal always holds it.
+REHEARSAL_HOLDS = frozenset({"browser_screenshot", "ask_sender", "swarm_plan", "swarm_post", "run_data_script"})
 
 
 def _reads_only() -> frozenset[str]:
@@ -301,6 +303,7 @@ _SENDS = frozenset({
 })
 _COMMANDS = frozenset({
     "shell", "process_start", "process_write", "run_code", "code_run", "repl", "pane_send",
+    "run_data_script",
 })
 #: The steps that run commands or code (public: Keep it on a rule's rehearsal
 #: never gives one an OK, ``reflex/limits.ALWAYS_ASKS``).

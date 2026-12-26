@@ -635,6 +635,8 @@ _RUN_TOOL_WORDS: dict[str, tuple[str, str]] = {
     "find_capability": ("looked up what Iron Jarvis can do", "capability lookup"),
     # v1.470.0. Twin: lib/runWords.ts AGENT_TOOLS.
     "tool_script": ("ran a script over its tools", "tool script"),
+    # v1.806.0: zero-network confined data & office script sandbox. Twin: lib/runWords.ts.
+    "run_data_script": ("ran a data script", "data script"),
     "excel_trace": ("traced how a number is built", "number trace"),
     "excel_reconcile": ("matched two lists of transactions", "transaction match"),
     # v1.564.0 (idea 31-a): a scanned pile becomes named documents.

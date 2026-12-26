@@ -443,6 +443,9 @@ def default_permissions() -> dict[str, str]:
         # same facts as docx_edit in place).
         "document_versions": "allow",
         "restore_document_version": "allow",
+        # v1.806.0: zero-network confined Python data & office script sandbox
+        # (workspace-confined OUTPUT_DIR, read-only INPUT_DIR, no network/subproc).
+        "run_data_script": "allow",
         # Disposable code — same trust tier as shell (arming in chat = consent).
         "run_code": "ask",
         # Code Lab reuse (v1.97.0): finding and READING a saved script is text

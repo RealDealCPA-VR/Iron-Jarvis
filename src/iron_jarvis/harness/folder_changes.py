@@ -97,7 +97,7 @@ log = logging.getLogger(__name__)
 #: pin keeps the two lists covering that registry list, so a new mutating
 #: tool must be placed in one of them.
 UNJOURNALED_TOOLS = frozenset({
-    "shell", "process_start", "process_write", "run_code", "code_run", "repl",
+    "shell", "process_start", "process_write", "run_code", "code_run", "repl", "run_data_script",
     "delegate", "delegate_remote", "spawn_agent", "workflow_run",
     # Native Swarm (v1.805.0): spawning parallel workers or merging a worker
     # branch into the session folder changes files without an undo journal row.
