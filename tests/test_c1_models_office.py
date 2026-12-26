@@ -663,6 +663,69 @@ async def test_local_complete_timeout_180s_for_fleet_ollama_custom_and_60s_for_c
     )
     assert cloud_proxy_ad._complete_kw() == {}
 
+    # Live await complete(...) runtime pin: verify OllamaAdapter, OllamaFleetAdapter,
+    # and OpenAIAdapter actually pass timeout.read == 180.0 into client.post(...),
+    # while Ollama :cloud and hosted OpenAI pass no widened timeout.
+    class _FakeResp:
+        def __init__(self, payload: dict[str, Any]):
+            self.status_code = 200
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _RecClient:
+        def __init__(self, native: bool):
+            self.calls: list[tuple[str, Any]] = []
+            self._native = native
+
+        async def post(self, url: str, headers=None, json=None, timeout=None):
+            self.calls.append((url, timeout))
+            if self._native:
+                return _FakeResp({"message": {"role": "assistant", "content": "ok"}, "done": True})
+            return _FakeResp({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    msgs = [LLMMessage(role="user", content="ping")]
+
+    # 1. Native OllamaAdapter -> /api/chat gets timeout.read == 180.0
+    c_ollama = _RecClient(native=True)
+    ollama_ad._http = c_ollama
+    await ollama_ad.complete(system="", messages=msgs, tools=[])
+    assert c_ollama.calls and c_ollama.calls[-1][0].endswith("/api/chat")
+    assert c_ollama.calls[-1][1] is not None and c_ollama.calls[-1][1].read == 180.0
+
+    # 2. OllamaFleetAdapter -> /api/chat gets timeout.read == 180.0
+    ollama_fleet_ad = adapter_for(
+        FleetNode(id="n-ollama-live", label="Ollama", base_url="http://127.0.0.1:11434", kind="ollama"),
+        model="qwen3:32b",
+    )
+    c_fleet_ollama = _RecClient(native=True)
+    ollama_fleet_ad._http = c_fleet_ollama
+    await ollama_fleet_ad.complete(system="", messages=msgs, tools=[])
+    assert c_fleet_ollama.calls and c_fleet_ollama.calls[-1][0].endswith("/api/chat")
+    assert c_fleet_ollama.calls[-1][1] is not None and c_fleet_ollama.calls[-1][1].read == 180.0
+
+    # 3. Local OpenAIAdapter (custom) -> /v1/chat/completions gets timeout.read == 180.0
+    c_custom = _RecClient(native=False)
+    custom_ad._http = c_custom
+    await custom_ad.complete(system="", messages=msgs, tools=[])
+    assert c_custom.calls and c_custom.calls[-1][0].endswith("/chat/completions")
+    assert c_custom.calls[-1][1] is not None and c_custom.calls[-1][1].read == 180.0
+
+    # 4. Ollama :cloud -> keeps base 60s (no widened timeout kwarg)
+    c_cloud_ollama = _RecClient(native=True)
+    cloud_ollama_ad._http = c_cloud_ollama
+    await cloud_ollama_ad.complete(system="", messages=msgs, tools=[])
+    assert c_cloud_ollama.calls and c_cloud_ollama.calls[-1][1] is None
+
+    # 5. Hosted OpenAI -> keeps base 60s (no widened timeout kwarg)
+    c_openai = _RecClient(native=False)
+    openai_ad._http = c_openai
+    openai_ad._api_key = "test-openai-placeholder-value"
+    await openai_ad.complete(system="", messages=msgs, tools=[])
+    assert c_openai.calls and c_openai.calls[-1][1] is None
+
 
 # =========================================================================== #
 # 4. P0-13b + P1-1: OpenRouter discovery + Gemini & xAI live discovery

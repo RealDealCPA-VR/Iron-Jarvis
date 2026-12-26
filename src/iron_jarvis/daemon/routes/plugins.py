@@ -120,8 +120,8 @@ async def _custom_tool_own_check_refusal(
     if check is None or not getattr(check, "ask", False):
         return ""
     reason = str(
-        getattr(check, "reason", "")
-        or getattr(check, "question", "")
+        getattr(check, "words", "")
+        or getattr(check, "reason", "")
         or "needs your approval"
     ).strip()
     return f"`{tool_name}` requires approval in chat ({reason}) — not run from the test button."

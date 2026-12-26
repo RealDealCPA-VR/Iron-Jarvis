@@ -800,6 +800,7 @@ class OllamaAdapter(OpenAIAdapter):
             sampling=sampling,
             format=format,
         )
+        complete_kw = self._complete_kw()
         think_retried = False
         fmt_retries = 0
         resp: Any = None
@@ -809,6 +810,7 @@ class OllamaAdapter(OpenAIAdapter):
                 self._native_endpoint,
                 headers=headers,
                 json=body,
+                **complete_kw,
             )
             status = getattr(resp, "status_code", 200)
             if status in (404, 405):

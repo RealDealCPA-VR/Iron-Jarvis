@@ -577,8 +577,32 @@ def test_p1_11_starter_and_test_routes_pc_only_and_registry_gated(tmp_path, monk
     assert "Processed 2 word(s)" in tb["stdout"]
     assert isinstance(tb["duration_ms"], int)
 
-    # 4. ToolRegistry DENY is honored (proving it runs through ToolRegistry gating, not bypassing it!).
+    # 4. Tool's own SpendCheck(ask=True, words=...) is honored and refuses execution
+    #    with its words surfaced (never executes the script).
+    from iron_jarvis.tools.base import SpendCheck
+
     tool_obj = platform.registry.get("hello_tool")
+    with monkeypatch.context() as mp:
+        async def _ask_spend(_args, _ctx):
+            return SpendCheck(ask=True, words="will incur external billing")
+
+        mp.setattr(tool_obj, "spend_check", _ask_spend)
+
+        async def _must_not_run(_args, _ctx):
+            raise AssertionError("custom tool must never execute when spend_check asks")
+
+        mp.setattr(tool_obj, "execute", _must_not_run)
+        rt_spend = client.post(
+            "/plugins/custom-tools/hello_tool/test",
+            json={"arguments": {"text": "Hello Ada"}},
+            headers=_auth_headers(),
+        )
+        assert rt_spend.status_code == 200, rt_spend.text
+        sb = rt_spend.json()
+        assert sb["ok"] is False
+        assert "will incur external billing" in sb["error"]
+
+    # 5. ToolRegistry DENY is honored (proving it runs through ToolRegistry gating, not bypassing it!).
     platform.permissions._base[tool_obj.perm_key()] = PermissionMode.DENY.value
     rt_denied = client.post(
         "/plugins/custom-tools/hello_tool/test",
@@ -588,7 +612,7 @@ def test_p1_11_starter_and_test_routes_pc_only_and_registry_gated(tmp_path, monk
     assert rt_denied.status_code == 200
     assert rt_denied.json()["ok"] is False
 
-    # 5. Non-loopback peer is refused 403 (strictly PC-only).
+    # 6. Non-loopback peer is refused 403 (strictly PC-only).
     monkeypatch.setattr(daemon_auth, "_peer_is_this_computer", lambda _req: False)
     rt_remote = client.post(
         "/plugins/custom-tools/hello_tool/test",
