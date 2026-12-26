@@ -1949,6 +1949,8 @@ def _walkaway_targets(notifier: Notifier) -> list[str]:
     in-app stand-in, console log, and desktop-only channels."""
     out: list[str] = []
     for name in notifier.without_desktop(notifier.channels()):
+        if str(name or "").strip().lower() in _NOT_A_WALKAWAY_CHANNEL:
+            continue
         ch = notifier.get(name)
         if ch is None:
             continue
@@ -1957,6 +1959,27 @@ def _walkaway_targets(notifier: Notifier) -> list[str]:
             continue
         out.append(name)
     return out
+
+
+def _thread_or_session_local_only(engine: Any, ref_id: str) -> bool:
+    """True when *ref_id* is a Local only thread OR Session (or unreadable:
+    fail closed). BLOCKING."""
+    from ..providers import egress
+
+    if egress.thread_local_only_read(engine, ref_id) is not False:
+        return True
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            sess = db.get(Session, ref_id)
+            if sess is None:
+                return False
+            sess_lo = egress.setup_local_only_read(getattr(sess, "options_json", ""))
+            return sess_lo is not False
+    except Exception:  # noqa: BLE001 — fail closed on unreadable session
+        return True
 
 
 async def notify_walkaway_event(
@@ -1973,8 +1996,8 @@ async def notify_walkaway_event(
     channels without ever raising.
 
     Strictly honors ``Local only`` (explicit flag, active egress scope, platform
-    config, or the thread's saved setup — failing closed if unreadable) and
-    configured quiet hours: never sends over external cloud channels when
+    config, or the thread/session's saved setup — failing closed if unreadable)
+    and configured quiet hours: never sends over external cloud channels when
     ``local_only=True`` or inside quiet hours. Runs channel I/O off the event
     loop via :func:`asyncio.to_thread`.
     """
@@ -1994,8 +2017,7 @@ async def notify_walkaway_event(
         if local_only is True or scope.on or scope.unread or getattr(cfg, "local_only", False) is True:
             return False
         if tid and engine is not None:
-            thread_local = await asyncio.to_thread(egress.thread_local_only_read, engine, tid)
-            if thread_local is not False:
+            if await asyncio.to_thread(_thread_or_session_local_only, engine, tid):
                 return False
 
         # 2. Quiet hours gate.

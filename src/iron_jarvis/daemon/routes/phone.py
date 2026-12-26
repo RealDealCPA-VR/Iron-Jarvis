@@ -39,7 +39,7 @@ from ...peers import codes as C
 from ...phone import devices as D
 from ...phone import network as N
 from ...phone import secure as S
-from ...phone.context import FROM_PHONE, UNREADABLE, from_phone
+from ...phone.context import UNREADABLE, from_phone
 
 log = logging.getLogger("iron_jarvis.daemon.phone")
 
@@ -284,9 +284,9 @@ def register(app: FastAPI, d: Any) -> None:
         Never returns raw file contents, secrets, or paths escaping the
         workspace.
         """
-        if from_phone(request.scope):
-            phone_id = str(request.scope.get("ij_phone") or FROM_PHONE.get() or "").strip()
-            if not phone_id or phone_id == UNREADABLE:
+        phone_id = from_phone(request.scope)
+        if phone_id:
+            if phone_id == UNREADABLE:
                 raise HTTPException(status_code=403, detail=NO_SUCH_PHONE)
             active = await asyncio.to_thread(_phone_device_active, d.platform, phone_id)
             if not active:
@@ -343,27 +343,121 @@ def _is_secret_filename(name: str) -> bool:
     return False
 
 
-def _is_unc_path(raw: str) -> bool:
+def _is_unc_or_unsafe_raw(raw: Any) -> bool:
+    """Pure string-level guard (ZERO filesystem I/O): catches UNC/SMB paths
+    (including mixed slashes ``\\/`` and ``/\\``), NUL bytes, and NTFS
+    alternate data streams (``:`` outside a leading Windows drive letter)."""
     s = str(raw or "").strip()
-    return s.startswith("\\\\") or s.startswith("//")
+    if not s:
+        return False
+    if "\x00" in s:
+        return True
+    norm = s.replace("\\", "/")
+    if norm.startswith("//"):
+        return True
+    parts = [p for p in norm.split("/") if p]
+    for idx, part in enumerate(parts):
+        if ":" in part:
+            # Only a single leading Windows drive designator like "C:" is allowed.
+            if not (idx == 0 and len(part) == 2 and part[0].isalpha() and part[1] == ":"):
+                return True
+    return False
+
+
+def _is_reparse_or_link(path: Any) -> bool:
+    """True for symlinks, Windows NTFS directory junctions, or any reparse
+    point (fail-closed on OSError). BLOCKING (one lstat)."""
+    import os
+    import stat
+
+    try:
+        if os.path.islink(path):
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(path):
+            return True
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        if getattr(st, "st_file_attributes", 0) & reparse_flag:
+            return True
+        return False
+    except OSError:
+        return True
+
+
+def _raw_path_has_blocked_segment(raw: Any) -> bool:
+    """Pure string check: rejects UNC/NUL/ADS, ``..``, hidden/dotfile segments
+    (e.g. ``.env``, ``.bashrc``, ``.git/config``), pruned dirs, and secret
+    filenames."""
+    s = str(raw or "").strip()
+    if not s or _is_unc_or_unsafe_raw(s):
+        return True
+    norm = s.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return True
+    start_idx = 1 if (len(parts[0]) == 2 and parts[0][0].isalpha() and parts[0][1] == ":") else 0
+    rel_parts = parts[start_idx:]
+    if not rel_parts:
+        return True
+    for part in rel_parts:
+        if part in (".", ".."):
+            return True
+        if part.startswith(".") or part.lower() in _DELIVERABLES_PRUNE_DIRS:
+            return True
+    return _is_secret_filename(rel_parts[-1])
+
+
+def _is_root_or_drive_relative(raw: Any) -> bool:
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    norm = s.replace("\\", "/")
+    if norm.startswith("/"):
+        return True
+    return len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":"
 
 
 def _safe_rel_inside_workspace(candidate: Any, workspace_root: Any) -> str:
     """Return a clean POSIX relative path ONLY when *candidate* resolves inside
-    *workspace_root* and is not a secret filename; else ``""``."""
+    *workspace_root*, crosses no symlink/NTFS junction, and holds no blocked
+    segment or secret filename; else ``""``."""
     from pathlib import Path
 
     if workspace_root is None:
         return ""
     ws_raw = str(workspace_root or "").strip()
     raw = str(candidate or "").strip()
-    if not ws_raw or not raw or _is_unc_path(ws_raw) or _is_unc_path(raw):
+    if not ws_raw or not raw or _is_unc_or_unsafe_raw(ws_raw) or _is_unc_or_unsafe_raw(raw):
+        return ""
+    if _raw_path_has_blocked_segment(raw):
         return ""
     try:
-        ws = Path(ws_raw).resolve(strict=False)
+        ws_path = Path(ws_raw)
+        if _is_reparse_or_link(ws_path):
+            return ""
+        ws = ws_path.resolve(strict=False)
+        norm_raw = raw.replace("\\", "/")
+        # Reject Windows root-relative paths like "/Windows/win.ini" (on Windows
+        # Path("/Windows/win.ini").is_absolute() is False, yet it targets the drive root).
+        if norm_raw.startswith("/") and not Path(raw).is_absolute():
+            return ""
         p = Path(raw)
         if not p.is_absolute():
             p = ws / p
+        # Reject symlinks/NTFS junctions on the candidate or any ancestor inside ws.
+        try:
+            unres_rel = p.relative_to(ws)
+            cur = ws
+            for seg in unres_rel.parts:
+                cur = cur / seg
+                if cur.exists() or cur.is_symlink():
+                    if _is_reparse_or_link(cur):
+                        return ""
+        except ValueError:
+            pass
         resolved = p.resolve(strict=False)
         rel = resolved.relative_to(ws)
     except (ValueError, OSError):
@@ -380,15 +474,20 @@ def _safe_rel_inside_workspace(candidate: Any, workspace_root: Any) -> str:
 
 def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]], bool]:
     """Bounded walk of *workspace_dir* returning safe metadata (never contents,
-    never secret files, never UNC paths, never symlink escapes). BLOCKING."""
+    never secret files, never UNC paths, never symlink/NTFS-junction escapes).
+    BLOCKING."""
     import os
+    import stat
     from datetime import datetime, timezone
     from pathlib import Path
 
-    if not workspace_dir or _is_unc_path(workspace_dir):
+    if not workspace_dir or _is_unc_or_unsafe_raw(workspace_dir):
         return [], False
     try:
-        ws = Path(workspace_dir).resolve(strict=False)
+        ws_raw = Path(workspace_dir)
+        if _is_reparse_or_link(ws_raw):
+            return [], False
+        ws = ws_raw.resolve(strict=False)
         if not ws.is_dir():
             return [], False
     except OSError:
@@ -409,7 +508,7 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
                 d for d in dirs
                 if d.lower() not in _DELIVERABLES_PRUNE_DIRS
                 and not d.startswith(".")
-                and not os.path.islink(root_path / d)
+                and not _is_reparse_or_link(root_path / d)
             )
         for fname in sorted(files):
             visited += 1
@@ -419,14 +518,14 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
             if fname.startswith(".") or _is_secret_filename(fname):
                 continue
             full = root_path / fname
-            if os.path.islink(full):
+            if _is_reparse_or_link(full):
                 continue
             rel_posix = _safe_rel_inside_workspace(full, ws)
             if not rel_posix:
                 continue
             try:
-                st = full.stat()
-                if not os.path.isfile(full):
+                st = os.lstat(full)
+                if not stat.S_ISREG(st.st_mode):
                     continue
                 found.append(
                     (
@@ -454,6 +553,18 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
     return [entry for _mtime, entry in found], truncated
 
 
+def _check_row_is_safe(row: dict[str, Any]) -> bool:
+    """True when a ``CheckRecord`` row references no secret/dotfile/hidden-dir
+    or traversal path (checked BEFORE building ``summary_line``)."""
+    raw_file = str(row.get("file") or "").strip()
+    raw_folder = str(row.get("folder") or "").strip()
+    if raw_file and _raw_path_has_blocked_segment(raw_file):
+        return False
+    if raw_folder and _raw_path_has_blocked_segment(raw_folder):
+        return False
+    return True
+
+
 def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] | None:
     """Read recorded check receipts, deliverable records, and safe workspace
     filenames for *thread_id*. Returns ``None`` when unknown. BLOCKING."""
@@ -464,7 +575,6 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
     from ...core.models import ChatThreadRecord, Project, Session
     from ...detections.redact import mask
     from ...providers.egress import setup_local_only_read
-    from ...scheduling.knobs import session_options
 
     tid = str(thread_id or "").strip()
     if not tid:
@@ -517,18 +627,20 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                             if not isinstance(doc, dict):
                                 continue
                             raw_path = str(doc.get("path") or doc.get("file") or doc.get("name") or "").strip()
-                            if ".." in raw_path.replace("\\", "/").split("/"):
+                            if not raw_path or _raw_path_has_blocked_segment(raw_path):
                                 continue
-                            rel = _safe_rel_inside_workspace(raw_path, workspace_dir) if workspace_dir else ""
-                            base = CR.file_name(raw_path)
+                            if workspace_dir:
+                                rel = _safe_rel_inside_workspace(raw_path, workspace_dir)
+                                if not rel:
+                                    continue
+                                base = CR.file_name(rel)
+                            else:
+                                if _is_root_or_drive_relative(raw_path):
+                                    continue
+                                rel = ""
+                                base = CR.file_name(raw_path)
                             if not base or _is_secret_filename(base):
                                 continue
-                            # If a workspace is set and an absolute path escapes it, skip!
-                            if workspace_dir and raw_path and not rel:
-                                from pathlib import Path as _P
-
-                                if _P(raw_path).is_absolute():
-                                    continue
                             key = rel or base
                             if key in seen_deliverables:
                                 continue
@@ -548,14 +660,20 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                             for it in items:
                                 if not isinstance(it, dict):
                                     continue
-                                fname = CR.file_name(it.get("file") or "")
+                                raw_it_file = str(it.get("file") or "").strip()
+                                if not raw_it_file or _raw_path_has_blocked_segment(raw_it_file):
+                                    continue
+                                fname = CR.file_name(raw_it_file)
                                 if not fname or _is_secret_filename(fname) or fname in seen_deliverables:
+                                    continue
+                                rel_it = _safe_rel_inside_workspace(raw_it_file, workspace_dir) if workspace_dir else ""
+                                if workspace_dir and not rel_it and _is_root_or_drive_relative(raw_it_file):
                                     continue
                                 seen_deliverables.add(fname)
                                 recorded_deliverables.append(
                                     {
                                         "name": str(mask(fname) or "")[:200],
-                                        "rel_path": _safe_rel_inside_workspace(fname, workspace_dir) if workspace_dir else "",
+                                        "rel_path": rel_it[:400] if rel_it else "",
                                         "kind": str(it.get("check") or "")[:40],
                                         "result": str(it.get("result") or "")[:30],
                                         "turn_id": str(msg.get("turnId") or msg.get("turn_id") or "")[:80],
@@ -567,7 +685,7 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                 title = str(sess.task or "").strip()
             if not workspace_dir:
                 workspace_dir = str(sess.workspace_path or "").strip()
-            if session_options(sess).get("local_only") is True:
+            if setup_local_only_read(getattr(sess, "options_json", "")) is not False:
                 local_only = True
             if tid not in linked_sessions:
                 linked_sessions.append(tid)
@@ -587,12 +705,13 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                 seen_ids.add(rid)
                 check_rows.append(row)
 
-    summary_line, summary_tone = CR.line_for(check_rows)
+    # Filter CheckRecord rows BEFORE building summary_line so secret/dotfile
+    # rows never leak into either summary_line or checks.
+    safe_check_rows = [row for row in check_rows if _check_row_is_safe(row)]
+    summary_line, summary_tone = CR.line_for(safe_check_rows)
     clean_checks: list[dict[str, Any]] = []
-    for row in check_rows[:60]:
+    for row in safe_check_rows[:60]:
         fname = CR.file_name(row.get("file") or "")
-        if fname and _is_secret_filename(fname):
-            continue
         clean_checks.append(
             {
                 "id": str(row.get("id") or ""),

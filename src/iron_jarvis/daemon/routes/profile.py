@@ -84,19 +84,36 @@ def register(app: FastAPI, d) -> None:
             full_key = f"profile.{k}"
             if full_key not in _schema.BY_KEY:
                 if k == "office_style":
-                    cand_office = str("" if v is None else v).strip()
+                    from ...detections.redact import mask as _mask_secret
+
+                    raw_office = str("" if v is None else v)
+                    # Mask secrets BEFORE clipping so a secret straddling the 1,200-char
+                    # boundary can never be sliced short and persisted unmasked.
+                    masked_office = str(_mask_secret(raw_office) or "") if raw_office.strip() else ""
+                    cap = _PROFILE_LIMITS["office_style"]
+                    cand_office = masked_office.strip()[:cap]
                     cur_office = str(getattr(current, "office_style", "") or "").strip()
                     if cand_office != cur_office:
-                        cap = _PROFILE_LIMITS["office_style"]
-                        cand_office = cand_office[:cap]
-                        if cand_office and scan_context(cand_office, source="office preferences", cap=None).blocked:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=(
-                                    "Office preferences read like an instruction planted for the assistant, "
-                                    "so they were not saved; write them in your own words."
-                                ),
-                            )
+                        if cand_office:
+                            try:
+                                blocked = bool(
+                                    scan_context(
+                                        cand_office,
+                                        source="office preferences",
+                                        cap=None,
+                                        strict=True,
+                                    ).blocked
+                                )
+                            except Exception:  # noqa: BLE001 — fail closed on scan error
+                                blocked = True
+                            if blocked:
+                                raise HTTPException(
+                                    status_code=400,
+                                    detail=(
+                                        "Office preferences read like an instruction planted for the assistant, "
+                                        "so they were not saved; write them in your own words."
+                                    ),
+                                )
                         direct_vals["office_style"] = cand_office
                 continue
             if k in _PROFILE_BOOLS:

@@ -420,26 +420,60 @@ def _mask_line(text: Any, limit: int) -> str:
     return clean[: max(1, limit - 1)].rstrip() + "…"
 
 
-def _safe_filename(raw: Any) -> str:
-    """Safe display basename for a phone notice (never a host directory path)."""
+_NOTICE_FILES_SCAN_CAP = 5_000
+
+
+def _raw_basename(raw: Any) -> str:
     text = str(raw or "").replace("\\", "/").strip().rstrip("/")
     base = text.rpartition("/")[2] if "/" in text else text
-    base = _mask_line(base, _NOTICE_FILE_MAX)
+    base = " ".join(base.split())
     return base if base and base not in (".", "..") else ""
 
 
+def _safe_filename(raw: Any) -> str:
+    """Safe display basename for a phone notice (never a host directory path)."""
+    base = _raw_basename(raw)
+    return _mask_line(base, _NOTICE_FILE_MAX) if base else ""
+
+
+def _safe_file_summary(files: Any) -> tuple[list[str], int]:
+    """Return ``(masked_shown, total_unique)`` in O(N), masking only the first
+    :data:`_NOTICE_FILES_SHOWN` entries that are rendered in the notice."""
+    seen: set[str] = set()
+    shown: list[str] = []
+    total = 0
+    for idx, item in enumerate(files or ()):
+        if idx >= _NOTICE_FILES_SCAN_CAP:
+            break
+        raw_base = _raw_basename(item)
+        if not raw_base or raw_base in seen:
+            continue
+        seen.add(raw_base)
+        total += 1
+        if len(shown) < _NOTICE_FILES_SHOWN:
+            masked = _mask_line(raw_base, _NOTICE_FILE_MAX)
+            if masked:
+                shown.append(masked)
+    return shown, total
+
+
 def _safe_file_list(files: Any) -> list[str]:
+    seen: set[str] = set()
     out: list[str] = []
-    for item in files or ():
+    for idx, item in enumerate(files or ()):
+        if idx >= _NOTICE_FILES_SCAN_CAP:
+            break
         name = _safe_filename(item)
-        if name and name not in out:
+        if name and name not in seen:
+            seen.add(name)
             out.append(name)
     return out
 
 
-def _join_files(names: list[str]) -> str:
+def _join_files(names: list[str], total: int | None = None) -> str:
     shown = names[:_NOTICE_FILES_SHOWN]
-    rest = len(names) - len(shown)
+    count = len(names) if total is None else max(len(shown), int(total))
+    rest = count - len(shown)
     joined = ", ".join(shown)
     return f"{joined}, and {rest} more" if rest > 0 else joined
 
@@ -470,7 +504,7 @@ def format_swarm_finish_notice(
     total = max(0, int(workers_total or 0))
     if total and done > total:
         done = total
-    clean_files = _safe_file_list(merged_files)
+    shown_files, file_count = _safe_file_summary(merged_files)
     raw_outcome = _mask_line(verdict, 120)
     mapped_outcome = _OUTCOME_WORDS.get(raw_outcome.lower(), raw_outcome)
 
@@ -490,10 +524,10 @@ def format_swarm_finish_notice(
         parts.append(f"{done} of {total} helper{'s' if total != 1 else ''} finished.")
     else:
         parts.append("Your team task ended.")
-    if clean_files:
+    if file_count > 0:
         parts.append(
-            f"Merged {len(clean_files)} file{'s' if len(clean_files) != 1 else ''}: "
-            f"{_join_files(clean_files)}."
+            f"Merged {file_count} file{'s' if file_count != 1 else ''}: "
+            f"{_join_files(shown_files, file_count)}."
         )
     if mapped_outcome:
         parts.append(f"Result: {_ensure_period(mapped_outcome)}")
@@ -520,7 +554,7 @@ def format_office_deliverable_notice(
     Returns ``{"kind", "title", "body", "thread_id"}`` (all ``str``). Pure.
     """
     clean_title = _mask_line(title, _NOTICE_TITLE_MAX) or "Your office files"
-    clean_files = _safe_file_list(files)
+    shown_files, file_count = _safe_file_summary(files)
     clean_summary = _mask_line(audit_summary, _NOTICE_SUMMARY_MAX)
     err_count = max(0, int(formula_errors or 0))
 
@@ -529,9 +563,9 @@ def format_office_deliverable_notice(
     )
 
     parts: list[str] = []
-    if clean_files:
+    if file_count > 0:
         parts.append(
-            f"Files ({len(clean_files)}): {_join_files(clean_files)}."
+            f"Files ({file_count}): {_join_files(shown_files, file_count)}."
         )
     if clean_summary:
         parts.append(_ensure_period(clean_summary))

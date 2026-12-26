@@ -235,7 +235,6 @@ def _read_turn_snapshot(
     from ..context.older_messages import read_older
     from ..core.trust import TRUST_LOW, normalize_trust
     from ..providers.egress import setup_local_only_read
-    from ..scheduling.knobs import session_options
 
     tid = str(thread_id or "").strip()
     want_turn = str(turn_id or "").strip()
@@ -275,11 +274,11 @@ def _read_turn_snapshot(
             turn_row: ChatTurnRecord | None = None
             if want_turn:
                 cand_row = db.get(ChatTurnRecord, want_turn)
-                if cand_row is not None and (not cand_row.thread_id or cand_row.thread_id == tid):
+                if cand_row is not None and cand_row.thread_id == tid:
                     turn_row = cand_row
             elif found is not None and found[2]:
                 cand_row = db.get(ChatTurnRecord, found[2])
-                if cand_row is not None and (not cand_row.thread_id or cand_row.thread_id == tid):
+                if cand_row is not None and cand_row.thread_id == tid:
                     turn_row = cand_row
             elif found is None:
                 turn_row = db.exec(
@@ -320,11 +319,13 @@ def _read_turn_snapshot(
                 inv = list(
                     db.exec(
                         select(ToolInvocation)
-                        .where(ToolInvocation.turn_id == resolved_turn_id)
+                        .where(
+                            ToolInvocation.turn_id == resolved_turn_id,
+                            ToolInvocation.thread_id == tid,
+                        )
                         .order_by(ToolInvocation.created_at)  # type: ignore[attr-defined]
                     )
                 )
-                inv = [r for r in inv if not r.thread_id or r.thread_id == tid]
                 tool_rows.extend(r.model_dump() for r in inv[:_MAX_TOOLS])
             if not tool_rows and linked_sid and linked_sid != "chat":
                 inv = list(
@@ -335,7 +336,7 @@ def _read_turn_snapshot(
                     )
                 )
                 tool_rows.extend(r.model_dump() for r in inv[:_MAX_TOOLS])
-            if not tool_rows and not want_turn:
+            if not tool_rows and not want_turn and not resolved_turn_id:
                 inv = list(
                     db.exec(
                         select(ToolInvocation)
@@ -347,7 +348,7 @@ def _read_turn_snapshot(
             if not tool_rows and frame_tools:
                 tool_rows.extend(frame_tools[:_MAX_TOOLS])
 
-            # Check trust if linked to a Session row.
+            # Check trust and fail-closed Local only if linked to a Session row.
             if linked_sid and linked_sid != "chat":
                 linked_sess = db.get(Session, linked_sid)
                 if linked_sess is not None:
@@ -357,7 +358,14 @@ def _read_turn_snapshot(
                             status=409,
                             code="low_trust",
                         )
-                    if session_options(linked_sess).get("local_only") is True:
+                    sess_local = setup_local_only_read(getattr(linked_sess, "options_json", ""))
+                    if sess_local is None:
+                        raise CaptureRefused(
+                            "Whether that run is Local only could not be read, so nothing was sent.",
+                            status=409,
+                            code="local_only_unreadable",
+                        )
+                    if sess_local:
                         local_only = True
                     if not provider and getattr(linked_sess, "provider", ""):
                         provider = str(linked_sess.provider).strip()
@@ -390,7 +398,14 @@ def _read_turn_snapshot(
                     status=409,
                     code="low_trust",
                 )
-            local_only = session_options(sess).get("local_only") is True
+            sess_local = setup_local_only_read(getattr(sess, "options_json", ""))
+            if sess_local is None:
+                raise CaptureRefused(
+                    "Whether that run is Local only could not be read, so nothing was sent.",
+                    status=409,
+                    code="local_only_unreadable",
+                )
+            local_only = bool(sess_local)
             provider = str(getattr(sess, "provider", "") or "").strip()
             model = str(getattr(sess, "model", "") or "").strip()
             user_prompt = str(getattr(sess, "task", "") or "")
@@ -456,19 +471,51 @@ def _read_turn_snapshot(
     )
 
 
+def _check_model_egress(
+    provider: str,
+    model: str,
+    *,
+    providers: Any,
+    config: Any,
+    local_only: bool,
+) -> None:
+    """Enforce peer-gone refusal BEFORE Local-only place checks (42-a rule)."""
+    from ..providers import egress
+    from ..providers.failure_words import peer_gone_words
+
+    gone = egress.peer_gone_name(provider, providers)
+    if gone:
+        raise CaptureRefused(
+            f"{peer_gone_words(gone)} Pick another model and try again.",
+            status=409,
+            code="peer_gone",
+        )
+    if local_only and not egress.stays_on_this_network(
+        provider, manager=providers, config=config, model=model
+    ):
+        raise CaptureRefused(
+            "This conversation is Local only, and its model does not stay on this PC or "
+            "your own network, so nothing was sent.",
+            status=409,
+            code="local_only_cloud",
+        )
+
+
 def _resolve_real_adapter(
     platform: Any, *, provider: str, model: str, local_only: bool
 ) -> tuple[Any, str, str]:
-    """Resolve the session's REAL provider adapter (never mock; honors Local only)."""
+    """Resolve the session's REAL provider adapter (never mock; honors peer-gone & Local only;
+    never silently moves an explicitly selected provider to another provider)."""
+    from ..providers import egress
     from ..providers.adapters.mock import MockLLMAdapter
-    from ..providers.egress import stays_on_this_network
 
     cfg = getattr(platform, "config", None)
     default_provider = str(getattr(cfg, "default_provider", "mock") or "mock").strip()
     default_model = str(getattr(cfg, "default_model", "") or "").strip()
 
-    want_provider = provider if provider and provider != "auto" else default_provider
-    want_model = model if provider and provider != "auto" else (model or default_model)
+    explicit = bool(provider and provider != "auto")
+    want_provider = provider if explicit else default_provider
+    want_model = model if explicit else (model or default_model)
 
     providers = getattr(platform, "providers", None)
     if providers is None:
@@ -479,16 +526,27 @@ def _resolve_real_adapter(
             code="mock_provider",
         )
 
-    adapter = None
+    # Check peer-gone BEFORE trying providers.get (so a stopped paired computer
+    # is always reported by name, never misreported or silently rerouted).
+    _check_model_egress(
+        want_provider,
+        want_model,
+        providers=providers,
+        config=cfg,
+        local_only=False,
+    )
+
     try:
         adapter = providers.get(want_provider, want_model or None)
-    except Exception:  # noqa: BLE001 — fall back to configured default when session provider vanished
-        if want_provider != default_provider:
-            try:
-                adapter = providers.get(default_provider, default_model or None)
-                want_provider, want_model = default_provider, default_model
-            except Exception:  # noqa: BLE001
-                adapter = None
+    except Exception as exc:  # noqa: BLE001 — never silently switch to another provider
+        if explicit:
+            who = egress.friendly_name(want_provider, providers) or want_provider
+            raise CaptureRefused(
+                f"{who} is not available right now, so nothing was sent. Pick another model and try again.",
+                status=400,
+                code="provider_unavailable",
+            ) from exc
+        adapter = None
 
     if adapter is None or isinstance(adapter, MockLLMAdapter):
         raise CaptureRefused(
@@ -508,15 +566,13 @@ def _resolve_real_adapter(
             code="mock_provider",
         )
 
-    if local_only and not stays_on_this_network(
-        effective_provider, manager=providers, config=cfg, model=effective_model
-    ):
-        raise CaptureRefused(
-            "This conversation is Local only, and its model does not stay on this PC or "
-            "your own network, so nothing was sent.",
-            status=409,
-            code="local_only_cloud",
-        )
+    _check_model_egress(
+        effective_provider,
+        effective_model,
+        providers=providers,
+        config=cfg,
+        local_only=local_only,
+    )
 
     return adapter, effective_provider, effective_model
 
@@ -543,11 +599,49 @@ def _parse_skill_md(reply: str) -> tuple[str, str, str]:
     return name, description, body
 
 
-def _safe_slug(name: str) -> str:
-    slug = slugify(name)
-    if slug in _WINDOWS_RESERVED_SLUGS:
-        return f"{slug}-skill"
-    return slug
+def _validate_skill_name(raw_name: Any) -> str:
+    """Validate a proposed or caller-supplied skill name.
+
+    Rejects empty values, path separators, traversal (``..``), colons (NTFS
+    ADS / drive letters), control characters, and Windows reserved device
+    names (``con``, ``prn``, ``aux``, ``nul``, ``com1``-``com9``,
+    ``lpt1``-``lpt9``) in both proposal and direct-save modes.
+    """
+    raw = str(raw_name or "")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise CaptureRefused(
+            "That skill name contains unsupported control characters. Choose a plain name.",
+            status=400,
+            code="invalid_name",
+        )
+    text = " ".join(raw.split()).strip()
+    if not text:
+        raise CaptureRefused(
+            "A skill name is required.",
+            status=400,
+            code="invalid_name",
+        )
+    if any(bad in text for bad in ("/", "\\", "..", ":")):
+        raise CaptureRefused(
+            "That skill name is not allowed. Choose a plain name with letters, numbers, or dashes.",
+            status=400,
+            code="invalid_name",
+        )
+    trimmed = text.rstrip(" .")
+    stem = trimmed.split(".", 1)[0].rstrip(" .").lower()
+    slug = slugify(text)
+    if (
+        not trimmed
+        or trimmed.lower() in _WINDOWS_RESERVED_SLUGS
+        or stem in _WINDOWS_RESERVED_SLUGS
+        or slug in _WINDOWS_RESERVED_SLUGS
+    ):
+        raise CaptureRefused(
+            "That skill name is reserved on Windows. Choose a different plain name.",
+            status=400,
+            code="invalid_name",
+        )
+    return text[:_MAX_NAME]
 
 
 def _collision_safe_name(platform: Any, name: str, skills_root: Path) -> str:
@@ -559,13 +653,12 @@ def _collision_safe_name(platform: Any, name: str, skills_root: Path) -> str:
             taken = {slugify(s.name) for s in registry.list()}
         except Exception:  # noqa: BLE001
             taken = set()
-    base_name = f"{name}-skill" if slugify(name) in _WINDOWS_RESERVED_SLUGS else name
-    candidate = base_name
+    candidate = name
     for idx in range(2, _MAX_SLUG_SUFFIX + 2):
-        slug = _safe_slug(candidate)
+        slug = slugify(candidate)
         if slug not in taken and not (skills_root / slug).exists():
             return candidate
-        candidate = f"{base_name}-{idx}"
+        candidate = f"{name}-{idx}"
     raise CaptureRefused(
         "Too many skills already share that name. Choose a different skill title.",
         status=409,
@@ -587,13 +680,13 @@ def _save_directly_sync(
     if cfg is None or not getattr(cfg, "home", None):
         raise CaptureRefused("Iron Jarvis could not locate the skills folder.", status=500, code="no_home")
     skills_root = Path(cfg.home) / "skills"
-    target_name = f"{name}-skill" if slugify(name) in _WINDOWS_RESERVED_SLUGS else name
+    target_name = _validate_skill_name(name)
     if overwrite:
-        target_slug = _safe_slug(target_name)
+        target_slug = slugify(target_name)
         existed = (skills_root / target_slug / SKILL_FILE).is_file()
     else:
         target_name = _collision_safe_name(platform, target_name, skills_root)
-        target_slug = _safe_slug(target_name)
+        target_slug = slugify(target_name)
         existed = False
 
     skill_dir = save_skill(
@@ -601,7 +694,9 @@ def _save_directly_sync(
         target_name,
         description,
         instructions,
-        created_by="user",
+        # Model-drafted skills MUST NOT be marked created_by="user", which
+        # would bypass promptguard scanning on every future prompt load.
+        created_by="proposal",
         created_session=thread_id,
     )
     registry = getattr(platform, "skills", None)
@@ -687,21 +782,28 @@ async def capture_skill_from_turn(
     skill loader cache (``save_directly=True``).
     """
     from ..providers.adapters.base import LLMMessage
-    from ..providers.egress import current_scope, local_only_scope, stays_on_this_network
+    from ..providers.egress import current_scope, local_only_scope
+
+    clean_title_override = ""
+    if str(title or "").strip():
+        _validate_skill_name(title)
+        clean_title_override = _validate_skill_name(
+            " ".join(_mask_and_clip(title, _MAX_NAME).split())
+        )
 
     snapshot = await asyncio.to_thread(
-        _read_turn_snapshot, platform.engine, thread_id, turn_id, title
+        _read_turn_snapshot, platform.engine, thread_id, turn_id, clean_title_override
     )
     outer_scope = current_scope()
     effective_local_only = bool(snapshot.local_only or outer_scope.on or outer_scope.unread)
 
-    clean_title_override = _mask_and_clip(title, _MAX_NAME) if str(title or "").strip() else ""
-    title_hint = f"\nRequested skill name: {clean_title_override}" if clean_title_override else ""
+    record_body = snapshot.masked_record
+    if clean_title_override:
+        record_body = f"Requested skill name: {clean_title_override}\n\n{record_body}"
     prompt = (
         "Capture the repeatable procedure from this single turn as a reusable SKILL.md "
-        "with concrete numbered steps and a ## Verification section."
-        f"{title_hint}\n\n"
-        f"{_fenced_record(snapshot.masked_record)}\n\n"
+        "with concrete numbered steps and a ## Verification section.\n\n"
+        f"{_fenced_record(record_body)}\n\n"
         "Write the full SKILL.md now."
     )
 
@@ -712,20 +814,16 @@ async def capture_skill_from_turn(
         effective_model = snapshot.model or str(
             getattr(getattr(platform, "config", None), "default_model", "") or ""
         )
-        if effective_local_only and effective_provider and not stays_on_this_network(
-            effective_provider,
-            manager=getattr(platform, "providers", None),
-            config=getattr(platform, "config", None),
-            model=effective_model,
-        ):
-            raise CaptureRefused(
-                "This conversation is Local only, and its model does not stay on this PC or "
-                "your own network, so nothing was sent.",
-                status=409,
-                code="local_only_cloud",
+        if effective_provider:
+            _check_model_egress(
+                effective_provider,
+                effective_model,
+                providers=getattr(platform, "providers", None),
+                config=getattr(platform, "config", None),
+                local_only=effective_local_only,
             )
         try:
-            with local_only_scope(effective_local_only):
+            with local_only_scope(effective_local_only, unread=outer_scope.unread):
                 reply = await asyncio.wait_for(
                     complete(_CAPTURE_SYSTEM, prompt), timeout=_CALL_TIMEOUT_S
                 )
@@ -746,7 +844,7 @@ async def capture_skill_from_turn(
             local_only=effective_local_only,
         )
         try:
-            with local_only_scope(effective_local_only):
+            with local_only_scope(effective_local_only, unread=outer_scope.unread):
                 resp = await asyncio.wait_for(
                     adapter.complete(
                         system=_CAPTURE_SYSTEM,
@@ -775,6 +873,7 @@ async def capture_skill_from_turn(
         )
     if clean_title_override:
         name = clean_title_override
+    name = _validate_skill_name(name)
     if not description:
         description = f"Reusable workflow captured from {snapshot.title or name}."[:_MAX_DESCRIPTION]
 
