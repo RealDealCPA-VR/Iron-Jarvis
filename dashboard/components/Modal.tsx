@@ -114,10 +114,15 @@ export function Modal({
   closeRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const boxRef = useRef<HTMLDivElement>(null);
+  const tokenRef = useRef<object>({});
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busyRef.current) closeRef.current();
+      if (e.key !== "Escape") return;
+      if (openStack[openStack.length - 1] !== tokenRef.current) return;
+      e.stopPropagation();
+      if (!busyRef.current) closeRef.current();
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -128,8 +133,6 @@ export function Modal({
   // Focus is given back only when it would otherwise be lost (on <body>, or
   // inside the box that is going away), so a caller that moves focus on
   // purpose in its own onClose keeps that choice.
-  const boxRef = useRef<HTMLDivElement>(null);
-  const tokenRef = useRef<object>({});
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const token = tokenRef.current;

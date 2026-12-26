@@ -341,9 +341,18 @@ export function EventsProvider({ children, hub }: { children?: ReactNode; hub?: 
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onReady = () => {
+    const onReady = (ev?: Event) => {
       setServiceReady(true);
-      owned.reconnectNow();
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      if (reason === "resume") {
+        owned.forceReconnect();
+      } else {
+        owned.reconnectNow();
+      }
+    };
+    const onPowerResume = () => {
+      setServiceReady(true);
+      owned.forceReconnect();
     };
     const onOnline = () => owned.checkAliveOrReconnect();
     const onVisibility = () => {
@@ -352,12 +361,14 @@ export function EventsProvider({ children, hub }: { children?: ReactNode; hub?: 
       }
     };
     window.addEventListener("ij-service-ready", onReady);
+    window.addEventListener("ij-power-resume", onPowerResume);
     window.addEventListener("online", onOnline);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
     return () => {
       window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("ij-power-resume", onPowerResume);
       window.removeEventListener("online", onOnline);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);

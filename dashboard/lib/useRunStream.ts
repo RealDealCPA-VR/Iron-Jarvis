@@ -22,7 +22,8 @@ function optionalApiGet(): typeof apiClient.get | undefined {
   }
 }
 
-const ACTIVE_SESSION_STATUSES = new Set([
+export const ACTIVE_SESSION_STATUSES = new Set([
+  "active",
   "running",
   "pending",
   "queued",
@@ -250,26 +251,48 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
           stop();
           return;
         }
+        const scheduleRetry = () => {
+          if (runSeqRef.current !== seq) return;
+          if (retriesRef.current >= MAX_RUN_STREAM_RETRIES) {
+            stop();
+            return;
+          }
+          const attempt = retriesRef.current;
+          retriesRef.current += 1;
+          const delay = Math.min(8_000, RUN_STREAM_RETRY_BASE_MS * 2 ** attempt);
+          clearRetryTimer();
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (runSeqRef.current !== seq) return;
+            openStream(sessionId, seq);
+          }, delay);
+        };
         void getFn<unknown>(`/sessions/${encodeURIComponent(sessionId)}`, { timeoutMs: 8000 })
           .then((raw) => {
             if (runSeqRef.current !== seq) return;
             const status = readSessionStatus(raw);
             if (ACTIVE_SESSION_STATUSES.has(status)) {
-              const attempt = retriesRef.current;
-              retriesRef.current += 1;
-              const delay = Math.min(8_000, RUN_STREAM_RETRY_BASE_MS * 2 ** attempt);
-              clearRetryTimer();
-              retryTimerRef.current = setTimeout(() => {
-                retryTimerRef.current = null;
-                if (runSeqRef.current !== seq) return;
-                openStream(sessionId, seq);
-              }, delay);
+              scheduleRetry();
               return;
             }
             stop();
           })
-          .catch(() => {
-            if (runSeqRef.current === seq) stop();
+          .catch((err: unknown) => {
+            if (runSeqRef.current !== seq) return;
+            const httpStatus =
+              err &&
+              typeof err === "object" &&
+              "status" in err &&
+              typeof (err as { status?: unknown }).status === "number"
+                ? (err as { status: number }).status
+                : 0;
+            // Retry with bounded exponential backoff on transient network drops
+            // (status === 0) or 5xx responses; stop immediately on 4xx.
+            if (httpStatus === 0 || httpStatus >= 500) {
+              scheduleRetry();
+              return;
+            }
+            stop();
           });
       });
     },

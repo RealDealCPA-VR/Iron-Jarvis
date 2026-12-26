@@ -108,6 +108,31 @@ const WALKAWAY_SWITCH: BellSwitch = {
   where: "phone",
 };
 
+const WALKAWAY_LOCAL_PING_SWITCH: BellSwitch = {
+  key: "walkaway_local_ping",
+  label: "Send a bare ping when a Local only task finishes",
+  hint:
+    "When on, finished Local only work sends only a generic ping to your phone destinations " +
+    "(no title, file names, or details). Off by default so Local only work sends nothing off this PC.",
+  defaultOn: false,
+  where: "phone",
+};
+
+function saveErrorMessage(err: unknown): string {
+  if (
+    err &&
+    typeof err === "object" &&
+    "status" in err &&
+    typeof (err as { status?: unknown }).status === "number" &&
+    "message" in err &&
+    typeof (err as { message?: unknown }).message === "string"
+  ) {
+    const msg = (err as { message: string }).message.trim();
+    if (msg) return msg;
+  }
+  return BELL_SAVE_FAILED;
+}
+
 function readQuietHours(values: Record<string, unknown>): {
   enabled: boolean;
   start: string;
@@ -138,7 +163,7 @@ function readQuietHours(values: Record<string, unknown>): {
       ? values.quiet_hours_end.trim()
       : typeof qh?.end === "string" && qh.end.trim()
         ? qh.end.trim()
-        : "08:00";
+        : "07:00";
   return { enabled, start, end };
 }
 
@@ -229,7 +254,7 @@ export function BellNotices() {
   // The failed save's line, under the card whose switch it was.
   const [problem, setProblem] = useState<{ where: BellSwitch["where"]; text: string } | null>(null);
   const [qhStart, setQhStart] = useState("22:00");
-  const [qhEnd, setQhEnd] = useState("08:00");
+  const [qhEnd, setQhEnd] = useState("07:00");
   const [qhNote, setQhNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -278,14 +303,19 @@ export function BellNotices() {
     try {
       await put("/settings/values", { values: { [sw.key]: on } });
       setValues((v) => ({ ...(v ?? {}), [sw.key]: on }));
-    } catch {
-      setProblem({ where: sw.where, text: BELL_SAVE_FAILED });
+    } catch (err) {
+      setProblem({ where: sw.where, text: saveErrorMessage(err) });
     } finally {
       setBusy("");
     }
   }
 
-  async function saveQuietHours(nextEnabled: boolean, nextStart = qhStart, nextEnd = qhEnd) {
+  async function saveQuietHours(
+    nextEnabled: boolean,
+    nextStart = qhStart,
+    nextEnd = qhEnd,
+    source: "toggle" | "hours" = "toggle",
+  ) {
     setBusy("quiet_hours");
     setProblem(null);
     setQhNote(null);
@@ -303,9 +333,17 @@ export function BellNotices() {
         quiet_hours_start: nextStart,
         quiet_hours_end: nextEnd,
       }));
-      setQhNote(nextEnabled ? `Quiet hours saved (${nextStart}–${nextEnd}).` : "Quiet hours turned off.");
-    } catch {
-      setProblem({ where: "phone", text: BELL_SAVE_FAILED });
+      if (source === "hours") {
+        setQhNote(
+          nextEnabled
+            ? `Quiet hours saved (${nextStart}–${nextEnd}).`
+            : `Quiet hours window saved (${nextStart}–${nextEnd}). Turn on Quiet hours to apply it.`,
+        );
+      } else {
+        setQhNote(nextEnabled ? `Quiet hours saved (${nextStart}–${nextEnd}).` : "Quiet hours turned off.");
+      }
+    } catch (err) {
+      setProblem({ where: "phone", text: saveErrorMessage(err) });
     } finally {
       setBusy("");
     }
@@ -313,7 +351,20 @@ export function BellNotices() {
 
   if (values === null) return null;
   const qh = readQuietHours(values);
-  const walkawayOn = switchOn(WALKAWAY_SWITCH, values);
+  const resolvedWalkaway: BellSwitch = {
+    ...WALKAWAY_SWITCH,
+    label: schemaMeta[WALKAWAY_SWITCH.key]?.label ?? WALKAWAY_SWITCH.label,
+    hint: schemaMeta[WALKAWAY_SWITCH.key]?.help ?? WALKAWAY_SWITCH.hint,
+    defaultOn: schemaMeta[WALKAWAY_SWITCH.key]?.defaultOn ?? WALKAWAY_SWITCH.defaultOn,
+  };
+  const resolvedLocalPing: BellSwitch = {
+    ...WALKAWAY_LOCAL_PING_SWITCH,
+    label: schemaMeta[WALKAWAY_LOCAL_PING_SWITCH.key]?.label ?? WALKAWAY_LOCAL_PING_SWITCH.label,
+    hint: schemaMeta[WALKAWAY_LOCAL_PING_SWITCH.key]?.help ?? WALKAWAY_LOCAL_PING_SWITCH.hint,
+    defaultOn: schemaMeta[WALKAWAY_LOCAL_PING_SWITCH.key]?.defaultOn ?? WALKAWAY_LOCAL_PING_SWITCH.defaultOn,
+  };
+  const walkawayOn = switchOn(resolvedWalkaway, values);
+  const walkawayLocalPingOn = switchOn(resolvedLocalPing, values);
   return (
     <>
       {CARDS.map((card) => (
@@ -368,10 +419,10 @@ export function BellNotices() {
                     type="button"
                     role="switch"
                     aria-checked={walkawayOn}
-                    aria-label={WALKAWAY_SWITCH.label}
+                    aria-label={resolvedWalkaway.label}
                     data-testid="bell-switch-walkaway_notices"
-                    disabled={busy === WALKAWAY_SWITCH.key}
-                    onClick={() => void press(WALKAWAY_SWITCH, !walkawayOn)}
+                    disabled={busy === resolvedWalkaway.key}
+                    onClick={() => void press(resolvedWalkaway, !walkawayOn)}
                     className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                       walkawayOn ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
                     }`}
@@ -383,8 +434,32 @@ export function BellNotices() {
                     />
                   </button>
                   <span className="min-w-0">
-                    <span className="block text-[13px] text-zinc-200">{WALKAWAY_SWITCH.label}</span>
-                    <span className="block text-[12px] leading-relaxed text-zinc-500">{WALKAWAY_SWITCH.hint}</span>
+                    <span className="block text-[13px] text-zinc-200">{resolvedWalkaway.label}</span>
+                    <span className="block text-[12px] leading-relaxed text-zinc-500">{resolvedWalkaway.hint}</span>
+                  </span>
+                </li>
+                <li className="flex items-start gap-3">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={walkawayLocalPingOn}
+                    aria-label={resolvedLocalPing.label}
+                    data-testid="bell-switch-walkaway_local_ping"
+                    disabled={busy === resolvedLocalPing.key}
+                    onClick={() => void press(resolvedLocalPing, !walkawayLocalPingOn)}
+                    className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
+                      walkawayLocalPingOn ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
+                        walkawayLocalPingOn ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
+                      }`}
+                    />
+                  </button>
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-zinc-200">{resolvedLocalPing.label}</span>
+                    <span className="block text-[12px] leading-relaxed text-zinc-500">{resolvedLocalPing.hint}</span>
                   </span>
                 </li>
                 <li className="border-t border-white/[0.06] pt-3" data-testid="bell-quiet-hours">
@@ -396,7 +471,7 @@ export function BellNotices() {
                       aria-label="Quiet hours"
                       data-testid="bell-switch-quiet_hours_enabled"
                       disabled={busy === "quiet_hours"}
-                      onClick={() => void saveQuietHours(!qh.enabled, qhStart, qhEnd)}
+                      onClick={() => void saveQuietHours(!qh.enabled, qhStart, qhEnd, "toggle")}
                       className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                         qh.enabled ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
                       }`}
@@ -440,7 +515,7 @@ export function BellNotices() {
                         <button
                           type="button"
                           disabled={busy === "quiet_hours"}
-                          onClick={() => void saveQuietHours(qh.enabled, qhStart, qhEnd)}
+                          onClick={() => void saveQuietHours(qh.enabled, qhStart, qhEnd, "hours")}
                           data-testid="bell-quiet-hours-save"
                           className="btn-ghost btn-sm"
                         >

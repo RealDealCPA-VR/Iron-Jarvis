@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 // v1.449.0 (readiness Wave C, item 23): a real download link beside "Needs X".
 import { runtimeDownload } from "@/lib/directoryLinks";
 import Link from "next/link";
@@ -37,6 +37,7 @@ import { IconButton } from "@/components/IconButton";
 import { post, patch, del, ApiError } from "@/lib/api";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { useFocusRef } from "@/lib/useFocusRef";
+import { LOCATION_CHANGE_EVENT } from "@/lib/relocated";
 import {
   Card,
   Badge,
@@ -876,6 +877,76 @@ export default function ToolsPage() {
   const serversOn = servers.filter((s) => !isPackOff(s)).length;
   const serverNames = new Set(servers.map((s) => s.name));
   const serverByName = new Map(servers.map((s) => [s.name, s] as const));
+
+  // C2-30: deep-link `?server=<name>` (from Plug-ins Sign-in / diagnostics)
+  // scrolls to, focuses, and briefly highlights the matching extension row.
+  const [targetServer, setTargetServer] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    try {
+      return (new URLSearchParams(window.location.search).get("server") || "").trim();
+    } catch {
+      return "";
+    }
+  });
+  const [highlightedServer, setHighlightedServer] = useState<string>("");
+  const serverRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const scrolledServerRef = useRef<string>("");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncServerParam = () => {
+      try {
+        const next = (new URLSearchParams(window.location.search).get("server") || "").trim();
+        setTargetServer(next);
+        if (!next) {
+          scrolledServerRef.current = "";
+          setHighlightedServer("");
+        }
+      } catch {
+        /* malformed query string */
+      }
+    };
+    window.addEventListener(LOCATION_CHANGE_EVENT, syncServerParam);
+    window.addEventListener("popstate", syncServerParam);
+    return () => {
+      window.removeEventListener(LOCATION_CHANGE_EVENT, syncServerParam);
+      window.removeEventListener("popstate", syncServerParam);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!targetServer || servers.length === 0) return;
+    const matched =
+      servers.find((s) => s.name === targetServer) ??
+      servers.find((s) => s.name.toLowerCase() === targetServer.toLowerCase());
+    if (!matched || scrolledServerRef.current === matched.name) return;
+    const el = serverRowRefs.current.get(matched.name);
+    if (!el) return;
+    scrolledServerRef.current = matched.name;
+    setHighlightedServer(matched.name);
+    try {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    } catch {
+      try {
+        el.scrollIntoView();
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      try {
+        el.focus();
+      } catch {
+        /* ignore */
+      }
+    }
+    const timer = window.setTimeout(() => {
+      setHighlightedServer((prev) => (prev === matched.name ? "" : prev));
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [targetServer, servers]);
 
   const { data: catData, error: catError } = useApi<{ catalog: McpCatalogEntry[] }>(
     "/mcp/catalog",
@@ -2391,10 +2462,18 @@ export default function ToolsPage() {
                 return (
                   <div
                     key={s.name}
+                    ref={(node) => {
+                      if (node) serverRowRefs.current.set(s.name, node);
+                      else serverRowRefs.current.delete(s.name);
+                    }}
+                    tabIndex={-1}
                     // v1.354.0: the add area's "Open its row" finds the row
                     // by this (lib/addPackWords.packRowParts).
                     data-pack-row={s.name}
-                    className="rounded-xl border border-white/[0.06] bg-white/[0.015] px-3.5 py-2.5"
+                    data-server-focused={highlightedServer === s.name ? "true" : undefined}
+                    className={`rounded-xl border border-white/[0.06] bg-white/[0.015] px-3.5 py-2.5 outline-none transition-shadow ${
+                      highlightedServer === s.name ? "ring-2 ring-accent/70" : ""
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {/* Its words keep a real width on a phone: at 390 px the

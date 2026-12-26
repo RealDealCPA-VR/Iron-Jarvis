@@ -617,12 +617,17 @@ function NodeCard({
   const unchecked = isUnchecked(snap);
   const effectiveStreams =
     snap.effective_max_streams ?? snap.node.max_streams ?? snap.total_slots ?? null;
+  const rawStreamsSource = snap.effective_max_streams_source;
   const streamsSource =
-    snap.node.max_streams != null || snap.effective_max_streams_source === "manual"
+    rawStreamsSource === "model_config" ||
+    rawStreamsSource === "node_config" ||
+    rawStreamsSource === "manual" ||
+    snap.node.max_streams != null
       ? "custom"
-      : snap.total_slots != null ||
-          snap.effective_max_streams_source === "detected" ||
-          snap.effective_max_streams_source === "probed"
+      : rawStreamsSource === "probed_slots" ||
+          rawStreamsSource === "detected" ||
+          rawStreamsSource === "probed" ||
+          (rawStreamsSource !== "default" && snap.total_slots != null)
         ? "detected"
         : "auto";
 

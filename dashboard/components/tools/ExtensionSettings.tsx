@@ -38,7 +38,7 @@ export interface ExtensionPolicy {
   pinned_tools?: string[];
   lazy?: boolean;
   resource_timeout_s?: number | null;
-  resource_max_chars?: number | null;
+  resource_chars?: number | null;
 }
 
 /** Only the fields that differ from what is saved (omitted = keep). */
@@ -53,8 +53,8 @@ export function policyPatch(saved: ExtensionPolicy, now: ExtensionPolicy): Exten
   if ((now.resource_timeout_s ?? null) !== (saved.resource_timeout_s ?? null)) {
     out.resource_timeout_s = now.resource_timeout_s ?? null;
   }
-  if ((now.resource_max_chars ?? null) !== (saved.resource_max_chars ?? null)) {
-    out.resource_max_chars = now.resource_max_chars ?? null;
+  if ((now.resource_chars ?? null) !== (saved.resource_chars ?? null)) {
+    out.resource_chars = now.resource_chars ?? null;
   }
   return out;
 }
@@ -244,7 +244,7 @@ export function ExtensionSettings({
             <input
               type="number"
               min={1}
-              max={300}
+              max={600}
               step={1}
               placeholder="Default"
               data-testid={`extension-resource-timeout-${name}`}
@@ -265,19 +265,19 @@ export function ExtensionSettings({
             <span className="text-[11px] text-zinc-400">Max characters per read</span>
             <input
               type="number"
-              min={500}
-              max={500000}
+              min={1000}
+              max={200000}
               step={500}
               placeholder="Default"
               data-testid={`extension-resource-chars-${name}`}
-              value={now.resource_max_chars ?? ""}
+              value={now.resource_chars ?? ""}
               onChange={(e) => {
                 setDone(false);
                 const raw = e.target.value.trim();
                 const parsed = raw ? Number(raw) : null;
                 setNow((p) => ({
                   ...p,
-                  resource_max_chars: parsed && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null,
+                  resource_chars: parsed && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null,
                 }));
               }}
               className="w-full rounded-lg border border-white/10 bg-ink-900 px-2 py-1 font-mono text-xs text-zinc-100"
