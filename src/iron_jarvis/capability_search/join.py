@@ -721,14 +721,27 @@ def _reads(tool: Any, name: str) -> bool:
     return name in _index.READS_ONLY or rev in (Reversibility.READONLY, Reversibility.READONLY.value)
 
 
-def explicit_permission_mode(perms: Any, platform: Any, pkey: str) -> str:
-    """Explicitly configured permission mode for *pkey* (``""`` if unset)."""
+def explicit_permission_mode(perms: Any, platform: Any, *keys: str) -> str:
+    """Strictest explicitly configured permission mode across *keys*
+    (``"deny"`` > ``"ask"`` > ``"allow"`` > ``""`` when none is configured)."""
     base = getattr(perms, "_base", None)
-    if isinstance(base, dict) and pkey in base:
-        return str(base[pkey] or "").strip().lower()
     cfg_perms = getattr(getattr(platform, "config", None), "permissions", None)
-    if isinstance(cfg_perms, dict) and pkey in cfg_perms:
-        return str(cfg_perms[pkey] or "").strip().lower()
+    found: set[str] = set()
+    for key in keys:
+        k = str(key or "").strip()
+        if not k:
+            continue
+        if isinstance(base, dict) and k in base:
+            v = str(base[k] or "").strip().lower()
+            if v:
+                found.add(v)
+        elif isinstance(cfg_perms, dict) and k in cfg_perms:
+            v = str(cfg_perms[k] or "").strip().lower()
+            if v:
+                found.add(v)
+    for mode in ("deny", "ask", "allow"):
+        if mode in found:
+            return mode
     return ""
 
 
@@ -1250,10 +1263,15 @@ def join_found(
                 # Release 4 (one rule for one tool): what the user's own words
                 # would bring ready to use comes ready to use from the step.
                 words_ready = step_lookup and must_ask and ready_by_words(registry, name, d.platform)
+                custom_explicit = (
+                    explicit_permission_mode(perms, d.platform, name, pkey)
+                    if is_custom_script
+                    else ""
+                )
                 custom_readonly_ready = (
                     is_custom_script
                     and not must_ask
-                    and explicit_permission_mode(perms, d.platform, pkey) != "ask"
+                    and custom_explicit not in ("ask", "deny")
                     and turn_rule != "ask"
                 )
                 if custom_readonly_ready or ((not must_ask or words_ready) and mode == "allow" and turn_rule != "ask"):

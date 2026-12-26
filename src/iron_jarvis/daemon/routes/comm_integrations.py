@@ -347,7 +347,7 @@ def register_webhooks(app: FastAPI, d) -> None:
 
     @app.post("/webhooks/{slug}")
     async def inbound_webhook(slug: str, request: Request) -> Any:
-        from ..auth import _configured_token, auth_enabled, token_matches
+        from ..auth import _configured_token, _from_another_computer, auth_enabled, token_matches
 
         raw = await request.body()
         sig = request.headers.get("X-IronJarvis-Signature") or request.headers.get(
@@ -361,9 +361,11 @@ def register_webhooks(app: FastAPI, d) -> None:
         except Exception:
             body = {}
 
-        # P0-8: When daemon auth is enabled, fail closed (401) on webhooks with
-        # no configured HMAC secret unless a valid master bearer token is presented.
-        require_secret = False
+        # P0-8 + north-star 2.15: When daemon auth is enabled, fail closed (401)
+        # on webhooks with no configured HMAC secret unless a valid master bearer
+        # token is presented. When daemon auth is disabled (local dev), loopback
+        # callers remain allowed while any remote network peer still fails closed
+        # on unsigned webhooks (401 unsigned_rejected).
         if auth_enabled():
             auth_hdr = request.headers.get("authorization") or ""
             cand = auth_hdr[7:].strip() if auth_hdr[:7].lower() == "bearer " else ""
@@ -371,6 +373,8 @@ def register_webhooks(app: FastAPI, d) -> None:
                 cand = (request.query_params.get("token") or "").strip()
             has_master_token = bool(cand) and token_matches(cand, _configured_token())
             require_secret = not has_master_token
+        else:
+            require_secret = _from_another_computer(request)
 
         result = await d.platform.inbound_webhooks.dispatch(
             slug,

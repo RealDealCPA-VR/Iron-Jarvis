@@ -248,20 +248,29 @@ def entry_line(platform: Any, entry: _index.Capability) -> tuple[str, dict[str, 
         row.update(href=entry.href)
         return f"Needs a page ({entry.title}, {entry.href}): {entry.line}", row
     if entry.kind == _index.KIND_CUSTOM_SCRIPT:
-        mode = _mode(platform, entry.tool)
-        row.update(tool=entry.tool, mode=mode, changes=entry.changes, permission_key=entry.id)
-        if mode == "deny":
-            how = "The user has set it to Never run."
-        else:
-            from . import join as _join
+        from . import join as _join
 
-            explicit_mode = _join.explicit_permission_mode(
-                getattr(platform, "permissions", None), platform, entry.id
-            )
-            if not entry.changes and explicit_mode != "ask":
-                how = "It only reads on this PC."
-            else:
-                how = ASKS_LINE
+        perms = getattr(platform, "permissions", None)
+        modes: set[str] = set()
+        if perms is not None:
+            for key in (entry.tool, entry.id):
+                try:
+                    m = str(getattr(perms.mode_for(key), "value", "") or "")
+                    if m:
+                        modes.add(m)
+                except Exception:  # noqa: BLE001
+                    pass
+        explicit_mode = _join.explicit_permission_mode(perms, platform, entry.tool, entry.id)
+        if "deny" in modes or explicit_mode == "deny":
+            eff_mode = "deny"
+            how = "The user has set it to Never run."
+        elif not entry.changes and explicit_mode != "ask":
+            eff_mode = "allow"
+            how = "It only reads on this PC."
+        else:
+            eff_mode = "ask"
+            how = ASKS_LINE
+        row.update(tool=entry.tool, mode=eff_mode, changes=entry.changes, permission_key=entry.id)
         return f"Custom script tool \"{entry.title}\" (tool {entry.tool}): {how}", row
     if entry.kind == _index.KIND_EXTENSION_TOOL:
         # Next leaps 20-b: a connected extension's tool. Its description is

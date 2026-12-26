@@ -40,7 +40,7 @@ export const CONNECT_A_MODEL_ROW = "Connect a model…";
 export const NOT_CONNECTED_YET = "Not connected yet";
 
 /** What POST /onboarding/use-model can choose (readiness.USE_MODEL_CLIS +
- *  USE_MODEL_LOCAL + providers.manager.API_PROVIDERS + the two local servers).
+ *  USE_MODEL_LOCAL + providers.manager.API_PROVIDERS + the four local servers).
  *  The same set as ConnectDoors' ONE_PRESS (pinned equal in
  *  __tests__/demo-exit-v1443.test.tsx): a name outside it is answered 409. */
 export const PRESSABLE: ReadonlySet<string> = new Set([
@@ -55,6 +55,8 @@ export const PRESSABLE: ReadonlySet<string> = new Set([
   "openrouter",
   "lmstudio",
   "llamacpp",
+  "vllm",
+  "omlx",
 ]);
 
 /** Rows of /health that are a real model answering now. The daemon already

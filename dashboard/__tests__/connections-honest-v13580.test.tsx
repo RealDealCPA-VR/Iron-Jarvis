@@ -385,7 +385,7 @@ describe("(6) model servers on this PC", () => {
     });
     // An older daemon (no field) offers exactly what it offered before.
     expect(answerCandidates(health(undefined) as never).map((c) => c.provider)).toEqual(["anthropic", "codex-cli"]);
-    expect(LOCAL_SERVER_PROVIDERS).toEqual(["lmstudio", "llamacpp"]);
+    expect(LOCAL_SERVER_PROVIDERS).toEqual(["lmstudio", "llamacpp", "vllm", "omlx"]);
   });
 
   it("the Accounts rows offer a running server in one press that connects (never chooses)", async () => {

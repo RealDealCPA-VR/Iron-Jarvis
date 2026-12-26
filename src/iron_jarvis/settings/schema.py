@@ -319,22 +319,36 @@ def _profile_voice_source_text(value: Any) -> None:
         raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
 
 
-def _profile_office_style_text(value: Any) -> None:
-    """Cap and promptguard-scan ``profile.office_style`` (reaches Office prompts)."""
+def _normalize_profile_office_style(value: Any) -> str:
+    """Mask secrets BEFORE clipping to ``_LIMITS['office_style']`` (1,200 chars),
+    then strict-promptguard-scan fail-closed. Returns the normalized string or
+    raises ``ValueError`` in plain words."""
+    from ..core.promptguard import scan_context
+    from ..detections.redact import mask as _mask_secret
     from ..profile.store import _LIMITS
 
-    text = str(value or "")
+    raw = str("" if value is None else value)
+    masked = str(_mask_secret(raw) or "") if raw.strip() else ""
     cap = _LIMITS["office_style"]
-    if len(text) > cap:
-        raise ValueError(f"must be at most {cap} characters (these are {len(text)})")
-    if text.strip():
-        from ..core.promptguard import scan_context
-
-        if scan_context(text, source="office style", cap=None).blocked:
+    cleaned = masked.strip()[:cap]
+    if cleaned:
+        try:
+            blocked = bool(
+                scan_context(
+                    cleaned,
+                    source="office preferences",
+                    cap=None,
+                    strict=True,
+                ).blocked
+            )
+        except Exception:  # noqa: BLE001 — fail closed on scan error
+            blocked = True
+        if blocked:
             raise ValueError(
                 "read like an instruction planted for the assistant, so they were not saved; "
                 "write them in your own words"
             )
+    return cleaned
 
 
 def _language_options() -> tuple[tuple[str, str], ...]:
@@ -1272,7 +1286,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "Your standing preferences for spreadsheets, Word documents, slides and PDFs "
       "(fonts, colours, number formats, headers, currency and layout conventions).",
       tier="allow", store="profile", attr="office_style", section="Profile",
-      check=_profile_office_style_text,
+      normalize=_normalize_profile_office_style,
       aliases=("office style", "spreadsheet formatting", "deliverable")),
     S("profile_share_claude_code", "Share my profile with Claude Code", "memory", "bool",
       "Write your profile into Claude Code's own instructions file on this PC.",

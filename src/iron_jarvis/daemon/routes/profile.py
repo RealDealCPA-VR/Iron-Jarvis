@@ -68,9 +68,7 @@ def register(app: FastAPI, d) -> None:
 
     @app.put("/profile")
     def put_profile(body: ProfileBody) -> dict[str, Any]:
-        from ...core.promptguard import scan_context
         from ...profile.store import _BOOLS as _PROFILE_BOOLS
-        from ...profile.store import _LIMITS as _PROFILE_LIMITS
         from ...settings import schema as _schema
         from ...settings.writer import SettingError
         from .settings import config_writer
@@ -79,42 +77,9 @@ def register(app: FastAPI, d) -> None:
         current = store.get()
         raw = body.values or {}
         schema_vals: dict[str, Any] = {}
-        direct_vals: dict[str, Any] = {}
         for k, v in raw.items():
             full_key = f"profile.{k}"
             if full_key not in _schema.BY_KEY:
-                if k == "office_style":
-                    from ...detections.redact import mask as _mask_secret
-
-                    raw_office = str("" if v is None else v)
-                    # Mask secrets BEFORE clipping so a secret straddling the 1,200-char
-                    # boundary can never be sliced short and persisted unmasked.
-                    masked_office = str(_mask_secret(raw_office) or "") if raw_office.strip() else ""
-                    cap = _PROFILE_LIMITS["office_style"]
-                    cand_office = masked_office.strip()[:cap]
-                    cur_office = str(getattr(current, "office_style", "") or "").strip()
-                    if cand_office != cur_office:
-                        if cand_office:
-                            try:
-                                blocked = bool(
-                                    scan_context(
-                                        cand_office,
-                                        source="office preferences",
-                                        cap=None,
-                                        strict=True,
-                                    ).blocked
-                                )
-                            except Exception:  # noqa: BLE001 — fail closed on scan error
-                                blocked = True
-                            if blocked:
-                                raise HTTPException(
-                                    status_code=400,
-                                    detail=(
-                                        "Office preferences read like an instruction planted for the assistant, "
-                                        "so they were not saved; write them in your own words."
-                                    ),
-                                )
-                        direct_vals["office_style"] = cand_office
                 continue
             if k in _PROFILE_BOOLS:
                 cand: Any = bool(v)
@@ -135,8 +100,6 @@ def register(app: FastAPI, d) -> None:
                 change = config_writer(d).apply(schema_vals, actor="you_page")
             except SettingError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
-        if direct_vals:
-            store.save(direct_vals)
         out = _payload(store.get())
         if change is not None and change.action_id:
             out["action_id"] = change.action_id
