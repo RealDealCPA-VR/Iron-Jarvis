@@ -1983,18 +1983,22 @@ def _thread_or_session_local_only(engine: Any, ref_id: str) -> bool:
 
 
 def _session_is_rehearsal(engine: Any, ref_id: str) -> bool:
-    """True when *ref_id* names a Session that belongs to a rehearsal (or
-    cannot be read safely). BLOCKING."""
+    """True when *ref_id* names a rehearsed ``Session`` OR a rehearsed
+    ``WorkflowRunRecord`` (or cannot be read safely — fail closed). BLOCKING."""
     try:
         from ..core.db import session_scope
         from ..core.models import Session
         from ..tools import rehearsal as _rehearsal
+        from ..workflows.models import WorkflowRunRecord
 
         with session_scope(engine) as db:
             sess = db.get(Session, ref_id)
-            if sess is None:
-                return False
-            return bool(_rehearsal.rehearsal_of(sess))
+            if sess is not None and _rehearsal.rehearsal_of(sess):
+                return True
+            wf_run = db.get(WorkflowRunRecord, ref_id)
+            if wf_run is not None and str(getattr(wf_run, "rehearsal_id", "") or "").strip():
+                return True
+            return False
     except Exception:  # noqa: BLE001 — fail closed: never send during unreadable rehearsal check
         return True
 

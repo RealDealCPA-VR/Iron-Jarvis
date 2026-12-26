@@ -972,6 +972,69 @@ async def test_walkaway_notices_swarm_and_office_respect_local_only_quiet_hours_
     assert sent_reh_sess is False
     assert ch.sent == []
 
+    # Rehearsed WorkflowRunRecord -> NEVER sends outbound walk-away notices!
+    from iron_jarvis.workflows.models import WorkflowRunRecord
+
+    reh_wfrun_id = "wfrun_rehearsal_walkaway"
+    real_wfrun_id = "wfrun_real_walkaway"
+    with session_scope(platform.engine) as db:
+        db.add(
+            WorkflowRunRecord(
+                id=reh_wfrun_id,
+                workflow_name="daily_office",
+                rehearsal_id="reh-wf-wire-1",
+            )
+        )
+        db.add(
+            WorkflowRunRecord(
+                id=real_wfrun_id,
+                workflow_name="daily_office",
+                rehearsal_id="",
+            )
+        )
+        db.commit()
+    sent_reh_wf = await notify_walkaway_event(
+        platform,
+        kind="office_deliverable",
+        title="Rehearsal workflow notice",
+        body="Should never leave for a rehearsed workflow run",
+        thread_id=reh_wfrun_id,
+        local_only=False,
+    )
+    assert sent_reh_wf is False
+    assert ch.sent == []
+
+    # Control: a real (non-rehearsal) WorkflowRunRecord DOES deliver its walk-away notice!
+    sent_real_wf = await notify_walkaway_event(
+        platform,
+        kind="office_deliverable",
+        title="Real workflow notice",
+        body="Daily workflow finished",
+        thread_id=real_wfrun_id,
+        local_only=False,
+    )
+    assert sent_real_wf is True
+    assert len(ch.sent) == 1
+    assert "Daily workflow finished" in ch.sent[0]
+    ch.sent.clear()
+
+    # Fail-closed control: unreadable DB during rehearsal check suppresses send rather than leaking!
+    broken_platform = SimpleNamespace(
+        config=platform.config,
+        engine=object(),
+        notifier=platform.notifier,
+    )
+    sent_broken_db = await notify_walkaway_event(
+        broken_platform,
+        kind="office_deliverable",
+        title="Unreadable DB notice",
+        body="Must fail closed",
+        thread_id=real_wfrun_id,
+        local_only=False,
+    )
+    assert sent_broken_db is False
+    assert ch.sent == []
+
     # Exploding channel -> fail-safe, never raises!
     platform.config.comm = {}
     platform.notifier.add_channel("telegram", _FakeWalkawayChannel("telegram", boom=True))

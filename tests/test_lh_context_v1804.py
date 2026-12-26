@@ -1010,17 +1010,40 @@ class TestPreTurnContextHydrator:
             stat_calls.append(f"stat:{path}")
             return real_stat(path, *a, **kw)
 
-        monkeypatch.setattr(os, "lstat", spy_lstat)
-        monkeypatch.setattr(os, "stat", spy_stat)
-        for zero_stat_path in (
-            r"\\evil-smb-host\share\foo.py",
-            "//evil-smb-host/share/foo.py",
-            r"\\?\UNC\evil-smb-host\share\foo.py",
-            r"\Windows\System32\drivers\etc\hosts",
-            "/etc/passwd",
-        ):
-            assert _resolve_workspace_file(resolved_ws, zero_stat_path) is None
-        assert stat_calls == [], f"forbidden OS stat/lstat on external/network path: {stat_calls}"
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "lstat", spy_lstat)
+            mp.setattr(os, "stat", spy_stat)
+            zero_stat_paths = (
+                r"\\evil-smb-host\share\foo.py",
+                "//evil-smb-host/share/foo.py",
+                r"\\?\UNC\evil-smb-host\share\foo.py",
+                r"\\?\C:\Windows\win.ini",
+                r"\\.\pipe\evil",
+                r"\Windows\System32\drivers\etc\hosts",
+                "/etc/passwd",
+                r"C:\Windows\System32\drivers\etc\hosts",
+                "C:foo.py",
+                r"..\outside\host_secret.py",
+            )
+            for zero_stat_path in zero_stat_paths:
+                assert _resolve_workspace_file(resolved_ws, zero_stat_path) is None, zero_stat_path
+            assert stat_calls == [], f"forbidden OS stat/lstat on external/network path: {stat_calls}"
+
+            # POSIX simulation: leading-backslash, UNC/device, Windows drive-letter, and
+            # backslash-traversal paths MUST ALSO trigger zero OS stat/lstat when os.name == 'posix'!
+            mp.setattr(H.os, "name", "posix")
+            for posix_zero_stat in (
+                r"\Windows\System32\drivers\etc\hosts",
+                r"\\evil-smb-host\share\foo.py",
+                "//evil-smb-host/share/foo.py",
+                r"\\?\UNC\evil-smb-host\share\foo.py",
+                r"\\.\pipe\evil",
+                r"C:\Windows\System32\drivers\etc\hosts",
+                "C:foo.py",
+                r"..\outside\host_secret.py",
+            ):
+                assert _resolve_workspace_file(resolved_ws, posix_zero_stat) is None, posix_zero_stat
+            assert stat_calls == [], f"forbidden POSIX OS stat/lstat: {stat_calls}"
 
         # Finding #3: referencing `tests/test_tax.py` or `tests/test_foo.py::test_bar`
         # must NOT pollute `refs.tests` with file stems (`test_tax`, `test_foo`) or

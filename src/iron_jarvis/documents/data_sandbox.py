@@ -378,6 +378,7 @@ import asyncio
 import builtins
 import http.client
 import importlib
+import importlib.machinery
 import io
 import json
 import mimetypes
@@ -387,12 +388,58 @@ import shutil
 import socket
 import subprocess
 import sys
+import sysconfig
 import threading
 import urllib.request
 
 _NET_MSG = "Network access is disabled inside run_data_script"
 _SUBPROC_MSG = "Subprocess execution is disabled inside run_data_script"
 _FFI_MSG = "Native library loading (ctypes) is disabled inside run_data_script"
+
+_REAL_REALPATH = os.path.realpath
+_REAL_ABSPATH = os.path.abspath
+_EXT_SUFFIXES = tuple(
+    s.lower() for s in (getattr(importlib.machinery, "EXTENSION_SUFFIXES", ()) or (".pyd", ".so"))
+)
+
+_BLOCKED_IMPORT_HINTS = {
+    "docx": (
+        "use Iron-Jarvis's built-in Word tools (`write_document`, `docx_edit`, "
+        "`word_live_look`, `word_live_edit`) for .docx files"
+    ),
+    "pptx": (
+        "use Iron-Jarvis's built-in PowerPoint tools (`write_document`, `pptx_edit`, "
+        "`slides_live_look`, `slides_live_edit`) for .pptx slide decks"
+    ),
+    "lxml": (
+        "use stdlib `xml.etree.ElementTree`, `defusedxml`, or Iron-Jarvis's built-in "
+        "Office tools (`excel_*`, `word_live_*`/`docx_edit`, `pptx_edit`) instead"
+    ),
+    "pil": (
+        "use Iron-Jarvis's built-in image/document tools (`view_image`, `image_resize`, "
+        "`image_convert`, `write_document`, `docx_edit`, `pptx_edit`) or pure-Python `fpdf` instead"
+    ),
+    "pillow": (
+        "use Iron-Jarvis's built-in image/document tools (`view_image`, `image_resize`, "
+        "`image_convert`, `write_document`, `docx_edit`, `pptx_edit`) or pure-Python `fpdf` instead"
+    ),
+    "pandas": (
+        "use pure-Python `csv`, `statistics`, `decimal`, `collections`, and `openpyxl` "
+        "inside `run_data_script` (or Iron-Jarvis's built-in `excel_*` tools) instead"
+    ),
+    "numpy": (
+        "use pure-Python `math`, `statistics`, `decimal`, `csv`, and `openpyxl` "
+        "inside `run_data_script` (or Iron-Jarvis's built-in `excel_*` tools) instead"
+    ),
+}
+
+
+def _disabled_import_error(name, top):
+    base = f"Importing {name[:80]} is disabled inside run_data_script"
+    hint = _BLOCKED_IMPORT_HINTS.get(str(top or "").lower())
+    if hint:
+        return ImportError(f"{base}: {hint}")
+    return ImportError(base)
 
 _RESERVED = frozenset({
     "CON", "PRN", "AUX", "NUL",
@@ -484,14 +531,19 @@ _UNAUDITED_NT = {
         "_getvolumepathname", "_getdiskusage",
     ),
     "ntpath": (
-        "exists", "isdir", "isfile", "islink", "isdevdrive", "_getfinalpathname",
-        "_getvolumepathname", "_nt_readlink",
+        "exists", "lexists", "isdir", "isfile", "islink", "isdevdrive",
+        "_getfinalpathname", "_getvolumepathname", "_nt_readlink",
+        "realpath", "abspath",
     ),
 }
 
 _UNAUDITED_POSIX = {
     "os": ("stat", "lstat", "access", "readlink"),
-    "posixpath": ("exists", "isdir", "isfile", "islink"),
+    "posix": ("stat", "lstat", "access", "readlink"),
+    "posixpath": (
+        "exists", "lexists", "isdir", "isfile", "islink",
+        "realpath", "abspath",
+    ),
 }
 
 
@@ -504,15 +556,34 @@ def _canonical(path):
         elif low.startswith("\\\\?\\") or low.startswith("\\\\.\\"):
             text = text[4:]
         path = text
-    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+    return os.path.normcase(_REAL_REALPATH(_REAL_ABSPATH(path)))
 
 
 def _within(target, root):
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _is_blocked_raw_path(path):
+    text = str(path).strip()
+    if not text:
+        return False
+    # Reject UNC/network/device prefixes (\\, //, \\?\, \\.\, \??\) and any
+    # leading backslash (\Windows\...) on ALL OSes before resolution or stat/lstat.
+    if text.startswith("\\") or text.startswith("//"):
+        return True
+    norm = text.replace("/", "\\")
+    if norm.startswith("\\\\") or norm.startswith("\\??\\"):
+        return True
+    return False
+
+
 def _network_spelled(path):
     text = str(path).strip().replace("/", "\\")
+    if text.startswith("\\??\\"):
+        rest_nt = text[4:]
+        if len(rest_nt) >= 2 and rest_nt[0].isalpha() and rest_nt[1] == ":" and (len(rest_nt) == 2 or rest_nt[2] == "\\"):
+            return False
+        return True
     if not text.startswith("\\\\"):
         return False
     rest = text[2:]
@@ -595,7 +666,7 @@ def _is_stdlib_secrets_module(canonical_path, rt_roots):
     return any(_within(canonical_path, r) for r in rt_roots)
 
 
-def _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots):
+def _stdlib_dynload_roots(input_root, output_root, scratch_root, deny_roots, exclude_roots):
     cand = []
     ver = f"python{sys.version_info.major}.{sys.version_info.minor}"
     for base in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
@@ -605,10 +676,20 @@ def _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots):
         cand.append(os.path.join(base, "lib", ver, "lib-dynload"))
         cand.append(os.path.join(base, "lib64", ver, "lib-dynload"))
         cand.append(os.path.join(base, "Lib", "lib-dynload"))
+    try:
+        destshared = sysconfig.get_config_var("DESTSHARED")
+        if destshared:
+            cand.append(str(destshared))
+        for key in ("platstdlib", "stdlib"):
+            p = sysconfig.get_path(key)
+            if p:
+                cand.append(os.path.join(str(p), "lib-dynload"))
+    except Exception:
+        pass
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass:
         cand.append(meipass)
-    for loaded_mod in ("_socket", "_json", "math", "select"):
+    for loaded_mod in ("_socket", "_json", "math", "select", "_struct", "binascii", "zlib", "_hashlib", "unicodedata"):
         m = sys.modules.get(loaded_mod)
         mf = getattr(m, "__file__", None)
         if mf:
@@ -622,11 +703,13 @@ def _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots):
         except Exception:
             continue
         if (
-            _within(c, input_root)
+            c == os.path.dirname(c)
+            or _within(c, input_root)
             or _within(c, output_root)
             or (scratch_root and _within(c, scratch_root))
+            or any(_within(c, d) for d in deny_roots)
             or any(_within(c, ex) for ex in exclude_roots)
-            or os.path.basename(c).lower() == "site-packages"
+            or os.path.basename(c).lower() in ("site-packages", "dist-packages")
         ):
             continue
         roots.append(c)
@@ -647,6 +730,8 @@ def _runtime_roots(input_root, output_root, exclude_roots):
             c = _canonical(part)
         except Exception:
             continue
+        if c == os.path.dirname(c):
+            continue
         if _within(c, input_root) or _within(c, output_root):
             continue
         if any(_within(c, ex) for ex in exclude_roots):
@@ -665,6 +750,15 @@ def _runtime_roots(input_root, output_root, exclude_roots):
 
 def _patch_network_and_subproc():
     def _deny_net(*_a, **_kw):
+        raise PermissionError(_NET_MSG)
+
+    def _deny_asyncio_run(main, *_a, **_kw):
+        close = getattr(main, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
         raise PermissionError(_NET_MSG)
 
     class _BlockedSocket:
@@ -688,22 +782,47 @@ def _patch_network_and_subproc():
     http.client.HTTPConnection.request = _deny_net
     http.client.HTTPSConnection.request = _deny_net
 
-    # Patch asyncio network entrypoints synchronously so asyncio.run(asyncio.open_connection(...))
-    # raises PermissionError immediately before constructing ProactorEventLoop.
-    for name in ("open_connection", "start_server", "open_unix_connection", "start_unix_server"):
+    # Patch asyncio network and loop-creation entrypoints synchronously so
+    # asyncio.run(...) and open_connection(...) fail cleanly with PermissionError
+    # before constructing any Selector/Proactor event loop on Windows or POSIX.
+    asyncio.run = _deny_asyncio_run
+    for name in (
+        "open_connection", "start_server", "open_unix_connection", "start_unix_server",
+        "new_event_loop",
+    ):
         if hasattr(asyncio, name):
             setattr(asyncio, name, _deny_net)
+    for mod_name in ("asyncio.events", "asyncio.runners"):
+        try:
+            mod = importlib.import_module(mod_name)
+            if hasattr(mod, "new_event_loop"):
+                setattr(mod, "new_event_loop", _deny_net)
+            if hasattr(mod, "run"):
+                setattr(mod, "run", _deny_asyncio_run)
+            base_pol = getattr(mod, "BaseDefaultEventLoopPolicy", None)
+            if base_pol is not None and hasattr(base_pol, "new_event_loop"):
+                setattr(base_pol, "new_event_loop", _deny_net)
+        except Exception:
+            pass
+    try:
+        pol = asyncio.get_event_loop_policy()
+        if pol is not None and hasattr(type(pol), "new_event_loop"):
+            setattr(type(pol), "new_event_loop", _deny_net)
+    except Exception:
+        pass
     for name in (
         "create_connection", "create_server", "create_datagram_endpoint",
         "getaddrinfo", "getnameinfo", "connect_accepted_socket",
         "sock_connect", "sock_accept", "sock_recv", "sock_sendall",
         "sock_sendto", "sock_recvfrom",
+        "create_unix_connection", "create_unix_server",
     ):
         if hasattr(asyncio.BaseEventLoop, name):
             setattr(asyncio.BaseEventLoop, name, _deny_net)
 
-    # Guard BaseProactorEventLoop / BaseSelectorEventLoop cleanup so a failed
-    # loop init (blocked socketpair) never emits AttributeError in __del__.
+    # Guard BaseProactorEventLoop / BaseSelectorEventLoop / _UnixSelectorEventLoop
+    # cleanup so even direct instantiation (blocked socketpair in _make_self_pipe)
+    # never emits AttributeError in __del__/close().
     for mod_name, cls_name in (
         ("asyncio.proactor_events", "BaseProactorEventLoop"),
         ("asyncio.selector_events", "BaseSelectorEventLoop"),
@@ -718,6 +837,23 @@ def _patch_network_and_subproc():
                         return
                     return _orig(self)
                 setattr(cls, "_close_self_pipe", _safe_close)
+        except Exception:
+            pass
+    if os.name != "nt":
+        try:
+            u_mod = importlib.import_module("asyncio.unix_events")
+            u_cls = getattr(u_mod, "_UnixSelectorEventLoop", None)
+            if u_cls is not None:
+                for m_name in ("create_unix_connection", "create_unix_server"):
+                    if hasattr(u_cls, m_name):
+                        setattr(u_cls, m_name, _deny_net)
+                orig_u_close = getattr(u_cls, "close", None)
+                if callable(orig_u_close):
+                    def _safe_unix_close(self, _orig=orig_u_close):
+                        if not hasattr(self, "_signal_handlers"):
+                            self._signal_handlers = {}
+                        return _orig(self)
+                    setattr(u_cls, "close", _safe_unix_close)
         except Exception:
             pass
 
@@ -740,69 +876,50 @@ def _patch_network_and_subproc():
             setattr(os, name, _deny_subproc)
 
 
-def _main():
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-
-    raw_payload = sys.stdin.read()
-    sys.stdin = io.StringIO("")
-    payload = json.loads(raw_payload)
-    code = str(payload["code"])
-    input_dir = str(payload["input_dir"])
-    output_dir = str(payload["output_dir"])
-    scratch_dir = str(payload.get("scratch_dir") or "")
-    deny_raw = list(payload.get("deny_roots") or [])
-    exclude_raw = list(payload.get("exclude_roots") or [])
-
+def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, clean_sys_path=True):
     input_root = _canonical(input_dir)
     output_root = _canonical(output_dir)
     scratch_root = _canonical(scratch_dir) if scratch_dir else ""
+    input_abs = os.path.normcase(_REAL_ABSPATH(input_dir))
+    output_abs = os.path.normcase(_REAL_ABSPATH(output_dir))
+    scratch_abs = os.path.normcase(_REAL_ABSPATH(scratch_dir)) if scratch_dir else ""
     deny_roots = tuple(_canonical(r) for r in deny_raw if r)
     exclude_roots = tuple(_canonical(r) for r in exclude_raw if r)
 
     # Remove CWD, workspace, scratch, and editable app source dirs from sys.path
     # so workspace files or Iron Jarvis internals cannot be imported.
-    clean_path = []
-    for entry in sys.path:
-        if not entry or entry == ".":
-            continue
-        try:
-            c = _canonical(entry)
-        except Exception:
-            continue
-        if (
-            _within(c, input_root)
-            or _within(c, output_root)
-            or (scratch_root and _within(c, scratch_root))
-            or any(_within(c, ex) for ex in exclude_roots)
-        ):
-            continue
-        clean_path.append(entry)
-    sys.path[:] = clean_path
+    if clean_sys_path:
+        clean_path = []
+        for entry in sys.path:
+            if not entry or entry == ".":
+                continue
+            try:
+                c = _canonical(entry)
+            except Exception:
+                continue
+            if (
+                _within(c, input_root)
+                or _within(c, output_root)
+                or (scratch_root and _within(c, scratch_root))
+                or any(_within(c, ex) for ex in exclude_roots)
+            ):
+                continue
+            clean_path.append(entry)
+        sys.path[:] = clean_path
 
     rt_roots = _runtime_roots(input_root, output_root, exclude_roots)
     if scratch_root:
         rt_roots = tuple(r for r in rt_roots if not _within(r, scratch_root))
-    stdlib_dynload_roots = _stdlib_dynload_roots(input_root, output_root, scratch_root, exclude_roots)
-    os.chdir(input_dir)
-    # Initialize stdlib MIME types from in-memory defaults only (no host /etc/mime.types
-    # probes or Windows registry lookups when openpyxl.packaging.manifest loads).
-    try:
-        mimetypes.init(files=[])
-    except Exception:
-        pass
-    _patch_network_and_subproc()
+    stdlib_dynload_roots = _stdlib_dynload_roots(
+        input_root, output_root, scratch_root, deny_roots, exclude_roots
+    )
 
     _tls = threading.local()
 
     def _check_path(target, writing):
         if target is None:
             return
-        if _network_spelled(target):
+        if _is_blocked_raw_path(target) or _network_spelled(target):
             raise PermissionError(f"Network or device path is blocked inside run_data_script: {target}")
         if _has_reserved_or_ads(target):
             raise PermissionError(f"Reserved Windows name or alternate data stream is blocked: {target}")
@@ -892,59 +1009,73 @@ def _main():
             native = len(args) > 1 and args[1] is not None
             if native:
                 mod_path = _as_path(args[1])
-                if mod_path is None or _network_spelled(mod_path) or _has_reserved_or_ads(mod_path):
+                if mod_path is None or _is_blocked_raw_path(mod_path) or _network_spelled(mod_path) or _has_reserved_or_ads(mod_path):
                     raise PermissionError(_FFI_MSG)
                 prev_checking = getattr(_tls, "checking", False)
                 _tls.checking = True
                 try:
+                    if os.path.islink(mod_path):
+                        raise PermissionError(_FFI_MSG)
+                    raw_abs = os.path.normcase(_REAL_ABSPATH(mod_path))
                     c_mod = _canonical(mod_path)
+                except PermissionError:
+                    raise
                 except Exception as exc:
                     raise PermissionError(_FFI_MSG) from exc
                 finally:
                     _tls.checking = prev_checking
+                blocked_roots = (input_root, output_root, input_abs, output_abs, *deny_roots, *exclude_roots)
+                if scratch_root:
+                    blocked_roots = (*blocked_roots, scratch_root)
+                if scratch_abs:
+                    blocked_roots = (*blocked_roots, scratch_abs)
                 if (
                     _has_reserved_or_ads(c_mod)
-                    or any(_within(c_mod, d) for d in deny_roots)
-                    or _within(c_mod, input_root)
-                    or _within(c_mod, output_root)
-                    or (scratch_root and _within(c_mod, scratch_root))
-                    or any(_within(c_mod, ex) for ex in exclude_roots)
+                    or any(_within(c_mod, b) or _within(raw_abs, b) for b in blocked_roots if b)
                 ):
                     raise PermissionError(_FFI_MSG)
                 leaf = name.rpartition(".")[2].lower()
                 base_low = os.path.basename(c_mod).lower()
-                if not base_low.startswith(leaf + "."):
+                if not base_low.startswith(leaf + ".") or not any(base_low.endswith(sfx) for sfx in _EXT_SUFFIXES):
                     raise PermissionError(_FFI_MSG)
                 if name in _ALLOW_NATIVE_MODULES:
+                    mod_dirs = [seg.lower() for seg in _parts_of(c_mod)[:-1]]
+                    expected_pkg = [seg.lower() for seg in name.split(".")[:-1]]
                     if not (
                         any(_within(c_mod, r) for r in rt_roots)
-                        and (os.sep + "fonttools" + os.sep) in c_mod
+                        and "fonttools" in mod_dirs
+                        and len(mod_dirs) >= len(expected_pkg)
+                        and mod_dirs[-len(expected_pkg):] == expected_pkg
                     ):
                         raise PermissionError(_FFI_MSG)
                 elif _STDLIB and top in _STDLIB and "." not in name:
                     if not any(_within(c_mod, r) for r in stdlib_dynload_roots):
                         raise PermissionError(_FFI_MSG)
                 else:
-                    raise ImportError(
-                        f"Importing {name[:80]} is disabled inside run_data_script"
-                    )
+                    raise _disabled_import_error(name, top)
                 return
             if _STDLIB and (top not in _STDLIB and top not in _SCRIPT_MODULES):
-                raise ImportError(
-                    f"Importing {name[:80]} is disabled inside run_data_script"
-                )
-
-    sys.addaudithook(_hook)
+                raise _disabled_import_error(name, top)
 
     def _guard_unaudited_fn(real):
         def _wrapped(path=None, *a, **kw):
-            raw_arg = path if path is not None else kw.get("path")
+            if path is not None:
+                raw_arg = path
+            elif "path" in kw:
+                raw_arg = kw["path"]
+            elif "filename" in kw:
+                raw_arg = kw["filename"]
+            elif "s" in kw:
+                raw_arg = kw["s"]
+            else:
+                raw_arg = None
             text = _as_path(raw_arg)
-            if text is not None and _network_spelled(text):
+            checking = getattr(_tls, "checking", False)
+            if text is not None and ((not checking and _is_blocked_raw_path(text)) or _network_spelled(text)):
                 raise PermissionError(
                     f"Network or device path is blocked inside run_data_script: {text}"
                 )
-            if not getattr(_tls, "checking", False):
+            if not checking:
                 if kw.get("dir_fd") is not None:
                     raise PermissionError("dir_fd path lookups are disabled inside run_data_script")
                 if text is not None:
@@ -953,13 +1084,51 @@ def _main():
                         _check_path(text, writing=False)
                     finally:
                         _tls.checking = False
-            if path is None and "path" in kw:
-                return real(*a, **kw)
-            return real(path, *a, **kw)
+            _tls.checking = True
+            try:
+                if path is None and ("path" in kw or "filename" in kw or "s" in kw):
+                    return real(*a, **kw)
+                return real(path, *a, **kw)
+            finally:
+                _tls.checking = checking
 
         _wrapped.__name__ = getattr(real, "__name__", "guarded")
         _wrapped.__doc__ = getattr(real, "__doc__", None)
         return _wrapped
+
+    return _check_path, _hook, _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
+
+
+def _main():
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    raw_payload = sys.stdin.read()
+    sys.stdin = io.StringIO("")
+    payload = json.loads(raw_payload)
+    code = str(payload["code"])
+    input_dir = str(payload["input_dir"])
+    output_dir = str(payload["output_dir"])
+    scratch_dir = str(payload.get("scratch_dir") or "")
+    deny_raw = list(payload.get("deny_roots") or [])
+    exclude_raw = list(payload.get("exclude_roots") or [])
+
+    _check_path, _hook, _guard_unaudited_fn, _rt_roots, _stdlib_dynload_roots = _build_guards(
+        input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, clean_sys_path=True
+    )
+    os.chdir(input_dir)
+    # Initialize stdlib MIME types from in-memory defaults only (no host /etc/mime.types
+    # probes or Windows registry lookups when openpyxl.packaging.manifest loads).
+    try:
+        mimetypes.init(files=[])
+    except Exception:
+        pass
+    _patch_network_and_subproc()
+    sys.addaudithook(_hook)
 
     unaudited_map = _UNAUDITED_NT if os.name == "nt" else _UNAUDITED_POSIX
     for mod_name, fn_names in unaudited_map.items():
@@ -1202,12 +1371,18 @@ class DataSandboxTool(Tool):
     description = (
         "Run a short Python script inside a confined, zero-network sandbox to "
         "transform data (CSV, JSON, tables) and build formatted Excel (.xlsx) or "
-        "PDF (.pdf) files (use write_document, docx_edit, or pptx_edit for Word "
-        "and PowerPoint). The script receives INPUT_DIR (read-only workspace) and "
-        "OUTPUT_DIR (<workspace>/<output_subdir>, writable). Network access, "
-        "subprocess spawning, native extensions, and reading sensitive files "
-        "(.env, .git, *.key, *.pem) are disabled. Any .xlsx created or updated in "
-        "OUTPUT_DIR is automatically recalculated so formula cells hold real cached values."
+        "PDF (.pdf) files using pure-Python stdlib (`csv`, `json`, `statistics`, "
+        "`decimal`, `math`, `xml.etree.ElementTree`) plus `openpyxl`, `xlsxwriter`, "
+        "`fpdf`, `pypdf`, `defusedxml`, and `dateutil`. Native C-extensions "
+        "(`docx`, `pptx`, `lxml`, `PIL`, `pandas`, `numpy`, `ctypes`) are disabled: "
+        "use Iron-Jarvis's built-in `word_live_*`/`docx_edit`/`write_document` for "
+        "Word, `pptx_edit`/`slides_live_*`/`write_document` for PowerPoint, "
+        "`excel_*` for spreadsheet edits, and `view_image`/`image_*` for images. "
+        "The script receives INPUT_DIR (read-only workspace) and OUTPUT_DIR "
+        "(<workspace>/<output_subdir>, writable). Network access, subprocess "
+        "spawning, and reading sensitive files (.env, .git, *.key, *.pem) are "
+        "disabled. Any .xlsx created or updated in OUTPUT_DIR is automatically "
+        "recalculated so formula cells hold real cached values."
     )
     input_schema = {
         "type": "object",

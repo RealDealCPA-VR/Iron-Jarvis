@@ -778,15 +778,39 @@ async def test_run_data_script_blocks_unaudited_path_probes_and_smb_realpath(tmp
 
     probes = [
         r'import os; os.path.realpath(r"\\evil\share\x")',
+        r'import os; os.path.realpath(filename=r"\\evil\share\x")',
+        r'import os; os.path.abspath(r"\\evil\share\x")',
+        r'from pathlib import Path; Path(r"\\evil\share\x").resolve()',
+        r'import os; os.path.realpath("//evil/share/x")',
+        r'import os; os.path.realpath(r"\\?\UNC\evil\share\x")',
+        r'import os; os.path.realpath(r"\\?\C:\Windows\win.ini")',
+        r'import os; os.path.realpath(r"\\.\pipe\evil")',
+        r'import os; os.path.realpath(r"\Windows\System32\drivers\etc\hosts")',
+        r'import os; os.path.abspath(r"\Windows\System32\drivers\etc\hosts")',
+        r'open(r"\Windows\System32\drivers\etc\hosts")',
         f"import os; print(os.stat({str(outside)!r}).st_size)",
         f"import os; print(os.lstat({str(outside)!r}).st_size)",
         f"import os; print(os.path.exists({str(outside)!r}))",
+        f"import os; print(os.path.abspath({str(outside)!r}))",
+        f"from pathlib import Path; print(Path({str(outside)!r}).resolve())",
         "import os; print(os.stat(str(INPUT_DIR / '.env')).st_size)",
     ]
     for code in probes:
         res = await SB.run_data_script(code, ws)
         assert res.ok is False, (code, res.stdout)
         assert "PermissionError" in res.stderr, (code, res.stderr)
+
+    # Control: legitimate realpath / abspath / Path.resolve inside OUTPUT_DIR still work.
+    ok_res = await SB.run_data_script(
+        "import os\n"
+        "p = OUTPUT_DIR / 'ok.txt'\n"
+        "p.write_text('hi', encoding='utf-8')\n"
+        "print(os.path.realpath(p))\n"
+        "print(os.path.abspath(p))\n"
+        "print(p.resolve())\n",
+        ws,
+    )
+    assert ok_res.ok is True, ok_res.stderr or ok_res.error
 
 
 @pytest.mark.asyncio
@@ -797,6 +821,10 @@ async def test_run_data_script_blocks_asyncio_open_connection_with_permission_er
     for code in (
         "import asyncio; asyncio.run(asyncio.open_connection('127.0.0.1', 80))",
         "import asyncio\nasync def f():\n    await asyncio.open_connection('127.0.0.1', 80)\nasyncio.run(f())",
+        "import asyncio; asyncio.new_event_loop()",
+        "import asyncio; asyncio.get_event_loop_policy().new_event_loop()",
+        "import asyncio; asyncio.start_server(None, '127.0.0.1', 0)",
+        "import asyncio; asyncio.SelectorEventLoop()",
     ):
         res = await SB.run_data_script(code, ws)
         assert res.ok is False, code
@@ -965,27 +993,50 @@ async def test_run_data_script_blocks_stdlib_named_pyd_hijack_and_preserves_refu
     outside.write_text("outside data", encoding="utf-8")
     (ws / ".env").write_text("SECRET=1\n", encoding="utf-8")
 
-    # 1. Writing a fake stdlib-named .pyd in OUTPUT_DIR and prepending OUTPUT_DIR
-    #    to sys.path must be blocked by the audit hook BEFORE LoadLibraryExW runs.
+    os_loader_errors = (
+        "not a valid Win32 application",
+        "invalid ELF header",
+        "file too short",
+        "cannot open shared object",
+        "ModuleNotFoundError",
+    )
+
+    # 1. Writing a fake stdlib-named native extension using the platform's real
+    #    EXTENSION_SUFFIXES[0] (.pyd on Windows, .cpython-*.so on Linux) in
+    #    OUTPUT_DIR and prepending OUTPUT_DIR to sys.path must be blocked by the
+    #    audit hook BEFORE LoadLibraryExW / dlopen runs.
     hijack_syspath = """
+import importlib.machinery
+import os
 import sys
-(OUTPUT_DIR / "winsound.pyd").write_bytes(b"MZ" + b"\\x00" * 64)
+
+ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+candidates = ("winsound",) if os.name == "nt" else ("termios", "syslog", "resource", "mmap")
+target_mod = next((m for m in candidates if m in sys.stdlib_module_names and m not in sys.modules), None)
+assert target_mod is not None, f"no unloaded stdlib native module found in {candidates}"
+magic = b"MZ" if os.name == "nt" else b"\\x7fELF"
+(OUTPUT_DIR / f"{target_mod}{ext_suffix}").write_bytes(magic + b"\\x00" * 64)
 sys.path.insert(0, str(OUTPUT_DIR))
-import winsound
+__import__(target_mod)
 """
     r1 = await SB.run_data_script(hijack_syspath, ws)
     assert r1.ok is False
     assert "PermissionError" in r1.stderr, r1.stderr
     assert "Native library loading" in r1.stderr, r1.stderr
-    assert "not a valid Win32 application" not in r1.stderr, r1.stderr
+    for bad_msg in os_loader_errors:
+        assert bad_msg not in r1.stderr, (bad_msg, r1.stderr)
 
-    # 2. Direct ExtensionFileLoader targeting a forged .pyd in OUTPUT_DIR or a
-    #    host DLL (e.g. kernel32.dll) must also fail with PermissionError BEFORE load.
+    # 2. Direct ExtensionFileLoader targeting a forged extension in OUTPUT_DIR
+    #    must also fail with PermissionError BEFORE load on both Windows and Linux.
     hijack_loader = """
 import importlib.machinery
 import importlib.util
-p = OUTPUT_DIR / "json.pyd"
-p.write_bytes(b"MZ" + b"\\x00" * 64)
+import os
+
+ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+magic = b"MZ" if os.name == "nt" else b"\\x7fELF"
+p = OUTPUT_DIR / f"json{ext_suffix}"
+p.write_bytes(magic + b"\\x00" * 64)
 loader = importlib.machinery.ExtensionFileLoader("json", str(p))
 spec = importlib.util.spec_from_loader("json", loader)
 loader.create_module(spec)
@@ -994,15 +1045,20 @@ loader.create_module(spec)
     assert r2.ok is False
     assert "PermissionError" in r2.stderr, r2.stderr
     assert "Native library loading" in r2.stderr, r2.stderr
-    assert "not a valid Win32 application" not in r2.stderr, r2.stderr
+    for bad_msg in os_loader_errors:
+        assert bad_msg not in r2.stderr, (bad_msg, r2.stderr)
 
     # 3. Direct ExtensionFileLoader targeting fontTools allowed name from OUTPUT_DIR
-    #    must also be blocked BEFORE load.
+    #    must also be blocked BEFORE load on both Windows and Linux.
     hijack_ft = """
 import importlib.machinery
 import importlib.util
-p = OUTPUT_DIR / "bezierTools.cp312-win_amd64.pyd"
-p.write_bytes(b"MZ" + b"\\x00" * 64)
+import os
+
+ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
+magic = b"MZ" if os.name == "nt" else b"\\x7fELF"
+p = OUTPUT_DIR / f"bezierTools{ext_suffix}"
+p.write_bytes(magic + b"\\x00" * 64)
 loader = importlib.machinery.ExtensionFileLoader("fontTools.misc.bezierTools", str(p))
 spec = importlib.util.spec_from_loader("fontTools.misc.bezierTools", loader)
 loader.create_module(spec)
@@ -1011,10 +1067,17 @@ loader.create_module(spec)
     assert r3.ok is False
     assert "PermissionError" in r3.stderr, r3.stderr
     assert "Native library loading" in r3.stderr, r3.stderr
-    assert "not a valid Win32 application" not in r3.stderr, r3.stderr
+    for bad_msg in os_loader_errors:
+        assert bad_msg not in r3.stderr, (bad_msg, r3.stderr)
 
-    # 4. Control: legitimate stdlib native extension (unicodedata) still imports cleanly.
-    r_ok = await SB.run_data_script("import unicodedata; print(unicodedata.name('A'))", ws)
+    # 4. Control: legitimate stdlib native extension (unicodedata) and allowlisted
+    #    fontTools pure-math helper still import cleanly.
+    r_ok = await SB.run_data_script(
+        "import unicodedata\n"
+        "from fontTools.misc.bezierTools import calcQuadraticBounds\n"
+        "print(unicodedata.name('A'), calcQuadraticBounds((0, 0), (1, 2), (2, 0)))\n",
+        ws,
+    )
     assert r_ok.ok is True, r_ok.stderr
     assert "LATIN CAPITAL LETTER A" in r_ok.stdout
 
@@ -1034,3 +1097,220 @@ loader.create_module(spec)
     assert r_write.ok is False
     assert "Writes outside OUTPUT_DIR are blocked" in r_write.stderr, r_write.stderr
     assert "Path could not be resolved safely" not in r_write.stderr
+
+
+@pytest.mark.asyncio
+async def test_run_data_script_refusal_messages_guide_to_builtin_office_tools(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    expected_guidance = [
+        ("import docx", ("docx_edit", "word_live_", "write_document")),
+        ("import pptx", ("pptx_edit", "slides_live_", "write_document")),
+        ("from lxml import etree", ("xml.etree.ElementTree", "defusedxml", "excel_*")),
+        ("from PIL import Image", ("view_image", "image_resize", "fpdf")),
+        ("import pandas as pd", ("csv", "statistics", "decimal", "openpyxl", "excel_*")),
+        ("import numpy as np", ("math", "statistics", "decimal", "openpyxl", "excel_*")),
+    ]
+    for code, expected_tokens in expected_guidance:
+        res = await SB.run_data_script(code, ws)
+        assert res.ok is False, f"{code} must remain strictly blocked"
+        assert "ImportError" in res.stderr, (code, res.stderr)
+        for token in expected_tokens:
+            assert token in res.stderr, f"missing guidance token {token!r} for {code!r}: {res.stderr}"
+
+    # Tool description explicitly guides the model to built-in Office tools and pure-Python libs.
+    desc = SB.DataSandboxTool.description
+    for token in ("openpyxl", "fpdf", "pypdf", "docx_edit", "word_live_", "pptx_edit", "excel_*"):
+        assert token in desc, f"tool description missing {token!r}"
+
+
+def test_data_sandbox_posix_simulation_fonttools_case_unc_dynload_and_unix_loop_close():
+    """Falsifiable POSIX simulation unit test directly invoking the REAL
+    `_build_guards` (real `_hook`, `_check_path`, `_guard_unaudited_fn`,
+    `_stdlib_dynload_roots`) and `_patch_network_and_subproc` from
+    `SB._BOOTSTRAP_SOURCE` under simulated Linux Python 3.12.16 semantics."""
+    import posixpath
+    import types
+
+    src_no_main = SB._BOOTSTRAP_SOURCE.rsplit("\n_main()", 1)[0]
+    ns: dict[str, object] = {}
+    exec(compile(src_no_main, "<bootstrap_sim>", "exec"), ns, ns)
+
+    symlink_paths: set[str] = set()
+
+    def _posix_abs(p):
+        s = str(p)
+        if s.startswith("/"):
+            return posixpath.normpath(s)
+        return posixpath.normpath("/tmp/ws/" + s)
+
+    fake_os = types.SimpleNamespace(
+        name="posix",
+        sep="/",
+        O_WRONLY=1,
+        O_RDWR=2,
+        O_APPEND=8,
+        O_CREAT=64,
+        O_TRUNC=512,
+        fspath=os.fspath,
+        fsdecode=os.fsdecode,
+        path=types.SimpleNamespace(
+            normcase=lambda p: p,  # Linux normcase preserves case!
+            basename=posixpath.basename,
+            dirname=posixpath.dirname,
+            join=posixpath.join,
+            islink=lambda p: str(p) in symlink_paths,
+        ),
+    )
+    fake_sys = types.SimpleNamespace(
+        version_info=types.SimpleNamespace(major=3, minor=12),
+        prefix="/home/runner/work/ij/.venv",
+        base_prefix="/opt/hostedtoolcache/Python/3.12.16/x64",
+        exec_prefix="/home/runner/work/ij/.venv",
+        base_exec_prefix="/opt/hostedtoolcache/Python/3.12.16/x64",
+        executable="/home/runner/work/ij/.venv/bin/python",
+        path=["/home/runner/work/ij/.venv/lib/python3.12/site-packages"],
+        stdlib_module_names=frozenset({"termios", "syslog", "unicodedata", "json", "os", "sys"}),
+        modules={
+            "_socket": types.SimpleNamespace(
+                __file__="/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/lib-dynload/_socket.cpython-312-x86_64-linux-gnu.so"
+            ),
+        },
+    )
+    fake_sysconfig = types.SimpleNamespace(
+        get_config_var=lambda k: "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/lib-dynload" if k == "DESTSHARED" else None,
+        get_path=lambda k: "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12" if k in ("platstdlib", "stdlib") else None,
+    )
+    ns["os"] = fake_os
+    ns["sys"] = fake_sys
+    ns["sysconfig"] = fake_sysconfig
+    ns["_REAL_ABSPATH"] = _posix_abs
+    ns["_REAL_REALPATH"] = _posix_abs
+    ns["_EXT_SUFFIXES"] = (".cpython-312-x86_64-linux-gnu.so", ".abi3.so", ".so")
+    ns["_STDLIB"] = fake_sys.stdlib_module_names
+
+    _check_path, hook, guard_unaudited_fn, rt_roots, dyn_roots = ns["_build_guards"](
+        "/tmp/ws",
+        "/tmp/ws/outputs",
+        "/tmp/scratch",
+        ["/home/runner/.ironjarvis"],
+        ["/home/runner/src"],
+        clean_sys_path=False,
+    )
+
+    # 1. POSIX lib-dynload root is included; site-packages / dist-packages / workspace / scratch are excluded.
+    expected_dyn = "/opt/hostedtoolcache/Python/3.12.16/x64/lib/python3.12/lib-dynload"
+    assert expected_dyn in dyn_roots, dyn_roots
+    assert not any(r.endswith(("site-packages", "dist-packages")) for r in dyn_roots)
+    assert not any(r.startswith(("/tmp/ws", "/tmp/scratch", "/home/runner/src")) for r in dyn_roots)
+
+    # 2. REAL _hook accepts case-preserved Linux fontTools.misc.bezierTools and stdlib lib-dynload!
+    linux_ft = "/home/runner/work/ij/.venv/lib/python3.12/site-packages/fontTools/misc/bezierTools.cpython-312-x86_64-linux-gnu.so"
+    hook("import", ("fontTools.misc.bezierTools", linux_ft, None, None, None))
+    linux_termios = f"{expected_dyn}/termios.cpython-312-x86_64-linux-gnu.so"
+    hook("import", ("termios", linux_termios, None, None, None))
+
+    # 3. REAL _hook blocks attacker-planted .so files in OUTPUT_DIR/INPUT_DIR/scratch,
+    #    symlinked .so files, and UNC/reserved names BEFORE dlopen!
+    for evil_name, evil_path in (
+        ("termios", "/tmp/ws/outputs/termios.cpython-312-x86_64-linux-gnu.so"),
+        ("termios", "/tmp/ws/termios.cpython-312-x86_64-linux-gnu.so"),
+        ("termios", "/tmp/scratch/termios.cpython-312-x86_64-linux-gnu.so"),
+        ("fontTools.misc.bezierTools", "/tmp/ws/outputs/fontTools/misc/bezierTools.cpython-312-x86_64-linux-gnu.so"),
+        ("fontTools.misc.bezierTools", r"\\evil\share\bezierTools.cpython-312-x86_64-linux-gnu.so"),
+        ("fontTools.misc.bezierTools", "/home/runner/work/ij/.venv/lib/python3.12/site-packages/fontTools/misc/CON.so"),
+    ):
+        with pytest.raises(PermissionError, match="Native library loading"):
+            hook("import", (evil_name, evil_path, None, None, None))
+
+    symlink_paths.add(linux_ft)
+    try:
+        with pytest.raises(PermissionError, match="Native library loading"):
+            hook("import", ("fontTools.misc.bezierTools", linux_ft, None, None, None))
+    finally:
+        symlink_paths.discard(linux_ft)
+
+    # 4. REAL _guard_unaudited_fn wraps posixpath.realpath and blocks UNC / leading-backslash
+    #    BEFORE underlying realpath ever runs on POSIX!
+    called_underlying: list[str] = []
+
+    def _spy_realpath(filename, *, strict=False):
+        called_underlying.append(str(filename))
+        return _posix_abs(filename)
+
+    guarded_realpath = guard_unaudited_fn(_spy_realpath)
+    for bad in (
+        r"\\evil\share\x",
+        "//evil/share/x",
+        r"\\?\UNC\evil\share\x",
+        r"\\?\C:\Windows\win.ini",
+        r"\\.\pipe\evil",
+        r"\??\C:\Windows\win.ini",
+        r"\Windows\System32\drivers\etc\hosts",
+        r"/\evil\share",
+        r"\/evil/share",
+    ):
+        with pytest.raises(PermissionError, match="Network or device path"):
+            guarded_realpath(bad)
+    assert called_underlying == [], f"underlying posix realpath called on blocked path: {called_underlying}"
+    assert guarded_realpath("/tmp/ws/outputs/ok.xlsx") == "/tmp/ws/outputs/ok.xlsx"
+
+    # 5. REAL _patch_network_and_subproc guards _UnixSelectorEventLoop.close so a
+    #    half-initialized loop missing _signal_handlers NEVER raises AttributeError!
+    class _FakeBaseLoop:
+        def close(self):
+            pass
+
+    class _FakeUnixLoop(_FakeBaseLoop):
+        def __init__(self):
+            raise PermissionError(SB.NETWORK_DISABLED_MSG)
+
+        def close(self):
+            super().close()
+            for _sig in list(self._signal_handlers):
+                pass
+
+    fake_unix_mod = types.SimpleNamespace(_UnixSelectorEventLoop=_FakeUnixLoop)
+    fake_policy_cls = type("_FakePolicy", (), {"new_event_loop": lambda self: _FakeUnixLoop()})
+    fake_policy = fake_policy_cls()
+    fake_events_mod = types.SimpleNamespace(
+        new_event_loop=lambda: _FakeUnixLoop(),
+        BaseDefaultEventLoopPolicy=fake_policy_cls,
+    )
+    fake_runners_mod = types.SimpleNamespace(run=lambda coro: None)
+    fake_asyncio = types.SimpleNamespace(
+        run=lambda coro: None,
+        open_connection=lambda *a, **kw: None,
+        start_server=lambda *a, **kw: None,
+        open_unix_connection=lambda *a, **kw: None,
+        start_unix_server=lambda *a, **kw: None,
+        new_event_loop=lambda: _FakeUnixLoop(),
+        get_event_loop_policy=lambda: fake_policy,
+        BaseEventLoop=type("_FakeBaseEventLoop", (), {"create_connection": lambda *a: None, "sock_connect": lambda *a: None}),
+    )
+    fake_mods = {
+        "asyncio.events": fake_events_mod,
+        "asyncio.runners": fake_runners_mod,
+        "asyncio.unix_events": fake_unix_mod,
+        "asyncio.proactor_events": types.SimpleNamespace(),
+        "asyncio.selector_events": types.SimpleNamespace(),
+    }
+    ns["asyncio"] = fake_asyncio
+    ns["socket"] = types.SimpleNamespace(socket=object, socketpair=lambda: None)
+    ns["urllib"] = types.SimpleNamespace(request=types.SimpleNamespace(urlopen=None, urlretrieve=None, OpenerDirector=type("OD", (), {})))
+    ns["http"] = types.SimpleNamespace(client=types.SimpleNamespace(HTTPConnection=type("HC", (), {}), HTTPSConnection=type("HSC", (), {})))
+    ns["subprocess"] = types.SimpleNamespace(Popen=object)
+    ns["shutil"] = types.SimpleNamespace(which=lambda *a: None)
+    ns["importlib"] = types.SimpleNamespace(import_module=lambda name: fake_mods[name])
+
+    ns["_patch_network_and_subproc"]()
+
+    with pytest.raises(PermissionError, match=SB.NETWORK_DISABLED_MSG):
+        fake_asyncio.new_event_loop()
+    with pytest.raises(PermissionError, match=SB.NETWORK_DISABLED_MSG):
+        fake_policy.new_event_loop()
+    half_init = _FakeUnixLoop.__new__(_FakeUnixLoop)
+    assert not hasattr(half_init, "_signal_handlers")
+    half_init.close()  # MUST NOT raise AttributeError!
+    assert half_init._signal_handlers == {}

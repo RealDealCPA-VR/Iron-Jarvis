@@ -389,35 +389,49 @@ def _is_symlink_or_junction(p: Path) -> bool:
     return False
 
 
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
 def _lexical_rel_parts(
     root: Path,
     raw: str,
     raw_root: "Path | None" = None,
 ) -> "tuple[str, ...] | None":
-    """Strictly validate ``raw`` lexically BEFORE any OS stat/open call:
-    - rejects SMB/UNC/device spellings (zero outbound Windows NTLM auth),
-    - rejects Windows root-relative (``\\Windows\\...``) and drive-relative
-      (``C:foo.py``) resets,
-    - rejects ``..`` traversal components,
+    r"""Strictly validate ``raw`` lexically BEFORE any OS stat/open call:
+    - rejects NUL bytes,
+    - rejects SMB/UNC/device spellings (``\\``, ``//``, ``\\?\``, ``\\.\``,
+      ``\??\``) and leading-backslash root-relative paths (``\Windows\...``)
+      on ALL operating systems (zero outbound Windows NTLM auth, zero POSIX
+      false-relative ``stat``/``lstat`` probes),
+    - rejects Windows drive letters on POSIX and drive-relative (``C:foo.py``)
+      or slash-rooted (``/etc/passwd``) resets on Windows,
+    - rejects ``..`` traversal components across both ``/`` and ``\``,
     - rejects absolute paths outside ``root`` (including external junction
-      aliases such as ``ws_alias\\junc\\a.py``).
+      aliases such as ``ws_alias\junc\a.py``).
 
     Returns clean workspace-relative path parts, or ``None``."""
     raw_str = str(raw or "").strip()
-    if not raw_str:
+    if not raw_str or "\x00" in raw_str:
         return None
-    # Never open or stat network/UNC/device spellings (Windows NTLM leak guard).
-    if raw_str.startswith(("\\\\", "//")):
+    # Never open or stat network/UNC/device spellings or leading-backslash paths
+    # on ANY OS (Windows NTLM leak guard + POSIX zero-stat guard).
+    if raw_str.startswith(("\\", "//")) or _network_spelling(raw_str):
         return None
-    if os.name == "nt" and _network_spelling(raw_str):
+    if ".." in re.split(r"[\\/]+", raw_str):
+        return None
+    if _WIN_DRIVE_PREFIX_RE.match(raw_str):
+        if os.name != "nt":
+            return None
+        if len(raw_str) < 3 or raw_str[2] not in ("\\", "/"):
+            return None
+    elif os.name == "nt" and raw_str.startswith("/"):
         return None
 
     p = Path(raw_str)
     if ".." in p.parts:
         return None
     if os.name == "nt":
-        # Reject root-relative (`\Windows\...`, `/etc/passwd`) and drive-relative (`C:foo.py`)
-        # before any join with `root` or OS stat.
+        # Defense-in-depth for root-relative / drive-relative Path decompositions.
         if (p.root and not p.drive) or (p.drive and not p.root):
             return None
 

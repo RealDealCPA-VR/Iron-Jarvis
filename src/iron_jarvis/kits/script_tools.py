@@ -326,10 +326,13 @@ def is_unsafe_path_spelling(raw: str) -> str:
     """Text-only path safety check (ZERO filesystem calls / zero ``os.stat``).
 
     Refuses NUL bytes, UNC/SMB/device prefixes (``\\\\``, ``//``, ``\\\\?\\``,
-    ``\\\\.\\``, ``\\??\\``), parent traversal (``..``), NTFS alternate data
-    streams (``:`` in non-drive segments), trailing spaces/dots, and Windows
-    reserved device names (``con``, ``nul``, ``prn``, ``aux``, ``com1..9``,
-    ``lpt1..9`` even with extensions or spaces). Returns refusal reason or ``""``.
+    ``\\\\.\\``, ``\\??\\``), leading-backslash root-relative paths
+    (``\\Windows\\...``), Windows drive-relative paths (``C:foo.py``), Windows
+    drive-letter paths on POSIX, slash-rooted paths without a drive on Windows,
+    parent traversal (``..``), NTFS alternate data streams (``:`` in non-drive
+    segments), trailing spaces/dots, and Windows reserved device names
+    (``con``, ``nul``, ``prn``, ``aux``, ``com1..9``, ``lpt1..9`` even with
+    extensions or spaces). Returns refusal reason or ``""``.
     """
     text = str(raw or "")
     if not text.strip():
@@ -340,6 +343,15 @@ def is_unsafe_path_spelling(raw: str) -> str:
     norm_bs = trimmed.replace("/", "\\")
     if _network_spelling(trimmed) or norm_bs.startswith("\\\\") or norm_bs.startswith("\\??\\"):
         return "Network share (UNC/SMB) and device paths are refused."
+    if trimmed.startswith("\\"):
+        return "Leading-backslash root-relative paths are refused."
+    if os.name == "nt" and trimmed.startswith("/"):
+        return "Root-relative paths without a drive letter are refused on Windows."
+    if len(trimmed) >= 2 and trimmed[0].isalpha() and trimmed[1] == ":":
+        if os.name != "nt":
+            return "Windows drive-letter paths are not valid on POSIX."
+        if len(trimmed) < 3 or trimmed[2] not in ("\\", "/"):
+            return "Drive-relative paths without a separator are refused."
     parts = [seg for seg in norm_bs.split("\\") if seg != ""]
     for idx, seg in enumerate(parts):
         if idx == 0 and _DRIVE_SEG_RX.fullmatch(seg):

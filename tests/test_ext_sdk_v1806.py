@@ -821,6 +821,9 @@ def test_finding1_unc_smb_nul_ads_and_space_reserved_paths_never_stat(tmp_path, 
         "//192.0.2.1/share/evil.py",
         r"\\?\UNC\192.0.2.1\share\evil.py",
         r"\\.\pipe\evil",
+        r"\??\C:\Windows\win.ini",
+        r"\Windows\System32\drivers\etc\hosts",
+        "C:evil.py",
         "bad\x00name.py",
         str(tmp_path / "con .py"),
         str(tmp_path / "nul:ads.py"),
@@ -833,6 +836,18 @@ def test_finding1_unc_smb_nul_ads_and_space_reserved_paths_never_stat(tmp_path, 
             scaffold.scaffold_project_plugin(bad)
         insp = inspect.inspect_target(bad)
         assert insp["supported"] is False and insp["detected_kind"] == "unsafe_path", (bad, insp)
+
+    # Cross-platform POSIX simulation: leading-backslash & Windows drive-letter paths
+    # must be refused purely by spelling on POSIX too, while normal POSIX paths pass.
+    orig_os_name = script_tools.os.name
+    try:
+        monkeypatch.setattr(script_tools.os, "name", "posix")
+        assert script_tools.is_unsafe_path_spelling(r"\Windows\System32\drivers\etc\hosts") != ""
+        assert script_tools.is_unsafe_path_spelling(r"C:\Windows\System32\evil.py") != ""
+        assert script_tools.is_unsafe_path_spelling("C:evil.py") != ""
+        assert script_tools.is_unsafe_path_spelling("/tmp/safe_tool.py") == ""
+    finally:
+        monkeypatch.setattr(script_tools.os, "name", orig_os_name)
 
     # POST /plugins/scaffold returns 400 (NOT 404 after SMB hit).
     r = client.post(
