@@ -154,13 +154,22 @@ def _run_node_json(script: str, tmp_path: Path, name: str = "pin.js") -> Any:
         ["node", str(js_file)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=False,
     )
     assert proc.returncode == 0, f"node failed ({proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     assert lines, f"no JSON output from node:\nSTDERR:\n{proc.stderr}"
-    return json.loads(lines[-1])
+    try:
+        return json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise AssertionError(
+            f"node script {name} produced non-JSON last line ({exc}):\n"
+            f"LAST LINE: {lines[-1]!r}\n"
+            f"STDOUT:\n{proc.stdout}\n"
+            f"STDERR:\n{proc.stderr}"
+        ) from exc
 
 
 def _seed_thread(
@@ -804,8 +813,7 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
                 _lift_js_block(src, "function killChild("),
                 "const child = { pid: 4322, exitCode: null, signalCode: null, kill(s) { signals.push(['child', s]); }, once() {} };",
                 "killChild(child, 'daemon', 'watchdog');",
-                "console.log(JSON.stringify({ signals, logged, errors }));",
-                "process.exit(0);",
+                'process.stdout.write("\\n" + JSON.stringify({ signals, logged, errors }) + "\\n", () => { process.exit(0); });',
             ]
         ),
         tmp_path,
