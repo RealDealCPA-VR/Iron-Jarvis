@@ -174,7 +174,7 @@ vi.mock("@/lib/api", () => ({
     if (path === "/mcpserver/tokens") {
       const b = body as { label: string; capabilities: string[]; local_only?: boolean };
       const minted = {
-        id: "tok_new_1",
+        id: `tok_new_${H.tokens.length}`,
         label: b.label,
         capabilities: b.capabilities,
         local_only: b.local_only !== false,
@@ -373,6 +373,41 @@ describe("v1.806.0 Plug-ins collapsed disclosures", () => {
     fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_existing"));
     await waitFor(() => expect(H.dels).toContain("/mcpserver/tokens/tok_existing"));
     expect(screen.getByTestId("plugins-keys-list").textContent).not.toContain("Existing local client");
+  });
+
+  it("clears the copy-once secret on disclosure collapse without clicking Done and when revoking the new key", async () => {
+    render(<PluginsPage />);
+    await screen.findByTestId("plugins-list");
+
+    const keysDrawer = screen.getByTestId("plugins-local-keys-drawer") as HTMLDetailsElement;
+    openDisclosure(keysDrawer);
+    await screen.findByTestId("plugins-keys-list");
+
+    // 1. Mint a key, collapse disclosure WITHOUT clicking Done, then re-open -> secret MUST be gone!
+    fireEvent.change(screen.getByTestId("plugins-key-label-input"), {
+      target: { value: "Collapse Test Client" },
+    });
+    fireEvent.submit(screen.getByTestId("plugins-key-create-form"));
+    expect((await screen.findByTestId("plugins-key-once-value")).textContent).toBe(
+      "test-placeholder-local-key-once",
+    );
+
+    keysDrawer.open = false;
+    fireEvent(keysDrawer, new Event("toggle"));
+    openDisclosure(keysDrawer);
+    expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull();
+    expect(screen.queryByText("test-placeholder-local-key-once")).toBeNull();
+
+    // 2. Mint a key, then revoke that exact newly minted key while banner is visible -> banner clears!
+    fireEvent.change(screen.getByTestId("plugins-key-label-input"), {
+      target: { value: "Revoke While Open Client" },
+    });
+    fireEvent.submit(screen.getByTestId("plugins-key-create-form"));
+    await screen.findByTestId("plugins-key-once-banner");
+
+    fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_new_2"));
+    await waitFor(() => expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull());
+    expect(screen.queryByText("test-placeholder-local-key-once")).toBeNull();
   });
 });
 

@@ -520,7 +520,8 @@ def passthrough_mcp_servers(
         workspace=folder or None,
     )
 
-    effective_local = bool(local_only or egress.current_scope().on)
+    _jt_sc = egress.current_scope()
+    effective_local = bool(local_only or _jt_sc.on or _jt_sc.unread)
     out: list[dict[str, Any]] = []
 
     for srv in scoped:

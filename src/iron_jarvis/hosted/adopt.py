@@ -467,10 +467,12 @@ async def _adopt_one(svc: Any, link: HL.HostLink, t: dict[str, Any]) -> bool:
     if passthrough_enabled:
         from . import jarvis_tools as _JT
 
+        _adopt_sc = _egress_mod.current_scope()
         adopt_local_only = bool(
             kept_service.get("local_only", False)
             or getattr(row, "local_only", False)
-            or _egress_mod.current_scope().on
+            or _adopt_sc.on
+            or _adopt_sc.unread
         )
         extra_servers = await asyncio.to_thread(
             _JT.passthrough_mcp_servers,

@@ -6455,6 +6455,7 @@ async def chat_stream(
         and getattr(_harness, "swarm_seats", None)
         and ctx is not None
     ):
+        _swarm_wall = await _chat_turn.deliverables_client_wall(d.platform, body)
         _swarm, _swarm_reg_key, _swarm_tok, _swarm_actor_tok = _swarm_rt.start_turn_swarm(
             platform=d.platform,
             thread_id=str(getattr(body, "thread_id", "") or _tool_session),
@@ -6469,10 +6470,11 @@ async def chat_stream(
             card_grants=card_grants,
             approval_mode=approval_mode,
             low_trust_fn=lambda: bool(_trust_state["low"]),
-            local_only=bool(_egress.current_scope().on),
+            local_only=bool(_egress.current_scope().on or _egress.current_scope().unread),
             stream_lane=True,
             emit=_helper_emit,
             title=_chat_turn._last_user_text(getattr(body, "messages", None) or [])[:120],
+            client_wall=_swarm_wall,
         )
 
     # THE WEBSITE RISK DOOR (v1.449.0, G54). A browser or computer-use action

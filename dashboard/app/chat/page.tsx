@@ -4216,7 +4216,7 @@ const MessageRow = memo(function MessageRow({
         {m.turnId && threadId && !readOnly && !(isLast && busy) && (
           <ReplyFixRequest threadId={threadId} turnId={m.turnId} />
         )}
-        {threadId && m.content.trim() && !readOnly && !(isLast && busy) && (
+        {(m.turnId || isLast) && threadId && m.content.trim() && !readOnly && !(isLast && busy) && (
           <SaveAsSkillButton threadId={threadId} turnId={m.turnId} />
         )}
         {/* v1.325.0: the answers a Try again kept, "‹ 1 / 2 ›". */}

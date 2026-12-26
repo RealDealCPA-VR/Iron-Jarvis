@@ -3826,7 +3826,8 @@ class HostedService:
         active_project_id = getattr(row, "project_id", None) or getattr(cfg_obj, "active_project_id", None)
         from ..providers import egress as _egress_mod
 
-        session_local_only = bool(getattr(row, "local_only", False) or _egress_mod.current_scope().on)
+        _egress_sc = _egress_mod.current_scope()
+        session_local_only = bool(getattr(row, "local_only", False) or _egress_sc.on or _egress_sc.unread)
         passthrough_servers: list[dict[str, Any]] = []
         if passthrough_on:
             passthrough_servers = await asyncio.to_thread(
@@ -3901,11 +3902,12 @@ class HostedService:
             # its SHA-256 digest via ``svc.tokens.digests``.
             proc: Any = HL.new_process(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                        ends_left_behind=ends_left_behind, home=self.home, sid=row.id)
-            live.kept = (
-                {"rules_note": rules_note, "passthrough_mcp": True, "local_only": session_local_only}
-                if passthrough_on
-                else {"rules_note": rules_note}
-            )
+            kept_meta: dict[str, Any] = {"rules_note": rules_note}
+            if session_local_only:
+                kept_meta["local_only"] = True
+            if passthrough_on:
+                kept_meta["passthrough_mcp"] = True
+            live.kept = kept_meta
         else:
             proc = HarnessProcess(argv, env=env, cwd=row.folder, name=f"hosted-{row.id}",
                                   ends_left_behind=ends_left_behind)

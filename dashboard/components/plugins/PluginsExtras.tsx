@@ -16,7 +16,7 @@
  * expanded. Semantic design tokens only (no raw pale hues).
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, FolderPlus, KeyRound, RefreshCw, Trash2, Wrench } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import {
@@ -138,8 +138,16 @@ export function PluginsExtras() {
   const [selectedScopes, setSelectedScopes] = useState<ReadonlySet<ExternalTokenScope>>(
     () => new Set<ExternalTokenScope>(["memory", "office"]),
   );
-  const [mintedSecret, setMintedSecret] = useState<{ label: string; token: string } | null>(null);
+  const [mintedSecret, setMintedSecret] = useState<{ id: string; label: string; token: string } | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
+
+  // Never keep a copy-once secret in memory across unmount.
+  useEffect(() => {
+    return () => {
+      setMintedSecret(null);
+      setCopiedSecret(false);
+    };
+  }, []);
 
   const [passthroughOn, setPassthroughOn] = useState(false);
   const [passthroughBusy, setPassthroughBusy] = useState(false);
@@ -192,7 +200,7 @@ export function PluginsExtras() {
         capabilities: caps,
         local_only: true,
       });
-      setMintedSecret({ label: created.label, token: created.token });
+      setMintedSecret({ id: created.id, label: created.label, token: created.token });
       setNewLabel("");
       const fresh = await listExternalTokens();
       setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
@@ -236,6 +244,13 @@ export function PluginsExtras() {
     try {
       await revokeExternalToken(tok.id);
       setTokens((prev) => prev.filter((item) => item.id !== tok.id));
+      setMintedSecret((prev) => {
+        if (prev && prev.id === tok.id) {
+          setCopiedSecret(false);
+          return null;
+        }
+        return prev;
+      });
       setKeysNote({ text: `Revoked "${tok.label}".`, tone: "ok" });
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not revoke that key."), tone: "warn" });
@@ -413,7 +428,12 @@ export function PluginsExtras() {
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
           setKeysOpen(isOpen);
-          if (isOpen && !keysLoaded) void loadKeysAndPassthrough();
+          if (!isOpen) {
+            setMintedSecret(null);
+            setCopiedSecret(false);
+          } else if (!keysLoaded) {
+            void loadKeysAndPassthrough();
+          }
         }}
         data-testid="plugins-local-keys-drawer"
         className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"

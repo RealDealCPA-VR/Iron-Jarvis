@@ -14003,6 +14003,11 @@ def office_audit_receipt(deliverables: Any) -> "dict[str, Any] | None":
     }
 
 
+#: Strong references for fire-and-forget Office walk-away tasks so the GC never
+#: collects an in-flight delivery task mid-await (matches checks/turn._LATE_WRITES).
+_OFFICE_WALKAWAY_TASKS: set["asyncio.Task[Any]"] = set()
+
+
 def schedule_office_walkaway_notice(
     platform: Any,
     body: Any,
@@ -14035,7 +14040,8 @@ def schedule_office_walkaway_notice(
             formula_errors=len(getattr(rep, "formula_errors", ()) or ()),
             thread_id=tid,
         )
-        effective_local = bool(local_only or _egress_mod.current_scope().on)
+        _sc = _egress_mod.current_scope()
+        effective_local = bool(local_only or _sc.on or _sc.unread)
         task = asyncio.create_task(
             notify_walkaway_event(
                 platform,
@@ -14046,8 +14052,10 @@ def schedule_office_walkaway_notice(
                 local_only=effective_local,
             )
         )
+        _OFFICE_WALKAWAY_TASKS.add(task)
 
         def _swallow(t: "asyncio.Task[Any]") -> None:
+            _OFFICE_WALKAWAY_TASKS.discard(t)
             try:
                 t.exception()
             except (asyncio.CancelledError, Exception):
@@ -15491,6 +15499,7 @@ async def run_chat_turn(
         and getattr(_harness, "swarm_seats", None)
         and ctx is not None
     ):
+        _swarm_wall = await deliverables_client_wall(d.platform, body)
         _swarm, _swarm_reg_key, _swarm_tok, _swarm_actor_tok = _swarm_rt.start_turn_swarm(
             platform=d.platform,
             thread_id=str(getattr(body, "thread_id", "") or _tool_session),
@@ -15505,10 +15514,11 @@ async def run_chat_turn(
             card_grants=_card_grants,
             approval_mode=_auto_mode,
             low_trust_fn=lambda: bool(_trust_state["low"]),
-            local_only=bool(_egress.current_scope().on),
+            local_only=bool(_egress.current_scope().on or _egress.current_scope().unread),
             stream_lane=False,
             emit=None,
             title=_last_user_text(getattr(body, "messages", None) or [])[:120],
+            client_wall=_swarm_wall,
         )
     # (provider_choice/model_choice were resolved above the attachments —
     # budgets needed them early; the values are identical.)

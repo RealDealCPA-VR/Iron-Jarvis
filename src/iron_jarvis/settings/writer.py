@@ -127,9 +127,15 @@ class SettingChangedSince(ValueError):
 
 #: Loops that re-arm live when a key with this prefix changes.
 _REARM_GROUPS = ("autonomy", "sentinels", "calendar", "fleet", "browser", "phone")
-#: Next leaps 11-a: the settings a paired phone may never change (who may
-#: reach this PC). ``phone/allowed`` lists the routes; this is the one writer.
-PHONE_REFUSED_KEYS = frozenset({"lan_access", "phone_access", "phone_port"})
+#: Next leaps 11-a + v1.806.0: the settings a paired phone may never change
+#: (who may reach this PC, and opt-in MCP passthrough to Build › Code tools).
+#: ``phone/allowed`` lists the routes; this is the one writer.
+PHONE_REFUSED_KEYS = frozenset({
+    "lan_access",
+    "phone_access",
+    "phone_port",
+    "mcp_passthrough_to_harnesses",
+})
 PHONE_REFUSED_WORDS = "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings › Connections."
 #: Second review (11-a): a setting that sets WHERE data goes
 #: (``SettingDef.destination``: a model server's address, the backup copy
