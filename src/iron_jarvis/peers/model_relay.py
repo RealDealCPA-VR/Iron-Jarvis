@@ -1762,11 +1762,66 @@ async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:
             await LD.refresh(d, peer)
         except Exception:  # noqa: BLE001
             log.warning("paired computers: its model library could not be read", exc_info=True)
+    try:
+        d._peer_models_last_sync_at = _sync_clock()  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
 #: The name every sync task runs under (tests drain them by it).
 SYNC_TASK_NAME = "peer-models-sync"
+#: P1-10: debounce window for rapid OS wake / reconnect peer sync calls.
+WAKE_DEBOUNCE_S = 5.0
+#: P1-10: lazy re-probe TTL when checking peer models on demand.
+LAZY_RESYNC_TTL_S = 60.0
+#: Injectable monotonic clock for wake debounce and lazy re-probe (tests).
+_sync_clock = time.monotonic
+
+
+def _has_inflight_sync(d: Any) -> bool:
+    tasks = getattr(d, "peer_model_syncs", None)
+    return bool(tasks and any(not t.done() for t in list(tasks)))
+
+
+async def sync_on_wake(d: Any, *, force: bool = False) -> dict[str, str]:
+    """P1-10: debounced on-demand / OS-wake peer model re-sync.
+
+    Avoids redundant storms when multiple wake signals arrive within
+    :data:`WAKE_DEBOUNCE_S` (unless ``force=True``) and never overlaps an
+    in-flight sync. Never raises."""
+    now = _sync_clock()
+    last = getattr(d, "_peer_models_last_sync_at", None)
+    if not force:
+        if _has_inflight_sync(d):
+            return {}
+        if isinstance(last, (int, float)) and (now - float(last)) < WAKE_DEBOUNCE_S:
+            return {}
+    try:
+        d._peer_models_last_sync_at = now  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
+    return await sync(d)
+
+
+def maybe_resync_later(d: Any, *, ttl_s: float = LAZY_RESYNC_TTL_S) -> bool:
+    """P1-10: lazy 60 s re-probe helper (for model menu open / wake).
+
+    Starts one background :func:`sync_later` call when the last sync is absent
+    or older than ``ttl_s`` and no sync is already running on ``d``. Returns
+    ``True`` iff a new background sync was scheduled."""
+    now = _sync_clock()
+    if _has_inflight_sync(d):
+        return False
+    last = getattr(d, "_peer_models_last_sync_at", None)
+    if isinstance(last, (int, float)) and (now - float(last)) < float(ttl_s):
+        return False
+    try:
+        d._peer_models_last_sync_at = now  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        pass
+    sync_later(d)
+    return True
 
 
 def sync_later(d: Any, peer_name: "str | None" = None) -> None:
@@ -1816,7 +1871,8 @@ async def start(d: Any) -> None:
 
 
 __all__ = [
-    "BODY_KEYS", "PeerRelayAdapter", "PROTOCOL", "SAVED_FILE", "WAIT_KEY", "clean_body", "cut_off",
-    "drain_background", "drain_syncs", "forget", "judge", "list_route", "load_saved", "nodes_for", "offered",
-    "peer_node_id", "register", "relay", "shareable", "start", "sync", "sync_later", "waiting_words",
+    "BODY_KEYS", "LAZY_RESYNC_TTL_S", "PeerRelayAdapter", "PROTOCOL", "SAVED_FILE", "WAIT_KEY",
+    "WAKE_DEBOUNCE_S", "clean_body", "cut_off", "drain_background", "drain_syncs", "forget", "judge",
+    "list_route", "load_saved", "maybe_resync_later", "nodes_for", "offered", "peer_node_id", "register",
+    "relay", "shareable", "start", "sync", "sync_later", "sync_on_wake", "waiting_words",
 ]

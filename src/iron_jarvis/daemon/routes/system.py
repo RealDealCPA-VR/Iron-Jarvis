@@ -34,6 +34,9 @@ _PROJECT_GEN = 0
 _PROJECT_DIRTY_KEY = "ij_project_gen_dirty"
 #: Safety TTL so raw SQL / out-of-band updates never pin stale project metadata.
 _HEALTH_PROJECT_CACHE_MAX_AGE_S = 15.0
+#: P0-10: lightweight server keepalive ping interval on ``/events`` WebSocket
+#: so proxies, OS sleep/wake, and half-open sockets are detected promptly.
+_EVENTS_KEEPALIVE_S = 25.0
 
 
 def _bump_project_gen(*_args: Any, **_kwargs: Any) -> None:
@@ -382,8 +385,15 @@ def register(app: FastAPI, d) -> None:
                 )
             while True:
                 done, _ = await asyncio.wait(
-                    {recv_task, next_task}, return_when=asyncio.FIRST_COMPLETED
+                    {recv_task, next_task},
+                    timeout=_EVENTS_KEEPALIVE_S,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
+                if not done:
+                    # P0-10: idle keepalive ping (no ``id`` so replay cursors
+                    # stay intact and existing subscribers ignore ``ping``).
+                    await ws.send_text(json.dumps({"type": "ping", "ts": round(time.time(), 3)}))
+                    continue
                 if recv_task in done:
                     try:
                         msg = recv_task.result()
@@ -391,6 +401,14 @@ def register(app: FastAPI, d) -> None:
                         break
                     if isinstance(msg, dict) and msg.get("type") == "websocket.disconnect":
                         break
+                    raw_text = msg.get("text") if isinstance(msg, dict) else None
+                    if isinstance(raw_text, str) and raw_text.strip():
+                        try:
+                            parsed = json.loads(raw_text)
+                        except (TypeError, ValueError):
+                            parsed = None
+                        if isinstance(parsed, dict) and parsed.get("type") == "ping":
+                            await ws.send_text(json.dumps({"type": "pong", "ts": round(time.time(), 3)}))
                     recv_task = asyncio.ensure_future(ws.receive())
                     continue
                 if next_task in done:

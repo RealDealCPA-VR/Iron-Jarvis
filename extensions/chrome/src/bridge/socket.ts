@@ -54,6 +54,7 @@ import {
   FRAME_PONG,
   FRAME_READY,
   FRAME_RESPONSE,
+  KEEPALIVE_S,
   MAX_FRAME_BYTES,
   type CommandFrame,
   type DirectiveFrame,
@@ -86,6 +87,11 @@ export const STORAGE_SUSPENDED_KEY = "ij.browser.suspended";
 export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 30_000;
 export const BACKOFF_FACTOR = 2;
+
+/** P1-7: close a paired socket if no frame/ping arrives within 2.5x KEEPALIVE_S. */
+export const STALENESS_FACTOR = 2.5;
+export const STALENESS_DEADLINE_MS = Math.round(KEEPALIVE_S * STALENESS_FACTOR * 1_000);
+export const CLOSE_KEEPALIVE_TIMEOUT = 4000;
 
 /** The close code the daemon uses for every refusal (bad token, bad origin). */
 export const CLOSE_POLICY_VIOLATION = 1008;
@@ -146,6 +152,8 @@ export interface BridgeStatus {
   state: BridgeState;
   paired: boolean;
   hostPermission: boolean;
+  /** P1-7: false when daemon sent `browser.ready {active: false}` (Browser access off). */
+  active: boolean;
   /** Browser access mode, only if the daemon has told us. `""` means unknown. */
   access: string;
   /** The last refusal or socket error, in the daemon's own words where there is one. */
@@ -161,6 +169,8 @@ export interface BridgeSocketOptions {
   onDirective: (action: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
   extensionId: string;
   extensionVersion: string;
+  /** Optional override for keepalive staleness deadline in ms (default: 2.5x KEEPALIVE_S). */
+  stalenessMs?: number;
   /** Called whenever the status the side panel shows changes. */
   onStatusChange?: (status: BridgeStatus) => void;
   /**
@@ -182,11 +192,13 @@ export class BridgeSocket {
   private browserSession = "";
   private suspended = false;
   private state: BridgeState = "offline";
+  private active = true;
   private access = "";
   private lastError = "";
   private hostPermission = false;
   private backoffMs = BACKOFF_MIN_MS;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private stalenessTimer: ReturnType<typeof setTimeout> | null = null;
   private pairingRequestId = "";
 
   constructor(opts: BridgeSocketOptions) {
@@ -198,6 +210,7 @@ export class BridgeSocket {
       state: this.suspended ? "suspended" : this.state,
       paired: Boolean(this.token),
       hostPermission: this.hostPermission,
+      active: this.active,
       access: this.access,
       lastError: this.lastError,
       pendingCommands: this.opts.dispatcher.pending,
@@ -295,6 +308,7 @@ export class BridgeSocket {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    this.clearStalenessTimer();
     this.closeSocket();
     this.setState("suspended");
   }
@@ -356,12 +370,14 @@ export class BridgeSocket {
       return;
     }
     this.lastError = "";
+    this.active = true;
     this.hostPermission = await this.opts.hostPermission();
     if (this.token) {
       // A paired socket greets first. An UNPAIRED socket must not: it is
       // RESTRICTED, and `browser.hello` is not `browser.pairing_ack`, so greeting
       // would close the very socket that is waiting to be paired with 1008.
       this.sendHello();
+      this.resetStalenessTimer(ws);
       this.setState("connected");
       return;
     }
@@ -369,7 +385,9 @@ export class BridgeSocket {
   }
 
   private onClose(event: CloseEvent): void {
+    this.clearStalenessTimer();
     this.ws = null;
+    this.active = true;
     this.pairingRequestId = "";
     if (event.code === CLOSE_POLICY_VIOLATION && this.token) {
       // The daemon refused this credential — Forget was pressed, the pairing was
@@ -405,11 +423,43 @@ export class BridgeSocket {
   }
 
   private closeSocket(): void {
+    this.clearStalenessTimer();
     const ws = this.ws;
     this.ws = null;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       ws.close(1000, "closed by the user");
     }
+  }
+
+  private clearStalenessTimer(): void {
+    if (this.stalenessTimer !== null) {
+      clearTimeout(this.stalenessTimer);
+      this.stalenessTimer = null;
+    }
+  }
+
+  private resetStalenessTimer(ws: WebSocket | null = this.ws): void {
+    this.clearStalenessTimer();
+    if (!this.token || !ws || ws !== this.ws || ws.readyState !== WebSocket.OPEN) {
+      return;
+    }
+    const deadlineMs =
+      typeof this.opts.stalenessMs === "number" && this.opts.stalenessMs > 0
+        ? this.opts.stalenessMs
+        : STALENESS_DEADLINE_MS;
+    this.stalenessTimer = setTimeout(() => {
+      this.stalenessTimer = null;
+      if (ws !== this.ws) {
+        return;
+      }
+      this.lastError = "Connection to Iron Jarvis went silent; reconnecting.";
+      this.emitStatus();
+      try {
+        ws.close(CLOSE_KEEPALIVE_TIMEOUT, "keepalive timeout");
+      } catch {
+        // Already closed; onClose drives reconnect.
+      }
+    }, deadlineMs);
   }
 
   private async forgetToken(): Promise<void> {
@@ -421,6 +471,9 @@ export class BridgeSocket {
   // --- frames ------------------------------------------------------------
 
   private async onMessage(event: MessageEvent): Promise<void> {
+    if (this.token) {
+      this.resetStalenessTimer();
+    }
     const raw = typeof event.data === "string" ? event.data : "";
     if (!raw) {
       return;
@@ -499,6 +552,7 @@ export class BridgeSocket {
     await chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: token });
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
+    this.resetStalenessTimer();
     this.setState("connected");
     // The socket has just left RESTRICTED state, so this is the first moment a
     // greeting is legal — and the daemon holds no version or host-permission
@@ -509,12 +563,18 @@ export class BridgeSocket {
   private onReady(frame: Record<string, unknown>): void {
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
+    // P1-7: honor `active: false` when Browser access is switched off in Iron
+    // Jarvis so the side panel shows neutral "Browser access is off" instead of
+    // green "Connected".
+    this.active = frame["active"] !== false;
     const access = frame["access"];
     if (typeof access === "string") {
       // Only if the daemon actually said so. Inventing a mode here would put a
       // confident "Interactive" in the popup while the daemon refused every
       // acting call — the exact shape of dishonesty this product forbids.
       this.access = access;
+    } else if (!this.active) {
+      this.access = "off";
     }
     this.setState("connected");
   }

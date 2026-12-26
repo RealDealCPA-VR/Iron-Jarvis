@@ -77,6 +77,16 @@ export function describe(status: BridgeStatus): Rendered {
   const toggle = TOGGLE_LABELS[toggleAction(status.state)];
   switch (status.state) {
     case "connected":
+      // P1-7: when Browser access is off in Iron Jarvis (`active: false`),
+      // render a neutral off state rather than green "Connected".
+      if (status.active === false) {
+        return {
+          tone: "off",
+          word: "Browser access is off",
+          note: "Turn on Browser access in Iron Jarvis to use this add-on.",
+          toggle,
+        };
+      }
       return status.hostPermission
         ? { tone: "connected", word: "Connected", note: "", toggle }
         : {
@@ -276,12 +286,15 @@ export function errorEndsTurn(payload: Record<string, unknown>): boolean {
   return !reason.startsWith("voice") && !ERRORS_THAT_KEEP_THE_TURN.includes(reason);
 }
 
-function say(who: string, text: string, autoScroll = true): HTMLElement {
+function say(who: string, text: string, autoScroll = true, countTurn = true): HTMLElement {
   const node = document.createElement("p");
   node.className = "turn";
   node.dataset["who"] = who;
   node.textContent = text;
   el.transcript?.appendChild(node);
+  if (countTurn && (who === "you" || who === "jarvis")) {
+    lastPaintedTurns += 1;
+  }
   if (autoScroll) el.transcript?.scrollTo({ top: el.transcript.scrollHeight });
   return node;
 }
@@ -476,40 +489,116 @@ function clearTranscript(): void {
     node.remove();
   }
   streaming = null;
+  streamingCounted = false;
   work = null;
   stepCount = 0;
+  lastPaintedTurns = 0;
+  lastPaintedLive = "";
   pendingSteers.clear();
 }
 
+/** P1-7: reconciliation state for `paintHistory` across socket reconnects. */
+let needsHistorySync = false;
+let lastPaintedTurns = 0;
+let lastPaintedLive = "";
+/** Whether the current `streaming` bubble incremented `lastPaintedTurns`. */
+let streamingCounted = false;
+
+/** Read-only snapshot for tests verifying history reconciliation & turn count accuracy. */
+export function _historyDebugState(): {
+  needsHistorySync: boolean;
+  lastPaintedTurns: number;
+  lastPaintedLive: string;
+} {
+  return { needsHistorySync, lastPaintedTurns, lastPaintedLive };
+}
+
 /**
- * The conversation the daemon holds, painted into an EMPTY transcript only. A
- * side panel is destroyed when it closes; on reopen the daemon replays what was
- * said. On a tab switch the same frame arrives again and the transcript already
- * holds it, so nothing is painted twice.
+ * Pure decision helper (P1-7): should `paintHistory` reconcile the transcript
+ * from the daemon's authoritative `history` frame rather than skipping it?
+ * True on empty transcript, after a reconnect (`needsSync`), when the daemon
+ * holds more turns than painted (completed turns missed while disconnected),
+ * or when the live turn snapshot changed (missed deltas or finished turn).
+ */
+export function shouldReconcileHistory(args: {
+  hasExistingNodes: boolean;
+  needsSync: boolean;
+  incomingTurns: number;
+  paintedTurns: number;
+  incomingLiveSig: string;
+  paintedLiveSig: string;
+  currentlyRunning?: boolean;
+}): boolean {
+  if (!args.hasExistingNodes) return true;
+  if (args.needsSync) return true;
+  if (args.incomingTurns > args.paintedTurns) return true;
+  if (args.incomingLiveSig && !args.currentlyRunning) return true;
+  if (args.incomingLiveSig !== args.paintedLiveSig && args.paintedLiveSig !== "") return true;
+  return false;
+}
+
+/**
+ * The conversation the daemon holds. Paints into an empty transcript on reopen,
+ * and reconciles missed deltas / completed turns after a reconnect (P1-7)
+ * while remaining a no-op on ordinary tab switches when nothing changed.
  */
 function paintHistory(payload: Record<string, unknown>): void {
   // Third review SB3: the conversation this panel shows could not be carried on
   // (its chat was deleted in Iron Jarvis, or could not be read after a
-  // restart). One plain line says so, whatever the transcript already holds.
+  // restart). Read before inspecting existing DOM nodes and painted AFTER any
+  // reconciliation clear so `clearTranscript()` never wipes the notice.
   const notice = typeof payload["notice"] === "string" ? (payload["notice"] as string) : "";
-  if (notice) say("tool", notice);
-  const turns = Array.isArray(payload["turns"]) ? (payload["turns"] as Array<Record<string, unknown>>) : [];
+  const rawTurns = Array.isArray(payload["turns"])
+    ? (payload["turns"] as Array<Record<string, unknown>>)
+    : [];
+  const turns = rawTurns.filter((t) => typeof t["text"] === "string" && (t["text"] as string).length > 0);
   // v1.339.0: the turn still running when this panel was reopened — its
   // question and the answer so far. The deltas that follow extend that answer.
   const live = (payload["live"] ?? null) as { question?: unknown; answer?: unknown } | null;
   const question = live && typeof live.question === "string" ? live.question : "";
-  if (turns.length === 0 && !question) return;
-  if (el.transcript?.querySelector(".turn, .work")) return;
+  const answer = live && typeof live.answer === "string" ? live.answer : "";
+  const liveSig = question ? `${question}\0${answer}` : "";
+  const hasExisting = Boolean(el.transcript?.querySelector(".turn, .work"));
+  if (turns.length === 0 && !question) {
+    needsHistorySync = false;
+    if (notice) say("tool", notice);
+    return;
+  }
+  const reconcile = shouldReconcileHistory({
+    hasExistingNodes: hasExisting,
+    needsSync: needsHistorySync,
+    incomingTurns: turns.length,
+    paintedTurns: lastPaintedTurns,
+    incomingLiveSig: liveSig,
+    paintedLiveSig: lastPaintedLive,
+    currentlyRunning: turnState() === "running",
+  });
+  needsHistorySync = false;
+  if (!reconcile) {
+    if (notice) say("tool", notice);
+    return;
+  }
+  if (hasExisting) {
+    clearTranscript();
+  }
+  if (notice) say("tool", notice);
   for (const turn of turns) {
-    const text = typeof turn["text"] === "string" ? (turn["text"] as string) : "";
-    if (!text) continue;
+    const text = turn["text"] as string;
     say(turn["role"] === "user" ? "you" : "jarvis", text);
   }
+  lastPaintedTurns = turns.length;
+  lastPaintedLive = liveSig;
   if (question) {
-    say("you", question);
-    const answer = live && typeof live.answer === "string" ? live.answer : "";
-    streaming = answer ? say("jarvis", answer) : null;
+    // Live bubbles are not yet part of completed `turns`, so do not inflate
+    // `lastPaintedTurns` (keeps `incomingTurns > paintedTurns` accurate).
+    say("you", question, true, false);
+    streaming = answer ? say("jarvis", answer, true, false) : null;
+    streamingCounted = false;
     setTurn(true);
+  } else {
+    streaming = null;
+    streamingCounted = false;
+    setTurn(false);
   }
 }
 
@@ -562,6 +651,9 @@ function paintStatus(status: BridgeStatus): void {
   const before = lastBridgeState;
   lastBridgeState = status.state;
   if (status.state === "connected" && before !== null && before !== "connected") {
+    // P1-7: mark transcript dirty so the upcoming history frame reconciles
+    // any missed deltas or completed turns from while the socket was down.
+    needsHistorySync = true;
     // The same one sender as the mount's and a tab switch's open (SB4).
     sendOpen().catch(() => false);
   }
@@ -769,6 +861,7 @@ async function refresh(): Promise<void> {
       state: "offline",
       paired: false,
       hostPermission: false,
+      active: true,
       access: "",
       lastError: "Waking up. Reopen this panel.",
       pendingCommands: 0,
@@ -797,6 +890,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       if (payload["running"] !== true) {
         flushPendingDelta();
         streaming = null;
+        streamingCounted = false;
       }
       // v1.266.0: whether the tab the user is looking at holds an approval grant.
       // Absent (an older daemon) reads as not allowed — the line stays hidden.
@@ -847,7 +941,8 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       setTurn(true);
       if (!streaming) {
         deltaFollow = isTranscriptAtBottom();
-        streaming = say("jarvis", "", deltaFollow);
+        streaming = say("jarvis", "", deltaFollow, true);
+        streamingCounted = true;
       }
       queueDelta(text);
       return;
@@ -858,8 +953,12 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       // text, a final reply that does not continue what was shown). The bubble
       // goes; the deltas that follow start a new one in its place.
       discardPendingDelta();
+      if (streaming && streamingCounted) {
+        lastPaintedTurns = Math.max(0, lastPaintedTurns - 1);
+      }
       streaming?.remove();
       streaming = null;
+      streamingCounted = false;
       return;
     }
     case PANEL_EVENT_TOOL: {
@@ -867,6 +966,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       const name = typeof payload["name"] === "string" ? (payload["name"] as string) : "a tool";
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       if (name === "route") {
         // A failover or the mock answered: accountability stays a visible line
         // (v1.267.0), never folded away with the steps.
@@ -906,6 +1006,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       setTurn(false);
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       clearApproval();
       finishWork();
       // Third review SB13: a reply that was stopped says so — in every window,
@@ -962,6 +1063,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
       }
       flushPendingDelta();
       streaming = null;
+      streamingCounted = false;
       // Third review SB8: only an error that ENDS the reply ends the turn here;
       // any other (an answer that came too late, a refused second Send) is a
       // line, and the reply stays running until its own end frame.

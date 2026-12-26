@@ -579,6 +579,7 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/onboarding'),
     ('POST', '/onboarding/use-model'),
     ('GET', '/phone/sessions/{thread_id}/deliverables'),
+    ('GET', '/phone/sessions/{thread_id}/deliverables/file'),
     ('GET', '/plugins'),
     ('POST', '/problem-reports/fixed/seen'),
     ('POST', '/problem-reports/{fp}/dismiss'),

@@ -518,7 +518,7 @@ async def test_through_the_secure_address_the_door_is_https(pc):
                          headers={"Origin": f"https://{NAME}", "X-Forwarded-For": PHONE})
         assert r.status_code == 303, r.text
         cookie = r.headers["set-cookie"]
-        assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie
+        assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=Lax" in cookie
         [phone] = D.store_for(pc.platform).list()
         assert phone["last_address"] == PHONE
         # A change through the secure address needs the https Origin too.

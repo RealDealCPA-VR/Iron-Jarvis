@@ -13,7 +13,10 @@ Iron Jarvis in the same process; the app leaves it None and a fresh
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import socket
+import ssl
 from typing import Any, Callable
 
 from ..core.logging import get_logger
@@ -64,7 +67,9 @@ class LinkFailed(Exception):
     """The other computer could not be asked, or said no. ``words`` is the
     plain sentence for the screen; ``status`` the HTTP status (0 = none)."""
 
-    def __init__(self, words: str, status: int = 0, *, timed_out: bool = False) -> None:
+    def __init__(
+        self, words: str, status: int = 0, *, timed_out: bool = False, kind: str = ""
+    ) -> None:
         super().__init__(words)
         self.words = words
         self.status = status
@@ -72,6 +77,9 @@ class LinkFailed(Exception):
         #: other computer acted on it is not known (else it was never reached
         #: or it answered with a refusal).
         self.timed_out = timed_out
+        #: P1-10: transport failure class (``connect_timeout``, ``timeout``,
+        #: ``refused``, ``dns``, ``tls``, ``unreached``, or ``""``).
+        self.kind = kind
 
 
 def _detail(text: str) -> str:
@@ -88,16 +96,94 @@ def _detail(text: str) -> str:
     return " ".join(str(mask(detail)).split())[:240]
 
 
+def _exc_chain(exc: BaseException | None) -> list[BaseException]:
+    """Walk ``exc`` plus its ``__cause__`` / ``__context__`` chain (bounded)."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen and len(chain) < 12:
+        seen.add(id(cur))
+        chain.append(cur)
+        cur = cur.__cause__ or cur.__context__
+    return chain
+
+
 def _unreached(address: str, exc: BaseException | None, timed_out: bool, seconds: float) -> LinkFailed:
-    if timed_out:
+    """P1-10: classify transport failures into actionable plain-English diagnostics:
+    ConnectTimeout (Windows Firewall / packet drop), general timeout,
+    ConnectionRefusedError (app closed / lan_access off), DNS resolution
+    failure, TLS/SSL handshake failure, or generic unreachable."""
+    chain = _exc_chain(exc)
+    cls_names = {type(e).__name__ for e in chain}
+    low_msgs = " | ".join(str(e).lower() for e in chain)
+
+    # 1. ConnectTimeout (firewall silent drop / unreachable port).
+    if "ConnectTimeout" in cls_names:
+        return LinkFailed(
+            f"Connecting to {address} timed out after {int(seconds)} seconds — a firewall "
+            "(such as Windows Firewall) may be blocking the port, or the address may be wrong. "
+            "Check that Iron Jarvis is allowed through the firewall on that computer and that "
+            "the address is right.",
+            timed_out=True,
+            kind="connect_timeout",
+        )
+
+    # 2. Other timeout (request deadline / read timeout).
+    if timed_out or any(name.endswith("Timeout") or name == "TimeoutException" for name in cls_names):
         return LinkFailed(
             f"The computer at {address} did not answer within {int(seconds)} seconds. Check that "
             "Iron Jarvis is open there, that it lets other computers reach it, and that the address is right.",
             timed_out=True,
+            kind="timeout",
         )
+
+    # 3. TLS / SSL error (certificate mismatch, plain HTTP on HTTPS port, etc.).
+    if any(isinstance(e, ssl.SSLError) for e in chain) or any(
+        k in low_msgs for k in ("certificate verify failed", "ssl:", "wrong version number", "tls")
+    ):
+        return LinkFailed(
+            f"Could not establish a secure (TLS) connection to {address}. Check the https address "
+            "and certificate on that computer (for example, Tailscale HTTPS), or try http:// on your "
+            "local network.",
+            kind="tls",
+        )
+
+    # 4. DNS lookup failure (unknown hostname / MagicDNS off).
+    if any(isinstance(e, socket.gaierror) for e in chain) or any(
+        k in low_msgs
+        for k in (
+            "getaddrinfo failed",
+            "name or service not known",
+            "nodename nor servname",
+            "temporary failure in name resolution",
+            "no address associated with hostname",
+        )
+    ):
+        return LinkFailed(
+            f"Could not find a computer named {address} (name lookup failed). Check the spelling, "
+            "that both computers are on the same network or Tailscale, or try its IP address.",
+            kind="dns",
+        )
+
+    # 5. ConnectionRefusedError (app closed or lan_access off / listening loopback only).
+    refused_errnos = {errno.ECONNREFUSED, 10061}
+    if any(
+        isinstance(e, ConnectionRefusedError)
+        or (isinstance(e, OSError) and getattr(e, "errno", None) in refused_errnos)
+        for e in chain
+    ) or any(k in low_msgs for k in ("connection refused", "actively refused", "winerror 10061")):
+        return LinkFailed(
+            f"The computer at {address} refused the connection. Iron Jarvis may be closed there, "
+            "or “Let other computers on my network reach this Iron Jarvis” may be turned off "
+            "(Settings › Connections › Your other computers on that computer).",
+            kind="refused",
+        )
+
+    # 6. Generic unreachable fallback.
     return LinkFailed(
         f"No computer answered at {address}. Check the address, that Iron Jarvis is open there, and that "
-        "it lets other computers reach it (Settings › Connections › Your other computers on that computer)."
+        "it lets other computers reach it (Settings › Connections › Your other computers on that computer).",
+        kind="unreached",
     )
 
 

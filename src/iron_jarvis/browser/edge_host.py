@@ -35,6 +35,7 @@ import contextlib
 import importlib
 import os
 import shutil
+import signal
 import sys
 import threading
 from contextvars import ContextVar
@@ -67,9 +68,49 @@ class NoJob(Exception):
 # --------------------------------------------------------------------------- #
 
 
+_NON_WINDOWS_CHROMIUM_NAMES: tuple[str, ...] = (
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "chrome",
+)
+_NON_WINDOWS_CHROMIUM_PLACES: tuple[str, ...] = (
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+)
+
+
+def _is_edge_candidate(path: str) -> bool:
+    base = os.path.basename(path).lower()
+    return "msedge" in base or "microsoft edge" in path.lower() or base.startswith("microsoft-edge")
+
+
+def _is_chromium_candidate(path: str) -> bool:
+    base = os.path.basename(path).lower()
+    low = path.lower()
+    return (
+        "chrome" in base
+        or "chromium" in base
+        or "google chrome" in low
+        or base.startswith(("google-chrome", "chromium"))
+    )
+
+
 def edge_executable() -> str:
-    """The installed Microsoft Edge ("" when there is none). The doctor's own
-    list of places (``onboarding.doctor._browser_candidates``), Edge only.
+    """The installed Chromium-family browser executable ("" when none is found).
+
+    - On Windows (``sys.platform == "win32"``): Microsoft Edge ONLY (preserving
+      decision D-07.2).
+    - On Linux / macOS (P1-8): checks Microsoft Edge FIRST, then falls back to
+      installed Google Chrome / Chromium from the doctor's candidate list and
+      standard system locations.
+
     Reached by module path (``onboarding`` re-exports a FUNCTION named
     ``doctor``). BLOCKING (file checks)."""
     try:
@@ -78,12 +119,23 @@ def edge_executable() -> str:
     except Exception:  # noqa: BLE001
         candidates = [shutil.which("msedge") or ""]
     for path in candidates:
-        if not path:
+        if not path or not _is_edge_candidate(path):
             continue
-        base = os.path.basename(path).lower()
-        # "microsoft-edge": Edge's name on Linux (the doctor's list has it there).
-        if "msedge" not in base and "microsoft edge" not in path.lower() and not base.startswith("microsoft-edge"):
+        if os.path.isfile(path):
+            return str(path)
+    if sys.platform == "win32":
+        return ""
+    fallback: list[str] = list(candidates)
+    for name in _NON_WINDOWS_CHROMIUM_NAMES:
+        found = shutil.which(name)
+        if found:
+            fallback.append(found)
+    fallback.extend(_NON_WINDOWS_CHROMIUM_PLACES)
+    seen: set[str] = set()
+    for path in fallback:
+        if not path or path in seen or not _is_chromium_candidate(path):
             continue
+        seen.add(path)
         if os.path.isfile(path):
             return str(path)
     return ""
@@ -123,6 +175,10 @@ def driver_status(bundled: "Callable[[], tuple[str, str]] | None" = None) -> "tu
 _DRIVER_TEMP: ContextVar[str] = ContextVar("ij_page_driver_temp", default="")
 #: The executable the NEXT driver runs on ("" = Playwright's own node.exe).
 _DRIVER_NODE: ContextVar[str] = ContextVar("ij_page_driver_node", default="")
+#: P1-8: on Linux/macOS, start Playwright's driver in its own POSIX session /
+#: process group (``start_new_session=True``) so ``EdgeProcesses.kill`` signals
+#: the entire browser process group and never orphans headless browsers.
+_DRIVER_NEW_SESSION: ContextVar[bool] = ContextVar("ij_page_driver_new_session", default=False)
 
 
 def driver_env_hook() -> None:
@@ -133,33 +189,49 @@ def driver_env_hook() -> None:
     TEMP/TMP while :data:`_DRIVER_TEMP` is set (only around a start here;
     computer use's Playwright and every other caller see Playwright's own
     environment unchanged). Never the daemon's ``os.environ``: other threads
-    start children from it."""
+    start children from it.
+
+    P1-8: on Linux/macOS, also wraps Playwright's transport spawn hook so
+    ``EdgeProcesses.start_driver`` passes ``start_new_session=True`` (C-level
+    thread-safe ``setsid``) to isolate the browser tree in its own process
+    group."""
     try:
         from playwright._impl import _transport  # noqa: PLC0415 — lazy
     except Exception:  # noqa: BLE001 — no Playwright: nothing starts anyway
         return
     current = _transport.get_driver_env
-    if getattr(current, "_ij_temp", False):
-        return
-    current_exe = _transport.compute_driver_executable
+    if not getattr(current, "_ij_temp", False):
+        current_exe = _transport.compute_driver_executable
 
-    def get_driver_env() -> dict:
-        env = current()
-        temp = _DRIVER_TEMP.get()
-        if temp:
-            env["TEMP"] = env["TMP"] = temp
-        if _DRIVER_NODE.get():
-            env["ELECTRON_RUN_AS_NODE"] = "1"  # the app's Electron, as Node
-        return env
+        def get_driver_env() -> dict:
+            env = current()
+            temp = _DRIVER_TEMP.get()
+            if temp:
+                env["TEMP"] = env["TMP"] = temp
+            if _DRIVER_NODE.get():
+                env["ELECTRON_RUN_AS_NODE"] = "1"  # the app's Electron, as Node
+            return env
 
-    def compute_driver_executable() -> "tuple[str, str]":
-        node, cli = current_exe()
-        override = _DRIVER_NODE.get()
-        return (override, cli) if override else (node, cli)
+        def compute_driver_executable() -> "tuple[str, str]":
+            node, cli = current_exe()
+            override = _DRIVER_NODE.get()
+            return (override, cli) if override else (node, cli)
 
-    get_driver_env._ij_temp = True  # type: ignore[attr-defined]
-    _transport.get_driver_env = get_driver_env
-    _transport.compute_driver_executable = compute_driver_executable
+        get_driver_env._ij_temp = True  # type: ignore[attr-defined]
+        _transport.get_driver_env = get_driver_env
+        _transport.compute_driver_executable = compute_driver_executable
+
+    if sys.platform != "win32":
+        spawn_attr = "create_subprocess_exec"
+        orig_spawn = getattr(_transport.asyncio, spawn_attr, None)
+        if callable(orig_spawn) and not getattr(orig_spawn, "_ij_pgroup", False):
+            async def _isolated_spawn(*args: Any, **kwargs: Any) -> Any:
+                if _DRIVER_NEW_SESSION.get() and "start_new_session" not in kwargs:
+                    kwargs["start_new_session"] = True
+                return await orig_spawn(*args, **kwargs)
+
+            _isolated_spawn._ij_pgroup = True  # type: ignore[attr-defined]
+            setattr(_transport.asyncio, spawn_attr, _isolated_spawn)
 
 
 def _driver_pid(cm: Any) -> int:
@@ -197,6 +269,27 @@ def _tree_procs(pid: int) -> list[Any]:
         return []
 
 
+def _kill_pgid(pgid: int) -> None:
+    """P1-8: kill an isolated POSIX process group (Linux/macOS), never our own."""
+    if sys.platform == "win32" or not pgid:
+        return
+    killpg = getattr(os, "killpg", None)
+    getpgrp = getattr(os, "getpgrp", None)
+    if not callable(killpg) or not callable(getpgrp):
+        return
+    try:
+        if pgid == getpgrp():
+            return
+    except OSError:
+        return
+    for sig_name in ("SIGTERM", "SIGKILL"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
+        with contextlib.suppress(OSError):
+            killpg(pgid, sig)
+
+
 def _kill_procs(rows: list[Any]) -> None:
     """The fallback with no job (off Windows, or a job that could not be
     made): kill each recorded process of THIS browser (psutil objects, which
@@ -223,6 +316,7 @@ class EdgeProcesses:
         self.pw: Any = None
         self.job: Any = None
         self.driver = 0
+        self.pgid = 0
         self.known: set[int] = set()
         #: The tree's processes as psutil objects (the no-job fallback kills
         #: through these: psutil refuses a pid that was reused since).
@@ -247,10 +341,12 @@ class EdgeProcesses:
         driver_env_hook()
         token = _DRIVER_TEMP.set(str(temp))
         node_token = _DRIVER_NODE.set(node)
+        sess_token = _DRIVER_NEW_SESSION.set(sys.platform != "win32")
         try:
             self.cm = async_playwright()
             self.pw = await self.cm.start()
         finally:
+            _DRIVER_NEW_SESSION.reset(sess_token)
             _DRIVER_NODE.reset(node_token)
             _DRIVER_TEMP.reset(token)
         self.driver = _driver_pid(self.cm)
@@ -259,6 +355,11 @@ class EdgeProcesses:
             # starts from here on is born in the job (procs.adopt).
             self.job = await asyncio.to_thread(procs.adopt, self.driver, background=self.background)
             self.known.add(self.driver)
+            if sys.platform != "win32" and hasattr(os, "getpgid"):
+                with contextlib.suppress(OSError):
+                    pgid = os.getpgid(self.driver)
+                    if pgid and pgid != os.getpgrp():
+                        self.pgid = pgid
         if self.job is None and sys.platform == "win32":
             # v1.376.0 review DECISION: on Windows the job is what ends the
             # browser when the daemon is KILLED (no code of ours runs then).
@@ -357,6 +458,8 @@ class EdgeProcesses:
                         job.close()
                     self.job = None
                 else:
+                    if self.pgid:
+                        _kill_pgid(self.pgid)
                     _kill_procs(list(self.procs.values()))
                 inside = set(members)
                 _kill_procs([p for p in tree if p.pid not in inside and p.pid != os.getpid()])

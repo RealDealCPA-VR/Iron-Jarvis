@@ -444,6 +444,23 @@ class SendQueuedBody(BaseModel):
     on: StrictBool
 
 
+class AddressUpdateBody(BaseModel):
+    """``PATCH /peers/{name}/address`` (P0-11): update a paired computer's
+    network address after proving its existing ``out_token`` there."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    address: str
+
+
+class SyncBody(BaseModel):
+    """``POST /peers/sync`` (P1-10): wake/on-demand peer re-sync."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    force: StrictBool = False
+
+
 class CodeBody(BaseModel):
     #: What this computer calls itself when it pairs (empty = keep it).
     this_name: str = ""
@@ -908,12 +925,77 @@ def register(app: FastAPI, d: Any) -> None:
             await asyncio.gather(*(_check_one(p) for p in peers))
         return await asyncio.to_thread(_view, request)
 
+    @app.post("/peers/sync")
+    async def sync_peers(body: SyncBody | None = None) -> dict[str, Any]:
+        """P1-10 / P2-5: debounced wake/on-demand re-sync of paired computers'
+        shared models + re-validation of the phone door's secure address."""
+        force = bool(body.force) if body is not None else False
+        synced = await MR.sync_on_wake(d, force=force)
+        phone_door = getattr(d.platform, "phone_door", None)
+        if phone_door is not None and hasattr(phone_door, "revalidate_secure"):
+            try:
+                await phone_door.revalidate_secure()
+            except Exception:  # noqa: BLE001 — best effort on wake
+                log.debug("phone door secure revalidation on wake failed", exc_info=True)
+        return {"ok": True, "synced": synced}
+
     @app.post("/peers/{name}/check")
     async def check_one(name: str) -> dict[str, Any]:
         peer = await asyncio.to_thread(lambda: _store().get(name))
         if peer is None:
             raise HTTPException(status_code=404, detail="No paired computer has that name.")
         return await _check_one(peer)
+
+    @app.patch("/peers/{name}/address")
+    async def update_peer_address(name: str, body: AddressUpdateBody) -> dict[str, Any]:
+        """P0-11: update a paired computer's address (LAN HTTP or Tailscale
+        ``.ts.net`` HTTPS) ONLY after proving this computer's existing
+        ``out_token`` at the new address via ``L.check``. Preserves all
+        switches, folders, tokens, and remote-agent settings intact."""
+        try:
+            new_address = S.normalize_address(body.address)
+            S.validate_peer_address_target(new_address)
+        except S.AddressProblem as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        store = await asyncio.to_thread(_store)
+        peer = await asyncio.to_thread(store.get, name)
+        if peer is None:
+            raise HTTPException(status_code=404, detail=NO_SUCH_PEER)
+        token = await asyncio.to_thread(store.out_token, peer)
+        if not token:
+            raise HTTPException(
+                status_code=409,
+                detail="This computer lost its token for that one. Remove it and pair again.",
+            )
+        # Proof first: the existing out_token MUST be accepted at new_address.
+        try:
+            they = await L.check(new_address, token)
+        except L.LinkFailed as exc:
+            raise HTTPException(status_code=409, detail=exc.words) from None
+        try:
+            updated = await asyncio.to_thread(store.update_address, name, new_address)
+        except LookupError:
+            raise HTTPException(status_code=404, detail=NO_SUCH_PEER) from None
+        await asyncio.to_thread(
+            store.note_they_allow,
+            updated.id,
+            list(they.get("allows") or []),
+            older=bool(they.get("older")),
+        )
+        MR.sync_later(d, updated.name)
+        from ...agents.task_door import retry_owed_soon
+
+        try:
+            retry_owed_soon(d.platform, peer_id=str(updated.id), pressed=True)
+        except Exception:  # noqa: BLE001 — bookkeeping only
+            log.warning("pairing: the owed answers could not be started", exc_info=True)
+        await _publish(EventType.PEER_ALLOWS_CHANGED, {"name": updated.name, "by": "address"})
+        fresh = await asyncio.to_thread(store.get, updated.name) or updated
+        return {
+            "ok": True,
+            "peer": S.peer_view(fresh),
+            "said": f"Updated {updated.name}'s address to {new_address}.",
+        }
 
     @app.delete("/peers/{name}")
     async def remove_peer(name: str) -> dict[str, Any]:
