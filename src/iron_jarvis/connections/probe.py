@@ -17,6 +17,7 @@ import re as _re
 
 #: provider -> (url, auth_style). auth_style is one of:
 #:   "bearer"  -> Authorization: Bearer <cred>
+#:   "dropbox_post" -> POST with Authorization: Bearer <cred> (Dropbox API v2 read-only account check)
 #:   "anthropic" -> x-api-key + anthropic-version (API keys only; the
 #:                  subscription is inherited via the Claude CLI, never probed here)
 #:   "google_tokeninfo" -> ?access_token=<cred> (validates an OAuth token)
@@ -28,6 +29,10 @@ _PROBES: dict[str, tuple[str, str]] = {
     "google": ("https://www.googleapis.com/oauth2/v3/tokeninfo", "google_tokeninfo"),
     # Pixio (creative media) — a cheap authenticated model list verifies the key.
     "pixio": ("https://beta.pixio.myapps.ai/api/v1/models", "bearer"),
+    # Cloud storage OAuth connections — cheap read-only account/drive metadata probes.
+    "google_drive": ("https://www.googleapis.com/drive/v3/about?fields=user", "bearer"),
+    "onedrive": ("https://graph.microsoft.com/v1.0/me/drive?$select=id,driveType", "bearer"),
+    "dropbox": ("https://api.dropboxapi.com/2/users/get_current_account", "dropbox_post"),
     # "custom" has no fixed URL — falls to the no-probe path (connected, unverified).
 }
 
@@ -173,15 +178,18 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
         # token (subscription use is inherited from the `claude` CLI, not probed).
         headers["x-api-key"] = credential
         headers["anthropic-version"] = "2023-06-01"
-    elif style == "bearer":
+    elif style in ("bearer", "dropbox_post"):
         headers["Authorization"] = f"Bearer {credential}"
     elif style == "google_tokeninfo":
         params["access_token"] = credential
 
     try:
-        resp = httpx.get(
-            url, headers=headers, params=params, timeout=_TIMEOUT_SECONDS
-        )
+        if style == "dropbox_post":
+            resp = httpx.post(url, headers=headers, timeout=_TIMEOUT_SECONDS)
+        else:
+            resp = httpx.get(
+                url, headers=headers, params=params, timeout=_TIMEOUT_SECONDS
+            )
     except httpx.HTTPError as exc:
         return ProbeResult(
             False,

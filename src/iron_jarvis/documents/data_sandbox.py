@@ -62,6 +62,8 @@ from ..tools.base import Reversibility, Tool, ToolContext, ToolResult, _network_
 
 #: Default relative subfolder inside the workspace where outputs may be written.
 DEFAULT_OUTPUT_SUBDIR = "outputs"
+#: Frozen PyInstaller / CLI hidden subcommand that executes ``_BOOTSTRAP_SOURCE``.
+WORKER_SUBCOMMAND = "data-sandbox-worker"
 #: Default, minimum, and maximum script execution timeouts (seconds).
 DEFAULT_TIMEOUT_S = 30
 MIN_TIMEOUT_S = 1
@@ -246,10 +248,33 @@ def build_sandbox_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def _python_interpreter() -> str | None:
-    """Return the Python executable to launch the sandbox child with."""
-    if not getattr(sys, "frozen", False):
-        return sys.executable
-    return shutil.which("python") or shutil.which("python3")
+    """Return the executable to launch the sandbox child with.
+
+    When frozen (packaged Windows ``.exe`` / Linux AppImage / ``.deb``), always
+    return ``sys.executable`` so we launch our own ``data-sandbox-worker`` fast
+    path with all bundled pure-Python document packages instead of hitting the
+    Windows Store alias or an isolated system Python.
+    """
+    return sys.executable or None
+
+
+_NON_FROZEN_TRAMPOLINE = (
+    "import json,sys;"
+    "_p=json.loads(sys.stdin.read());"
+    "_b=_p.pop('_bootstrap');"
+    "exec(compile(_b,'<data_sandbox_bootstrap>','exec'),"
+    "{'__name__':'__main__','_PRELOADED_PAYLOAD':_p})"
+)
+
+
+def _sandbox_argv() -> list[str] | None:
+    """Return the child command argv for frozen vs source execution."""
+    interp = _python_interpreter()
+    if not interp:
+        return None
+    if getattr(sys, "frozen", False):
+        return [interp, WORKER_SUBCOMMAND]
+    return [interp, "-s", "-c", _NON_FROZEN_TRAMPOLINE]
 
 
 def _resolve_output_dir(workspace: Path, subdir: str) -> Path:
@@ -341,7 +366,7 @@ def _recalc_xlsx_outputs(
             continue
         recalc_info: dict[str, Any] | None = None
         if abs_p.suffix.lower() in (".xlsx", ".xlsm"):
-            res = store_results(abs_p)
+            res = store_results(abs_p, force_recalc=True)
             total_recalc += res.stored
             file_errors = [f"{cell}: {why}" for cell, why in res.failed.items()]
             all_formula_errors.extend(file_errors)
@@ -936,6 +961,11 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         for droot in deny_roots:
             if _within(canonical, droot):
                 raise PermissionError(f"Access to protected path is blocked: {target}")
+        for exroot in exclude_roots:
+            if _within(canonical, exroot) and not (
+                _within(canonical, input_root) or _within(canonical, output_root)
+            ):
+                raise PermissionError(f"Access to protected path is blocked: {target}")
         in_runtime = (not writing) and any(_within(canonical, r) for r in rt_roots)
         if _is_sensitive_path(target, canonical):
             if not (in_runtime and _is_stdlib_secrets_module(canonical, rt_roots)):
@@ -1099,6 +1129,47 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
     return _check_path, _hook, _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
 
 
+def _scrub_preloaded_modules():
+    """Remove pre-imported blocked or non-allowlisted modules from sys.modules
+    (essential when invoked inside the frozen ``data-sandbox-worker`` process
+    where ``ironjarvis_entry`` or ``daemon.cli`` ran before the bootstrap)."""
+    for mod_name in list(sys.modules):
+        top = mod_name.partition(".")[0]
+        if top in _NO_IMPORT_FFI or top in _NO_IMPORT_SUBPROC or top in _NO_IMPORT_GUI:
+            sys.modules.pop(mod_name, None)
+            continue
+        if mod_name.startswith("_frozen_importlib") or top in ("__main__", "builtins"):
+            continue
+        if _STDLIB and top not in _STDLIB and top not in _SCRIPT_MODULES:
+            sys.modules.pop(mod_name, None)
+
+
+def _install_import_guard():
+    """Defense-in-depth builtins.__import__ allowlist check on top of the audit hook."""
+    orig_import = builtins.__import__
+
+    def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 0:
+            top = str(name or "").partition(".")[0]
+            if top in _NO_IMPORT_FFI:
+                raise PermissionError(_FFI_MSG)
+            if top in _NO_IMPORT_SUBPROC:
+                raise PermissionError(_SUBPROC_MSG)
+            if top in _NO_IMPORT_GUI:
+                raise PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            if (
+                _STDLIB
+                and top
+                and top != "__main__"
+                and top not in _STDLIB
+                and top not in _SCRIPT_MODULES
+            ):
+                raise _disabled_import_error(str(name), top)
+        return orig_import(name, globals, locals, fromlist, level)
+
+    builtins.__import__ = _guarded_import
+
+
 def _main():
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -1107,9 +1178,11 @@ def _main():
         except Exception:
             pass
 
-    raw_payload = sys.stdin.read()
+    payload = globals().pop("_PRELOADED_PAYLOAD", None)
+    if payload is None:
+        raw_payload = sys.stdin.read()
+        payload = json.loads(raw_payload)
     sys.stdin = io.StringIO("")
-    payload = json.loads(raw_payload)
     code = str(payload["code"])
     input_dir = str(payload["input_dir"])
     output_dir = str(payload["output_dir"])
@@ -1121,13 +1194,24 @@ def _main():
         input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, clean_sys_path=True
     )
     os.chdir(input_dir)
+    if scratch_dir:
+        os.environ["TEMP"] = scratch_dir
+        os.environ["TMP"] = scratch_dir
+        os.environ["TMPDIR"] = scratch_dir
+        try:
+            import tempfile as _tempfile
+            _tempfile.tempdir = scratch_dir
+        except Exception:
+            pass
     # Initialize stdlib MIME types from in-memory defaults only (no host /etc/mime.types
     # probes or Windows registry lookups when openpyxl.packaging.manifest loads).
     try:
         mimetypes.init(files=[])
     except Exception:
         pass
+    _scrub_preloaded_modules()
     _patch_network_and_subproc()
+    _install_import_guard()
     sys.addaudithook(_hook)
 
     unaudited_map = _UNAUDITED_NT if os.name == "nt" else _UNAUDITED_POSIX
@@ -1156,6 +1240,47 @@ def _main():
 
 _main()
 '''
+
+
+def worker_main(argv: list[str] | None = None) -> int:
+    """Entry point for the frozen ``data-sandbox-worker`` child subcommand.
+
+    Replaces ``__main__`` with a fresh empty module so entry-point globals
+    (e.g. ``multiprocessing`` in ``ironjarvis_entry``) are never exposed to user
+    scripts, then executes :data:`_BOOTSTRAP_SOURCE` with all Windows & Linux
+    confinement guards active. Returns an integer process exit code.
+    """
+    del argv
+    import traceback
+    import types
+
+    source = _BOOTSTRAP_SOURCE
+    fresh_main = types.ModuleType("__main__")
+    sys.modules["__main__"] = fresh_main
+    ns: dict[str, Any] = fresh_main.__dict__
+    ns["__name__"] = "__main__"
+    try:
+        exec(compile(source, "<data_sandbox_bootstrap>", "exec"), ns, ns)  # noqa: S102
+        return 0
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        try:
+            sys.stderr.write(f"{code}\n")
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
+    except BaseException:  # noqa: BLE001 — surface script/guard tracebacks on stderr
+        traceback.print_exc(file=sys.stderr)
+        try:
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
 
 
 async def run_data_script(
@@ -1232,8 +1357,8 @@ async def run_data_script(
             error=f"invalid output_subdir: {exc}",
         )
 
-    interp = _python_interpreter()
-    if not interp:
+    argv = _sandbox_argv()
+    if not argv:
         return DataSandboxResult(
             ok=False,
             stdout="",
@@ -1250,12 +1375,22 @@ async def run_data_script(
     env = await asyncio.to_thread(build_sandbox_env, env_base)
     deny_roots = sorted(str(r) for r in _PROTECTED_ROOTS)
 
-    # Exclude the iron_jarvis package (and editable src/ parent if outside site-packages)
-    # from the child's sys.path and runtime roots.
+    # Exclude the iron_jarvis package (and editable src/ parent if outside
+    # site-packages / PyInstaller _MEIPASS) from the child's sys.path and runtime roots.
     pkg_root = Path(__file__).resolve().parents[1]
     src_parent = pkg_root.parent
     exclude_roots: list[str] = [str(pkg_root)]
-    if src_parent.name.lower() != "site-packages":
+    meipass = getattr(sys, "_MEIPASS", "")
+    src_is_meipass = bool(
+        meipass
+        and os.path.normcase(os.path.realpath(str(src_parent)))
+        == os.path.normcase(os.path.realpath(str(meipass)))
+    )
+    if (
+        not getattr(sys, "frozen", False)
+        and not src_is_meipass
+        and src_parent.name.lower() not in ("site-packages", "dist-packages")
+    ):
         exclude_roots.append(str(src_parent))
 
     scratch_ctx = tempfile.TemporaryDirectory(prefix="ij-data-sandbox-")
@@ -1267,18 +1402,21 @@ async def run_data_script(
         env["TMP"] = scratch_dir
         env["TMPDIR"] = scratch_dir
 
-        payload = json.dumps({
+        payload_obj: dict[str, Any] = {
             "code": raw_code,
             "input_dir": str(ws_real),
             "output_dir": str(output_dir),
             "scratch_dir": scratch_dir,
             "deny_roots": deny_roots,
             "exclude_roots": exclude_roots,
-        }).encode("utf-8")
+        }
+        if not getattr(sys, "frozen", False):
+            payload_obj["_bootstrap"] = _BOOTSTRAP_SOURCE
+        payload = json.dumps(payload_obj).encode("utf-8")
 
         try:
             proc_res = await procs.run_async(
-                [interp, "-s", "-c", _BOOTSTRAP_SOURCE],
+                argv,
                 timeout=float(timeout),
                 input=payload,
                 cwd=str(ws_real),

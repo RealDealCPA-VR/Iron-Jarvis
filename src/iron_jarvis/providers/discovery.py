@@ -86,20 +86,111 @@ def _openai_models(key: str) -> list[str]:
     ]
 
 
-#: OpenRouter serves 300+ models — surface only the families the user actually
-#: wants in pickers (plus the auto router). Extend as tastes change.
-_OPENROUTER_KEEP = ("glm", "minimax", "deepseek", "auto")
+#: OpenRouter serves 300+ models — surface major frontier & open-weight labs
+#: plus the auto router, with curated models preserved first and a wider cap.
+_OPENROUTER_KEEP = (
+    "anthropic/",
+    "openai/",
+    "google/",
+    "x-ai/",
+    "deepseek/",
+    "qwen/",
+    "meta-llama/",
+    "mistralai/",
+    "z-ai/",
+    "glm",
+    "minimax",
+    "auto",
+)
+_OPENROUTER_CAP = 80
+
+
+def _openrouter_curated_ids() -> list[str]:
+    """Curated OpenRouter model ids from the catalog (lazy import)."""
+    try:
+        from ..agents.dynamic import KNOWN_MODELS
+
+        return [
+            str(m["model"])
+            for m in KNOWN_MODELS
+            if isinstance(m, dict) and m.get("provider") == "openrouter" and m.get("model")
+        ]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def _openrouter_models(key: str) -> list[str]:
     data = _get_json(
         "https://openrouter.ai/api/v1/models", {"Authorization": f"Bearer {key}"}
     )
-    ids = [str(m.get("id")) for m in data.get("data", []) if m.get("id")]
-    kept = [i for i in ids if any(k in i.lower() for k in _OPENROUTER_KEEP)]
-    if "openrouter/auto" not in kept:
-        kept.insert(0, "openrouter/auto")
-    return kept[:25]
+    ids = [str(m.get("id")) for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+    unfiltered_set = set(ids)
+
+    # Curated-first sorting: validate curated OpenRouter IDs (e.g.
+    # x-ai/grok-code-fast-1) against the UNFILTERED upstream list BEFORE
+    # applying family filtering or the cap, so live curated defaults are never
+    # pruned while genuinely retired IDs still drop out.
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for cid in _openrouter_curated_ids():
+        if cid in unfiltered_set and cid not in seen:
+            ordered.append(cid)
+            seen.add(cid)
+    if "openrouter/auto" not in seen:
+        ordered.insert(0, "openrouter/auto")
+        seen.add("openrouter/auto")
+
+    for mid in ids:
+        if len(ordered) >= _OPENROUTER_CAP:
+            break
+        if mid in seen:
+            continue
+        low = mid.lower()
+        if any(
+            low.startswith(k) if k.endswith("/") else (k in low)
+            for k in _OPENROUTER_KEEP
+        ):
+            ordered.append(mid)
+            seen.add(mid)
+    return ordered
+
+
+def _google_models(key: str) -> list[str]:
+    """Live Gemini model discovery via Generative Language ``v1beta/models``.
+
+    Honors :func:`google_key.is_google_api_key` (``x-goog-api-key``) vs OAuth
+    Bearer tokens, and keeps only models supporting ``generateContent``.
+    """
+    from .google_key import GOOGLE_MODELS_URL, is_google_api_key
+
+    cred = (key or "").strip()
+    if not cred:
+        return []
+    headers = (
+        {"x-goog-api-key": cred}
+        if is_google_api_key(cred)
+        else {"Authorization": f"Bearer {cred}"}
+    )
+    data = _get_json(f"{GOOGLE_MODELS_URL}?pageSize=100", headers)
+    rows = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    out: list[str] = []
+    for m in rows:
+        if not isinstance(m, dict):
+            continue
+        methods = m.get("supportedGenerationMethods") or []
+        if not isinstance(methods, list) or "generateContent" not in methods:
+            continue
+        mid = str(m.get("name") or "").strip().removeprefix("models/")
+        if mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def _xai_models(key: str) -> list[str]:
+    """Live xAI (Grok) model discovery via OpenAI-compatible ``/v1/models``."""
+    return _openai_compatible_models("https://api.x.ai/v1", key)
 
 
 def _ollama_models(base_url: str) -> list[str]:
@@ -311,6 +402,10 @@ def _fetch(
                 ids = _anthropic_models(key)
             elif provider == "openai":
                 ids = _openai_models(key)
+            elif provider == "google":
+                ids = _google_models(key)
+            elif provider == "xai":
+                ids = _xai_models(key)
             elif provider == "openrouter":
                 ids = _openrouter_models(key)
     except Exception as exc:  # noqa: BLE001 — degrade to curated, never break

@@ -858,6 +858,14 @@ def _write_xlsx(
     if opts:
         for ws in wb.worksheets:
             xlsx_apply_beauty(ws, theme, opts, warnings)
+    has_any_formula = any(
+        cell.data_type == "f"
+        for sheet in wb.worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+    )
+    if has_any_formula:
+        wb.calculation.fullCalcOnLoad = True
     with _atomic(p) as tmp:
         wb.save(str(tmp))
 
@@ -870,7 +878,7 @@ def _xlsx_store_results(p: Path, warnings: "list[str] | None") -> None:
     try:
         from .excel_recalc import compute_missing, store_results  # noqa: F401
 
-        res = store_results(p)
+        res = store_results(p, force_recalc=True)
     except Exception:  # noqa: BLE001
         return
     if res.failed or res.skipped:

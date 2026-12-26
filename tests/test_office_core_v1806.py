@@ -428,8 +428,11 @@ def test_audit_office_catches_all_excel_formula_errors_and_empty_workbook(tmp_pa
     assert "Summary!B4: #NAME?" in joined
     assert "Summary!B5: #N/A" in joined
     assert "Summary!B6: #NUM!" in joined
-    assert "Summary!B7:" in joined and "uncomputed formula blank" in joined
-    assert report.summary_line.startswith("Office check found 7 formula errors: ")
+    # Excel-only functions (e.g. INDIRECT, FILTER, SORT, UNIQUE, LET, LAMBDA)
+    # are separated into additive `unverified_formulas` rather than false formula errors.
+    assert "Summary!B7:" not in joined
+    assert any("Summary!B7:" in u and "INDIRECT" in u for u in report.unverified_formulas)
+    assert report.summary_line.startswith("Office check found 6 formula errors: ")
     assert "Summary!B2 (#DIV/0!)" in report.summary_line
 
     # Single-error workbook produces exact plain-English summary with Summary!D14 (#REF!).

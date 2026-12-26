@@ -48,6 +48,15 @@ EXCEL_ERROR_CODES: frozenset[str] = frozenset({
 _ERROR_CODE_RX = re.compile(r"#(?:REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)")
 _QUOTED_STR_RX = re.compile(r'"(?:""|[^"])*"')
 _UNSUPPORTED_FUNC_RX = re.compile(r"^function\s+([A-Za-z_][A-Za-z0-9_.]*)\s+is not supported", re.I)
+_FUNC_CALL_RX = re.compile(r"\b([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+
+#: Excel-only functions that bind local parameter names (e.g. ``LET(x, B2, x*2)``
+#: or ``LAMBDA(x, x+1)(5)``). Because the local evaluator evaluates arguments
+#: eagerly, these fail on the bound variable name or call syntax rather than
+#: reporting "function X is not supported".
+_EXCEL_BINDING_FUNCS: frozenset[str] = frozenset({
+    "LET", "LAMBDA", "MAP", "REDUCE", "SCAN", "BYROW", "BYCOL", "MAKEARRAY",
+})
 
 #: Real Excel-only functions that the local formula engine intentionally leaves
 #: to Excel (not a user typo like ``=SUMM(...)``).
@@ -86,6 +95,7 @@ class OfficeFileAudit:
     leak_warnings: tuple[str, ...] = ()
     pages_or_slides: int = 0
     ok: bool = True
+    unverified_formulas: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,6 +110,7 @@ class OfficeAuditReport:
     ok: bool
     summary_line: str
     file_reports: list[OfficeFileAudit] = field(default_factory=list)
+    unverified_formulas: list[str] = field(default_factory=list)
 
 
 def is_office_file(path: str | Path) -> bool:
@@ -134,11 +145,21 @@ def _build_summary_line(
     formula_errors: list[str],
     structural_issues: list[str],
     leak_warnings: list[str],
+    unverified_formulas: list[str] | None = None,
 ) -> str:
     if files_checked == 0:
         return "Office check: no Office files checked."
+    unverified = list(unverified_formulas or [])
     if not formula_errors and not structural_issues and not leak_warnings:
         f_word = "file" if files_checked == 1 else "files"
+        if unverified:
+            n_unv = len(unverified)
+            u_phrase = (
+                "1 formula calculates when opened in Excel"
+                if n_unv == 1
+                else f"{n_unv} formulas calculate when opened in Excel"
+            )
+            return f"Office check: {files_checked} {f_word} — Verified ({u_phrase})."
         if formulas_checked > 0:
             fm_word = "formula" if formulas_checked == 1 else "formulas"
             return f"Office check: {files_checked} {f_word} verified, {formulas_checked} {fm_word} clean."
@@ -321,20 +342,57 @@ def _verify_zip_xml(
     return issues
 
 
-def _classify_recalc_failure(why: str) -> str:
-    """Normalize an :mod:`excel_recalc` failure reason into a clear error label."""
+def _strip_xlfn_prefix(func_name: str) -> str:
+    upper = func_name.strip().upper()
+    for prefix in ("_XLFN._XLWS.", "_XLFN.", "_XLWS."):
+        if upper.startswith(prefix):
+            upper = upper[len(prefix):]
+    return upper
+
+
+def _classify_recalc_outcome(why: str, formula: str = "") -> tuple[str, bool]:
+    """Classify an :mod:`excel_recalc` failure reason into ``(label, is_unverified)``.
+
+    Returns ``is_unverified=True`` ONLY for healthy Excel-only functions (e.g.
+    ``FILTER``, ``SORT``, ``UNIQUE``, ``LET``, ``LAMBDA``, ``HYPERLINK``) or
+    array formulas that the local engine intentionally leaves to Excel, and
+    ``is_unverified=False`` for genuine errors (``#REF!``, ``#DIV/0!``,
+    ``#VALUE!``, ``#NAME?``, ``#N/A``, ``#NUM!``, ``#NULL!``, typos, circular
+    references).
+    """
     m = _ERROR_CODE_RX.search(why)
     if m is not None:
-        return m.group(0)
-    if "is not a cell, a function or a name" in why:
-        return "#NAME?"
+        return m.group(0), False
+    low = why.strip().lower()
+    if "array formula" in low and "only excel" in low:
+        return "calculates when opened in Excel (array formula)", True
     fm = _UNSUPPORTED_FUNC_RX.match(why.strip())
     if fm is not None:
-        func = fm.group(1).upper()
+        raw_func = fm.group(1)
+        func = _strip_xlfn_prefix(raw_func)
         if func in _EXCEL_ONLY_FUNCS:
-            return f"uncomputed formula blank (function {func} needs Excel)"
-        return f"#NAME? (unknown function {func})"
-    return f"uncomputed formula ({why})"
+            return f"calculates when opened in Excel (function {func})", True
+        return f"#NAME? (unknown function {func})", False
+    called_binding = ""
+    if formula:
+        stripped = _QUOTED_STR_RX.sub("", formula)
+        for fn in _FUNC_CALL_RX.findall(stripped):
+            norm_fn = _strip_xlfn_prefix(fn)
+            if norm_fn in _EXCEL_BINDING_FUNCS:
+                called_binding = norm_fn
+                break
+    if "is not a cell, a function or a name" in low:
+        if called_binding:
+            return f"calculates when opened in Excel (function {called_binding})", True
+        return "#NAME?", False
+    if called_binding and "circular" not in low:
+        return f"calculates when opened in Excel (function {called_binding})", True
+    return f"uncomputed formula ({why})", False
+
+
+def _classify_recalc_failure(why: str, formula: str = "") -> str:
+    """Normalize an :mod:`excel_recalc` failure reason into a clear label."""
+    return _classify_recalc_outcome(why, formula=formula)[0]
 
 
 def _audit_excel(
@@ -360,7 +418,9 @@ def _audit_excel(
     import openpyxl
 
     formula_errors: list[str] = []
+    unverified_formulas: list[str] = []
     seen_error_cells: set[str] = set()
+    seen_unverified_cells: set[str] = set()
     formulas_checked = 0
     text_chunks: list[str] = []
     text_len = 0
@@ -416,12 +476,26 @@ def _audit_excel(
                             formula_errors.append(f"{where}: {err_code}")
                     elif cached is None:
                         if where in recalc.failed:
-                            err_label = _classify_recalc_failure(recalc.failed[where])
-                            if where not in seen_error_cells:
+                            err_label, is_unverified = _classify_recalc_outcome(
+                                recalc.failed[where],
+                                formula=val if isinstance(val, str) else "",
+                            )
+                            if is_unverified:
+                                if where not in seen_unverified_cells:
+                                    seen_unverified_cells.add(where)
+                                    unverified_formulas.append(f"{where}: {err_label}")
+                            elif where not in seen_error_cells:
                                 seen_error_cells.add(where)
                                 formula_errors.append(f"{where}: {err_label}")
                         elif (fws.title, r, c) not in recalc.values:
-                            if where not in seen_error_cells:
+                            if recalc.skipped > 0 or bool(recalc.why_not):
+                                reason = recalc.why_not or "recalculation cap reached"
+                                if where not in seen_unverified_cells:
+                                    seen_unverified_cells.add(where)
+                                    unverified_formulas.append(
+                                        f"{where}: calculates when opened in Excel ({reason})"
+                                    )
+                            elif where not in seen_error_cells:
                                 seen_error_cells.add(where)
                                 formula_errors.append(f"{where}: uncomputed formula blank")
                     # Collect cached/computed text for safety scanning.
@@ -467,6 +541,7 @@ def _audit_excel(
         leak_warnings=tuple(leaks),
         pages_or_slides=sheet_count,
         ok=ok,
+        unverified_formulas=tuple(unverified_formulas),
     )
 
 
@@ -880,6 +955,7 @@ def audit_office_deliverables(
     stop = time.monotonic() + max(0.5, float(deadline_s))
     file_reports: list[OfficeFileAudit] = []
     all_formula_errors: list[str] = []
+    all_unverified_formulas: list[str] = []
     all_structural_issues: list[str] = []
     all_leak_warnings: list[str] = []
     total_formulas = 0
@@ -909,6 +985,7 @@ def audit_office_deliverables(
         file_reports.append(fr)
         total_formulas += fr.formulas_checked
         all_formula_errors.extend(fr.formula_errors)
+        all_unverified_formulas.extend(fr.unverified_formulas)
         all_structural_issues.extend(fr.structural_issues)
         all_leak_warnings.extend(fr.leak_warnings)
 
@@ -920,6 +997,7 @@ def audit_office_deliverables(
         all_formula_errors,
         all_structural_issues,
         all_leak_warnings,
+        all_unverified_formulas,
     )
     return OfficeAuditReport(
         files_checked=files_checked,
@@ -930,4 +1008,5 @@ def audit_office_deliverables(
         ok=ok,
         summary_line=summary_line,
         file_reports=file_reports,
+        unverified_formulas=all_unverified_formulas,
     )

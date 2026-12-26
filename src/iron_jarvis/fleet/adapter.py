@@ -160,7 +160,7 @@ class FleetAdapter(OpenAIAdapter):
         base_url = _normalize_ollama_url(node.base_url)
         complete_timeout_s = (
             LOCAL_OFFLOAD_COMPLETE_READ_S
-            if getattr(node, "kind", "") == "strata"
+            if getattr(node, "source", "") != "peer"
             else None
         )
         super().__init__(
@@ -213,7 +213,7 @@ class OllamaFleetAdapter(OllamaAdapter, FleetAdapter):
         reply_facts: Any = None,
         num_ctx: int | None = None,
     ) -> None:
-        from ..providers.reply_budget import ReplyBudget
+        from ..providers.reply_budget import LOCAL_OFFLOAD_COMPLETE_READ_S, ReplyBudget
 
         base_url = _normalize_ollama_url(node.base_url)
         OllamaAdapter.__init__(
@@ -225,6 +225,8 @@ class OllamaFleetAdapter(OllamaAdapter, FleetAdapter):
             reply_budget=ReplyBudget(f"fleet-{node.id}", base_url or "", facts=reply_facts),
             num_ctx=num_ctx,
         )
+        if getattr(node, "source", "") != "peer":
+            self._complete_timeout_s = float(LOCAL_OFFLOAD_COMPLETE_READ_S)
         self.node = node
         self._caps = caps
         self._id_slot = None

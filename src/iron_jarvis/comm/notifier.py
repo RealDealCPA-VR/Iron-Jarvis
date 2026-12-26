@@ -1943,10 +1943,66 @@ def _deliver_walkaway_sync(
 #: stand-in ("mock"), the process log ("console"), and "This PC" ("desktop").
 _NOT_A_WALKAWAY_CHANNEL = frozenset({"mock", "console", "desktop"})
 
+#: Fixed zero-content ping sent for ``Local only`` completions ONLY when the
+#: user explicitly opts in via ``walkaway_local_ping = True``. Carries zero
+#: title, body, filenames, or thread identifiers.
+LOCAL_ONLY_WALKAWAY_PING = "Finished your local task — open Iron Jarvis on your PC"
 
-def _walkaway_targets(notifier: Notifier) -> list[str]:
+
+def _walkaway_notices_enabled(config: Any) -> bool:
+    """True unless the user explicitly turned walk-away notices off."""
+    if config is None:
+        return True
+    if getattr(config, "walkaway_notices", True) is False:
+        return False
+    comm_cfg = getattr(config, "comm", None)
+    if isinstance(comm_cfg, dict) and comm_cfg.get("walkaway_notices") is False:
+        return False
+    return True
+
+
+def _walkaway_local_ping_enabled(config: Any) -> bool:
+    """True only when the user explicitly opted into zero-content Local-only pings."""
+    if config is None:
+        return False
+    if getattr(config, "walkaway_local_ping", False) is True:
+        return True
+    comm_cfg = getattr(config, "comm", None)
+    if isinstance(comm_cfg, dict) and comm_cfg.get("walkaway_local_ping") is True:
+        return True
+    return False
+
+
+def _destination_accepts_walkaway(ch: Any, kind: str = "") -> bool:
+    """Honor per-destination ``events`` filters when configured.
+
+    Backward-compatible default: when ``events`` is empty or unspecified on a
+    destination, walk-away notices are allowed. When ``events`` is explicitly
+    configured, deliver only if ``"walkaway"`` (or ``kind`` / ``walkaway.<kind>``)
+    is listed.
+    """
+    cfg = getattr(ch, "config", None) or {}
+    events = cfg.get("events") if isinstance(cfg, dict) else None
+    if not events:
+        return True
+    if isinstance(events, str):
+        allowed = {events.strip().lower()}
+    else:
+        allowed = {str(e).strip().lower() for e in events if str(e or "").strip()}
+    if not allowed:
+        return True
+    if "walkaway" in allowed:
+        return True
+    k = str(kind or "").strip().lower()
+    if k and (k in allowed or f"walkaway.{k}" in allowed):
+        return True
+    return False
+
+
+def _walkaway_targets(notifier: Notifier, *, kind: str = "") -> list[str]:
     """External / phone destinations registered on *notifier*, excluding the
-    in-app stand-in, console log, and desktop-only channels."""
+    in-app stand-in, console log, and desktop-only channels, and honoring each
+    destination's ``events`` filter."""
     out: list[str] = []
     for name in notifier.without_desktop(notifier.channels()):
         if str(name or "").strip().lower() in _NOT_A_WALKAWAY_CHANNEL:
@@ -1956,6 +2012,8 @@ def _walkaway_targets(notifier: Notifier) -> list[str]:
             continue
         service = str(getattr(ch, "name", "") or "").strip().lower()
         if service in _NOT_A_WALKAWAY_CHANNEL:
+            continue
+        if not _destination_accepts_walkaway(ch, kind=kind):
             continue
         out.append(name)
     return out
@@ -2016,12 +2074,19 @@ async def notify_walkaway_event(
     """Safely send a walk-away notice through ``platform.notifier`` / paired-phone
     channels without ever raising.
 
-    Strictly honors rehearsals (zero outbound sends while a rehearsal is active
-    or for a rehearsed session), ``Local only`` (explicit flag, active egress
-    scope, platform config, or the thread/session's saved setup — failing closed
-    if unreadable), and configured quiet hours: never sends over external cloud
-    channels when ``local_only=True`` or inside quiet hours. Runs channel I/O
-    off the event loop via :func:`asyncio.to_thread`.
+    Strictly honors:
+    - rehearsals (zero outbound sends while a rehearsal is active or for a rehearsed session),
+    - the global ``walkaway_notices`` off switch,
+    - ``Local only`` (explicit flag, active egress scope, platform config, or saved thread/session
+      setup — failing closed if unreadable; silent by default, or sends ONLY the fixed zero-content
+      :data:`LOCAL_ONLY_WALKAWAY_PING` with no title/body/thread link when ``walkaway_local_ping``
+      is explicitly enabled),
+    - configured ``quiet_hours_enabled`` / ``quiet_hours_start`` / ``quiet_hours_end`` (or
+      ``comm["quiet_hours"]``),
+    - per-destination ``events`` filters (matching ``"walkaway"`` when configured, defaulting
+      backward-compatibly when ``events`` is empty/unspecified).
+
+    Runs channel I/O off the event loop via :func:`asyncio.to_thread`.
     """
     import asyncio
 
@@ -2041,38 +2106,51 @@ async def notify_walkaway_event(
             if await asyncio.to_thread(_session_is_rehearsal, engine, tid):
                 return False
 
-        # 1. Local only gate (FAIL CLOSED): zero external channel sends.
-        from ..providers import egress
-
-        scope = egress.current_scope()
-        if local_only is True or scope.on or scope.unread or getattr(cfg, "local_only", False) is True:
+        # 1. Global walk-away off switch.
+        if not _walkaway_notices_enabled(cfg):
             return False
-        if tid and engine is not None:
-            if await asyncio.to_thread(_thread_or_session_local_only, engine, tid):
-                return False
 
         # 2. Quiet hours gate.
         if _in_quiet_hours(cfg, now=now):
             return False
 
-        # 3. Notifier & configured external/phone targets (never desktop/mock/console).
+        # 3. Local only gate (FAIL CLOSED): silent by default; opt-in zero-content ping only.
+        from ..providers import egress
+
+        scope = egress.current_scope()
+        is_local = (
+            local_only is True
+            or scope.on
+            or scope.unread
+            or getattr(cfg, "local_only", False) is True
+        )
+        if not is_local and tid and engine is not None:
+            is_local = await asyncio.to_thread(_thread_or_session_local_only, engine, tid)
+
+        if is_local:
+            if not _walkaway_local_ping_enabled(cfg):
+                return False
+            message = LOCAL_ONLY_WALKAWAY_PING
+            send_thread_id = ""
+        else:
+            message = _walkaway_message(title, body)
+            send_thread_id = tid
+
+        # 4. Notifier & configured external/phone targets (never desktop/mock/console).
         notifier = getattr(platform, "notifier", None)
         if notifier is None:
             return False
-        targets = _walkaway_targets(notifier)
-        if not targets:
+        targets = _walkaway_targets(notifier, kind=kind)
+        if not targets or not message:
             return False
 
-        # 4. Mask secrets and send off the event loop.
-        message = _walkaway_message(title, body)
-        if not message:
-            return False
+        # 5. Send off the event loop.
         return await asyncio.to_thread(
             _deliver_walkaway_sync,
             notifier,
             message,
             targets,
-            thread_id=tid,
+            thread_id=send_thread_id,
         )
     except Exception:  # noqa: BLE001 — walk-away notices must never break callers
         log.warning("notify_walkaway_event failed for kind=%s", str(kind or ""), exc_info=True)

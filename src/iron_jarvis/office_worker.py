@@ -242,6 +242,28 @@ BUSY_WORDS = (
 )
 
 
+def _rot_miss_hint(program: str) -> str:
+    return (
+        f"{program} is running on this PC, but Iron Jarvis could not attach to it. "
+        f"Close any open modal dialog box in {program}, and check that {program} "
+        "and Iron Jarvis run at the same Windows privilege level (neither started "
+        "as Administrator while the other is not), then try again."
+    )
+
+
+def _office_process_running(app_key: str) -> bool:
+    """True when the Windows process for *app_key* (``word``/``powerpoint``/``excel``)
+    is detected even though COM ROT missed it. Never raises."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from .excel_worker import _running_office_processes  # noqa: PLC0415
+
+        return bool(_running_office_processes().get(app_key))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _com():
     import pythoncom  # noqa: PLC0415
     import win32com.client as wc  # noqa: PLC0415
@@ -396,6 +418,8 @@ def _find_doc(docs: "list[tuple[Any, Any]]", ref: Any, protected: "list[str]", *
     if not docs:
         if protected:
             raise Refusal(f"The only {thing} open in {program} is in Protected View. Press Enable Editing in {program} first.", "protected_view")
+        if _office_process_running(program.lower()):
+            raise Refusal(_rot_miss_hint(program), none_code)
         raise Refusal(f"No {thing} is open in {program} on this PC. Open it in {program} first.", none_code)
     if not want:
         return docs[0]
@@ -428,6 +452,8 @@ def _looked_doc(docs: "list[tuple[Any, Any]]", looked: dict, protected: "list[st
     if not docs:
         if protected:
             raise Refusal(f"The only {thing} open in {program} is in Protected View. Press Enable Editing in {program} first.", "protected_view")
+        if _office_process_running(program.lower()):
+            raise Refusal(_rot_miss_hint(program), none_code)
         raise Refusal(f"No {thing} is open in {program} on this PC. Open it in {program} first.", none_code)
     if path:
         hits = [(a, d) for a, d in docs if _same_path(str(d.FullName), path)]
@@ -573,7 +599,11 @@ def _cells(table: Any) -> "list[dict]":
 def op_look(req: dict) -> dict:
     docs, protected, running = _docs()
     if not docs:
-        return {"ok": True, "word_open": running, "documents": [], "protected_view": protected}
+        out_empty: dict[str, Any] = {"ok": True, "word_open": running, "documents": [], "protected_view": protected}
+        if not running and _office_process_running("word"):
+            out_empty["process_running"] = True
+            out_empty["hint"] = _rot_miss_hint("Word")
+        return out_empty
     app, doc = _find_doc(docs, req.get("document"), protected)
     front_key = os.path.normcase(str(docs[0][1].FullName))
     out: dict[str, Any] = {"ok": True, "word_open": True, "protected_view": protected}
@@ -612,7 +642,11 @@ def _excel_now() -> dict:
 def _word_now() -> dict:
     docs, protected, running = _docs()
     if not docs:
-        return {"ok": True, "open": False, "running": running, "protected_view": protected}
+        out_empty: dict[str, Any] = {"ok": True, "open": False, "running": running, "protected_view": protected}
+        if not running and _office_process_running("word"):
+            out_empty["process_running"] = True
+            out_empty["hint"] = _rot_miss_hint("Word")
+        return out_empty
     _app, doc = docs[0]
     out: dict[str, Any] = {"ok": True, "open": True, "document": str(doc.Name), "path": str(doc.FullName),
                            "others": len(docs) - 1, "protected_view": protected}
@@ -634,6 +668,8 @@ def _powerpoint_now() -> dict:
     # objects when ``GetActiveObject`` does not answer.
     app = _active("PowerPoint.Application") or _rot_powerpoint()
     if app is None:
+        if _office_process_running("powerpoint"):
+            return {"ok": True, "open": False, "process_running": True, "hint": _rot_miss_hint("PowerPoint")}
         return {"ok": True, "open": False}
     try:
         count = int(app.Presentations.Count)
@@ -2274,7 +2310,16 @@ def _selection_in(app: Any, pres: Any) -> dict:
 def op_slides_look(req: dict) -> dict:
     app, decks, protected = _ppt()
     if not decks:
-        return {"ok": True, "powerpoint_open": app is not None, "presentations": [], "protected_view": protected}
+        out_empty: dict[str, Any] = {
+            "ok": True,
+            "powerpoint_open": app is not None,
+            "presentations": [],
+            "protected_view": protected,
+        }
+        if app is None and _office_process_running("powerpoint"):
+            out_empty["process_running"] = True
+            out_empty["hint"] = _rot_miss_hint("PowerPoint")
+        return out_empty
     _app, pres = _find_doc([(app, p) for p in decks], req.get("presentation"), protected, stem=deck_stem, **_PPT_FIND)
     front_key = os.path.normcase(str(decks[0].FullName))
     out: dict[str, Any] = {"ok": True, "powerpoint_open": True, "protected_view": protected}
@@ -2781,8 +2826,16 @@ def op_slides_restore(req: dict) -> dict:
 
 PPT_HANDLERS = {"look": op_slides_look, "plan": op_slides_plan, "apply": op_slides_apply, "restore": op_slides_restore}
 APPS = {"word": ("Word", HANDLERS, BUSY_WORDS), "powerpoint": ("PowerPoint", PPT_HANDLERS, PPT_BUSY_WORDS)}
-NOT_WINDOWS_WORDS = {"word": "Working in an open Word document needs Word on Windows.",
-                     "powerpoint": "Working in a deck open in PowerPoint needs PowerPoint on Windows."}
+NOT_WINDOWS_WORDS = {
+    "word": (
+        "Working in an open Word document needs Word on Windows. "
+        "Use docx_edit (or write_document) to edit the saved .docx file instead."
+    ),
+    "powerpoint": (
+        "Working in a deck open in PowerPoint needs PowerPoint on Windows. "
+        "Use pptx_edit (or write_document) to edit the saved .pptx file instead."
+    ),
+}
 
 
 def _app_of(request: dict) -> str:

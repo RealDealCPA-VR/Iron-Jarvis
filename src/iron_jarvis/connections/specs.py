@@ -77,6 +77,11 @@ class ConnectionSpec:
     #: Optional local desktop sync client key (one of :data:`CLOUD_SYNC_PROVIDERS`)
     #: whose synced folders on this PC can be browsed directly by document tools.
     local_sync_provider: str = ""
+    #: False for vault-only preview connectors (``UNWIRED_PROVIDERS``) whose
+    #: credentials can be stored ahead of live checks and callable app tools.
+    tools_wired: bool = True
+    #: Optional pre-connect honesty note shown before a user saves a credential.
+    pre_connect_note: str = ""
 
     @property
     def supports_oauth(self) -> bool:
@@ -340,6 +345,11 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
             "Intuit Developer Portal with a http://localhost redirect, then paste "
             "its client id and secret."
         ),
+        tools_wired=False,
+        pre_connect_note=(
+            "Vault preview only: credentials can be saved now, but live verification "
+            "and chat tools for QuickBooks Online are not wired yet."
+        ),
     ),
     "taxdome": ConnectionSpec(
         provider="taxdome",
@@ -351,6 +361,11 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
             "The key stays encrypted in the Iron Jarvis vault."
         ),
         key_secret_name="taxdome_api_key",
+        tools_wired=False,
+        pre_connect_note=(
+            "Vault preview only: credentials can be saved now, but live verification "
+            "and chat tools for TaxDome are not wired yet."
+        ),
     ),
     "karbon": ConnectionSpec(
         provider="karbon",
@@ -362,6 +377,11 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
             "The key stays encrypted in the Iron Jarvis vault."
         ),
         key_secret_name="karbon_api_key",
+        tools_wired=False,
+        pre_connect_note=(
+            "Vault preview only: credentials can be saved now, but live verification "
+            "and chat tools for Karbon are not wired yet."
+        ),
     ),
     "sharefile": ConnectionSpec(
         provider="sharefile",
@@ -373,6 +393,11 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
         oauth_help=(
             "Connect Progress ShareFile using an OAuth 2.0 client registered in your "
             "ShareFile API portal (api.sharefile.com), then paste its client id and secret."
+        ),
+        tools_wired=False,
+        pre_connect_note=(
+            "Vault preview only: credentials can be saved now, but live verification "
+            "and chat tools for ShareFile are not wired yet."
         ),
     ),
     "docusign": ConnectionSpec(
@@ -387,6 +412,11 @@ BUILTIN_SPECS: dict[str, ConnectionSpec] = {
             "Connect DocuSign using an OAuth 2.0 app created in DocuSign Apps and Keys "
             "with a http://localhost redirect, then paste its integration key (client id) "
             "and secret."
+        ),
+        tools_wired=False,
+        pre_connect_note=(
+            "Vault preview only: credentials can be saved now, but live verification "
+            "and chat tools for DocuSign are not wired yet."
         ),
     ),
 }

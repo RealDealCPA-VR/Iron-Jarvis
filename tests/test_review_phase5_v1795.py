@@ -1279,24 +1279,28 @@ class TestStrataTimeoutAndEngineTimings:
         strata_adapter = adapter_for(strata_node)
         vllm_adapter = adapter_for(vllm_node)
         omlx_adapter = adapter_for(omlx_node)
+        hosted_adapter = OpenAIAdapter(model="gpt-4o-mini", api_key="k")
         assert isinstance(strata_adapter, FleetAdapter)
         assert strata_adapter._complete_timeout_s == LOCAL_OFFLOAD_COMPLETE_READ_S
-        assert vllm_adapter._complete_timeout_s is None
-        assert omlx_adapter._complete_timeout_s is None
-        assert vllm_adapter._complete_kw() == {}
-        assert omlx_adapter._complete_kw() == {}
+        assert vllm_adapter._complete_timeout_s == LOCAL_OFFLOAD_COMPLETE_READ_S
+        assert omlx_adapter._complete_timeout_s == LOCAL_OFFLOAD_COMPLETE_READ_S
+        assert hosted_adapter._complete_timeout_s is None
+        assert hosted_adapter._complete_kw() == {}
 
-        async with make_client() as c1, make_client() as c2, make_client() as c3:
+        async with make_client() as c1, make_client() as c2, make_client() as c3, make_client() as c4:
             strata_adapter._http = c1
             vllm_adapter._http = c2
             omlx_adapter._http = c3
+            hosted_adapter._http = c4
             await strata_adapter.complete(system="", messages=_MSG, tools=[])
             await vllm_adapter.complete(system="", messages=_MSG, tools=[])
             await omlx_adapter.complete(system="", messages=_MSG, tools=[])
+            await hosted_adapter.complete(system="", messages=_MSG, tools=[])
 
         assert seen[0][1] == {"connect": 60.0, "read": 180.0, "write": 60.0, "pool": 60.0}
-        assert seen[1][1] == {"connect": 60.0, "read": 60.0, "write": 60.0, "pool": 60.0}
-        assert seen[2][1] == {"connect": 60.0, "read": 60.0, "write": 60.0, "pool": 60.0}
+        assert seen[1][1] == {"connect": 60.0, "read": 180.0, "write": 60.0, "pool": 60.0}
+        assert seen[2][1] == {"connect": 60.0, "read": 180.0, "write": 60.0, "pool": 60.0}
+        assert seen[3][1] == {"connect": 60.0, "read": 60.0, "write": 60.0, "pool": 60.0}
 
         # NIT #3: non-finite complete_timeout_s (inf / nan) rejected to None
         assert OpenAIAdapter(model="m", complete_timeout_s=float("inf"))._complete_timeout_s is None

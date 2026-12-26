@@ -949,16 +949,36 @@ class OpenAIAdapter(LLMAdapter):
             return True
         return False
 
+    def _effective_complete_timeout_s(self) -> float | None:
+        """Resolved non-streaming read timeout when widened for local model
+        servers, or ``None`` for hosted/cloud endpoints and cloud-routed aliases
+        (which keep 60.0 s)."""
+        if self._complete_timeout_s is None or self._endpoint == _ENDPOINT:
+            return None
+        try:
+            from ...fleet.library import is_cloud_name
+
+            if is_cloud_name(self.model):
+                return None
+            if self._reply_budget is not None and bool(
+                (self._reply_budget.facts(self.model) or {}).get("cloud")
+            ):
+                return None
+        except Exception:  # noqa: BLE001 — unknown facts never break completion
+            pass
+        return float(self._complete_timeout_s)
+
     def _complete_kw(self) -> dict[str, Any]:
         """Extra keywords for non-streaming ``client.post(...)`` when the
-        adapter opts into a wider read timeout (e.g. Strata MoE offloading).
-        Empty ``{}`` by default so hosted/standard adapters stay at 60.0 s and
+        adapter opts into a wider read timeout (e.g. cold-loaded local fleet /
+        Ollama / custom models). Empty ``{}`` by default so hosted adapters and
         mocked HTTP clients without a ``timeout`` parameter stay untouched."""
-        if self._complete_timeout_s is None:
+        eff = self._effective_complete_timeout_s()
+        if eff is None:
             return {}
         import httpx  # lazy: keep import cost off the offline path
 
-        return {"timeout": httpx.Timeout(60.0, read=float(self._complete_timeout_s))}
+        return {"timeout": httpx.Timeout(60.0, read=eff)}
 
     def _stream_kw(self) -> dict[str, Any]:
         """Extra keywords for ``client.stream(...)``: a budgeted (local)
@@ -975,6 +995,13 @@ class OpenAIAdapter(LLMAdapter):
         return {} if timeout is None else {"timeout": timeout}
 
     def _client(self) -> Any:
+        eff = self._effective_complete_timeout_s()
+        if eff is not None:
+            import httpx  # lazy: keep import cost off the offline path
+
+            return self._loop_http_client(
+                timeout=httpx.Timeout(60.0, read=eff), follow_redirects=False
+            )
         return self._loop_http_client(timeout=60.0, follow_redirects=False)
 
     def probe_headers(self) -> dict[str, str]:

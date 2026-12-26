@@ -266,9 +266,45 @@ def fill_rows(
 _CELL_XML = re.compile(
     r'<c r="([A-Z]{1,3}[0-9]{1,7})"((?:\s+[A-Za-z:]+="[^"]*")*)>'
     r"(<f(?:\s[^>]*)?>[^<]*</f>|<f(?:\s[^>]*)?/>)"
-    r"(?:<v\s*/>|<v></v>)</c>"
+    r"(?:<v\s*/>|<v></v>)?</c>"
 )
 _BAD_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+#: Matches ``<calcPr ... fullCalcOnLoad="1"|"true" ...>`` (with optional namespace prefix).
+_FULL_CALC_RX = re.compile(
+    r'<(?:\w+:)?calcPr\b[^>]*\bfullCalcOnLoad\s*=\s*["\'](?:1|true)["\']',
+    re.IGNORECASE,
+)
+_CALC_PR_TAG_RX = re.compile(r"<((?:\w+:)?calcPr)\b([^>]*?)(/?)>")
+_FULL_CALC_ATTR_RX = re.compile(r'\bfullCalcOnLoad\s*=\s*["\'][^"\']*["\']', re.IGNORECASE)
+_CLOSE_WORKBOOK_RX = re.compile(r"</(?:\w+:)?workbook\s*>")
+
+
+def _inject_full_calc_on_load(workbook_xml: str) -> str:
+    """Ensure *workbook_xml* carries ``fullCalcOnLoad="1"`` on ``<calcPr>``.
+
+    Used only when :func:`store_results` is invoked with ``force_recalc=True``
+    by Iron Jarvis's own writers (which already re-saved the workbook through
+    openpyxl and stripped Excel's cached ``<v>`` elements).
+    """
+    if _FULL_CALC_RX.search(workbook_xml) is not None:
+        return workbook_xml
+
+    def _patch_calc_pr(m: "re.Match[str]") -> str:
+        tag, attrs, self_close = m.group(1), m.group(2), m.group(3)
+        if _FULL_CALC_ATTR_RX.search(attrs):
+            patched = _FULL_CALC_ATTR_RX.sub('fullCalcOnLoad="1"', attrs, count=1)
+        else:
+            patched = f'{attrs} fullCalcOnLoad="1"'
+        return f"<{tag}{patched}{self_close}>"
+
+    updated, count = _CALC_PR_TAG_RX.subn(_patch_calc_pr, workbook_xml, count=1)
+    if count:
+        return updated
+    return _CLOSE_WORKBOOK_RX.sub(
+        lambda m: f'<calcPr fullCalcOnLoad="1"/>{m.group(0)}',
+        workbook_xml,
+        count=1,
+    )
 
 
 def _xml_text(text: str) -> str:
@@ -312,10 +348,17 @@ def _sheet_parts(z: zipfile.ZipFile) -> dict[str, str]:
     return out
 
 
-def store_results(path: "str | Path") -> Recalc:
+def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
     """Work out every unsaved formula of *path* and write each result into the
     file beside its formula. The file is replaced only after the new copy was
-    read back and every stored value checked; on any doubt it is left as it was."""
+    read back and every stored value checked; on any doubt it is left as it was.
+
+    By default (``force_recalc=False``), refuses to touch a workbook whose
+    ``xl/workbook.xml`` does not already carry ``fullCalcOnLoad="1"`` or
+    ``"true"`` so Excel's own cached numbers are never masked. When called by
+    Iron Jarvis's own edit/sandbox writers (``force_recalc=True``), injects
+    ``fullCalcOnLoad="1"`` onto ``<calcPr>`` so Excel recalculates on open and
+    every downstream reader sees accurate computed cached values immediately."""
     p = Path(path)
     res = compute_missing(p)
     if not res.raw:
@@ -327,9 +370,16 @@ def store_results(path: "str | Path") -> Recalc:
         by_part: dict[str, dict[str, Any]] = {}
         with zipfile.ZipFile(p) as zin:
             workbook_xml = zin.read("xl/workbook.xml").decode("utf-8", "replace")
-            if 'fullCalcOnLoad="1"' not in workbook_xml:
-                # Excel would trust a stored number here; only its own are safe.
-                return res
+            has_full_calc = _FULL_CALC_RX.search(workbook_xml) is not None
+            updated_wb_xml: bytes | None = None
+            if not has_full_calc:
+                if not force_recalc:
+                    # Excel would trust a stored number here; only its own are safe.
+                    return res
+                patched_xml = _inject_full_calc_on_load(workbook_xml)
+                if _FULL_CALC_RX.search(patched_xml) is None:
+                    return res
+                updated_wb_xml = patched_xml.encode("utf-8")
             parts = _sheet_parts(zin)
             for (title, r, c), value in res.raw.items():
                 part = parts.get(title)
@@ -338,6 +388,9 @@ def store_results(path: "str | Path") -> Recalc:
             stored = 0
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
+                    if item.filename == "xl/workbook.xml" and updated_wb_xml is not None:
+                        zout.writestr(item, updated_wb_xml)
+                        continue
                     data = zin.read(item.filename)
                     wanted = by_part.get(item.filename)
                     if wanted and item.file_size <= MAX_SHEET_XML_BYTES:
@@ -346,11 +399,18 @@ def store_results(path: "str | Path") -> Recalc:
                         def put(m: "re.Match[str]") -> str:
                             nonlocal count
                             ref, attrs, formula = m.group(1), m.group(2), m.group(3)
-                            if ref not in wanted or re.search(r'\st="', attrs):
+                            if ref not in wanted:
                                 return m.group(0)
                             made = _value_xml(wanted[ref])
                             if made is None:
                                 return m.group(0)
+                            existing_t = re.search(r'\st="([^"]*)"', attrs)
+                            if existing_t is not None:
+                                want_t = "n" if not made[0] else made[0].split('"', 2)[1]
+                                if existing_t.group(1) != want_t:
+                                    return m.group(0)
+                                count += 1
+                                return f'<c r="{ref}"{attrs}>{formula}{made[1]}</c>'
                             count += 1
                             return f'<c r="{ref}"{attrs}{made[0]}>{formula}{made[1]}</c>'
 

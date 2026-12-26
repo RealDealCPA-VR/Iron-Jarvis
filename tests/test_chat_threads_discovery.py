@@ -83,8 +83,9 @@ def test_openrouter_discovery_filters_to_wanted_families(tmp_path, monkeypatch):
 
 
 def test_openrouter_keep_filter_unit():
-    raw = ["openrouter/auto", "z-ai/glm-5.2", "meta/llama-4", "minimax/m3",
-           "deepseek/deepseek-v4-flash", "openai/gpt-5.5"]
+    raw = ["openrouter/auto", "z-ai/glm-5.2", "unlisted-lab/model-x", "minimax/m3",
+           "deepseek/deepseek-v4-flash", "openai/gpt-5.5", "anthropic/claude-sonnet-4-6",
+           "x-ai/grok-code-fast-1"]
     import iron_jarvis.providers.discovery as d
 
     class _R:
@@ -99,8 +100,16 @@ def test_openrouter_keep_filter_unit():
         kept = d._openrouter_models("sk-or-x")
     finally:
         httpx.get = orig
-    assert "meta/llama-4" not in kept and "openai/gpt-5.5" not in kept
-    assert "z-ai/glm-5.2" in kept and "deepseek/deepseek-v4-flash" in kept
+    assert "unlisted-lab/model-x" not in kept
+    assert {
+        "openrouter/auto",
+        "z-ai/glm-5.2",
+        "minimax/m3",
+        "deepseek/deepseek-v4-flash",
+        "openai/gpt-5.5",
+        "anthropic/claude-sonnet-4-6",
+        "x-ai/grok-code-fast-1",
+    } <= set(kept)
 
 
 def test_chat_turn_posts_usage(tmp_path):
