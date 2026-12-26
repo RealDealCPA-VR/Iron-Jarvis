@@ -91,7 +91,7 @@ function errText(e: unknown): string {
 function sourceBadgeLabel(source: SwarmSnapshot["source"]): string {
   if (source === "antigravity") return "Antigravity";
   if (source === "team") return "Team";
-  if (source === "native") return "Native";
+  if (source === "native") return "Jarvis";
   return "";
 }
 
@@ -2008,7 +2008,7 @@ export function SwarmPane({
                 </div>
 
                 {frame.threads.length === 0 ? (
-                  <p className="text-[12px] text-zinc-500">No threads defined yet.</p>
+                  <p className="text-[12px] text-zinc-500">No workstreams yet.</p>
                 ) : (
                   <div data-testid="swarm-thread-list" className="space-y-2">
                     {frame.threads.map((t) => {

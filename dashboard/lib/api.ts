@@ -209,6 +209,18 @@ export function phoneSignedOut(
   return true;
 }
 
+/** Plain-English fallback when the paired-phone door refuses a PC-only route
+ *  (`code === "phone_refused"`). */
+export const PHONE_REFUSED_WORDS = "Open this on your PC.";
+
+/** True when a response or thrown ApiError carries `code === "phone_refused"`. */
+export function isPhoneRefused(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const body = (err as { body?: unknown }).body;
+  const code = (body as { code?: unknown } | null | undefined)?.code;
+  return code === "phone_refused";
+}
+
 // Coalesce identical concurrent plain GETs (e.g. AppSidebar + ChatPage both
 // requesting /projects, /backgrounds, /autonomy, or /settings/device during
 // initial hydration). Entries expire from coalescing after COALESCE_WINDOW_MS
@@ -321,7 +333,13 @@ export async function api<T>(path: string, init?: ApiInit): Promise<T> {
     } catch {
       /* ignore */
     }
-    if (phone) phoneSignedOut(res.status, parsed);
+    if (phone) {
+      phoneSignedOut(res.status, parsed);
+      if ((parsed as { code?: unknown } | null | undefined)?.code === "phone_refused" && !hadDetail) {
+        detail = PHONE_REFUSED_WORDS;
+        hadDetail = true;
+      }
+    }
     const words = pressWords(res.status, detail, hadDetail);
     if (words.technical !== undefined) rememberServerProblem(words.technical);
     throw new ApiError(words.message, res.status, false, parsed, words.technical);

@@ -94,6 +94,34 @@ interface VerifyResult {
   answered?: boolean;
 }
 
+export interface CloudServerPreset {
+  id: "deepseek" | "glm";
+  label: string;
+  name: string;
+  baseUrl: string;
+  protocol: "openai";
+}
+
+/** Hosted OpenAI-compatible cloud API quick-fills (kept strictly separate from
+ *  `LOCAL_SERVER_PRESETS` / "on this PC" chips, and never auto-fetching `/models`
+ *  before the user enters an API key). */
+export const CLOUD_SERVER_PRESETS: readonly CloudServerPreset[] = [
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    protocol: "openai",
+  },
+  {
+    id: "glm",
+    label: "GLM (Zhipu)",
+    name: "GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    protocol: "openai",
+  },
+];
+
 export interface ModelServerSaveFeedback {
   test?: ConnectionTestResult | null;
   warn?: string | null;
@@ -136,6 +164,14 @@ export function ModelServerAddForm({
     setLocalError(null);
     onFeedback?.({ error: null });
     fetchModelsSoon();
+  }
+
+  function pickCloudServer(preset: CloudServerPreset) {
+    setBaseUrl(preset.baseUrl);
+    setProtocol(preset.protocol);
+    setEpName((typed) => (typed.trim() ? typed : preset.name));
+    setLocalError(null);
+    onFeedback?.({ error: null });
   }
 
   async function submit(e: React.FormEvent) {
@@ -230,6 +266,26 @@ export function ModelServerAddForm({
   return (
     <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-2.5" data-testid="model-server-add-form">
       <LocalServerChips onPick={pickLocalServer} />
+      <div
+        role="group"
+        aria-label="Fill in a cloud model server"
+        data-testid="cloud-server-chips"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <span className="text-[11px] text-zinc-500">Cloud model server:</span>
+        {CLOUD_SERVER_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            data-testid={`cloud-server-${p.id}`}
+            onClick={() => pickCloudServer(p)}
+            title={`Fill in ${p.baseUrl} (enter your API key below before fetching models)`}
+            className={CALM_ACTION}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
       <label className="block space-y-1">
         <span className="text-[11px] font-medium text-zinc-400">
           Name <span className="font-normal text-zinc-600">(how it shows in pickers)</span>
@@ -315,6 +371,9 @@ export function ModelServerAddForm({
           data-testid="model-server-add-max-streams"
           className="field font-mono text-xs"
         />
+        <span className="block text-[11px] text-zinc-500">
+          How many Swarm workers or parallel requests this model server handles at once. Leave blank for Auto.
+        </span>
       </label>
       {localError && !onFeedback && <ErrorNote>{localError}</ErrorNote>}
       <div className="flex flex-wrap items-center gap-2">
@@ -361,6 +420,9 @@ export function ModelServerEditForm({
   initialBaseUrl,
   existingKeyName = "",
   initialMaxStreams = null,
+  detectedStreams = null,
+  initialModelStreams = null,
+  modelNames = [],
   onSaved,
   onCancel,
   compact = false,
@@ -370,6 +432,9 @@ export function ModelServerEditForm({
   initialBaseUrl: string;
   existingKeyName?: string;
   initialMaxStreams?: number | null;
+  detectedStreams?: number | null;
+  initialModelStreams?: Record<string, number> | null;
+  modelNames?: string[];
   onSaved: () => Promise<void> | void;
   onCancel: () => void;
   compact?: boolean;
@@ -379,6 +444,15 @@ export function ModelServerEditForm({
   const [baseUrl, setBaseUrl] = useState(initialBaseUrl);
   const [apiKey, setApiKey] = useState("");
   const [maxStreams, setMaxStreams] = useState(initialStreamsText);
+  const [modelStreamsDraft, setModelStreamsDraft] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(initialModelStreams ?? {})) {
+      if (typeof v === "number" && Number.isFinite(v)) out[k] = String(v);
+    }
+    return out;
+  });
+  const [newModelKey, setNewModelKey] = useState("");
+  const [newModelLimit, setNewModelLimit] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -387,10 +461,26 @@ export function ModelServerEditForm({
     setBaseUrl(initialBaseUrl);
     setApiKey("");
     setMaxStreams(initialMaxStreams != null ? String(initialMaxStreams) : "");
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(initialModelStreams ?? {})) {
+      if (typeof v === "number" && Number.isFinite(v)) out[k] = String(v);
+    }
+    setModelStreamsDraft(out);
+    setNewModelKey("");
+    setNewModelLimit("");
     setErr(null);
     // Reset draft/error when switching edited servers, never on background poll ticks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeId]);
+
+  const streamsPlaceholder =
+    detectedStreams != null && detectedStreams > 0
+      ? `Auto (${detectedStreams} detected)`
+      : "Auto";
+
+  const knownModelKeys = Array.from(
+    new Set([...modelNames, ...Object.keys(initialModelStreams ?? {}), ...Object.keys(modelStreamsDraft)]),
+  ).filter(Boolean);
 
   async function save(e?: React.FormEvent) {
     e?.preventDefault();
@@ -415,17 +505,50 @@ export function ModelServerEditForm({
       }
       parsedStreams = parsed.value;
     }
-    if (!labelChanged && !urlChanged && !nextKey && !streamsChanged) {
+
+    // Parse optional per-model stream overrides cleanly.
+    const nextModelStreams: Record<string, number> = {};
+    for (const [mk, rawVal] of Object.entries(modelStreamsDraft)) {
+      const trimmedKey = mk.trim();
+      const trimmedVal = (rawVal ?? "").trim();
+      if (!trimmedKey || !trimmedVal) continue;
+      const parsed = parseOptionalMaxStreams(trimmedVal);
+      if (!parsed.ok || parsed.value == null) {
+        setErr(`${trimmedKey}: ${parsed.ok ? "enter 1–128" : parsed.error}`);
+        return;
+      }
+      nextModelStreams[trimmedKey] = parsed.value;
+    }
+    if (newModelKey.trim() && newModelLimit.trim()) {
+      const parsed = parseOptionalMaxStreams(newModelLimit.trim());
+      if (!parsed.ok || parsed.value == null) {
+        setErr(`${newModelKey.trim()}: ${parsed.ok ? "enter 1–128" : parsed.error}`);
+        return;
+      }
+      nextModelStreams[newModelKey.trim()] = parsed.value;
+    }
+    const normMap = (m: Record<string, number> | null | undefined) =>
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(m ?? {})
+            .filter(([, v]) => typeof v === "number" && Number.isFinite(v))
+            .sort(([a], [b]) => a.localeCompare(b)),
+        ),
+      );
+    const modelStreamsChanged = normMap(nextModelStreams) !== normMap(initialModelStreams);
+
+    if (!labelChanged && !urlChanged && !nextKey && !streamsChanged && !modelStreamsChanged) {
       onCancel();
       return;
     }
     setBusy(true);
     setErr(null);
     try {
-      const body: Record<string, string | number | null> = {};
+      const body: Record<string, string | number | null | Record<string, number>> = {};
       if (labelChanged) body.label = nextLabel;
       if (urlChanged) body.base_url = nextUrl;
       if (streamsChanged) body.max_streams = parsedStreams;
+      if (modelStreamsChanged) body.model_streams = nextModelStreams;
       const secretName = nextKey ? existingKeyName || `endpoint_${nodeId}_key` : "";
       const keyNameChanged = Boolean(secretName) && secretName !== existingKeyName;
       if (secretName) {
@@ -538,15 +661,15 @@ export function ModelServerEditForm({
           }}
           disabled={busy}
           aria-label="Max parallel streams"
-          placeholder="Auto"
-          title="Max parallel streams (1–128, leave blank for Auto)"
+          placeholder={streamsPlaceholder}
+          title="Max parallel streams for Swarm & parallel tasks (1–128, leave blank for Auto)"
           data-testid={`model-server-edit-max-streams-${nodeId}`}
-          className="w-24 rounded-md border border-white/10 bg-ink-950 px-2 py-1 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+          className="w-36 rounded-md border border-white/10 bg-ink-950 px-2 py-1 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
         />
       ) : (
         <label className="block space-y-1">
           <span className="text-[11px] font-medium text-zinc-400">
-            Max parallel streams <span className="font-normal text-zinc-600">(blank = Auto)</span>
+            Max parallel streams <span className="font-normal text-zinc-600">(blank = {streamsPlaceholder})</span>
           </span>
           <input
             type="number"
@@ -561,12 +684,77 @@ export function ModelServerEditForm({
             }}
             disabled={busy}
             aria-label="Max parallel streams"
-            placeholder="Auto"
+            placeholder={streamsPlaceholder}
             data-testid={`model-server-edit-max-streams-${nodeId}`}
             className="field font-mono text-xs"
           />
+          <span className="block text-[11px] text-zinc-500">
+            Controls how many Swarm workers or parallel tasks this server runs at once.
+          </span>
         </label>
       )}
+      <details
+        data-testid={`model-server-model-streams-${nodeId}`}
+        className="w-full basis-full rounded-lg border border-white/[0.06] bg-white/[0.015] px-2.5 py-1.5 text-[11px]"
+      >
+        <summary className="cursor-pointer select-none font-medium text-zinc-400 hover:text-zinc-200">
+          Per-model parallel stream overrides
+        </summary>
+        <div className="mt-2 space-y-1.5">
+          <p className="text-zinc-500">
+            Optional per-model concurrency limits (1–128) used by Swarm and parallel runs. Leave blank to inherit the server default.
+          </p>
+          {knownModelKeys.map((mk) => (
+            <div key={mk} className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 truncate font-mono text-zinc-300" title={mk}>
+                {mk}
+              </span>
+              <input
+                type="number"
+                min={MAX_STREAMS_MIN}
+                max={MAX_STREAMS_MAX}
+                step={1}
+                inputMode="numeric"
+                disabled={busy}
+                value={modelStreamsDraft[mk] ?? ""}
+                onChange={(e) =>
+                  setModelStreamsDraft((prev) => ({ ...prev, [mk]: e.target.value }))
+                }
+                placeholder="Inherit"
+                aria-label={`Parallel streams for ${mk}`}
+                data-testid={`model-server-model-stream-${nodeId}-${mk}`}
+                className="w-24 rounded-md border border-white/10 bg-ink-950 px-2 py-0.5 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+              />
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              disabled={busy}
+              value={newModelKey}
+              onChange={(e) => setNewModelKey(e.target.value)}
+              placeholder="Model id (e.g. qwen3:32b)"
+              aria-label="Add per-model stream override model name"
+              data-testid={`model-server-model-stream-new-name-${nodeId}`}
+              className="min-w-[10rem] flex-1 rounded-md border border-white/10 bg-ink-950 px-2 py-0.5 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+            />
+            <input
+              type="number"
+              min={MAX_STREAMS_MIN}
+              max={MAX_STREAMS_MAX}
+              step={1}
+              inputMode="numeric"
+              disabled={busy}
+              value={newModelLimit}
+              onChange={(e) => setNewModelLimit(e.target.value)}
+              placeholder="1–128"
+              aria-label="Add per-model stream override limit"
+              data-testid={`model-server-model-stream-new-limit-${nodeId}`}
+              className="w-24 rounded-md border border-white/10 bg-ink-950 px-2 py-0.5 font-mono text-xs text-zinc-200 outline-none focus:border-accent/40"
+            />
+          </div>
+        </div>
+      </details>
       <div className="flex items-center gap-1.5">
         <button
           type="submit"

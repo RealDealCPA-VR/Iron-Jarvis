@@ -88,9 +88,20 @@ export function YourClients() {
       ) : data === null ? (
         <p className="py-2 text-sm text-zinc-500">Reading your clients…</p>
       ) : data.clients.length === 0 && data.waiting.length === 0 ? (
-        <p className="py-2 max-w-2xl text-[13px] text-zinc-500" data-testid="your-clients-empty">
-          {MEMORY_EMPTY}
-        </p>
+        <div className="py-2 max-w-2xl space-y-1">
+          <p className="text-[13px] text-zinc-500" data-testid="your-clients-empty">
+            {MEMORY_EMPTY}
+          </p>
+          <p className="text-[12px]">
+            <Link
+              href={CLIENTS_HREF}
+              data-testid="your-clients-add-link"
+              className="text-accent-soft underline-offset-2 hover:underline"
+            >
+              Add a client
+            </Link>
+          </p>
+        </div>
       ) : (
         <>
           {data.waiting.length > 0 && (

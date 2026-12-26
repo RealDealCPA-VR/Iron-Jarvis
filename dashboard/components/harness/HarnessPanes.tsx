@@ -670,6 +670,7 @@ function HarnessPanesImpl({
   diffJump = null,
   liveSwarmSnapshot = null,
   onSelectSwarmWorker,
+  swarmJump = 0,
 }: {
   /** v1.420.0 (C2.11): the Session tab's "Make default" for the account. */
   onMakeDefault?: (account: BuildAccount) => Promise<string | null>;
@@ -681,6 +682,8 @@ function HarnessPanesImpl({
   liveSwarmSnapshot?: SwarmSnapshot | null;
   /** v1.805.0 (Native Swarm): optional callback when a user selects a worker in SwarmPane. */
   onSelectSwarmWorker?: (member: SwarmMember) => void;
+  /** Incremented by the header Swarm pill to switch straight to the Swarm tab. */
+  swarmJump?: number;
   view: BuildSessionView;
   /** v1.420.0 (C2.10): the column is collapsed to a strip. */
   collapsed?: boolean;
@@ -787,6 +790,11 @@ function HarnessPanesImpl({
     },
     [choose, onSelectSwarmWorker],
   );
+  useEffect(() => {
+    if (swarmJump > 0 && showSwarm) {
+      choose("swarm");
+    }
+  }, [swarmJump, showSwarm, choose]);
   const seen = addressesIn(view.messages);
   // v1.406.0 part 4: the next-step box's branch press opens the Changes tab
   // (its Branch view) — the user pressed for it.
@@ -923,6 +931,7 @@ function HarnessPanesImpl({
               setChangesScope("session");
               choose("changes");
             }}
+            onOpenSwarm={showSwarm ? () => choose("swarm") : undefined}
             onOpenPage={(url) => {
               // 29-b: a sealed room's page opens in the session's own Browser
               // pane, never in the user's own browser.

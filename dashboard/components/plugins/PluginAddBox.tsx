@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Lock, Plus, Search, Shield, X } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
+import { FilePickerModal } from "@/components/FilePickerModal";
 import {
   ADD_BOX_BUTTON,
   ADD_BOX_PLACEHOLDER,
@@ -30,30 +31,31 @@ interface PluginAddBoxProps {
   onAdded: () => Promise<void> | void;
   onOpenCatalogApp?: (catalogId: string) => void;
   prefillTarget?: string;
+  /** Incremented by the caller (e.g. Scaffold "Inspect & add") to auto-run inspect. */
+  autoInspectSeq?: number;
 }
 
 /**
  * The one box that reads first, shows one plain-English card, and adds only
  * after your yes (plug-in plan P1c + P1d, docs/PACKS-PLAN-2026-12-19.md).
  */
-export function PluginAddBox({ onAdded, onOpenCatalogApp, prefillTarget }: PluginAddBoxProps) {
+export function PluginAddBox({
+  onAdded,
+  onOpenCatalogApp,
+  prefillTarget,
+  autoInspectSeq = 0,
+}: PluginAddBoxProps) {
   const [target, setTarget] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addedMsg, setAddedMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (prefillTarget && prefillTarget.trim()) {
-      setTarget(prefillTarget.trim());
-    }
-  }, [prefillTarget]);
-
-  async function inspect(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = target.trim();
-    if (!trimmed || busy) return;
+  const runInspect = useCallback(async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
     setBusy(true);
     setError(null);
     setAddedMsg(null);
@@ -66,6 +68,22 @@ export function PluginAddBox({ onAdded, onOpenCatalogApp, prefillTarget }: Plugi
     } finally {
       setBusy(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (prefillTarget && prefillTarget.trim()) {
+      const cleaned = prefillTarget.trim();
+      setTarget(cleaned);
+      if (autoInspectSeq > 0) {
+        void runInspect(cleaned);
+      }
+    }
+  }, [prefillTarget, autoInspectSeq, runInspect]);
+
+  async function inspect(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    await runInspect(target);
   }
 
   async function confirmAdd() {
@@ -115,6 +133,14 @@ export function PluginAddBox({ onAdded, onOpenCatalogApp, prefillTarget }: Plugi
           className="w-full bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
         />
         <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          data-testid="plugin-inspect-choose"
+          className="btn-ghost btn-sm shrink-0"
+        >
+          Choose…
+        </button>
+        <button
           type="submit"
           disabled={busy || !target.trim()}
           data-testid="plugin-inspect-submit"
@@ -123,6 +149,16 @@ export function PluginAddBox({ onAdded, onOpenCatalogApp, prefillTarget }: Plugi
           {busy ? "Reading…" : ADD_BOX_BUTTON}
         </button>
       </form>
+      <FilePickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        onPick={(picked) => {
+          setTarget(picked);
+          setPickerOpen(false);
+        }}
+        pickFolders
+        title="Choose a local folder to inspect"
+      />
 
       {error && (
         <p role="alert" className="text-xs text-rose-400" data-testid="plugin-inspect-error">

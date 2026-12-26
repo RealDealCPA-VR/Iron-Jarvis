@@ -360,6 +360,7 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   "profile.enabled": "memory-profile",
   "profile.voice_card": "memory-profile",
   "profile.voice_source": "memory-profile",
+  "profile.office_style": "memory-profile",
   iron_proxy_enabled: "connections-accounts",
   mcp_auto_approve: "permissions-tools",
   agent_browser_enabled: "connections-browser",

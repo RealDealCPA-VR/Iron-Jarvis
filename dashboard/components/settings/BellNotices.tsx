@@ -98,6 +98,50 @@ export const PHONE_CARD_TITLE = "On your phone";
 export const PC_CARD_TITLE = "On this PC";
 export const BELL_SAVE_FAILED = "Couldn't change the setting. Try again.";
 
+const WALKAWAY_SWITCH: BellSwitch = {
+  key: "walkaway_notices",
+  label: "Tell me on my phone when a Swarm or Office file finishes",
+  hint:
+    "Sends a short summary to your phone destinations when a Swarm run or audited Office file finishes. " +
+    "Respects Local only and quiet hours below.",
+  defaultOn: true,
+  where: "phone",
+};
+
+function readQuietHours(values: Record<string, unknown>): {
+  enabled: boolean;
+  start: string;
+  end: string;
+} {
+  const comm =
+    values.comm && typeof values.comm === "object"
+      ? (values.comm as Record<string, unknown>)
+      : null;
+  const qh =
+    comm?.quiet_hours && typeof comm.quiet_hours === "object"
+      ? (comm.quiet_hours as Record<string, unknown>)
+      : null;
+  const enabled =
+    typeof values.quiet_hours_enabled === "boolean"
+      ? values.quiet_hours_enabled
+      : typeof qh?.enabled === "boolean"
+        ? qh.enabled
+        : false;
+  const start =
+    typeof values.quiet_hours_start === "string" && values.quiet_hours_start.trim()
+      ? values.quiet_hours_start.trim()
+      : typeof qh?.start === "string" && qh.start.trim()
+        ? qh.start.trim()
+        : "22:00";
+  const end =
+    typeof values.quiet_hours_end === "string" && values.quiet_hours_end.trim()
+      ? values.quiet_hours_end.trim()
+      : typeof qh?.end === "string" && qh.end.trim()
+        ? qh.end.trim()
+        : "08:00";
+  return { enabled, start, end };
+}
+
 /** 17-b: where the night review's phone message goes (the daemon's list). */
 export const PHONE_TARGETS_PATH = "/improvements/night/phone";
 
@@ -184,11 +228,18 @@ export function BellNotices() {
   const [busy, setBusy] = useState("");
   // The failed save's line, under the card whose switch it was.
   const [problem, setProblem] = useState<{ where: BellSwitch["where"]; text: string } | null>(null);
+  const [qhStart, setQhStart] = useState("22:00");
+  const [qhEnd, setQhEnd] = useState("08:00");
+  const [qhNote, setQhNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const r = await get<{ values?: Record<string, unknown> }>("/settings/values");
-      setValues(r?.values ?? {});
+      const vals = r?.values ?? {};
+      setValues(vals);
+      const qh = readQuietHours(vals);
+      setQhStart(qh.start);
+      setQhEnd(qh.end);
     } catch {
       setValues(null);
       return;
@@ -234,7 +285,35 @@ export function BellNotices() {
     }
   }
 
+  async function saveQuietHours(nextEnabled: boolean, nextStart = qhStart, nextEnd = qhEnd) {
+    setBusy("quiet_hours");
+    setProblem(null);
+    setQhNote(null);
+    try {
+      await put("/settings/values", {
+        values: {
+          quiet_hours_enabled: nextEnabled,
+          quiet_hours_start: nextStart,
+          quiet_hours_end: nextEnd,
+        },
+      });
+      setValues((v) => ({
+        ...(v ?? {}),
+        quiet_hours_enabled: nextEnabled,
+        quiet_hours_start: nextStart,
+        quiet_hours_end: nextEnd,
+      }));
+      setQhNote(nextEnabled ? `Quiet hours saved (${nextStart}–${nextEnd}).` : "Quiet hours turned off.");
+    } catch {
+      setProblem({ where: "phone", text: BELL_SAVE_FAILED });
+    } finally {
+      setBusy("");
+    }
+  }
+
   if (values === null) return null;
+  const qh = readQuietHours(values);
+  const walkawayOn = switchOn(WALKAWAY_SWITCH, values);
   return (
     <>
       {CARDS.map((card) => (
@@ -282,6 +361,102 @@ export function BellNotices() {
                 </li>
               );
             })}
+            {card.where === "phone" && (
+              <>
+                <li className="flex items-start gap-3">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={walkawayOn}
+                    aria-label={WALKAWAY_SWITCH.label}
+                    data-testid="bell-switch-walkaway_notices"
+                    disabled={busy === WALKAWAY_SWITCH.key}
+                    onClick={() => void press(WALKAWAY_SWITCH, !walkawayOn)}
+                    className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
+                      walkawayOn ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
+                        walkawayOn ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
+                      }`}
+                    />
+                  </button>
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-zinc-200">{WALKAWAY_SWITCH.label}</span>
+                    <span className="block text-[12px] leading-relaxed text-zinc-500">{WALKAWAY_SWITCH.hint}</span>
+                  </span>
+                </li>
+                <li className="border-t border-white/[0.06] pt-3" data-testid="bell-quiet-hours">
+                  <div className="flex items-start gap-3">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={qh.enabled}
+                      aria-label="Quiet hours"
+                      data-testid="bell-switch-quiet_hours_enabled"
+                      disabled={busy === "quiet_hours"}
+                      onClick={() => void saveQuietHours(!qh.enabled, qhStart, qhEnd)}
+                      className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
+                        qh.enabled ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full transition-all ${
+                          qh.enabled ? "left-[0.95rem] bg-accent" : "left-[3px] bg-zinc-400"
+                        }`}
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div>
+                        <span className="block text-[13px] text-zinc-200">Quiet hours</span>
+                        <span className="block text-[12px] leading-relaxed text-zinc-500">
+                          Pause walk-away phone summaries during these local hours.
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className="text-zinc-400">From</span>
+                          <input
+                            type="time"
+                            value={qhStart}
+                            onChange={(e) => setQhStart(e.target.value)}
+                            aria-label="Quiet hours start"
+                            data-testid="bell-quiet-hours-start"
+                            className="field w-28 py-1 text-xs"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1.5">
+                          <span className="text-zinc-400">to</span>
+                          <input
+                            type="time"
+                            value={qhEnd}
+                            onChange={(e) => setQhEnd(e.target.value)}
+                            aria-label="Quiet hours end"
+                            data-testid="bell-quiet-hours-end"
+                            className="field w-28 py-1 text-xs"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          disabled={busy === "quiet_hours"}
+                          onClick={() => void saveQuietHours(qh.enabled, qhStart, qhEnd)}
+                          data-testid="bell-quiet-hours-save"
+                          className="btn-ghost btn-sm"
+                        >
+                          Save hours
+                        </button>
+                      </div>
+                      {qhNote && (
+                        <p role="status" className="text-[11px] text-tone-success">
+                          {qhNote}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              </>
+            )}
           </ul>
           {problem?.where === card.where && (
             <div className="mt-3">

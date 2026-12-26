@@ -296,13 +296,15 @@ function openDisclosure(el: HTMLElement) {
 }
 
 describe("v1.806.0 Plug-ins collapsed disclosures", () => {
-  it("renders both disclosures collapsed by default with zero extra API calls on mount", async () => {
+  it("renders all three disclosures collapsed by default with zero extra API calls on mount", async () => {
     render(<PluginsPage />);
     await screen.findByTestId("plugins-list");
 
     const customDrawer = screen.getByTestId("plugins-custom-tools-drawer") as HTMLDetailsElement;
+    const passDrawer = screen.getByTestId("plugins-passthrough-drawer") as HTMLDetailsElement;
     const keysDrawer = screen.getByTestId("plugins-local-keys-drawer") as HTMLDetailsElement;
     expect(customDrawer.open).toBe(false);
+    expect(passDrawer.open).toBe(false);
     expect(keysDrawer.open).toBe(false);
     expect(H.gets).toEqual(["/plugins"]);
   });
@@ -335,16 +337,14 @@ describe("v1.806.0 Plug-ins collapsed disclosures", () => {
     });
   });
 
-  it("manages local tool keys (create, copy-once, dismiss, revoke) and opt-in Build › Code toggle", async () => {
+  it("manages local tool keys (create, copy-once, dismiss, two-step revoke) and separate Build › Code disclosure", async () => {
     render(<PluginsPage />);
     await screen.findByTestId("plugins-list");
 
-    openDisclosure(screen.getByTestId("plugins-local-keys-drawer"));
-    await screen.findByTestId("plugins-keys-list");
-    expect(screen.getByTestId("plugins-keys-list").textContent).toContain("Existing local client");
-
-    // Opt-in passthrough checkbox starts strictly off!
-    const passToggle = screen.getByTestId("plugins-mcp-passthrough-toggle") as HTMLInputElement;
+    // Opt-in passthrough checkbox lives in its own disclosure (out of Local tool keys) and starts strictly off!
+    openDisclosure(screen.getByTestId("plugins-passthrough-drawer"));
+    const passToggle = (await screen.findByTestId("plugins-mcp-passthrough-toggle")) as HTMLInputElement;
+    await waitFor(() => expect(passToggle.disabled).toBe(false));
     expect(passToggle.checked).toBe(false);
     fireEvent.click(passToggle);
     await waitFor(() => expect(passToggle.checked).toBe(true));
@@ -352,6 +352,10 @@ describe("v1.806.0 Plug-ins collapsed disclosures", () => {
       path: "/settings/values",
       body: { values: { mcp_passthrough_to_harnesses: true } },
     });
+
+    openDisclosure(screen.getByTestId("plugins-local-keys-drawer"));
+    await screen.findByTestId("plugins-keys-list");
+    expect(screen.getByTestId("plugins-keys-list").textContent).toContain("Existing local client");
 
     // Create a new key with selected scopes -> shown ONCE with Copy button!
     fireEvent.change(screen.getByTestId("plugins-key-label-input"), {
@@ -369,7 +373,9 @@ describe("v1.806.0 Plug-ins collapsed disclosures", () => {
     fireEvent.click(screen.getByTestId("plugins-key-dismiss"));
     expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull();
 
-    // Revoke the existing key -> DELETE /mcpserver/tokens/{id}
+    // Revoke the existing key -> ConfirmButton requires two clicks, then DELETE /mcpserver/tokens/{id}
+    fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_existing"));
+    expect(H.dels).not.toContain("/mcpserver/tokens/tok_existing");
     fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_existing"));
     await waitFor(() => expect(H.dels).toContain("/mcpserver/tokens/tok_existing"));
     expect(screen.getByTestId("plugins-keys-list").textContent).not.toContain("Existing local client");
@@ -398,13 +404,14 @@ describe("v1.806.0 Plug-ins collapsed disclosures", () => {
     expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull();
     expect(screen.queryByText("test-placeholder-local-key-once")).toBeNull();
 
-    // 2. Mint a key, then revoke that exact newly minted key while banner is visible -> banner clears!
+    // 2. Mint a key, then revoke that exact newly minted key (two clicks on ConfirmButton) while banner is visible -> banner clears!
     fireEvent.change(screen.getByTestId("plugins-key-label-input"), {
       target: { value: "Revoke While Open Client" },
     });
     fireEvent.submit(screen.getByTestId("plugins-key-create-form"));
     await screen.findByTestId("plugins-key-once-banner");
 
+    fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_new_2"));
     fireEvent.click(screen.getByTestId("plugins-key-revoke-tok_new_2"));
     await waitFor(() => expect(screen.queryByTestId("plugins-key-once-banner")).toBeNull());
     expect(screen.queryByText("test-placeholder-local-key-once")).toBeNull();

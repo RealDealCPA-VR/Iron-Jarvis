@@ -79,6 +79,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Download, KeyRound, Loader2, RefreshCw, TerminalSquare } from "lucide-react";
+import * as apiClient from "@/lib/api";
 import { post, put } from "@/lib/api";
 import { cacheSet, cachedGet } from "@/lib/apiCache";
 import { codeParts, paneHref, signedOutLine, useCliSignIn } from "@/lib/cliSignIn";
@@ -487,23 +488,42 @@ export function ConnectDoors({
      download (lib/starterModel: the Sign in press's door and pane hint). */
   const starter = useStarterModel();
   // 1-click "Download & use local model": when the user asks to download and
-  // immediately switch to Ollama, auto-invoke `press(ollamaCandidate)` the
-  // moment the download settles into "done" (once per download).
+  // immediately switch to Ollama, refresh /health first before invoking
+  // `press(ollamaCandidate)` so the daemon's cached model list sees the newly
+  // downloaded model (avoiding the 5 s /health race).
   const [autoUseStarter, setAutoUseStarter] = useState(false);
+  const [switchingStarter, setSwitchingStarter] = useState(false);
   const autoUsedStarterRef = useRef(false);
-  const autoUseActionRef = useRef<() => void>(() => {});
-  autoUseActionRef.current = () => {
-    void press(ollamaCandidate, (provider, label) => {
-      onEnabled?.(provider);
-      onChosen?.(label);
-    });
+  const autoUseActionRef = useRef<() => Promise<void>>(async () => {});
+  autoUseActionRef.current = async () => {
+    setSwitchingStarter(true);
+    try {
+      after();
+      let getFn: typeof apiClient.get | undefined;
+      try {
+        if (Object.prototype.hasOwnProperty.call(apiClient, "get") && typeof apiClient.get === "function") {
+          getFn = apiClient.get;
+        }
+      } catch {
+        getFn = undefined;
+      }
+      if (getFn) {
+        await getFn("/health").catch(() => null);
+      }
+      await press(ollamaCandidate, (provider, label) => {
+        onEnabled?.(provider);
+        onChosen?.(label);
+      });
+    } finally {
+      setSwitchingStarter(false);
+    }
   };
   useEffect(() => {
     if (!autoUseStarter || autoUsedStarterRef.current) return;
     if (starter.download?.state !== "done") return;
     autoUsedStarterRef.current = true;
     setAutoUseStarter(false);
-    autoUseActionRef.current();
+    void autoUseActionRef.current();
   }, [autoUseStarter, starter.download?.state]);
 
   // --- key door (the pre-v1.197.0 form, unchanged) -------------------------
@@ -1045,7 +1065,14 @@ export function ConnectDoors({
                     testId="starter-model-row"
                   />
                   {starter.download.state === "done" && (
-                    <span className="mt-1 block text-zinc-400">Downloaded. Step 3 is next.</span>
+                    <span
+                      data-testid={autoUseStarter || switchingStarter ? "starter-model-switching" : undefined}
+                      className="mt-1 block text-zinc-400"
+                    >
+                      {autoUseStarter || switchingStarter
+                        ? "Downloaded — switching to Ollama now…"
+                        : "Downloaded. Step 3 is next."}
+                    </span>
                   )}
                 </span>
               )}

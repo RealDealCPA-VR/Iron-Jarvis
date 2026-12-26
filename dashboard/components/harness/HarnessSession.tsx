@@ -33,6 +33,7 @@ import {
   FolderX,
   GitBranch,
   GitFork,
+  Hexagon,
   House,
   Loader2,
   Lock,
@@ -4064,6 +4065,22 @@ export function HarnessSession({
   // opens Changes, uncollapsing the right column if collapsed, and scrolls to
   // the file in ChangesReview).
   const [diffJump, setDiffJump] = useState<{ path: string; n: number } | null>(null);
+  const [swarmJump, setSwarmJump] = useState(0);
+  const openSwarmTab = useCallback(() => {
+    setPanesLayout((prev) => {
+      if (!prev.collapsed) return prev;
+      const next = { ...prev, collapsed: false };
+      writePanesLayout(next);
+      return next;
+    });
+    setSwarmJump((n) => n + 1);
+  }, []);
+  const hasSwarm = Boolean(
+    view?.team?.mode === "swarm" ||
+      view?.setup?.team?.mode === "swarm" ||
+      view?.hasSwarm ||
+      liveSwarmSnapshot?.active,
+  );
   const onViewDiff = useCallback((path: string) => {
     setPanesLayout((prev) => {
       if (!prev.collapsed) return prev;
@@ -4218,6 +4235,7 @@ export function HarnessSession({
       onMention={onPanesMention}
       diffJump={diffJump}
       liveSwarmSnapshot={liveSwarmSnapshot}
+      swarmJump={swarmJump}
     />
   );
 
@@ -4438,6 +4456,18 @@ export function HarnessSession({
             <span data-testid="harness-place" className="max-w-full shrink-0 truncate px-2 text-[12px] text-zinc-500">
               {place}
             </span>
+          ) : null}
+          {hasSwarm ? (
+            <button
+              type="button"
+              data-testid="harness-swarm-pill"
+              onClick={openSwarmTab}
+              title="Open Swarm view"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-accent/25 bg-accent/[0.08] px-2.5 text-[12px] font-medium text-accent-soft transition-colors hover:bg-accent/[0.15] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+            >
+              <Hexagon size={12} aria-hidden />
+              <span>Swarm</span>
+            </button>
           ) : null}
           <div className="relative">
             <button

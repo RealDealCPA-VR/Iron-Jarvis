@@ -1295,13 +1295,14 @@ describe("sessionTeam & TeamControl Standard ↔ Swarm mode", () => {
       );
     };
 
-    // 0 workers -> mode toggle MUST NOT render.
+    // 0 workers -> mode toggle renders disabled with 1-line hint (Cycle 1 P1-1).
     const { rerender } = render(<Harness />);
     const chip = await screen.findByTestId("harness-team");
     fireEvent.click(chip);
     await screen.findByTestId("harness-team-panel");
-    expect(screen.queryByTestId("team-mode-standard")).toBeNull();
-    expect(screen.queryByTestId("team-mode-swarm")).toBeNull();
+    expect(screen.getByTestId("team-mode-standard")).toBeDisabled();
+    expect(screen.getByTestId("team-mode-swarm")).toBeDisabled();
+    expect(screen.getByTestId("harness-team-mode-hint").textContent).toContain("Add a worker to turn on Swarm");
     cleanup();
 
     // >= 1 worker -> mode toggle renders in Standard mode first.

@@ -70,6 +70,12 @@ import { decodeRepeatLine, type ChatRepeatLine } from "./repeatLine";
 import { decodeMemoryUsed, decodeUsedMore, type MemoryUsedItem } from "./memoryUsed";
 import { decodeChecked, type CheckedMark } from "./checked";
 import { decodeDoubleCheck, type DoubleCheckMark } from "./doubleCheck";
+import {
+  decodeOfficeAudit,
+  officeAuditToCheckedMark,
+  type OfficeAuditMark,
+} from "./v1806Client";
+export { decodeOfficeAudit, officeAuditToCheckedMark, type OfficeAuditMark };
 import { stepTarget } from "./workTarget";
 import { capStepDetails, cleanStepDetail, type StepDetail } from "./stepDetail";
 import { onceReasonOf, type OnceReason } from "./onceReason";
@@ -272,6 +278,8 @@ export type SSEEvent =
        *  double-check, or the one started after this reply (lib/doubleCheck).
        *  Only beside `checked`. */
       double_check?: DoubleCheckMark;
+      /** Structured Office deliverable audit (`done_frame.office_audit`). */
+      office_audit?: OfficeAuditMark;
       /** Calm UI redesign S3/S4: "Setting changed" and secure credential
        *  cards. The daemon sends the key on every turn (possibly []). */
       config_cards?: ConfigCard[];
@@ -537,6 +545,8 @@ export interface ChatStreamResult {
   /** 5b: the second model's double-check offer, or the one started (absent
    *  when none). */
   doubleCheck?: DoubleCheckMark;
+  /** Structured Office deliverable audit (`done_frame.office_audit`). */
+  officeAudit?: OfficeAuditMark;
   /** Calm UI redesign S3/S4: the turn's settings cards (absent when none). */
   configCards?: ConfigCard[];
   /** v1.298.0: trust posture of the turn — see the done-frame fields. */
@@ -971,9 +981,12 @@ export function sseEventFrom(
       // whitelisted; a frame without it, or a malformed one, leaves no key.
       {
         const checked = decodeChecked(data.checked);
+        const officeAudit = decodeOfficeAudit(data.office_audit);
+        if (officeAudit) ev.office_audit = officeAudit;
         if (checked) ev.checked = checked;
+        else if (officeAudit) ev.checked = officeAuditToCheckedMark(officeAudit);
         // 5b: only beside a line (whitelisted, lib/doubleCheck).
-        const doubleCheck = checked ? decodeDoubleCheck(data.double_check) : null;
+        const doubleCheck = ev.checked ? decodeDoubleCheck(data.double_check) : null;
         if (doubleCheck) ev.double_check = doubleCheck;
       }
       // Settings cards (redesign S3/S4): whitelisted — a card with no
@@ -2488,6 +2501,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
                 ...(ev.used?.length && ev.used_more ? { usedMore: ev.used_more } : {}),
                 ...(ev.checked ? { checked: ev.checked } : {}),
                 ...(ev.double_check ? { doubleCheck: ev.double_check } : {}),
+                ...(ev.office_audit ? { officeAudit: ev.office_audit } : {}),
                 ...(ev.config_cards?.length ? { configCards: ev.config_cards } : {}),
                 trust: ev.trust,
                 trustReason: ev.trust_reason,

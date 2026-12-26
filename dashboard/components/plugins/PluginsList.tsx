@@ -57,6 +57,8 @@ import {
   X,
 } from "lucide-react";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { Modal } from "@/components/Modal";
+import { FilePickerModal } from "@/components/FilePickerModal";
 import { SourcesDoor } from "@/components/tools/AddPack";
 import { Empty, SkeletonRows } from "@/components/ui";
 import { PackSwitch } from "@/components/tools/PackSwitch";
@@ -118,6 +120,11 @@ export interface PluginRow {
   place: string;
   reach?: string | null;
   reach_hosts?: string[];
+  /** Optional MCP extension runtime status/reason surfaced inline on /plugins (P1-13). */
+  state?: string | null;
+  reason?: string | null;
+  last_error?: string | null;
+  needs_sign_in?: boolean;
 }
 
 export interface InstalledKitRow {
@@ -212,6 +219,9 @@ export function PluginsList() {
   const [exportErr, setExportErr] = useState<string | null>(null);
   const [openCatalogId, setOpenCatalogId] = useState<string | null>(null);
   const [prefillTarget, setPrefillTarget] = useState<string>("");
+  const [autoInspectSeq, setAutoInspectSeq] = useState(0);
+  const [exportPickerOpen, setExportPickerOpen] = useState(false);
+  const [retryingExt, setRetryingExt] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
@@ -504,6 +514,30 @@ export function PluginsList() {
     }
   }
 
+  async function retryExtension(row: PluginRow) {
+    setRetryingExt(row.id);
+    setNote(null);
+    try {
+      await post(`/mcp/servers/${encodeURIComponent(row.id)}/retry`, {});
+      if (await load()) {
+        setNote({ text: `Retried "${row.name}".`, warn: false });
+      }
+    } catch (err) {
+      setNote({ text: err instanceof ApiError ? err.message : `Could not retry "${row.name}".`, warn: true });
+    } finally {
+      setRetryingExt(null);
+    }
+  }
+
+  function toggleCsvChip(current: string, item: string, setter: (v: string) => void) {
+    const parts = current
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const next = parts.includes(item) ? parts.filter((s) => s !== item) : [...parts, item];
+    setter(next.join(", "));
+  }
+
   async function submitExportBundle(e: React.FormEvent) {
     e.preventDefault();
     if (exportBusy) return;
@@ -643,6 +677,7 @@ export function PluginsList() {
         onAdded={() => void load()}
         onOpenCatalogApp={(cid) => setOpenCatalogId(cid)}
         prefillTarget={prefillTarget}
+        autoInspectSeq={autoInspectSeq}
       />
 
       {notices.length > 0 && (
@@ -774,6 +809,58 @@ export function PluginsList() {
                 <div className="text-xs text-zinc-500">
                   {KIND_WORDS[r.kind]} · {originWords(r.origin)}
                 </div>
+                {r.kind === "extension" && (() => {
+                  const st = (r.state || "").trim().toLowerCase();
+                  const reasonText = (r.reason || r.last_error || "").trim();
+                  const needsAuth =
+                    r.needs_sign_in === true || st === "needs_auth" || st === "needs_sign_in" || st === "auth";
+                  const hasIssue =
+                    needsAuth ||
+                    st === "failed" ||
+                    st === "failing" ||
+                    st === "error" ||
+                    st === "degraded" ||
+                    st === "offline" ||
+                    st === "disconnected" ||
+                    Boolean(reasonText);
+                  if (!hasIssue) return null;
+                  const stateLabel = needsAuth
+                    ? "Needs sign-in"
+                    : st === "failed" || st === "failing" || st === "error"
+                      ? "Not connected"
+                      : st === "degraded"
+                        ? "Degraded"
+                        : st
+                          ? st.replace(/_/g, " ")
+                          : "Attention";
+                  return (
+                    <div
+                      data-testid={`plugin-ext-status-${r.id}`}
+                      className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-tone-warn"
+                    >
+                      <span className="font-medium">{stateLabel}</span>
+                      {reasonText && <span className="text-zinc-400">· {reasonText}</span>}
+                      <button
+                        type="button"
+                        disabled={retryingExt === r.id}
+                        onClick={() => void retryExtension(r)}
+                        data-testid={`plugin-ext-retry-${r.id}`}
+                        className="text-accent-soft underline-offset-2 hover:underline disabled:opacity-50"
+                      >
+                        {retryingExt === r.id ? "Retrying…" : "Retry"}
+                      </button>
+                      {needsAuth && (
+                        <Link
+                          href={`/tools?server=${encodeURIComponent(r.id)}`}
+                          data-testid={`plugin-ext-signin-${r.id}`}
+                          className="text-accent-soft underline-offset-2 hover:underline"
+                        >
+                          Sign in
+                        </Link>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex shrink-0 items-center gap-3">
                 {r.switch && (r.kind === "extension" || r.kind === "web_service") && (
@@ -1020,22 +1107,25 @@ export function PluginsList() {
           </div>
         )}
       </details>
-      <PluginsExtras />
+      <PluginsExtras
+        onInspectTarget={(folder) => {
+          setPrefillTarget(folder);
+          setAutoInspectSeq((n) => n + 1);
+          if (typeof window !== "undefined") window.scrollTo?.({ top: 0, behavior: "smooth" });
+        }}
+      />
       {openScreen && (
         <PluginScreenFrame screen={openScreen} onClose={() => setOpenScreen(null)} />
       )}
       {reachModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="plugin-reach-title"
-          data-testid="plugin-reach-dialog"
-          onClick={(ev) => {
-            if (ev.target === ev.currentTarget && !reachBusy) setReachModal(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        <Modal
+          label={`Reach for ${reachModal.name}`}
+          onClose={() => !reachBusy && setReachModal(null)}
+          busy={reachBusy}
+          testId="plugin-reach-dialog"
+          className="w-full max-w-md"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
+          <div className="space-y-4 overflow-y-auto p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 id="plugin-reach-title" className="text-sm font-semibold text-zinc-100">
@@ -1070,7 +1160,7 @@ export function PluginsList() {
                     )
                   }
                   data-testid="plugin-reach-modal-level"
-                  className="w-full rounded-lg border border-white/[0.12] bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-accent/60 focus:outline-none"
+                  className="w-full rounded-lg border border-white/[0.12] bg-ink-900 px-3 py-2 text-sm text-zinc-100 focus:border-accent/60 focus:outline-none"
                 >
                   <option value="sealed">{REACH_LABELS.sealed}</option>
                   <option value="may_reach">{REACH_LABELS.may_reach}</option>
@@ -1096,12 +1186,12 @@ export function PluginsList() {
                 </label>
               )}
               {reachModal.level === "this_pc" && (
-                <p className="rounded-lg border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                <p className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn">
                   This PC means the plug-in is not shut in and may interact with programs on this computer.
                 </p>
               )}
               {reachErr && (
-                <p role="alert" className="text-xs text-rose-400" data-testid="plugin-reach-error">
+                <p role="alert" className="text-xs text-tone-danger" data-testid="plugin-reach-error">
                   {reachErr}
                 </p>
               )}
@@ -1140,20 +1230,17 @@ export function PluginsList() {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
       {exportOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="plugin-export-title"
-          data-testid="plugins-export-dialog"
-          onClick={(ev) => {
-            if (ev.target === ev.currentTarget && !exportBusy) setExportOpen(false);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+        <Modal
+          label={EXPORT_BUNDLE_BUTTON}
+          onClose={() => !exportBusy && !exportPickerOpen && setExportOpen(false)}
+          busy={exportBusy || exportPickerOpen}
+          testId="plugins-export-dialog"
+          className="w-full max-w-md"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
+          <div className="space-y-4 overflow-y-auto p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 id="plugin-export-title" className="text-sm font-semibold text-zinc-100">
@@ -1165,7 +1252,7 @@ export function PluginsList() {
               </div>
               <button
                 type="button"
-                onClick={() => !exportBusy && setExportOpen(false)}
+                onClick={() => !exportBusy && !exportPickerOpen && setExportOpen(false)}
                 aria-label="Close export dialog"
                 className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
               >
@@ -1185,18 +1272,31 @@ export function PluginsList() {
                   className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
                 />
               </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-zinc-200">Destination folder</span>
-                <input
-                  type="text"
-                  required
-                  value={exportDir}
-                  onChange={(e) => setExportDir(e.target.value)}
-                  placeholder="C:\Users\You\Documents\month-end-bundle"
-                  data-testid="plugins-export-dir"
-                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
-                />
-              </label>
+              <div className="space-y-1">
+                <label htmlFor="plugins-export-dir-input" className="block text-xs font-medium text-zinc-200">
+                  Destination folder
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="plugins-export-dir-input"
+                    type="text"
+                    required
+                    value={exportDir}
+                    onChange={(e) => setExportDir(e.target.value)}
+                    placeholder="C:\Users\You\Documents\month-end-bundle"
+                    data-testid="plugins-export-dir"
+                    className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setExportPickerOpen(true)}
+                    data-testid="plugins-export-dir-choose"
+                    className="btn-ghost btn-sm shrink-0"
+                  >
+                    Choose…
+                  </button>
+                </div>
+              </div>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-zinc-200">Description (optional)</span>
                 <input
@@ -1229,9 +1329,12 @@ export function PluginsList() {
                   className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
                 />
               </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-zinc-200">Extensions (comma-separated)</span>
+              <div className="space-y-1.5">
+                <label htmlFor="plugins-export-ext-input" className="block text-xs font-medium text-zinc-200">
+                  Extensions (comma-separated)
+                </label>
                 <input
+                  id="plugins-export-ext-input"
                   type="text"
                   value={exportExtensions}
                   onChange={(e) => setExportExtensions(e.target.value)}
@@ -1239,9 +1342,35 @@ export function PluginsList() {
                   data-testid="plugins-export-extensions"
                   className="w-full rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-accent/60 focus:outline-none"
                 />
-              </label>
+                {rows.some((r) => r.kind === "extension") && (
+                  <div className="flex flex-wrap gap-1" data-testid="plugins-export-ext-chips">
+                    {rows
+                      .filter((r) => r.kind === "extension")
+                      .map((ext) => {
+                        const selected = exportExtensions
+                          .split(",")
+                          .map((s) => s.trim())
+                          .includes(ext.id);
+                        return (
+                          <button
+                            key={ext.id}
+                            type="button"
+                            onClick={() => toggleCsvChip(exportExtensions, ext.id, setExportExtensions)}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                              selected
+                                ? "border-accent/40 bg-accent/15 text-accent-soft"
+                                : "border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            {ext.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
               {exportErr && (
-                <p role="alert" className="text-xs text-rose-400" data-testid="plugins-export-error">
+                <p role="alert" className="text-xs text-tone-danger" data-testid="plugins-export-error">
                   {exportErr}
                 </p>
               )}
@@ -1265,8 +1394,19 @@ export function PluginsList() {
               </div>
             </form>
           </div>
-        </div>
+        </Modal>
       )}
+      <FilePickerModal
+        open={exportPickerOpen}
+        onClose={() => setExportPickerOpen(false)}
+        onPick={(picked) => {
+          setExportDir(picked);
+          setExportPickerOpen(false);
+        }}
+        pickFolders
+        title="Choose destination folder"
+        start={exportDir.trim() || undefined}
+      />
     </div>
   );
 }
