@@ -331,7 +331,7 @@ function ModelRow({
         {model.parameter_size && <span>{model.parameter_size}</span>}
         {model.quantization && <span className="text-zinc-600">{model.quantization}</span>}
         {vram !== null && (
-          <span title="Resident VRAM" className="text-accent-soft/80">
+          <span title="Memory used while loaded" className="text-accent-soft/80">
             {fmtBytes(vram)}
           </span>
         )}
@@ -346,7 +346,7 @@ function ModelRow({
         {unload?.kind === "in" && (
           <span
             className="inline-flex items-center gap-1 text-tone-warn/80"
-            title="Time until Ollama unloads this model from VRAM"
+            title="Time until Ollama unloads this model from memory"
           >
             <Timer size={11} /> unloads in {unload.text}
           </span>

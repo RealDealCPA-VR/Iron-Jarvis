@@ -81,6 +81,12 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 /** Open dialogs, oldest first. Only the last one traps Tab. */
 const openStack: object[] = [];
 
+/** True while at least one `<Modal>` is mounted, so non-Modal overlays
+ *  (NavDrawer, CommandPalette) ignore Escape when a dialog sits on top. */
+export function hasOpenModal(): boolean {
+  return openStack.length > 0;
+}
+
 export function Modal({
   label,
   onClose,

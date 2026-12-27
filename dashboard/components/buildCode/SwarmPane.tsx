@@ -27,6 +27,7 @@ import {
   Users,
 } from "lucide-react";
 import { get } from "@/lib/api";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { ToolMark, hasToolMark } from "@/components/buildCode/ToolMark";
 import {
@@ -1561,9 +1562,20 @@ export function SwarmPane({
                   key={t.id}
                   type="button"
                   role="tab"
+                  id={`swarm-subtab-${t.id}`}
                   aria-selected={active}
+                  aria-controls={`swarm-panel-${t.id}`}
+                  tabIndex={active ? 0 : -1}
                   data-testid={`swarm-subtab-${t.id}`}
                   onClick={() => setSubTab(t.id)}
+                  onKeyDown={(e) =>
+                    onTabListKeyDown(
+                      e,
+                      ["overview", "board", "members", "graph"] as const,
+                      subTab,
+                      setSubTab,
+                    )
+                  }
                   className={`h-7 rounded-md px-2 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
                     active
                       ? "bg-white/[0.09] text-zinc-100"
@@ -1576,7 +1588,12 @@ export function SwarmPane({
             })}
           </div>
 
-          <div className={expandedView ? "min-h-0 flex-1 overflow-y-auto pr-1" : "space-y-2.5"}>
+          <div
+            id={`swarm-panel-${subTab}`}
+            role="tabpanel"
+            aria-labelledby={`swarm-subtab-${subTab}`}
+            className={expandedView ? "min-h-0 flex-1 overflow-y-auto pr-1" : "space-y-2.5"}
+          >
             {/* ── GRAPH SUB-TAB ── */}
             {subTab === "graph" ? (
               <div data-testid="swarm-tab-graph" className="space-y-2.5">

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import { post, del, ApiError } from "@/lib/api";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import type { Project, SessionView } from "@/lib/types";
 import {
   Card,
@@ -727,8 +728,12 @@ export default function SessionsPage() {
             key={key}
             type="button"
             role="tab"
+            id={`sessions-view-tab-${key}`}
             aria-selected={view === key}
+            aria-controls={`sessions-view-panel-${key}`}
+            tabIndex={view === key ? 0 : -1}
             onClick={() => choose(key)}
+            onKeyDown={(e) => onTabListKeyDown(e, ["list", "board"] as const, view, choose)}
             className={`rounded-lg px-3 py-1.5 text-[13px] ${
               view === key ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
             }`}
@@ -737,7 +742,13 @@ export default function SessionsPage() {
           </button>
         ))}
       </div>
-      {view === "board" ? <SessionBoard /> : <SessionsList />}
+      <div
+        id={`sessions-view-panel-${view}`}
+        role="tabpanel"
+        aria-labelledby={`sessions-view-tab-${view}`}
+      >
+        {view === "board" ? <SessionBoard /> : <SessionsList />}
+      </div>
     </div>
   );
 }

@@ -68,6 +68,7 @@ import { PluginsExtras } from "@/components/plugins/PluginsExtras";
 import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
+import { notifyCustomToolsReloaded } from "@/lib/v1806Client";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
 import { accessWords } from "@/lib/programWords";
 import {
@@ -304,6 +305,7 @@ export function PluginsList() {
       if (res?.undo_id) {
         setUndoBanner({ undoId: res.undo_id, name: kit.name });
       }
+      notifyCustomToolsReloaded();
       await load();
     } catch (err) {
       setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
@@ -315,6 +317,7 @@ export function PluginsList() {
     try {
       await post(`/plugins/undo/${encodeURIComponent(undoBanner.undoId)}`, {});
       setUndoBanner(null);
+      notifyCustomToolsReloaded();
       await load();
       setNote({ text: `Put "${undoBanner.name}" back.`, warn: false });
     } catch (err) {
@@ -325,6 +328,7 @@ export function PluginsList() {
   async function rollbackInstalledKit(kit: InstalledKitRow) {
     try {
       const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/rollback`, {});
+      notifyCustomToolsReloaded();
       await load();
       setNote({ text: `Put "${kit.name}" back to version ${res?.version || "before"}.`, warn: false });
     } catch (err) {
@@ -487,6 +491,7 @@ export function PluginsList() {
       const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
         approved: true,
       });
+      notifyCustomToolsReloaded();
       setUpdateChecks((prev) => {
         const next = { ...prev };
         delete next[kit.id];

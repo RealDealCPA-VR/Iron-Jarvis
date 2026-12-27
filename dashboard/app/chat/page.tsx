@@ -384,6 +384,7 @@ const SendToComputer = dynamic(
   { ssr: false },
 );
 import {
+  cardTitle,
   computersThatTakeChats,
   decodeHandedFrom,
   decodeHandedTo,
@@ -19053,13 +19054,14 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           {stop: true}, the same stop the Stop button sends. */}
       {/* Next leaps 41-c: what "Send to <computer>" sends, before it goes. */}
       {sendTo && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setSendTo(null);
-          }}
+        <Modal
+          label={cardTitle(sendTo.peer)}
+          onClose={() => setSendTo(null)}
+          className="w-full max-w-md"
+          z={50}
         >
           <SendToComputer
+            inModal
             peer={sendTo.peer}
             threadId={threadId ?? ""}
             onClose={() => setSendTo(null)}
@@ -19071,7 +19073,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
               if (sendTo.gen === convGenRef.current) setSentWords(words);
             }}
           />
-        </div>
+        </Modal>
       )}
       {sentWords && !sendTo && (
         <p role="status" data-testid="send-to-sent" className="sr-only">

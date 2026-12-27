@@ -41,6 +41,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { EVERYTHING_TAB_EVENT, SURFACES } from "@/lib/surfaces";
+import { hasOpenModal } from "@/components/Modal";
 import { announceChatViewLink } from "@/lib/chatSurface";
 import { announceHelpLink } from "@/lib/helpLinks";
 import { announceSettingsLink } from "@/lib/settingsOpen";
@@ -1080,7 +1081,7 @@ export function CommandPalette() {
         e.preventDefault();
         setOpen((o) => !o);
       } else if (e.key === "Escape") {
-        setOpen(false);
+        if (!hasOpenModal()) setOpen(false);
       }
     };
     // The visible search button in the TitleBar dispatches this. An event (not

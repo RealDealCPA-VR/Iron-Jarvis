@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { RehearsalReport, decodeRehearsal, type RehearsalView } from "@/components/RehearsalReport";
 import { api, get, post, put, ApiError } from "@/lib/api";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { OFFER_DISMISS_PREFIX, offerKey as goalOfferKey } from "@/lib/goalOffers";
 import { askStopOf, doorNav, noticeDoor, proposalSourceWords, type AskStop } from "@/lib/improvements";
 import { AskStopLine } from "@/components/improvements/AskStopLine";
@@ -1317,9 +1318,15 @@ function GoalsSection({
               variant={filter === key ? "soft" : "secondary"}
               size="sm"
               role="tab"
+              id={`goals-filter-tab-${key}`}
               aria-selected={filter === key}
+              aria-controls={`goals-filter-panel-${key}`}
+              tabIndex={filter === key ? 0 : -1}
               data-testid={`goals-filter-${key}`}
               onClick={() => setFilter(key)}
+              onKeyDown={(e) =>
+                onTabListKeyDown(e, ["all", "autonomous", "checkin"] as const, filter, setFilter)
+              }
               className={`!min-h-0 !rounded-md !border-0 !px-2 !py-0.5 text-xs ${
                 filter === key
                   ? ""
@@ -1332,7 +1339,13 @@ function GoalsSection({
         </div>
       }
     >
-      <div data-testid="autonomy-unified-goals" className="space-y-3">
+      <div
+        id={`goals-filter-panel-${filter}`}
+        role="tabpanel"
+        aria-labelledby={`goals-filter-tab-${filter}`}
+        data-testid="autonomy-unified-goals"
+        className="space-y-3"
+      >
         <GoalsDigest />
         {(ok || warn || error) && (
           <div>
@@ -1613,31 +1626,33 @@ function GoalsSection({
                             No asks on this goal yet.
                           </div>
                         ) : (
-                          <table
-                            data-testid={`ask-history-${g.id}`}
-                            className="mt-1.5 text-left text-[11px] text-zinc-400"
-                          >
-                            <thead>
-                              <tr className="text-zinc-600">
-                                <th className="pr-4 font-medium">tool</th>
-                                <th className="pr-4 font-medium">asked</th>
-                                <th className="pr-4 font-medium">approved</th>
-                                <th className="pr-4 font-medium">denied</th>
-                                <th className="font-medium">timed out</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {Object.keys(stats).map((t) => (
-                                <tr key={t}>
-                                  <td className="pr-4 font-mono text-zinc-300">{t}</td>
-                                  <td className="pr-4 tabular-nums">{stats[t]?.asked ?? 0}</td>
-                                  <td className="pr-4 tabular-nums">{stats[t]?.approved ?? 0}</td>
-                                  <td className="pr-4 tabular-nums">{stats[t]?.denied ?? 0}</td>
-                                  <td className="tabular-nums">{stats[t]?.timed_out ?? 0}</td>
+                          <div className="mt-1.5 overflow-x-auto">
+                            <table
+                              data-testid={`ask-history-${g.id}`}
+                              className="text-left text-[11px] text-zinc-400"
+                            >
+                              <thead>
+                                <tr className="text-zinc-600">
+                                  <th className="pr-4 font-medium">tool</th>
+                                  <th className="pr-4 font-medium">asked</th>
+                                  <th className="pr-4 font-medium">approved</th>
+                                  <th className="pr-4 font-medium">denied</th>
+                                  <th className="font-medium">timed out</th>
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                              </thead>
+                              <tbody>
+                                {Object.keys(stats).map((t) => (
+                                  <tr key={t}>
+                                    <td className="pr-4 font-mono text-zinc-300">{t}</td>
+                                    <td className="pr-4 tabular-nums">{stats[t]?.asked ?? 0}</td>
+                                    <td className="pr-4 tabular-nums">{stats[t]?.approved ?? 0}</td>
+                                    <td className="pr-4 tabular-nums">{stats[t]?.denied ?? 0}</td>
+                                    <td className="tabular-nums">{stats[t]?.timed_out ?? 0}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
                         ))}
                     </div>
                   </div>

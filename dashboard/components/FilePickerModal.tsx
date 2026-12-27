@@ -236,6 +236,7 @@ export function FilePickerModal({
             type="button"
             onClick={onClose}
             title="Close"
+            aria-label="Close"
             className="ml-auto grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
           >
             <X size={14} />

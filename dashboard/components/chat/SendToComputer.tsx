@@ -184,9 +184,21 @@ export interface SendToComputerProps {
   onSent?: (words: string) => void;
   /** 41-d: "code" for a Chat › Code session (its title before the read). */
   kind?: "chat" | "code";
+  /** True when rendered as an inline card (Build › Code / Harness), omitting role="dialog". */
+  inline?: boolean;
+  /** True when wrapped inside shared `<Modal>`, which owns role="dialog" and the shell. */
+  inModal?: boolean;
 }
 
-export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" }: SendToComputerProps) {
+export function SendToComputer({
+  peer,
+  threadId,
+  onClose,
+  onSent,
+  kind = "chat",
+  inline = false,
+  inModal = false,
+}: SendToComputerProps) {
   // What was read, and for which computer and chat: the card shows (and Send
   // posts) only a read of the chat and computer it is open for now, so a
   // card whose chat changed under it never shows one chat and sends another.
@@ -296,12 +308,17 @@ export function SendToComputer({ peer, threadId, onClose, onSent, kind = "chat" 
   const refusal = view?.refusal ?? "";
   const code = view?.code ?? null;
   const title = kind === "code" || code ? codeCardTitle(peer) : cardTitle(peer);
+  const omitDialogRole = inline || inModal;
   return (
     <div
-      role="dialog"
-      aria-label={title}
+      role={omitDialogRole ? undefined : "dialog"}
+      aria-label={omitDialogRole ? undefined : title}
       data-testid="send-to-computer"
-      className="w-full max-w-md min-w-0 space-y-2 rounded-lg border border-white/10 bg-zinc-900 p-3 text-[13px] text-zinc-200"
+      className={
+        inModal
+          ? "w-full max-w-md min-w-0 space-y-2 overflow-y-auto p-4 text-[13px] text-zinc-200"
+          : "w-full max-w-md min-w-0 space-y-2 rounded-lg border border-white/10 bg-zinc-900 p-3 text-[13px] text-zinc-200"
+      }
     >
       <p className="font-medium">{title}</p>
       {reading && (

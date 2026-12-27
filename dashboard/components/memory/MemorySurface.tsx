@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { WorkingMemory } from "./WorkingMemory";
 import { KnowsAboutYou } from "./KnowsAboutYou";
 import { YourClients } from "./YourClients";
@@ -267,8 +268,19 @@ function ScopedMemory({
                       key={s.id}
                       type="button"
                       role="tab"
+                      id={`memory-scope-tab-${s.id}`}
                       aria-selected={selected}
+                      aria-controls={`memory-scope-panel-${s.id}`}
+                      tabIndex={selected ? 0 : -1}
                       onClick={() => switchTo(s.id)}
+                      onKeyDown={(e) =>
+                        onTabListKeyDown(
+                          e,
+                          SCOPES.map((x) => x.id),
+                          scope,
+                          switchTo,
+                        )
+                      }
                       title={s.blurb}
                       className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors ${
                         selected
@@ -343,12 +355,20 @@ function ScopedMemory({
 
       {view === "graph" ? (
         <MemoryGraph />
-      ) : scope === "working" ? (
-        <WorkingMemory />
-      ) : scope === "lessons" ? (
-        <Lessons />
       ) : (
-        <LongTerm />
+        <div
+          id={`memory-scope-panel-${scope}`}
+          role="tabpanel"
+          aria-labelledby={`memory-scope-tab-${scope}`}
+        >
+          {scope === "working" ? (
+            <WorkingMemory />
+          ) : scope === "lessons" ? (
+            <Lessons />
+          ) : (
+            <LongTerm />
+          )}
+        </div>
       )}
     </>
   );

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Lock, Monitor, X } from "lucide-react";
+import { Modal } from "@/components/Modal";
 import { get, post } from "@/lib/api";
 
 export interface PluginScreenInfo {
@@ -107,26 +108,15 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
     return () => window.removeEventListener("message", onMessage);
   }, [screen.kit_id]);
 
-  useEffect(() => {
-    function onKeyDown(ev: KeyboardEvent) {
-      if (ev.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={screen.name}
-      data-testid="plugin-screen-dialog"
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+    <Modal
+      label={screen.name}
+      onClose={onClose}
+      testId="plugin-screen-dialog"
+      className="h-[80vh] w-full max-w-4xl"
+      z={50}
     >
-      <div className="flex h-[80vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-zinc-950 shadow-2xl">
+      <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[0.04] text-zinc-300">
@@ -181,6 +171,6 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
           </div>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

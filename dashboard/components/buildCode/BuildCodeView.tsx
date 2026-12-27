@@ -3130,6 +3130,7 @@ function SessionPane({
           <div className={`px-4 pt-2 ${HARNESS_COLUMN}`}>
             <SendToComputer
               kind="code"
+              inline
               peer={sendTo.peer}
               threadId={sendTo.sessionId}
               onClose={() => setSendTo(null)}

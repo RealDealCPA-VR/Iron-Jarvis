@@ -566,6 +566,7 @@ function ConnectionCard({
   onChanged,
   id,
   quality = [],
+  fleetRefreshKey,
 }: {
   conn: Connection;
   onChanged: () => void;
@@ -574,6 +575,7 @@ function ConnectionCard({
   /** Model report card rows (v1.169.0) — the custom card shows a line per
    *  local endpoint ("fleet-<id>") and for the legacy "custom" slot. */
   quality?: QualityRow[];
+  fleetRefreshKey?: number;
 }) {
   const meta = metaFor(conn.provider);
   const Icon = meta.icon;
@@ -1159,6 +1161,7 @@ function ConnectionCard({
               suppressRowImpact={Boolean(conn.connected && !ownEndpoint && isDefault)}
               onChanged={onChanged}
               refreshDaemon={refreshDaemon}
+              refreshKey={fleetRefreshKey}
               onFeedback={(fb) => {
                 if (fb.test !== undefined) setTest(fb.test);
                 if (fb.warn !== undefined) setSaveWarn(fb.warn);
@@ -1666,7 +1669,8 @@ export default function ConnectionsPage() {
   // The fleet snapshot, for the MeasuredEndpoints section (v1.204.0): the
   // stored endpoints' (provider, model) pairs — the same measurable list the
   // endpoint rows offer Measure for. Best-effort like everything else here.
-  const { data: fleetData } = useApi<{ nodes?: { node?: EndpointNodeDump }[] }>("/fleet");
+  const { data: fleetData, reload: reloadFleet } = useApi<{ nodes?: { node?: EndpointNodeDump }[] }>("/fleet");
+  const [fleetRefreshKey, setFleetRefreshKey] = useState(0);
   const { health, refresh: refreshHealth } = useDaemon();
   const offline = error && error.status === 0;
   const connections = data?.connections ?? [];
@@ -2032,6 +2036,7 @@ export default function ConnectionsPage() {
                     onChanged={reload}
                     id={`conn-card-${conn.provider}`}
                     quality={qualityRows}
+                    fleetRefreshKey={conn.provider === "custom" ? fleetRefreshKey : undefined}
                   />
                 ))}
               </div>
@@ -2115,7 +2120,13 @@ export default function ConnectionsPage() {
             ))}
             {/* v1.358.0 (lane 8D): LM Studio / llama.cpp running on this PC,
                 under Local Ollama and offered the same one press. */}
-            <LocalServerRows />
+            <LocalServerRows
+              onChanged={() => {
+                reload();
+                reloadFleet();
+                setFleetRefreshKey((k) => k + 1);
+              }}
+            />
             {/* v1.443.0: Antigravity signs in by itself (its own Google
                 sign-in); a Build › Code tool, said so on its row. */}
             <AntigravityRow lookAgain={agyLookAgain} />

@@ -112,7 +112,10 @@ export default function SkillsPage() {
     counts?: Record<string, number>;
   }>("/skills");
   const [selected, setSelected] = useState<string | null>(null);
-  const detail = useApi<SkillDetail>(selected ? `/skills/${selected}` : null, [selected]);
+  const detail = useApi<SkillDetail>(
+    selected ? `/skills/${encodeURIComponent(selected)}` : null,
+    [selected],
+  );
 
   // The skill learning loop (v1.135.0): pending suggestions + settings + per-
   // skill stats. On daemons without the endpoint this just stays null and the

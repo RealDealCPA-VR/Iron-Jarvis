@@ -348,6 +348,7 @@ export default function ChannelsPage() {
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [results, setResults] = useState<ReturnType<typeof normalize> | null>(null);
+  const [bellRefreshKey, setBellRefreshKey] = useState(0);
 
   /* --- Add channel --------------------------------------------------------- */
   const [showAdd, setShowAdd] = useState(false);
@@ -559,6 +560,7 @@ export default function ChannelsPage() {
         };
       }
       reload();
+      setBellRefreshKey((k) => k + 1);
       if (!tested.ok) {
         setAddError(
           `Saved, but the test message did not deliver — ${tested.detail ?? "no detail"}. ` +
@@ -638,6 +640,7 @@ export default function ChannelsPage() {
     try {
       await del(`/comm/channels/${encodeURIComponent(name)}`);
       reload();
+      setBellRefreshKey((k) => k + 1);
     } catch (err) {
       setListError(err instanceof ApiError ? err.message : String(err));
     }
@@ -1449,7 +1452,7 @@ export default function ChannelsPage() {
       </Reveal>
       {/* 17-a: the bell rows a kind of notice can be stopped from. */}
       <Reveal>
-        <BellNotices />
+        <BellNotices refreshKey={bellRefreshKey} />
       </Reveal>
     </PageShell>
   );

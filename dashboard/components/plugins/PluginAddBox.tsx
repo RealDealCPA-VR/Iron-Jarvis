@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Lock, Plus, Search, Shield, X } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
+import { notifyCustomToolsReloaded } from "@/lib/v1806Client";
 import { FilePickerModal } from "@/components/FilePickerModal";
 import {
   ADD_BOX_BUTTON,
@@ -52,6 +54,7 @@ export function PluginAddBox({
   const [report, setReport] = useState<InspectionReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addedMsg, setAddedMsg] = useState<string | null>(null);
+  const [signInServerId, setSignInServerId] = useState<string | null>(null);
 
   const runInspect = useCallback(async (raw: string) => {
     const trimmed = raw.trim();
@@ -59,6 +62,7 @@ export function PluginAddBox({
     setBusy(true);
     setError(null);
     setAddedMsg(null);
+    setSignInServerId(null);
     try {
       const res = await post<InspectionReport>("/plugins/inspect", { target: trimmed });
       setReport(res);
@@ -90,19 +94,31 @@ export function PluginAddBox({
     if (!report || adding) return;
     setAdding(true);
     setError(null);
+    setSignInServerId(null);
     try {
-      const res = await post<{ added?: boolean; name?: string; needs_connect_card?: boolean; catalog_id?: string }>(
-        "/plugins/add",
-        { target: report.target, approved: true },
-      );
+      const res = await post<{
+        added?: boolean;
+        id?: string;
+        kind?: string;
+        name?: string;
+        needs_connect_card?: boolean;
+        needs_sign_in?: boolean;
+        catalog_id?: string;
+      }>("/plugins/add", { target: report.target, approved: true });
       if (res?.needs_connect_card) {
         if (res.catalog_id && onOpenCatalogApp) {
           onOpenCatalogApp(res.catalog_id);
         }
+        setSignInServerId(null);
         setAddedMsg(`Open ${report.name} in Popular plug-ins below or the Directory to enter its settings.`);
+      } else if (res?.needs_sign_in) {
+        setSignInServerId(res.id ?? "");
+        setAddedMsg(`${res?.name || report.name} was added. Sign in on Tools to finish connecting.`);
       } else {
+        setSignInServerId(null);
         setAddedMsg(`${res?.name || report.name} was added.`);
       }
+      notifyCustomToolsReloaded();
       setReport(null);
       setTarget("");
       await onAdded();
@@ -167,9 +183,28 @@ export function PluginAddBox({
       )}
 
       {addedMsg && (
-        <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-400" data-testid="plugin-added-msg">
-          <CheckCircle2 size={14} aria-hidden />
+        <p
+          role="status"
+          className={`flex flex-wrap items-center gap-1.5 text-xs ${
+            signInServerId !== null ? "text-tone-warn" : "text-emerald-400"
+          }`}
+          data-testid="plugin-added-msg"
+        >
+          {signInServerId !== null ? (
+            <AlertTriangle size={14} aria-hidden />
+          ) : (
+            <CheckCircle2 size={14} aria-hidden />
+          )}
           <span>{addedMsg}</span>
+          {signInServerId !== null && (
+            <Link
+              href={`/tools?server=${encodeURIComponent(signInServerId)}`}
+              data-testid="plugin-added-signin-link"
+              className="font-medium underline underline-offset-2 hover:text-zinc-100"
+            >
+              Sign in on Tools
+            </Link>
+          )}
         </p>
       )}
 

@@ -4674,6 +4674,7 @@ export function HarnessSession({
           <div className={`px-1 pt-2 ${HARNESS_COLUMN}`}>
             <SendToComputer
               kind="code"
+              inline
               peer={sendTo.peer}
               threadId={sendTo.threadId}
               onClose={() => setSendTo(null)}

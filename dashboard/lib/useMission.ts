@@ -38,6 +38,8 @@ import { MISSION_TERMINAL, decodeMission, type MissionView } from "./mission";
 import { useVisibleInterval } from "./useVisibleInterval";
 
 export const MISSION_POLL_MS = 2000;
+export const MAX_MISSION_STREAM_RETRIES = 5;
+export const MISSION_STREAM_RETRY_BASE_MS = 1_000;
 const FLUSH_MS = 120;
 
 export interface LiveMember {
@@ -131,6 +133,7 @@ function displayFromAgent(agent: string): string {
 
 export function useMission(id: string | null): UseMission {
   const [view, setView] = useState<MissionView | null>(null);
+  const [viewForId, setViewForId] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(id));
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -164,7 +167,12 @@ export function useMission(id: string | null): UseMission {
       lastRawRef.current = key;
       const v = decodeMission(raw);
       setMissing(v === null);
-      if (v) setView(v);
+      if (v) {
+        setView(v);
+        setViewForId(want);
+      } else {
+        setViewForId(null);
+      }
       setError(null);
     } catch (e) {
       if (idRef.current !== want) return;
@@ -177,6 +185,7 @@ export function useMission(id: string | null): UseMission {
   // A new id: reset everything and load once.
   useEffect(() => {
     setView(null);
+    setViewForId(null);
     setMissing(false);
     setError(null);
     setLoading(Boolean(id));
@@ -188,14 +197,36 @@ export function useMission(id: string | null): UseMission {
   }, [id, load, store]);
 
   const status = view?.session.status ?? "";
-  const running = Boolean(id) && !MISSION_TERMINAL.has(status) && !missing;
+  const running = Boolean(id && view && viewForId === id) && !MISSION_TERMINAL.has(status) && !missing;
   useVisibleInterval(() => void load(), MISSION_POLL_MS, running);
 
   // The live stream — only while the mission runs, and only where the browser
   // has EventSource (jsdom does not; the poll still carries the view there).
   useEffect(() => {
     if (!id || !running || typeof EventSource === "undefined") return;
-    const es = new EventSource(sseUrl(`/sessions/${encodeURIComponent(id)}/stream`));
+    const CLOSED = typeof EventSource.CLOSED === "number" ? EventSource.CLOSED : 2;
+    let disposed = false;
+    let finished = false;
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retries = 0;
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+    const closeEs = () => {
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          /* already closed */
+        }
+        es = null;
+      }
+    };
     const parse = (ev: MessageEvent): Record<string, unknown> => {
       try {
         const d = JSON.parse(String(ev.data));
@@ -208,73 +239,159 @@ export function useMission(id: string | null): UseMission {
       liveRef.current = next;
       dirtyRef.current = true;
     };
-    es.addEventListener("token", (ev) => {
-      const t = parse(ev as MessageEvent).text;
-      if (typeof t === "string" && t)
-        touch({ ...liveRef.current, coordinator: liveRef.current.coordinator + t });
-    });
-    es.addEventListener("reset", () => touch({ ...liveRef.current, coordinator: "" }));
-    // A tool call (or the end of a step that ran tools) means the text before
-    // it was narration, not the answer: keep it as a phase line, start over.
-    const narrated = () => {
-      const cur = liveRef.current;
-      if (!cur.coordinator.trim()) return;
-      touch({ ...cur, coordinator: "", coordinatorNarration: narrationLine(cur.coordinator) });
+    const scheduleReconnect = () => {
+      if (disposed || finished) return;
+      if (retries >= MAX_MISSION_STREAM_RETRIES) return;
+      const attempt = retries;
+      retries += 1;
+      const delay = Math.min(8_000, MISSION_STREAM_RETRY_BASE_MS * 2 ** attempt);
+      clearRetry();
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (disposed || finished) return;
+        openStream();
+      }, delay);
     };
-    es.addEventListener("tool_call", (ev) => {
-      if (parse(ev as MessageEvent).status === "started") narrated();
-    });
-    es.addEventListener("round", narrated);
-    es.addEventListener("phase", (ev) => {
-      const d = parse(ev as MessageEvent);
-      const detail = typeof d.detail === "string" ? d.detail : "";
-      touch({ ...liveRef.current, coordinatorPhase: detail });
-    });
-    es.addEventListener("done", () => {
-      es.close();
-      void load();
-    });
-    es.addEventListener("member", (ev) => {
-      const d = parse(ev as MessageEvent);
-      const member = (d.member ?? {}) as Record<string, unknown>;
-      const sid = typeof member.session_id === "string" ? member.session_id : "";
-      if (!sid) return;
-      const inner = (d.data ?? {}) as Record<string, unknown>;
-      const cur = liveRef.current.members[sid] ?? {
-        name: displayFromAgent(typeof member.agent === "string" ? member.agent : ""),
-        text: "",
-        done: false,
-        phase: "",
-      };
-      let next = cur;
-      if (d.event === "token" && typeof inner.text === "string") next = { ...cur, text: cur.text + inner.text };
-      else if (d.event === "reset") next = { ...cur, text: "" };
-      // The same narration rule as the coordinator's: a teammate's text
-      // followed by its own tool call was not its draft.
-      else if ((d.event === "tool_call" && inner.status === "started") || d.event === "round") {
-        if (!cur.text) return;
-        next = { ...cur, text: "", phase: cur.phase || narrationLine(cur.text) };
+
+    const openStream = () => {
+      if (disposed || finished) return;
+      closeEs();
+      let nextEs: EventSource;
+      try {
+        nextEs = new EventSource(sseUrl(`/sessions/${encodeURIComponent(id)}/stream`));
+      } catch {
+        scheduleReconnect();
+        return;
       }
-      else if (d.event === "phase") next = { ...cur, phase: typeof inner.detail === "string" ? inner.detail : "" };
-      else if (d.event === "done") {
-        next = { ...cur, done: true };
-        void load(); // a teammate finished — its card changes now, not in 2 s
-      } else return;
-      // The centre FOLLOWS one writer until it finishes: two teammates
-      // streaming at once would otherwise flip the draft on every word. A
-      // held writer whose text was narration (now empty) lets go too.
-      const members = { ...liveRef.current.members, [sid]: next };
-      const held = liveRef.current.latest;
-      const latest =
-        d.event === "token" &&
-        (!held || held === sid || members[held]?.done || !members[held]?.text.trim())
-          ? sid
-          : held;
-      touch({ ...liveRef.current, members, latest });
-    });
-    es.onerror = () => {
-      /* EventSource reconnects on its own; the poll carries the view */
+      es = nextEs;
+      nextEs.addEventListener("open", () => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+      });
+      nextEs.addEventListener("token", (ev) => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+        const t = parse(ev as MessageEvent).text;
+        if (typeof t === "string" && t)
+          touch({ ...liveRef.current, coordinator: liveRef.current.coordinator + t });
+      });
+      nextEs.addEventListener("reset", () => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+        touch({ ...liveRef.current, coordinator: "" });
+      });
+      // A tool call (or the end of a step that ran tools) means the text before
+      // it was narration, not the answer: keep it as a phase line, start over.
+      const narrated = () => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+        const cur = liveRef.current;
+        if (!cur.coordinator.trim()) return;
+        touch({ ...cur, coordinator: "", coordinatorNarration: narrationLine(cur.coordinator) });
+      };
+      nextEs.addEventListener("tool_call", (ev) => {
+        if (parse(ev as MessageEvent).status === "started") narrated();
+      });
+      nextEs.addEventListener("round", narrated);
+      nextEs.addEventListener("phase", (ev) => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+        const d = parse(ev as MessageEvent);
+        const detail = typeof d.detail === "string" ? d.detail : "";
+        touch({ ...liveRef.current, coordinatorPhase: detail });
+      });
+      nextEs.addEventListener("done", () => {
+        if (disposed || es !== nextEs) return;
+        finished = true;
+        clearRetry();
+        closeEs();
+        void load();
+      });
+      nextEs.addEventListener("member", (ev) => {
+        if (disposed || es !== nextEs) return;
+        retries = 0;
+        const d = parse(ev as MessageEvent);
+        const member = (d.member ?? {}) as Record<string, unknown>;
+        const sid = typeof member.session_id === "string" ? member.session_id : "";
+        if (!sid) return;
+        const inner = (d.data ?? {}) as Record<string, unknown>;
+        const cur = liveRef.current.members[sid] ?? {
+          name: displayFromAgent(typeof member.agent === "string" ? member.agent : ""),
+          text: "",
+          done: false,
+          phase: "",
+        };
+        let next = cur;
+        if (d.event === "token" && typeof inner.text === "string") next = { ...cur, text: cur.text + inner.text };
+        else if (d.event === "reset") next = { ...cur, text: "" };
+        // The same narration rule as the coordinator's: a teammate's text
+        // followed by its own tool call was not its draft.
+        else if ((d.event === "tool_call" && inner.status === "started") || d.event === "round") {
+          if (!cur.text) return;
+          next = { ...cur, text: "", phase: cur.phase || narrationLine(cur.text) };
+        }
+        else if (d.event === "phase") next = { ...cur, phase: typeof inner.detail === "string" ? inner.detail : "" };
+        else if (d.event === "done") {
+          next = { ...cur, done: true };
+          void load(); // a teammate finished — its card changes now, not in 2 s
+        } else return;
+        // The centre FOLLOWS one writer until it finishes: two teammates
+        // streaming at once would otherwise flip the draft on every word. A
+        // held writer whose text was narration (now empty) lets go too.
+        const members = { ...liveRef.current.members, [sid]: next };
+        const held = liveRef.current.latest;
+        const latest =
+          d.event === "token" &&
+          (!held || held === sid || members[held]?.done || !members[held]?.text.trim())
+            ? sid
+            : held;
+        touch({ ...liveRef.current, members, latest });
+      });
+      nextEs.onerror = () => {
+        if (disposed || es !== nextEs) return;
+        // When Chromium transitions EventSource to CLOSED (2) after OS
+        // sleep/wake, a network drop, or a transient 5xx, native auto-reconnect
+        // stops permanently. Recover with bounded exponential backoff.
+        if (nextEs.readyState === CLOSED) {
+          closeEs();
+          void load();
+          scheduleReconnect();
+        }
+      };
     };
+
+    openStream();
+
+    const onReady = (ev?: Event) => {
+      if (disposed || finished) return;
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      clearRetry();
+      retries = 0;
+      void load();
+      if (reason === "resume" || !es || es.readyState === CLOSED) {
+        openStream();
+      }
+    };
+    const onPowerResume = () => {
+      if (disposed || finished) return;
+      clearRetry();
+      retries = 0;
+      void load();
+      openStream();
+    };
+    const onOnline = () => {
+      if (disposed || finished) return;
+      clearRetry();
+      retries = 0;
+      void load();
+      if (!es || es.readyState === CLOSED) {
+        openStream();
+      }
+    };
+    window.addEventListener("ij-service-ready", onReady);
+    window.addEventListener("ij-power-resume", onPowerResume);
+    window.addEventListener("online", onOnline);
+
     const flush = window.setInterval(() => {
       if (dirtyRef.current) {
         dirtyRef.current = false;
@@ -282,7 +399,12 @@ export function useMission(id: string | null): UseMission {
       }
     }, FLUSH_MS);
     return () => {
-      es.close();
+      disposed = true;
+      window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("ij-power-resume", onPowerResume);
+      window.removeEventListener("online", onOnline);
+      clearRetry();
+      closeEs();
       window.clearInterval(flush);
       if (dirtyRef.current) {
         dirtyRef.current = false;
