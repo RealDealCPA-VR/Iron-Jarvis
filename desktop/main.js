@@ -2826,7 +2826,12 @@ function waitForDaemon(timeoutMs, intervalMs) {
       // C6-C5: while a deliberate restart (`manualRestart`) is stopping the
       // superseded child (between "exit" and "close" before `onGone` respawns),
       // do not fast-fail on the dying child's non-zero exitCode.
-      const restarting = !!(_services && _services.daemon && _services.daemon.manualRestart);
+      const restarting = !!(
+        typeof _services !== "undefined" &&
+        _services &&
+        _services.daemon &&
+        _services.daemon.manualRestart
+      );
       if (
         !restarting &&
         daemonProc &&

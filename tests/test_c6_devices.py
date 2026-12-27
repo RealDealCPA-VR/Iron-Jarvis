@@ -205,7 +205,6 @@ def test_c6_c1_failed_db_vacuum_restores_isolation_level_and_preserves_rollback(
     fast_engine = make_engine(db_file, busy_timeout_ms=60)
     init_db(fast_engine)
     orig_engine = platform.engine
-    platform.engine = fast_engine
 
     # Wrap raw_connection so we observe both dbapi.isolation_level restoration
     # AND raw.invalidate() on the real SQLAlchemy QueuePool fairy.
@@ -231,11 +230,12 @@ def test_c6_c1_failed_db_vacuum_restores_isolation_level_and_preserves_rollback(
 
     ext = sqlite3.connect(str(db_file), isolation_level=None)
     try:
-        # Hold an external SQLite write lock so VACUUM fails with database is locked.
-        ext.execute("BEGIN IMMEDIATE")
-
         with TestClient(app, raise_server_exceptions=False) as client:
+            # Hold the external SQLite write lock ONLY around the repair POST so
+            # app lifespan startup/shutdown on orig_engine never block on it.
+            platform.engine = fast_engine
             monkeypatch.setattr(fast_engine, "raw_connection", lambda: _SpyFairy(real_raw_conn()))
+            ext.execute("BEGIN IMMEDIATE")
             try:
                 resp = client.post(
                     "/diagnostics/repair",
@@ -243,7 +243,12 @@ def test_c6_c1_failed_db_vacuum_restores_isolation_level_and_preserves_rollback(
                     headers={"Authorization": f"Bearer {install_word}"},
                 )
             finally:
+                try:
+                    ext.execute("ROLLBACK")
+                except Exception:
+                    pass
                 monkeypatch.setattr(fast_engine, "raw_connection", real_raw_conn)
+                platform.engine = orig_engine
         assert resp.status_code == 500, f"expected VACUUM error under external lock, got {resp.status_code}"
 
         # Both defenses MUST have executed: isolation_level restored AND connection invalidated.
@@ -253,8 +258,7 @@ def test_c6_c1_failed_db_vacuum_restores_isolation_level_and_preserves_rollback(
         )
         assert observed["invalidated"] == 1, "failed VACUUM should invalidate pooled connection"
 
-        # Release external lock and verify ACID rollback semantics on the pool!
-        ext.execute("ROLLBACK")
+        # Verify ACID rollback semantics on the pool after failed VACUUM!
         with session_scope(fast_engine) as db:
             db.add(IJSession(id="should-rollback-c6", task="rollback-check"))
             db.flush()
@@ -266,13 +270,16 @@ def test_c6_c1_failed_db_vacuum_restores_isolation_level_and_preserves_rollback(
             )
 
         # Happy-path db_vacuum succeeds and also preserves rollback semantics afterward.
-        monkeypatch.setattr(fast_engine, "raw_connection", real_raw_conn)
         with TestClient(app) as client:
-            ok_resp = client.post(
-                "/diagnostics/repair",
-                json={"action": "db_vacuum"},
-                headers={"Authorization": f"Bearer {install_word}"},
-            )
+            platform.engine = fast_engine
+            try:
+                ok_resp = client.post(
+                    "/diagnostics/repair",
+                    json={"action": "db_vacuum"},
+                    headers={"Authorization": f"Bearer {install_word}"},
+                )
+            finally:
+                platform.engine = orig_engine
         assert ok_resp.status_code == 200
         assert ok_resp.json() == {"action": "db_vacuum", "ok": True, "result": "vacuumed"}
 
@@ -331,19 +338,24 @@ def test_c6_c1_db_vacuum_invalidates_when_isolation_restore_raises(
         def close(self) -> None:
             events.append("close")
 
+    from types import SimpleNamespace
     from iron_jarvis.daemon.routes import system as system_routes
 
-    real_raw_conn = platform.engine.raw_connection
+    orig_engine = platform.engine
+    fake_engine = SimpleNamespace(
+        raw_connection=lambda: _FakeRaw(),
+        url=SimpleNamespace(database="c6-fake.db"),
+    )
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
-            # Patch activity_snapshot + raw_connection ONLY for the repair POST
-            # so SQLAlchemy's own Session pool checkouts stay untouched.
+            # Swap platform.engine + activity_snapshot ONLY for this repair POST so
+            # background lifespan threads (which captured orig_engine) stay isolated.
             monkeypatch.setattr(
                 system_routes,
                 "activity_snapshot",
                 lambda _d: {"active_sessions": 0, "writing_workflow_runs": 0},
             )
-            monkeypatch.setattr(platform.engine, "raw_connection", lambda: _FakeRaw())
+            platform.engine = fake_engine
             try:
                 resp = client.post(
                     "/diagnostics/repair",
@@ -351,11 +363,11 @@ def test_c6_c1_db_vacuum_invalidates_when_isolation_restore_raises(
                     headers={"Authorization": f"Bearer {install_word}"},
                 )
             finally:
-                monkeypatch.setattr(platform.engine, "raw_connection", real_raw_conn)
+                platform.engine = orig_engine
         assert resp.status_code == 500
         assert events == ["exec:VACUUM", "invalidate", "close"], events
     finally:
-        platform.engine.dispose()
+        orig_engine.dispose()
 
 
 # =========================================================================== #
@@ -738,6 +750,105 @@ def test_c6_c3_inline_flush_waits_for_external_in_flight_without_deadlock(
         assert elapsed >= 0.05, "inline flush did not wait for _external_in_flight == 0"
         assert elapsed < 1.0, f"inline flush stalled ({elapsed:.2f}s)"
         assert ev1.id in ids
+    finally:
+        shutdown_event_batcher(engine)
+        engine.dispose()
+
+
+def test_c6_c3_retry_after_claim_releases_in_flight_and_prevents_ab_ba_deadlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Falsifiable regression pin for retry-after-claim AB-BA deadlock:
+    On a `max_attempts > 1` external flush, if Attempt 0 acquires `BEGIN IMMEDIATE`
+    and claims `_pending` (`_external_in_flight = 1`) and then `INSERT` raises
+    `OperationalError`, `release_batch()` MUST restore the rows to `_pending`
+    and drop `_external_in_flight` to `0` BEFORE `time.sleep()` so a concurrent
+    `session_scope` writer taking SQLite's write lock and querying `EventRecord`
+    completes in < 0.5s with zero deadlock."""
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.exc import OperationalError as SAOperationalError
+
+    engine = make_engine(tmp_path / "c6_c3_retry_claim.db", busy_timeout_ms=1000)
+    init_db(engine)
+    try:
+        ev0 = Event(type="session.created", payload={"k": "seed"}, session_id="rc0")
+        persist_event(engine, ev0)
+        flush_events(engine)
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR)
+        batcher.flush_interval_s = 10.0
+
+        ev_retry = Event(type="tool.executed", payload={"k": "retry-after-claim"}, session_id="rc1")
+        persist_event(engine, ev_retry)
+
+        injected = {"done": False}
+        sleep_entered = threading.Event()
+        release_sleep = threading.Event()
+        real_sleep = db_mod.time.sleep
+
+        def _fail_first_insert(_conn, _cursor, statement, _params, _ctx, _em):
+            if (
+                not injected["done"]
+                and threading.current_thread().name == "c6-retry-flusher"
+                and "insert" in statement.lower()
+                and "eventrecord" in statement.lower()
+            ):
+                injected["done"] = True
+                raise SAOperationalError(
+                    statement, {}, sqlite3.OperationalError("database is locked")
+                )
+
+        sa_event.listen(engine, "before_cursor_execute", _fail_first_insert)
+
+        def _gated_sleep(secs: float) -> None:
+            if threading.current_thread().name == "c6-retry-flusher" and not sleep_entered.is_set():
+                sleep_entered.set()
+                assert release_sleep.wait(timeout=3.0)
+                return
+            real_sleep(secs)
+
+        monkeypatch.setattr(db_mod.time, "sleep", _gated_sleep)
+
+        flusher_errors: list[BaseException] = []
+
+        def _run_external_flush() -> None:
+            try:
+                batcher.flush(raise_on_error=True, max_attempts=3)
+            except BaseException as exc:
+                flusher_errors.append(exc)
+
+        t_flush = threading.Thread(target=_run_external_flush, name="c6-retry-flusher", daemon=True)
+        t_flush.start()
+        try:
+            assert sleep_entered.wait(timeout=2.0), "external flush never hit retry sleep after claim"
+
+            # During the retry sleep, SQLite's write lock is released AND
+            # `_external_in_flight` MUST already be 0 with ev_retry restored in `_pending`!
+            assert batcher._external_in_flight == 0, (
+                f"AB-BA deadlock hazard: _external_in_flight={batcher._external_in_flight} during retry sleep!"
+            )
+            assert len(batcher._pending) == 1
+
+            # Concurrent writer takes SQLite's write lock and queries EventRecord (_flush_inline):
+            # MUST complete immediately (< 0.5s) and see ev_retry with ZERO deadlock!
+            t0 = time.monotonic()
+            with session_scope(engine) as db:
+                db.add(IJSession(id="rc-writer", task="concurrent-writer"))
+                db.flush()
+                seen = {r.id for r in db.exec(select(EventRecord)).all()}
+                db.commit()
+            elapsed = time.monotonic() - t0
+
+            assert elapsed < 0.5, f"AB-BA deadlock during retry-after-claim ({elapsed:.3f}s)"
+            assert ev_retry.id in seen
+        finally:
+            release_sleep.set()
+            t_flush.join(timeout=3.0)
+            sa_event.remove(engine, "before_cursor_execute", _fail_first_insert)
+
+        assert flusher_errors == [], f"retrying flush errored: {flusher_errors}"
+        with engine.connect() as conn:
+            ids = [r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()]
+        assert ids.count(ev_retry.id) == 1
     finally:
         shutdown_event_batcher(engine)
         engine.dispose()

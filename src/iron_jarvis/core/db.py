@@ -1465,8 +1465,11 @@ def _write_event_rows(
     from sqlalchemy.exc import OperationalError
 
     claim_batch = getattr(_EVENT_FLUSH_TLS, "claim_batch", None)
+    release_batch = getattr(_EVENT_FLUSH_TLS, "release_batch", None)
     if claim_batch is not None:
         _EVENT_FLUSH_TLS.claim_batch = None
+    if release_batch is not None:
+        _EVENT_FLUSH_TLS.release_batch = None
     if not batch and claim_batch is None:
         return
     table = EventRecord.__table__  # type: ignore[attr-defined]
@@ -1544,6 +1547,13 @@ def _write_event_rows(
             except OperationalError:
                 if attempt == attempts - 1:
                     raise
+                # C6-C3: the failed transaction rolled back and released SQLite's
+                # write lock; restore any claimed rows to `_pending` and drop
+                # `_external_in_flight` to 0 BEFORE sleeping so a concurrent
+                # `_flush_inline()` writer cannot AB-BA deadlock during retry.
+                if claimed_rows is not None and release_batch is not None:
+                    release_batch()
+                    claimed_rows = None
                 time.sleep(0.2 * (attempt + 1))  # 0.2,0.4,0.6,0.8s — ~2s total
     finally:
         _EVENT_FLUSH_TLS.flushing = prev
@@ -2011,8 +2021,21 @@ class _EventWriteBatcher:
                     claimed.append(batch)
                     return batch
 
+            def _release_batch() -> None:
+                nonlocal in_flight_held
+                with self._in_flight_cond:
+                    if claimed:
+                        self._requeue_locked(claimed.pop(0), arm_timer=False)
+                    if in_flight_held:
+                        self._in_flight -= 1
+                        self._external_in_flight -= 1
+                        in_flight_held = False
+                        self._in_flight_cond.notify_all()
+
             prev_claim = getattr(_EVENT_FLUSH_TLS, "claim_batch", None)
+            prev_release = getattr(_EVENT_FLUSH_TLS, "release_batch", None)
             _EVENT_FLUSH_TLS.claim_batch = _claim_batch
+            _EVENT_FLUSH_TLS.release_batch = _release_batch
             try:
                 _write_event_rows(engine, [], conn=None, max_attempts=max_attempts)
                 with self._in_flight_cond:
@@ -2035,7 +2058,7 @@ class _EventWriteBatcher:
                     failures = self._consecutive_failures
                     backoff = min(2.0, self.flush_interval_s * (2 ** min(failures - 1, 6)))
                     if claimed:
-                        self._requeue_locked(claimed[0], arm_timer=True, delay_s=backoff)
+                        self._requeue_locked(claimed.pop(0), arm_timer=True, delay_s=backoff)
                     else:
                         self._arm_timer_locked(delay_s=backoff)
                     if in_flight_held:
@@ -2043,7 +2066,7 @@ class _EventWriteBatcher:
                         self._external_in_flight -= 1
                         in_flight_held = False
                         self._in_flight_cond.notify_all()
-                    pending_count = len(claimed[0]) if claimed else len(self._pending)
+                    pending_count = len(self._pending)
                 if raise_on_error:
                     raise
                 if isinstance(exc, OperationalError) and max_attempts == 1 and failures < 5:
@@ -2057,10 +2080,11 @@ class _EventWriteBatcher:
                 return 0
             finally:
                 _EVENT_FLUSH_TLS.claim_batch = prev_claim
+                _EVENT_FLUSH_TLS.release_batch = prev_release
                 if in_flight_held:
                     with self._in_flight_cond:
                         if claimed:
-                            self._requeue_locked(claimed[0], arm_timer=True)
+                            self._requeue_locked(claimed.pop(0), arm_timer=True)
                         self._in_flight -= 1
                         self._external_in_flight -= 1
                         in_flight_held = False
