@@ -1166,6 +1166,7 @@ def _waiting_rows(db_engine: Any, ids: "list[str] | None" = None) -> list[dict]:
                 "waiting": waiting if isinstance(waiting, dict) else {},
                 "outputs": outputs if isinstance(outputs, dict) else {},
                 "person": (r.started_by or "") == "person",
+                "local_only": r.local_only is True,
             })
         return out
 
@@ -1312,6 +1313,7 @@ class WaitKeeper:
         waiting: "dict | None" = None,
         outputs: "dict | None" = None,
         person: "bool | None" = None,
+        local_only: "bool | None" = None,
     ) -> None:
         """The engine parked *run_id* (any thread: a schedule's fire runs on
         its own loop). Armed on the keeper's loop — synchronously when the
@@ -1320,12 +1322,17 @@ class WaitKeeper:
         loop = self._loop
         if loop is None or self._stopped or loop.is_closed():
             return
+        if local_only is None:
+            from ..providers.egress import current_scope
+
+            local_only = bool(current_scope().on)
         row = (
             {
                 "id": run_id,
                 "waiting": dict(waiting),
                 "outputs": dict(outputs or {}),
                 "person": bool(person),
+                "local_only": bool(local_only),
             }
             if waiting is not None
             else None
@@ -1364,6 +1371,7 @@ class WaitKeeper:
             self._armed[row["id"]] = {
                 "waiting": waiting,
                 "person": bool(row.get("person")),
+                "local_only": bool(row.get("local_only")),
                 "base_runs": _leaf_runs(row.get("outputs") or {}),
             }
         self._sync_hub()
@@ -1519,6 +1527,7 @@ class WaitKeeper:
             if info is None or rid in self._busy:
                 continue
             info["waiting"] = row["waiting"]  # the record's own is the truth
+            info["local_only"] = bool(row.get("local_only"))
             w = info["waiting"]
             if owed:
                 # Kept in the plan before anything else (a restart keeps it,
@@ -1573,34 +1582,42 @@ class WaitKeeper:
             return await self._resume(rid, "timeout" if final else "bound", {})
         self._busy.add(rid)
         try:
+            import contextlib
+
+            from ..providers.egress import local_only_scope
+
             # A fresh engine: the look's call still meets the wall of whoever
             # started the run, read from its record (next leaps 44-b,
             # ``engine._app_wall``: a run another app started is told nothing
             # that has an owner, look after look).
+            # C6-B2: a Local only workflow's wait checks run inside
+            # ``local_only_scope(True)`` so tool/model checks cannot reach outside.
             engine = WorkflowEngine(self.platform, self.orchestrator)
-            if w.get("until") == "file":
-                ws = str(w.get("workspace") or "") or None
-                listed = await list_files(
-                    engine, rid, str(w.get("folder") or ""), str(w.get("glob") or "*"),
-                    ws, (lambda: ws or "."),
-                )
-                if listed.get("problem"):
-                    state, said = "unseen", str(listed["problem"])
+            local = bool(info.get("local_only"))
+            with local_only_scope(True) if local else contextlib.nullcontext():
+                if w.get("until") == "file":
+                    ws = str(w.get("workspace") or "") or None
+                    listed = await list_files(
+                        engine, rid, str(w.get("folder") or ""), str(w.get("glob") or "*"),
+                        ws, (lambda: ws or "."),
+                    )
+                    if listed.get("problem"):
+                        state, said = "unseen", str(listed["problem"])
+                    else:
+                        seen = set(w.get("seen") or [])
+                        new = [n for n in listed["names"] if n not in seen]
+                        if new:
+                            path = str(Path(listed["path"]) / new[0])
+                            w["checks"] = checks + 1
+                            await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
+                            return await self._resume(rid, "met", {
+                                "words": f"“{new[0]}” is there.",
+                                "data": {"name": new[0], "path": path, "new": new[:50]},
+                                "outside": True,
+                            })
+                        state, said = "not_yet", "no new file yet."
                 else:
-                    seen = set(w.get("seen") or [])
-                    new = [n for n in listed["names"] if n not in seen]
-                    if new:
-                        path = str(Path(listed["path"]) / new[0])
-                        w["checks"] = checks + 1
-                        await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)
-                        return await self._resume(rid, "met", {
-                            "words": f"“{new[0]}” is there.",
-                            "data": {"name": new[0], "path": path, "new": new[:50]},
-                            "outside": True,
-                        })
-                    state, said = "not_yet", "no new file yet."
-            else:
-                state, said = await run_check(engine, rid, w)
+                    state, said = await run_check(engine, rid, w)
             w["checks"] = checks + 1
             if state == "met":
                 await asyncio.to_thread(_write_plan, self.platform.engine, rid, w)

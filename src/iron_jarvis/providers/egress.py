@@ -363,12 +363,29 @@ def stays_on_this_network(
             return True
         if not is_local_provider(p):
             return False
-        if p == "opencode-cli":
-            return True
         # Next leaps 42-a review: an Ollama CLOUD model (``…:cloud`` /
         # ``…-cloud``) is served through a local Ollama but RUNS on Ollama's
         # servers, under that Ollama's sign-in: never on this network.
         from ..fleet.library import is_cloud_name
+
+        if p == "opencode-cli":
+            target = (model or "").strip() or default_model_of(p, manager)
+            if target:
+                if is_cloud_name(target):
+                    return False
+                allowed: list[str] | None = None
+                if manager is not None:
+                    cached = getattr(manager, "_opencode_cache", None)
+                    if isinstance(cached, list):
+                        allowed = list(cached)
+                if allowed is None and config is not None:
+                    raw = str(getattr(config, "opencode_local_models", "") or "").strip()
+                    if raw:
+                        allowed = [m.strip() for m in raw.split(",") if m.strip()]
+                if allowed is None:
+                    return False
+                return target in allowed
+            return True
 
         if is_cloud_name((model or "").strip() or default_model_of(p, manager)):
             return False

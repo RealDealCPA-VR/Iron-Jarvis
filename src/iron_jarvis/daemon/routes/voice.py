@@ -140,24 +140,71 @@ class SpeechKeptHere(LocalOnlyRefused):
         )
 
 
-def _refuse_off_network(label: str, url: str) -> None:
+def _refuse_off_network(
+    label: str,
+    url: str,
+    *,
+    platform: Any = None,
+    model: str = "",
+) -> None:
     """Raise :class:`SpeechKeptHere` when the speech service at *url* runs
-    off this network (v1.502.0). ``openai`` is OpenAI's cloud; any other
+    off this network (v1.502.0) or is a local proxy whose upstream for *model*
+    resolves to cloud (C6-B14). ``openai`` is OpenAI's cloud; any other
     backend is judged by its address (``egress.private_host``, no DNS, fail
-    closed)."""
+    closed), cloud model suffix, and ``platform.providers.upstream_place`` /
+    ``egress.proxy_routes_to_cloud`` (failing closed on oracle errors)."""
+    from urllib.parse import urlsplit
+
+    from ...fleet.library import is_cloud_name
     from ...providers import egress as _egress
 
-    if label != "openai" and _egress.private_host(url):
-        return
     if label == "openai":
         raise SpeechKeptHere("openai", "OpenAI")
     try:
-        from urllib.parse import urlsplit
-
-        who = urlsplit(url).hostname or "that speech server"
+        parsed = urlsplit(str(url or "").strip())
+        who = parsed.hostname or "that speech server"
     except Exception:  # noqa: BLE001
+        parsed = None
         who = "that speech server"
-    raise SpeechKeptHere(label, who)
+    if not _egress.private_host(url):
+        raise SpeechKeptHere(label, who)
+    m = (model or "").strip()
+    if m and is_cloud_name(m):
+        raise SpeechKeptHere(
+            label,
+            who,
+            f"This chat is local only, and {m} runs on a cloud service, so nothing "
+            "was sent for speech-to-text. Use the offline speech model or a local "
+            "speech model on this network, or type the message.",
+        )
+    if platform is None:
+        return
+    providers = getattr(platform, "providers", None)
+    if providers is None:
+        return
+    config = getattr(platform, "config", None)
+    routed_cloud = False
+    try:
+        if label == "custom":
+            oracle = getattr(providers, "upstream_place", None)
+            place = oracle("custom", m) if callable(oracle) else None
+            if place == "cloud" or _egress.proxy_routes_to_cloud("custom", m, providers):
+                routed_cloud = True
+        if not routed_cloud:
+            by_url = getattr(providers, "upstream_place_for_url", None)
+            if callable(by_url) and by_url(url, m, config) == "cloud":
+                routed_cloud = True
+    except Exception:  # noqa: BLE001 — fail closed
+        routed_cloud = True
+    if routed_cloud:
+        what = m or "speech-to-text"
+        raise SpeechKeptHere(
+            label,
+            who,
+            f"This chat is local only, and {who} sends {what} to a cloud service, "
+            "so nothing was sent. Use the offline speech model or a speech model "
+            "served on this network, or type the message.",
+        )
 
 
 #: At most this many timed segments are kept from one answer (33-b).
@@ -225,10 +272,11 @@ async def transcribe_clip(
             ),
         )
     label, url, key = backend
+    override = (getattr(d.platform.config, "voice_transcribe_model", "") or "").strip()
     if local_only:
-        # LOCAL ONLY (v1.502.0, north-star 2.12): the chat's words never
+        # LOCAL ONLY (v1.502.0, north-star 2.12; C6-B14): the chat's words never
         # leave this network unasked, and dictation IS the chat's words.
-        _refuse_off_network(label, url)
+        _refuse_off_network(label, url, platform=d.platform, model=override)
     import base64
 
     if data is None:
@@ -261,7 +309,6 @@ async def transcribe_clip(
     #    ladder of the common self-hosted-server names — so "whisper-1" is no
     #    longer the only thing tried (that was the bug: an Ollama endpoint,
     #    or any server that names its model differently, only ever 404'd).
-    override = (getattr(d.platform.config, "voice_transcribe_model", "") or "").strip()
     last_err = "transcription failed"
     from ...core import http as _http  # v1.332.0: the shared TLS context
 
@@ -291,7 +338,17 @@ async def transcribe_clip(
             seen: set[str] = set()
             models = [m for m in discovered + ladder if not (m in seen or seen.add(m))]
         given_up = False
+        cloud_refused: SpeechKeptHere | None = None
+        attempted = 0
         for model in models:
+            if local_only:
+                try:
+                    _refuse_off_network(label, url, platform=d.platform, model=model)
+                except SpeechKeptHere as exc:
+                    if cloud_refused is None:
+                        cloud_refused = exc
+                    continue
+            attempted += 1
             # 33-b ``timed``: the timed answer is asked first; a server that
             # refuses that ask (400) is asked once more, plainly.
             for with_times in ((True, False) if timed else (False,)):
@@ -341,6 +398,8 @@ async def transcribe_clip(
                     break  # this model is not served here: the next one
             if given_up:
                 break
+        if attempted == 0 and cloud_refused is not None:
+            raise cloud_refused
     guidance = (
         ""
         if label == "openai"

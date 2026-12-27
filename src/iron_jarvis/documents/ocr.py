@@ -1036,9 +1036,13 @@ async def ocr_pdf(
 
 
 async def ocr_image(
-    path: Path, router: Any, *, config: Any = None
+    path: Path, router: Any, *, config: Any = None, vision: bool = True
 ) -> "tuple[str, str]":
     """Transcribe a raster image file (a photographed/scanned page).
+
+    ``vision=False`` (C6-B13): read on THIS PC only via Windows local OCR
+    (matching :func:`ocr_pdf`'s local-first path); no image bytes are sent to
+    a vision model.
 
     Without this, EVERY document path served a ``.png`` scan as
     ``"[image PNG 800x600, mode RGB]"`` — and ``batch_documents`` fed that
@@ -1060,6 +1064,10 @@ async def ocr_image(
     local = (await asyncio.to_thread(read_pages, [raw_blob], [1], config)).get(1)
     if local is not None and local.confident:
         return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+    if not vision:
+        if local is not None:
+            return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+        return "", ""
     vision_blob = (await asyncio.to_thread(_encode_jpeg, raw_blob)) if using_raw else raw_blob
     if vision_blob is None:
         if local is not None:
@@ -1270,9 +1278,9 @@ async def ocr_document(
         # sentence, that the scanned pages were not read.
         return "", STAYED_NO_OCR
     if is_image(p):
-        if not vision:
-            return "", ""
-        text, note = await ocr_image(p, router, config=config)
+        text, note = await ocr_image(
+            p, router, config=config, **({} if vision else {"vision": False})
+        )
     elif is_pdf_file(p):  # by content, so a mislabeled scan is reachable
         text, note = await ocr_pdf(
             p,

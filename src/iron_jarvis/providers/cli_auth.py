@@ -194,11 +194,13 @@ def _run_probe(argv: list[str], base: "dict[str, str] | None" = None) -> tuple[i
 
     from ..core import procs
     from ..core.claude_markers import drop_claude_session_markers
+    from .claude_models import scrub_daemon_env
 
     # v1.368.0: a daemon started from inside a Claude Code session must not
     # hand that session's markers (its messaging token among them) to the
     # status probe — the same leak v1.303.1 closed for panes and child_env.
-    env = drop_claude_session_markers(dict(os.environ if base is None else base))
+    # Also strip daemon-only auth tokens (C6-B7).
+    env = drop_claude_session_markers(scrub_daemon_env(os.environ if base is None else base))
     res = procs.run(argv, timeout=PROBE_TIMEOUT_S, env=env).check_timeout()  # argv list, no shell
     return res.returncode, procs.text(res.stdout, "utf-8"), procs.text(res.stderr, "utf-8")
 

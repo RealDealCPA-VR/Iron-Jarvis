@@ -703,6 +703,12 @@ class GoogleAdapter(LLMAdapter):
             raise _safety_refusal(
                 f"finishReason={last_finish}", whole=False, partial=bool(text),
             )
+        if last_finish is None:
+            import httpx
+
+            raise httpx.RemoteProtocolError(
+                f"{self.provider}: stream ended before the server reported a finish reason"
+            )
 
         yield {
             "type": "final",

@@ -412,13 +412,13 @@ class GoalEngine:
         breaker failure (the user's decision is not evidence the world broke).
         The store's transition also disabled any schedule row (D2).
         """
-        before = self.store.get(goal_id)
+        before = await asyncio.to_thread(self.store.get, goal_id)
         running_sid = ""
         if before is not None:
             running_sid = str(
                 before.decoded_checkpoint().get("running_session_id") or ""
             )
-        record = self.store.transition(goal_id, "stopped")
+        record = await asyncio.to_thread(self.store.transition, goal_id, "stopped")
         if running_sid:
             try:
                 self.orch.cancel_session(running_sid)
@@ -975,7 +975,7 @@ class GoalEngine:
         wake: "dict[str, Any] | None" = None,
     ) -> dict[str, Any]:
         """:meth:`run_iteration`'s body (see there)."""
-        goal = self.store.get(goal_id)
+        goal = await asyncio.to_thread(self.store.get, goal_id)
         if goal is None:
             return {"ok": False, "goal_id": goal_id, "reason": f"unknown goal '{goal_id}'"}
         if str(rehearsal or "").strip():
@@ -1643,7 +1643,7 @@ class GoalEngine:
         # if the daemon dies while the session runs.
         checkpoint = goal.decoded_checkpoint()
         checkpoint["running_session_id"] = session.id
-        self.store.set_checkpoint(goal.id, checkpoint)
+        await asyncio.to_thread(self.store.set_checkpoint, goal.id, checkpoint)
 
         try:
             session = await self._run_session(session)
@@ -1655,12 +1655,15 @@ class GoalEngine:
             # world is broken.
             elapsed, _waited = self._worked_s(started, session.id)
             # Leap 08-d (review): the row and every run of the try are read
-            # off the loop, as the completed ending reads them.
-            row = await asyncio.to_thread(self._session_row, session.id) or session
-            await asyncio.to_thread(self._settle_spend, goal, row, elapsed)
+            # off the loop, as the completed ending reads them (shielded so
+            # shutdown/cancel bookkeeping finishes cleanly).
+            row = await asyncio.shield(asyncio.to_thread(self._session_row, session.id)) or session
+            await asyncio.shield(asyncio.to_thread(self._settle_spend, goal, row, elapsed))
             checkpoint.pop("running_session_id", None)
             checkpoint["last_session_id"] = session.id
-            self.store.set_checkpoint(goal.id, checkpoint)
+            await asyncio.shield(
+                asyncio.to_thread(self.store.set_checkpoint, goal.id, checkpoint)
+            )
             await self.p.event_bus.publish(
                 GOAL_ITERATION_COMPLETED,
                 {
@@ -1671,7 +1674,7 @@ class GoalEngine:
                 },
                 session_id=session.id,
             )
-            current = self.store.get(goal.id)
+            current = await asyncio.shield(asyncio.to_thread(self.store.get, goal.id))
             return {
                 "ok": False,
                 "goal_id": goal.id,
@@ -1704,8 +1707,8 @@ class GoalEngine:
             await asyncio.to_thread(self._settle_spend, goal, row, elapsed)
             checkpoint.pop("running_session_id", None)
             checkpoint["last_session_id"] = session.id
-            self.store.set_checkpoint(goal.id, checkpoint)
-            record, tripped = self.store.record_failure(goal.id, reason)
+            await asyncio.to_thread(self.store.set_checkpoint, goal.id, checkpoint)
+            record, tripped = await asyncio.to_thread(self.store.record_failure, goal.id, reason)
             if tripped and record is not None:
                 await self.p.event_bus.publish(
                     GOAL_TRIPPED,
@@ -1733,7 +1736,7 @@ class GoalEngine:
                 },
                 session_id=session.id,
             )
-            current = self.store.get(goal.id)
+            current = await asyncio.to_thread(self.store.get, goal.id)
             return {
                 "ok": False,
                 "goal_id": goal.id,
@@ -1760,7 +1763,7 @@ class GoalEngine:
             completed = not failed_member
         # Leap 08-d: the checkpoint names the files every run of it made.
         checkpoint_now = await asyncio.to_thread(self._compose_checkpoint, goal, session, iteration)
-        self.store.set_checkpoint(goal.id, checkpoint_now)
+        await asyncio.to_thread(self.store.set_checkpoint, goal.id, checkpoint_now)
 
         # D3 — RE-READ the state before any transition: the user may have
         # stopped/paused the goal WHILE the session ran (stop_goal even
@@ -1768,7 +1771,7 @@ class GoalEngine:
         # outgoing satisfied edge — transitioning blind would crash AFTER the
         # work happened. The result is recorded either way; the state is not
         # touched, and the note says so.
-        live = self.store.get(goal.id)
+        live = await asyncio.to_thread(self.store.get, goal.id)
         live_state = live.state if live else "active"
         note = (
             ""
@@ -1784,7 +1787,7 @@ class GoalEngine:
         if completed:
             # A completed iteration ends the run of failures (AE5): the
             # consecutive counter resets, the 30-minute window is untouched.
-            self.store.record_success(goal.id)
+            await asyncio.to_thread(self.store.record_success, goal.id)
             verifier = goal.decoded_verifier()
             kind = verifier["kind"]
             may_satisfy = False
@@ -1825,7 +1828,7 @@ class GoalEngine:
                 # the step that really exists, on Autonomy and in chat).
                 only_you = verifier_words(verifier)
             if may_satisfy and live_state == "active":
-                self.store.transition(goal.id, "satisfied")
+                await asyncio.to_thread(self.store.transition, goal.id, "satisfied")
                 satisfied = True
                 await self.p.event_bus.publish(
                     GOAL_SATISFIED,
@@ -1837,7 +1840,7 @@ class GoalEngine:
         else:
             # Leap 08-d: a member's failure is said in the member's words.
             reason = failed_member or f"session {session.id} failed: {(session.summary or '')[:200]}"
-            record, tripped = self.store.record_failure(goal.id, reason)
+            record, tripped = await asyncio.to_thread(self.store.record_failure, goal.id, reason)
             if tripped and record is not None:
                 await self.p.event_bus.publish(
                     GOAL_TRIPPED,
@@ -1869,7 +1872,7 @@ class GoalEngine:
             },
             session_id=session.id,
         )
-        current = self.store.get(goal.id)
+        current = await asyncio.to_thread(self.store.get, goal.id)
         return {
             "ok": completed,
             "goal_id": goal.id,
@@ -2365,7 +2368,8 @@ class GoalEngine:
         words never leave this network for a verdict. The "Done when" words
         ride the brief.
         """
-        checkpoint = (self.store.get(goal.id) or goal).decoded_checkpoint()
+        stored_goal = await asyncio.to_thread(self.store.get, goal.id)
+        checkpoint = (stored_goal or goal).decoded_checkpoint()
         files = [str(f) for f in (checkpoint.get("files") or [])][:_CHECKPOINT_MAX_FILES]
         summary = str(checkpoint.get("remaining") or session.summary or "").strip()
         done_when = " ".join(str(getattr(goal, "done_when", "") or "").split())
