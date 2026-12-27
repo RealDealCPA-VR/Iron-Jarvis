@@ -1075,9 +1075,10 @@ class OllamaAdapter(OpenAIAdapter):
                 final_meta = chunk
 
         if not saw_done and not repetition_aborted:
-            raise ProviderError(
-                f"{self.provider}: stream ended before the server reported done",
-                status_code=502,
+            import httpx
+
+            raise httpx.RemoteProtocolError(
+                f"{self.provider}: stream ended before the server reported done"
             )
 
         aggregate: dict[str, Any] = {

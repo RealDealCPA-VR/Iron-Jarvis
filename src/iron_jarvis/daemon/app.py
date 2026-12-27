@@ -5023,7 +5023,7 @@ def create_app(project_root: str | None = None) -> FastAPI:
     #: config.comm. This drives the Channels "add" form.
     _CHANNEL_TYPE_FIELDS = {
         "slack": [
-            {"key": "webhook_url", "label": "Incoming webhook URL (option A)", "secret": False,
+            {"key": "webhook_url", "label": "Incoming webhook URL (option A)", "secret": True,
              "help": "Simplest: Slack app → Incoming Webhooks → Add New Webhook. "
                      "Fill EITHER this, OR the bot token + channel below."},
             {"key": "token", "label": "Bot token (option B)", "secret": True,

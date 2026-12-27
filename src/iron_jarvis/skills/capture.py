@@ -367,22 +367,30 @@ def _read_turn_snapshot(
                         )
                     if sess_local:
                         local_only = True
-                    if not provider and getattr(linked_sess, "provider", ""):
-                        provider = str(linked_sess.provider).strip()
-                    if not model and getattr(linked_sess, "model", ""):
-                        model = str(linked_sess.model).strip()
+                    if provider in ("", "auto") and getattr(linked_sess, "provider", ""):
+                        cand_p = str(linked_sess.provider).strip()
+                        if cand_p and cand_p != "auto":
+                            provider = cand_p
+                    if model in ("", "auto") and getattr(linked_sess, "model", ""):
+                        cand_m = str(linked_sess.model).strip()
+                        if cand_m and cand_m != "auto":
+                            model = cand_m
 
-            # Discover provider/model from latest AgentRun for this thread if setup omitted it.
-            if not provider:
+            # Discover provider/model from latest AgentRun for this thread if setup omitted it or left it on "auto".
+            if provider in ("", "auto"):
                 run = db.exec(
                     select(AgentRun)
                     .where(AgentRun.thread_id == tid)
                     .order_by(AgentRun.created_at.desc())  # type: ignore[attr-defined]
                 ).first()
                 if run is not None:
-                    provider = str(getattr(run, "provider", "") or "").strip()
-                    if not model:
-                        model = str(getattr(run, "model", "") or "").strip()
+                    run_prov = str(getattr(run, "provider", "") or "").strip()
+                    if run_prov and run_prov != "auto":
+                        provider = run_prov
+                        if model in ("", "auto"):
+                            run_m = str(getattr(run, "model", "") or "").strip()
+                            if run_m and run_m != "auto":
+                                model = run_m
         else:
             # Fallback: allow capturing from an agent/build Session row by id.
             sess = db.get(Session, tid)
@@ -503,11 +511,27 @@ def _check_model_egress(
         )
 
 
+class _UnladderedCfg:
+    """Read-only proxy over config with ``routing_local_ladder`` cleared so
+    ``own_model.pick()`` falls back to all connected ``local_models()`` when
+    every user-configured ladder rung is offline."""
+
+    def __init__(self, base: Any) -> None:
+        self._base = base
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "routing_local_ladder":
+            return []
+        return getattr(self._base, name)
+
+
 def _resolve_real_adapter(
     platform: Any, *, provider: str, model: str, local_only: bool
 ) -> tuple[Any, str, str]:
     """Resolve the session's REAL provider adapter (never mock; honors peer-gone & Local only;
     never silently moves an explicitly selected provider to another provider)."""
+    from types import SimpleNamespace
+
     from ..providers import egress
     from ..providers.adapters.mock import MockLLMAdapter
 
@@ -518,6 +542,8 @@ def _resolve_real_adapter(
     explicit = bool(provider and provider != "auto")
     want_provider = provider if explicit else default_provider
     want_model = model if explicit else (model or default_model)
+    if want_model == "auto":
+        want_model = ""
 
     providers = getattr(platform, "providers", None)
     if providers is None:
@@ -527,6 +553,23 @@ def _resolve_real_adapter(
             status=400,
             code="mock_provider",
         )
+
+    # When Local only is active and the thread is on "auto" (or default is "auto"),
+    # pick among connected candidates that stay on this network (via own_model.pick,
+    # which honors local_ladder, may_pick_by_itself, and stays_on_this_network)
+    # BEFORE calling providers.get("auto"). If every explicit routing_local_ladder
+    # rung is offline, fall back through own_model.pick with an unladdered config
+    # proxy so all connected local models are checked.
+    if local_only and not explicit and (provider == "auto" or want_provider == "auto"):
+        from . import own_model as _own_model
+
+        picked = _own_model.pick(platform)
+        if picked is None and cfg is not None and getattr(cfg, "routing_local_ladder", None):
+            picked = _own_model.pick(
+                SimpleNamespace(providers=providers, config=_UnladderedCfg(cfg))
+            )
+        if picked is not None:
+            want_provider, want_model = picked
 
     # Check peer-gone BEFORE trying providers.get (so a stopped paired computer
     # is always reported by name, never misreported or silently rerouted).
@@ -839,7 +882,8 @@ async def capture_skill_from_turn(
                 code="provider_failed",
             ) from exc
     else:
-        adapter, effective_provider, effective_model = _resolve_real_adapter(
+        adapter, effective_provider, effective_model = await asyncio.to_thread(
+            _resolve_real_adapter,
             platform,
             provider=snapshot.provider,
             model=snapshot.model,

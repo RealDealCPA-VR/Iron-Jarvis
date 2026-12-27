@@ -401,9 +401,16 @@ class AnthropicFleetAdapter(LLMAdapter):
 
     def _effective_complete_timeout_s(self) -> float | None:
         """Resolved non-streaming read timeout for non-peer local Anthropic
-        fleet nodes, or ``None`` for peer/cloud nodes and cloud-routed aliases
-        (which keep ``_TIMEOUT_S`` = 60.0 s)."""
+        fleet nodes, or ``None`` for peer/cloud/public-host nodes and
+        cloud-routed aliases (which keep ``_TIMEOUT_S`` = 60.0 s)."""
         if self._complete_timeout_s is None:
+            return None
+        try:
+            from ..providers.egress import private_host
+
+            if not private_host(self._base):
+                return None
+        except Exception:  # noqa: BLE001 — fail closed to standard 60s timeout
             return None
         try:
             from ..fleet.library import is_cloud_name

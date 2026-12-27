@@ -1840,7 +1840,11 @@ def register(app: FastAPI, d) -> None:
                 d._maybe_autopromote_default(_p)
 
             srv = OAuthLoopbackServer(
-                port=port, path=cb_path, provider=provider, on_code=_complete
+                port=port,
+                path=cb_path,
+                provider=provider,
+                on_code=_complete,
+                on_cancel=lambda st, _p=provider: d.platform.connections.cancel_oauth(_p, st),
             )
             try:
                 srv.start()
@@ -1897,6 +1901,7 @@ def register(app: FastAPI, d) -> None:
         err_code = (error or "").strip()
         err_desc = (error_description or "").strip()
         if err_code:
+            d.platform.connections.cancel_oauth(provider, state)
             if err_code.lower() in ("access_denied", "user_cancelled", "user_cancelled_authorize", "consent_required"):
                 msg = f"Sign-in to {provider} was cancelled. Nothing changed. You can close this window."
             elif err_desc:

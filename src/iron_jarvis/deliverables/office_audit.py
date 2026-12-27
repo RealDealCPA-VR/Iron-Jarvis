@@ -438,8 +438,7 @@ def _audit_excel(
     except Exception:  # noqa: BLE001
         has_full_calc = False
 
-    recalc = compute_missing(path, deadline_s=rem)
-    recalc_cached: Any = None
+    recalc = compute_missing(path, deadline_s=rem, recompute_cached=has_full_calc)
 
     fwb = None
     vwb = None
@@ -449,41 +448,6 @@ def _audit_excel(
         sheet_count = len(fwb.worksheets)
         if sheet_count == 0:
             struct_issues.append(f"{label}: workbook has no sheets")
-        # Detect placeholder-<v>0</v> workbooks (e.g. raw xlsxwriter output
-        # that carried fullCalcOnLoad="1" without store_results(force_recalc=True)):
-        # if every cached formula value is 0 (never non-zero), recompute cached
-        # cells so errors like =1/0 cannot hide behind placeholder zeros.
-        placeholder_zero_workbook = False
-        if has_full_calc and sheet_count > 0:
-            saw_cached_zero = False
-            saw_cached_other = False
-            for fws in fwb.worksheets:
-                vws = vwb[fws.title]
-                f_cells = getattr(fws, "_cells", None) or {}
-                v_cells = getattr(vws, "_cells", None) or {}
-                for (r, c), fcell in f_cells.items():
-                    if r > MAX_XLSX_SCAN_ROWS or c > MAX_XLSX_SCAN_COLS:
-                        continue
-                    val = fcell.value
-                    if val is None:
-                        continue
-                    if not (fcell.data_type == "f" or (isinstance(val, str) and val.startswith("="))):
-                        continue
-                    vcell = v_cells.get((r, c))
-                    cached = vcell.value if vcell is not None else None
-                    if cached is None:
-                        continue
-                    if not isinstance(cached, bool) and cached == 0:
-                        saw_cached_zero = True
-                    else:
-                        saw_cached_other = True
-                        break
-                if saw_cached_other:
-                    break
-            if saw_cached_zero and not saw_cached_other:
-                rem2 = max(0.5, deadline - time.monotonic())
-                recalc_cached = compute_missing(path, deadline_s=rem2, recompute_cached=True)
-                placeholder_zero_workbook = True
 
         for fws in fwb.worksheets:
             if time.monotonic() > deadline:
@@ -509,9 +473,8 @@ def _audit_excel(
                 if is_formula:
                     formulas_checked += 1
                     formula_no_strings = _QUOTED_STR_RX.sub("", val) if isinstance(val, str) else ""
-                    active_recalc = recalc_cached if (placeholder_zero_workbook and recalc_cached is not None) else recalc
-                    treat_as_uncached = cached is None or (
-                        placeholder_zero_workbook and not isinstance(cached, bool) and cached == 0
+                    is_zero_placeholder = (
+                        has_full_calc and cached is not None and not isinstance(cached, bool) and cached == 0
                     )
                     if isinstance(cached, str) and cached.strip() in EXCEL_ERROR_CODES:
                         if where not in seen_error_cells:
@@ -520,27 +483,27 @@ def _audit_excel(
                     elif formula_no_strings and (m := _ERROR_CODE_RX.search(formula_no_strings)) is not None:
                         # Explicit error token inside the formula (e.g. =#REF!+1), ignoring quoted strings.
                         err_code = m.group(0)
-                        if where in active_recalc.failed:
-                            err_code = _classify_recalc_failure(active_recalc.failed[where])
+                        if where in recalc.failed:
+                            err_code = _classify_recalc_failure(recalc.failed[where])
                         if where not in seen_error_cells:
                             seen_error_cells.add(where)
                             formula_errors.append(f"{where}: {err_code}")
-                    elif treat_as_uncached:
-                        if where in active_recalc.failed:
+                    elif cached is None or has_full_calc:
+                        if where in recalc.failed:
                             err_label, is_unverified = _classify_recalc_outcome(
-                                active_recalc.failed[where],
+                                recalc.failed[where],
                                 formula=val if isinstance(val, str) else "",
                             )
                             if is_unverified:
-                                if where not in seen_unverified_cells:
+                                if (cached is None or is_zero_placeholder) and where not in seen_unverified_cells:
                                     seen_unverified_cells.add(where)
                                     unverified_formulas.append(f"{where}: {err_label}")
                             elif where not in seen_error_cells:
                                 seen_error_cells.add(where)
                                 formula_errors.append(f"{where}: {err_label}")
-                        elif (fws.title, r, c) not in active_recalc.values:
-                            if active_recalc.skipped > 0 or bool(active_recalc.why_not):
-                                reason = active_recalc.why_not or "recalculation cap reached"
+                        elif (cached is None or is_zero_placeholder) and (fws.title, r, c) not in recalc.values:
+                            if recalc.skipped > 0 or bool(recalc.why_not):
+                                reason = recalc.why_not or "recalculation cap reached"
                                 if where not in seen_unverified_cells:
                                     seen_unverified_cells.add(where)
                                     unverified_formulas.append(
@@ -551,8 +514,8 @@ def _audit_excel(
                                 formula_errors.append(f"{where}: uncomputed formula blank")
                     # Collect cached/computed text for safety scanning.
                     shown = (
-                        active_recalc.values.get((fws.title, r, c))
-                        if treat_as_uncached
+                        recalc.values.get((fws.title, r, c), cached)
+                        if (cached is None or has_full_calc)
                         else cached
                     )
                     if isinstance(shown, str) and text_len < MAX_TEXT_SCAN_CHARS:

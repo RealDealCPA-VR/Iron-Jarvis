@@ -1208,18 +1208,21 @@ def test_data_sandbox_posix_simulation_fonttools_case_unc_dynload_and_unix_loop_
     assert not any(r.endswith(("site-packages", "dist-packages")) for r in dyn_roots)
     assert not any(r.startswith(("/tmp/ws", "/tmp/scratch", "/home/runner/src")) for r in dyn_roots)
 
-    # 2. REAL _hook accepts case-preserved Linux fontTools.misc.bezierTools and stdlib lib-dynload!
+    # 2. REAL _hook accepts case-preserved Linux fontTools.misc.bezierTools and safe stdlib lib-dynload!
     linux_ft = "/home/runner/work/ij/.venv/lib/python3.12/site-packages/fontTools/misc/bezierTools.cpython-312-x86_64-linux-gnu.so"
     hook("import", ("fontTools.misc.bezierTools", linux_ft, None, None, None))
-    linux_termios = f"{expected_dyn}/termios.cpython-312-x86_64-linux-gnu.so"
-    hook("import", ("termios", linux_termios, None, None, None))
+    linux_uc = f"{expected_dyn}/unicodedata.cpython-312-x86_64-linux-gnu.so"
+    hook("import", ("unicodedata", linux_uc, None, None, None))
+    # Blocked low-level POSIX stdlib module (termios) is refused even from lib-dynload (C3-B2).
+    with pytest.raises((ImportError, PermissionError)):
+        hook("import", ("termios", f"{expected_dyn}/termios.cpython-312-x86_64-linux-gnu.so", None, None, None))
 
     # 3. REAL _hook blocks attacker-planted .so files in OUTPUT_DIR/INPUT_DIR/scratch,
     #    symlinked .so files, and UNC/reserved names BEFORE dlopen!
     for evil_name, evil_path in (
-        ("termios", "/tmp/ws/outputs/termios.cpython-312-x86_64-linux-gnu.so"),
-        ("termios", "/tmp/ws/termios.cpython-312-x86_64-linux-gnu.so"),
-        ("termios", "/tmp/scratch/termios.cpython-312-x86_64-linux-gnu.so"),
+        ("unicodedata", "/tmp/ws/outputs/unicodedata.cpython-312-x86_64-linux-gnu.so"),
+        ("unicodedata", "/tmp/ws/unicodedata.cpython-312-x86_64-linux-gnu.so"),
+        ("unicodedata", "/tmp/scratch/unicodedata.cpython-312-x86_64-linux-gnu.so"),
         ("fontTools.misc.bezierTools", "/tmp/ws/outputs/fontTools/misc/bezierTools.cpython-312-x86_64-linux-gnu.so"),
         ("fontTools.misc.bezierTools", r"\\evil\share\bezierTools.cpython-312-x86_64-linux-gnu.so"),
         ("fontTools.misc.bezierTools", "/home/runner/work/ij/.venv/lib/python3.12/site-packages/fontTools/misc/CON.so"),

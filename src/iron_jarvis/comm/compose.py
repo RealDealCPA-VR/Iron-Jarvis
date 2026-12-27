@@ -260,12 +260,13 @@ def build_message(plan: ComposePlan, *, from_addr: str) -> EmailMessage:
 # --------------------------------------------------------------------------- #
 # The mailbox (IMAP APPEND) and the server (SMTP)
 # --------------------------------------------------------------------------- #
-def _smtp_connect(host: str, port: int) -> Any:
-    """Open an SMTP connection — the SEND seam (tests replace it). Port 465 is
-    implicit TLS; anything else starts plain and upgrades with STARTTLS."""
+def _smtp_connect(host: str, port: int, *, use_ssl: bool = False) -> Any:
+    """Open an SMTP connection — the SEND seam (tests replace it). Port 465 or
+    ``use_ssl=True`` (``ssl_mode='ssl'``) is implicit TLS; anything else starts
+    plain and upgrades with verified STARTTLS."""
     import smtplib
 
-    if port == 465:
+    if port == 465 or use_ssl:
         import ssl
 
         return smtplib.SMTP_SSL(
@@ -380,9 +381,24 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
                 pass
 
 
+def _accepts_kwarg(fn: Any, name: str, *, default: bool = False) -> bool:
+    """True if *fn* accepts keyword argument *name* explicitly or via ``**kwargs``."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return default
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
     """Send ``msg`` over the account's SMTP server. A partial refusal is
     reported by address; a total refusal raises inside smtplib → failure."""
+    import ssl
+
     cfg = channel.config
     host = cfg.get("host")
     if not host:
@@ -391,14 +407,33 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
             "detail": "sending needs this email account's SMTP server "
             "(Channels → your email account)",
         }
-    password = channel._resolve_secret(cfg.get("password_secret"))
+    username = str(cfg.get("username") or "").strip()
+    password_secret = str(cfg.get("password_secret") or "").strip()
+    password = channel._resolve_secret(password_secret or None)
+    if username and password_secret and not password:
+        return {
+            "ok": False,
+            "detail": (
+                "SMTP password could not be loaded from the vault — "
+                "re-save your email password on Notifications."
+            ),
+        }
     try:
         port = int(cfg.get("port") or 587)
-        with _smtp_connect(host, port) as smtp:
-            if cfg.get("use_tls", True) and port != 465:
-                smtp.starttls()
-            if cfg.get("username") and password:
-                smtp.login(cfg["username"], password)
+        ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
+        use_ssl = port == 465 or ssl_mode == "ssl"
+        connect_kw: dict[str, Any] = {}
+        if use_ssl and _accepts_kwarg(_smtp_connect, "use_ssl", default=False):
+            connect_kw["use_ssl"] = True
+        with _smtp_connect(host, port, **connect_kw) as smtp:
+            if not use_ssl and cfg.get("use_tls", True):
+                tls_context = ssl.create_default_context()
+                if _accepts_kwarg(smtp.starttls, "context", default=False):
+                    smtp.starttls(context=tls_context)
+                else:
+                    smtp.starttls()
+            if username and password:
+                smtp.login(username, password)
             refused = smtp.send_message(msg) or {}
         if refused:
             names = sorted(str(k) for k in refused)

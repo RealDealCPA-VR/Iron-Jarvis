@@ -41,7 +41,11 @@ def _channel_config_problem(ctype: str, config: dict) -> str | None:
     test time. ``config`` is the post-processing dict (secret fields already
     resolved to ``<key>_secret``)."""
     if ctype == "slack":
-        if config.get("webhook_url") or (config.get("token_secret") and config.get("channel")):
+        if (
+            config.get("webhook_url_secret")
+            or config.get("webhook_url")
+            or (config.get("token_secret") and config.get("channel"))
+        ):
             return None
         return (
             "Slack has no way to deliver messages yet. Add ONE of these: an "

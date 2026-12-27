@@ -194,9 +194,11 @@ def test_oauth_happy_path(registry, http, secrets):
     assert "openid" in qs["scope"][0] and "email" in qs["scope"][0]
     challenge = qs["code_challenge"][0]
 
-    # The provider is now mid-flow.
+    # Starting OAuth on a disconnected provider must NOT mark it needs_auth / needs_reconnect
+    # before the user finishes (C3-B9: cancelling must leave a brand-new user cleanly disconnected).
     by_provider = {s["provider"]: s for s in registry.status()}
-    assert by_provider["google"]["status"] == "needs_auth"
+    assert by_provider["google"]["status"] == "disconnected"
+    assert by_provider["google"]["needs_reconnect"] is False
 
     rec = registry.complete_oauth("google", code="abc", state=state)
     assert rec.status == "connected"
