@@ -1738,6 +1738,20 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
         desired_tools: dict[str, tuple[ScriptTool, bool]] = {}  # name -> (tool, changed)
         errors: list[dict[str, Any]] = []
 
+        # C2-11: record currently-registered custom_script ownership BEFORE
+        # resolving candidates so an alphabetically earlier colliding script
+        # can NEVER silently hijack a live tool.
+        live_owners: dict[str, str] = {}
+        for name in registry.names():
+            cur = registry.get(name)
+            if _is_script_tool(cur) and hasattr(cur, "script_path"):
+                try:
+                    live_owners[name] = str(Path(cur.script_path).resolve())
+                except OSError:
+                    pass
+
+        # Collect every candidate's parsed/cached tools first (preserving mtime cache).
+        candidate_entries: list[tuple[str, str, Path, list[ScriptTool], bool]] = []
         for script_id, script_path in candidates:
             pkey = str(script_path.resolve())
             current_paths.add(pkey)
@@ -1745,11 +1759,9 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
             cached = cache.get(pkey)
 
             if cached is not None and cached.get("sig") == sig:
-                for t in cached.get("tools", []):
-                    if t.name not in desired_tools:
-                        desired_tools[t.name] = (t, False)
                 if cached.get("errors"):
                     errors.extend(cached["errors"])
+                candidate_entries.append((pkey, script_id, script_path, list(cached.get("tools", [])), False))
                 continue
 
             insp = inspect_script(script_path, root=root)
@@ -1768,8 +1780,23 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
 
             cache[pkey] = {"sig": sig, "tools": built, "errors": file_errors}
             errors.extend(file_errors)
-            for t in built:
-                if t.name in desired_tools:
+            candidate_entries.append((pkey, script_id, script_path, built, True))
+
+        # Pass 1: preserve existing live owners first so new colliding scripts
+        # never take over an already-registered tool regardless of filename order.
+        for pkey, script_id, script_path, tools_list, changed in candidate_entries:
+            for t in tools_list:
+                if live_owners.get(t.name) == pkey and t.name not in desired_tools:
+                    desired_tools[t.name] = (t, changed)
+
+        # Pass 2: assign remaining tools in deterministic order and ALWAYS emit
+        # `duplicate_name` errors on BOTH cache hits and cache misses!
+        for pkey, script_id, script_path, tools_list, changed in candidate_entries:
+            for t in tools_list:
+                existing = desired_tools.get(t.name)
+                if existing is not None:
+                    if existing[0] is t:
+                        continue
                     errors.append(
                         {
                             "script_id": script_id,
@@ -1778,7 +1805,7 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
                         }
                     )
                     continue
-                desired_tools[t.name] = (t, True)
+                desired_tools[t.name] = (t, changed)
 
         # Drop deleted files from cache.
         for stale in list(cache.keys()):
@@ -1886,7 +1913,7 @@ def create_starter_script(home: Path | str, *, name: str = "") -> dict[str, Any]
         "\n"
         "\n"
         f'@jarvis_tool(description="Summarize text or count words safely.", risk="read", reversibility="readonly")\n'
-        f"def {fn_name}(text: str, workspace: str = \"\") -> dict:\n"
+        f'def {fn_name}(text: str = "Hello Iron Jarvis", workspace: str = "") -> dict:\n'
         '    """Count words and characters in text.\n'
         "\n"
         "    Args:\n"

@@ -613,7 +613,34 @@ def add_from_target(
                         (m for m in mcp_entries if str(m.get("name") or "") == uname),
                         mcp_entries[0] if mcp_entries else None,
                     )
-                    if not isinstance(match_mcp, dict) or not match_mcp.get("command"):
+                    x_cmd = str(match_mcp.get("command") or "").strip() if isinstance(match_mcp, dict) else ""
+                    x_url = str(match_mcp.get("url") or "").strip() if isinstance(match_mcp, dict) else ""
+                    x_transport = (
+                        str(match_mcp.get("transport") or ("http" if x_url else "stdio")).strip().lower()
+                        if isinstance(match_mcp, dict)
+                        else "stdio"
+                    )
+                    if isinstance(match_mcp, dict) and x_url and x_transport == "http":
+                        # scaffold.py normalizes URL entries to "http"; preserve
+                        # explicit "sse" from the source config (or /sse suffix).
+                        src_cfg_raw = str(match_mcp.get("source_file") or "").strip()
+                        if src_cfg_raw:
+                            try:
+                                cfg_p = Path(src_cfg_raw)
+                                if cfg_p.is_file():
+                                    raw_cfg = json.loads(cfg_p.read_text(encoding="utf-8", errors="replace"))
+                                    srv_map = raw_cfg.get("mcpServers") or raw_cfg.get("servers") or {}
+                                    raw_entry = srv_map.get(str(match_mcp.get("name") or uname)) if isinstance(srv_map, dict) else None
+                                    if isinstance(raw_entry, dict):
+                                        declared = str(raw_entry.get("transport") or raw_entry.get("type") or "").strip().lower()
+                                        if declared == "sse":
+                                            x_transport = "sse"
+                            except (OSError, ValueError):
+                                pass
+                        if x_transport == "http" and x_url.lower().rstrip("/").endswith("/sse"):
+                            x_transport = "sse"
+                    is_remote = x_transport in ("http", "sse") and bool(x_url)
+                    if not isinstance(match_mcp, dict) or (not x_cmd and not is_remote):
                         raise KitLifecycleError(
                             "no_start_command",
                             f"Could not work out how to start extension '{uname}'.",
@@ -624,15 +651,17 @@ def add_from_target(
                     ext_meta = {
                         "id": pack_name,
                         "name": pack_name,
-                        "transport": str(match_mcp.get("transport") or "stdio"),
-                        "command": str(match_mcp.get("command") or ""),
+                        "transport": x_transport,
+                        "command": x_cmd,
                         "args": [str(a) for a in (match_mcp.get("args") or [])],
+                        "url": x_url,
                         "cwd": str(src_path.resolve()),
                     }
                     unit_files[rel] = (json.dumps(ext_meta, indent=2) + "\n").encode("utf-8")
                     body = _make_mcp_body(
                         name=pack_name,
                         transport=ext_meta["transport"],
+                        url=x_url,
                         command=ext_meta["command"],
                         args=ext_meta["args"],
                         cwd=ext_meta["cwd"],
@@ -726,6 +755,34 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
     installed = get_installed_kit(home, kit_id)
     effects: list[dict[str, Any]] = list((installed or {}).get("side_effects") or [])
 
+    # C2-09: snapshot extension configs (preserving original `enabled` state
+    # BEFORE remove_kit disables platform components!) and per-unit reach
+    # records BEFORE mutating anything.
+    pre_servers = list(getattr(platform.config, "mcp_servers", None) or [])
+    pre_mcp_cfgs: dict[str, dict[str, Any]] = {}
+    pre_unit_reaches: dict[tuple[str, str], dict[str, Any]] = {}
+    for eff in effects:
+        ekind = eff.get("kind")
+        if ekind == "extension":
+            ename = str(eff.get("name") or "")
+            if ename:
+                found = next(
+                    (json.loads(json.dumps(s)) for s in pre_servers if isinstance(s, dict) and s.get("name") == ename),
+                    None,
+                )
+                if found is not None:
+                    pre_mcp_cfgs[ename] = found
+                rrec = get_reach(home, "extension", ename)
+                if isinstance(rrec, dict):
+                    pre_unit_reaches[("extension", ename)] = dict(rrec)
+        elif ekind == "web_service":
+            sid = str(eff.get("id") or "")
+            if sid:
+                rrec = get_reach(home, "web_service", sid)
+                if isinstance(rrec, dict):
+                    pre_unit_reaches[("web_service", sid)] = dict(rrec)
+    prev_kit_reach = get_reach(home, "kit", kit_id)
+
     out = remove_kit(home, kit_id, platform=platform)
     undo_id = str(out["undo_id"])
     trash_entry = home / KITS_DIR / TRASH_DIR / undo_id
@@ -763,6 +820,9 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
                 from ..integrations.hookups import remove_hookup
 
                 sid = str(eff.get("id") or "")
+                saved_r = pre_unit_reaches.get(("web_service", sid))
+                if saved_r is not None:
+                    snap["reach"] = saved_r
                 try:
                     remove_hookup(platform, sid)
                 except KeyError:
@@ -773,8 +833,16 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
                 from ..mcp.pack_door import PackDoorError, remove_pack
 
                 ename = str(eff.get("name") or "")
-                servers = list(getattr(platform.config, "mcp_servers", None) or [])
-                prev_cfg = next((dict(s) for s in servers if isinstance(s, dict) and s.get("name") == ename), None)
+                saved_r = pre_unit_reaches.get(("extension", ename))
+                if saved_r is not None:
+                    snap["reach"] = saved_r
+                prev_cfg = pre_mcp_cfgs.get(ename)
+                if prev_cfg is None:
+                    servers = list(getattr(platform.config, "mcp_servers", None) or [])
+                    prev_cfg = next(
+                        (dict(s) for s in servers if isinstance(s, dict) and s.get("name") == ename),
+                        None,
+                    )
                 if prev_cfg is not None:
                     snap["mcp_cfg"] = prev_cfg
                     try:
@@ -810,7 +878,6 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
             pass
         staged_effects.append(snap)
 
-    prev_kit_reach = get_reach(home, "kit", kit_id)
     if staged_effects or prev_kit_reach:
         meta_path = trash_entry / UNDO_META_FILE
         if meta_path.is_file():
@@ -829,6 +896,7 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
 def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     """Restore a previously removed kit and all its registered side-effects byte-for-byte."""
     from ..core import pathcase
+    from .lifecycle import _safe_kit_dir, _validate_kit_id
 
     clean_undo = str(undo_id or "").strip()
     if not clean_undo or "/" in clean_undo or "\\" in clean_undo or ".." in clean_undo:
@@ -838,19 +906,30 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     trash_entry = (trash_root / clean_undo).resolve()
     if not pathcase.within(trash_entry, trash_root):
         raise KitLifecycleError("invalid_undo", "Invalid undo identifier.")
+    # C2-09: validate trash entry & target destination BEFORE moving any
+    # side-effect directories out of `.trash`, so a failed restore never
+    # corrupts trash or leaves orphaned live files behind.
+    if not trash_entry.is_dir():
+        raise KitLifecycleError("not_found", f"Nothing found to restore for '{clean_undo}'.")
     meta_path = trash_entry / UNDO_META_FILE
-    staged_effects: list[dict[str, Any]] = []
-    saved_kit_reach: dict[str, Any] | None = None
-    if meta_path.is_file():
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            staged_effects = list(meta.get("side_effects") or [])
-            if isinstance(meta.get("kit_reach"), dict):
-                saved_kit_reach = dict(meta["kit_reach"])
-        except (OSError, ValueError):
-            staged_effects = []
+    staged_kit = trash_entry / "kit"
+    if not meta_path.is_file() or not staged_kit.is_dir():
+        raise KitLifecycleError("corrupt_undo", "Saved restore snapshot is incomplete.")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise KitLifecycleError("corrupt_undo", "Saved restore snapshot is incomplete.") from exc
+    if not isinstance(meta, dict):
+        raise KitLifecycleError("corrupt_undo", "Saved restore snapshot is incomplete.")
+    kit_id = _validate_kit_id(meta.get("id"))
+    dest_dir = _safe_kit_dir(home, kit_id)
+    if dest_dir.exists():
+        raise KitLifecycleError("already_exists", f"'{kit_id}' is already installed.")
 
-    # Move skill & custom_tool folders back BEFORE restore_kit deletes trash_entry.
+    staged_effects = list(meta.get("side_effects") or [])
+    saved_kit_reach = dict(meta["kit_reach"]) if isinstance(meta.get("kit_reach"), dict) else None
+
+    # Move skill & custom_tool folders back only after all restore preconditions passed.
     for eff in staged_effects:
         if eff.get("kind") in ("skill", "custom_tool") and eff.get("trashed_dir") and eff.get("dir"):
             src = Path(str(eff["trashed_dir"]))
@@ -895,16 +974,49 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
             elif ekind == "web_service" and eff.get("base_url"):
                 from ..integrations.hookups import add_hookup
 
-                add_hookup(
+                restored_id = add_hookup(
                     platform,
                     name=str(eff.get("name") or ""),
                     base_url=str(eff["base_url"]),
                     description=str(eff.get("description") or ""),
                 )
+                unit_reach = eff.get("reach")
+                if isinstance(unit_reach, dict):
+                    reach_target = str(restored_id or eff.get("id") or "")
+                    if reach_target:
+                        try:
+                            set_reach(
+                                home,
+                                "web_service",
+                                reach_target,
+                                str(unit_reach.get("level") or "sealed"),
+                                hosts=list(unit_reach.get("hosts") or []),
+                                folder=str(unit_reach.get("folder") or ""),
+                                approved=True,
+                            )
+                        except ValueError:
+                            pass
             elif ekind == "extension" and isinstance(eff.get("mcp_cfg"), dict):
                 from ..mcp.pack_door import install_config
+                from ..mcp.tools import pack_enabled
 
-                install_config(platform, dict(eff["mcp_cfg"]))
+                restored_cfg = dict(eff["mcp_cfg"])
+                install_config(platform, restored_cfg, load=pack_enabled(restored_cfg))
+                unit_reach = eff.get("reach")
+                ename = str(eff.get("name") or restored_cfg.get("name") or "")
+                if isinstance(unit_reach, dict) and ename:
+                    try:
+                        set_reach(
+                            home,
+                            "extension",
+                            ename,
+                            str(unit_reach.get("level") or "sealed"),
+                            hosts=list(unit_reach.get("hosts") or []),
+                            folder=str(unit_reach.get("folder") or ""),
+                            approved=True,
+                        )
+                    except ValueError:
+                        pass
             elif ekind == "custom_tool":
                 from .script_tools import reload_custom_script_tools
 

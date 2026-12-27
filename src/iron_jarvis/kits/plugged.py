@@ -299,6 +299,17 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
             set_up = got
         else:
             access = got
+    from ..mcp import sign_in as _mcp_sign_in
+    from ..mcp.tools import STATE_OFF as _MCP_STATE_OFF, load_statuses as _mcp_load_statuses
+
+    mcp_statuses = _mcp_load_statuses()
+    mcp_cfgs = {
+        str(s.get("name") or ""): s
+        for s in (getattr(getattr(platform, "config", None), "mcp_servers", None) or [])
+        if isinstance(s, dict) and s.get("name")
+    }
+    vault = getattr(platform, "secrets", None)
+
     rows: list[dict[str, Any]] = []
     for kind in LISTED_KINDS:
         if kind not in read:
@@ -320,7 +331,7 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
             )
             effective_on = scoped_override if scoped_override is not None else global_on
             reach_rec = get_reach(home, kind, unit["id"]) if home else None
-            rows.append({
+            row: dict[str, Any] = {
                 "kind": kind,
                 "id": unit["id"],
                 "name": name,
@@ -333,7 +344,34 @@ def plugged_in(platform: Any, *, project: str | None = None) -> dict[str, Any]:
                 "place": PLACE[kind],
                 "reach": reach_rec["level"] if reach_rec else None,
                 "reach_hosts": list(reach_rec.get("hosts") or []) if reach_rec else [],
-            })
+            }
+            if kind == "extension":
+                # C2-30: attach cached MCP load status fields (zero live network I/O).
+                uid = str(unit["id"] or "")
+                st = mcp_statuses.get(uid) or {}
+                cfg = mcp_cfgs.get(uid)
+                row_state = _MCP_STATE_OFF if not global_on else (st.get("state") if st else None)
+                row_reason = st.get("reason") if (st and global_on) else None
+                row_last_error = st.get("last_error") if (st and global_on) else None
+                needs_sign_in = False
+                if global_on:
+                    err_words = str(row_last_error or "")
+                    if cfg is not None and _mcp_sign_in.is_sign_in_row(cfg):
+                        have_tok = _mcp_sign_in.signed_in(vault, uid)
+                        needs_sign_in = bool(
+                            (not have_tok)
+                            or (
+                                _mcp_sign_in.SIGN_IN_FIRST in err_words
+                                and str(row_state or "") in ("failed", "failing")
+                            )
+                        )
+                    elif _mcp_sign_in.SIGN_IN_FIRST in err_words and str(row_state or "") in ("failed", "failing"):
+                        needs_sign_in = True
+                row["state"] = row_state
+                row["reason"] = row_reason
+                row["last_error"] = row_last_error
+                row["needs_sign_in"] = needs_sign_in
+            rows.append(row)
     skills_elsewhere = sum(
         1 for u in inv["units"] if u["kind"] == "skill" and u["origin"] == "elsewhere"
     )

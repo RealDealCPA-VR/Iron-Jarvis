@@ -645,16 +645,12 @@ def remove_pack(platform: Any, name: str, *, persist: Persist | None = None) -> 
             unloaded += 1
             if live is not None:
                 removed.append(live)
-    # v1.328.1: and CLOSE their client, like a Retry closes what it
-    # replaces. Unregistering alone left the pack's stdio child running
-    # until the app restarted, with no surface left that could stop it.
-    from .tools import close_tools_clients
+    # v1.328.1 / C2-12: close their tool clients AND any tracked live client
+    # (covering 0-tool packs that only expose prompts/resources).
+    from .tools import close_live_client, close_tools_clients, forget_load_record
 
     close_tools_clients(removed)
-    # v1.324.0: its prompts and resources go with it ("/" and "@").
-    from .tools import forget_live_client, forget_load_record
-
-    forget_live_client(name)
+    close_live_client(name)
     # v1.350.2: and its load record — a removed pack that had finished
     # loading kept reading as "ok" (the background loader only forgot it for
     # a pack deleted WHILE starting).

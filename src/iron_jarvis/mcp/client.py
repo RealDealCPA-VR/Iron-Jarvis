@@ -2949,12 +2949,14 @@ class LegacySseTransport(HttpTransport):
                     if not post_target:
                         return
                     reply_body = serve_server_request(self._pack(), msg, None)
+                    source = self.token_source
+                    fresh_bearer = str(source.current()) if source is not None else bearer
                     try:
                         client = self._ensure_client()
                         client.post(
                             post_target,
                             json=reply_body,
-                            headers=self._base_headers(bearer),
+                            headers=self._base_headers(fresh_bearer),
                             timeout=self._timeout(self.connect_timeout),
                         )
                     except Exception as exc:  # noqa: BLE001
@@ -3113,7 +3115,8 @@ class LegacySseTransport(HttpTransport):
                 except Exception:  # noqa: BLE001
                     pass
 
-    def _reset_stream(self, *, keep_fallback: bool = False) -> None:
+    def _reset_stream_locked(self, *, keep_fallback: bool = False) -> None:
+        """Reset SSE stream state. Caller MUST hold ``self._lock``."""
         self._closing = True
         resp = self._stream_response
         if resp is not None:
@@ -3146,6 +3149,10 @@ class LegacySseTransport(HttpTransport):
         self._stream_closed.clear()
         self._closing = False
 
+    def _reset_stream(self, *, keep_fallback: bool = False) -> None:
+        with self._lock:
+            self._reset_stream_locked(keep_fallback=keep_fallback)
+
     def close(self) -> None:
         self._closing = True
         self._fail_all_waiters(MCPError(f"{self.label} SSE transport was closed"), mark_closed=True)
@@ -3153,6 +3160,7 @@ class LegacySseTransport(HttpTransport):
         super().close()
 
     def _ensure_sse_open(self, read: float | None, bearer: str) -> str:
+        """Open (or reuse) the legacy SSE GET stream. Caller MUST hold ``self._lock``."""
         if self._fallback_streamable_http:
             return ""
         if (
@@ -3162,7 +3170,7 @@ class LegacySseTransport(HttpTransport):
             and not self._stream_closed.is_set()
         ):
             return self._post_url
-        self._reset_stream()
+        self._reset_stream_locked()
         if self._client_factory is not None:
             stream_client = self._client_factory()
         else:
@@ -3186,19 +3194,19 @@ class LegacySseTransport(HttpTransport):
         reader.start()
         wait_s = self.connect_timeout if read is None else min(self.connect_timeout, max(0.1, float(read)))
         if not self._endpoint_ready.wait(timeout=wait_s):
-            self._reset_stream()
+            self._reset_stream_locked()
             raise MCPError(
                 f"{self.label} did not send an SSE endpoint event within {wait_s:g} s"
             )
         if self._fallback_streamable_http:
-            self._reset_stream(keep_fallback=True)
+            self._reset_stream_locked(keep_fallback=True)
             return ""
         if self._stream_error is not None:
             err = self._stream_error
-            self._reset_stream()
+            self._reset_stream_locked()
             raise err
         if not self._post_url:
-            self._reset_stream()
+            self._reset_stream_locked()
             raise MCPError(f"{self.label} did not advertise a valid SSE POST endpoint")
         return self._post_url
 

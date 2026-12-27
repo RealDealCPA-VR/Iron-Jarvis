@@ -382,12 +382,17 @@ def rotate_external_token(
     token_id: str,
     *,
     expires_in_days: int | float | None = None,
+    clear_expiry: bool = False,
 ) -> dict[str, Any] | None:
     """Atomically rotate the secret of an existing external API token.
 
     Returns metadata plus the new raw ``ij_ext_<random>`` secret ONCE, or
     ``None`` when ``token_id`` does not exist. The previous secret stops
     working immediately.
+
+    Refuses to rotate an already-expired token unless a new ``expires_in_days``
+    is provided (or ``clear_expiry=True`` is passed explicitly) so rotating an
+    expired token never hands back a dead secret that immediately fails 401.
     """
     tid = str(token_id or "").strip()
     if not tid:
@@ -406,6 +411,11 @@ def rotate_external_token(
                 break
         if target is None:
             return None
+        if _is_expired(target) and expires_in_days is None and not clear_expiry:
+            raise ValueError(
+                "This API token has already expired. Pass a new expires_in_days "
+                "(or clear expiry explicitly) when rotating it so the new secret is active."
+            )
         # Flush any buffered usage counts into the row before writing.
         usage = _USAGE_CACHE.get((str(Path(home)), tid))
         if usage is not None:
@@ -416,6 +426,8 @@ def rotate_external_token(
         target["rotated_at"] = rotated_at
         if expires_in_days is not None:
             target["expires_at"] = new_expires_at
+        elif clear_expiry:
+            target["expires_at"] = None
         _write_store(home, rows)
         _sync_cache_locked(home, rows)
         meta = _public_row(home, target)

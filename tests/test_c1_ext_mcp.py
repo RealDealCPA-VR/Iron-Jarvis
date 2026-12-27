@@ -1748,7 +1748,8 @@ def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prom
     ):
         assert forbidden_uri not in uris, f"{forbidden_uri} should be filtered out!"
         rr_bad = _mcp_post(client, "resources/read", token=tok, session_id=sid, params={"uri": forbidden_uri})
-        assert rr_bad.status_code == 404, f"{forbidden_uri} returned {rr_bad.status_code}!"
+        assert rr_bad.status_code == 200, f"{forbidden_uri} returned {rr_bad.status_code}!"
+        assert rr_bad.json()["error"]["code"] == -32002, f"{forbidden_uri} error: {rr_bad.json()}"
 
     # Safe memory row masks secret & fences untrusted; real-report artifact reads cleanly & fences untrusted!
     rr_safe = _mcp_post(
@@ -1774,12 +1775,10 @@ def test_review_cluster2_resources_chunked_wall_project_scope_artifacts_and_prom
     assert "public-skill" in pnames
     assert "manual-only-skill" not in pnames
     assert "acme-only-skill" not in pnames
-    assert _mcp_post(
-        client, "prompts/get", token=tok, session_id=sid, params={"name": "manual-only-skill"}
-    ).status_code == 404
-    assert _mcp_post(
-        client, "prompts/get", token=tok, session_id=sid, params={"name": "acme-only-skill"}
-    ).status_code == 404
+    r_manual = _mcp_post(client, "prompts/get", token=tok, session_id=sid, params={"name": "manual-only-skill"})
+    assert r_manual.status_code == 200 and r_manual.json()["error"]["code"] == -32602
+    r_acme = _mcp_post(client, "prompts/get", token=tok, session_id=sid, params={"name": "acme-only-skill"})
+    assert r_acme.status_code == 200 and r_acme.json()["error"]["code"] == -32602
 
 
 def test_review_cluster3_legacy_sse_single_initialize_and_closed_stream_no_hang():

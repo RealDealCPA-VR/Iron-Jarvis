@@ -35,6 +35,8 @@ Nothing joins a reply at low trust. Never raises.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import os
 import threading
@@ -85,46 +87,92 @@ def _home_of(d: Any = None, ctx: Any = None) -> Path | None:
     return None
 
 
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 class _Recent:
-    """Capped per-thread continuity of recently used MCP app tools.
+    """Capped, home-partitioned per-thread continuity of recently used MCP app tools.
 
     Persists atomically to ``<home>/mcp/recent-reach.json`` (names only — never
     arguments or secrets; capped at :data:`MAX_THREADS` threads and
     :data:`MAX_CONTINUED` ``mcp__*`` tool names per thread) so continuity
-    survives daemon restarts safely.
+    survives daemon restarts safely. Disk reads and writes NEVER run
+    synchronously on a running asyncio event loop.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._by: "OrderedDict[str, list[str]]" = OrderedDict()
+        self._io_lock = threading.Lock()
+        #: resolved home key (or "" for unscoped in-memory) -> OrderedDict[thread_id, [tool_names]]
+        self._by_home: dict[str, "OrderedDict[str, list[str]]"] = {}
         self._state_dir: Path | None = None
+        self._last_home: str = ""
         self._loaded_homes: set[str] = set()
+        self._loading_homes: set[str] = set()
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._pending_futures: list[concurrent.futures.Future[Any]] = []
+
+    @staticmethod
+    def _home_key(home: Path | str | None) -> str:
+        if not home:
+            return ""
+        try:
+            return str(Path(home).resolve())
+        except OSError:
+            return str(Path(home))
 
     @staticmethod
     def _file_for(home: Path | str) -> Path:
         return Path(home) / "mcp" / RECENT_FILENAME
 
+    def _bg_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._executor is None:
+            self._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="ij-mcp-reach"
+            )
+        return self._executor
+
+    def _submit_bg(self, fn: Any, *args: Any) -> None:
+        fut = self._bg_executor().submit(fn, *args)
+        with self._lock:
+            self._pending_futures = [f for f in self._pending_futures if not f.done()]
+            self._pending_futures.append(fut)
+
+    def is_loaded(self, home: Path | str | None) -> bool:
+        if not home:
+            return True
+        hkey = self._home_key(home)
+        with self._lock:
+            return hkey in self._loaded_homes
+
     def set_state_dir(self, home: Path | str | None) -> None:
         with self._lock:
             self._state_dir = Path(home) if home else None
+            if home:
+                self._last_home = self._home_key(home)
         if home:
-            self.load(home)
+            if _on_event_loop():
+                self._schedule_load(home)
+            else:
+                self.load(home)
 
-    def _load_locked(self, home: Path | str) -> None:
-        hkey = str(Path(home))
-        if hkey in self._loaded_homes:
-            return
-        self._loaded_homes.add(hkey)
+    def _read_disk_entries(self, home: Path | str) -> list[tuple[str, list[str]]]:
         path = self._file_for(home)
         if not path.is_file():
-            return
+            return []
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return
+            return []
         entries = raw.get("threads") if isinstance(raw, dict) else None
         if not isinstance(entries, list):
-            return
+            return []
+        parsed: list[tuple[str, list[str]]] = []
         for item in entries[-MAX_THREADS:]:
             if not isinstance(item, (list, tuple)) or len(item) != 2:
                 continue
@@ -133,76 +181,157 @@ class _Recent:
             if not tid or not isinstance(names_raw, list):
                 continue
             used = list(dict.fromkeys(_app_names(str(n) for n in names_raw)))[-MAX_CONTINUED:]
-            if not used:
-                continue
-            if tid not in self._by:
-                self._by[tid] = used
-        while len(self._by) > MAX_THREADS:
-            self._by.popitem(last=False)
+            if used:
+                parsed.append((tid, used))
+        return parsed
 
-    def _save_locked(self, home: Path | str) -> None:
+    def _merge_loaded_entries(self, hkey: str, entries: list[tuple[str, list[str]]]) -> None:
+        with self._lock:
+            bucket = self._by_home.setdefault(hkey, OrderedDict())
+            for tid, used in entries:
+                if tid not in bucket:
+                    bucket[tid] = used
+            while len(bucket) > MAX_THREADS:
+                bucket.popitem(last=False)
+            self._loaded_homes.add(hkey)
+            self._loading_homes.discard(hkey)
+
+    def _load_sync(self, home: Path | str) -> None:
+        hkey = self._home_key(home)
+        with self._lock:
+            self._last_home = hkey
+            if hkey in self._loaded_homes:
+                return
+        with self._io_lock:
+            entries = self._read_disk_entries(home)
+        self._merge_loaded_entries(hkey, entries)
+
+    def _schedule_load(self, home: Path | str) -> None:
+        hkey = self._home_key(home)
+        with self._lock:
+            if hkey in self._loaded_homes or hkey in self._loading_homes:
+                return
+            self._loading_homes.add(hkey)
+        self._submit_bg(self._load_sync, Path(home))
+
+    def _write_snapshot(self, home: Path | str, items: list[tuple[str, list[str]]]) -> None:
         path = self._file_for(home)
         payload = {
             "version": 1,
-            "threads": [[tid, list(names)[-MAX_CONTINUED:]] for tid, names in list(self._by.items())[-MAX_THREADS:]],
+            "threads": [[tid, list(names)[-MAX_CONTINUED:]] for tid, names in items[-MAX_THREADS:]],
         }
         tmp = path.parent / f".{RECENT_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_bytes((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            os.replace(tmp, path)
-        except OSError:
-            pass
-        finally:
-            if tmp.exists():
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
+        with self._io_lock:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_bytes((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+                os.replace(tmp, path)
+            except OSError:
+                pass
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+
+    def _persist_bg(self, home: Path | str) -> None:
+        hkey = self._home_key(home)
+        if not self.is_loaded(home):
+            self._load_sync(home)
+        with self._lock:
+            bucket = self._by_home.get(hkey)
+            items = [(tid, list(names)) for tid, names in bucket.items()] if bucket else []
+        self._write_snapshot(home, items)
 
     def load(self, home: Path | str) -> None:
         if not home:
             return
-        with self._lock:
-            self._load_locked(home)
+        self._load_sync(home)
 
     def save(self, home: Path | str) -> None:
         if not home:
             return
+        hkey = self._home_key(home)
         with self._lock:
-            self._save_locked(home)
+            bucket = self._by_home.get(hkey)
+            items = [(tid, list(names)) for tid, names in bucket.items()] if bucket else []
+        self._write_snapshot(home, items)
+
+    def flush(self, timeout_s: float = 2.0) -> None:
+        """Wait (bounded) for any queued background persistence tasks to finish."""
+        with self._lock:
+            futs = [f for f in self._pending_futures if not f.done()]
+        if not futs:
+            return
+        concurrent.futures.wait(futs, timeout=timeout_s)
 
     def note(self, thread: str, names: Iterable[str], *, home: Path | str | None = None) -> None:
         thread = str(thread or "").strip()
         used = list(dict.fromkeys(_app_names(names)))[-MAX_CONTINUED:]
         if not thread or not used:
             return
+        target_home = Path(home) if home else self._state_dir
+        hkey = self._home_key(target_home)
+        on_loop = _on_event_loop()
+        if target_home is not None and not on_loop and not self.is_loaded(target_home):
+            self._load_sync(target_home)
         with self._lock:
-            target_home = Path(home) if home else self._state_dir
-            if target_home is not None:
-                self._load_locked(target_home)
-            self._by[thread] = used
-            self._by.move_to_end(thread)
-            while len(self._by) > MAX_THREADS:
-                self._by.popitem(last=False)
-            if target_home is not None:
-                self._save_locked(target_home)
+            if hkey:
+                self._last_home = hkey
+            bucket = self._by_home.setdefault(hkey, OrderedDict())
+            bucket[thread] = used
+            bucket.move_to_end(thread)
+            while len(bucket) > MAX_THREADS:
+                bucket.popitem(last=False)
+            snapshot = [(tid, list(ns)) for tid, ns in bucket.items()] if target_home is not None else None
+        if target_home is not None:
+            if on_loop:
+                self._submit_bg(self._persist_bg, target_home)
+            elif snapshot is not None:
+                self._write_snapshot(target_home, snapshot)
 
     def get(self, thread: str, *, home: Path | str | None = None) -> list[str]:
         tid = str(thread or "").strip()
         if not tid:
             return []
+        if home is not None:
+            target_home: Path | None = Path(home)
+            hkey = self._home_key(target_home)
+        elif self._state_dir is not None:
+            target_home = self._state_dir
+            hkey = self._home_key(target_home)
+        else:
+            target_home = None
+            hkey = self._last_home
+
+        if target_home is not None and not self.is_loaded(target_home):
+            if _on_event_loop():
+                self._schedule_load(target_home)
+            else:
+                self._load_sync(target_home)
+
         with self._lock:
-            target_home = Path(home) if home else self._state_dir
-            if target_home is not None:
-                self._load_locked(target_home)
-            return list(self._by.get(tid, ()))
+            bucket = self._by_home.get(hkey)
+            if bucket is not None and tid in bucket:
+                return list(bucket[tid])
+            if hkey:
+                # Allow explicitly home-less in-memory entries (e.g. unit tests
+                # calling note(tid, names) without home), NEVER another home.
+                unscoped = self._by_home.get("")
+                if unscoped is not None and tid in unscoped:
+                    return list(unscoped[tid])
+            return []
 
     def clear(self) -> None:
+        self.flush(timeout_s=1.0)
         with self._lock:
-            self._by.clear()
+            self._by_home.clear()
             self._loaded_homes.clear()
+            self._loading_homes.clear()
             self._state_dir = None
+            self._last_home = ""
+            self._pending_futures.clear()
 
 
 RECENT = _Recent()
@@ -303,8 +432,12 @@ def widen(
         for app in sorted(apps):
             for name in pinned_names(app):
                 _add(name)
+        # C2-08 (P1): Only continue tools whose extension is STILL part of this
+        # reply (`server_of(name) in apps`) so switched-off extensions never
+        # re-inject tools or `app_tools_find` on the next turn.
         for name in RECENT.get(thread_of(body), home=_home_of(d)):
-            _add(name)
+            if server_of(name) in apps:
+                _add(name)
         # Release 7 (``daemon/chat_prefix``): an app tool the chat's last
         # reply was SENT stays in the next one (saved with the chat, so a
         # restart keeps it), only while its app is part of THIS reply and at

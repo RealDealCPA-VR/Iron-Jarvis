@@ -138,6 +138,8 @@ class Connection:
     env: dict[str, str] = field(default_factory=dict)
     #: OpenCode: the ACP ``mcpServers`` entries for ``session/new|load``.
     acp_servers: list[dict[str, Any]] = field(default_factory=list)
+    #: Passthrough entries skipped for this coding tool (e.g. legacy SSE on Codex).
+    skipped: list[dict[str, str]] = field(default_factory=list)
 
 
 def _claude_extra_entry(srv: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
@@ -145,11 +147,11 @@ def _claude_extra_entry(srv: dict[str, Any]) -> tuple[str, dict[str, Any]] | Non
     if not name or name == SERVER_NAME:
         return None
     stype = str(srv.get("type") or "").strip().lower()
-    if stype == "http":
+    if stype in ("http", "sse"):
         url = str(srv.get("url") or "").strip()
         if not url:
             return None
-        entry: dict[str, Any] = {"type": "http", "url": url}
+        entry: dict[str, Any] = {"type": stype, "url": url}
         raw_headers = srv.get("headers") or []
         if isinstance(raw_headers, list) and raw_headers:
             hdrs = {
@@ -423,14 +425,23 @@ def connect(
         return Connection(argv=["--mcp-config", str(path)], env=env)
     if harness == CODEX:
         argv: list[str] = []
+        skipped: list[dict[str, str]] = []
         if include_jarvis:
             key = f"mcp_servers.{SERVER_NAME}"
             argv.extend([
                 "-c", f"{key}.url={json.dumps(url)}",
                 "-c", f"{key}.bearer_token_env_var={json.dumps(MCP_TOKEN_ENV)}",
             ])
+        for srv in extras:
+            sname = str(srv.get("name") or "").strip()
+            stype = str(srv.get("type") or "").strip().lower()
+            if sname and sname != SERVER_NAME and stype == "sse":
+                skipped.append({
+                    "name": sname,
+                    "reason": "Uses legacy SSE transport, which Codex does not support (Streamable HTTP only).",
+                })
         argv.extend(_codex_extra_argv(extras))
-        return Connection(argv=argv, env=env)
+        return Connection(argv=argv, env=env, skipped=skipped)
     if harness == PI:
         path = Path(session_dir) / PI_FILE
         _write(path, _pi_extension(url, include_jarvis=include_jarvis, extra_servers=extras))
@@ -555,12 +566,17 @@ def _url_hosts_in_args(args: list[str]) -> list[str]:
     return hosts
 
 
+#: Coding tools whose MCP passthrough supports Streamable HTTP only (no legacy SSE).
+_STREAMABLE_HTTP_ONLY_HARNESSES: frozenset[str] = frozenset({"codex"})
+
+
 def _evaluate_passthrough(
     platform: Any,
     *,
     folder: str = "",
     project_id: str | None = None,
     local_only: bool = False,
+    harness: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Evaluate all configured MCP servers for Build › Code pass-through.
 
@@ -619,6 +635,20 @@ def _evaluate_passthrough(
     for srv in scoped:
         name = str(srv.get("name") or "").strip()
         if not name or name == SERVER_NAME:
+            continue
+        # C2-01 (P0): Locked and local_only extensions (e.g. Microsoft 365)
+        # must NEVER leave Iron Jarvis for cloud coding tools.
+        if srv.get("locked"):
+            skipped.append({
+                "name": name,
+                "reason": "Locked to Iron Jarvis for client data protection and never passed to external coding tools.",
+            })
+            continue
+        if srv.get("local_only"):
+            skipped.append({
+                "name": name,
+                "reason": "Restricted to Local only chats inside Iron Jarvis and never passed to external coding tools.",
+            })
             continue
         transport = str(srv.get("transport") or ("http" if srv.get("url") else "stdio")).strip().lower()
 
@@ -700,7 +730,14 @@ def _evaluate_passthrough(
                 if redact_mask(hv_s) != hv_s or secret_value(hv_s):
                     continue
                 safe_headers.append({"name": hk_s, "value": hv_s})
-            entry: dict[str, Any] = {"type": "http", "name": name, "url": url}
+            if transport == "sse" and str(harness or "").strip().lower() in _STREAMABLE_HTTP_ONLY_HARNESSES:
+                skipped.append({
+                    "name": name,
+                    "reason": "Uses legacy SSE transport, which this coding tool does not support (Streamable HTTP only).",
+                })
+                continue
+            entry_type = "sse" if transport == "sse" else "http"
+            entry: dict[str, Any] = {"type": entry_type, "name": name, "url": url}
             if safe_headers:
                 entry["headers"] = safe_headers
             included.append(entry)
@@ -781,14 +818,16 @@ def passthrough_mcp_servers(
     project_id: str | None = None,
     local_only: bool = False,
     enabled: bool = False,
+    harness: str = "",
 ) -> list[dict[str, Any]]:
     """Opt-in helper translating user-plugged MCP servers for Build › Code.
 
     * Returns ``[]`` whenever ``enabled=False`` (the default), keeping existing
       Build › Code sessions byte-identical unless explicitly opted in.
-    * Skips any server carrying ``env_secrets``, ``header_secrets``, or ``auth``
-      (``auth.secret`` / ``auth.oauth``) so vault secrets never leak AND broken
-      unauthenticated servers are never injected.
+    * Skips locked / ``local_only`` extensions and any server carrying
+      ``env_secrets``, ``header_secrets``, or ``auth`` (``auth.secret`` /
+      ``auth.oauth``) so vault secrets never leak AND broken unauthenticated
+      servers are never injected.
     * Filters through :func:`kits.scope.filter_mcp_servers_for_context` and
       enforces ``Local only`` host reach rules.
     """
@@ -799,6 +838,7 @@ def passthrough_mcp_servers(
         folder=folder,
         project_id=project_id,
         local_only=local_only,
+        harness=harness,
     )
     return included
 
@@ -809,6 +849,7 @@ def passthrough_preview(
     folder: str = "",
     project_id: str | None = None,
     local_only: bool = False,
+    harness: str = "",
 ) -> dict[str, Any]:
     """Read-only preview of which MCP servers would be passed into Build › Code
     sessions vs skipped (with plain-English reasons and zero secrets)."""
@@ -817,6 +858,7 @@ def passthrough_preview(
         folder=folder,
         project_id=project_id,
         local_only=local_only,
+        harness=harness,
     )
     cfg = getattr(platform, "config", None) if platform is not None else None
     return {

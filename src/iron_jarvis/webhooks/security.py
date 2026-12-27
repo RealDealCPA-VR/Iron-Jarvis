@@ -50,6 +50,19 @@ def _sig_equal(expected: str, candidate: str) -> bool:
     return hmac.compare_digest(expected.encode("utf-8"), candidate.encode("utf-8"))
 
 
+def normalize_signature(signature: str | None) -> str:
+    """Return canonical HMAC signature form: stripped, lowercased, with any
+    optional leading ``sha256=`` prefix removed. Used before BOTH HMAC
+    comparison and replay-cache lookup so toggling the prefix or case can
+    never bypass replay protection."""
+    if not signature:
+        return ""
+    cand = str(signature).strip().lower()
+    if cand.startswith("sha256="):
+        cand = cand[len("sha256=") :].strip()
+    return cand
+
+
 def verify(payload: bytes, secret: str, signature: str | None) -> bool:
     """Constant-time signature check.
 
@@ -59,11 +72,9 @@ def verify(payload: bytes, secret: str, signature: str | None) -> bool:
     """
     if not secret:
         return True
-    if not signature:
+    candidate = normalize_signature(signature)
+    if not candidate:
         return False
-    candidate = signature
-    if candidate.startswith("sha256="):
-        candidate = candidate.split("=", 1)[1]
     expected = sign(payload, secret)
     return _sig_equal(expected, candidate)
 
@@ -99,7 +110,10 @@ def verify_signed(
     """
     if not secret:
         return True
-    if not signature or timestamp is None:
+    if timestamp is None:
+        return False
+    candidate = normalize_signature(signature)
+    if not candidate:
         return False
     try:
         ts = int(timestamp)
@@ -107,8 +121,5 @@ def verify_signed(
         return False
     if abs(int(time.time()) - ts) > max_skew:
         return False
-    candidate = signature
-    if candidate.startswith("sha256="):
-        candidate = candidate.split("=", 1)[1]
     expected = sign_v2(ts, payload, secret)
     return _sig_equal(expected, candidate)

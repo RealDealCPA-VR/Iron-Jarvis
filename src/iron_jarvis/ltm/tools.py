@@ -39,6 +39,114 @@ def _local_only_refusal(source: str, done: str) -> str:
     )
 
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    files: list[str] | tuple[str, ...] = (),
+    text: str = "",
+) -> bool:
+    full = str(text or "")
+    if not wall.may_tell(
+        turn, cmap, folder=folder, title=title, files=files, snippet=full[:_WALL_CHUNK_CHARS]
+    ):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn, cmap, folder=folder, title="", files=(), snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _wall_filter_ltm_hits(
+    engine: Any,
+    manager: Any,
+    source: str | None,
+    hits: list[dict[str, Any]],
+) -> tuple[bool, list[dict[str, Any]], str]:
+    """Enforce ``workmap.clients.wall`` on LTM search hits whenever
+    ``turn.outside`` or ``turn.owner`` is active (or ``not turn.ok``).
+    Checks connector folder, note path, title, snippet, and full note text
+    in chunks; fails closed if the Client Wall cannot be read. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+    from .base import NoteOpUnsupported
+
+    if wall.on_owner_screen():
+        return True, hits, ""
+    turn = wall.current()
+    if not (getattr(turn, "outside", False) or getattr(turn, "owner", None) is not None or not getattr(turn, "ok", True)):
+        return True, hits, ""
+    if not turn.ok:
+        cmap = client_store.EMPTY_MAP
+    else:
+        try:
+            cmap = client_store.load_wall_map(engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                return False, [], "The Client Wall could not be verified, so memory results were withheld."
+        except Exception:  # noqa: BLE001 — fail closed when unreadable
+            return False, [], "The Client Wall could not be verified, so memory results were withheld."
+
+    kept: list[dict[str, Any]] = []
+    for h in hits or []:
+        if not isinstance(h, dict):
+            continue
+        hit_src = h.get("source") or source
+        conn = manager.get(hit_src) if hit_src else None
+        conn_dir = str(getattr(conn, "dir", "") or "")
+        ref = str(h.get("ref") or h.get("path") or "")
+        note_path = ""
+        if ref:
+            if Path(ref).is_absolute():
+                note_path = ref
+            elif conn is not None and hasattr(conn, "_note_path"):
+                try:
+                    note_path = str(conn._note_path(ref))
+                except Exception:  # noqa: BLE001
+                    note_path = str(Path(conn_dir) / ref) if conn_dir else ""
+            elif conn_dir:
+                note_path = str(Path(conn_dir) / ref)
+        hit_folder = wall.parent_folder(note_path) if note_path else conn_dir
+        files = [note_path] if note_path else []
+        title = str(h.get("title") or "")
+        snippet = str(h.get("snippet") or "")
+        extra = str(h.get("content") or "")
+
+        if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir, title=title, files=files):
+            continue
+        if not _may_tell_chunked(
+            wall, turn, cmap, folder=hit_folder, title=title, files=files, text=f"{snippet}\n{extra}"
+        ):
+            continue
+        # Read full note content when the connector supports it so client names
+        # past the short snippet are never leaked (fail closed on read error).
+        if conn is not None and ref and callable(getattr(conn, "read", None)):
+            try:
+                full_note = conn.read(ref)
+            except NoteOpUnsupported:
+                full_note = None
+            except Exception:  # noqa: BLE001 — fail closed on unreadable note
+                continue
+            if full_note is not None and not _may_tell_chunked(
+                wall, turn, cmap, folder=hit_folder, title=title, files=files, text=str(full_note)
+            ):
+                continue
+        kept.append(h)
+    return True, kept, ""
+
+
 class LTMSearchTool(Tool):
     """Search long-term memory connectors (Obsidian / brain / Notion)."""
 
@@ -92,6 +200,12 @@ class LTMSearchTool(Tool):
             # Never raise into the agent loop: a flaky embedder / store degrades
             # to "no results", it does not crash the session.
             return ToolResult(ok=False, error=str(exc))
+        engine = getattr(ctx, "engine", None) or getattr(self.manager, "engine", None)
+        wall_ok, hits, wall_err = await asyncio.to_thread(
+            _wall_filter_ltm_hits, engine, manager, source, list(hits or [])
+        )
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
         output = "\n".join(
             f"[{h['source']}] {h['title']}: {h['snippet']}" for h in hits
         )

@@ -1139,7 +1139,44 @@ def _json_section_key(app: str) -> str:
     return "mcpServers"
 
 
+def _strip_jsonc_trailing_commas(text: str) -> str:
+    """Remove trailing commas before ``}`` or ``]`` OUTSIDE string literals."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    in_str = False
+    escape = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _read_json_app(app: str, app_label: str) -> tuple[dict[str, Any], str]:
+    from ..mcp.import_config import strip_json_comments
+
     path = config_path(app)
     section = _json_section_key(app)
     try:
@@ -1149,11 +1186,15 @@ def _read_json_app(app: str, app_label: str) -> tuple[dict[str, Any], str]:
         raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why) from exc
     if not raw.strip():
         return {}, raw
+    cleaned = raw.lstrip("\ufeff")
     try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        why = "it is not valid JSON"
-        raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why) from exc
+        data = json.loads(cleaned)
+    except ValueError:
+        try:
+            data = json.loads(_strip_jsonc_trailing_commas(strip_json_comments(cleaned)))
+        except ValueError as exc:
+            why = "it is not valid JSON"
+            raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why) from exc
     if not isinstance(data, dict):
         why = "it is not a settings object"
         raise AppConnectError(UNREADABLE.format(label=app_label, why=why), why=why)

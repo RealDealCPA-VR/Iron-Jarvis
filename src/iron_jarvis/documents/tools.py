@@ -42,6 +42,114 @@ from .writers import SUPPORTED_WRITE, write_document
 
 #: Cap on tool output to keep large documents from flooding the context window.
 _MAX_OUTPUT = 16_000
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
+    """Return ``(active, turn, cmap, err)`` for Client Wall checks when
+    ``turn.outside`` or ``turn.owner`` is active (or ``not turn.ok``).
+    Fails closed when the Client Wall cannot be loaded. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    if not (
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or not getattr(turn, "ok", True)
+    ):
+        return False, turn, None, ""
+    if not turn.ok:
+        return True, turn, client_store.EMPTY_MAP, ""
+    try:
+        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        if not isinstance(cmap, client_store.ClientMap):
+            return True, turn, None, "The Client Wall could not be verified, so this file was not read."
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        return True, turn, None, "The Client Wall could not be verified, so this file was not read."
+    return True, turn, cmap, ""
+
+
+def _wall_may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    files: list[str] | tuple[str, ...] = (),
+    text: str = "",
+) -> bool:
+    full = str(text or "")
+    if not wall.may_tell(
+        turn, cmap, folder=folder, title=title, files=files, snippet=full[:_WALL_CHUNK_CHARS]
+    ):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn, cmap, folder=folder, title="", files=(), snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _wall_check_path(path: Path, ctx: ToolContext, *, is_dir: bool = False) -> tuple[bool, str]:
+    """Verify *path* against the active Client Wall (both as written and
+    resolved). BLOCKING."""
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        pass
+    for cand in candidates:
+        if is_dir:
+            if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                return False, "That folder belongs to a client and cannot be shared here."
+        else:
+            if not wall.may_tell(
+                turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+            ):
+                return False, "That document belongs to a client and cannot be shared here."
+    return True, ""
+
+
+def _wall_check_text(path: Path, text: str, ctx: ToolContext) -> tuple[bool, str]:
+    """Verify extracted document *text* against the active Client Wall in
+    overlapping chunks (no length cap). BLOCKING."""
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    if not _wall_may_tell_chunked(
+        wall,
+        turn,
+        cmap,
+        folder=str(path.parent),
+        title=path.stem,
+        files=[str(path)],
+        text=str(text or ""),
+    ):
+        return False, "That document references client work and cannot be shared here."
+    return True, ""
 
 
 def _resolve_read_path(raw: str, ctx: ToolContext) -> Path:
@@ -232,19 +340,32 @@ class ListFolderTool(Tool):
     _SCAN_DEADLINE_S = 10.0
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        folder = _resolve_read_path(str(args.get("path", "")), ctx)
-        ok, reason = fs_read_ok(str(folder))
-        if not ok:
-            return ToolResult(ok=False, error=f"read denied: {reason}")
-        # is_dir() on a network path can block too — everything fs goes off-loop.
-        if not await asyncio.to_thread(folder.is_dir):
-            return ToolResult(ok=False, error=f"not a folder: {folder}")
+        def _gate_folder() -> "tuple[Path, bool, str]":
+            fld = _resolve_read_path(str(args.get("path", "")), ctx)
+            ok, reason = fs_read_ok(str(fld))
+            if not ok:
+                return fld, False, f"read denied: {reason}"
+            w_ok, w_err = _wall_check_path(fld, ctx, is_dir=True)
+            if not w_ok:
+                return fld, False, w_err
+            if not fld.is_dir():
+                return fld, False, f"not a folder: {fld}"
+            return fld, True, ""
+
+        folder, gate_ok, gate_err = await asyncio.to_thread(_gate_folder)
+        if not gate_ok:
+            return ToolResult(ok=False, error=gate_err)
         limit = max(1, min(int(args.get("limit") or 200), 1000))
         pattern = str(args.get("pattern") or "").strip().casefold()
 
         def _collect() -> tuple[list[tuple[str, bool, int, float]], bool, str | None]:
             import fnmatch as _fnmatch
             import time as _time
+            from ..workmap.clients import wall
+
+            wall_active, turn, cmap, wall_err = _wall_context(ctx)
+            if wall_active and wall_err:
+                return [], False, wall_err
 
             deadline = _time.monotonic() + self._SCAN_DEADLINE_S
             out: list[tuple[str, bool, int, float]] = []
@@ -259,6 +380,15 @@ class ListFolderTool(Tool):
                     try:
                         st = p.stat()
                         is_dir = p.is_dir()
+                        if wall_active:
+                            if is_dir:
+                                if not wall.may_tell(turn, cmap, folder=str(p), title=p.name):
+                                    continue
+                            else:
+                                if not wall.may_tell(
+                                    turn, cmap, folder=str(folder), title=p.stem, files=[str(p)]
+                                ):
+                                    continue
                         # A folder's own size is 0 on Windows and one disk block
                         # (4,096) on Linux and macOS, which sorted it above the files.
                         out.append((p.name, is_dir, 0 if is_dir else st.st_size, st.st_mtime))
@@ -354,7 +484,13 @@ class ReadDocumentTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         def _gate() -> "tuple[Path, tuple[bool, str]]":
             p = _resolve_read_path(args["path"], ctx)
-            return p, fs_read_ok(p)
+            ok, why = fs_read_ok(p)
+            if not ok:
+                return p, (False, why)
+            w_ok, w_err = _wall_check_path(p, ctx, is_dir=False)
+            if not w_ok:
+                return p, (False, w_err)
+            return p, (True, "")
 
         # OFF THE LOOP (v1.499.3): the read gate resolves the path, and a path
         # on a sleeping network share can hold that for seconds.
@@ -381,6 +517,9 @@ class ReadDocumentTool(Tool):
             path, text, self._router_resolver, ctx,
             page_range=args.get("page_range"), tool=self.name,
         )
+        w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
+        if not w_text_ok:
+            return ToolResult(ok=False, error=w_text_err)
         if not note and path.suffix.lower() == ".csv" and chr(9) in text:
             # v1.473.0: the reader shows a CSV's cells with TABS between them.
             # Seen live twice: the model took the file for tab-separated,
@@ -1123,6 +1262,9 @@ class ExtractPdfTool(Tool):
             ok, why = fs_read_ok(p)
             if not ok:
                 return p, False, why, False
+            w_ok, w_err = _wall_check_path(p, ctx, is_dir=False)
+            if not w_ok:
+                return p, False, w_err, False
             return p, True, "", is_pdf_file(p)
 
         path, allowed, reason, pdf_ok = await asyncio.to_thread(_gate_and_sniff)
@@ -1142,6 +1284,9 @@ class ExtractPdfTool(Tool):
             path, text, self._router_resolver, ctx,
             page_range=args.get("page_range"), tool=self.name,
         )
+        w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
+        if not w_text_ok:
+            return ToolResult(ok=False, error=w_text_err)
         out, lead, truncated, whole = _answer(text, note)
         return ToolResult(
             ok=True,
@@ -1456,6 +1601,9 @@ class RedactScanTool(Tool):
             ok, why = fs_read_ok(str(source))
             if not ok:
                 return f"read denied: {why}"
+            w_ok, w_err = _wall_check_path(source, ctx, is_dir=False)
+            if not w_ok:
+                return w_err
             if not source.is_file():
                 from ..tools.builtins import unreadable_reason
 
@@ -1487,6 +1635,9 @@ class RedactScanTool(Tool):
             text, ocr_note = await _with_ocr(
                 source, raw_text, self._router_resolver, ctx, tool=self.name
             )
+            w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, source, text, ctx)
+            if not w_text_ok:
+                return ToolResult(ok=False, error=w_text_err)
             unreadable = no_layer and not _carries_ocr_mark(ocr_note)
             if not ocr_note and _carries_ocr_mark(text):
                 # The readers served an EARLIER transcription of these exact
