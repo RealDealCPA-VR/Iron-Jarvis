@@ -633,7 +633,7 @@ async function settle(tabId: number): Promise<SettledTab> {
     }
   };
   const already = await current();
-  if (already.status === "complete") {
+  if (already.status === "complete" || already.status === "unknown") {
     return already;
   }
   return new Promise<SettledTab>((resolve) => {
@@ -644,6 +644,7 @@ async function settle(tabId: number): Promise<SettledTab> {
       }
       done = true;
       chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved?.removeListener(onRemoved);
       clearTimeout(timer);
       resolve(tab);
     };
@@ -656,10 +657,16 @@ async function settle(tabId: number): Promise<SettledTab> {
         finish({ url: tab.url, title: tab.title, status: tab.status });
       }
     };
+    const onRemoved = (id: number): void => {
+      if (id === tabId) {
+        finish({ status: "unknown" });
+      }
+    };
     const timer = setTimeout(() => {
       void current().then(finish);
     }, SETTLE_TIMEOUT_MS);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
   });
 }
 

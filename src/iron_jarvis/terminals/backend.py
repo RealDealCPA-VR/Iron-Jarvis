@@ -306,6 +306,12 @@ class PosixPtyBackend:
         self._pid: int | None = None
         self._fd: int | None = None
         self._fd_lock = threading.Lock()
+        self._fd_cond = threading.Condition(self._fd_lock)
+        self._fd_users = 0
+        self._fd_closing = False
+        self._wake_r: int | None = None
+        self._wake_w: int | None = None
+        self._woken = False
         self._exit_code: int | None = None
         self._closed = False
         self._on_output = None
@@ -315,17 +321,83 @@ class PosixPtyBackend:
         self._queue: "queue.Queue[bytes]" = queue.Queue()
         self._reader_thread: threading.Thread | None = None
 
-    def _close_fd(self) -> None:
-        """Idempotently close the master PTY file descriptor once (C5-C3)."""
-        with self._fd_lock:
+    def _ensure_wake_pipe_locked(self) -> None:
+        """Lazily create a non-inheritable self-pipe to wake ``select`` promptly
+        on shutdown while holding ``self._fd_cond`` (C6-C2)."""
+        if self._wake_r is not None or self._fd_closing or self._closed:
+            return
+        try:
+            r_fd, w_fd = os.pipe()
+        except OSError:
+            return
+        for handle in (r_fd, w_fd):
+            try:
+                os.set_blocking(handle, False)
+            except Exception:  # pragma: no cover - Windows pipes reject set_blocking
+                pass
+        self._wake_r = r_fd
+        self._wake_w = w_fd
+        self._woken = False
+
+    def _acquire_fd(self, *, want_wake: bool = False) -> tuple[int | None, int | None]:
+        """Borrow the master PTY FD while preventing concurrent ``os.close``.
+
+        Callers MUST pair every non-None return with :meth:`_release_fd` in a
+        ``finally`` block so ``_close_fd()`` never closes and recycles the FD
+        under an in-flight ``select`` / ``read`` / ``write`` / ``ioctl`` (C6-C2).
+        """
+        with self._fd_cond:
+            if self._fd_closing or self._closed or self._fd is None:
+                return None, None
+            if want_wake:
+                self._ensure_wake_pipe_locked()
+            self._fd_users += 1
+            return self._fd, (self._wake_r if want_wake else None)
+
+    def _release_fd(self) -> None:
+        """Release a prior :meth:`_acquire_fd` borrow and wake any closer."""
+        with self._fd_cond:
+            self._fd_users = max(0, self._fd_users - 1)
+            if self._fd_users == 0:
+                self._fd_cond.notify_all()
+
+    def _close_fd(self, *, _from_reader: bool = False) -> None:
+        """Idempotently close the master PTY file descriptor once (C5-C3 / C6-C2),
+        only after ``_reader_thread`` has exited and all in-flight syscalls
+        (``_read_loop``, ``write``, ``read_nonblocking``, ``resize``) finish."""
+        self._stop_read.set()
+        with self._fd_cond:
+            self._fd_closing = True
             self._closed = True
+            if not self._woken and self._wake_w is not None:
+                self._woken = True
+                try:
+                    os.write(self._wake_w, b"\x00")
+                except OSError:
+                    pass
+            reader = self._reader_thread
+        if (
+            not _from_reader
+            and reader is not None
+            and reader is not threading.current_thread()
+            and reader.is_alive()
+        ):
+            reader.join(timeout=_READER_JOIN_WAIT_S)
+        with self._fd_cond:
+            while self._fd_users > 0:
+                self._fd_cond.wait()
             fd = self._fd
             self._fd = None
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            wake_r = self._wake_r
+            wake_w = self._wake_w
+            self._wake_r = None
+            self._wake_w = None
+        for handle in (fd, wake_r, wake_w):
+            if handle is not None:
+                try:
+                    os.close(handle)
+                except OSError:
+                    pass
 
     @property
     def pid(self) -> int | None:
@@ -408,9 +480,12 @@ class PosixPtyBackend:
                 self._reap(pid, _REAP_WAIT_S)
             raise failure
         self._pid = pid
-        with self._fd_lock:
+        with self._fd_cond:
             self._fd = fd
             self._closed = False
+            self._fd_closing = False
+            self._woken = False
+            self._ensure_wake_pipe_locked()
         try:
             os.set_blocking(fd, False)
         except Exception:  # pragma: no cover - defensive
@@ -428,25 +503,33 @@ class PosixPtyBackend:
         import select
 
         try:
-            while not self._stop_read.is_set() and not self._closed:
-                fd = self._fd
+            while not self._stop_read.is_set() and not self._fd_closing and not self._closed:
+                fd, wake_r = self._acquire_fd(want_wake=True)
                 if fd is None:
                     break
+                data = b""
+                done = False
                 try:
-                    ready, _, _ = select.select([fd], [], [], 0.25)
-                except InterruptedError:
-                    continue
-                except (OSError, ValueError):
-                    break
-                if not ready:
-                    continue
-                try:
-                    data = os.read(fd, 65536)
-                except (BlockingIOError, InterruptedError):
-                    continue
-                except OSError:
-                    break  # Linux raises EIO on master PTY when slave closes
-                if not data:
+                    rlist = [fd, wake_r] if wake_r is not None else [fd]
+                    try:
+                        ready, _, _ = select.select(rlist, [], [], 0.25)
+                    except InterruptedError:
+                        continue
+                    except (OSError, ValueError):
+                        break
+                    if self._stop_read.is_set() or self._fd_closing or self._closed:
+                        break
+                    if fd not in ready:
+                        continue
+                    try:
+                        data = os.read(fd, 65536)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        done = True  # Linux raises EIO on master PTY when slave closes
+                finally:
+                    self._release_fd()
+                if done or not data:
                     break
                 handler = self._on_output
                 if handler is None:
@@ -457,7 +540,7 @@ class PosixPtyBackend:
                 except Exception:  # noqa: BLE001 — consumer error must not end stream
                     _log().debug("posix pty output handler raised", exc_info=True)
         finally:
-            self._close_fd()
+            self._close_fd(_from_reader=True)
             self._eof.set()
             eof = self._on_eof
             if eof is not None:
@@ -467,10 +550,13 @@ class PosixPtyBackend:
                     _log().debug("posix pty eof handler raised", exc_info=True)
 
     def write(self, data: str | bytes) -> None:
-        if self._fd is None:
-            if self._closed:
-                return  # killed and closed: nothing to type into
-            raise RuntimeError("backend not started")
+        with self._fd_cond:
+            if self._fd is None:
+                if self._closed or self._fd_closing:
+                    return  # killed and closed: nothing to type into
+                raise RuntimeError("backend not started")
+            if self._closed or self._fd_closing:
+                return
         if isinstance(data, str):
             data = data.encode("utf-8")
         if not data:
@@ -481,26 +567,31 @@ class PosixPtyBackend:
         view = memoryview(data)
         deadline = _time.monotonic() + _POSIX_WRITE_WAIT_S
         while view:
-            fd = self._fd
-            if fd is None or self._closed:
+            fd, wake_r = self._acquire_fd(want_wake=True)
+            if fd is None:
                 return
+            written = 0
             try:
-                written = os.write(fd, view)
-            except BlockingIOError:
-                left = deadline - _time.monotonic()
-                if left <= 0:
-                    return
                 try:
-                    select.select([], [fd], [], min(0.1, left))
+                    written = os.write(fd, view)
+                except BlockingIOError:
+                    left = deadline - _time.monotonic()
+                    if left <= 0:
+                        return
+                    rlist = [wake_r] if wake_r is not None else []
+                    try:
+                        select.select(rlist, [fd], [], min(0.1, left))
+                    except InterruptedError:
+                        continue
+                    except (OSError, ValueError):
+                        return
+                    continue
                 except InterruptedError:
                     continue
-                except (OSError, ValueError):
+                except OSError:  # pragma: no cover - pipe closed
                     return
-                continue
-            except InterruptedError:
-                continue
-            except OSError:  # pragma: no cover - pipe closed
-                return
+            finally:
+                self._release_fd()
             if written <= 0:
                 return
             view = view[written:]
@@ -514,26 +605,29 @@ class PosixPtyBackend:
                 except queue.Empty:
                     break
             return bytes(buf)
-        fd = self._fd
+        fd, _ = self._acquire_fd()
         if fd is None:
             return b""
         import select
 
         try:
-            ready, _, _ = select.select([fd], [], [], 0)
-        except (OSError, ValueError):  # pragma: no cover - fd closed
-            return b""
-        if not ready:
-            return b""
-        try:
-            return os.read(fd, max_bytes)
-        except (BlockingIOError, InterruptedError):
-            return b""
-        except OSError:  # pragma: no cover - EOF / closed
-            return b""
+            try:
+                ready, _, _ = select.select([fd], [], [], 0)
+            except (OSError, ValueError):  # pragma: no cover - fd closed
+                return b""
+            if not ready:
+                return b""
+            try:
+                return os.read(fd, max_bytes)
+            except (BlockingIOError, InterruptedError):
+                return b""
+            except OSError:  # pragma: no cover - EOF / closed
+                return b""
+        finally:
+            self._release_fd()
 
     def resize(self, cols: int, rows: int) -> None:
-        fd = self._fd
+        fd, _ = self._acquire_fd()
         if fd is None:
             return
         try:  # pragma: no cover - exercised only on POSIX with a real TTY
@@ -545,6 +639,8 @@ class PosixPtyBackend:
             fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
         except Exception:
             pass
+        finally:
+            self._release_fd()
 
     def is_alive(self) -> bool:
         if self._pid is None:
@@ -660,6 +756,11 @@ class PosixPtyBackend:
 
 #: How long ``PosixPtyBackend.kill`` waits for a killed shell, twice at most.
 _REAP_WAIT_S = 3.0
+
+#: Bounded wait in ``PosixPtyBackend._close_fd`` to join ``_reader_thread``
+#: after signalling the self-pipe (C6-C2); ``_fd_cond`` still waits for any
+#: in-flight syscall refcount to reach 0 before calling ``os.close``.
+_READER_JOIN_WAIT_S = 2.0
 
 #: The most bytes a child's exec report can hold (an errno in ASCII digits).
 _EXEC_REPORT_MAX = 64

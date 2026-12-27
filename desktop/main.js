@@ -2823,7 +2823,17 @@ function waitForDaemon(timeoutMs, intervalMs) {
       // found a foreign program on the port and exited non-zero. Don't wait 30s.
       // 75 is contract C2 (v1.226.0): "attached to an existing Iron Jarvis
       // daemon" — the supervisor adopts or replaces it; keep polling.
+      // C6-C5: while a deliberate restart (`manualRestart`) is stopping the
+      // superseded child (between "exit" and "close" before `onGone` respawns),
+      // do not fast-fail on the dying child's non-zero exitCode.
+      const restarting = !!(
+        typeof _services !== "undefined" &&
+        _services &&
+        _services.daemon &&
+        _services.daemon.manualRestart
+      );
       if (
+        !restarting &&
         daemonProc &&
         daemonProc.exitCode !== null &&
         daemonProc.exitCode !== 0 &&
@@ -10713,6 +10723,12 @@ async function applyPendingUpdate() {
     stopped = false;
   }
   if (!stopped) killChild(daemonProc, "daemon", "update");
+  // C6-C7: if the daemon was adopted (exit-75 handoff), we just stopped it —
+  // clear `adopted` so respawnStoppedServices() respawns a fresh daemon if
+  // quitAndInstall() fails below.
+  if (typeof _services !== "undefined" && _services && _services.daemon) {
+    _services.daemon.adopted = false;
+  }
   // v1.422.0: Build › Code's code host runs from the install folder too —
   // its tools save and stop before the installer replaces the files (the
   // sweep below and the installer's own taskkill end what is left).

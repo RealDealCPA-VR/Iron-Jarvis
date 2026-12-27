@@ -873,22 +873,26 @@ class PhoneDoor:
         held = _cookie_value(headers)
         agent = headers.get("user-agent", "")
 
-        def _sign_in() -> tuple[dict[str, Any], str, bool]:
+        def _sign_in() -> tuple[dict[str, Any], str, bool, list[Callable[[], None]]]:
             # 11-b (D-11.2): a phone that is still paired and types a new code
             # SIGNS IN AGAIN (its row, its name, a new key, its sign-in now);
             # any other phone is paired as a new one. One step each, under
             # the store's lock.
+            # C6-C8: sign_in_again returns closers for sockets opened under the
+            # rotated cookie so they are revoked immediately.
             again = self.store().sign_in_again(held, user_agent=agent, address=address) if held else None
             if again is not None:
-                return again[0], again[1], True
+                return again[0], again[1], True, again[2]
             made = self.store().add(form.get("name"), user_agent=agent, address=address)
-            return made[0], made[1], False
+            return made[0], made[1], False, []
 
         try:
-            view, value, again = await asyncio.to_thread(_sign_in)
+            view, value, again, closers = await asyncio.to_thread(_sign_in)
         except D.PhoneError as exc:
             await _html(send, 409, pair_page(str(exc), next_path=dest_next))
             return
+        if closers:
+            D.close_all(closers)
         if again:
             await self._publish("phone.changed", {"phone_id": view["id"], "what": "signed_in"})
         else:
@@ -1066,6 +1070,12 @@ class PhoneDoor:
     async def _page(self, scope, receive, send, headers, method, path, extra) -> None:  # noqa: ANN001
         if method not in ("GET", "HEAD"):
             await _plain(send, 405, ONLY_READS)
+            return
+        # C6-C6: reject non-canonical paths (dot-segments, backslashes, double
+        # slashes, percent-encoded traversal) BEFORE allowlist checks and
+        # proxying so httpx RFC-3986 normalization cannot bypass PHONE_PAGES.
+        if not A.is_canonical_path(path):
+            await _html(send, 400, on_your_pc_page(), extra=extra)
             return
         query = parse_qs((scope.get("query_string") or b"").decode("latin-1"))
         if not A.is_asset(path) and not A.page_allowed(path, query):
