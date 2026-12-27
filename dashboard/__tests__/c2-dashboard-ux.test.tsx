@@ -764,6 +764,39 @@ describe("C2-30 (P1): PluginsList /reload + inline health banner & ToolsPage ?se
       HTMLElement.prototype.focus = origFocus;
     }
   });
+
+  it("ToolsPage clears ?server= highlight ring after 3000ms even if /mcp/servers refreshes within 3s", async () => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, "", "/settings?section=permissions-tools&server=broken-ext");
+    Element.prototype.scrollIntoView = vi.fn();
+
+    const { rerender } = render(<ToolsPage />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    const brokenRow = document.querySelector('[data-pack-row="broken-ext"]') as HTMLElement;
+    expect(brokenRow).toBeTruthy();
+    expect(brokenRow.getAttribute("data-server-focused")).toBe("true");
+
+    // Trigger a /mcp/servers refresh within 3s (new servers array identity via Retry + rerender)
+    const mcpGetsBefore = H.gets.filter((p) => p === "/mcp/servers").length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      fireEvent.click(screen.getByTestId("mcp-retry-broken-ext"));
+      await vi.advanceTimersByTimeAsync(50);
+      rerender(<ToolsPage />);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(H.gets.filter((p) => p === "/mcp/servers").length).toBeGreaterThan(mcpGetsBefore);
+    // Still highlighted right after the refresh (< 3000ms elapsed)
+    expect(brokenRow.getAttribute("data-server-focused")).toBe("true");
+
+    // Advance past the 3000ms window -> highlight MUST clear (not stick permanently)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_600);
+    });
+    expect(brokenRow.getAttribute("data-server-focused")).toBeNull();
+  });
 });
 
 describe("C2-31 & C2-32 (P1): Chat custom script tools grouping & Phone Deliverables modal", () => {

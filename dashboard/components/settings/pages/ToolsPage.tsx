@@ -942,11 +942,15 @@ export default function ToolsPage() {
         /* ignore */
       }
     }
+  }, [targetServer, servers]);
+
+  useEffect(() => {
+    if (!highlightedServer) return;
     const timer = window.setTimeout(() => {
-      setHighlightedServer((prev) => (prev === matched.name ? "" : prev));
+      setHighlightedServer("");
     }, 3000);
     return () => window.clearTimeout(timer);
-  }, [targetServer, servers]);
+  }, [highlightedServer]);
 
   const { data: catData, error: catError } = useApi<{ catalog: McpCatalogEntry[] }>(
     "/mcp/catalog",
