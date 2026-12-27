@@ -649,11 +649,57 @@ with open(p, "w+b") as fh:
     fh.write(b"abcdef")
     fh.truncate(3)
 assert p.read_bytes() == b"abc"
+
+# POSIX fd-based shutil.rmtree is disabled so path-based rmtree works cleanly
+# inside OUTPUT_DIR on Linux while INPUT_DIR stays protected and dir_fd stays blocked.
+import shutil
+assert getattr(shutil, "_use_fd_functions", False) is False
+assert getattr(shutil.rmtree, "avoids_symlink_attacks", False) is False
+tree = OUTPUT_DIR / "nested_rm" / "child"
+tree.mkdir(parents=True)
+(tree / "f.txt").write_text("x", encoding="utf-8")
+shutil.rmtree(OUTPUT_DIR / "nested_rm")
+assert not (OUTPUT_DIR / "nested_rm").exists()
 print("C4_B4_OK")
 """
     res = await SB.run_data_script(script, ws)
     assert res.ok is True, (res.error, res.stderr, res.stdout)
     assert "C4_B4_OK" in res.stdout
+
+
+def test_c4_b4_wrap_disables_posix_shutil_use_fd_functions():
+    """Linux CI simulation: even when shutil._use_fd_functions starts True (POSIX),
+    _wrap_fileio_and_os_open disables fd-based rmtree so O_DIRECTORY/dir_fd stay
+    100% blocked without breaking shutil.rmtree(OUTPUT_DIR / ...)."""
+    import _io
+
+    src_no_main = SB._BOOTSTRAP_SOURCE.rsplit("\n_main()", 1)[0]
+    ns: dict[str, Any] = {}
+    exec(compile(src_no_main, "<bootstrap_shutil_fd>", "exec"), ns, ns)  # noqa: S102
+
+    def _orig_rmtree(path, *a, **kw):
+        return path
+
+    _orig_rmtree.avoids_symlink_attacks = True  # type: ignore[attr-defined]
+    fake_shutil = types.SimpleNamespace(
+        _use_fd_functions=True,
+        rmtree=_orig_rmtree,
+    )
+    fake_io = types.SimpleNamespace(FileIO=type("FakeFileIO", (), {"__init__": lambda self, *a, **kw: None}))
+    ns["shutil"] = fake_shutil
+    ns["io"] = fake_io
+    ns["os"] = types.SimpleNamespace(name="posix")
+    ns["importlib"] = types.SimpleNamespace(import_module=lambda _n: types.SimpleNamespace())
+
+    orig_c_fileio = _io.FileIO
+    try:
+        ns["_wrap_fileio_and_os_open"](wrap_os_open=False)
+    finally:
+        _io.FileIO = orig_c_fileio
+
+    assert fake_shutil._use_fd_functions is False
+    assert _orig_rmtree.avoids_symlink_attacks is False
+    assert getattr(fake_shutil.rmtree, "avoids_symlink_attacks", None) is False
 
 
 # =========================================================================== #
