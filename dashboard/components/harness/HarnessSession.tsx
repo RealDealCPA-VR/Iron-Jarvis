@@ -2027,13 +2027,11 @@ export function HarnessSession({
         clean = true;
         ended = res;
       } catch (e) {
+        if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+          return;
+        }
         let stallSettled = false;
-        if (
-          e instanceof StreamError &&
-          e.stalled &&
-          !leavingRef.current &&
-          threadIdRef.current === turnThreadId
-        ) {
+        if (e instanceof StreamError && e.stalled) {
           // Stream went silent (long thinking/tool step or brief OS sleep):
           // check session state before declaring the turn stopped, and rejoin
           // incrementally if it is still running.
@@ -2065,6 +2063,9 @@ export function HarnessSession({
         if (!stallSettled && e instanceof StreamError && e.status === 409) {
           // Already answering (another window, a resumed wait): follow it.
           const v = await load();
+          if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+            return;
+          }
           if (v?.turnId && v.turnId !== "running") {
             turnRef.current = null;
             setSending(false);
@@ -2072,6 +2073,9 @@ export function HarnessSession({
             void runTurn(null, v.turnId);
             return;
           }
+        }
+        if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+          return;
         }
         if (!stallSettled) {
           // An account limit is said by its card; the error frame repeats it.
@@ -2119,7 +2123,7 @@ export function HarnessSession({
           dropTurn(threadId, id);
         }
       }
-      if (!started || leavingRef.current) return;
+      if (!started || leavingRef.current || runGenRef.current !== gen) return;
       // v1.510.0 (S2): the session could not keep this turn's end — the reply
       // as it was drawn: the `done` frame's result, or (an `error` frame) the
       // stream's own last state.
@@ -2176,6 +2180,8 @@ export function HarnessSession({
   loadRef.current = load;
   const runTurnRef = useRef(runTurn);
   runTurnRef.current = runTurn;
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
 
   // OS sleep/wake or network return: probe session state and rejoin any still-running turn.
   useEffect(() => {
@@ -2210,8 +2216,8 @@ export function HarnessSession({
           turnRef.current = null;
           setTurnId(null);
           setSending(false);
-          setPending(null);
           dropTurn(curTid, activeId);
+          void settleRef.current(activeId, [], true, null);
         });
         return;
       }

@@ -214,6 +214,16 @@ function makeControlledSSE(opts: { holdCancel?: boolean } = {}) {
         queue.push(bytes);
       }
     },
+    pushRaw(raw: string) {
+      const bytes = encoder.encode(raw);
+      if (waiter) {
+        const w = waiter;
+        waiter = null;
+        w.resolve({ done: false, value: bytes });
+      } else {
+        queue.push(bytes);
+      }
+    },
     close() {
       closed = true;
       if (waiter) {
@@ -492,6 +502,68 @@ describe("C5-D2 (P1): useRunStream bounded backoff on transient wake errors + vi
     });
     expect(probeCount).toBe(probesBeforeStopWake + 1);
   });
+
+  it("late-settling pre-wake es.onerror probe cannot clobber or cancel wake recovery", async () => {
+    vi.useFakeTimers();
+    const sources = installFakeEventSource();
+    const pendingProbes: Array<(r: Response) => void> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const p = new URL(String(url), "http://127.0.0.1:8787").pathname;
+      if (p === "/sessions/sess_race") {
+        return new Promise<Response>((resolve) => {
+          pendingProbes.push(resolve);
+        });
+      }
+      return Promise.resolve(jsonRes({}, 200));
+    });
+
+    const { result } = renderHook(() => useRunStream());
+    act(() => {
+      result.current.start("sess_race");
+    });
+    expect(sources).toHaveLength(1);
+
+    // Pre-wake EventSource error fires Probe A (still pending in flight)
+    act(() => {
+      sources[0].emit("error");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(pendingProbes).toHaveLength(1);
+
+    // OS wake fires while Probe A is still in flight -> starts wake Probe B
+    act(() => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(pendingProbes).toHaveLength(2);
+
+    // Pre-wake Probe A settles LATE with a terminal status ("completed") —
+    // without atomic seq bump in recover(), Probe A would call stop() and nuke wake Probe B!
+    await act(async () => {
+      pendingProbes[0](jsonRes({ session: { status: "completed" } }, 200));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Wake Probe B now succeeds with status "running" -> MUST reopen EventSource cleanly!
+    await act(async () => {
+      pendingProbes[1](jsonRes({ session: { status: "running" } }, 200));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.active).toBe(true);
+    expect(sources).toHaveLength(2);
+    await act(async () => {
+      sources[1].emit("token", JSON.stringify({ text: "alive-after-race" }));
+      await vi.advanceTimersByTimeAsync(32);
+    });
+    expect(result.current.text).toContain("alive-after-race");
+  });
 });
 
 /* ========================================================================== */
@@ -680,6 +752,102 @@ describe("C5-D3 & C5-D4 (P1): BuildCodeView superseded follow() guard, stall rej
     });
   });
 
+  it("C5-D3/D4 (BuildCodeView): trailing buffered frames/eventIds from superseded follow() cannot pollute Turn 2, and session switch resets lostRef", async () => {
+    vi.useFakeTimers();
+    const sessA = makeBuildCodeSession("s_c5_buf");
+    const sessB = makeBuildCodeSession("s_c5_err_b");
+    const stream1 = makeControlledSSE();
+    const stream2 = makeControlledSSE();
+    const stream3 = makeControlledSSE();
+    const streamUrls: string[] = [];
+    let sessionBFails = true;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const u = new URL(String(url), "http://127.0.0.1:8787");
+      const p = u.pathname;
+      if (p === "/build/app/harnesses") return jsonRes(BUILD_HARNESSES_PAYLOAD);
+      if (p === "/build/app/sessions") return jsonRes({ sessions: [sessA, sessB] });
+      if (p === "/build/app/sessions/s_c5_buf") {
+        return jsonRes({
+          session: sessA,
+          events: [{ type: "user", at: "t1", text: "Buffer race task" }],
+          running: { turn_id: "turn_buf" },
+          pending: [],
+          queued: [],
+          queue_held: false,
+        });
+      }
+      if (p === "/build/app/sessions/s_c5_err_b") {
+        if (sessionBFails) return jsonRes({ detail: "Session B failed to load" }, 500);
+        return jsonRes({
+          session: sessB,
+          events: [],
+          running: null,
+          pending: [],
+          queued: [],
+          queue_held: false,
+        });
+      }
+      if (p === "/build/app/sessions/s_c5_buf/turns/turn_buf/stream") {
+        streamUrls.push(`${p}${u.search}`);
+        const s = streamUrls.length === 1 ? stream1 : streamUrls.length === 2 ? stream2 : stream3;
+        s.bindSignal(init?.signal);
+        return s.response;
+      }
+      return jsonRes({ changes: [], commands: [], editors: [], preferred: "", peers: [] });
+    });
+
+    const { rerender } = render(<BuildCodeView initialSession="s_c5_buf" onOpenedTerminal={() => {}} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(streamUrls).toHaveLength(1);
+
+    // Establish known cursor evt_t1_0 on stream1 first
+    await act(async () => {
+      stream1.push("text", { text: "initial" }, "evt_t1_0");
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Push a single multi-frame chunk to stream1 (Frame 1 yields token, Frame 2 is trailing assistant + stale id),
+    // then immediately trigger ij-power-resume while streamSSE is suspended at Frame 1's yield before draining Frame 2!
+    await act(async () => {
+      stream1.pushRaw(
+        `event: token\ndata: ${JSON.stringify({ text: "ok1" })}\n\n` +
+          `id: evt_t1_stale\nevent: assistant\ndata: ${JSON.stringify({ type: "assistant", at: "t1", text: "STALE_T1_POLLUTION" })}\n\n`,
+      );
+      await Promise.resolve();
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await vi.advanceTimersByTimeAsync(80);
+    });
+
+    // Trailing Frame 2 from superseded stream1 must NEVER appear on screen OR overwrite the cursor!
+    expect(screen.queryByText(/STALE_T1_POLLUTION/)).toBeNull();
+    expect(streamUrls).toHaveLength(2);
+    expect(streamUrls[1]).toBe("/build/app/sessions/s_c5_buf/turns/turn_buf/stream?after=evt_t1_0");
+    // Stream 2 emits its own cursor evt_t2_good -> next wake MUST use evt_t2_good, not evt_t1_stale
+    await act(async () => {
+      stream2.push("text", { text: "Turn 2 clean output" }, "evt_t2_good");
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await vi.advanceTimersByTimeAsync(80);
+    });
+    expect(streamUrls[2]).toBe("/build/app/sessions/s_c5_buf/turns/turn_buf/stream?after=evt_t2_good");
+
+    // Put Session A into lost state (60s stall), then switch to Session B (which 500s) ->
+    // Session A's lostRef MUST be reset on session switch so Session B displays its loadError!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_STALL_MS + 50);
+    });
+    rerender(<BuildCodeView initialSession="s_c5_err_b" onOpenedTerminal={() => {}} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80);
+    });
+    expect(screen.getByText(/Session B failed to load|could not be read/i)).toBeInTheDocument();
+  });
+
   it("C5-D4 (HarnessSession): 60s stall checks session and rejoins incrementally without false stopped error, and wake rejoins", async () => {
     vi.useFakeTimers();
     const s1 = makeControlledSSE();
@@ -718,6 +886,7 @@ describe("C5-D3 & C5-D4 (P1): BuildCodeView superseded follow() guard, stall rej
       return jsonRes({});
     });
 
+    const onChanged = vi.fn();
     render(
       <HarnessSession
         threadId="h_c5d4"
@@ -728,7 +897,7 @@ describe("C5-D3 & C5-D4 (P1): BuildCodeView superseded follow() guard, stall rej
           close: () => {},
         }}
         listRunning={false}
-        onChanged={() => {}}
+        onChanged={onChanged}
         onGone={() => {}}
       />,
     );
@@ -751,8 +920,11 @@ describe("C5-D3 & C5-D4 (P1): BuildCodeView superseded follow() guard, stall rej
     expect(streamUrls).toHaveLength(2);
     expect(streamUrls[1]).toBe("/chat/turns/turn_h1/stream?after=pos_7");
     expect(screen.queryByText(/this turn was stopped|silence/i)).toBeNull();
+    // Mid-turn stall rejoin must NOT have invoked settle()/onChanged()!
+    expect(onChanged).toHaveBeenCalledTimes(0);
 
     // Emit newer position and fire ij-power-resume -> aborts half-open stream and rejoins via ?after=pos_12
+    // without running settle() / onChanged() mid-turn!
     await act(async () => {
       s2.push("token", { text: " editing..." }, "pos_12");
       await vi.advanceTimersByTimeAsync(50);
@@ -763,12 +935,24 @@ describe("C5-D3 & C5-D4 (P1): BuildCodeView superseded follow() guard, stall rej
     });
     expect(streamUrls).toHaveLength(3);
     expect(streamUrls[2]).toBe("/chat/turns/turn_h1/stream?after=pos_12");
+    expect(onChanged).toHaveBeenCalledTimes(0);
 
+    // Now simulate turn finishing during OS sleep -> ij-power-resume settles cleanly and notifies onChanged()!
+    sessionPayload.running = false;
+    sessionPayload.turn_id = "";
+    sessionPayload.messages = [
+      { role: "user", content: "Refactor parser" },
+      { role: "assistant", content: "Completed while asleep", turn_id: "turn_h1" } as unknown as {
+        role: string;
+        content: string;
+      },
+    ];
     await act(async () => {
-      s3.push("done", { reply: "Done!" });
-      s3.close();
-      await vi.advanceTimersByTimeAsync(50);
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await vi.advanceTimersByTimeAsync(100);
     });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Completed while asleep")).toBeInTheDocument();
   });
 });
 

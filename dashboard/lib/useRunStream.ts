@@ -355,7 +355,9 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       clearRetryTimer();
       if (attempt === 0) retriesRef.current = 0;
       const wakeSeq = ++wakeSeqRef.current;
-      const seqAtStart = runSeqRef.current;
+      // Atomically supersede any prior EventSource handler or in-flight
+      // es.onerror probe so a late-settling pre-wake probe cannot clobber us.
+      const seqAtStart = ++runSeqRef.current;
       void getFn<unknown>(`/sessions/${encodeURIComponent(id)}`, { timeoutMs: 8000 })
         .then((raw) => {
           if (

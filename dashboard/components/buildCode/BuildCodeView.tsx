@@ -1245,9 +1245,11 @@ function SessionPane({
       try {
         for await (const ev of streamSSE(path, body, ctl.signal, {
           onStall: () => {
+            if (abortRef.current !== ctl || gen !== genRef.current) return;
             stalledOut = true;
           },
           onFrame: (name, data, frameId) => {
+            if (abortRef.current !== ctl || gen !== genRef.current) return;
             tappedError = name === "error";
             const decoded = decodeCodeEvent(data, name);
             if (!decoded) return;
@@ -1266,17 +1268,20 @@ function SessionPane({
             append(gen, decoded);
           },
           onEventId: (id) => {
-            if (gen === genRef.current && trackTurnId && id) {
+            if (abortRef.current === ctl && gen === genRef.current && trackTurnId && id) {
               lastEventIdRef.current = { turnId: trackTurnId, eventId: id };
             }
           },
         })) {
-          if (ev.type !== "error") continue;
+          if (ev.type !== "error") {
+            if (abortRef.current !== ctl || gen !== genRef.current) break;
+            continue;
+          }
           if (tappedError) {
             tappedError = false;
             continue;
           }
-          const here = gen === genRef.current;
+          const here = abortRef.current === ctl && gen === genRef.current;
           const status = typeof ev.status === "number" ? ev.status : 0;
           if (first && status >= 400 && onRefused) {
             // (BEFORE the moved-on check: a refused message's comments must
@@ -1285,7 +1290,7 @@ function SessionPane({
             refused = true;
             continue;
           }
-          if (!here) continue;
+          if (!here) break;
           if (ev.offline || stalledOut) {
             // Iron Jarvis went away or stream stalled mid-reply: the reply may
             // still run server-side; rejoin incrementally via ?after= once it
@@ -1329,6 +1334,7 @@ function SessionPane({
   useEffect(() => {
     genRef.current += 1;
     abortRef.current?.abort();
+    markLost(false);
     optimisticRef.current = null;
     answeredRef.current = new Set();
     if (sessionRef.current?.id !== sessionId) {
