@@ -330,9 +330,11 @@ class ConnectionRegistry:
     def start_oauth(self, provider: str) -> dict:
         """Begin an OAuth flow: returns ``{authorization_url, state}``.
 
-        Generates a PKCE verifier/challenge + CSRF ``state``, stashes the verifier
-        keyed by ``state`` (server-side, in memory), and marks the provider as
-        ``needs_auth``. Raises if the provider is not OAuth or has no client id.
+        Generates a PKCE verifier/challenge + CSRF ``state`` and stashes the
+        verifier keyed by ``state`` (server-side, in memory) without writing
+        ``status="needs_auth"`` (so cancelling a first-time sign-in never leaves
+        a disconnected provider stuck in ``needs_reconnect=True``). Raises if
+        the provider is not OAuth or has no client id.
         """
         spec = self._require_spec(provider)
         if not spec.supports_oauth:
@@ -364,14 +366,25 @@ class ConnectionRegistry:
                 state=state,
                 code_challenge=challenge,
             )
-            existing = self._get_record(provider)
-            if existing is None or existing.status != "connected":
-                self._upsert(provider, method="oauth", status="needs_auth")
             return {
                 "authorization_url": url,
                 "state": state,
                 "manual_code": spec.oauth_manual_code,
             }
+
+    def cancel_oauth(self, provider: str, state: str) -> bool:
+        """Remove an in-flight OAuth ``state`` when the user cancels or the
+        provider redirects back with an error. Only removes ``state`` when it
+        belongs to ``provider``; returns True if an entry was removed."""
+        st = (state or "").strip()
+        if not st:
+            return False
+        with self._lock:
+            pending = self._pending.get(st)
+            if pending is not None and pending.get("provider") == provider:
+                self._pending.pop(st, None)
+                return True
+        return False
 
     def complete_oauth(
         self, provider: str, *, code: str, state: str
@@ -534,7 +547,7 @@ class ConnectionRegistry:
                 return token
         if spec.supports_api_key:
             return self.secrets.get(spec.key_secret_name or f"{provider}_api_key")
-        if spec.method == "oauth":  # oauth-only spec with no embedded client
+        elif not spec.supports_oauth and spec.method == "oauth":  # oauth-only spec with no embedded client
             return self._oauth_access_token(provider, spec)
         return None
 
@@ -568,15 +581,15 @@ class ConnectionRegistry:
     def _oauth_access_token(
         self, provider: str, spec: ConnectionSpec
     ) -> str | None:
+        rec = self._get_record(provider)
+        if rec is not None and rec.status == "needs_auth":
+            return None
         secret_name = f"{provider}_oauth"
         token = self.secrets.get_oauth(secret_name)
         if not token:
             return None
         if _is_expired(token):
             if not token.get("refresh_token"):
-                rec = self._get_record(provider)
-                if rec is not None and rec.status == "needs_auth":
-                    return None
                 return token.get("access_token")
             app = self._oauth_app(provider) or {}
             http = self._http_factory()

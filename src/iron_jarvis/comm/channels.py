@@ -276,7 +276,10 @@ class SlackChannel(Channel):
         # instead of the configured broadcast target.
         reply_target = kw.get("chat_id")
         token_secret = self.config.get("token_secret")
-        if token_secret and (reply_target or not self.config.get("webhook_url")):
+        has_webhook = bool(
+            self.config.get("webhook_url_secret") or self.config.get("webhook_url")
+        )
+        if token_secret and (reply_target or not has_webhook):
             token = self._resolve_secret(token_secret)
             if not token:
                 return self._fail(f"slack: token secret '{token_secret}' did not resolve")
@@ -307,9 +310,14 @@ class SlackChannel(Channel):
             }
             return self._post(SLACK_POST_MESSAGE_URL, payload, headers)
 
-        webhook = self.config.get("webhook_url")
+        secret_name = self.config.get("webhook_url_secret")
+        webhook = self._resolve_secret(secret_name) or self.config.get("webhook_url")
         if webhook:
             return self._post(webhook, {"text": message})
+        if secret_name:
+            return self._fail(
+                "slack: saved webhook_url secret could not be read from the vault"
+            )
 
         return self._fail("slack: config needs `webhook_url` or `token_secret`+`channel`")
 
@@ -798,9 +806,26 @@ def _imap_connect(host: str, port: int) -> Any:
     so the comm package still imports where they're unavailable.
     """
     import imaplib
+    import inspect
     import ssl
 
-    return imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context())
+    kw: dict[str, Any] = {"ssl_context": ssl.create_default_context()}
+    try:
+        if "timeout" in inspect.signature(imaplib.IMAP4_SSL).parameters:
+            kw["timeout"] = 15
+    except (TypeError, ValueError):
+        kw["timeout"] = 15
+    return imaplib.IMAP4_SSL(host, port, **kw)
+
+
+def _email_chat_target(chat_id: Any) -> str | None:
+    """Extract a valid single email reply address from ``chat_id``, or None."""
+    if not isinstance(chat_id, str):
+        return None
+    addr = chat_id.strip()
+    if not addr or "@" not in addr or "\r" in addr or "\n" in addr:
+        return None
+    return addr
 
 
 def _decode_mime_header(value: str) -> str:
@@ -1249,7 +1274,7 @@ class EmailChannel(Channel):
         cfg = self.config
         host = cfg.get("host")
         from_addr = cfg.get("from_addr") or cfg.get("username")
-        to_addr = kw.get("to") or cfg.get("to_addr")
+        to_addr = kw.get("to") or _email_chat_target(kw.get("chat_id")) or cfg.get("to_addr")
         if not host or not from_addr or not to_addr:
             return self._fail("email: config needs `host`, `from_addr` and `to_addr`")
         try:
@@ -1312,11 +1337,10 @@ class EmailChannel(Channel):
     ) -> list[dict[str, Any]]:
         """The files as attachments of ONE email (10-b), at most
         :data:`ALL_FILES_MAX_BYTES` in all: a file past that is not attached
-        and says so. It goes where the reply's own email goes (``to_addr``,
-        as :meth:`send`: ``chat_id`` is not an address here). One answer per
-        path, in order. BLOCKING."""
+        and says so. Replies to ``chat_id`` when it is an email address, else
+        falls back to ``to_addr``. One answer per path, in order. BLOCKING."""
         cfg = self.config
-        to_addr = cfg.get("to_addr")
+        to_addr = _email_chat_target(chat_id) or cfg.get("to_addr")
         from_addr = cfg.get("from_addr") or cfg.get("username")
         if not cfg.get("host") or not from_addr or not to_addr:
             return [self._fail("email: config needs `host`, `from_addr` and `to_addr`") for _ in paths]

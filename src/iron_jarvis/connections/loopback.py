@@ -57,12 +57,14 @@ class OAuthLoopbackServer:
         path: str,
         provider: str,
         on_code,
+        on_cancel=None,
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
     ) -> None:
         self.port = port
         self.path = path
         self.provider = provider
         self.on_code = on_code  # (code, state) -> None; raise = failure page
+        self.on_cancel = on_cancel  # optional (state) -> bool
         self.ttl_seconds = ttl_seconds
         self._httpd: HTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -115,15 +117,43 @@ class OAuthLoopbackServer:
                 qs = parse_qs(parsed.query)
                 code = (qs.get("code") or [""])[0]
                 state = (qs.get("state") or [""])[0]
+                err_code = (qs.get("error") or [""])[0].strip()
+                err_desc = (qs.get("error_description") or [""])[0].strip()
                 stray = False
-                try:
-                    outer.on_code(code, state)
-                    ok, msg = True, f"Connected to {outer.provider}. You can close this window."
-                except UnknownOAuthState:
-                    # Not the pending sign-in's state: answer, keep listening.
-                    stray, ok, msg = True, False, STRAY_WORDS
-                except Exception as exc:  # noqa: BLE001 — surface, don't crash the thread
-                    ok, msg = False, f"Connection failed: {exc}"
+                if err_code:
+                    if outer.on_cancel is not None and not outer.on_cancel(state):
+                        stray, ok, msg = True, False, STRAY_WORDS
+                    else:
+                        ok = False
+                        if err_code.lower() in (
+                            "access_denied",
+                            "user_cancelled",
+                            "user_cancelled_authorize",
+                            "consent_required",
+                        ):
+                            msg = (
+                                f"Sign-in to {outer.provider} was cancelled. "
+                                "Nothing changed. You can close this window."
+                            )
+                        elif err_desc:
+                            msg = (
+                                f"Sign-in to {outer.provider} was not completed: "
+                                f"{err_desc[:160]}. You can close this window."
+                            )
+                        else:
+                            msg = (
+                                f"Sign-in to {outer.provider} was not completed "
+                                f"({err_code[:80]}). You can close this window."
+                            )
+                else:
+                    try:
+                        outer.on_code(code, state)
+                        ok, msg = True, f"Connected to {outer.provider}. You can close this window."
+                    except UnknownOAuthState:
+                        # Not the pending sign-in's state: answer, keep listening.
+                        stray, ok, msg = True, False, STRAY_WORDS
+                    except Exception as exc:  # noqa: BLE001 — surface, don't crash the thread
+                        ok, msg = False, f"Connection failed: {exc}"
                 body = _result_page(outer.provider, ok, msg, notify=not stray)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")

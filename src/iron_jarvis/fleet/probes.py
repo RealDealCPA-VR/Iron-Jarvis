@@ -584,7 +584,7 @@ def detect_kind(
                 for e in data[:200]
                 if isinstance(e, dict)
             }
-            if "omlx" in owners:
+            if owners & {"omlx", "mlx", "mlx-lm", "mlx_lm"}:
                 return "omlx", ""
             if "tensorfold" in owners:
                 return "tensorfold", ""
@@ -615,6 +615,22 @@ def detect_kind(
                             return "llamacpp", ""
                 except Exception:  # noqa: BLE001 — optional llama.cpp /props fallback
                     pass
+            # Upstream ml-explore/mlx-lm (`mlx_lm.server`) omits `owned_by`
+            # entirely; when owners are blank, /props did not match llama.cpp,
+            # and any listed model ID uses MLX naming, classify as "omlx".
+            non_empty_owners = {o for o in owners if o}
+            if not non_empty_owners:
+                for entry in data[:200]:
+                    if not isinstance(entry, dict):
+                        continue
+                    mid = str(entry.get("id") or "").strip().lower()
+                    if (
+                        mid.startswith("mlx-community/")
+                        or "/mlx-community/" in mid
+                        or mid.endswith("-mlx")
+                        or "-mlx-" in mid
+                    ):
+                        return "omlx", ""
             return "openai-compat", ""
 
     return "unknown", last or last_status

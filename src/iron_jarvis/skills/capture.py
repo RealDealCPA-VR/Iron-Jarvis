@@ -367,22 +367,26 @@ def _read_turn_snapshot(
                         )
                     if sess_local:
                         local_only = True
-                    if not provider and getattr(linked_sess, "provider", ""):
-                        provider = str(linked_sess.provider).strip()
-                    if not model and getattr(linked_sess, "model", ""):
+                    if provider in ("", "auto") and getattr(linked_sess, "provider", ""):
+                        cand_p = str(linked_sess.provider).strip()
+                        if cand_p and cand_p != "auto":
+                            provider = cand_p
+                    if model in ("", "auto") and getattr(linked_sess, "model", ""):
                         model = str(linked_sess.model).strip()
 
-            # Discover provider/model from latest AgentRun for this thread if setup omitted it.
-            if not provider:
+            # Discover provider/model from latest AgentRun for this thread if setup omitted it or left it on "auto".
+            if provider in ("", "auto"):
                 run = db.exec(
                     select(AgentRun)
                     .where(AgentRun.thread_id == tid)
                     .order_by(AgentRun.created_at.desc())  # type: ignore[attr-defined]
                 ).first()
                 if run is not None:
-                    provider = str(getattr(run, "provider", "") or "").strip()
-                    if not model:
-                        model = str(getattr(run, "model", "") or "").strip()
+                    run_prov = str(getattr(run, "provider", "") or "").strip()
+                    if run_prov and run_prov != "auto":
+                        provider = run_prov
+                        if model in ("", "auto"):
+                            model = str(getattr(run, "model", "") or "").strip()
         else:
             # Fallback: allow capturing from an agent/build Session row by id.
             sess = db.get(Session, tid)
@@ -527,6 +531,18 @@ def _resolve_real_adapter(
             status=400,
             code="mock_provider",
         )
+
+    # When Local only is active and the thread is on "auto" (or default is "auto"),
+    # pick among connected candidates that stay on this network (via own_model.pick,
+    # which honors local_ladder, may_pick_by_itself, and stays_on_this_network)
+    # BEFORE calling providers.get("auto"), so an available local Ollama/fleet server
+    # is chosen instead of a cloud CLI that would trip 409 local_only_cloud.
+    if local_only and not explicit and (provider == "auto" or want_provider == "auto"):
+        from . import own_model as _own_model
+
+        picked = _own_model.pick(platform)
+        if picked is not None:
+            want_provider, want_model = picked
 
     # Check peer-gone BEFORE trying providers.get (so a stopped paired computer
     # is always reported by name, never misreported or silently rerouted).
@@ -839,7 +855,8 @@ async def capture_skill_from_turn(
                 code="provider_failed",
             ) from exc
     else:
-        adapter, effective_provider, effective_model = _resolve_real_adapter(
+        adapter, effective_provider, effective_model = await asyncio.to_thread(
+            _resolve_real_adapter,
             platform,
             provider=snapshot.provider,
             model=snapshot.model,

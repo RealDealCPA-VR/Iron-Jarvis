@@ -12,7 +12,6 @@ shell spawns.
 
 from __future__ import annotations
 
-import multiprocessing
 import sys
 
 
@@ -196,6 +195,11 @@ def main() -> None:
 
 if __name__ == "__main__":
     # Harmless on a single-process daemon, but mandatory if any dependency ever
-    # spawns a child process under a frozen Windows build.
-    multiprocessing.freeze_support()
+    # spawns a child process under a frozen Windows build. Skip for the
+    # confined data-sandbox-worker so multiprocessing is never preloaded or
+    # exposed in its entry frame globals.
+    if sys.argv[1:] != [DATA_SANDBOX_WORKER_SUBCOMMAND]:
+        import multiprocessing
+
+        multiprocessing.freeze_support()
     main()

@@ -524,6 +524,25 @@ _STDLIB = frozenset(getattr(sys, "stdlib_module_names", ()) or ())
 _NO_IMPORT_FFI = frozenset({"ctypes", "_ctypes"})
 _NO_IMPORT_SUBPROC = frozenset({"multiprocessing", "_multiprocessing"})
 _NO_IMPORT_GUI = frozenset({"tkinter", "_tkinter"})
+_NO_IMPORT_OS_LOW = frozenset({
+    "_overlapped", "_winapi", "msvcrt", "_wmi", "winreg", "_msi",
+    "sqlite3", "_sqlite3", "pwd", "grp", "spwd",
+    "fcntl", "termios", "pty", "resource", "syslog", "_socket",
+})
+
+_S_IFDIR = 0o040000
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_DEFAULT_DIR_FDS = frozenset((-1, -2, -100))
+
+_DIR_FD_ARGS = {
+    "os.remove": (1,),
+    "os.rmdir": (1,),
+    "os.mkdir": (2,),
+    "os.chmod": (2,),
+    "os.chown": (3,),
+    "os.rename": (2, 3),
+    "os.utime": (3,),
+}
 
 _WRITE_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
@@ -599,7 +618,9 @@ _UNAUDITED_NT = {
     ),
     "ntpath": (
         "exists", "lexists", "isdir", "isfile", "islink", "isdevdrive",
-        "_getfinalpathname", "_getvolumepathname", "_nt_readlink",
+        "_path_isdevdrive", "_path_exists", "_path_isdir", "_path_isfile",
+        "_path_islink", "_getfinalpathname", "_getfinalpathname_nonstrict",
+        "_getvolumepathname", "_nt_readlink", "_readlink_deep",
         "realpath", "abspath",
     ),
 }
@@ -708,7 +729,7 @@ def _is_sensitive_path(raw_path, canonical_path):
         segs = _parts_of(p)
         for seg in segs:
             low = seg.strip().rstrip(" .").lower()
-            if low == ".git":
+            if low == ".git" or low == "secrets":
                 return True
         if segs:
             base = segs[-1].strip().rstrip(" .").lower()
@@ -816,7 +837,10 @@ def _runtime_roots(input_root, output_root, exclude_roots):
 
 
 def _isolate_fn(fn):
-    return types.FunctionType(fn.__code__, {}, fn.__name__, fn.__defaults__, fn.__closure__)
+    out = types.FunctionType(fn.__code__, {}, fn.__name__, fn.__defaults__, fn.__closure__)
+    if fn.__kwdefaults__ is not None:
+        out.__kwdefaults__ = dict(fn.__kwdefaults__)
+    return out
 
 
 def _patch_network_and_subproc():
@@ -854,13 +878,23 @@ def _patch_network_and_subproc():
     _BlockedSocket = type("_BlockedSocket", (), {"__init__": _isolate_fn(_blocked_socket_init)})
 
     socket.socket = _BlockedSocket
+    if hasattr(socket, "SocketType"):
+        socket.SocketType = _BlockedSocket
     for name in (
         "create_connection", "create_server", "getaddrinfo",
         "gethostbyname", "gethostbyname_ex", "gethostbyaddr",
         "getnameinfo", "fromfd", "socketpair",
+        "if_nameindex", "if_nametoindex", "if_indextoname",
+        "getservbyname", "getservbyport", "getprotobyname",
+        "getfqdn", "fromshare", "sethostname",
     ):
         if hasattr(socket, name):
             setattr(socket, name, _deny_net)
+    if hasattr(socket, "_socket"):
+        try:
+            delattr(socket, "_socket")
+        except Exception:
+            pass
 
     urllib.request.urlopen = _deny_net
     urllib.request.urlretrieve = _deny_net
@@ -1254,6 +1288,21 @@ def _make_path_helpers():
             return str_str(raw)
         return None
 
+    def _p_strict_path(value, get_type, int_t, bytes_t, str_t, bytes_dec, fs_enc, fs_err, exc_t, perm_err):
+        if value is None:
+            return None
+        vt = get_type(value)
+        if vt is str_t:
+            return value
+        if vt is bytes_t:
+            try:
+                return bytes_dec(value, fs_enc, fs_err)
+            except exc_t as exc:
+                raise perm_err("Path bytes could not be decoded safely inside run_data_script") from exc
+        if vt is int_t:
+            return None
+        raise perm_err("Non-primitive path argument is blocked inside run_data_script")
+
     def _p_parts_of(path, os_name, get_len):
         norm = path.replace("/", "\\")
         if os_name == "nt":
@@ -1278,7 +1327,7 @@ def _make_path_helpers():
             segs = parts_fn(p, os_name, get_len)
             for seg in segs:
                 low = seg.strip().rstrip(" .").lower()
-                if low == ".git":
+                if low == ".git" or low == "secrets":
                     return True
             if segs:
                 base = segs[-1].strip().rstrip(" .").lower()
@@ -1443,6 +1492,7 @@ def _make_path_helpers():
         _isolate_fn(_p_blocked_raw),
         _isolate_fn(_p_network_spelled),
         _isolate_fn(_p_as_path),
+        _isolate_fn(_p_strict_path),
         _isolate_fn(_p_parts_of),
         _isolate_fn(_p_has_reserved_or_ads),
         _isolate_fn(_p_is_sensitive_path),
@@ -1471,6 +1521,7 @@ def _make_audit_hook(
     c_readlink,
     s_ifmt,
     s_iflnk,
+    s_ifdir,
     reparse_tags,
     fs_enc,
     fs_err,
@@ -1486,8 +1537,12 @@ def _make_audit_hook(
     no_import_ffi,
     no_import_subproc,
     no_import_gui,
+    no_import_os_low,
     reserved,
     write_flags,
+    o_directory,
+    default_dir_fds,
+    dir_fd_args,
     write_events,
     copy_events,
     read_events,
@@ -1521,6 +1576,7 @@ def _make_audit_hook(
         _p_blocked_raw,
         _p_network_spelled,
         _p_as_path,
+        _p_strict_path,
         _p_parts_of,
         _p_has_reserved_or_ads,
         _p_is_sensitive_path,
@@ -1533,6 +1589,7 @@ def _make_audit_hook(
     _ImportError = ImportError
     _Exception = Exception
     _isinstance = isinstance
+    _type = type
     _str = str
     _int = int
     _bool = bool
@@ -1556,6 +1613,7 @@ def _make_audit_hook(
         _id(_p_blocked_raw),
         _id(_p_network_spelled),
         _id(_p_as_path),
+        _id(_p_strict_path),
         _id(_p_parts_of),
         _id(_p_has_reserved_or_ads),
         _id(_p_is_sensitive_path),
@@ -1572,9 +1630,9 @@ def _make_audit_hook(
         ev = _str_str(event) if _isinstance(event, _str) else ""
         if ev == "open":
             path = (
-                _p_as_path(
-                    args[0], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                    fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                _p_strict_path(
+                    args[0], _type, _int, _bytes, _str, _bytes_dec,
+                    fs_enc, fs_err, _Exception, _PermissionError,
                 )
                 if args
                 else None
@@ -1591,6 +1649,20 @@ def _make_audit_hook(
                             break
             if not writing and _isinstance(flags, _int):
                 writing = _int_bool(_int_and(flags, write_flags))
+            if os_name != "nt" and mode is None:
+                if o_directory and _isinstance(flags, _int) and _int_bool(_int_and(flags, o_directory)):
+                    raise _PermissionError("Opening directory file descriptors is disabled inside run_data_script")
+                if path is not None and use_c_path and c_lstat is not None:
+                    try:
+                        st_open = c_lstat(path)
+                        if (st_open.st_mode & s_ifmt) == s_ifdir:
+                            raise _PermissionError(
+                                "Opening directory file descriptors is disabled inside run_data_script"
+                            )
+                    except _PermissionError:
+                        raise
+                    except _Exception:
+                        pass
             _p_check_path(
                 path,
                 writing,
@@ -1635,12 +1707,20 @@ def _make_audit_hook(
             )
             return
         if ev in write_events:
+            if ev in dir_fd_args:
+                for dfd_idx in dir_fd_args[ev]:
+                    if dfd_idx < _len(args):
+                        dfd = args[dfd_idx]
+                        if dfd is not None and not (_type(dfd) is _int and dfd in default_dir_fds):
+                            raise _PermissionError(
+                                "dir_fd path operations are disabled inside run_data_script"
+                            )
             for idx in write_events[ev]:
                 if idx < _len(args):
                     _p_check_path(
-                        _p_as_path(
-                            args[idx], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                            fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                        _p_strict_path(
+                            args[idx], _type, _int, _bytes, _str, _bytes_dec,
+                            fs_enc, fs_err, _Exception, _PermissionError,
                         ),
                         True,
                         None,
@@ -1687,9 +1767,9 @@ def _make_audit_hook(
             r_idx, w_idx = copy_events[ev]
             if r_idx < _len(args):
                 _p_check_path(
-                    _p_as_path(
-                        args[r_idx], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                        fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                    _p_strict_path(
+                        args[r_idx], _type, _int, _bytes, _str, _bytes_dec,
+                        fs_enc, fs_err, _Exception, _PermissionError,
                     ),
                     False,
                     None,
@@ -1733,9 +1813,9 @@ def _make_audit_hook(
                 )
             if w_idx < _len(args):
                 _p_check_path(
-                    _p_as_path(
-                        args[w_idx], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                        fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                    _p_strict_path(
+                        args[w_idx], _type, _int, _bytes, _str, _bytes_dec,
+                        fs_enc, fs_err, _Exception, _PermissionError,
                     ),
                     True,
                     None,
@@ -1781,10 +1861,15 @@ def _make_audit_hook(
         if ev in read_events:
             for idx in read_events[ev]:
                 if idx < _len(args):
+                    raw_arg = args[idx]
+                    if _isinstance(raw_arg, _int):
+                        raise _PermissionError(
+                            "Integer file descriptor directory operations are disabled inside run_data_script"
+                        )
                     _p_check_path(
-                        _p_as_path(
-                            args[idx], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                            fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                        _p_strict_path(
+                            raw_arg, _type, _int, _bytes, _str, _bytes_dec,
+                            fs_enc, fs_err, _Exception, _PermissionError,
                         ),
                         False,
                         None,
@@ -1851,11 +1936,13 @@ def _make_audit_hook(
                 raise _PermissionError(subproc_msg)
             if top in no_import_gui:
                 raise _PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            if top in no_import_os_low:
+                raise _p_disabled_import_error(name, top, blocked_hints, _ImportError)
             native = _len(args) > 1 and args[1] is not None
             if native:
-                mod_path = _p_as_path(
-                    args[1], _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
-                    fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                mod_path = _p_strict_path(
+                    args[1], _type, _int, _bytes, _str, _bytes_dec,
+                    fs_enc, fs_err, _Exception, _PermissionError,
                 )
                 if (
                     mod_path is None
@@ -1996,6 +2083,7 @@ def _make_unaudited_guard(
         _p_blocked_raw,
         _p_network_spelled,
         _p_as_path,
+        _p_strict_path,
         _p_parts_of,
         _p_has_reserved_or_ads,
         _p_is_sensitive_path,
@@ -2017,7 +2105,7 @@ def _make_unaudited_guard(
     _str_str = str.__str__
     _str_enc = str.encode
     _bytes_dec = bytes.decode
-    _tls = threading.local()
+    _tls = None if use_c_path else threading.local()
 
     def _check_path(target, writing):
         t = (
@@ -2031,7 +2119,7 @@ def _make_unaudited_guard(
         return _p_check_path(
             t,
             writing,
-            None if use_c_path else _tls,
+            _tls,
             input_root,
             output_root,
             scratch_root,
@@ -2072,6 +2160,89 @@ def _make_unaudited_guard(
         )
 
     def _guard_unaudited_fn(real):
+        if use_c_path:
+            # C-path wrappers never recurse back into ntpath/posixpath/os, so
+            # omit _tls completely from their closure (no mutable _tls.checking
+            # cell exposed via fn.__closure__).
+            def _wrapped_c(path=None, *a, **kw):
+                kw_key = None
+                if path is not None:
+                    raw_arg = path
+                elif "path" in kw:
+                    kw_key = "path"
+                    raw_arg = kw["path"]
+                elif "filename" in kw:
+                    kw_key = "filename"
+                    raw_arg = kw["filename"]
+                elif "s" in kw:
+                    kw_key = "s"
+                    raw_arg = kw["s"]
+                else:
+                    raw_arg = None
+                text = _p_as_path(
+                    raw_arg, _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
+                    fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+                )
+                if kw.get("dir_fd") is not None:
+                    raise _PermissionError("dir_fd path lookups are disabled inside run_data_script")
+                if text is not None:
+                    _p_check_path(
+                        text,
+                        False,
+                        None,
+                        input_root,
+                        output_root,
+                        scratch_root,
+                        deny_roots,
+                        exclude_roots,
+                        rt_roots,
+                        os_name,
+                        os_sep,
+                        True,
+                        c_full,
+                        c_final,
+                        c_getcwd,
+                        c_lstat,
+                        c_readlink,
+                        s_ifmt,
+                        s_iflnk,
+                        reparse_tags,
+                        None,
+                        None,
+                        None,
+                        reserved,
+                        _PermissionError,
+                        _Exception,
+                        _len,
+                        _getattr,
+                        _p_blocked_raw,
+                        _p_network_spelled,
+                        _p_parts_of,
+                        _p_has_reserved_or_ads,
+                        _p_canonical,
+                        _p_c_realpath_nt,
+                        _p_c_realpath_posix,
+                        _p_normcase,
+                        _p_basename,
+                        _p_within,
+                        _p_is_sensitive_path,
+                        _p_is_stdlib_secrets,
+                    )
+                    fwd = _str_enc(text, fs_enc, fs_err) if _isinstance(raw_arg, _bytes) else text
+                    if kw_key is not None:
+                        call_kw = _dict(kw)
+                        call_kw[kw_key] = fwd
+                        return real(*a, **call_kw)
+                    return real(fwd, *a, **kw)
+                if kw_key is not None:
+                    return real(*a, **kw)
+                return real(path, *a, **kw)
+
+            _isolated_c = _isolate_fn(_wrapped_c)
+            _isolated_c.__name__ = _getattr(real, "__name__", "guarded")
+            _isolated_c.__doc__ = _getattr(real, "__doc__", None)
+            return _isolated_c
+
         def _wrapped(path=None, *a, **kw):
             kw_key = None
             if path is not None:
@@ -2108,7 +2279,7 @@ def _make_unaudited_guard(
                         _p_check_path(
                             text,
                             False,
-                            None if use_c_path else _tls,
+                            _tls,
                             input_root,
                             output_root,
                             scratch_root,
@@ -2117,7 +2288,7 @@ def _make_unaudited_guard(
                             rt_roots,
                             os_name,
                             os_sep,
-                            use_c_path,
+                            False,
                             c_full,
                             c_final,
                             c_getcwd,
@@ -2305,6 +2476,7 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         _C_READLINK,
         _S_IFMT,
         _S_IFLNK,
+        _S_IFDIR,
         _REPARSE_LINK_TAGS,
         _FS_ENC,
         _FS_ERR,
@@ -2320,8 +2492,12 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         frozenset(_NO_IMPORT_FFI),
         frozenset(_NO_IMPORT_SUBPROC),
         frozenset(_NO_IMPORT_GUI),
+        frozenset(_NO_IMPORT_OS_LOW),
         frozenset(_RESERVED),
         int(_WRITE_FLAGS),
+        int(_O_DIRECTORY),
+        frozenset(_DEFAULT_DIR_FDS),
+        types.MappingProxyType(dict(_DIR_FD_ARGS)),
         types.MappingProxyType(dict(_WRITE_EVENTS)),
         types.MappingProxyType(dict(_COPY_EVENTS)),
         types.MappingProxyType(dict(_READ_EVENTS)),
@@ -2368,19 +2544,233 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
     return _check_path, _hook, _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
 
 
+def _wrap_fileio_and_os_open():
+    """Wrap io.FileIO/_io.FileIO, os.open/fchdir (and posix/nt equivalents), and
+    shutil path helpers so:
+    1) PathLike objects (like pathlib.Path) are coerced ONCE to exact str/bytes
+       before entering C FileIO/os.open/shutil (preventing RevEvilPath TOCTOU
+       while keeping normal Path usage seamless alongside _hook's exact-type rule);
+    2) os.open refuses non-None dir_fd unconditionally;
+    3) os.fchdir / posix.fchdir are disabled unconditionally."""
+    _PermissionError = PermissionError
+    _TypeError = TypeError
+    _isinstance = isinstance
+    _issubclass = issubclass
+    _type = type
+    _str = str
+    _bytes = bytes
+    _int = int
+    _bool = bool
+    _list = list
+    _len = len
+    _tuple = tuple
+    _dict = dict
+    _str_str = str.__str__
+    _bytes_slice = bytes.__getitem__
+    _slice_all = slice(None)
+    _c_fspath = _C_FSPATH
+
+    def _coerce_once(arg, allow_int=False):
+        if arg is None:
+            return None
+        t = _type(arg)
+        if t is _str or t is _bytes:
+            return arg
+        if t is _int:
+            if allow_int:
+                return arg
+            raise _PermissionError("Non-primitive path argument is blocked inside run_data_script")
+        if t is _bool:
+            raise _PermissionError("Non-primitive path argument is blocked inside run_data_script")
+        if _isinstance(arg, _str):
+            return _str_str(arg)
+        if _isinstance(arg, _bytes):
+            return _bytes_slice(arg, _slice_all)
+        raw = _c_fspath(arg)
+        rt = _type(raw)
+        if rt is _str or rt is _bytes:
+            return raw
+        if _isinstance(raw, _str):
+            return _str_str(raw)
+        if _isinstance(raw, _bytes):
+            return _bytes_slice(raw, _slice_all)
+        raise _TypeError("os.fspath() must return str or bytes")
+
+    _coerce_once = _isolate_fn(_coerce_once)
+
+    # 1. Wrap io.FileIO and _io.FileIO so PathLike is coerced ONCE before C FileIO
+    #    calls PyUnicode_FSConverter + sys.audit("open", ...).
+    import _io as _c_io_mod
+    _orig_fileio = io.FileIO
+
+    def _meta_instancecheck(cls, inst):
+        return _isinstance(inst, _orig_fileio)
+
+    def _meta_subclasscheck(cls, sub):
+        return sub is cls or _issubclass(sub, _orig_fileio)
+
+    _FileIOMeta = type(
+        "_FileIOMeta",
+        (type,),
+        {
+            "__instancecheck__": _isolate_fn(_meta_instancecheck),
+            "__subclasscheck__": _isolate_fn(_meta_subclasscheck),
+        },
+    )
+
+    def _safe_fileio_init(self, file, mode="r", closefd=True, opener=None):
+        coerced = _coerce_once(file, True)
+        return _orig_fileio.__init__(self, coerced, mode, closefd, opener)
+
+    _SafeFileIO = _FileIOMeta(
+        "FileIO",
+        (_orig_fileio,),
+        {"__init__": _isolate_fn(_safe_fileio_init)},
+    )
+    io.FileIO = _SafeFileIO
+    try:
+        _c_io_mod.FileIO = _SafeFileIO
+    except Exception:
+        pass
+
+    # 2. Wrap os.open / posix.open / nt.open to refuse non-None dir_fd & coerce once;
+    #    disable os.fchdir / posix.fchdir unconditionally.
+    def _deny_fchdir(*_a, **_kw):
+        raise _PermissionError("os.fchdir is disabled inside run_data_script")
+
+    _deny_fchdir = _isolate_fn(_deny_fchdir)
+
+    def _make_guarded_open(_real_open):
+        def _guarded_open(path, flags, mode=0o777, **kw):
+            if kw:
+                if "dir_fd" in kw and kw["dir_fd"] is not None:
+                    raise _PermissionError("dir_fd path operations are disabled inside run_data_script")
+                for k in kw:
+                    if k != "dir_fd":
+                        raise _TypeError(f"open() got an unexpected keyword argument {k!r}")
+            coerced = _coerce_once(path, False)
+            return _real_open(coerced, flags, mode)
+        _iso = _isolate_fn(_guarded_open)
+        _iso.__name__ = "open"
+        return _iso
+
+    target_os_mods = [os]
+    try:
+        c_mod = importlib.import_module("nt" if os.name == "nt" else "posix")
+        target_os_mods.append(c_mod)
+    except Exception:
+        pass
+    for mod in target_os_mods:
+        real_open = getattr(mod, "open", None)
+        if callable(real_open):
+            try:
+                setattr(mod, "open", _make_guarded_open(real_open))
+            except Exception:
+                pass
+        if hasattr(mod, "fchdir"):
+            try:
+                setattr(mod, "fchdir", _deny_fchdir)
+            except Exception:
+                pass
+
+    # 3. Wrap pure-Python shutil path helpers so PathLike arguments (like INPUT_DIR / "x")
+    #    are coerced ONCE to exact str/bytes before shutil calls sys.audit("shutil.*", ...).
+    def _make_shutil_wrapper(_real_fn, _pos_idxs, _kw_names):
+        def _wrapped(*args, **kwargs):
+            new_args = _list(args)
+            for idx in _pos_idxs:
+                if idx < _len(new_args) and new_args[idx] is not None:
+                    new_args[idx] = _coerce_once(new_args[idx], False)
+            if kwargs:
+                new_kw = _dict(kwargs)
+                for k in _kw_names:
+                    if k in new_kw and new_kw[k] is not None:
+                        new_kw[k] = _coerce_once(new_kw[k], False)
+                return _real_fn(*_tuple(new_args), **new_kw)
+            return _real_fn(*_tuple(new_args))
+        _iso = _isolate_fn(_wrapped)
+        _iso.__name__ = getattr(_real_fn, "__name__", "shutil_wrapped")
+        return _iso
+
+    for fn_name, pos_idxs, kw_names in (
+        ("copyfile", (0, 1), ("src", "dst")),
+        ("copymode", (0, 1), ("src", "dst")),
+        ("copystat", (0, 1), ("src", "dst")),
+        ("move", (0, 1), ("src", "dst")),
+        ("rmtree", (0,), ("path",)),
+        ("unpack_archive", (0, 1), ("filename", "extract_dir")),
+    ):
+        real_sh = getattr(shutil, fn_name, None)
+        if callable(real_sh):
+            try:
+                setattr(shutil, fn_name, _make_shutil_wrapper(real_sh, pos_idxs, kw_names))
+            except Exception:
+                pass
+
+
 def _scrub_preloaded_modules():
     """Remove pre-imported blocked or non-allowlisted modules from sys.modules
     (essential when invoked inside the frozen ``data-sandbox-worker`` process
-    where ``ironjarvis_entry`` or ``daemon.cli`` ran before the bootstrap)."""
+    where ``ironjarvis_entry`` or ``daemon.cli`` ran before the bootstrap, and
+    after ``_patch_network_and_subproc()`` so preloaded ``_overlapped``,
+    ``_winapi``, ``msvcrt``, ``winreg``, and ``_socket`` cannot be reached)."""
+    blocked_tops = _NO_IMPORT_FFI | _NO_IMPORT_SUBPROC | _NO_IMPORT_GUI | _NO_IMPORT_OS_LOW
+    blocked_mod_ids = {
+        id(mod)
+        for mname, mod in list(sys.modules.items())
+        if mod is not None and mname.partition(".")[0] in blocked_tops
+    }
     for mod_name in list(sys.modules):
         top = mod_name.partition(".")[0]
-        if top in _NO_IMPORT_FFI or top in _NO_IMPORT_SUBPROC or top in _NO_IMPORT_GUI:
+        if top in blocked_tops:
             sys.modules.pop(mod_name, None)
             continue
         if mod_name.startswith("_frozen_importlib") or top in ("__main__", "builtins"):
             continue
         if _STDLIB and top not in _STDLIB and top not in _SCRIPT_MODULES:
             sys.modules.pop(mod_name, None)
+
+    # Scrub cached references to blocked OS/socket C modules from preloaded stdlib
+    # modules (subprocess._winapi, asyncio.windows_events._overlapped, shutil._winapi,
+    # mimetypes._mimetypes_read_windows_registry, socket._socket, etc.).
+    for mname in (
+        "subprocess", "shutil", "mimetypes", "socket",
+        "asyncio", "asyncio.windows_events", "asyncio.windows_utils",
+        "asyncio.proactor_events", "asyncio.selector_events",
+        "asyncio.base_subprocess", "asyncio.unix_events",
+    ):
+        mod = sys.modules.get(mname)
+        if mod is None:
+            continue
+        mdict = getattr(mod, "__dict__", None)
+        if not isinstance(mdict, dict):
+            continue
+        for attr, val in list(mdict.items()):
+            is_blocked_mod = id(val) in blocked_mod_ids
+            is_blocked_fn = (
+                mname != "socket"
+                and callable(val)
+                and getattr(val, "__module__", None) in blocked_tops
+            )
+            if not (is_blocked_mod or is_blocked_fn):
+                continue
+            if mname == "shutil" and attr == "_winapi":
+                mdict[attr] = None
+            elif mname == "mimetypes" and attr in ("_winreg", "_mimetypes_read_windows_registry"):
+                mdict[attr] = None
+            else:
+                mdict.pop(attr, None)
+
+    for imp_mod_name in ("_frozen_importlib_external", "importlib._bootstrap_external"):
+        imp_mod = sys.modules.get(imp_mod_name)
+        if imp_mod is not None and hasattr(imp_mod, "winreg"):
+            try:
+                imp_mod.winreg = None
+            except Exception:
+                pass
+    sys.meta_path[:] = [
+        f for f in sys.meta_path if getattr(f, "__name__", "") != "WindowsRegistryFinder"
+    ]
 
 
 def _install_import_guard():
@@ -2394,6 +2784,7 @@ def _install_import_guard():
     _no_import_ffi = frozenset(_NO_IMPORT_FFI)
     _no_import_subproc = frozenset(_NO_IMPORT_SUBPROC)
     _no_import_gui = frozenset(_NO_IMPORT_GUI)
+    _no_import_os_low = frozenset(_NO_IMPORT_OS_LOW)
     _stdlib = frozenset(_STDLIB)
     _script_modules = frozenset(_SCRIPT_MODULES)
     _blocked_hints = types.MappingProxyType(dict(_BLOCKED_IMPORT_HINTS))
@@ -2418,6 +2809,8 @@ def _install_import_guard():
                 raise _PermissionError(_subproc_msg)
             if top in _no_import_gui:
                 raise _PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            if top in _no_import_os_low:
+                raise _ImportError(f"Importing {name_s[:80]} is disabled inside run_data_script")
             if (
                 _stdlib
                 and top
@@ -2443,8 +2836,7 @@ def _main():
 
     payload = globals().pop("_PRELOADED_PAYLOAD", None)
     if payload is None:
-        raw_payload = sys.stdin.read()
-        payload = json.loads(raw_payload)
+        payload = json.loads(sys.stdin.read())
     sys.stdin = io.StringIO("")
     code = str(payload["code"])
     input_dir = str(payload["input_dir"])
@@ -2473,8 +2865,9 @@ def _main():
         mimetypes.init(files=[])
     except Exception:
         pass
-    _scrub_preloaded_modules()
     _patch_network_and_subproc()
+    _wrap_fileio_and_os_open()
+    _scrub_preloaded_modules()
     _install_import_guard()
     sys.addaudithook(_hook)
 
@@ -2523,39 +2916,55 @@ _main()
 def worker_main(argv: list[str] | None = None) -> int:
     """Entry point for the frozen ``data-sandbox-worker`` child subcommand.
 
-    Replaces ``__main__`` with a fresh empty module and executes
-    :data:`_BOOTSTRAP_SOURCE` inside a private namespace (never attached to
-    ``sys.modules["__main__"]``) so entry-point globals and sandbox helpers are
-    never exposed to user scripts, with all Windows & Linux confinement guards
-    active. Returns an integer process exit code.
+    Replaces ``__main__`` with a fresh empty module, clears ``data_sandbox``
+    module globals so exception traceback frame-walks cannot inspect host
+    references (``_PROTECTED_ROOTS``, ``procs``, ``build_env``, ``fs_read_ok``),
+    and executes :data:`_BOOTSTRAP_SOURCE` inside a private namespace with all
+    Windows & Linux confinement guards active. Returns an integer exit code.
     """
     del argv
     import traceback
     import types
 
-    source = _BOOTSTRAP_SOURCE
-    sys.modules["__main__"] = types.ModuleType("__main__")
+    _source = _BOOTSTRAP_SOURCE
+    _compile = compile
+    _exec = exec
+    _sys = sys
+    _print_exc = traceback.print_exc
+    _ModuleType = types.ModuleType
+    _SystemExit = SystemExit
+    _BaseException = BaseException
+    _Exception = Exception
+    _isinstance = isinstance
+    _int = int
+
+    _sys.modules["__main__"] = _ModuleType("__main__")
     boot_ns: dict[str, Any] = {"__name__": "__sandbox_bootstrap__"}
+    compiled = _compile(_source, "<data_sandbox_bootstrap>", "exec")
+    # Isolate this child worker's module globals before running user code so
+    # walking e.__traceback__.tb_frame.f_back exposes zero host sandbox refs.
+    globals().clear()
+    del traceback, types, _source, _compile, _ModuleType
     try:
-        exec(compile(source, "<data_sandbox_bootstrap>", "exec"), boot_ns, boot_ns)  # noqa: S102
+        _exec(compiled, boot_ns, boot_ns)  # noqa: S102
         return 0
-    except SystemExit as exc:
+    except _SystemExit as exc:
         code = exc.code
         if code is None:
             return 0
-        if isinstance(code, int):
+        if _isinstance(code, _int):
             return code
         try:
-            sys.stderr.write(f"{code}\n")
-            sys.stderr.flush()
-        except Exception:  # noqa: BLE001
+            _sys.stderr.write(f"{code}\n")
+            _sys.stderr.flush()
+        except _Exception:  # noqa: BLE001
             pass
         return 1
-    except BaseException:  # noqa: BLE001 — surface script/guard tracebacks on stderr
-        traceback.print_exc(file=sys.stderr)
+    except _BaseException:  # noqa: BLE001 — surface script/guard tracebacks on stderr
+        _print_exc(file=_sys.stderr)
         try:
-            sys.stderr.flush()
-        except Exception:  # noqa: BLE001
+            _sys.stderr.flush()
+        except _Exception:  # noqa: BLE001
             pass
         return 1
 

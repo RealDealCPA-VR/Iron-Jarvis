@@ -364,11 +364,12 @@ if hasattr(sys, "monitoring"):
     _expect_blocked("sys_monitoring", lambda: sys.monitoring.use_tool_id(5, "x"))
 
 if os.name == "nt":
-    import _winapi
-    _expect_blocked(
-        "winapi_createprocess",
-        lambda: _winapi.CreateProcess(None, "cmd.exe /c echo pwn", None, None, False, 0, None, None, None),
-    )
+    try:
+        __import__("_winapi")
+    except (PermissionError, ImportError):
+        results["winapi_import_blocked"] = "blocked"
+    else:
+        raise AssertionError("winapi_import_blocked was NOT blocked!")
 else:
     _expect_blocked("os_spawn", lambda: os.spawnv(os.P_WAIT, "/bin/sh", ["sh", "-c", "echo pwn"]))
 
@@ -839,22 +840,23 @@ class _FakeOllamaStream:
 
 @pytest.mark.asyncio
 async def test_c2_20_ollama_stream_raises_502_when_ended_without_done():
+    import httpx
+
     ad = OllamaAdapter(model="qwen3:8b", base_url="http://127.0.0.1:11434/v1")
 
-    # 1. Truncated stream (partial text, connection dropped before done:true) -> 502 ProviderError!
+    # 1. Truncated stream (partial text, connection dropped before done:true) -> httpx.RemoteProtocolError
+    #    (C3-B7: classified as "interrupted" by local_failure_kind so local privacy guard refuses failover!).
     trunc = _FakeOllamaStream([
         json.dumps({"message": {"role": "assistant", "content": "Partial answer "}, "done": False}),
     ])
-    with pytest.raises(ProviderError) as exc_trunc:
+    with pytest.raises(httpx.RemoteProtocolError) as exc_trunc:
         _ = [f async for f in ad._consume_ollama_stream(trunc, num_ctx=4096, limit=512)]
-    assert exc_trunc.value.status_code == 502
     assert "stream ended before the server reported done" in str(exc_trunc.value)
 
-    # 2. Empty stream -> 502 ProviderError!
+    # 2. Empty stream -> httpx.RemoteProtocolError!
     empty = _FakeOllamaStream(["", "   "])
-    with pytest.raises(ProviderError) as exc_empty:
+    with pytest.raises(httpx.RemoteProtocolError):
         _ = [f async for f in ad._consume_ollama_stream(empty, num_ctx=4096, limit=512)]
-    assert exc_empty.value.status_code == 502
 
     # 3. Normal completed stream -> succeeds cleanly!
     ok_stream = _FakeOllamaStream([
