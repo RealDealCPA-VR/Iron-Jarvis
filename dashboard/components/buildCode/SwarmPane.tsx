@@ -367,7 +367,7 @@ function SwarmHiveGraph({
               />
               <title>
                 {thread.title} ({thread.doneCount}/{thread.totalCount} done)
-                {thread.goal ? ` — ${thread.goal}` : ""}
+                {thread.goal ? `: ${thread.goal}` : ""}
               </title>
               {/* Thread title */}
               <text
@@ -429,7 +429,7 @@ function SwarmHiveGraph({
                     <title>
                       {taskName} · {swarmRoleLabel(role)} · {isQueued ? "Queued" : swarmStateLabel(st)}
                       {member?.model ? ` · ${member.model}` : ""}
-                      {member?.task ? ` — ${member.task}` : ""}
+                      {member?.task ? `: ${member.task}` : ""}
                     </title>
                     <SwarmRoleAvatarSvg
                       role={role}

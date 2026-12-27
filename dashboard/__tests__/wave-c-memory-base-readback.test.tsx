@@ -80,7 +80,7 @@ async function addFolder(name: string) {
   // The folder box's placeholder is an example path (String.raw in the page).
   const folder = screen.getByPlaceholderText(String.raw`C:\Users\me\notes`);
   fireEvent.change(folder, { target: { value: "D:\\vault" } });
-  fireEvent.click(screen.getByRole("button", { name: /add source/i }));
+  fireEvent.click(screen.getByRole("button", { name: /add memory base/i }));
   await waitFor(() => expect(H.posts.some((p) => p.path === "/ltm/sources")).toBe(true));
 }
 
@@ -120,7 +120,7 @@ describe("the Memory page reads a new base back (Wave C, item 28)", () => {
     H.answer = new H.FakeApiError("source 'dup' already exists", 409);
     fireEvent.change(screen.getByPlaceholderText("my-notes"), { target: { value: "dup" } });
     fireEvent.change(screen.getByPlaceholderText(String.raw`C:\Users\me\notes`), { target: { value: "D:\\v2" } });
-    fireEvent.click(screen.getByRole("button", { name: /add source/i }));
+    fireEvent.click(screen.getByRole("button", { name: /add memory base/i }));
     await waitFor(() => expect(H.posts.some((p) => p.path === "/ltm/sources")).toBe(true));
     expect(await screen.findByText("source 'dup' already exists")).toBeInTheDocument();
     expect(screen.queryByTestId("ltm-added-not-answering")).toBeNull();

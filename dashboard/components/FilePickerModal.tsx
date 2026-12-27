@@ -260,7 +260,7 @@ export function FilePickerModal({
                 key={d.path}
                 type="button"
                 onClick={() => setCur(d.path)}
-                title={d.kind === "network" ? `${d.path} — network drive` : d.path}
+                title={d.kind === "network" ? `${d.path} (network drive)` : d.path}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
                   active
                     ? "border-accent/40 bg-accent/[0.1] text-accent-soft"
@@ -320,8 +320,8 @@ export function FilePickerModal({
             </div>
           )}
           <p className="mt-1 text-[10px] leading-relaxed text-zinc-600">
-            Network drive missing from the list? Paste its \\server\share path —
-            mapped letters are per-Windows-session.
+            Network drive missing from the list? Paste its \\server\share path.
+            Mapped letters are per-Windows-session.
           </p>
         </div>
 

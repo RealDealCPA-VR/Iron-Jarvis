@@ -338,12 +338,12 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
     [cancelFrame, clearRetryTimer, closeSource, openStream],
   );
 
-  // Resume a still-live agent stream after OS sleep/wake, daemon restart, or
-  // network return (mirroring `useMission.ts`).
+  // Resume a still-live agent stream after OS sleep/wake, daemon restart,
+  // network return, or tab visibility change (mirroring `useMission.ts`).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const CLOSED = typeof EventSource !== "undefined" ? EventSource.CLOSED : 2;
-    const recover = (forceReopen: boolean) => {
+    const recover = (forceReopen: boolean, attempt = 0) => {
       const id = activeSessionIdRef.current;
       if (!id) return;
       const getFn = optionalApiGet();
@@ -353,7 +353,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       if (!forceReopen && !isClosedOrMissing) return;
       if (forceReopen) closeSource();
       clearRetryTimer();
-      retriesRef.current = 0;
+      if (attempt === 0) retriesRef.current = 0;
       const wakeSeq = ++wakeSeqRef.current;
       const seqAtStart = runSeqRef.current;
       void getFn<unknown>(`/sessions/${encodeURIComponent(id)}`, { timeoutMs: 8000 })
@@ -367,6 +367,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
           }
           const status = readSessionStatus(raw);
           if (ACTIVE_SESSION_STATUSES.has(status)) {
+            retriesRef.current = 0;
             const nextSeq = ++runSeqRef.current;
             setActive(true);
             openStream(id, nextSeq);
@@ -393,10 +394,27 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
             stop();
             return;
           }
-          // Transient error (0 or 5xx) right on wake: mark inactive when closed,
-          // keeping activeSessionIdRef so the next wake event can recover cleanly.
+          // Transient error (0 or 5xx) right on wake: no EventSource is open
+          // right now, so report active=false honestly while scheduling bounded
+          // backoff retries (keeping activeSessionIdRef so any earlier wake,
+          // online, or visibilitychange event can also recover immediately).
           if (!esRef.current || esRef.current.readyState === CLOSED) {
             setActive(false);
+          }
+          if (attempt < MAX_RUN_STREAM_RETRIES) {
+            const delay = Math.min(8_000, RUN_STREAM_RETRY_BASE_MS * 2 ** attempt);
+            clearRetryTimer();
+            retryTimerRef.current = setTimeout(() => {
+              retryTimerRef.current = null;
+              if (
+                wakeSeqRef.current !== wakeSeq ||
+                runSeqRef.current !== seqAtStart ||
+                activeSessionIdRef.current !== id
+              ) {
+                return;
+              }
+              recover(false, attempt + 1);
+            }, delay);
           }
         });
     };
@@ -406,13 +424,24 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       recover(reason === "resume");
     };
     const onOnline = () => recover(false);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        recover(false);
+      }
+    };
     window.addEventListener("ij-power-resume", onPowerResume);
     window.addEventListener("ij-service-ready", onReady);
     window.addEventListener("online", onOnline);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       window.removeEventListener("ij-power-resume", onPowerResume);
       window.removeEventListener("ij-service-ready", onReady);
       window.removeEventListener("online", onOnline);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [clearRetryTimer, closeSource, openStream, stop]);
 

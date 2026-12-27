@@ -231,6 +231,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [scriptsOpen, setScriptsOpen] = useState(false);
   const [scriptsLoaded, setScriptsLoaded] = useState(false);
   const [scriptsBusy, setScriptsBusy] = useState(false);
+  const [scriptsError, setScriptsError] = useState<string | null>(null);
   const [scriptDir, setScriptDir] = useState("");
   const [copiedDir, setCopiedDir] = useState(false);
   const [scripts, setScripts] = useState<CustomScriptToolSummary[]>([]);
@@ -262,14 +263,16 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
 
   const loadScripts = useCallback(async () => {
     setScriptsBusy(true);
+    setScriptsError(null);
     try {
       const res = await listCustomScriptTools();
       setScriptDir(typeof res?.directory === "string" ? res.directory : "");
       setScripts(Array.isArray(res?.tools) ? res.tools : []);
       setScriptErrors(Array.isArray(res?.errors) ? res.errors : []);
       setScriptsLoaded(true);
+      setScriptsError(null);
     } catch (err) {
-      setScriptNote({ text: errorWords(err, "Could not read custom script tools."), tone: "warn" });
+      setScriptsError(errorWords(err, "Could not read custom script tools."));
     } finally {
       setScriptsBusy(false);
     }
@@ -311,6 +314,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         setScriptErrors(fresh.errors);
       }
       setScriptsLoaded(true);
+      setScriptsError(null);
       emitCustomToolsReloaded();
     } catch (err) {
       setScriptNote({ text: errorWords(err, "Could not reload custom script tools."), tone: "warn" });
@@ -358,6 +362,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
       setScriptErrors(Array.isArray(fresh?.errors) ? fresh.errors : []);
       setScriptsLoaded(true);
+      setScriptsError(null);
       emitCustomToolsReloaded();
     } catch (err) {
       setScriptNote({ text: errorWords(err, "Could not create a starter script."), tone: "warn" });
@@ -891,6 +896,25 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
               </div>
             )}
 
+            {scriptsError && (
+              <div
+                role="alert"
+                data-testid="plugins-custom-tools-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn"
+              >
+                <span>{scriptsError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadScripts()}
+                  disabled={scriptsBusy}
+                  data-testid="plugins-custom-tools-retry"
+                  className="btn-ghost btn-sm"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {scriptNote && (
               <p
                 role="status"
@@ -975,11 +999,11 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                   );
                 })}
               </ul>
-            ) : (
+            ) : scriptsLoaded && !scriptsBusy && !scriptsError ? (
               <p className="text-xs text-zinc-500" data-testid="plugins-custom-tools-empty">
                 No custom script tools loaded yet. Click Create starter to add a ready-to-edit example.
               </p>
-            )}
+            ) : null}
 
             {scriptErrors.length > 0 && (
               <div

@@ -82,12 +82,19 @@ export class EventsHub {
   private signedOut = false;
   private probingAuth = false;
   connected = false;
+  private readonly onTokenChanged = () => {
+    this.signedOut = false;
+    this.forceReconnect();
+  };
 
   /** Subscribe; returns the unsubscribe. The first subscriber opens the socket. */
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     if (this.listeners.size === 1) {
       this.signedOut = false;
+      if (typeof window !== "undefined") {
+        window.addEventListener("ij-token-changed", this.onTokenChanged);
+      }
       this.connect();
     }
     listener.state?.(this.connected);
@@ -221,6 +228,9 @@ export class EventsHub {
   /** Last listener gone: close the socket and forget the cursor — nobody is
    * left to resume for. (Under `EventsProvider` this never runs.) */
   private teardown() {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("ij-token-changed", this.onTokenChanged);
+    }
     this.clearStaleTimer();
     if (this.retry) {
       clearTimeout(this.retry);

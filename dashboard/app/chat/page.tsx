@@ -8702,7 +8702,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         setNotice(
           failed.length === 1
             ? `Couldn't attach ${failed[0].name}: ${failed[0].why}`
-            : `Couldn't attach ${failed.length} files (${failed.map((f) => f.name).join(", ")}). The others are attached.`,
+            : `Couldn't attach ${failed.length} files (${failed.map((f) => f.name).join(", ")}).${ok.length > 0 ? " The others are attached." : ""}`,
         );
         // A send queued behind the uploads waits for the user to look.
         if (!ok.length) queuedSendRef.current = false;

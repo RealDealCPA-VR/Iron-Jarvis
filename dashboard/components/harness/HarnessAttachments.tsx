@@ -225,7 +225,7 @@ export function useHarnessAttachments(limit?: ReadLimit, initialFiles?: readonly
         setProblem(
           failed.length === 1
             ? `Couldn't attach ${failed[0]}`
-            : `Couldn't attach ${failed.length} files. The others are attached.`,
+            : `Couldn't attach ${failed.length} files.${ok.length > 0 ? " The others are attached." : ""}`,
         );
       }
     } finally {

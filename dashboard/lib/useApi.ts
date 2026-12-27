@@ -193,6 +193,18 @@ function useApiCore<T>(
     if (errorRef.current && errorRef.current.status === 0) setNonce((n) => n + 1);
   }, [epoch]);
 
+  // When the user saves or clears the daemon token, retry any view whose last
+  // error was 401/403 so auth-failed panels recover without a manual refresh.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      const st = errorRef.current?.status;
+      if (st === 401 || st === 403) setNonce((n) => n + 1);
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, []);
+
   // v1.230.0 (FP3): the ETag of the payload this hook currently HOLDS, with
   // the path it came from. Sent as If-None-Match on the next fetch of the same
   // path, so a poll whose answer has not changed costs a 304 and no body

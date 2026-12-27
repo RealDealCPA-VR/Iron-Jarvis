@@ -46,9 +46,21 @@ export function ijToken(): string {
 /** Save (or clear, when empty) the daemon auth token used by all requests. */
 export function setIjToken(token: string): void {
   if (typeof window === "undefined") return;
+  const trimmed = token.trim();
   try {
-    if (token.trim()) window.localStorage.setItem(IJ_TOKEN_KEY, token.trim());
+    if (trimmed) window.localStorage.setItem(IJ_TOKEN_KEY, trimmed);
     else window.localStorage.removeItem(IJ_TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+  inflightPlainGets.clear();
+  // Reset stale unauthorized banner immediately; listeners (DaemonProvider,
+  // EventsHub, 401'd useApi hooks) re-verify / reconnect right away.
+  signalAuth(false);
+  try {
+    window.dispatchEvent(
+      new CustomEvent("ij-token-changed", { detail: { hasToken: trimmed.length > 0 } }),
+    );
   } catch {
     /* ignore */
   }

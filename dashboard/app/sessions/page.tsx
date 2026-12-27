@@ -31,6 +31,7 @@ import {
   ErrorNote,
   LoaderInline,
 } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageHeader } from "@/components/PageHeader";
 import { NewSessionForm, NEW_SESSION_TASK_ID } from "@/components/NewSessionForm";
 import OriginChip, { originKind, originLabel } from "@/components/sessions/OriginChip";
@@ -477,6 +478,8 @@ function SessionsList() {
 
               {loading && !data ? (
                 <SkeletonRows rows={6} />
+              ) : error && !data ? (
+                <LoadFailedLine thing="Agent runs" error={error} onRetry={reload} />
               ) : sessions.length === 0 ? (
                 anyFilter ? (
                   <Empty icon={<Search size={24} />}>

@@ -26,6 +26,7 @@ import { announceSettingsLink } from "@/lib/settingsOpen";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { UpdatePill } from "@/components/UpdatePill";
 import { Button } from "@/components/ui";
+import { hasOpenModal } from "@/components/Modal";
 import { MoodOrb } from "@/components/MoodOrb";
 import SidebarChats from "@/components/chat/SidebarChats";
 import OtherToolChats from "@/components/chat/OtherToolChats";
@@ -392,9 +393,22 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
   const runningRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!helpOpen) return;
-    const close = (e: KeyboardEvent) => e.key === "Escape" && setHelpOpen(false);
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      setHelpOpen(false);
+    };
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (t && footerRef.current?.contains(t)) return;
+      setHelpOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+    };
   }, [helpOpen]);
   // Lazy-read the desktop app's live Quick Ask shortcut only when Help opens.
   useEffect(() => {
@@ -422,6 +436,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
     runningRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
       setRunningOpen(false);
       footerRef.current?.querySelector<HTMLElement>('[data-testid="mood-orb"]')?.focus();
     };

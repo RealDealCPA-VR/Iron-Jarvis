@@ -399,19 +399,19 @@ export function LongTerm() {
     e.preventDefault();
     if (!srcName.trim()) return;
     if (srcKind === "markdown" && !srcPath.trim()) {
-      setSrcError("A local-folder source needs a folder path.");
+      setSrcError("A local-folder memory base needs a folder path.");
       return;
     }
     if (srcKind === "notion" && !srcDb.trim()) {
-      setSrcError("A Notion source needs a database id.");
+      setSrcError("A Notion memory base needs a database id.");
       return;
     }
     if (srcKind === "ssh" && (!srcHost.trim() || !srcPath.trim())) {
-      setSrcError("An SSH source needs a host and a remote folder path.");
+      setSrcError("An SSH memory base needs a host and a remote folder path.");
       return;
     }
     if (srcKind === "http_rag" && !srcEndpoint.trim()) {
-      setSrcError("An offsite RAG source needs an endpoint URL.");
+      setSrcError("An offsite RAG memory base needs an endpoint URL.");
       return;
     }
     if (srcKind === "mcp" && !mcpParsed.url && !mcpParsed.command) {
@@ -1380,7 +1380,7 @@ export function LongTerm() {
                     disabled={srcBusy || !srcName.trim()}
                     className="btn-accent w-full"
                   >
-                    {srcBusy ? <LoaderInline label="Adding…" /> : <><Plus size={14} /> Add source</>}
+                    {srcBusy ? <LoaderInline label="Adding…" /> : <><Plus size={14} /> Add memory base</>}
                   </button>
                   {srcOk && srcAnswering && <SuccessNote>{srcOk}</SuccessNote>}
                   {srcOk && !srcAnswering && (
@@ -1395,13 +1395,13 @@ export function LongTerm() {
 
             <div className="lg:col-span-2">
               <Card
-                title={`Custom sources${customSources.length ? ` · ${customSources.length}` : ""}`}
+                title={`Custom memory bases${customSources.length ? ` · ${customSources.length}` : ""}`}
                 icon={<Layers size={15} />}
               >
                 {customSources.length === 0 ? (
                   <Empty icon={<Layers size={22} />}>
-                    No custom sources yet — add a local folder, Obsidian vault, or
-                    Notion database on the left.
+                    No custom memory bases yet. Add a local folder, Obsidian vault, or
+                    Notion database using the form.
                   </Empty>
                 ) : (
                   <ul className="space-y-2">

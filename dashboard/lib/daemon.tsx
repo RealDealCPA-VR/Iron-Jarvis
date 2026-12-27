@@ -122,6 +122,18 @@ export function DaemonProvider({ children }: { children: ReactNode }) {
   // response clears them.
   useEffect(() => onUnauthorizedChange(setUnauthorized), []);
   useEffect(() => onRequestErrorChange(setRequestError), []);
+  // When the user saves or clears the bearer token in Settings, immediately
+  // clear any stale unauthorized state, bump epoch, and re-poll so views recover.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      setUnauthorized(false);
+      setEpoch((e) => e + 1);
+      refresh();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [refresh]);
   // Desktop shell pre-warms the hidden window while the service boots, then
   // fires `ij-service-ready` the instant /health passes so we poll immediately.
   useEffect(() => {
