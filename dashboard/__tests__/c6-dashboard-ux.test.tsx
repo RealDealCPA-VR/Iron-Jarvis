@@ -415,7 +415,10 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
     await waitFor(() => expect(h.getStreamSignal()?.aborted).toBe(true));
     await waitFor(() => expect(h.getTurnLookupCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(h.getRejoinCalls()).toBe(1));
-    expect(await screen.findByText("Recovered answer from daemon.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Stop$/i })).toBeNull();
+      expect(screen.getByText("Recovered answer from daemon.")).toBeInTheDocument();
+    });
   });
 
   it("probes lookupTurn and rejoins automatically when /chat/stream drops with StreamError.offline", async () => {
@@ -425,7 +428,10 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
 
     await waitFor(() => expect(h.getTurnLookupCalls()).toBeGreaterThanOrEqual(1));
     await waitFor(() => expect(h.getRejoinCalls()).toBe(1));
-    expect(await screen.findByText("Recovered answer from daemon.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Stop$/i })).toBeNull();
+      expect(screen.getByText("Recovered answer from daemon.")).toBeInTheDocument();
+    });
   });
 
   it("remembers an unreachable turnId on offline failure and retries lookupTurn + rejoins on online", async () => {
@@ -448,7 +454,10 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
 
     await waitFor(() => expect(h.getTurnLookupCalls()).toBeGreaterThanOrEqual(2));
     await waitFor(() => expect(h.getRejoinCalls()).toBe(1));
-    expect(await screen.findByText("Recovered answer from daemon.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Stop$/i })).toBeNull();
+      expect(screen.getByText("Recovered answer from daemon.")).toBeInTheDocument();
+    });
   });
 
   it("ignores a stale in-flight online lookupTurn after the user sends and completes a newer turn Q2 -> A2", async () => {
@@ -534,7 +543,11 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
     const box = await screen.findByPlaceholderText(/message|ask|type/i);
     fireEvent.change(box, { target: { value: "Second question Q2" } });
     fireEvent.keyDown(box, { key: "Enter", shiftKey: false });
-    expect(await screen.findByText("Fresh answer A2")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(streamCount).toBe(2);
+      expect(screen.queryByRole("button", { name: /^Stop$/i })).toBeNull();
+      expect(screen.getByText("Fresh answer A2")).toBeInTheDocument();
+    });
 
     // Now the stale lookupTurn(t1) resolves -> MUST NOT rejoin or overwrite Q2/A2!
     await act(async () => {
