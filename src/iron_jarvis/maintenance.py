@@ -6,6 +6,7 @@ take. :func:`create_backup` is the shared archive routine (used by the
 writes a timestamped snapshot under ``<home>/backups`` and prunes old ones.
 """
 
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .core.ids import utcnow
+
+logger = logging.getLogger("iron_jarvis.maintenance")
 
 BACKUP_DIRNAME = "backups"
 #: Iron Jarvis's own trash. A cleared media library waits here (v1.256.0,
@@ -908,13 +911,16 @@ def extract_backup(archive: Path, dest: Path) -> None:
 def restore_backup_live(home: Path, archive: Path) -> int:
     """Restore ``archive`` over a home the daemon has OPEN, safely enough to be
     followed by a restart: extract into a private staging dir first, then move
-    files into place with ``os.replace`` — the DATABASE FIRST, after deleting
-    the old ``-wal``/``-shm`` sidecars (a leftover WAL would be replayed into
-    the restored file and corrupt it). On Windows a replace fails loudly with
-    ``PermissionError`` while any connection still holds the file, so the
-    caller disposes the engine first and a held-open DB aborts the restore
-    BEFORE anything else moved — never a half-restored home. Files in the home
-    that the archive does not carry are kept. Returns the file count."""
+    files into place with ``os.replace`` — the DATABASE FIRST, staging any
+    existing ``-wal``/``-shm`` sidecars aside inside ``staging`` (a leftover WAL
+    would be replayed into the restored file and corrupt it). If moving a
+    sidecar or replacing the database fails (e.g. ``PermissionError`` on
+    Windows while any connection still holds the file), any sidecars already
+    moved into ``staging`` are restored back to ``home`` before re-raising so
+    uncheckpointed WAL writes are never lost on an aborted restore (C5-C4).
+    Once ``os.replace`` succeeds, the staged old sidecars are discarded with
+    ``staging`` in ``finally``. Files in the home that the archive does not
+    carry are kept. Returns the file count."""
     home = Path(home)
     archive = Path(archive)
     staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=str(home)))
@@ -927,9 +933,30 @@ def restore_backup_live(home: Path, archive: Path) -> int:
         db_src = src_home / _DB_NAME
         moved = 0
         if db_src.exists():
-            for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
-                (home / side).unlink(missing_ok=True)
-            os.replace(db_src, home / _DB_NAME)
+            sidecar_backup = staging / ".live-sidecars"
+            sidecar_backup.mkdir(exist_ok=True)
+            moved_sidecars: list[tuple[Path, Path]] = []
+            try:
+                for side in (f"{_DB_NAME}-wal", f"{_DB_NAME}-shm"):
+                    live_side = home / side
+                    backup_side = sidecar_backup / side
+                    try:
+                        os.replace(live_side, backup_side)
+                    except FileNotFoundError:
+                        continue
+                    moved_sidecars.append((backup_side, live_side))
+                os.replace(db_src, home / _DB_NAME)
+            except BaseException:
+                for backup_side, live_side in reversed(moved_sidecars):
+                    try:
+                        os.replace(backup_side, live_side)
+                    except OSError:
+                        logger.warning(
+                            "could not restore %s after aborted backup restore",
+                            live_side.name,
+                            exc_info=True,
+                        )
+                raise
             moved += 1
         for p in sorted(src_home.rglob("*")):
             if not p.is_file():

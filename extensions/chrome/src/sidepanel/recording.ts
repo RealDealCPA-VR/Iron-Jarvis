@@ -403,12 +403,30 @@ export class RecordingPanel {
   }
 
   closeReview(): void {
+    this.saving = false;
     this.rows = [];
     const review = $("review");
     if (review) review.hidden = true;
     document.body.dataset["reviewing"] = "off";
     const list = $("review-steps");
     if (list) list.textContent = "";
+  }
+
+  /**
+   * C5-C5: if the connection to Iron Jarvis drops (or Browser access is turned
+   * off) while a save is in flight, clear `saving` and show a retryable note so
+   * the Save button never wedges permanently on "Saving…".
+   */
+  onConnectionLost(inactive = false): boolean {
+    if (!this.saving) return false;
+    this.saving = false;
+    this.note(
+      inactive
+        ? "Browser access was turned off before the save finished. Your steps are still here — turn it back on and press Save again."
+        : "Connection to Iron Jarvis was lost before the save finished. Your steps are still here — press Save again once reconnected.",
+      "error",
+    );
+    return true;
   }
 
   private note(text: string, tone = ""): void {

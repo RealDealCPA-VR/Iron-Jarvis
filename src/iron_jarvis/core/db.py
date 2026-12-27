@@ -1426,6 +1426,8 @@ _EVENT_BATCHER_ATTR = "_ironjarvis_event_batcher"
 _EVENT_BATCHER_LOCK = threading.Lock()
 _EVENT_FLUSH_TLS = threading.local()
 _ACTIVE_EVENT_BATCHERS: "weakref.WeakSet[_EventWriteBatcher]" = weakref.WeakSet()
+_INLINE_EVENTS_INFO_KEY = "_ironjarvis_inline_events"
+_INLINE_SAVEPOINTS_INFO_KEY = "_ironjarvis_inline_savepoints"
 
 
 def _write_event_rows(
@@ -1433,31 +1435,142 @@ def _write_event_rows(
     batch: list[dict[str, Any]],
     *,
     conn: Any = None,
+    max_attempts: int = 5,
 ) -> None:
     """Insert *batch* into ``EventRecord`` in one transaction, retrying briefly
-    on transient SQLite locks (same backoff as single-row inserts)."""
+    on transient SQLite locks (same backoff as single-row inserts).
+
+    Uses ``INSERT OR IGNORE`` on SQLite so an event re-queued across a raw
+    rollback/commit boundary can never fail an entire batch on a duplicate id.
+    """
     from sqlalchemy.exc import OperationalError
 
     if not batch:
         return
     table = EventRecord.__table__  # type: ignore[attr-defined]
+    is_sqlite = getattr(getattr(engine, "dialect", None), "name", "") == "sqlite"
+    stmt = table.insert().prefix_with("OR IGNORE") if is_sqlite else table.insert()
+    attempts = max(1, int(max_attempts))
     prev = getattr(_EVENT_FLUSH_TLS, "flushing", False)
     _EVENT_FLUSH_TLS.flushing = True
     try:
         if conn is not None:
-            conn.execute(table.insert(), batch)
+            conn.execute(stmt, batch)
             return
-        for attempt in range(5):
+        for attempt in range(attempts):
             try:
                 with engine.begin() as wconn:
-                    wconn.execute(table.insert(), batch)
+                    wconn.execute(stmt, batch)
                 return
             except OperationalError:
-                if attempt == 4:
+                if attempt == attempts - 1:
                     raise
                 time.sleep(0.2 * (attempt + 1))  # 0.2,0.4,0.6,0.8s — ~2s total
     finally:
         _EVENT_FLUSH_TLS.flushing = prev
+
+
+def _record_inline_event_batch(conn: Any, batch: list[dict[str, Any]]) -> None:
+    """Attach *batch* to *conn*'s uncommitted transaction state so an unrelated
+    rollback (or savepoint rollback) re-enqueues the events instead of silently
+    destroying them (C5-C1)."""
+    if not batch:
+        return
+    info = getattr(conn, "info", None)
+    if not isinstance(info, dict):
+        return
+    sp_stack = info.get(_INLINE_SAVEPOINTS_INFO_KEY)
+    depth = len(sp_stack) if sp_stack else 0
+    entries = info.setdefault(_INLINE_EVENTS_INFO_KEY, [])
+    entries.append((depth, list(batch)))
+
+
+def _on_event_conn_savepoint(conn: Any, name: str | None) -> None:
+    info = getattr(conn, "info", None)
+    if isinstance(info, dict):
+        info.setdefault(_INLINE_SAVEPOINTS_INFO_KEY, []).append(name)
+
+
+def _pop_savepoint_depth(sp_stack: list[str | None], name: str | None) -> int:
+    """Pop *name* (or the innermost frame when SQLAlchemy passed ``None`` at
+    ``savepoint`` time and synthesized ``sa_savepoint_N`` later) and return the
+    new nesting depth."""
+    if name is not None and name in sp_stack:
+        idx = len(sp_stack) - 1 - sp_stack[::-1].index(name)
+    else:
+        idx = len(sp_stack) - 1
+    del sp_stack[idx:]
+    return idx
+
+
+def _on_event_conn_release_savepoint(conn: Any, name: str | None, _ctx: Any) -> None:
+    info = getattr(conn, "info", None)
+    if not isinstance(info, dict):
+        return
+    sp_stack = info.get(_INLINE_SAVEPOINTS_INFO_KEY)
+    if not sp_stack:
+        return
+    new_depth = _pop_savepoint_depth(sp_stack, name)
+    entries = info.get(_INLINE_EVENTS_INFO_KEY)
+    if entries:
+        info[_INLINE_EVENTS_INFO_KEY] = [
+            (new_depth if depth > new_depth else depth, rows) for depth, rows in entries
+        ]
+
+
+def _on_event_conn_rollback_savepoint(conn: Any, name: str | None, _ctx: Any) -> None:
+    info = getattr(conn, "info", None)
+    if not isinstance(info, dict):
+        return
+    sp_stack = info.get(_INLINE_SAVEPOINTS_INFO_KEY)
+    if not sp_stack:
+        return
+    new_depth = _pop_savepoint_depth(sp_stack, name)
+    entries = info.get(_INLINE_EVENTS_INFO_KEY)
+    if not entries:
+        return
+    kept: list[tuple[int, list[dict[str, Any]]]] = []
+    rolled_back: list[dict[str, Any]] = []
+    for depth, rows in entries:
+        if depth > new_depth:
+            rolled_back.extend(rows)
+        else:
+            kept.append((depth, rows))
+    if kept:
+        info[_INLINE_EVENTS_INFO_KEY] = kept
+    else:
+        info.pop(_INLINE_EVENTS_INFO_KEY, None)
+    if rolled_back:
+        engine = getattr(conn, "engine", None)
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR, None) if engine is not None else None
+        if batcher is not None:
+            batcher.requeue(rolled_back)
+
+
+def _on_event_conn_commit(conn: Any) -> None:
+    info = getattr(conn, "info", None)
+    if isinstance(info, dict):
+        info.pop(_INLINE_EVENTS_INFO_KEY, None)
+        info.pop(_INLINE_SAVEPOINTS_INFO_KEY, None)
+
+
+def _on_event_conn_rollback(conn: Any) -> None:
+    info = getattr(conn, "info", None)
+    if not isinstance(info, dict):
+        return
+    entries = info.pop(_INLINE_EVENTS_INFO_KEY, None)
+    info.pop(_INLINE_SAVEPOINTS_INFO_KEY, None)
+    if not entries:
+        return
+    rolled_back: list[dict[str, Any]] = []
+    for _sp, rows in entries:
+        rolled_back.extend(rows)
+    if not rolled_back:
+        return
+    engine = getattr(conn, "engine", None)
+    batcher = getattr(engine, _EVENT_BATCHER_ATTR, None) if engine is not None else None
+    if batcher is not None:
+        batcher.requeue(rolled_back)
 
 
 class _EventWriteBatcher:
@@ -1486,12 +1599,48 @@ class _EventWriteBatcher:
         self._flush_lock = threading.Lock()
         self._pending: deque[dict[str, Any]] = deque()
         self._timer: threading.Timer | None = None
-        self._in_flight = False
+        self._in_flight = 0
+        self._consecutive_failures = 0
         self._closed = False
         self._dropped = 0
 
     def has_pending(self) -> bool:
-        return bool(self._pending) or self._in_flight
+        return bool(self._pending) or self._in_flight > 0
+
+    def _arm_timer_locked(self, *, delay_s: float | None = None) -> None:
+        """Arm the background flush timer while ``self._lock`` is held."""
+        if self._closed or not self._pending or self._timer is not None:
+            return
+        wait_s = self.flush_interval_s if delay_s is None else max(self.flush_interval_s, float(delay_s))
+        timer = threading.Timer(wait_s, self._on_timer)
+        timer.daemon = True
+        timer.name = "ij-event-batch-flush"
+        self._timer = timer
+        timer.start()
+
+    def _requeue_locked(
+        self,
+        batch: list[dict[str, Any]],
+        *,
+        arm_timer: bool = True,
+        delay_s: float | None = None,
+    ) -> None:
+        """Restore *batch* to the front of ``self._pending`` while ``self._lock`` is held."""
+        if not batch or self._closed:
+            return
+        room = max(0, self.max_buffered - len(self._pending))
+        if room:
+            for row in reversed(batch[-room:]):
+                self._pending.appendleft(row)
+        if arm_timer:
+            self._arm_timer_locked(delay_s=delay_s)
+
+    def requeue(self, batch: list[dict[str, Any]]) -> None:
+        """Re-enqueue events whose hosting transaction rolled back and re-arm the timer."""
+        if not batch:
+            return
+        with self._lock:
+            self._requeue_locked(batch, arm_timer=True)
 
     def enqueue(self, values: dict[str, Any]) -> None:
         engine = self._engine_ref()
@@ -1520,24 +1669,69 @@ class _EventWriteBatcher:
                     if self._timer is not None:
                         self._timer.cancel()
                         self._timer = None
-                elif self._timer is None:
-                    timer = threading.Timer(self.flush_interval_s, self._on_timer)
-                    timer.daemon = True
-                    timer.name = "ij-event-batch-flush"
-                    self._timer = timer
-                    timer.start()
+                else:
+                    self._arm_timer_locked()
         if direct:
             _write_event_rows(engine, [values])
         elif flush_now:
             self.flush()
 
     def _on_timer(self) -> None:
+        # C5-C1: never retry 5x30s inside the background timer thread — try once
+        # and on OperationalError (busy/locked) re-queue and re-arm the timer.
         try:
-            self.flush(raise_on_error=False)
+            self.flush(raise_on_error=False, max_attempts=1, non_blocking_lock=True)
         except Exception:  # noqa: BLE001 — timer thread never prints unhandled traces
             logger.debug("background event batch flush failed", exc_info=True)
 
-    def flush(self, *, conn: Any = None, raise_on_error: bool = True) -> int:
+    def _flush_inline(
+        self,
+        engine: Engine,
+        conn: Any,
+        *,
+        raise_on_error: bool = True,
+    ) -> int:
+        """Flush buffered events onto an already-open transaction *conn* without
+        ever blocking on ``self._flush_lock`` (eliminating the AB-BA deadlock
+        when a background timer flush holds ``_flush_lock`` waiting on SQLite's
+        write lock held by *conn*). Records the flushed batch on ``conn.info``
+        so an unrelated rollback re-enqueues the rows instead of losing them."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if not self._pending:
+                return 0
+            batch = list(self._pending)
+            self._pending.clear()
+            self._in_flight += 1
+        try:
+            _write_event_rows(engine, batch, conn=conn, max_attempts=1)
+            _record_inline_event_batch(conn, batch)
+            with self._lock:
+                self._consecutive_failures = 0
+            return len(batch)
+        except Exception:
+            with self._lock:
+                self._consecutive_failures += 1
+                backoff = min(2.0, self.flush_interval_s * (2 ** min(self._consecutive_failures - 1, 6)))
+                self._requeue_locked(batch, arm_timer=True, delay_s=backoff)
+            if raise_on_error:
+                raise
+            logger.warning("inline event batch flush failed (%d rows)", len(batch), exc_info=True)
+            return 0
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+
+    def flush(
+        self,
+        *,
+        conn: Any = None,
+        raise_on_error: bool = True,
+        max_attempts: int = 5,
+        non_blocking_lock: bool = False,
+    ) -> int:
         engine = self._engine_ref()
         if engine is None:
             with self._lock:
@@ -1546,7 +1740,18 @@ class _EventWriteBatcher:
                     self._timer.cancel()
                     self._timer = None
             return 0
-        with self._flush_lock:
+        if conn is not None:
+            return self._flush_inline(engine, conn, raise_on_error=raise_on_error)
+        if non_blocking_lock:
+            if not self._flush_lock.acquire(blocking=False):
+                with self._lock:
+                    if self._timer is threading.current_thread():
+                        self._timer = None
+                    self._arm_timer_locked()
+                return 0
+        else:
+            self._flush_lock.acquire()
+        try:
             with self._lock:
                 if self._timer is not None:
                     self._timer.cancel()
@@ -1555,26 +1760,39 @@ class _EventWriteBatcher:
                     return 0
                 batch = list(self._pending)
                 self._pending.clear()
-                self._in_flight = True
+                self._in_flight += 1
             try:
-                _write_event_rows(engine, batch, conn=conn)
-                return len(batch)
-            except Exception:
-                # Put rows back at the front (bounded) so a transient failure
-                # doesn't silently drop events before a retry or next flush.
+                _write_event_rows(engine, batch, conn=None, max_attempts=max_attempts)
                 with self._lock:
-                    if not self._closed:
-                        room = max(0, self.max_buffered - len(self._pending))
-                        if room:
-                            for row in reversed(batch[-room:]):
-                                self._pending.appendleft(row)
+                    self._consecutive_failures = 0
+                return len(batch)
+            except Exception as exc:
+                # Put rows back at the front (bounded) and re-arm the flush timer
+                # so transient contention (e.g. OperationalError: database is
+                # locked) never drops events or strands them until the next write.
+                from sqlalchemy.exc import OperationalError
+
+                with self._lock:
+                    self._consecutive_failures += 1
+                    failures = self._consecutive_failures
+                    backoff = min(2.0, self.flush_interval_s * (2 ** min(failures - 1, 6)))
+                    self._requeue_locked(batch, arm_timer=True, delay_s=backoff)
                 if raise_on_error:
                     raise
-                logger.warning("event batch flush failed (%d rows)", len(batch), exc_info=True)
+                if isinstance(exc, OperationalError) and max_attempts == 1 and failures < 5:
+                    logger.debug(
+                        "event batch timer flush deferred on SQLite lock (%d rows, attempt %d)",
+                        len(batch),
+                        failures,
+                    )
+                else:
+                    logger.warning("event batch flush failed (%d rows)", len(batch), exc_info=True)
                 return 0
             finally:
                 with self._lock:
-                    self._in_flight = False
+                    self._in_flight -= 1
+        finally:
+            self._flush_lock.release()
 
     def shutdown(self) -> int:
         with self._lock:
@@ -1625,10 +1843,18 @@ def _event_batcher(engine: Engine) -> _EventWriteBatcher | None:
             setattr(engine, _EVENT_BATCHER_ATTR, batcher)
         except Exception:  # noqa: BLE001 — slotted/mock engine double
             return None
-        try:
-            event.listen(engine, "before_cursor_execute", _flush_before_event_query)
-        except Exception:  # noqa: BLE001
-            pass
+        for ev_name, handler in (
+            ("before_cursor_execute", _flush_before_event_query),
+            ("commit", _on_event_conn_commit),
+            ("rollback", _on_event_conn_rollback),
+            ("savepoint", _on_event_conn_savepoint),
+            ("release_savepoint", _on_event_conn_release_savepoint),
+            ("rollback_savepoint", _on_event_conn_rollback_savepoint),
+        ):
+            try:
+                event.listen(engine, ev_name, handler)
+            except Exception:  # noqa: BLE001
+                pass
         # Flush buffered events automatically when the engine is disposed
         # (daemon shutdown, tests, repair), using a weakref so no cycle pins
         # the Engine in memory.

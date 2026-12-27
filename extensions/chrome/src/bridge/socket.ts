@@ -186,6 +186,9 @@ export interface BridgeSocketOptions {
 export class BridgeSocket {
   private readonly opts: BridgeSocketOptions;
   private ws: WebSocket | null = null;
+  /** C5-C2: monotonic per-socket generation so Dispatcher.inFlight scopes req_1 per connection. */
+  private socketGen = 0;
+  private readonly socketGens = new WeakMap<WebSocket, number>();
   private token = "";
   /** v1.266.0: minted once per BROWSER session; rides `browser.hello` so the daemon
    *  can end per-tab approval grants when the browser (and its tab ids) restarts. */
@@ -269,6 +272,7 @@ export class BridgeSocket {
       return;
     }
     this.ws = ws;
+    this.socketGens.set(ws, ++this.socketGen);
     ws.addEventListener("open", () => {
       void this.onOpen(ws);
     });
@@ -616,7 +620,11 @@ export class BridgeSocket {
   }
 
   private async answerCommand(ws: WebSocket, frame: CommandFrame): Promise<void> {
-    const response = await this.opts.dispatcher.dispatch(frame);
+    const scope = this.socketGens.get(ws) ?? 0;
+    const response = await this.opts.dispatcher.dispatch(frame, {
+      scope,
+      isCurrent: () => ws === this.ws,
+    });
     // C4-4C-4: never send an in-flight command's response onto a newer socket
     // after reconnect (daemon restart resets request IDs to req_1).
     if (ws !== this.ws) {

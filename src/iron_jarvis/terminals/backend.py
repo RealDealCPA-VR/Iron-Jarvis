@@ -305,6 +305,7 @@ class PosixPtyBackend:
     def __init__(self) -> None:
         self._pid: int | None = None
         self._fd: int | None = None
+        self._fd_lock = threading.Lock()
         self._exit_code: int | None = None
         self._closed = False
         self._on_output = None
@@ -313,6 +314,17 @@ class PosixPtyBackend:
         self._stop_read = threading.Event()
         self._queue: "queue.Queue[bytes]" = queue.Queue()
         self._reader_thread: threading.Thread | None = None
+
+    def _close_fd(self) -> None:
+        """Idempotently close the master PTY file descriptor once (C5-C3)."""
+        with self._fd_lock:
+            fd, self._fd = self._fd, None
+            self._closed = True
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     @property
     def pid(self) -> int | None:
@@ -395,7 +407,9 @@ class PosixPtyBackend:
                 self._reap(pid, _REAP_WAIT_S)
             raise failure
         self._pid = pid
-        self._fd = fd
+        with self._fd_lock:
+            self._fd = fd
+            self._closed = False
         try:
             os.set_blocking(fd, False)
         except Exception:  # pragma: no cover - defensive
@@ -442,6 +456,7 @@ class PosixPtyBackend:
                 except Exception:  # noqa: BLE001 — consumer error must not end stream
                     _log().debug("posix pty output handler raised", exc_info=True)
         finally:
+            self._close_fd()
             self._eof.set()
             eof = self._on_eof
             if eof is not None:
@@ -498,25 +513,27 @@ class PosixPtyBackend:
                 except queue.Empty:
                     break
             return bytes(buf)
-        if self._fd is None:
+        fd = self._fd
+        if fd is None:
             return b""
         import select
 
         try:
-            ready, _, _ = select.select([self._fd], [], [], 0)
+            ready, _, _ = select.select([fd], [], [], 0)
         except (OSError, ValueError):  # pragma: no cover - fd closed
             return b""
         if not ready:
             return b""
         try:
-            return os.read(self._fd, max_bytes)
+            return os.read(fd, max_bytes)
         except (BlockingIOError, InterruptedError):
             return b""
         except OSError:  # pragma: no cover - EOF / closed
             return b""
 
     def resize(self, cols: int, rows: int) -> None:
-        if self._fd is None:
+        fd = self._fd
+        if fd is None:
             return
         try:  # pragma: no cover - exercised only on POSIX with a real TTY
             import fcntl
@@ -524,7 +541,7 @@ class PosixPtyBackend:
             import termios
 
             winsize = struct.pack("HHHH", rows, cols, 0, 0)
-            fcntl.ioctl(self._fd, termios.TIOCSWINSZ, winsize)
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
         except Exception:
             pass
 
@@ -559,6 +576,7 @@ class PosixPtyBackend:
     def kill(self) -> None:
         if self._pid is None:
             self._stop_read.set()
+            self._close_fd()
             return
         import signal
 
@@ -596,24 +614,11 @@ class PosixPtyBackend:
         # terminal, which lets it go, and wait a little more.
         if not self._reap(pid, _REAP_WAIT_S):
             self._stop_read.set()
-            fd, self._fd = self._fd, None
-            self._closed = True
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            self._close_fd()
             self._reap(pid, _REAP_WAIT_S)
         else:
             self._stop_read.set()
-            if self._reader_thread is not None:
-                fd, self._fd = self._fd, None
-                self._closed = True
-                if fd is not None:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+            self._close_fd()
         # The pid is FREED by that reap and the OS may hand it to an unrelated
         # process — and `kill()` is called twice for real on every session (the
         # manager kills a closed pane, `purge_dead` RETAINS the dead session and
