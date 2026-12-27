@@ -23,6 +23,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
 
@@ -764,6 +765,112 @@ def interpret_response(resp: Any) -> tuple[bool, str]:
     return True, "sent"
 
 
+_URL_SECRET_PATTERNS = (
+    re.compile(r"(/bot)\d+:[^/\s\"'<>?&#]+", re.IGNORECASE),
+    re.compile(r"(/webhooks/)[^\s\"'<>?&#]+", re.IGNORECASE),
+    re.compile(r"(/services/)[^\s\"'<>?&#]+", re.IGNORECASE),
+)
+_CREDENTIAL_HEADER_NAMES = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+})
+
+
+def _scrub_post_detail(
+    detail: str, url: str = "", headers: dict[str, str] | None = None
+) -> str:
+    """Scrub secret-bearing request URLs/tokens (Telegram ``/bot<token>``,
+    Discord ``/webhooks/<id>/<token>``, Slack ``/services/<t>/<b>/<token>``,
+    query/userinfo credentials, and auth headers) from outbound ``detail`` so
+    proxy/WAF error pages or transport exceptions never leak secrets."""
+    text = str(detail or "")
+    if not text:
+        return text
+
+    for pattern in _URL_SECRET_PATTERNS:
+        text = pattern.sub(r"\1***", text)
+
+    secrets: set[str] = set()
+    raw_url = str(url or "").strip()
+    if raw_url:
+        try:
+            parts = urlsplit(raw_url)
+            path = parts.path or ""
+            host_low = (parts.hostname or "").lower()
+            bot_match = re.search(r"/bot(\d+:[^/?#]+)", path, re.IGNORECASE)
+            if bot_match is None and (host_low == "telegram.org" or host_low.endswith(".telegram.org")):
+                bot_match = re.search(r"/bot([^/?#]+)", path, re.IGNORECASE)
+            wh_match = re.search(r"/webhooks/([^?#]+)", path, re.IGNORECASE)
+            svc_match = re.search(r"/services/([^?#]+)", path, re.IGNORECASE)
+            has_secret_path = bool(bot_match or wh_match or svc_match)
+            if has_secret_path or parts.query or parts.password:
+                secrets.add(raw_url)
+            if has_secret_path and path:
+                secrets.add(path)
+            if bot_match:
+                tail = bot_match.group(1).strip("/")
+                if tail:
+                    # Scrub the request URL's own /bot<token> path segment even
+                    # for non-numeric test tokens, without mangling unrelated
+                    # /bottom/... paths on non-Telegram channels.
+                    text = text.replace(f"/bot{tail}", "/bot***")
+                    secrets.add(tail)
+                    if ":" in tail:
+                        post_colon = tail.split(":", 1)[1].strip()
+                        if post_colon:
+                            secrets.add(post_colon)
+            if wh_match:
+                tail = wh_match.group(1).strip("/")
+                if tail:
+                    secrets.add(tail)
+                    segs = [s for s in tail.split("/") if s]
+                    if len(segs) >= 2:
+                        # Discord webhooks carry the token at segs[1] even when
+                        # trailing paths like /messages/<id> are appended.
+                        secrets.add(segs[1])
+                        secrets.add(segs[-1])
+            if svc_match:
+                tail = svc_match.group(1).strip("/")
+                if tail:
+                    secrets.add(tail)
+                    segs = [s for s in tail.split("/") if s]
+                    if len(segs) >= 3:
+                        secrets.add(segs[2])
+                    if len(segs) >= 2:
+                        secrets.add(segs[-1])
+            if parts.query:
+                secrets.add(parts.query)
+            if parts.password:
+                secrets.add(parts.password)
+        except Exception:  # noqa: BLE001 — malformed URL still scrubbed literally
+            if any(k in raw_url.lower() for k in ("/bot", "/webhooks/", "/services/")):
+                secrets.add(raw_url)
+
+    if headers:
+        for k, v in headers.items():
+            if str(k or "").strip().lower() not in _CREDENTIAL_HEADER_NAMES:
+                continue
+            val = str(v or "").strip()
+            if not val:
+                continue
+            secrets.add(val)
+            scheme, _, tok = val.partition(" ")
+            if tok.strip() and scheme.isalpha():
+                secrets.add(tok.strip())
+
+    for secret in sorted(secrets, key=len, reverse=True):
+        if len(secret) < 4:
+            continue
+        text = text.replace(secret, "***")
+        for k in range(len(secret) - 1, 3, -1):
+            if text.endswith(secret[:k]):
+                text = text[:-k] + "***"
+                break
+    return text
+
+
 class Channel(ABC):
     """Abstract outbound message channel.
 
@@ -869,9 +976,14 @@ class Channel(ABC):
             else:
                 resp = self._http_post(url, payload)
         except Exception as exc:  # transport failure must not raise to caller
-            return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+            return {
+                "ok": False,
+                "detail": _scrub_post_detail(
+                    f"{type(exc).__name__}: {exc}", url, headers
+                ),
+            }
         ok, detail = interpret_response(resp)
-        return {"ok": ok, "detail": detail}
+        return {"ok": ok, "detail": _scrub_post_detail(detail, url, headers)}
 
     @staticmethod
     def _fail(detail: str) -> dict[str, Any]:

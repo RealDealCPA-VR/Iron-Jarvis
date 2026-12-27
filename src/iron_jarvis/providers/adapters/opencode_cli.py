@@ -193,8 +193,9 @@ def text_only_setup(environ: dict[str, str], folder: str) -> tuple[dict[str, str
     ``OPENCODE_CONFIG_CONTENT`` is not a JSON object with an ``agent`` object
     (Iron Jarvis would have to drop it to add its agent): nothing starts."""
     from ...hosted.opencode import user_rules
+    from ..claude_models import scrub_daemon_env
 
-    env = dict(environ)
+    env = scrub_daemon_env(environ)
     deny = deny_all(user_rules(folder, env), _rule_keys(folder, env))
     name = _agent_name()
     raw = str(env.get("OPENCODE_CONFIG_CONTENT") or "").strip()
@@ -459,7 +460,9 @@ class OpencodeCliAdapter(LLMAdapter):
         # v1.424.0 (D5): OpenCode's own tools OFF — its permission rules and an
         # agent of Iron Jarvis's own, built from the user's config (read-only,
         # off the loop) for the folder the CLI runs in (it inherits ours).
-        env, agent = await asyncio.to_thread(text_only_setup, dict(os.environ), os.getcwd())
+        from ..claude_models import scrub_daemon_env
+
+        env, agent = await asyncio.to_thread(text_only_setup, scrub_daemon_env(), os.getcwd())
         argv = [exe, "run", "--format", "json", "--agent", agent, "-m", model]
         try:
             if self._runner is not None:

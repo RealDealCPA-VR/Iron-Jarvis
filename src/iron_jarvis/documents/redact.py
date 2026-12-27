@@ -851,6 +851,18 @@ def _part_label(name: str) -> str:
     if n.startswith("ppt/slides/slide"):
         digits = "".join(c for c in tail if c.isdigit())
         return f"slide {digits}" if digits else "a slide"
+    if n == "xl/sharedstrings.xml":
+        return "the worksheet text"
+    if n.startswith("xl/worksheets/"):
+        return "a worksheet"
+    if n.startswith("xl/tables/"):
+        return "a table"
+    if n.startswith("xl/threadedcomments/"):
+        return "the comments"
+    if n.startswith("xl/persons/"):
+        return "the document properties"
+    if n == "xl/workbook.xml":
+        return "the workbook structure"
     return "another part of the file"
 
 
@@ -1121,24 +1133,364 @@ def _check_office_output(
     )
 
 
-def _redact_xlsx(src: Path, dst: Path, spans_for) -> dict[str, int]:
+_XLSX_PROP_ATTRS = (
+    "creator",
+    "title",
+    "description",
+    "subject",
+    "identifier",
+    "language",
+    "lastModifiedBy",
+    "category",
+    "contentStatus",
+    "keywords",
+    "revision",
+    "version",
+)
+_XLSX_HF_NAMES = (
+    "oddHeader",
+    "oddFooter",
+    "evenHeader",
+    "evenFooter",
+    "firstHeader",
+    "firstFooter",
+)
+
+
+_XLSX_RICH_CONTAINERS = frozenset({"si", "text", "is", "rph"})
+_XLSX_PLAIN_TEXT_TAGS = frozenset({"t", "author", "text", "definedname", "comment"})
+_XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
+    "sheet": ("name",),
+    "definedname": ("name",),
+    "tablecolumn": ("name", "totalsrowlabel"),
+    "table": ("name", "displayname"),
+    "person": ("displayname", "userid", "providerid"),
+    "threadedcomment": ("personid",),
+    "comment": ("author",),
+}
+
+
+def _xlsx_joined_runs(el: Any) -> str:
+    """Concatenate descendant ``<t>`` run text inside a SpreadsheetML rich-text
+    container (``<si>``, ``<text>``, ``<is>``, ``<rPh>``) so split-run PII
+    such as ``<r><t>123-</t></r><r><t>45-6789</t></r>`` is seen whole."""
+    from lxml import etree
+
+    chunks: list[str] = []
+    for desc in el.iter():
+        if isinstance(desc.tag, str) and etree.QName(desc).localname.lower() == "t":
+            if desc.text:
+                chunks.append(desc.text)
+    return "".join(chunks)
+
+
+def _xlsx_worksheet_texts(root: Any) -> list[str]:
+    """Text in a worksheet XML part outside formulas (``<f>``) and numeric /
+    shared-string-index / formula-cached ``<v>`` cells (numeric cells and
+    formulas are intentionally preserved by :func:`_redact_xlsx`)."""
+    from lxml import etree
+
+    out: list[str] = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        local = etree.QName(el).localname.lower()
+        if local == "f":
+            continue
+        if local == "v":
+            parent = el.getparent()
+            if parent is not None and isinstance(parent.tag, str) and etree.QName(parent).localname.lower() == "c":
+                has_formula = any(
+                    isinstance(ch.tag, str) and etree.QName(ch).localname.lower() == "f"
+                    for ch in parent
+                )
+                cell_type = parent.get("t") or ""
+                if has_formula or cell_type != "inlineStr":
+                    continue
+        if local in _XLSX_RICH_CONTAINERS:
+            joined = _xlsx_joined_runs(el)
+            if joined:
+                out.append(joined)
+        if el.text and el.text.strip():
+            out.append(el.text)
+        for key in _text_attr_keys(el):
+            val = el.get(key) or ""
+            if val:
+                out.append(val)
+    return out
+
+
+def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
+    """Extract ``(plain, coded)`` text from a non-worksheet XML part of an
+    ``.xlsx`` workbook.
+
+    Unlike :func:`_xml_texts` (designed for Word/PowerPoint), SpreadsheetML
+    text elements (``<t>``, ``<author>``, ``<text>``, ``<definedName>``),
+    joined rich-text containers (``<si>``, ``<text>``, ``<is>``), and
+    SpreadsheetML name/identity attributes (``sheet/@name``,
+    ``tableColumn/@name``, ``table/@name``, ``table/@displayName``,
+    ``person/@displayName``, ``person/@userId``, ``definedName/@name``) go
+    directly into ``plain`` so even short (<6-char) confirmed terms and
+    split-run values are verified honestly on read-back.
+    """
+    from lxml import etree
+
+    plain, coded = _xml_texts(root, part_name)
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        local = etree.QName(el).localname.lower()
+        if local in _XLSX_RICH_CONTAINERS:
+            joined = _xlsx_joined_runs(el)
+            if joined:
+                plain.append(joined)
+        if local in _XLSX_PLAIN_TEXT_TAGS and el.text and el.text.strip():
+            plain.append(el.text)
+        for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
+            for raw_k, raw_v in el.attrib.items():
+                if raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
+                    plain.append(raw_v)
+    return plain, coded
+
+
+def _check_xlsx_output(
+    dst: Path,
+    removed: dict[str, tuple[str, str]],
+    confirmed: list[str] | None,
+) -> None:
+    """THE READ-BACK for ``.xlsx``: inspect every non-formula XML part of *dst*
+    (shared strings, comments, threaded comments, tables, persons,
+    headers/footers, workbook properties/structure, charts, drawings, custom
+    XML). If any removed or confirmed value survives, delete *dst* and refuse
+    in plain words (matching :func:`_check_office_output`)."""
+    import zipfile
+
+    needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
+    for term in confirmed or []:
+        t = (term or "").strip()
+        if len(t) >= 2:
+            needles.setdefault(t.lower(), _categorize_term(t))
+    labels = [r.lower() for _c, r in removed.values()]
+    needles = {v: c for v, c in needles.items() if not any(v in lab for lab in labels)}
+    if not needles:
+        return
+
+    survivors: set[str] = set()
+    where: list[str] = []
+    try:
+        with zipfile.ZipFile(str(dst)) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = info.filename
+                low = name.lower()
+                if not low.endswith(_XML_PART_SUFFIXES):
+                    continue
+                data = zf.read(info)
+                root = _parse_part(data)
+                if root is None:
+                    continue
+                if low.startswith("xl/worksheets/"):
+                    hay = [h.lower() for h in _xlsx_worksheet_texts(root)]
+                    coded: list[str] = []
+                else:
+                    plain, enc = _xlsx_part_texts(root, name)
+                    hay = [h.lower() for h in plain]
+                    coded = [h.lower() for h in enc]
+                for v in needles:
+                    if any(v in h for h in hay) or (
+                        len(v) >= _RAW_MIN_LEN and any(v in h for h in coded)
+                    ):
+                        survivors.add(v)
+                        label = _part_label(name)
+                        if label not in where:
+                            where.append(label)
+    except Exception as exc:  # noqa: BLE001 — unread is not verified
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            "the redacted Excel copy could not be read back to check it, so it "
+            f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
+        ) from exc
+    if not survivors:
+        return
+    dst.unlink(missing_ok=True)
+    cats = sorted({_SCAN_LABELS.get(needles[v], "REDACTED") for v in survivors})
+    raise ValueError(
+        f"{len(survivors)} value(s) you asked to remove ({', '.join(cats)}) are "
+        f"still in the copy, in {', '.join(where)}, where they could not be "
+        "taken out, so no redacted copy was kept. The original is unchanged."
+    )
+
+
+def _redact_xlsx(
+    src: Path,
+    dst: Path,
+    spans_for: Callable[[str], list[_Span]],
+    *,
+    confirmed: list[str] | None = None,
+) -> tuple[dict[str, int], str]:
+    import shutil
+    import zipfile
+
     from openpyxl import load_workbook
+
+    from .readers import _guard_office_encrypted
+
+    _guard_office_encrypted(src)
+
+    def style_black(repl: str) -> bool:
+        return bool(repl) and set(repl) == {"█"}
+
+    removed: dict[str, tuple[str, str]] = {}
+
+    def recording(text: str) -> list[_Span]:
+        spans = spans_for(text)
+        for s, e, cat, repl in spans:
+            if e > s:
+                removed.setdefault(text[s:e].lower(), (cat, repl))
+        return spans
 
     wb = load_workbook(str(src))  # formulas preserved (not data_only)
     counts: dict[str, int] = {}
-    for ws in wb.worksheets:
-        for row in ws.iter_rows():
-            for cell in row:
-                v = cell.value
-                # Only string cells: numbers/formulas/dates stay untouched (a
-                # formula rewrite could corrupt the sheet; noted in the tool).
-                if isinstance(v, str) and not v.startswith("="):
-                    masked, part = _apply_spans(v, spans_for(v))
+
+    def _scrub_workbook(fn: Callable[[str], list[_Span]]) -> None:
+        for ws in wb.worksheets:
+            for row in ws.iter_rows():
+                for cell in row:
+                    v = cell.value
+                    # Only string cells: numbers/formulas/dates stay untouched
+                    # (a formula rewrite could corrupt the sheet; noted below).
+                    if isinstance(v, str) and not v.startswith("="):
+                        masked, part = _apply_spans(v, fn(v))
+                        if part:
+                            cell.value = masked
+                            _merge_counts(counts, part)
+                    comment = cell.comment
+                    if comment is not None:
+                        ctext = getattr(comment, "text", None)
+                        if isinstance(ctext, str) and ctext:
+                            masked, part = _apply_spans(ctext, fn(ctext))
+                            if part:
+                                comment.text = masked
+                                _merge_counts(counts, part)
+                        cauthor = getattr(comment, "author", None)
+                        if isinstance(cauthor, str) and cauthor:
+                            masked, part = _apply_spans(cauthor, fn(cauthor))
+                            if part:
+                                comment.author = masked
+                                _merge_counts(counts, part)
+            for hf_name in _XLSX_HF_NAMES:
+                hf = getattr(ws, hf_name, None)
+                if hf is None:
+                    continue
+                for side_name in ("left", "center", "right"):
+                    side = getattr(hf, side_name, None)
+                    htext = getattr(side, "text", None) if side is not None else None
+                    if isinstance(htext, str) and htext:
+                        masked, part = _apply_spans(htext, fn(htext))
+                        if part:
+                            side.text = masked
+                            _merge_counts(counts, part)
+            tables = getattr(ws, "tables", None)
+            if tables:
+                for tbl in list(tables.values()):
+                    cols = getattr(tbl, "tableColumns", None) or []
+                    seen_names: set[str] = set()
+                    for idx, col in enumerate(cols, start=1):
+                        cname = getattr(col, "name", None)
+                        if isinstance(cname, str) and cname:
+                            masked, part = _apply_spans(cname, fn(cname))
+                            if part:
+                                cand = masked if masked.strip() else f"Column{getattr(col, 'id', None) or idx}"
+                                base_cand = cand
+                                suffix_n = 2
+                                while cand.lower() in seen_names:
+                                    cand = f"{base_cand} {suffix_n}"
+                                    suffix_n += 1
+                                col.name = cand
+                                _merge_counts(counts, part)
+                            seen_names.add(str(col.name or "").lower())
+                        tlabel = getattr(col, "totalsRowLabel", None)
+                        if isinstance(tlabel, str) and tlabel:
+                            masked_t, part_t = _apply_spans(tlabel, fn(tlabel))
+                            if part_t:
+                                col.totalsRowLabel = masked_t
+                                _merge_counts(counts, part_t)
+        props = getattr(wb, "properties", None)
+        if props is not None:
+            for attr in _XLSX_PROP_ATTRS:
+                pval = getattr(props, attr, None)
+                if isinstance(pval, str) and pval:
+                    masked, part = _apply_spans(pval, fn(pval))
                     if part:
-                        cell.value = masked
+                        setattr(props, attr, masked)
                         _merge_counts(counts, part)
-    wb.save(str(dst))
-    return counts
+
+    _scrub_workbook(recording)
+
+    if counts and confirmed is None and removed:
+        labels = [r.lower() for _c, r in removed.values()]
+        literal_values = [v for v in removed if not any(v in lab for lab in labels)]
+        literal_values.sort(key=len, reverse=True)
+
+        def literal(text: str) -> list[_Span]:
+            spans = find_pii_spans(text, only_terms=literal_values)
+            out: list[_Span] = []
+            for s_, e_, cat in spans:
+                rec_cat, repl = removed.get(text[s_:e_].lower(), (cat, ""))
+                if style_black(repl):
+                    repl = "█" * (e_ - s_)
+                out.append((s_, e_, rec_cat, repl))
+            return out
+
+        if literal_values:
+            _scrub_workbook(literal)
+
+    pictures = embedded = 0
+    try:
+        with zipfile.ZipFile(str(src)) as zin:
+            for info in zin.infolist():
+                if info.is_dir():
+                    continue
+                if _is_embedded(info.filename):
+                    embedded += 1
+                elif _is_picture(info.filename) or _is_thumbnail(info.filename):
+                    pictures += 1
+    except zipfile.BadZipFile:
+        pass
+
+    try:
+        if counts:
+            wb.save(str(dst))
+        else:
+            shutil.copyfile(src, dst)
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
+
+    _check_xlsx_output(dst, removed, confirmed)
+
+    extra = ""
+    if pictures or embedded:
+        bits = []
+        if pictures:
+            bits.append(f"{pictures} picture{'s' if pictures != 1 else ''}")
+        if embedded:
+            bits.append(f"{embedded} embedded file{'s' if embedded != 1 else ''}")
+        extra = (
+            f" It also holds {' and '.join(bits)}, which are not read or "
+            "redacted here: look at them before sharing."
+        )
+    if not counts:
+        return counts, (
+            "nothing was found to remove, so the copy is identical to the "
+            "original, byte for byte." + extra
+        )
+    return counts, (
+        "string cells, comments, headers/footers, and workbook properties "
+        "redacted and verified on read-back; numeric cells and formulas are "
+        "untouched." + extra
+    )
 
 
 #: Raised (as a ValueError) for a source whose words are PIXELS. Every redactor
@@ -1301,8 +1653,7 @@ def redact_file(
         # holding a removed or confirmed value (see _redact_office).
         counts, note = _redact_office(src, dst, spans_for, confirmed=only_terms)
     elif suffix == ".xlsx":
-        counts = _redact_xlsx(src, dst, spans_for)
-        note = "string cells redacted; numeric cells and formulas are untouched"
+        counts, note = _redact_xlsx(src, dst, spans_for, confirmed=only_terms)
     elif suffix == ".pdf":
         counts, note = _redact_pdf(src, dst, spans_for)
     elif suffix in _TEXT_SUFFIXES or suffix == "":
@@ -1333,7 +1684,7 @@ def redact_file(
             "supported: .docx .xlsx .pptx .pdf and text formats "
             "(.txt .md .csv .tsv .html .json …)"
         )
-    if not counts and suffix not in (".pdf", ".docx", ".pptx"):
+    if not counts and suffix not in (".pdf", ".docx", ".pptx", ".xlsx"):
         # Nothing was changed: the copy is the original file itself (v1.499.3),
         # never a re-save through a library that can drop what it does not
         # model (an Excel chart, a Word field). The PDF path decides this

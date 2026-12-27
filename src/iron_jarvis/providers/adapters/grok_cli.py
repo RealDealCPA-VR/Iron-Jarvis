@@ -569,14 +569,16 @@ class GrokCliAdapter(LLMAdapter):
         The closing ``{"type":"final","response": LLMResponse}`` is built by the
         SAME :meth:`_parse_sse` that :meth:`complete` uses, so it is identical.
 
-        On ANY failure BEFORE the first frame — including the injected offline
-        transport lacking a streaming surface — we degrade to the base
-        (non-streaming) stream instead of fabricating output. A failure
-        MID-stream re-raises honestly rather than re-running and double-emitting.
+        Degrades to the base (non-streaming) stream ONLY when the injected
+        offline transport lacks a streaming surface (``AttributeError`` /
+        ``NotImplementedError``) or when an HTTP 200 SSE response arrives with
+        an empty body (matching ``GoogleAdapter.stream()``). All HTTP, timeout,
+        and ``ProviderError`` failures re-raise honestly without replaying
+        ``/responses``. A failure MID-stream also re-raises honestly rather
+        than re-running and double-emitting.
 
         With an Iron-Proxy account (v1.301.0) a limit/sign-in refusal before the
-        first frame is reported and the next Grok account streams instead; any
-        other early failure degrades exactly as above.
+        first frame is reported and the next Grok account streams instead.
         """
         from ...iron_proxy import accounts
 
@@ -597,7 +599,7 @@ class GrokCliAdapter(LLMAdapter):
                         )
                     yield frame
                 return
-            except Exception as exc:  # noqa: BLE001 — degrade to the honest non-streaming path
+            except Exception as exc:  # noqa: BLE001 — degrade only for stub transports or empty 200 SSE
                 if started:
                     if lease is not None:
                         # Text already streamed: report the limit, raise as before.
@@ -608,6 +610,10 @@ class GrokCliAdapter(LLMAdapter):
                 if lease is not None and _account_signal(exc) is not None:
                     lease = await accounts.retry_lease(lease, exc, _account_signal(exc), tried)
                     continue
+                is_stub = isinstance(exc, (AttributeError, NotImplementedError))
+                is_empty_sse = isinstance(exc, _EmptySseResponse)
+                if not (is_stub or is_empty_sse):
+                    raise
             break
         async for frame in super().stream(
             system=system, messages=messages, tools=tools
@@ -653,7 +659,7 @@ class GrokCliAdapter(LLMAdapter):
             status = getattr(resp, "status_code", 200)
             if status >= 400:
                 # Drain the streamed body so .json()/.text is populated, then
-                # raise a typed error (caught above -> non-streaming fallback).
+                # raise a typed error honestly (never replayed via complete()).
                 try:
                     await resp.aread()
                 except Exception:  # noqa: BLE001
@@ -689,10 +695,18 @@ class GrokCliAdapter(LLMAdapter):
                 # response.function_call_arguments.delta carries tool-arg
                 # fragments; they are re-aggregated by response.completed below.
 
+        if not any(ln.strip() for ln in raw_lines):
+            raise _EmptySseResponse("grok-cli: empty 200 SSE response", status_code=200, transient=True)
+
         # Build the final aggregate with the SAME parser complete() uses, so the
         # response is byte-identical (raises if the stream lacked completed).
         final = self._stamp_cap(self._parse_sse("\n".join(raw_lines)), cap)
         yield {"type": "final", "response": final}
+
+
+class _EmptySseResponse(ProviderError):
+    """Internal sentinel for an HTTP 200 SSE response with an empty body,
+    eligible for a single fallback to :meth:`GrokCliAdapter.complete`."""
 
 
 # --------------------------------------------------------------------------- #

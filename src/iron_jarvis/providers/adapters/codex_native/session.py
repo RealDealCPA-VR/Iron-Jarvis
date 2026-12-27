@@ -207,15 +207,14 @@ class CodexSession:
 
     # -- process (blocking; worker thread only) ------------------------------
     def spawn(self) -> None:
+        from ...claude_models import scrub_daemon_env
+
         argv = [self.exe, "app-server", "--listen", "stdio://"]
         if not self.cwd:
             self.cwd = stable_workdir()
-        kw: dict[str, Any] = {}
-        if self.env is not None:
-            kw["env"] = self.env
         proc = procs.spawn(  # argv list, no shell
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=self.cwd, **kw,
+            cwd=self.cwd, env=scrub_daemon_env(self.env),
         )
         self.proc = proc
         with self._kill_lock:

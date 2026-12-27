@@ -269,9 +269,26 @@ def plan_agent_transcript(
             continue
         new_block = [block[0]]
         for m in block[1:]:
-            if getattr(m, "role", "") == "tool" and (getattr(m, "content", "") or ""):
+            has_content = bool(getattr(m, "content", "") or "")
+            raw_images = getattr(m, "images", None) or []
+            n_images = (
+                len(raw_images)
+                if isinstance(raw_images, (list, tuple))
+                else (1 if raw_images else 0)
+            )
+            if getattr(m, "role", "") == "tool" and (has_content or n_images):
                 trimmed = copy.copy(m)
-                trimmed.content = _TOOL_TRIMMED + _kept_on_trim(m)
+                if n_images:
+                    noun = "image" if n_images == 1 else "images"
+                    marker = (
+                        f"[earlier tool output trimmed ({n_images} {noun} omitted) "
+                        "— it had already been acted on]"
+                    )
+                else:
+                    marker = _TOOL_TRIMMED
+                trimmed.content = marker + _kept_on_trim(m)
+                if hasattr(trimmed, "images"):
+                    trimmed.images = []
                 new_block.append(trimmed)
                 plan.tools_trimmed += 1
             else:

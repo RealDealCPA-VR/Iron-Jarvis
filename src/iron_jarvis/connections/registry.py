@@ -597,7 +597,7 @@ class ConnectionRegistry:
         self, provider: str, spec: ConnectionSpec
     ) -> str | None:
         rec = self._get_record(provider)
-        if rec is not None and rec.status == "needs_auth":
+        if rec is not None and rec.status in ("needs_auth", "disconnected"):
             return None
         secret_name = f"{provider}_oauth"
         token = self.secrets.get_oauth(secret_name)
@@ -613,7 +613,7 @@ class ConnectionRegistry:
                 # rotated the token (returning fresh without a second HTTP call)
                 # or transitioned the connection to needs_auth / disconnected.
                 rec = self._get_record(provider)
-                if rec is not None and rec.status == "needs_auth":
+                if rec is not None and rec.status in ("needs_auth", "disconnected"):
                     return None
                 token = self.secrets.get_oauth(secret_name)
                 if not token:
@@ -666,9 +666,18 @@ class ConnectionRegistry:
                         merged["refresh_token"] = token.get("refresh_token")
                     merged = self._stamp_expiry(merged, force=True)
                     with self._lock:
-                        self.secrets.set_oauth(secret_name, merged)
                         rec = self._get_record(provider)
-                        if rec is not None and rec.status == "needs_auth":
+                        latest = self.secrets.get_oauth(secret_name)
+                        if rec is None or rec.status == "disconnected" or latest is None:
+                            return None
+                        if (
+                            latest.get("access_token") != attempted_access
+                            or latest.get("refresh_token") != attempted_refresh
+                            or latest.get("expires_at") != attempted_expires
+                        ):
+                            return latest.get("access_token")
+                        self.secrets.set_oauth(secret_name, merged)
+                        if rec.status == "needs_auth":
                             self._upsert(provider, status="connected")
                     token = merged
                 else:
@@ -678,12 +687,15 @@ class ConnectionRegistry:
                         refresh_exc,
                     ):
                         # Hard auth failure (invalid_grant / HTTP 400 / 401):
-                        # verify under self._lock that a concurrent refresh or
-                        # reconnect did not already update the stored token
-                        # before marking needs_auth.
+                        # verify under self._lock that a concurrent disconnect,
+                        # refresh, or reconnect did not delete or update the
+                        # stored token before marking needs_auth.
                         with self._lock:
+                            rec = self._get_record(provider)
                             latest = self.secrets.get_oauth(secret_name)
-                            if latest and (
+                            if rec is None or rec.status == "disconnected" or latest is None:
+                                return None
+                            if (
                                 not _is_expired(latest)
                                 or latest.get("access_token") != attempted_access
                                 or latest.get("refresh_token") != attempted_refresh
@@ -693,7 +705,14 @@ class ConnectionRegistry:
                             self._upsert(provider, status="needs_auth")
                         return None
                     # Transient network/5xx/429 error: keep existing token untouched
-                    # without forcing a destructive reconnect.
+                    # without forcing a destructive reconnect, unless disconnected
+                    # or replaced while the refresh was in flight.
+                    with self._lock:
+                        rec = self._get_record(provider)
+                        latest = self.secrets.get_oauth(secret_name)
+                        if rec is None or rec.status == "disconnected" or latest is None:
+                            return None
+                        return latest.get("access_token")
         return token.get("access_token")
 
     # --- test / disconnect ------------------------------------------------

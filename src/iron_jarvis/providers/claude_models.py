@@ -148,6 +148,28 @@ def reset() -> None:
         _mem, _mem_at, _refreshing = None, 0.0, False
 
 
+def scrub_daemon_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
+    """Return a NEW env dict copied from ``base`` (default: ``os.environ``;
+    ``base`` is never mutated) with daemon-only credentials stripped
+    case-insensitively (``_DAEMON_ONLY_ENV``: ``IRONJARVIS_TOKEN``,
+    ``IRONJARVIS_MCP_TOKEN``).
+
+    Shared across every external AI CLI subprocess adapter (``claude-cli``,
+    ``codex-cli`` native and text fallback, ``opencode-cli``, and
+    ``subprocess_cli``) so no third-party CLI, plugin, or hook ever inherits
+    the daemon's own bearer credentials — even when no Iron-Proxy lease is
+    active.
+    """
+    from ..terminals.manager import _DAEMON_ONLY_ENV
+
+    env = dict(os.environ if base is None else base)
+    daemon_only = {name.upper() for name in _DAEMON_ONLY_ENV}
+    for key in list(env):
+        if key.upper() in daemon_only:
+            env.pop(key, None)
+    return env
+
+
 def child_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
     """THE shared env guard for every ``claude`` child Iron Jarvis spawns on the
     subscription path (this module's picker handshake AND the v1.300.0
@@ -161,7 +183,10 @@ def child_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
     and ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`` is set. A caller that
     needs its own loopback relay sets ``ANTHROPIC_BASE_URL`` on the RESULT,
     after the guard — never before it."""
-    env = dict(os.environ if base is None else base)
+    # v1.515.0 (A10) / Cycle 5B: never hand a child process the daemon's own
+    # bearer credentials (install bearer or MCP bearer). Case-blind: Windows
+    # environment names are.
+    env = scrub_daemon_env(base)
     for key in list(env):
         if key.startswith("ANTHROPIC_") or key in (
             "CLAUDE_CODE_USE_BEDROCK",
@@ -189,18 +214,6 @@ def child_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
     from ..core.claude_markers import drop_claude_session_markers
 
     drop_claude_session_markers(env)
-    # v1.515.0 (lead review of second-review A10): never the daemon's OWN
-    # credentials either (the install bearer and the MCP bearer). A Build
-    # terminal already loses them (``terminals/manager._DAEMON_ONLY_ENV``);
-    # chat's Claude Code child and the model-list read inherited both. A
-    # caller that means to hand its child one sets it on the RESULT.
-    # Case-blind: Windows environment names are.
-    from ..terminals.manager import _DAEMON_ONLY_ENV
-
-    daemon_only = {name.upper() for name in _DAEMON_ONLY_ENV}
-    for key in list(env):
-        if key.upper() in daemon_only:
-            env.pop(key, None)
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     return env
 

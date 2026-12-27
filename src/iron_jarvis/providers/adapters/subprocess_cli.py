@@ -35,6 +35,7 @@ not running, or no account: exactly as before. The claude model catalog
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -111,13 +112,13 @@ def _spawn(
     Windows (nothing the CLI started outlives the daemon, even after a
     crash), below-normal priority in the background lane, no console
     window. POSIX: its own session, so the tree kill's ``killpg`` reaches the
-    CLI's helpers and nothing else. ``env`` (v1.301.0) is passed ONLY for an
-    Iron-Proxy account; None keeps the inherited environment exactly as
-    before.
+    CLI's helpers and nothing else. Always passes a daemon-credential-scrubbed
+    copy of ``env`` (or ``os.environ`` when ``env is None``) so external AI
+    CLIs never inherit ``IRONJARVIS_TOKEN`` / ``IRONJARVIS_MCP_TOKEN``.
     """
-    popen_kw: dict[str, Any] = {}
-    if env is not None:
-        popen_kw["env"] = env
+    from ..claude_models import scrub_daemon_env
+
+    popen_kw: dict[str, Any] = {"env": scrub_daemon_env(env)}
     if cwd is not None:
         popen_kw["cwd"] = cwd
     return procs.spawn(  # argv list, no shell
@@ -215,6 +216,18 @@ async def run_cli(
         raise
 
 
+def _runner_accepts_env(runner: Callable[..., Any]) -> bool:
+    """True when an injected test runner accepts an ``env=`` keyword arg."""
+    try:
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "env":
+            return True
+    return False
+
+
 async def _call(
     runner: Callable[..., tuple[int, str, str]] | None,
     argv: list[str],
@@ -222,16 +235,18 @@ async def _call(
     env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
     """The adapters' one door to the CLI: the injected runner, else `run_cli`
-    with the cap read at CALL time (tests shrink ``_TIMEOUT_S``). ``env`` is
-    only ever set for an Iron-Proxy account; a runner double then receives it
-    as ``env=`` (without one, a runner is called exactly as before)."""
+    with the cap read at CALL time (tests shrink ``_TIMEOUT_S``). Always passes
+    a daemon-credential-scrubbed ``env`` dict to real subprocesses (and to any
+    injected runner whose signature accepts ``env``), while remaining compatible
+    with legacy two-arg ``runner(argv, stdin)`` test doubles."""
+    from ..claude_models import scrub_daemon_env
+
+    scrubbed = scrub_daemon_env(env)
     if runner is not None:
-        if env is None:
-            return await asyncio.to_thread(runner, argv, stdin)
-        return await asyncio.to_thread(lambda: runner(argv, stdin, env=env))
-    if env is None:
-        return await run_cli(argv, stdin, timeout=_TIMEOUT_S)
-    return await run_cli(argv, stdin, timeout=_TIMEOUT_S, env=env)
+        if _runner_accepts_env(runner):
+            return await asyncio.to_thread(lambda: runner(argv, stdin, env=scrubbed))
+        return await asyncio.to_thread(runner, argv, stdin)
+    return await run_cli(argv, stdin, timeout=_TIMEOUT_S, env=scrubbed)
 
 
 # --- Codex (`codex exec …`) — TEXT-ONLY -------------------------------------
@@ -360,8 +375,11 @@ class SubprocessCliAdapter(LLMAdapter):
         """One CLI run — as ``lease``'s account when given (its home on the
         child env; a failure raised as :class:`_AccountRefused` so the caller
         can report it), else exactly the v1.300.0 run."""
+        from ..claude_models import scrub_daemon_env
+
         prompt = _flatten(system, messages)
-        env = lease.apply(dict(os.environ)) if lease is not None else None
+        base_env = scrub_daemon_env()
+        env = scrub_daemon_env(lease.apply(base_env)) if lease is not None else base_env
         argv = [exe] + self._argv_builder(prompt, self.model)
         if self._call_argv is not None:
             # Before the temp reply file: a refusal here leaves nothing behind.

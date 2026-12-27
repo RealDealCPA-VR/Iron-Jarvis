@@ -656,8 +656,11 @@ class CodexNativeAdapter(LLMAdapter):
         attempt: _Attempt,
         keep: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        env = lease.apply(dict(os.environ)) if lease is not None else None
-        _note_env(env if env is not None else os.environ)
+        from ...claude_models import scrub_daemon_env
+
+        base_env = scrub_daemon_env()
+        env = scrub_daemon_env(lease.apply(base_env)) if lease is not None else base_env
+        _note_env(env)
         specs, names = P.dynamic_tools(tools)
         try:
             base, items, _replayed = P.turn_input(system, messages, names)
