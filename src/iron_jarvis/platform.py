@@ -1252,27 +1252,39 @@ def build_platform(
 
     # C6-B6: wire proxy upstream-locality checking onto the shared embedder
     # (and any base switched into it later) so Local-only embeddings cannot
-    # travel through a local LiteLLM proxy to a cloud upstream.
+    # travel through a local LiteLLM proxy to a cloud upstream. Matches
+    # normalized (loopback/host, effective_port) and queries routes_for(node.id)
+    # directly so user-added and non-routable fleet proxy nodes are covered too.
     def _embedder_upstream_place(base_url: str, model: str) -> str | None:
-        from urllib.parse import urlsplit
+        from .providers.egress import endpoint_host_port
 
         try:
-            want = urlsplit(str(base_url or "").strip())
-            want_key = ((want.hostname or "").lower(), want.port)
+            want_key = endpoint_host_port(base_url)
         except Exception:  # noqa: BLE001 — fail closed
             return "cloud"
-        if not want_key[0]:
+        if want_key is None:
             return None
-        for node in fleet_registry.nodes():
+        saw_local = False
+        try:
+            nodes = fleet_registry.nodes()
+        except Exception:  # noqa: BLE001 — fail closed
+            return "cloud"
+        for node in nodes:
             try:
-                nu = urlsplit(str(getattr(node, "base_url", "") or "").strip())
-                if ((nu.hostname or "").lower(), nu.port) == want_key:
-                    place = fleet_registry.route_place(node.id, model)
-                    if place == "cloud":
-                        return "cloud"
+                node_key = endpoint_host_port(getattr(node, "base_url", ""))
+                if node_key is None or node_key != want_key:
+                    continue
+                table = fleet_registry.routes_for(node.id)
+                if table is None:
+                    continue
+                place = table.place(model)
+                if place == "cloud":
+                    return "cloud"
+                if place == "local":
+                    saw_local = True
             except Exception:  # noqa: BLE001 — fail closed
                 return "cloud"
-        return None
+        return "local" if saw_local else None
 
     _set_embedder_upstream = getattr(embedder, "set_upstream_place", None)
     if callable(_set_embedder_upstream):
@@ -3554,9 +3566,20 @@ def build_platform(
                 except Exception:  # noqa: BLE001 — fail closed if unread
                     return True
 
+            if payload.get("local_only") is True:
+                fired["local_only"] = True
             if not fired.get("local_only") and await asyncio.to_thread(_goal_kept_home):
                 fired["local_only"] = True
-            result = await goal_engine.run_iteration(goal_id)
+            import contextlib as _ctxlib
+
+            from .providers import egress as _egress_goal
+
+            with (
+                _egress_goal.local_only_scope(True)
+                if bool(fired.get("local_only"))
+                else _ctxlib.nullcontext()
+            ):
+                result = await goal_engine.run_iteration(goal_id)
             sid = str(result.get("session_id") or "")
             if sid:
                 fired["session_id"] = sid

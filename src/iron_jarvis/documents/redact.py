@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 # --------------------------------------------------------------- detection ---
 
@@ -674,6 +674,10 @@ def _text_attr_keys(el: Any) -> list[str]:
             keys.append(k)
     if local == "Relationship" and el.get("TargetMode") == "External" and "Target" in el.attrib:
         keys.append("Target")
+    if local == "hyperlink":
+        for k in ("location", "display"):
+            if k in el.attrib:
+                keys.append(k)
     return keys
 
 
@@ -1169,6 +1173,7 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "comment": ("author",),
     "property": ("name",),
     "sheetname": ("val",),
+    "hyperlink": ("location", "display", "tooltip"),
 }
 
 
@@ -1186,10 +1191,13 @@ def _xlsx_joined_runs(el: Any) -> str:
     return "".join(chunks)
 
 
-def _xlsx_worksheet_texts(root: Any) -> list[str]:
+def _xlsx_worksheet_texts(
+    root: Any, *, renamed_old: set[str] | None = None
+) -> list[str]:
     """Text in a worksheet XML part outside formulas (``<f>``) and numeric /
     shared-string-index / formula-cached ``<v>`` cells (numeric cells and
-    formulas are intentionally preserved by :func:`_redact_xlsx`)."""
+    formulas are intentionally preserved by :func:`_redact_xlsx`, except that
+    any renamed sheet tab name surviving in ``<f>`` is still surfaced)."""
     from lxml import etree
 
     out: list[str] = []
@@ -1198,6 +1206,10 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
             continue
         local = etree.QName(el).localname.lower()
         if local == "f":
+            if renamed_old and el.text:
+                low_f = el.text.lower()
+                if any(old_name in low_f for old_name in renamed_old):
+                    out.append(el.text)
             continue
         if local == "v":
             parent = el.getparent()
@@ -1215,10 +1227,17 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
                 out.append(joined)
         if el.text and el.text.strip():
             out.append(el.text)
+        seen_attr: set[str] = set()
         for key in _text_attr_keys(el):
             val = el.get(key) or ""
             if val:
                 out.append(val)
+                seen_attr.add(key)
+        for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
+            for raw_k, raw_v in el.attrib.items():
+                if raw_k not in seen_attr and raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
+                    out.append(raw_v)
+                    seen_attr.add(raw_k)
     return out
 
 
@@ -1259,6 +1278,8 @@ def _check_xlsx_output(
     dst: Path,
     removed: dict[str, tuple[str, str]],
     confirmed: list[str] | None,
+    *,
+    renamed_old: Iterable[str] | None = None,
 ) -> None:
     """THE READ-BACK for ``.xlsx``: inspect every non-formula XML part of *dst*
     (shared strings, comments, threaded comments, tables, persons,
@@ -1267,6 +1288,7 @@ def _check_xlsx_output(
     in plain words (matching :func:`_check_office_output`)."""
     import zipfile
 
+    renamed_old_set = {r.lower() for r in (renamed_old or ()) if r}
     needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
     for term in confirmed or []:
         t = (term or "").strip()
@@ -1293,7 +1315,12 @@ def _check_xlsx_output(
                 if root is None:
                     continue
                 if low.startswith("xl/worksheets/") and not low.endswith(".rels"):
-                    hay = [h.lower() for h in _xlsx_worksheet_texts(root)]
+                    hay = [
+                        h.lower()
+                        for h in _xlsx_worksheet_texts(
+                            root, renamed_old=renamed_old_set
+                        )
+                    ]
                     coded: list[str] = []
                 else:
                     plain, enc = _xlsx_part_texts(root, name)
@@ -1391,13 +1418,25 @@ def _redact_xlsx(
 
     def _rewrite_sheet_refs(expr: str) -> str:
         out_expr = expr
-        for old_t, new_t in renamed_sheets.items():
+        for old_t, new_t in sorted(
+            renamed_sheets.items(), key=lambda kv: len(kv[0]), reverse=True
+        ):
             if not old_t or old_t == new_t:
                 continue
             old_q = old_t.replace("'", "''")
             new_q = new_t.replace("'", "''")
-            out_expr = out_expr.replace(f"'{old_q}'!", f"'{new_q}'!")
-            out_expr = out_expr.replace(f"{old_t}!", f"'{new_q}'!")
+            out_expr = re.sub(
+                re.escape(f"'{old_q}'!"),
+                lambda _m, rep=f"'{new_q}'!": rep,
+                out_expr,
+                flags=re.IGNORECASE,
+            )
+            out_expr = re.sub(
+                r"(?<![A-Za-z0-9_.'])" + re.escape(old_t) + r"!",
+                lambda _m, rep=f"'{new_q}'!": rep,
+                out_expr,
+                flags=re.IGNORECASE,
+            )
         return out_expr
 
     def _scrub_defined_names(dn_container: Any, fn: Callable[[str], list[_Span]]) -> None:
@@ -1448,6 +1487,8 @@ def _redact_xlsx(
                         used_table_names.add(tv.lower())
         tbl_counter = 0
 
+        # Pass 1: rename ALL sheet titles first so renamed_sheets is complete
+        # before scanning any sheet's formulas, hyperlinks, or defined names.
         for s_idx, ws in enumerate(wb.worksheets, start=1):
             old_title = getattr(ws, "title", None)
             if isinstance(old_title, str) and old_title:
@@ -1457,23 +1498,48 @@ def _redact_xlsx(
                     new_title = _safe_sheet_title(masked_title, used_titles, s_idx)
                     ws.title = new_title
                     used_titles.add(new_title.lower())
+                    for orig_k, cur_v in list(renamed_sheets.items()):
+                        if cur_v == old_title:
+                            renamed_sheets[orig_k] = new_title
                     renamed_sheets[old_title] = new_title
                     _merge_counts(counts, part_title)
+
+        for ws in wb.worksheets:
             for row in ws.iter_rows():
                 for cell in row:
                     v = cell.value
-                    # Only string cells: numbers/formulas/dates stay untouched
-                    # (a formula rewrite could corrupt the sheet; noted below).
-                    if isinstance(v, str) and not v.startswith("="):
+                    # Rewrite renamed sheet references inside formulas while
+                    # leaving calculation/numeric formulas otherwise untouched.
+                    if isinstance(v, str) and v.startswith("="):
+                        updated_f = _rewrite_sheet_refs(v)
+                        if updated_f != v:
+                            cell.value = updated_f
+                    elif isinstance(getattr(v, "text", None), str) and v.text.startswith("="):
+                        updated_f = _rewrite_sheet_refs(v.text)
+                        if updated_f != v.text:
+                            v.text = updated_f
+                    elif isinstance(v, str):
                         masked, part = _apply_spans(v, fn(v))
                         if part:
                             cell.value = masked
                             _merge_counts(counts, part)
                     hl = getattr(cell, "hyperlink", None)
                     if hl is not None:
-                        for hattr, is_uri in (("target", True), ("tooltip", False), ("display", False)):
+                        for hattr, is_uri in (
+                            ("target", True),
+                            ("location", False),
+                            ("tooltip", False),
+                            ("display", False),
+                        ):
                             hval = getattr(hl, hattr, None)
                             if isinstance(hval, str) and hval:
+                                if hattr == "location" or (
+                                    hattr == "target" and hval.startswith("#")
+                                ):
+                                    updated_h = _rewrite_sheet_refs(hval)
+                                    if updated_h != hval:
+                                        setattr(hl, hattr, updated_h)
+                                        hval = updated_h
                                 masked_h, part_h = _apply_spans(hval, fn(hval))
                                 if part_h:
                                     if is_uri:
@@ -1732,7 +1798,7 @@ def _redact_xlsx(
         dst.unlink(missing_ok=True)
         raise
 
-    _check_xlsx_output(dst, removed, confirmed)
+    _check_xlsx_output(dst, removed, confirmed, renamed_old=renamed_sheets.keys())
 
     extra = ""
     if pictures or embedded:

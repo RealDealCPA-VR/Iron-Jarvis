@@ -897,7 +897,9 @@ class GoalEngine:
         turns Local only on. BLOCKING; raises only :class:`LocalOnlyUnread`
         (H-12: the chat's switch could not be read; the try is refused)."""
         kw = self._report_options(goal)
-        if getattr(goal, "local_only", False) is True:
+        from ..providers.egress import local_only_now
+
+        if getattr(goal, "local_only", False) is True or local_only_now():
             options = dict(kw.get("options") or {})
             options["local_only"] = True
             kw = {"options": options}

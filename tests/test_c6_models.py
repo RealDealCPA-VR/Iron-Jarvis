@@ -79,7 +79,7 @@ from iron_jarvis.core.models import (
     SessionStatus,
 )
 from iron_jarvis.daemon.routes import voice as voice_routes
-from iron_jarvis.documents import local_ocr, ocr as ocr_mod, pdf_redact
+from iron_jarvis.documents import local_ocr, ocr as ocr_mod, pdf_redact, redact as redact_mod
 from iron_jarvis.documents.redact import redact_file
 from iron_jarvis.goals.engine import GoalEngine
 from iron_jarvis.goals.models import GoalContractRecord
@@ -1526,3 +1526,371 @@ async def test_c6_b14_voice_refuse_off_network_checks_proxy_upstream_locality():
             mime="audio/wav",
             local_only=True,
         )
+
+
+# =========================================================================== #
+# 15. Review-round regressions (#602 items 1..5)
+# =========================================================================== #
+
+
+def test_c6_b6_platform_embedder_upstream_place_user_fleet_node_and_loopback_aliases(
+    tmp_path, monkeypatch
+):
+    """#602-1 (C6-B6): _embedder_upstream_place matches user-added / non-routable
+    fleet proxy nodes via routes_for(node.id) AND normalizes loopback/default-port
+    aliases (127.0.0.1 vs localhost vs ::1, :80 vs default)."""
+    from iron_jarvis.fleet.models import FleetNode
+    from iron_jarvis.fleet.upstreams import RouteTable, Upstream
+
+    monkeypatch.setenv("IRONJARVIS_HOME", str(tmp_path / "home"))
+    platform = build_platform(str(tmp_path))
+    fleet = platform.fleet
+    fleet.add(
+        FleetNode(
+            id="litellm",
+            label="User Proxy",
+            base_url="http://localhost:4000/v1",
+            routable=False,
+        )
+    )
+    fleet.set_routes(
+        "litellm",
+        RouteTable(
+            entries=(
+                Upstream(
+                    alias="text-embedding-3-small",
+                    model="openai/text-embedding-3-small",
+                    place="cloud",
+                ),
+                Upstream(
+                    alias="nomic-embed-text",
+                    model="ollama/nomic-embed-text",
+                    place="local",
+                ),
+            )
+        ),
+    )
+    fleet.add(
+        FleetNode(
+            id="litellm80",
+            label="User Proxy Default Port",
+            base_url="http://localhost/v1",
+            routable=True,
+        )
+    )
+    fleet.set_routes(
+        "litellm80",
+        RouteTable(
+            entries=(
+                Upstream(
+                    alias="text-embedding-3-small",
+                    model="openai/text-embedding-3-small",
+                    place="cloud",
+                ),
+            )
+        ),
+    )
+
+    # Wire the exact platform callback onto fresh OpenAICompatEmbedders by
+    # switching through platform.embedder.base (the real SwitchableEmbedder).
+    emb_ip = OpenAICompatEmbedder(
+        base_url="http://127.0.0.1:4000/v1", model="text-embedding-3-small"
+    )
+    platform.embedder.base.switch(emb_ip)
+    with egress.local_only_scope(True):
+        with pytest.raises(EmbedderError, match="cloud service"):
+            emb_ip._check_egress()
+
+    emb_v6 = OpenAICompatEmbedder(
+        base_url="http://[::1]:4000/v1", model="text-embedding-3-small"
+    )
+    platform.embedder.base.switch(emb_v6)
+    with egress.local_only_scope(True):
+        with pytest.raises(EmbedderError, match="cloud service"):
+            emb_v6._check_egress()
+
+    emb_port80 = OpenAICompatEmbedder(
+        base_url="http://127.0.0.1:80/v1", model="text-embedding-3-small"
+    )
+    platform.embedder.base.switch(emb_port80)
+    with egress.local_only_scope(True):
+        with pytest.raises(EmbedderError, match="cloud service"):
+            emb_port80._check_egress()
+
+    # Anti-vacuity: local upstream on the same proxy passes under local_only_scope(True).
+    emb_local = OpenAICompatEmbedder(
+        base_url="http://127.0.0.1:4000/v1", model="nomic-embed-text"
+    )
+    platform.embedder.base.switch(emb_local)
+    with egress.local_only_scope(True):
+        emb_local._check_egress()
+
+
+def test_c6_b5_xlsx_hyperlink_location_and_cross_sheet_formula_renamed_tab(tmp_path):
+    """#602-2 (C6-B5): .xlsx redacts cell.hyperlink.location (even location-only),
+    rewrites cross-sheet formulas referencing renamed tabs regardless of sheet
+    order, and enforces read-back on <hyperlink location/display>."""
+    from openpyxl.worksheet.hyperlink import Hyperlink
+
+    # (a) Location-only hyperlink with NO other PII anywhere in the workbook.
+    src_loc = tmp_path / "loc_only.xlsx"
+    dst_loc = tmp_path / "loc_only.redacted.xlsx"
+    wb_loc = openpyxl.Workbook()
+    ws_loc = wb_loc.active
+    ws_loc["A1"] = "Overview"
+    ws_loc["A2"] = "Jump"
+    ws_loc["A2"].hyperlink = Hyperlink(ref="A2", location="'bob@secret.com'!A1")
+    wb_loc.save(str(src_loc))
+
+    counts_loc, note_loc = redact_file(src_loc, dst_loc, style="label")
+    assert counts_loc.get("email", 0) >= 1
+    assert "nothing was found" not in note_loc
+    with zipfile.ZipFile(str(dst_loc)) as zf:
+        for info in zf.infolist():
+            if info.filename.lower().endswith((".xml", ".rels")):
+                raw = zf.read(info).decode("utf-8", errors="ignore")
+                assert "bob@secret.com" not in raw.lower(), f"leaked in {info.filename}"
+
+    # (b) Summary sheet precedes renamed client sheet in workbook order; holds
+    # cross-sheet formulas + pure calculation formula + internal hyperlink.
+    src_ref = tmp_path / "cross_sheet.xlsx"
+    dst_ref = tmp_path / "cross_sheet.redacted.xlsx"
+    wb_ref = openpyxl.Workbook()
+    ws_summary = wb_ref.active
+    ws_summary.title = "Summary"
+    ws_summary["A1"] = "='alice@secret.com'!A1"
+    ws_summary["A2"] = "=SUM('alice@secret.com'!B1:B3)"
+    ws_summary["A3"] = "=1+2"
+    ws_client = wb_ref.create_sheet(title="alice@secret.com")
+    ws_client["A1"] = "Balance"
+    ws_client["B1"] = 10
+    ws_client["B2"] = 20
+    ws_client["B3"] = 30
+    ws_client["A2"] = "Open detail"
+    ws_client["A2"].hyperlink = Hyperlink(
+        ref="A2",
+        location="'alice@secret.com'!A1",
+        display="See alice@secret.com",
+    )
+    wb_ref.save(str(src_ref))
+
+    counts_ref, note_ref = redact_file(src_ref, dst_ref, style="label")
+    assert counts_ref.get("email", 0) >= 2
+    assert "read-back" in note_ref
+    with zipfile.ZipFile(str(dst_ref)) as zf:
+        for info in zf.infolist():
+            if info.filename.lower().endswith((".xml", ".rels")):
+                raw = zf.read(info).decode("utf-8", errors="ignore")
+                assert "alice@secret.com" not in raw.lower(), f"leaked in {info.filename}"
+
+    out_wb = openpyxl.load_workbook(str(dst_ref))
+    out_summary, out_client = out_wb.worksheets[0], out_wb.worksheets[1]
+    new_tab = out_client.title
+    assert "alice@secret.com" not in new_tab.lower()
+    assert out_summary["A1"].value == f"='{new_tab}'!A1"
+    assert out_summary["A2"].value == f"=SUM('{new_tab}'!B1:B3)"
+    assert out_summary["A3"].value == "=1+2"
+    assert out_client["A2"].hyperlink.location == f"'{new_tab}'!A1"
+    assert "alice@secret.com" not in (out_client["A2"].hyperlink.display or "").lower()
+
+    # (c) Read-back verifier directly catches surviving <hyperlink location/display>.
+    src_surv = tmp_path / "hl_surv.xlsx"
+    wb_surv = openpyxl.Workbook()
+    ws_surv = wb_surv.active
+    ws_surv["A2"] = "Jump"
+    ws_surv["A2"].hyperlink = Hyperlink(
+        ref="A2", location="'carol@secret.com'!A1", display="carol@secret.com"
+    )
+    wb_surv.save(str(src_surv))
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_mod._check_xlsx_output(src_surv, {}, ["carol@secret.com"])
+    assert not src_surv.exists()
+
+
+def test_c6_b14_voice_loopback_alias_and_non_routable_fleet_proxy(tmp_path):
+    """#602-3 (C6-B14): voice._refuse_off_network normalizes loopback/default-port
+    aliases AND checks non-routable platform.fleet proxy nodes."""
+    from iron_jarvis.fleet.models import FleetNode
+    from iron_jarvis.fleet.registry import FleetRegistry
+    from iron_jarvis.fleet.upstreams import RouteTable, Upstream
+
+    # (a) Loopback alias (127.0.0.1 vs localhost, ::1 vs localhost) & default port (:80 vs implicit)
+    providers_alias = ProviderManager(
+        custom_base_url="http://localhost:4000/v1",
+        upstream_place=lambda _p, m: "cloud" if m == "whisper-1" else "local",
+    )
+    platform_alias = SimpleNamespace(
+        providers=providers_alias,
+        config=SimpleNamespace(custom_base_url="http://localhost:4000/v1"),
+    )
+    for alias_url in (
+        "http://127.0.0.1:4000/v1/audio/transcriptions",
+        "http://[::1]:4000/v1/audio/transcriptions",
+    ):
+        with pytest.raises(voice_routes.SpeechKeptHere):
+            voice_routes._refuse_off_network(
+                "voice", alias_url, platform=platform_alias, model="whisper-1"
+            )
+
+    providers_port80 = ProviderManager(
+        custom_base_url="http://localhost/v1",
+        upstream_place=lambda _p, m: "cloud" if m == "whisper-1" else "local",
+    )
+    platform_port80 = SimpleNamespace(
+        providers=providers_port80,
+        config=SimpleNamespace(custom_base_url="http://localhost/v1"),
+    )
+    with pytest.raises(voice_routes.SpeechKeptHere):
+        voice_routes._refuse_off_network(
+            "voice",
+            "http://127.0.0.1:80/v1/audio/transcriptions",
+            platform=platform_port80,
+            model="whisper-1",
+        )
+
+    # (b) Non-routable platform.fleet proxy node (not in providers._factories!)
+    cfg = Config(home=tmp_path / "home", project_root=tmp_path)
+    fleet = FleetRegistry(cfg, persist=lambda *_a, **_k: None)
+    fleet.add(
+        FleetNode(
+            id="hidden-proxy",
+            label="Non-routable Proxy",
+            base_url="http://localhost:4100/v1",
+            routable=False,
+        )
+    )
+    fleet.set_routes(
+        "hidden-proxy",
+        RouteTable(
+            entries=(
+                Upstream(alias="whisper-1", model="openai/whisper-1", place="cloud"),
+                Upstream(alias="faster-whisper", model="ollama/faster-whisper", place="local"),
+            )
+        ),
+    )
+    platform_fleet = SimpleNamespace(
+        providers=ProviderManager(),  # no fleet-hidden-proxy factory!
+        fleet=fleet,
+        config=cfg,
+    )
+    with pytest.raises(voice_routes.SpeechKeptHere):
+        voice_routes._refuse_off_network(
+            "voice",
+            "http://127.0.0.1:4100/v1/audio/transcriptions",
+            platform=platform_fleet,
+            model="whisper-1",
+        )
+    # Anti-vacuity: local model on the same non-routable proxy is allowed.
+    voice_routes._refuse_off_network(
+        "voice",
+        "http://127.0.0.1:4100/v1/audio/transcriptions",
+        platform=platform_fleet,
+        model="faster-whisper",
+    )
+
+
+def test_c6_b10_refresh_opencode_beats_inflight_warm_thread():
+    """#602-4 (C6-B10): refresh_opencode() while an earlier warm_opencode()
+    thread is inside _opencode_resolver() re-resolves instead of keeping the
+    stale result."""
+    entered1 = threading.Event()
+    release1 = threading.Event()
+    calls = {"n": 0}
+
+    def _racy_resolver() -> list[str]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            entered1.set()
+            assert release1.wait(timeout=3.0)
+            return ["old/model"]
+        return ["new/model"]
+
+    mgr = ProviderManager(opencode_allowed=_racy_resolver)
+    mgr.warm_opencode()
+    assert entered1.wait(timeout=3.0), "first warm thread never entered resolver"
+
+    # Trigger refresh while Thread 1 is still inside _opencode_resolver().
+    mgr.refresh_opencode()
+    release1.set()
+
+    deadline = time.monotonic() + 3.0
+    while mgr._opencode_warming and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert mgr._opencode_allowed() == ["new/model"]
+    assert mgr._opencode_cache == ["new/model"]
+    assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_c6_b3_goal_schedule_runs_iteration_inside_local_only_scope(
+    tmp_path, monkeypatch
+):
+    """#602-5 (C6-B3): goal schedules with payload.local_only=True or a
+    Local-only task.chat_thread_id execute goal_engine.run_iteration inside
+    local_only_scope(True), and GoalEngine._try_options propagates local_only."""
+    monkeypatch.setenv("IRONJARVIS_HOME", str(tmp_path / "home"))
+    platform = build_platform(str(tmp_path))
+    with session_scope(platform.engine) as db:
+        db.add(
+            ChatThreadRecord(
+                id="thr_lo_goal_scope",
+                title="Private Goal Chat",
+                messages_json="[]",
+                setup_json=json.dumps({"local_only": True}),
+            )
+        )
+        db.commit()
+
+    goal = await platform.goal_engine.create_goal(
+        name="Ordinary Goal",
+        contract_text="Check local scope propagation",
+        local_only=False,
+        budget={"max_tokens": 10000},
+    )
+
+    # GoalEngine._try_options itself honors active local_only_scope(True).
+    with egress.local_only_scope(True):
+        opts = platform.goal_engine._try_options(goal)
+    assert (opts.get("options") or {}).get("local_only") is True
+
+    observed_scopes: list[bool] = []
+
+    async def _spy_run_iteration(gid: str) -> dict[str, Any]:
+        observed_scopes.append(egress.current_scope().on)
+        return {"ok": True, "goal_id": gid, "iteration": 1, "satisfied": False}
+
+    platform.goal_engine.run_iteration = _spy_run_iteration  # type: ignore[method-assign]
+
+    # (a) payload.local_only=True on ordinary goal -> scope.on MUST be True
+    task_payload_lo = ScheduledTaskRecord(
+        id="sched_goal_lo_payload",
+        name="goal-lo-payload",
+        kind="goal",
+        cron="0 9 * * *",
+        payload_json=json.dumps({"goal_id": goal.id, "local_only": True}),
+    )
+    await platform.scheduler.run_callback(task_payload_lo)
+
+    # (b) Local-only chat_thread_id on ordinary goal -> scope.on MUST be True
+    task_chat_lo = ScheduledTaskRecord(
+        id="sched_goal_lo_chat",
+        name="goal-lo-chat",
+        kind="goal",
+        cron="0 9 * * *",
+        chat_thread_id="thr_lo_goal_scope",
+        payload_json=json.dumps({"goal_id": goal.id}),
+    )
+    await platform.scheduler.run_callback(task_chat_lo)
+
+    # (c) Anti-vacuity: ordinary goal schedule without local_only -> scope.on is False
+    task_normal = ScheduledTaskRecord(
+        id="sched_goal_normal",
+        name="goal-normal",
+        kind="goal",
+        cron="0 9 * * *",
+        payload_json=json.dumps({"goal_id": goal.id}),
+    )
+    await platform.scheduler.run_callback(task_normal)
+
+    assert observed_scopes == [True, True, False]

@@ -180,20 +180,34 @@ def _refuse_off_network(
     if platform is None:
         return
     providers = getattr(platform, "providers", None)
-    if providers is None:
-        return
+    fleet = getattr(platform, "fleet", None)
     config = getattr(platform, "config", None)
     routed_cloud = False
     try:
-        if label == "custom":
-            oracle = getattr(providers, "upstream_place", None)
-            place = oracle("custom", m) if callable(oracle) else None
-            if place == "cloud" or _egress.proxy_routes_to_cloud("custom", m, providers):
-                routed_cloud = True
-        if not routed_cloud:
-            by_url = getattr(providers, "upstream_place_for_url", None)
-            if callable(by_url) and by_url(url, m, config) == "cloud":
-                routed_cloud = True
+        if providers is not None:
+            if label == "custom":
+                oracle = getattr(providers, "upstream_place", None)
+                place = oracle("custom", m) if callable(oracle) else None
+                if place == "cloud" or _egress.proxy_routes_to_cloud("custom", m, providers):
+                    routed_cloud = True
+            if not routed_cloud:
+                by_url = getattr(providers, "upstream_place_for_url", None)
+                if callable(by_url) and by_url(url, m, config) == "cloud":
+                    routed_cloud = True
+        if not routed_cloud and fleet is not None:
+            want_hp = _egress.endpoint_host_port(url)
+            if want_hp is not None:
+                nodes_fn = getattr(fleet, "nodes", None)
+                routes_fn = getattr(fleet, "routes_for", None)
+                if callable(nodes_fn) and callable(routes_fn):
+                    for node in nodes_fn():
+                        ep_hp = _egress.endpoint_host_port(getattr(node, "base_url", ""))
+                        if ep_hp is None or ep_hp != want_hp:
+                            continue
+                        table = routes_fn(getattr(node, "id", ""))
+                        if table is not None and table.place(m) == "cloud":
+                            routed_cloud = True
+                            break
     except Exception:  # noqa: BLE001 — fail closed
         routed_cloud = True
     if routed_cloud:

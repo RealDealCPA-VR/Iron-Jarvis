@@ -233,6 +233,46 @@ def private_host(url: str) -> bool:
         return False
 
 
+def endpoint_host_port(url: str) -> tuple[str, int] | None:
+    """Normalized ``(host_class, effective_port)`` for matching two URLs that
+    refer to the same local/network endpoint (C6-B6, C6-B14).
+
+    Treats all loopback spellings (``localhost``, ``*.localhost``,
+    ``127.0.0.0/8``, ``::1``, and IPv4-mapped ``::ffff:127.0.0.0/8``) as one
+    loopback class, canonicalizes IP literals, and fills default ports
+    (``443`` for ``https``, ``80`` otherwise). Returns ``None`` when *url* is
+    blank or has no host; raises ``ValueError`` on a malformed port so
+    security callers can fail closed."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    if ":" in host:
+        host = host.split("%", 1)[0]
+    scheme = (parsed.scheme or "http").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if host == "localhost" or host.endswith(".localhost"):
+        norm_host = "__loopback__"
+    else:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            norm_host = host
+        else:
+            mapped = getattr(ip, "ipv4_mapped", None)
+            if mapped is not None:
+                ip = mapped
+            norm_host = "__loopback__" if ip.is_loopback else str(ip)
+    return (norm_host, port)
+
+
 def _innermost(adapter: Any) -> Any:
     inner = adapter
     for _ in range(4):

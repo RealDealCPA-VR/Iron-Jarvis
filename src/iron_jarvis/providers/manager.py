@@ -294,6 +294,8 @@ class ProviderManager:
         #: defaulting to "none") so a bare ProviderManager() never shells out.
         self._opencode_resolver: Callable[[], list[str]] = opencode_allowed or (lambda: [])
         self._opencode_cache: list[str] | None = None
+        self._opencode_refresh_gen: int = 0
+        self._opencode_cache_gen: int = 0
         self._opencode_warming: bool = False
         self._opencode_warm_gen: int = 0
         #: Serialises that resolution so a caller arriving while the boot
@@ -539,22 +541,39 @@ class ProviderManager:
         subprocesses. The fast path stays OUTSIDE the lock, so a warm cache
         still costs one attribute read on the routing hot path.
         """
+        target_gen = self._opencode_refresh_gen
         cached = self._opencode_cache
-        if cached is not None:
+        if cached is not None and self._opencode_cache_gen == target_gen:
             return cached
         with self._opencode_lock:
-            # Re-check: whoever held the lock has probably just filled it.
-            if self._opencode_cache is None:
+            resolved: list[str] = []
+            gen = self._opencode_refresh_gen
+            # Bounded retry in case refresh_opencode() bumped
+            # _opencode_refresh_gen while an earlier resolver call was running.
+            for _ in range(4):
+                gen = self._opencode_refresh_gen
+                if self._opencode_cache is not None and self._opencode_cache_gen == gen:
+                    return self._opencode_cache
                 try:
-                    self._opencode_cache = list(self._opencode_resolver())
+                    resolved = list(self._opencode_resolver())
                 except Exception:  # noqa: BLE001 — detection never breaks routing
-                    self._opencode_cache = []
-            return self._opencode_cache
+                    resolved = []
+                if self._opencode_refresh_gen == gen:
+                    self._opencode_cache = None
+                    self._opencode_cache_gen = gen
+                    self._opencode_cache = resolved
+                    return self._opencode_cache
+            if self._opencode_refresh_gen == gen:
+                self._opencode_cache = None
+                self._opencode_cache_gen = gen
+                self._opencode_cache = resolved
+            return resolved
 
     def refresh_opencode(self) -> None:
         """Drop the cached local-model list (settings changed / re-scan) and
         re-warm it in the background so ``available("opencode-cli")`` stays
-        non-blocking."""
+        non-blocking and never keeps a stale in-flight warm result."""
+        self._opencode_refresh_gen += 1
         self._opencode_cache = None
         for key in [k for k in self._cache if k[0] == "opencode-cli"]:
             self._cache.pop(key, None)
@@ -938,23 +957,20 @@ class ProviderManager:
         self, url: str, model: str, config: Any = None
     ) -> str | None:
         """Proxy upstream locality for any registered provider whose endpoint
-        shares ``(hostname, port)`` with *url* (C6-B14). Returns ``"cloud"``
-        if any matching provider's proxy routing table routes *model* to cloud
-        (failing closed on error), ``"local"`` if a matching provider is known
-        local, else ``None``. Never raises."""
-        from urllib.parse import urlsplit
-
+        matches *url* by normalized ``(loopback/host, effective_port)``
+        (C6-B14). Returns ``"cloud"`` if any matching provider's proxy routing
+        table routes *model* to cloud (failing closed on error), ``"local"``
+        if a matching provider is known local, else ``None``. Never raises."""
         from . import egress as _egress
 
         if self._upstream_place is None:
             return None
         try:
-            parsed = urlsplit(str(url or "").strip())
-            if not parsed.hostname:
-                return None
-            target_hp = (parsed.hostname.lower(), parsed.port)
+            target_hp = _egress.endpoint_host_port(url)
         except Exception:  # noqa: BLE001 — fail closed
             return "cloud"
+        if target_hp is None:
+            return None
         seen: set[str] = set()
         saw_local = False
         for pname in ("custom", "ollama", *self._factories):
@@ -965,8 +981,8 @@ class ProviderManager:
                 ep = _egress.endpoint_url(pname, self, config)
                 if not ep:
                     continue
-                ep_u = urlsplit(ep)
-                if not ep_u.hostname or (ep_u.hostname.lower(), ep_u.port) != target_hp:
+                ep_hp = _egress.endpoint_host_port(ep)
+                if ep_hp is None or ep_hp != target_hp:
                     continue
                 place = self.upstream_place(pname, model)
                 if place == "cloud":
@@ -1060,8 +1076,9 @@ class ProviderManager:
             # /health and routing never stall on `opencode models` (C6-B10).
             if not self._cli_binary_present("opencode"):
                 return False
+            target_gen = self._opencode_refresh_gen
             cached = self._opencode_cache
-            if cached is not None:
+            if cached is not None and self._opencode_cache_gen == target_gen:
                 return bool(cached)
             if self._opencode_warming:
                 return False
