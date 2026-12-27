@@ -1611,7 +1611,7 @@ class ModelRouter:
                 if (
                     lprov != "mock"
                     and self.manager.available(lprov)
-                    and (not _egress.current_scope().on or self._stays(lprov))
+                    and (not _egress.current_scope().on or self._stays(lprov, str(lmodel or "")))
                 ):
                     self._resolve_reason = "local-oracle"
                     return self.manager.get(lprov, lmodel), lprov, False
@@ -2914,7 +2914,7 @@ class ModelRouter:
             tm = decision.get("model") or None
             if (
                 tp and tp != "mock" and self.manager.available(tp)
-                and (allow is None or allow(tp))
+                and (allow is None or self._stays(tp, str(tm or "")))
             ):
                 return self.manager.get(tp, tm), tp, False, {
                     "tier": decision.get("tier", ""),

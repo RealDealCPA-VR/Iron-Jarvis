@@ -1179,12 +1179,17 @@ def set_thread_local_only(engine: Any, thread_id: Any, on: bool) -> "bool | None
             row = db.get(T, tid)
             if row is None:
                 return None
-            try:
-                setup = json.loads(row.setup_json or "{}")
-            except ValueError:
-                setup = {}
-            if not isinstance(setup, dict):
-                setup = {}
+            raw_setup = row.setup_json
+            if raw_setup is None or (isinstance(raw_setup, str) and not raw_setup.strip()):
+                setup: dict[str, Any] = {}
+            else:
+                try:
+                    parsed = json.loads(raw_setup)
+                except (TypeError, ValueError):
+                    return None
+                if not isinstance(parsed, dict):
+                    return None
+                setup = parsed
             holds = clean_holds(setup.get(HOLDS_KEY))
             if on is True or holds:
                 setup["local_only"] = True

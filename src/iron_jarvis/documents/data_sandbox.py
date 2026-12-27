@@ -568,6 +568,8 @@ _WRITE_EVENTS = {
     "os.chmod": (0,),
     "os.chown": (0,),
     "os.utime": (0,),
+    "os.setxattr": (0,),
+    "os.removexattr": (0,),
     "shutil.copyfile": (1,),
     "shutil.copymode": (1,),
     "shutil.copystat": (1,),
@@ -584,6 +586,8 @@ _READ_EVENTS = {
     "os.listdir": (0,),
     "os.scandir": (0,),
     "os.chdir": (0,),
+    "os.getxattr": (0,),
+    "os.listxattr": (0,),
 }
 
 _LINK_EVENTS = frozenset({
@@ -636,8 +640,8 @@ _UNAUDITED_NT = {
 }
 
 _UNAUDITED_POSIX = {
-    "os": ("stat", "lstat", "access", "readlink"),
-    "posix": ("stat", "lstat", "access", "readlink"),
+    "os": ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"),
+    "posix": ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"),
     "posixpath": (
         "exists", "lexists", "isdir", "isfile", "islink",
         "realpath", "abspath",
@@ -2173,7 +2177,7 @@ def _make_audit_hook(
             ev.startswith("winreg.")
             or ev.startswith("sqlite3.")
             or ev.startswith("ssl.")
-            or ev in ("_wmi.exec_query", "os.listvolumes", "os.listmounts")
+            or ev in ("_wmi.exec_query", "os.listvolumes", "os.listmounts", "os.listdrives")
         ):
             raise _PermissionError(f"Operation {ev} is disabled inside run_data_script")
         if ev == "import" and args:
@@ -2910,11 +2914,16 @@ def _wrap_fileio_and_os_open(*, wrap_os_open=True):
         pass
 
     # 2. Wrap os.open / posix.open / nt.open to refuse non-None dir_fd & coerce once;
-    #    disable os.fchdir / posix.fchdir unconditionally.
-    def _deny_fchdir(*_a, **_kw):
-        raise _PermissionError("os.fchdir is disabled inside run_data_script")
+    #    disable os.fchdir / os.mkfifo / os.mknod (and posix equivalents) unconditionally.
+    def _make_deny_os(op_name):
+        _msg = f"os.{op_name} is disabled inside run_data_script"
 
-    _deny_fchdir = _isolate_fn(_deny_fchdir)
+        def _deny(*_a, **_kw):
+            raise _PermissionError(_msg)
+
+        _iso = _isolate_fn(_deny)
+        _iso.__name__ = op_name
+        return _iso
 
     def _make_guarded_open(_real_open):
         def _guarded_open(path, flags, mode=0o777, **kw):
@@ -2944,11 +2953,12 @@ def _wrap_fileio_and_os_open(*, wrap_os_open=True):
                     setattr(mod, "open", _make_guarded_open(real_open))
                 except Exception:
                     pass
-        if hasattr(mod, "fchdir"):
-            try:
-                setattr(mod, "fchdir", _deny_fchdir)
-            except Exception:
-                pass
+        for blocked_op in ("fchdir", "mkfifo", "mknod"):
+            if hasattr(mod, blocked_op):
+                try:
+                    setattr(mod, blocked_op, _make_deny_os(blocked_op))
+                except Exception:
+                    pass
 
     # 3. Wrap pure-Python shutil path helpers so PathLike arguments (like INPUT_DIR / "x")
     #    are coerced ONCE to exact str/bytes before shutil calls sys.audit("shutil.*", ...).

@@ -1189,15 +1189,62 @@ def _aligned(domain: str, from_domain: str) -> bool:
 
 
 _RESULT_RE = re.compile(r"^\s*([a-z0-9-]+)\s*=\s*([a-z]+)", re.IGNORECASE)
-_PROP_RE = re.compile(r"([a-z0-9-]+\.[a-z0-9-]+)\s*=\s*([^\s;]+)", re.IGNORECASE)
+_PROP_RE = re.compile(
+    r'([a-z0-9-]+\.[a-z0-9-]+)\s*=\s*("(?:\\.|[^"\\])*"(?:[^\s;]*)?|[^\s;]+)',
+    re.IGNORECASE,
+)
+
+
+def _split_auth_results_parts(header: str) -> list[str]:
+    """Strip nested RFC 5322 ``(...)`` comments (outside quoted strings) and
+    split on ``;`` ONLY outside double-quoted strings, respecting backslash
+    escapes inside both comments and quotes."""
+    parts: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    comment_depth = 0
+    escape = False
+    for ch in header or "":
+        if comment_depth > 0:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == "(":
+                comment_depth += 1
+            elif ch == ")":
+                comment_depth -= 1
+                if comment_depth == 0:
+                    buf.append(" ")
+            continue
+        if in_quote:
+            buf.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == "(":
+            comment_depth = 1
+        elif ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ";":
+            parts.append("".join(buf))
+            buf.clear()
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
 
 
 def _auth_results(header: str) -> list[tuple[str, str, dict[str, str]]]:
     """``[(method, result, {property: value})]`` from one Authentication-Results
     header (RFC 8601; Microsoft's form without an authserv-id is read too)."""
-    text = re.sub(r"\([^()]*\)", " ", header or "")  # drop comments
     out: list[tuple[str, str, dict[str, str]]] = []
-    for part in text.split(";"):
+    for part in _split_auth_results_parts(header):
         m = _RESULT_RE.match(part)
         if not m:
             continue  # the authserv-id, or noise
@@ -1211,18 +1258,32 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
 
     Only the TOPMOST Authentication-Results header counts (the receiving
     provider adds it above anything the sender wrote). Proof is dkim=pass with
-    ``header.d`` / ``header.i`` aligned to the From domain, dmarc=pass (for that
-    From domain), or spf=pass with ``smtp.mailfrom`` aligned. Returns
+    ``header.d`` / ``header.i`` aligned to the From domain, dmarc=pass with
+    explicit aligned ``header.from`` (and no conflicting ``dmarc=fail``), or
+    spf=pass with ``smtp.mailfrom`` aligned. Messages with duplicate/multiple
+    ``From:`` headers or addresses are rejected fail-closed. Returns
     ``(proven, words)``; never raises.
     """
     try:
+        from email.utils import getaddresses, parseaddr
+
         from_domain = _domain_of(sender)
         if not from_domain:
             return False, "the message has no From address"
+        from_headers = em.get_all("From") or []
+        if from_headers:
+            parsed_from = getaddresses(from_headers)
+            if len(from_headers) != 1 or len(parsed_from) != 1:
+                return False, "the message has multiple From headers or addresses"
+            hdr_addr = (parsed_from[0][1] or "").strip().lower()
+            claimed_addr = (parseaddr(str(sender or ""))[1] or str(sender or "")).strip().lower()
+            if hdr_addr and claimed_addr and hdr_addr != claimed_addr:
+                return False, "the From header does not match the sender"
         headers = em.get_all("Authentication-Results") or []
         if not headers:
             return False, "the message carries no Authentication-Results"
         results = _auth_results(str(headers[0]))
+        has_dmarc_fail = any(m == "dmarc" and r == "fail" for m, r, _ in results)
         for method, result, props in results:
             if result != "pass":
                 continue
@@ -1232,7 +1293,7 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
                     return True, "dkim"
             elif method == "dmarc":
                 said = _domain_of(props.get("header.from", ""))
-                if not said or said == from_domain:
+                if said and said == from_domain and not has_dmarc_fail:
                     return True, "dmarc"
             elif method == "spf":
                 if _aligned(_domain_of(props.get("smtp.mailfrom", "")), from_domain):
@@ -1425,7 +1486,7 @@ class EmailChannel(Channel):
         conn = None
         try:
             import email
-            from email.utils import parseaddr
+            from email.utils import getaddresses, parseaddr
 
             # Parse the port INSIDE the guard so a non-numeric `imap_port` config
             # value degrades to no-messages (like any other error) instead of
@@ -1468,17 +1529,43 @@ class EmailChannel(Channel):
                 if not raw:
                     continue
                 em = email.message_from_bytes(raw)
-                sender = parseaddr(em.get("From", ""))[1]
+                from_headers = em.get_all("From") or []
+                parsed_from = getaddresses(from_headers)
                 subject = _decode_mime_header(em.get("Subject", ""))
                 body = _email_body(em)
-                # v1.499.3: the From header alone is the sender's CLAIM; the
-                # receiving provider's proof decides whether it is the sender.
-                verified, how = sender_proof(em, sender)
+                # RFC 5322 requires a single unambiguous From header and
+                # single sender address: reject duplicate/multi-address From
+                # headers fail-closed before allowlist matching.
+                if (
+                    len(from_headers) != 1
+                    or len(parsed_from) != 1
+                    or not (parsed_from[0][1] or "").strip()
+                ):
+                    sender = (
+                        (parsed_from[0][1] if parsed_from else parseaddr(em.get("From", ""))[1])
+                        or ""
+                    ).strip()
+                    if len(from_headers) > 1 or len(parsed_from) > 1:
+                        verified, how = False, "the message has multiple From headers or addresses"
+                    else:
+                        verified, how = False, "the message has no From address"
+                else:
+                    sender = parsed_from[0][1].strip()
+                    # v1.499.3: the From header alone is the sender's CLAIM; the
+                    # receiving provider's proof decides whether it is the sender.
+                    verified, how = sender_proof(em, sender)
                 if not verified:
                     _log_unproven_once(sender, how)
                     sender_low = str(sender or "").strip().lower()
+                    claimed_lows = {
+                        str(addr or "").strip().lower()
+                        for _name, addr in parsed_from
+                        if str(addr or "").strip()
+                    }
+                    if sender_low:
+                        claimed_lows.add(sender_low)
                     allow_low = {str(a).strip().lower() for a in self.allowed_senders()}
-                    if sender_low and sender_low in allow_low:
+                    if claimed_lows & allow_low:
                         from datetime import datetime, timezone
 
                         self.last_unverified_at = datetime.now(timezone.utc).isoformat()

@@ -45,6 +45,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
+import weakref
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -362,6 +364,9 @@ class AnthropicFleetAdapter(LLMAdapter):
         self.max_tokens = max_tokens
         self._credential = credential
         self._http = http
+        self._http_lock = threading.Lock()
+        self._loop_clients: dict[int, tuple[Any, Any]] = {}
+        self._sync_http: Any = None
         self._caps = caps
         self._base = messages_base(node.base_url)
         self._complete_timeout_s: float | None = (
@@ -395,9 +400,29 @@ class AnthropicFleetAdapter(LLMAdapter):
 
     # -- transport ------------------------------------------------------------
     def _client(self) -> Any:
-        if self._http is None:
-            self._http = _new_client()
-        return self._http
+        """Return an ``httpx.AsyncClient`` scoped to the running event loop
+        (matching ``LLMAdapter._loop_http_client``), while preserving injected
+        ``self._http`` doubles and module-level ``_new_client`` monkeypatches."""
+        if self._http is not None:
+            return self._http
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            with self._http_lock:
+                if self._sync_http is None or getattr(self._sync_http, "is_closed", False):
+                    self._sync_http = _new_client()
+                return self._sync_http
+        with self._http_lock:
+            for lid, (ref, _c) in list(self._loop_clients.items()):
+                held = ref()
+                if held is None or held.is_closed():
+                    del self._loop_clients[lid]
+            hit = self._loop_clients.get(id(loop))
+            if hit is not None and hit[0]() is loop and not getattr(hit[1], "is_closed", False):
+                return hit[1]
+            client = _new_client()
+            self._loop_clients[id(loop)] = (weakref.ref(loop), client)
+            return client
 
     def _effective_complete_timeout_s(self) -> float | None:
         """Resolved non-streaming read timeout for non-peer local Anthropic

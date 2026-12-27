@@ -496,10 +496,21 @@ class Scheduler:
                 rec.kind = kind
             if payload is not None:
                 payload = dict(payload)
-                try:
-                    was = json.loads(rec.payload_json or "{}")
-                except (TypeError, ValueError):
-                    was = {}
+                raw_payload = rec.payload_json
+                if raw_payload is None or (isinstance(raw_payload, str) and not raw_payload.strip()):
+                    was: dict[str, Any] = {}
+                else:
+                    try:
+                        parsed_was = json.loads(raw_payload)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(
+                            f"scheduled task {name!r} has corrupt payload_json; refusing to overwrite"
+                        ) from exc
+                    if not isinstance(parsed_was, dict):
+                        raise ValueError(
+                            f"scheduled task {name!r} has non-object payload_json; refusing to overwrite"
+                        )
+                    was = parsed_was
                 if isinstance(was, dict) and was.get("local_only") is True:
                     # Next leaps 19-b: Local only is only ever turned ON. Every
                     # edit lands here (PATCH, chat's schedule_update, an
