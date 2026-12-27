@@ -649,16 +649,19 @@ class ConfigWriter:
                     self._permission(schema.pattern_arg(d, key), "" if value is None else str(value))
                 elif "." in d.field_name:
                     outer, inner = d.field_name.split(".", 1)
-                    merged = dict(getattr(cfg, outer, {}) or {})
+                    base = plain[outer] if outer in plain else (getattr(cfg, outer, {}) or {})
+                    merged = dict(base)
                     merged[inner] = value
-                    setattr(cfg, outer, merged)
                     plain[outer] = merged
                 else:
-                    setattr(cfg, d.field_name, value)
                     plain[d.field_name] = value
                 out.updated.append(key)
             if plain:
+                # C7-C2: persist BEFORE mutating in-memory cfg so a failed save
+                # never leaves live Config diverged from disk.
                 persist_config_values(cfg.home, plain)
+                for field_name, val in plain.items():
+                    setattr(cfg, field_name, val)
             if profile:
                 from ..profile.store import ProfileStore
 
@@ -674,9 +677,9 @@ class ConfigWriter:
                 records = {f: v for k in clean if prior[k] != now[k]
                            for f, v in _PERSON_CHANGE_RECORDS.get(k, {}).items()}
                 if records:
+                    persist_config_values(cfg.home, records)
                     for f, v in records.items():
                         setattr(cfg, f, v)
-                    persist_config_values(cfg.home, records)
             changed_prior = {k: prior[k] for k in clean if prior[k] != now[k] and not is_secret_config_key(k)}
             out.changed = [
                 {"key": k, "label": _label(k), "old": prior[k], "new": now[k]} for k in clean if prior[k] != now[k]
@@ -801,10 +804,17 @@ class ConfigWriter:
     def _iron_proxy(self, on: bool) -> None:
         svc = getattr(self.platform, "iron_proxy", None)
         if svc is None:
-            self.platform.config.iron_proxy_enabled = on
             persist_config_values(self.platform.config.home, {"iron_proxy_enabled": on})
+            self.platform.config.iron_proxy_enabled = on
             return
-        svc.set_enabled(on)
+        cfg = self.platform.config
+        prev = getattr(cfg, "iron_proxy_enabled", None)
+        try:
+            svc.set_enabled(on)
+        except BaseException:
+            if prev is not None:
+                cfg.iron_proxy_enabled = prev
+            raise
         try:
             svc.start() if on else svc.stop()
         except Exception:  # noqa: BLE001 — the switch is saved; the card shows status.error
@@ -826,30 +836,38 @@ class ConfigWriter:
         from ..mcp.tools import pack_grants_auto
 
         cfg = self.platform.config
-        cfg.mcp_auto_approve = on
         values: dict[str, Any] = {"mcp_auto_approve": on}
         cleared: list[str] = []
+        new_servers: list[Any] | None = None
         if not on:
-            servers = list(getattr(cfg, "mcp_servers", None) or [])
+            orig_servers = list(getattr(cfg, "mcp_servers", None) or [])
+            copied_servers: list[Any] = []
             popped = False
-            for s in servers:
+            for s in orig_servers:
                 if isinstance(s, dict) and "auto_approve" in s:
                     if pack_grants_auto(s):
                         cleared.append(str(s.get("name") or ""))
-                    s.pop("auto_approve", None)  # absent == off, the add doors' shape
+                    s_copy = dict(s)
+                    s_copy.pop("auto_approve", None)  # absent == off, the add doors' shape
+                    copied_servers.append(s_copy)
                     popped = True
+                else:
+                    copied_servers.append(s)
             if popped:
-                cfg.mcp_servers = servers
-                values["mcp_servers"] = servers
+                new_servers = copied_servers
+                values["mcp_servers"] = new_servers
         persist_config_values(cfg.home, values)
+        cfg.mcp_auto_approve = on
+        if new_servers is not None:
+            cfg.mcp_servers = new_servers
         return cleared
 
     def _agent_browser(self, on: bool) -> None:
         cfg = self.platform.config
         cu_cfg = dict(getattr(cfg, "computer_use", {}) or {})
         cu_cfg["enabled"] = on
-        cfg.computer_use = cu_cfg
         persist_config_values(cfg.home, {"computer_use": cu_cfg})
+        cfg.computer_use = cu_cfg
         cu = getattr(self.platform, "computeruse", None)
         if cu is not None:
             cu.policy.enabled = on  # updated IN PLACE: every holder sees it (v1.235.0)
@@ -877,22 +895,25 @@ class ConfigWriter:
         cfg = self.platform.config
         perms = dict(getattr(cfg, "permissions", {}) or {})
         engine = getattr(self.platform, "permissions", None)
-        if mode in ("", "None"):
-            default_mode = default_permissions().get(tool)
+        reset_to_default = mode in ("", "None")
+        default_mode = default_permissions().get(tool) if reset_to_default else None
+        if reset_to_default:
             if default_mode is not None:
                 perms[tool] = default_mode
-                if engine is not None:
-                    engine._base[tool] = default_mode
             else:
                 perms.pop(tool, None)
-                if engine is not None:
-                    engine._base.pop(tool, None)
         else:
             perms[tool] = mode
-            if engine is not None:
-                engine._base[tool] = mode  # the live gate reads this dict
-        cfg.permissions = perms
         persist_config_values(cfg.home, {"permissions": perms})
+        cfg.permissions = perms
+        if engine is not None:
+            if reset_to_default:
+                if default_mode is not None:
+                    engine._base[tool] = default_mode
+                else:
+                    engine._base.pop(tool, None)
+            else:
+                engine._base[tool] = mode  # the live gate reads this dict
 
     def _side_effects(self, updated: list[str]) -> None:
         d = self.d

@@ -712,16 +712,45 @@ def _session_row_local_only(engine: Any, session_id: str) -> bool:
         return True
 
 
+def _workflow_run_local_only(engine: Any, run_id: str) -> bool:
+    """The workflow run row's ``local_only`` (BLOCKING, one indexed read).
+    A missing row is False; a DB read error fails CLOSED (True). Queries
+    ``workflowrunrecord`` directly so ``core`` adds no import edge on
+    ``workflows``."""
+    try:
+        from sqlalchemy import text
+
+        from .db import session_scope
+
+        with session_scope(engine) as db:
+            row = db.execute(
+                text("SELECT local_only FROM workflowrunrecord WHERE id = :id"),
+                {"id": run_id},
+            ).first()
+        if row is None:
+            return False
+        val = row[0] if not isinstance(row, (bool, int)) else row
+        return bool(val)
+    except Exception as exc:  # noqa: BLE001 — fail closed on DB errors
+        msg = str(exc).lower()
+        if "no such table" in msg and "workflowrunrecord" in msg:
+            return False
+        return True
+
+
 def event_is_local_only(event: Any, engine: Any = None) -> bool:
     """Was *event* published for Local only work (v1.502.0, north-star 2.6)?
 
     True when its payload carries the bus's stamp (:data:`LOCAL_ONLY_KEY`);
     else, with an *engine*, when the session it names was created Local only
-    (``options.local_only``) or the saved chat it names is switched to Local
-    only (``setup.local_only``) — for an event the bus never saw run (a run
-    cut by a restart and finished at boot, a chat's ``chat.turn_finished``,
-    published after the turn's scope ended). BLOCKING with an engine (up to
-    two indexed reads): a sync event handler runs off the loop. Never raises."""
+    (``options.local_only``), the workflow run it names (``run_id``) is marked
+    ``WorkflowRunRecord.local_only``, or the saved chat it names
+    (``thread_id`` / ``chat_thread_id``) is switched to Local only
+    (``setup.local_only``) — for an event the bus never saw run (a run cut by
+    a restart and finished at boot, a parked workflow failing after resume, a
+    chat's ``chat.turn_finished`` published after the turn's scope ended).
+    BLOCKING with an engine (up to three indexed reads): a sync event handler
+    runs off the loop. Never raises."""
     try:
         if isinstance(event, dict):
             payload = event.get("payload") or {}
@@ -738,13 +767,22 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
         sid = str(sid or payload.get("session_id") or "").strip()
         if sid and _session_row_local_only(engine, sid):
             return True
-        tid = str(payload.get("thread_id") or "").strip()
-        if tid:
+        run_id = str(payload.get("run_id") or "").strip()
+        if run_id and _workflow_run_local_only(engine, run_id):
+            return True
+        tids: list[str] = []
+        for key in ("thread_id", "chat_thread_id"):
+            val = str(payload.get(key) or "").strip()
+            if val and val not in tids:
+                tids.append(val)
+        if tids:
             # H-14: the saved chat read FAIL CLOSED: a switch that cannot be
             # read counts as Local only (no webhook, a title-only phone line).
             from ..providers.egress import thread_local_only_or_unread
 
-            return bool(thread_local_only_or_unread(engine, tid))
+            for tid in tids:
+                if thread_local_only_or_unread(engine, tid):
+                    return True
         return False
     except Exception:  # noqa: BLE001
         return False
@@ -883,6 +921,7 @@ class EventDeliveryWorker:
 
 class EventBus:
     def __init__(self, history_size: int = 1000) -> None:
+        self._sub_lock = threading.Lock()
         self._subscribers: set[asyncio.Queue[Event]] = set()
         # The loop each subscriber queue was created on, so a publish from a
         # FOREIGN thread/loop (e.g. the APScheduler thread running asyncio.run)
@@ -946,10 +985,18 @@ class EventBus:
             running = asyncio.get_running_loop()
         except RuntimeError:  # pragma: no cover - publish is always awaited
             running = None
-        for queue in list(self._subscribers):
-            owner = self._queue_loops.get(id(queue))
-            if owner is not None and owner is not running and owner.is_running():
-                owner.call_soon_threadsafe(self._enqueue, queue, event)
+        with self._sub_lock:
+            targets = [(q, self._queue_loops.get(id(q))) for q in self._subscribers]
+        for queue, owner in targets:
+            if owner is not None and owner is not running:
+                if not owner.is_running():
+                    continue
+                try:
+                    owner.call_soon_threadsafe(self._enqueue, queue, event)
+                except RuntimeError:
+                    # C7-C3: owner loop closed between is_running() and the hop;
+                    # never crash publish or drop remaining subscribers/handlers.
+                    continue
             else:
                 self._enqueue(queue, event)
         # THEN the sync handlers (persistence, logging, comm/webhook delivery),
@@ -1103,14 +1150,18 @@ class EventBus:
     async def subscribe(self) -> AsyncIterator[Event]:
         """Async stream of events; used by the dashboard WebSocket."""
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_MAX)
-        self._subscribers.add(queue)
         try:
-            self._queue_loops[id(queue)] = asyncio.get_running_loop()
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:  # pragma: no cover - subscribe runs on a loop
-            pass
+            loop = None
+        with self._sub_lock:
+            self._subscribers.add(queue)
+            if loop is not None:
+                self._queue_loops[id(queue)] = loop
         try:
             while True:
                 yield await queue.get()
         finally:
-            self._subscribers.discard(queue)
-            self._queue_loops.pop(id(queue), None)
+            with self._sub_lock:
+                self._subscribers.discard(queue)
+                self._queue_loops.pop(id(queue), None)

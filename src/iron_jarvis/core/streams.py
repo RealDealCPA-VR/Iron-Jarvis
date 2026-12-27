@@ -21,6 +21,7 @@ slow consumer), so token production is never back-pressured by a lagging client.
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 #: Bound each subscriber queue so a slow/stuck SSE consumer cannot grow memory
@@ -48,6 +49,7 @@ class StreamHub:
     """Fan-out of ephemeral per-session frames to zero-or-more SSE subscribers."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._subs: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         # v1.226.0: the loop each subscriber queue belongs to (EventBus keeps the
         # same map). A scheduled task session runs under asyncio.run on the
@@ -73,41 +75,49 @@ class StreamHub:
         parent = str(parent_session_id or "")
         if not child or not parent or child == parent:
             return parent
-        root = self._mirror.get(parent, (parent, {}))[0]
-        if root == child:
-            return parent
-        self._mirror[child] = (root, {"session_id": child, **dict(member or {})})
-        return root
+        with self._lock:
+            root = self._mirror.get(parent, (parent, {}))[0]
+            if root == child:
+                return parent
+            self._mirror[child] = (root, {"session_id": child, **dict(member or {})})
+            return root
 
     def unlink(self, child_session_id: str) -> None:
-        self._mirror.pop(str(child_session_id or ""), None)
+        with self._lock:
+            self._mirror.pop(str(child_session_id or ""), None)
 
     def root_of(self, session_id: str) -> str:
         """The team root a session mirrors to, or the id itself."""
-        return self._mirror.get(session_id, (session_id, {}))[0]
+        with self._lock:
+            return self._mirror.get(session_id, (session_id, {}))[0]
 
     def subscribe(self, session_id: str) -> "asyncio.Queue[dict[str, Any]]":
         """Register a subscriber for ``session_id``; the SSE endpoint drains the
         returned queue. Always pair with :meth:`unsubscribe` in a ``finally``."""
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_MAX)
-        self._subs.setdefault(session_id, set()).add(q)
         try:
-            self._queue_loops[id(q)] = asyncio.get_running_loop()
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:  # subscribed off-loop (tests): deliver inline
-            pass
+            loop = None
+        with self._lock:
+            self._subs.setdefault(session_id, set()).add(q)
+            if loop is not None:
+                self._queue_loops[id(q)] = loop
         return q
 
     def unsubscribe(self, session_id: str, q: "asyncio.Queue[dict[str, Any]]") -> None:
-        self._queue_loops.pop(id(q), None)
-        subs = self._subs.get(session_id)
-        if not subs:
-            return
-        subs.discard(q)
-        if not subs:
-            self._subs.pop(session_id, None)
+        with self._lock:
+            self._queue_loops.pop(id(q), None)
+            subs = self._subs.get(session_id)
+            if not subs:
+                return
+            subs.discard(q)
+            if not subs:
+                self._subs.pop(session_id, None)
 
     def has_subscribers(self, session_id: str) -> bool:
-        return bool(self._subs.get(session_id))
+        with self._lock:
+            return bool(self._subs.get(session_id))
 
     def publish(self, session_id: str, frame: dict[str, Any]) -> None:
         """SYNC, non-blocking. Deliver ``frame`` to every subscriber of
@@ -117,37 +127,48 @@ class StreamHub:
         ``{"event": "member", "data": {"member": {...}, "event", "data"}}``
         (v1.307.0) — never under the child's own event name."""
         self._deliver(session_id, frame)
-        mirror = self._mirror.get(session_id)
-        if mirror is not None:
+        with self._lock:
+            mirror = self._mirror.get(session_id)
+            should_mirror = bool(mirror is not None and mirror[0] != session_id and self._subs.get(mirror[0]))
+        if should_mirror and mirror is not None:
             root, member = mirror
-            if root != session_id and self._subs.get(root):
-                self._deliver(
-                    root,
-                    {
-                        "event": "member",
-                        "data": {
-                            "member": member,
-                            "event": frame.get("event"),
-                            "data": frame.get("data"),
-                        },
+            self._deliver(
+                root,
+                {
+                    "event": "member",
+                    "data": {
+                        "member": member,
+                        "event": frame.get("event"),
+                        "data": frame.get("data"),
                     },
-                )
+                },
+            )
 
     def _deliver(self, session_id: str, frame: dict[str, Any]) -> None:
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        for q in list(self._subs.get(session_id, ())):
-            owner = self._queue_loops.get(id(q))
-            if owner is not None and owner is not running and owner.is_running():
+        with self._lock:
+            subs = self._subs.get(session_id)
+            if not subs:
+                return
+            targets = [(q, self._queue_loops.get(id(q))) for q in subs]
+        for q, owner in targets:
+            if owner is not None and owner is not running:
+                if not owner.is_running():
+                    # C7-C3: stopped/closed foreign loop — skip rather than
+                    # mutating a foreign loop's asyncio.Queue cross-thread.
+                    continue
                 # v1.226.0: hop to the queue's own loop (the EventBus pattern).
-                # The owner may close between is_running() and the call —
-                # publish never raises, so fall back to the inline put.
                 try:
                     owner.call_soon_threadsafe(_enqueue_drop_oldest, q, frame)
                 except RuntimeError:
-                    _enqueue_drop_oldest(q, frame)
+                    # Only fall back inline when called off-loop (preserves the
+                    # synchronous D2 closed-loop fallback); never mutate a
+                    # foreign running loop's queue cross-thread.
+                    if running is None:
+                        _enqueue_drop_oldest(q, frame)
             else:
                 _enqueue_drop_oldest(q, frame)
 

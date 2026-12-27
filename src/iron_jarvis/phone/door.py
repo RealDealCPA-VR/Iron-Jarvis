@@ -762,10 +762,17 @@ class PhoneDoor:
         # 11-c: a request Tailscale's ``serve`` handed in from the secure
         # address is https for the Origin check and the cookie.
         secure = self._via_secure(scope, headers)
+        if kind == "websocket":
+            # C7-C10: route every WebSocket scope through `_socket()` before
+            # HTTP-only routes like `/pair` so WS `/pair` closes cleanly with
+            # `websocket.close(1008)` instead of emitting `http.response.*`.
+            cookie = _cookie_value(headers)
+            await self._socket(scope, receive, send, headers, cookie, path, secure)
+            return
         if path == "/pair":
             await self._pair(scope, receive, send, headers, method, secure)
             return
-        if kind == "http" and method in ("GET", "HEAD") and path in A.HOME_SCREEN_FILES:
+        if method in ("GET", "HEAD") and path in A.HOME_SCREEN_FILES:
             # 11-c: the icon and the app's name, for "Add to Home Screen":
             # served without the cookie (a phone asks for them without it),
             # and nothing else is (``allowed.HOME_SCREEN_FILES``).
@@ -773,9 +780,6 @@ class PhoneDoor:
             return
         cookie = _cookie_value(headers)
         address = _caller_address(scope, headers, secure)
-        if kind == "websocket":
-            await self._socket(scope, receive, send, headers, cookie, path, secure)
-            return
         seen, renew = await asyncio.to_thread(lambda: _check_and_touch(self.store(), cookie, address))
         phone_id, why = seen.id, seen.why
         if not phone_id:

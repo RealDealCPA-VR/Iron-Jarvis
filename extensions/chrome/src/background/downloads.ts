@@ -194,6 +194,22 @@ function awaitStart(since: number, timeoutMs: number): Promise<boolean> {
   });
 }
 
+/** C7-C9: serialize every read-modify-write on `ORIGIN_KEY` so concurrent downloads
+ *  never clobber one another, and track in-flight `activeTabId()` lookups + terminal
+ *  downloads so fast blob/data exports keep `tab_id` and leak zero stale keys. */
+let originQueue: Promise<void> = Promise.resolve();
+const pendingOrigins = new Map<number, Promise<number | null>>();
+const settledDownloads = new Set<number>();
+
+function serializeOriginOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = originQueue.then(fn, fn);
+  originQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * Remember which tab a download came from, across a service-worker eviction.
  *
@@ -205,56 +221,93 @@ async function rememberOrigin(downloadId: number, tabId: number | null): Promise
   if (tabId === null) {
     return;
   }
-  try {
-    const stored = await chrome.storage.session.get(ORIGIN_KEY);
-    const raw = stored[ORIGIN_KEY];
-    const origins: Record<string, number> =
-      raw && typeof raw === "object" ? { ...(raw as Record<string, number>) } : {};
-    origins[String(downloadId)] = tabId;
-    const keys = Object.keys(origins);
-    // Oldest first: download ids increase monotonically within a profile, so a
-    // numeric sort is a real age order and not an insertion-order guess.
-    keys.sort((a, b) => Number(a) - Number(b));
-    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_TRACKED))) {
-      delete origins[key];
+  await serializeOriginOp(async () => {
+    if (settledDownloads.has(downloadId)) {
+      return;
     }
-    await chrome.storage.session.set({ [ORIGIN_KEY]: origins });
-  } catch {
-    // Storage is unavailable or full. The download still completes and is still
-    // reported; it simply arrives without `tab_id`, which the payload allows.
-    // Failing the report over a lost attribution would lose the file's path.
-  }
+    try {
+      const stored = await chrome.storage.session.get(ORIGIN_KEY);
+      if (settledDownloads.has(downloadId)) {
+        return;
+      }
+      const raw = stored[ORIGIN_KEY];
+      const origins: Record<string, number> =
+        raw && typeof raw === "object" ? { ...(raw as Record<string, number>) } : {};
+      origins[String(downloadId)] = tabId;
+      const keys = Object.keys(origins);
+      // Oldest first: download ids increase monotonically within a profile, so a
+      // numeric sort is a real age order and not an insertion-order guess.
+      keys.sort((a, b) => Number(a) - Number(b));
+      for (const key of keys.slice(0, Math.max(0, keys.length - MAX_TRACKED))) {
+        delete origins[key];
+      }
+      await chrome.storage.session.set({ [ORIGIN_KEY]: origins });
+    } catch {
+      // Storage is unavailable or full. The download still completes and is still
+      // reported; it simply arrives without `tab_id`, which the payload allows.
+      // Failing the report over a lost attribution would lose the file's path.
+    }
+  });
 }
 
-/** The tab a download came from, or `null` when it cannot be determined. */
-async function originOf(downloadId: number): Promise<number | null> {
-  try {
-    const stored = await chrome.storage.session.get(ORIGIN_KEY);
-    const raw = stored[ORIGIN_KEY];
-    if (!raw || typeof raw !== "object") {
+/** Resolve the origin tab (awaiting any in-flight `onCreated` lookup) and remove
+ *  its session-storage entry atomically on the serialized queue. */
+async function resolveAndForgetOrigin(downloadId: number): Promise<number | null> {
+  const pending = pendingOrigins.get(downloadId);
+  let tabId: number | null = null;
+  if (pending) {
+    settledDownloads.add(downloadId);
+    try {
+      tabId = await pending;
+    } catch {
+      tabId = null;
+    }
+  }
+  const fromStorage = await serializeOriginOp(async () => {
+    try {
+      const stored = await chrome.storage.session.get(ORIGIN_KEY);
+      const raw = stored[ORIGIN_KEY];
+      if (!raw || typeof raw !== "object") {
+        return null;
+      }
+      const origins = { ...(raw as Record<string, number>) };
+      const key = String(downloadId);
+      const value = (origins as Record<string, unknown>)[key];
+      const found = typeof value === "number" ? value : null;
+      if (key in origins) {
+        delete origins[key];
+        await chrome.storage.session.set({ [ORIGIN_KEY]: origins });
+      }
+      return found;
+    } catch {
       return null;
     }
-    const value = (raw as Record<string, unknown>)[String(downloadId)];
-    return typeof value === "number" ? value : null;
-  } catch {
-    return null;
-  }
+  });
+  return tabId ?? fromStorage;
 }
 
 /** Forget one remembered origin — the download finished, or it never will. */
 async function forgetOrigin(downloadId: number): Promise<void> {
-  try {
-    const stored = await chrome.storage.session.get(ORIGIN_KEY);
-    const raw = stored[ORIGIN_KEY];
-    if (!raw || typeof raw !== "object") {
-      return;
-    }
-    const origins = { ...(raw as Record<string, number>) };
-    delete origins[String(downloadId)];
-    await chrome.storage.session.set({ [ORIGIN_KEY]: origins });
-  } catch {
-    // Nothing to do: a stale entry is bounded by MAX_TRACKED and costs a number.
+  if (pendingOrigins.has(downloadId)) {
+    settledDownloads.add(downloadId);
   }
+  await serializeOriginOp(async () => {
+    try {
+      const stored = await chrome.storage.session.get(ORIGIN_KEY);
+      const raw = stored[ORIGIN_KEY];
+      if (!raw || typeof raw !== "object") {
+        return;
+      }
+      const origins = { ...(raw as Record<string, number>) };
+      if (!(String(downloadId) in origins)) {
+        return;
+      }
+      delete origins[String(downloadId)];
+      await chrome.storage.session.set({ [ORIGIN_KEY]: origins });
+    } catch {
+      // Nothing to do: a stale entry is bounded by MAX_TRACKED and costs a number.
+    }
+  });
 }
 
 /** The tab the user is looking at right now, or `null` if there isn't one. */
@@ -429,11 +482,22 @@ export function watchDownloads(emit: EmitEvent): void {
     // SYNCHRONOUS, before the await below: a click waiting on the start bound has
     // to hear about its own download without waiting for a storage round trip.
     noteCreation();
+    const id = item.id;
+    settledDownloads.delete(id);
+    // The origin tab is captured HERE, at creation, because it is the only
+    // moment Chromium's model can answer the question at all — a DownloadItem
+    // carries no tab. By completion the user has usually moved on.
+    const lookup = activeTabId().catch(() => null);
+    pendingOrigins.set(id, lookup);
     void (async () => {
-      // The origin tab is captured HERE, at creation, because it is the only
-      // moment Chromium's model can answer the question at all — a DownloadItem
-      // carries no tab. By completion the user has usually moved on.
-      await rememberOrigin(item.id, await activeTabId());
+      try {
+        await rememberOrigin(id, await lookup);
+      } finally {
+        if (pendingOrigins.get(id) === lookup) {
+          pendingOrigins.delete(id);
+        }
+        settledDownloads.delete(id);
+      }
     })();
   });
 
@@ -465,8 +529,7 @@ export function watchDownloads(emit: EmitEvent): void {
         await forgetOrigin(delta.id);
         return;
       }
-      const tabId = await originOf(delta.id);
-      await forgetOrigin(delta.id);
+      const tabId = await resolveAndForgetOrigin(delta.id);
       const payload = downloadPayload(item, tabId);
       publishLocally(payload);
       emit(EVENT_DOWNLOAD_COMPLETED, payload as unknown as Record<string, unknown>);

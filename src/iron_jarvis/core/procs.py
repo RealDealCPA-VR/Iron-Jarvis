@@ -1026,8 +1026,14 @@ def spawn(
     if low_integrity:
         return _spawn_fenced(argv, bg=bg, no_window=no_window, keep_windows=keep_windows, popen_kw=popen_kw)
     if not windows:
-        popen_kw.setdefault("start_new_session", True)
-        return subprocess.Popen(argv, **popen_kw)  # noqa: S603 — callers own argv
+        own_session = bool(popen_kw.setdefault("start_new_session", True))
+        proc = subprocess.Popen(argv, **popen_kw)  # noqa: S603 — callers own argv
+        if own_session:
+            pid = getattr(proc, "pid", None)
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                with contextlib.suppress(AttributeError, TypeError):
+                    proc._ij_pgid = pid  # type: ignore[attr-defined]
+        return proc
     flags = int(popen_kw.pop("creationflags", 0) or 0) | priority_flags(bg)
     if no_window:
         flags |= CREATE_NO_WINDOW
@@ -1280,7 +1286,20 @@ def _plain_tree_kill(proc: Any) -> None:
                 creationflags=CREATE_NO_WINDOW,
             )
         else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            pgid = getattr(proc, "_ij_pgid", None)
+            if isinstance(pgid, bool) or not isinstance(pgid, int):
+                pgid = None
+            if pgid == 0:
+                pass  # C7-C1: process group already confirmed empty (ESRCH)
+            else:
+                if pgid is None:
+                    pgid = os.getpgid(proc.pid)
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    if isinstance(getattr(proc, "_ij_pgid", None), int):
+                        with contextlib.suppress(AttributeError, TypeError):
+                            proc._ij_pgid = 0  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — fall through to the plain kill
         pass
     try:
