@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
@@ -341,18 +342,53 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=status_code, detail=detail)
 
         fh, leaf_name, suffix, _size_bytes = opened_info
+        # C3-C3: coordinate off-loop reads and event-loop close so disconnecting
+        # mid-read never blocks the event loop on CPython's io.BufferedReader lock.
+        fh_lock = threading.Lock()
+        reading = False
+        want_close = False
         closed = False
 
-        def _close_fh() -> None:
-            nonlocal closed
-            if closed:
-                return
-            closed = True
+        def _do_close() -> None:
             try:
                 if not getattr(fh, "closed", False):
                     fh.close()
-            except OSError:
+            except (OSError, ValueError):
                 pass
+
+        def _close_fh() -> None:
+            nonlocal want_close, closed
+            should_close = False
+            with fh_lock:
+                want_close = True
+                if not reading and not closed:
+                    closed = True
+                    should_close = True
+            if should_close:
+                _do_close()
+
+        def _read_chunk(size: int) -> bytes:
+            nonlocal reading, closed
+            with fh_lock:
+                if want_close or closed:
+                    return b""
+                reading = True
+            should_close = False
+            try:
+                return fh.read(size)
+            except (OSError, ValueError):
+                with fh_lock:
+                    if want_close or closed:
+                        return b""
+                raise
+            finally:
+                with fh_lock:
+                    reading = False
+                    if want_close and not closed:
+                        closed = True
+                        should_close = True
+                if should_close:
+                    _do_close()
 
         try:
             safe_inline = (not download) and (suffix in _DELIVERABLE_INLINE_MEDIA)
@@ -371,15 +407,14 @@ def register(app: FastAPI, d: Any) -> None:
                 try:
                     remaining = _DELIVERABLE_MAX_DOWNLOAD_BYTES
                     while remaining > 0:
-                        chunk = await asyncio.to_thread(fh.read, min(_DELIVERABLE_CHUNK_BYTES, remaining))
+                        chunk = await asyncio.to_thread(_read_chunk, min(_DELIVERABLE_CHUNK_BYTES, remaining))
                         if not chunk:
                             break
                         remaining -= len(chunk)
                         yield chunk
                 finally:
-                    # C2-22: synchronous close so ASGI http.disconnect cancellation
-                    # (anyio CancelledError) can never abort cleanup and leak FDs /
-                    # Windows file locks.
+                    # C2-22 / C3-C3: close immediately if idle, or defer to the
+                    # active worker read's finally without stalling the loop.
                     _close_fh()
 
             return _ClosingStreamingResponse(
@@ -1150,7 +1185,8 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
     clean_checks: list[dict[str, Any]] = []
     seen_check_sigs: set[tuple[str, str, str, str]] = set()
     for row in safe_check_rows[:60]:
-        fname = CR.file_name(row.get("file") or "")
+        raw_file = str(row.get("file") or "").strip()
+        fname = CR.file_name(raw_file)
         masked_fname = str(mask(fname) or "")[:200]
         check_code = str(row.get("check") or "")
         result_code = str(row.get("result") or "")
@@ -1169,17 +1205,23 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                 "turn_id": turn_id,
             }
         )
-        if fname and fname not in seen_deliverables:
-            seen_deliverables.add(fname)
-            recorded_deliverables.append(
-                {
-                    "name": masked_fname,
-                    "rel_path": _safe_rel_inside_workspace(fname, workspace_dir) if workspace_dir else "",
-                    "kind": check_code[:40],
-                    "result": result_code[:30],
-                    "turn_id": turn_id,
-                }
-            )
+        # C3-C4: compute workspace-relative path from the raw recorded path so
+        # subdirectory deliverables keep their subdir path, dedupe matches
+        # docs/msg.checked, and out-of-workspace files never get a fabricated rel_path.
+        if fname:
+            rel_row = _safe_rel_inside_workspace(raw_file, workspace_dir) if (workspace_dir and raw_file) else ""
+            dedupe_key = rel_row or fname
+            if dedupe_key not in seen_deliverables:
+                seen_deliverables.add(dedupe_key)
+                recorded_deliverables.append(
+                    {
+                        "name": masked_fname,
+                        "rel_path": rel_row[:400] if rel_row else "",
+                        "kind": check_code[:40],
+                        "result": result_code[:30],
+                        "turn_id": turn_id,
+                    }
+                )
     for mc in msg_checks:
         if len(clean_checks) >= 60:
             break

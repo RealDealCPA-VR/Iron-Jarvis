@@ -1140,7 +1140,13 @@ def register(app: FastAPI, d) -> None:
                             # paired branch below must not repeat it.
                             announced_access = backend.access_word()
                             inert = False
-                            _schedule_auto_grant(runtime, conn)
+                            # C3-C5: defer auto-grant until browser.hello has
+                            # been received (line 1221 handles it once hello
+                            # arrives), so promotion before hello never reads a
+                            # default host_permission=False and spuriously opens
+                            # setup.html.
+                            if getattr(conn, "hello_seen", False):
+                                _schedule_auto_grant(runtime, conn)
                             continue
                     try:
                         message = recv.result()

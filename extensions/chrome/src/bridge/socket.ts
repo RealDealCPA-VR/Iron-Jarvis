@@ -273,12 +273,17 @@ export class BridgeSocket {
       void this.onOpen(ws);
     });
     ws.addEventListener("message", (event: MessageEvent) => {
-      void this.onMessage(event);
+      void this.onMessage(ws, event);
     });
     ws.addEventListener("close", (event: CloseEvent) => {
-      this.onClose(event);
+      this.onClose(ws, event);
     });
     ws.addEventListener("error", () => {
+      // C3-C6: ignore stale socket errors so a dying prior socket cannot
+      // overwrite the live socket's lastError.
+      if (ws !== this.ws) {
+        return;
+      }
       // The `error` event carries no detail by design (it would leak cross-origin
       // information), so the only honest words are that the socket failed.
       // `close` follows and drives the retry; this handler exists so the popup
@@ -372,6 +377,9 @@ export class BridgeSocket {
     this.lastError = "";
     this.active = true;
     this.hostPermission = await this.opts.hostPermission();
+    if (ws !== this.ws) {
+      return;
+    }
     if (this.token) {
       // A paired socket greets first. An UNPAIRED socket must not: it is
       // RESTRICTED, and `browser.hello` is not `browser.pairing_ack`, so greeting
@@ -384,7 +392,12 @@ export class BridgeSocket {
     this.setState("pairing");
   }
 
-  private onClose(event: CloseEvent): void {
+  private onClose(ws: WebSocket, event: CloseEvent): void {
+    // C3-C6: guard against stale socket close events clobbering a newer live
+    // socket or wiping a freshly paired token on a stale 1008 close.
+    if (ws !== this.ws) {
+      return;
+    }
     this.clearStalenessTimer();
     this.ws = null;
     this.active = true;
@@ -470,9 +483,12 @@ export class BridgeSocket {
 
   // --- frames ------------------------------------------------------------
 
-  private async onMessage(event: MessageEvent): Promise<void> {
+  private async onMessage(ws: WebSocket, event: MessageEvent): Promise<void> {
+    if (ws !== this.ws) {
+      return;
+    }
     if (this.token) {
-      this.resetStalenessTimer();
+      this.resetStalenessTimer(ws);
     }
     const raw = typeof event.data === "string" ? event.data : "";
     if (!raw) {
@@ -492,7 +508,7 @@ export class BridgeSocket {
         this.onPairingRequired(String(frame["request_id"] ?? ""));
         return;
       case FRAME_PAIRED:
-        await this.onPaired(String(frame["token"] ?? ""));
+        await this.onPaired(ws, String(frame["token"] ?? ""));
         return;
       case FRAME_READY:
         this.onReady(frame);
@@ -539,7 +555,7 @@ export class BridgeSocket {
     this.send({ type: FRAME_PAIRING_ACK, request_id: requestId });
   }
 
-  private async onPaired(token: string): Promise<void> {
+  private async onPaired(ws: WebSocket, token: string): Promise<void> {
     if (!token) {
       this.lastError = "Iron Jarvis sent an empty pairing token.";
       this.emitStatus();
@@ -550,9 +566,12 @@ export class BridgeSocket {
     // Jarvis and pair again, and nothing in the add-on can recover it.
     this.token = token;
     await chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: token });
+    if (ws !== this.ws) {
+      return;
+    }
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
-    this.resetStalenessTimer();
+    this.resetStalenessTimer(ws);
     this.setState("connected");
     // The socket has just left RESTRICTED state, so this is the first moment a
     // greeting is legal — and the daemon holds no version or host-permission
@@ -563,9 +582,12 @@ export class BridgeSocket {
   private onReady(frame: Record<string, unknown>): void {
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
-    // P1-7 / C2-26: honor `active: false` when Browser access is switched off
-    // in Iron Jarvis so the side panel shows neutral "Browser access is off"
-    // instead of green "Connected", and re-emit cleanly on `false -> true`.
+    // P1-7 / C2-26 / C3-C5: honor `active: false` when Browser access is switched
+    // off in Iron Jarvis so the side panel shows neutral "Browser access is off"
+    // instead of green "Connected", and when promoted `false -> true` re-send
+    // `browser.hello` (which the daemon discarded while waiting) so metadata and
+    // host_permission are restored.
+    const wasInactive = !this.active;
     this.active = frame["active"] !== false;
     const access = frame["access"];
     if (typeof access === "string") {
@@ -579,6 +601,9 @@ export class BridgeSocket {
       this.access = "";
     }
     this.setState("connected");
+    if (wasInactive && this.active && this.token) {
+      void this.announce();
+    }
   }
 
   private onConnectionReplaced(frame: Record<string, unknown>): void {
