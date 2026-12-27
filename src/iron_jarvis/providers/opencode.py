@@ -162,7 +162,10 @@ def config_providers(paths: list[Path] | None = None) -> dict[str, str]:
 def _run(argv: list[str], timeout: float = 25.0) -> tuple[int, str, str]:
     # `core.procs.run` (v1.333.0): a timeout kills the whole tree (opencode is
     # an npm shim) and the drain is bounded; it still raises TimeoutExpired.
-    res = procs.run(argv, timeout=timeout).check_timeout()  # fixed argv, no shell
+    # Strip daemon-only auth tokens before spawning (C6-B7).
+    from .claude_models import scrub_daemon_env
+
+    res = procs.run(argv, timeout=timeout, env=scrub_daemon_env()).check_timeout()  # fixed argv, no shell
     return res.returncode, procs.text(res.stdout, "utf-8"), procs.text(res.stderr, "utf-8")
 
 

@@ -94,6 +94,48 @@ class MockEmbedder:
 _LEGACY_OLLAMA_EMBED_HOSTS: set[str] = set()
 
 
+def _check_embedder_egress(
+    base_url: str,
+    model: str,
+    upstream_place: Any,
+    label: str,
+) -> None:
+    """Enforce Local-only egress for network embedders: private host, non-cloud
+    model name (Ollama ``:cloud`` / ``-cloud``), and proxy upstream locality
+    when an upstream oracle is available (failing closed on oracle error)."""
+    from ..fleet.library import is_cloud_name
+    from ..providers import egress as _egress
+
+    if not _egress.current_scope().on:
+        return
+    if not _egress.private_host(base_url):
+        raise EmbedderError(
+            f"this chat is local only and the {label} is not on this"
+            " network, so nothing was sent to it"
+        )
+    if is_cloud_name(model):
+        raise EmbedderError(
+            f"this chat is local only and the model {model!r}"
+            " runs on a cloud service, so nothing was sent to it"
+        )
+    if upstream_place is not None:
+        try:
+            try:
+                place = upstream_place(base_url, model)
+            except TypeError:
+                place = upstream_place(model)
+        except Exception as exc:  # noqa: BLE001 — fail closed
+            raise EmbedderError(
+                f"this chat is local only and the {label}'s upstream"
+                " could not be verified, so nothing was sent to it"
+            ) from exc
+        if place == "cloud":
+            raise EmbedderError(
+                f"this chat is local only and the {label} routes"
+                f" {model!r} to a cloud service, so nothing was sent to it"
+            )
+
+
 class OllamaEmbedder:
     """Real local embeddings via an Ollama server (network optional, fail-loud).
 
@@ -113,6 +155,7 @@ class OllamaEmbedder:
         *,
         timeout: float = _EMBED_TIMEOUT,
         http: Any = None,
+        upstream_place: Any = None,
     ) -> None:
         # Normalize to the Ollama HOST ROOT: ollama_base_url is often the chat
         # endpoint (".../v1"); the native embeddings API lives at /api/embeddings
@@ -121,6 +164,7 @@ class OllamaEmbedder:
         self.model = model
         self.timeout = timeout
         self._http = http  # injectable httpx.Client-like object
+        self._upstream_place = upstream_place
         self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
@@ -129,17 +173,13 @@ class OllamaEmbedder:
                 if self._http is None:
                     import httpx  # lazy: keep the import cost off the offline path
 
-                    self._http = httpx.Client(timeout=self.timeout)
+                    self._http = httpx.Client(timeout=self.timeout, trust_env=False)
         return self._http
 
     def _check_egress(self) -> None:
-        from ..providers import egress as _egress
-
-        if _egress.current_scope().on and not _egress.private_host(self.base_url):
-            raise EmbedderError(
-                "this chat is local only and the embedding server is not on this"
-                " network, so nothing was sent to it"
-            )
+        _check_embedder_egress(
+            self.base_url, self.model, self._upstream_place, "embedding server"
+        )
 
     def embed(self, text: str) -> list[float]:
         # LOCAL ONLY (v1.332.0): an embedding request carries the text itself
@@ -265,12 +305,14 @@ class OpenAICompatEmbedder:
         headers: "dict[str, str] | None" = None,
         timeout: float = _EMBED_TIMEOUT,
         http: Any = None,
+        upstream_place: Any = None,
     ) -> None:
         self.base_url = _openai_root(base_url)
         self.model = model
         self.timeout = timeout
         self._headers = dict(headers or {})
         self._http = http
+        self._upstream_place = upstream_place
         self._client_lock = threading.Lock()
 
     def _client(self) -> Any:
@@ -285,13 +327,9 @@ class OpenAICompatEmbedder:
         return self._http
 
     def _check_egress(self) -> None:
-        from ..providers import egress as _egress
-
-        if _egress.current_scope().on and not _egress.private_host(self.base_url):
-            raise EmbedderError(
-                "this chat is local only and the search model's server is not on this"
-                " network, so nothing was sent to it"
-            )
+        _check_embedder_egress(
+            self.base_url, self.model, self._upstream_place, "search model's server"
+        )
 
     def embed(self, text: str) -> list[float]:
         self._check_egress()
@@ -391,8 +429,17 @@ class SwitchableEmbedder:
 
         self._lock = threading.Lock()
         self._base: Embedder = base
+        self._upstream_place: Any = None
         self.held = held
         self.held_why = held_why if held else ""
+
+    def set_upstream_place(self, fn: Any) -> None:
+        """Attach a proxy upstream-locality oracle to the current and any
+        future switched base embedder."""
+        with self._lock:
+            self._upstream_place = fn
+            if hasattr(self._base, "_upstream_place") and getattr(self._base, "_upstream_place", None) is None:
+                self._base._upstream_place = fn  # type: ignore[attr-defined]
 
     def current(self) -> Embedder:
         with self._lock:
@@ -401,6 +448,12 @@ class SwitchableEmbedder:
     def switch(self, base: Embedder, *, held: str = "", held_why: str = "") -> Embedder:
         """Make *base* the one every consumer uses; returns the old one."""
         with self._lock:
+            if (
+                self._upstream_place is not None
+                and hasattr(base, "_upstream_place")
+                and getattr(base, "_upstream_place", None) is None
+            ):
+                base._upstream_place = self._upstream_place  # type: ignore[attr-defined]
             old, self._base = self._base, base
             self.held = held
             self.held_why = held_why if held else ""
@@ -552,6 +605,13 @@ class CachingEmbedder:
 
     def current(self) -> Embedder:
         return self._base_now()
+
+    def set_upstream_place(self, fn: Any) -> None:
+        setter = getattr(self.base, "set_upstream_place", None)
+        if callable(setter):
+            setter(fn)
+        elif hasattr(self.base, "_upstream_place") and getattr(self.base, "_upstream_place", None) is None:
+            self.base._upstream_place = fn  # type: ignore[attr-defined]
 
     def embed_tagged(self, text: str) -> tuple[list[float], str]:
         base = self._base_now()

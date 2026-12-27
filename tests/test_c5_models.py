@@ -1273,7 +1273,7 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
     assert "[SSN]" in out_wb.properties.creator
     assert "[SSN]" in out_wb.properties.description
 
-    # Read-back catches an uneditable survivor (e.g., sheet tab name) and refuses cleanly.
+    # Sheet tab names are now redacted (C6-B5) and verified clean on read-back.
     src_tab = tmp_path / "tab_leak.xlsx"
     dst_tab = tmp_path / "tab_leak.redacted.xlsx"
     wb_tab = openpyxl.Workbook()
@@ -1282,9 +1282,30 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
     ws_tab["A1"] = f"Taxpayer {ssn}"
     wb_tab.save(str(src_tab))
 
+    tab_counts, tab_note = redact_file(src_tab, dst_tab, style="label")
+    assert tab_counts.get("ssn", 0) >= 2 and "read-back" in tab_note
+    with zipfile.ZipFile(str(dst_tab)) as zf:
+        for info in zf.infolist():
+            if info.filename.lower().endswith(".xml"):
+                assert ssn not in zf.read(info).decode("utf-8", errors="ignore")
+
+    # Read-back STILL catches any uneditable XML survivor and deletes dst.
+    src_unedit = tmp_path / "uneditable_leak.xlsx"
+    dst_unedit = tmp_path / "uneditable_leak.redacted.xlsx"
+    wb_unedit = openpyxl.Workbook()
+    wb_unedit.active["A1"] = "Clean cell"
+    wb_unedit.save(str(src_unedit))
+    with zipfile.ZipFile(str(src_unedit), "a") as zf:
+        zf.writestr(
+            "xl/externalLinks/externalLink1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<externalBook><sheetNames><sheetName val=\"{ssn}\"/></sheetNames></externalBook>"
+            "</externalLink>",
+        )
     with pytest.raises(ValueError, match="still in the copy"):
-        redact_file(src_tab, dst_tab, style="label")
-    assert not dst_tab.exists()
+        redact_file(src_unedit, dst_unedit, style="label", only_terms=[ssn])
+    assert not dst_unedit.exists()
 
     # Excel Table column headers (xl/tables/table1.xml) are scrubbed cleanly alongside header cells.
     from openpyxl.worksheet.table import Table
@@ -1306,7 +1327,7 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
         assert ssn not in tbl_xml
         assert "[SSN]" in tbl_xml
 
-    # Table displayName carrying uneditable confirmed term is refused on read-back (never certified clean).
+    # Table displayName carrying a confirmed term is now redacted cleanly (C6-B5) and verified gone.
     src_tname = tmp_path / "table_name_leak.xlsx"
     dst_tname = tmp_path / "table_name_leak.redacted.xlsx"
     wb_tname = openpyxl.Workbook()
@@ -1315,11 +1336,12 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
     ws_tname["A2"] = "Row"
     ws_tname.add_table(Table(displayName="SmithTable", ref="A1:A2"))
     wb_tname.save(str(src_tname))
-    with pytest.raises(ValueError, match="still in the copy"):
-        redact_file(src_tname, dst_tname, style="label", only_terms=["Smith"])
-    assert not dst_tname.exists()
+    tname_counts, _ = redact_file(src_tname, dst_tname, style="label", only_terms=["Smith"])
+    assert sum(tname_counts.values()) >= 1
+    with zipfile.ZipFile(str(dst_tname)) as zf:
+        assert "smith" not in zf.read("xl/tables/table1.xml").decode("utf-8").lower()
 
-    # <6-char confirmed term ("Smith") in xl/threadedComments/threadedComment1.xml fails read-back.
+    # <6-char confirmed term ("Smith") in xl/threadedComments/threadedComment1.xml is now redacted cleanly (C6-B5).
     src_tc = tmp_path / "threaded_comment.xlsx"
     dst_tc = tmp_path / "threaded_comment.redacted.xlsx"
     wb_tc = openpyxl.Workbook()
@@ -1333,9 +1355,10 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
             '<threadedComment ref="A1" id="{1}"><text>Ask Smith</text></threadedComment>'
             "</ThreadedComments>",
         )
-    with pytest.raises(ValueError, match="still in the copy"):
-        redact_file(src_tc, dst_tc, style="label", only_terms=["Smith"])
-    assert not dst_tc.exists()
+    tc_counts, _ = redact_file(src_tc, dst_tc, style="label", only_terms=["Smith"])
+    assert sum(tc_counts.values()) >= 1
+    with zipfile.ZipFile(str(dst_tc)) as zf:
+        assert "smith" not in zf.read("xl/threadedComments/threadedComment1.xml").decode("utf-8").lower()
 
     # Split-run rich text (<si><r><t>123-</t></r><r><t>45-6789</t></r></si> and
     # <text><r><t>123-</t></r><r><t>45-6789</t></r></text>) caught by _check_xlsx_output read-back.

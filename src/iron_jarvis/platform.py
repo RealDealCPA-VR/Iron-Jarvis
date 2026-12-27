@@ -1250,6 +1250,46 @@ def build_platform(
 
     embedder = boot_embedder(config, engine)
 
+    # C6-B6: wire proxy upstream-locality checking onto the shared embedder
+    # (and any base switched into it later) so Local-only embeddings cannot
+    # travel through a local LiteLLM proxy to a cloud upstream. Matches
+    # normalized (loopback/host, effective_port) and queries routes_for(node.id)
+    # directly so user-added and non-routable fleet proxy nodes are covered too.
+    def _embedder_upstream_place(base_url: str, model: str) -> str | None:
+        from .providers.egress import endpoint_host_port
+
+        try:
+            want_key = endpoint_host_port(base_url)
+        except Exception:  # noqa: BLE001 — fail closed
+            return "cloud"
+        if want_key is None:
+            return None
+        saw_local = False
+        try:
+            nodes = fleet_registry.nodes()
+        except Exception:  # noqa: BLE001 — fail closed
+            return "cloud"
+        for node in nodes:
+            try:
+                node_key = endpoint_host_port(getattr(node, "base_url", ""))
+                if node_key is None or node_key != want_key:
+                    continue
+                table = fleet_registry.routes_for(node.id)
+                if table is None:
+                    continue
+                place = table.place(model)
+                if place == "cloud":
+                    return "cloud"
+                if place == "local":
+                    saw_local = True
+            except Exception:  # noqa: BLE001 — fail closed
+                return "cloud"
+        return "local" if saw_local else None
+
+    _set_embedder_upstream = getattr(embedder, "set_upstream_place", None)
+    if callable(_set_embedder_upstream):
+        _set_embedder_upstream(_embedder_upstream_place)
+
     # Phase 5: layered memory + retrieval, exposed as tools. Pass the shared
     # embedder so working-memory semantic search uses real vectors too.
     memory = MemoryLayers(engine, embedder=embedder, config=config)
@@ -2488,7 +2528,7 @@ def build_platform(
 
     def _deliver_outcome(
         task, payload: dict, status: str, detail: str, *, bell_says: bool = False,
-        asked: str = "", picture: str = "", link: str = "",
+        asked: str = "", picture: str = "", link: str = "", local_only: bool = False,
     ) -> None:
         # A schedule is explicit intent, so the default audience is EVERY
         # destination ("This PC" included) — the pre-v1.119 default (default
@@ -2496,7 +2536,7 @@ def build_platform(
         # ever saw them. payload.notify_channels narrows the audience;
         # notify=False silences it. Delivery failure never fails the fire:
         # the row already recorded the truth.
-        if payload.get("notify") is False:
+        if isinstance(payload, dict) and payload.get("notify") is False:
             return
         excerpt = " ".join((detail or "").split())
         if len(excerpt) > 200:
@@ -2505,12 +2545,15 @@ def build_platform(
         # (v1.358.0) / "finished, but part of it failed", never "done" over a
         # run that fell short ("done" and "FAILED" are unchanged).
         head = _run_outcome.delivery_head(status)
-        # H-1 review: a Local only schedule's name was written by the Local
-        # only work that made it, so this line (it reaches the phone) names it
-        # only as one, as a Local only night task's notice does.
+        # H-1 review / C6-B3: a Local only schedule's name (whether stamped on
+        # payload or resolved at runtime from a Local only workflow, goal, or
+        # linked chat) is never leaked to cloud channels.
         from .scheduling.tools import LOCAL_ONLY_SCHEDULE_TITLE
 
-        named = LOCAL_ONLY_SCHEDULE_TITLE if payload.get("local_only") is True else f"Schedule “{task.name}”"
+        kept_home = bool(
+            local_only or (isinstance(payload, dict) and payload.get("local_only") is True)
+        )
+        named = LOCAL_ONLY_SCHEDULE_TITLE if kept_home else f"Schedule “{task.name}”"
         message = f"{named}: {head}" + (f" — {excerpt}" if excerpt else "")
         if picture:
             # 07-b: a recorded task's run names its picture's place on this PC.
@@ -2571,7 +2614,9 @@ def build_platform(
 
             narrowed = payload.get("notify_channels")
             where = [str(n) for n in narrowed] if isinstance(narrowed, list) and narrowed else ""
-            kept_home = payload.get("local_only") is True
+            kept_home = bool(fired.get("local_only")) or (
+                isinstance(payload, dict) and payload.get("local_only") is True
+            )
             sid = str(fired.get("session_id") or "")
             picture = str((fired.get("replay") or {}).get("picture_path") or "")
             said: list[str] = []
@@ -3117,6 +3162,11 @@ def build_platform(
                     fire_options[_cd_home.REPORT_OPTION] = {
                         **_report, _cd_home.REPORT_WORDS_HOME: True, _cd_home.REPORT_NAME_HOME: True,
                     }
+            # C6-B3: propagate runtime Local-only state (e.g. linked chat
+            # switched to Local only / M365-held / unread) to fired so
+            # outcome delivery and file sending honor it too.
+            if fire_options.get("local_only") is True:
+                fired["local_only"] = True
             # Idea 39 (39-c): a schedule that reports only when something
             # changed is given its last full report to compare with (read
             # here, with the fire's own Local only known) and runs carrying
@@ -3172,6 +3222,8 @@ def build_platform(
                 **({"started_by_person": True} if rehearsal_id and by_person else {}),
             )
             fired["session_id"] = session.id
+            if _knobs.session_options(session).get("local_only") is True:
+                fired["local_only"] = True
             # THE PROMPT EXTRAS (v1.299.0): an earlier job's result and the
             # pre-run script's output. Both are appended to the row's task
             # AFTER the row exists — the script runs with the session's own
@@ -3341,11 +3393,26 @@ def build_platform(
 
             from .providers import egress as _egress_wf
 
-            with (_egress_wf.local_only_scope(True) if payload.get("local_only") is True
+            # C6-B3: if the schedule's linked chat is Local only (or unread,
+            # fail closed), keep the workflow fire Local only too.
+            _wf_chat = str(getattr(task, "chat_thread_id", "") or "").strip()
+            if _wf_chat and not fired.get("local_only"):
+                def _wf_chat_local() -> bool:
+                    try:
+                        return bool(_egress_wf.thread_local_only_or_unread(platform.engine, _wf_chat))
+                    except Exception:  # noqa: BLE001 — fail closed if unread
+                        return True
+
+                if await asyncio.to_thread(_wf_chat_local):
+                    fired["local_only"] = True
+            _wf_local = payload.get("local_only") is True or bool(fired.get("local_only"))
+            with (_egress_wf.local_only_scope(True) if _wf_local
                   else _ctxlib.nullcontext()):
-                result = _run_scheduled_workflow(payload)
+                result = _run_scheduled_workflow(payload, fired=fired)
                 if inspect.isawaitable(result):
                     result = await result
+            if getattr(result, "local_only", False) is True:
+                fired["local_only"] = True
             ref = payload.get("workflow") or payload.get("name") or "inline"
             # Leap 05-b (review): the run this fire ran, for the rules that
             # hear its end (its steps' posture: Local only, careful).
@@ -3476,10 +3543,51 @@ def build_platform(
             goal_engine = platform.goal_engine
             if goal_engine is None:
                 raise RuntimeError("goal schedules need Iron Jarvis's goal engine")
-            result = await goal_engine.run_iteration(goal_id)
+
+            # C6-B3: check whether the goal or its linked chat (or schedule's
+            # linked chat) is Local only, failing closed if unread, so
+            # outcome delivery and file sending never leak goal summaries/unmet.
+            def _goal_kept_home() -> bool:
+                try:
+                    from .providers.egress import thread_local_only_or_unread
+
+                    s_chat = str(getattr(task, "chat_thread_id", "") or "").strip()
+                    if s_chat and thread_local_only_or_unread(platform.engine, s_chat):
+                        return True
+                    g = goal_engine.store.get(goal_id)
+                    if g is None:
+                        return False
+                    if getattr(g, "local_only", False) is True:
+                        return True
+                    g_chat = str(getattr(g, "chat_thread_id", "") or "").strip()
+                    if g_chat and thread_local_only_or_unread(platform.engine, g_chat):
+                        return True
+                    return False
+                except Exception:  # noqa: BLE001 — fail closed if unread
+                    return True
+
+            if payload.get("local_only") is True:
+                fired["local_only"] = True
+            if not fired.get("local_only") and await asyncio.to_thread(_goal_kept_home):
+                fired["local_only"] = True
+            import contextlib as _ctxlib
+
+            from .providers import egress as _egress_goal
+
+            with (
+                _egress_goal.local_only_scope(True)
+                if bool(fired.get("local_only"))
+                else _ctxlib.nullcontext()
+            ):
+                result = await goal_engine.run_iteration(goal_id)
             sid = str(result.get("session_id") or "")
             if sid:
                 fired["session_id"] = sid
+                if not fired.get("local_only"):
+                    from .core.events import _session_row_local_only
+
+                    if await asyncio.to_thread(_session_row_local_only, platform.engine, sid):
+                        fired["local_only"] = True
                 # v1.360.0 (lane 10A): a goal iteration whose session ran
                 # published its ``session.completed`` (origin ``goal:``).
                 fired["run"] = True
@@ -3560,16 +3668,8 @@ def build_platform(
 
     def _run_scheduled(task):
         async def _fire():
-            payload = json.loads(task.payload_json or "{}")
+            payload: dict = {}
             fired: dict = {"session_id": "", "outcome": ""}
-            # H-1: a Local only schedule (19-b's knob, stamped by every door
-            # a Local only run can use) keeps what its run said off every
-            # destination that leaves this PC or reaches a chat that is not
-            # Local only: the phone and desktop line says how it ended, never
-            # its words; its chat report keeps them home (``_schedule_report``).
-            kept_home = isinstance(payload, dict) and payload.get("local_only") is True
-            if kept_home:
-                fired["local_only"] = True
             # Idea 39 (39-a): this fire's name in its chat report's repeat key.
             from .core.ids import utcnow as _utcnow
 
@@ -3590,6 +3690,26 @@ def build_platform(
                 )
                 return
             try:
+                # C6-B9: parse payload_json INSIDE the try block and refuse
+                # malformed or non-dict JSON cleanly so outcome recording,
+                # error delivery, and Scheduler._mark_ran always run.
+                try:
+                    raw_payload = json.loads(task.payload_json or "{}")
+                except (TypeError, ValueError) as exc:
+                    raise _ScheduleRefused(
+                        "this schedule's saved configuration is corrupted and could not be read"
+                    ) from exc
+                if not isinstance(raw_payload, dict):
+                    raise _ScheduleRefused(
+                        "this schedule's saved configuration is invalid (expected an object)"
+                    )
+                payload = raw_payload
+                # H-1 / C6-B3: a Local only schedule keeps what its run said
+                # off every destination that leaves this PC or reaches a chat
+                # that is not Local only. Runtime Local-only sources (saved
+                # workflow, goal, linked chat) also set ``fired["local_only"]``.
+                if payload.get("local_only") is True:
+                    fired["local_only"] = True
                 # v1.360.0 (lane 10A): a run this fire starts is announced by
                 # this schedule's own delivery below (which honours its
                 # notify / notify_channels), never a second time by the
@@ -3670,6 +3790,7 @@ def build_platform(
                 )
                 await _tell_rules_it_ended(task, "error", detail, fired)
                 link = await _schedule_link(task)
+                kept_home = bool(fired.get("local_only"))
                 await asyncio.to_thread(
                     _deliver_outcome,
                     task,
@@ -3679,6 +3800,7 @@ def build_platform(
                     bell_says=_bell_says(fired, "error"),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                     link=link,
+                    local_only=kept_home,
                 )
                 # 10-c: a recorded task's proof picture still goes (its files: no).
                 await _send_run_files(task, payload, "error", fired)
@@ -3691,6 +3813,7 @@ def build_platform(
             await _tell_rules_it_ended(task, status, detail, fired)
             if status != _run_outcome.STATUS_CANCELLED and not fired.get("quiet"):
                 link = await _schedule_link(task)
+                kept_home = bool(fired.get("local_only"))
                 await asyncio.to_thread(
                     _deliver_outcome,
                     task,
@@ -3701,6 +3824,7 @@ def build_platform(
                     asked=str(fired.get("asked") or ""),
                     picture=str((fired.get("replay") or {}).get("picture_path") or ""),
                     link=link,
+                    local_only=kept_home,
                 )
                 # 10-c: "Send its files to my phone", after the outcome line.
                 await _send_run_files(task, payload, status, fired)
@@ -3708,7 +3832,7 @@ def build_platform(
 
         return _fire()
 
-    async def _run_scheduled_workflow(payload: dict):
+    async def _run_scheduled_workflow(payload: dict, *, fired: "dict | None" = None):
         from .workflows.engine import WorkflowEngine, load_workflow
         from .workflows.store import WorkflowStore
 
@@ -3732,6 +3856,8 @@ def build_platform(
                     f"the workflow “{ref}” this schedule runs no longer exists. "
                     "Edit the schedule to pick another, or remove it"
                 )
+            if rec.local_only is True and isinstance(fired, dict):
+                fired["local_only"] = True
             payload = {
                 "name": rec.name,
                 "steps": json.loads(rec.steps_json or "[]"),
@@ -3742,7 +3868,7 @@ def build_platform(
                 "folder": rec.folder or "",
                 **({"inputs": payload["inputs"]} if isinstance(payload.get("inputs"), dict) else {}),
                 # H-1: a Local only workflow runs Local only from a schedule too.
-                "local_only": rec.local_only is True,
+                "local_only": rec.local_only is True or bool((fired or {}).get("local_only")),
             }
         # Never silently "complete" a zero-step workflow — that masked every
         # mis-configured schedule as a success.
@@ -3753,6 +3879,8 @@ def build_platform(
                 "the workflow this schedule runs has no steps. Add steps to it on the "
                 "Workflows page, or edit the schedule to pick another"
             )
+        if bool((fired or {}).get("local_only")) and not payload.get("local_only"):
+            payload = {**payload, "local_only": True}
         # Idea 09 (09-a): a step of a kind this version does not know is
         # refused by name, on the schedule's row (never run as an agent step).
         from .workflows.engine import UnknownStepKind
@@ -3842,9 +3970,16 @@ def build_platform(
             }
         fired: dict = {"session_id": "", "outcome": ""}
         try:
-            payload = json.loads(task.payload_json or "{}")
+            try:
+                payload = json.loads(task.payload_json or "{}")
+            except (TypeError, ValueError) as exc:
+                raise _ScheduleRefused(
+                    "this schedule's saved configuration is corrupted and could not be read"
+                ) from exc
             if not isinstance(payload, dict):
-                payload = {}
+                raise _ScheduleRefused(
+                    "this schedule's saved configuration is invalid (expected an object)"
+                )
             detail = await _dispatch_scheduled(
                 task, payload, fired, rehearsal_id=rehearsal_id, by_person=by_person
             )

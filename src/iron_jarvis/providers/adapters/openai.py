@@ -2050,6 +2050,7 @@ class OpenAIAdapter(LLMAdapter):
         timings: dict[str, Any] | None = None
         stats: dict[str, Any] | None = None
         saw_sse = False
+        saw_done = False
         raw_tail: list[str] = []  # non-SSE body lines (the fallback below)
         text_loop = StreamRepetitionDetector()
         think_loop = StreamRepetitionDetector(
@@ -2066,7 +2067,10 @@ class OpenAIAdapter(LLMAdapter):
                 continue
             saw_sse = True
             payload = s[len("data:") :].strip()
-            if not payload or payload == "[DONE]":
+            if payload == "[DONE]":
+                saw_done = True
+                continue
+            if not payload:
                 continue
             try:
                 chunk = json.loads(payload)
@@ -2178,6 +2182,12 @@ class OpenAIAdapter(LLMAdapter):
                     f"{self.provider}: the answer stopped in the middle of its "
                     f"{', '.join(dict.fromkeys(open_calls))} call before the server said it "
                     "was done, so nothing from that call was run"
+                )
+            if not saw_done:
+                import httpx
+
+                raise httpx.RemoteProtocolError(
+                    f"{self.provider}: stream ended before the server reported done"
                 )
             finish_reason = "tool_calls" if tool_accum else "stop"
         data: dict[str, Any] = {

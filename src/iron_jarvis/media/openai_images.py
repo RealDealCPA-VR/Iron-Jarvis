@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import time
 import uuid
+from collections import OrderedDict
 from typing import Any, Callable
 
 from .base import HttpRequest, JobHandle, JobState, MediaError, MediaProvider, Quote
@@ -27,6 +29,9 @@ API_URL = "https://api.openai.com/v1/images/generations"
 #: One SYNCHRONOUS generation may take a minute; the metadata bound (20 s)
 #: would cut every real call short. Still bounded.
 GENERATE_TIMEOUT_S = 120.0
+#: Bounded cache for completed synchronous OpenAI image payloads (C6-B12).
+_DONE_MAX_ENTRIES = 16
+_DONE_TTL_S = 600.0
 
 DEFAULT_MODEL = "gpt-image-1"
 MODELS: tuple[str, ...] = ("gpt-image-1", "dall-e-3")
@@ -61,7 +66,13 @@ def _default_http(
     import httpx
 
     timeout = httpx.Timeout(GENERATE_TIMEOUT_S, connect=10.0)
-    return httpx.request(method, url, headers=headers, json=json_body, timeout=timeout)
+    try:
+        return httpx.request(method, url, headers=headers, json=json_body, timeout=timeout)
+    except httpx.HTTPError as exc:
+        raise MediaError(
+            "provider_error",
+            f"OpenAI image request failed: {type(exc).__name__}",
+        ) from exc
 
 
 def list_price(model: str, params: dict[str, Any]) -> float | None:
@@ -126,10 +137,21 @@ class OpenAIImagesProvider(MediaProvider):
         self,
         key_resolver: Callable[[], str | None] | None = None,
         http: HttpRequest | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._key_resolver = key_resolver or (lambda: None)
         self._http: HttpRequest = http or _default_http
-        self._done: dict[str, JobState] = {}
+        self._clock = clock
+        self._done: OrderedDict[str, tuple[float, JobState]] = OrderedDict()
+
+    def _evict_done(self) -> None:
+        now = self._clock()
+        expired = [k for k, (ts, _st) in self._done.items() if now - ts > _DONE_TTL_S]
+        for k in expired:
+            self._done.pop(k, None)
+        while len(self._done) > _DONE_MAX_ENTRIES:
+            self._done.popitem(last=False)
 
     def _key(self) -> str | None:
         try:
@@ -169,7 +191,7 @@ class OpenAIImagesProvider(MediaProvider):
     async def start(
         self, model: str, params: dict[str, Any], kind: str, idem_key: str
     ) -> JobHandle:
-        key = self._key()
+        key = await asyncio.to_thread(self._key)
         if not key:
             raise MediaError(
                 "not_configured", "OpenAI is not connected — add an API key under Connections"
@@ -181,7 +203,15 @@ class OpenAIImagesProvider(MediaProvider):
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
         def _call() -> tuple[int, Any, dict[str, str]]:
-            resp = self._http("POST", API_URL, headers, body)
+            import httpx
+
+            try:
+                resp = self._http("POST", API_URL, headers, body)
+            except httpx.HTTPError as exc:
+                raise MediaError(
+                    "provider_error",
+                    f"OpenAI image request failed: {type(exc).__name__}",
+                ) from exc
             status = int(getattr(resp, "status_code", 0) or 0)
             try:
                 payload = resp.json()
@@ -210,20 +240,26 @@ class OpenAIImagesProvider(MediaProvider):
         job_id = f"oai-{uuid.uuid4().hex[:12]}"
         fmt = str(body.get("output_format") or "png").lower()
         price = list_price(model, params)
-        self._done[job_id] = JobState(
-            "succeeded",
-            payload=blob,
-            ext=f".{fmt}" if fmt in ("png", "jpeg", "jpg", "webp") else ".png",
-            cost_note=f"${price:.3f} list price" if price is not None else "",
-            raw={"model": model},
+        self._evict_done()
+        self._done[job_id] = (
+            self._clock(),
+            JobState(
+                "succeeded",
+                payload=blob,
+                ext=f".{fmt}" if fmt in ("png", "jpeg", "jpg", "webp") else ".png",
+                cost_note=f"${price:.3f} list price" if price is not None else "",
+                raw={"model": model},
+            ),
         )
+        self._evict_done()
         return JobHandle(job_id=job_id, eta_s=0)
 
     async def poll(self, job_id: str) -> JobState:
-        state = self._done.get(job_id)
-        if state is None:
+        self._evict_done()
+        entry = self._done.pop(job_id, None)
+        if entry is None:
             return JobState("failed", error="OpenAI image tasks do not survive a restart (lost at restart)")
-        return state
+        return entry[1]
 
     async def fetch(self, state: JobState) -> bytes:
         if state.payload is None:

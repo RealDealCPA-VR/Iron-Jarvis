@@ -232,32 +232,32 @@ def _run_handshake(timeout: float) -> str:
     frame = json.dumps(
         {"type": "control_request", "request_id": "ij-picker", "request": {"subtype": "initialize"}}
     )
+    from ..core import procs
+
     # ignore_cleanup_errors: on Windows the CLI's own child can still hold the
     # cwd for a moment after it exits (measured); a temp-dir leak is not an error.
     with tempfile.TemporaryDirectory(prefix="ij-claude-picker-", ignore_cleanup_errors=True) as cwd:
-        proc = subprocess.Popen(
+        proc = procs.spawn(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=child_env(),
             cwd=cwd,
-            start_new_session=os.name != "nt",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
             out, _err = proc.communicate((frame + "\n").encode("utf-8"), timeout=timeout)
         except subprocess.TimeoutExpired:
             # subprocess.run(timeout=) kills only the child, then blocks on pipes
             # a grandchild still holds (the v1.228.0 lesson): kill the TREE.
-            from ..sandbox.native import _kill_tree
-
-            _kill_tree(proc)
+            procs.kill_tree(proc)
             try:
                 proc.communicate(timeout=5)
             except Exception:  # noqa: BLE001 — the TimeoutExpired below is the answer
                 pass
             raise
+        finally:
+            procs.release(proc)
     return (out or b"").decode("utf-8", errors="replace")
 
 

@@ -659,11 +659,74 @@ def redact_pdf(
         # /V and draws it from its own appearance stream, outside the page
         # content above — a filled SSN field survived "verified" redaction.
         _redact_forms_and_notes(pdf, _replace)
-        _scrub_metadata(pdf, _replace, targets)
+        for matched_meta in _scrub_metadata(pdf, _replace, targets):
+            counts[matched_meta] = counts.get(matched_meta, 0) + 1
         dst.parent.mkdir(parents=True, exist_ok=True)
         pdf.save(str(dst))
 
     _verify(dst, targets)
+    return counts
+
+
+def strip_metadata_and_uris(
+    src: Path,
+    dst: Path,
+    *,
+    values: list[str],
+    replacement: Callable[[str], str] | None = None,
+) -> dict[str, int]:
+    """Scrub document metadata (``/Info``, XMP ``/Metadata``) and annotation
+    ``/URI`` actions for *values* without touching page content streams. Used
+    as a confirmed-mode fallback on PDFs whose page fonts cannot be rewritten
+    in place before running :func:`_verify`."""
+    from pikepdf import Array, Dictionary, Pdf, String
+
+    targets = [str(v) for v in values if str(v).strip()]
+    targets.sort(key=len, reverse=True)
+    blank = replacement or (lambda v: " " * len(v))
+    counts: dict[str, int] = {}
+    compiled = [(value, re.compile(re.escape(value), re.IGNORECASE)) for value in targets]
+
+    def _replace(text: str) -> tuple[str, int]:
+        hits = 0
+        for value, rx in compiled:
+            if not value:
+                continue
+            repl_str = blank(value)
+            new_text, n = rx.subn(lambda _m, r=repl_str: r, text)
+            if n:
+                text = new_text
+                counts[value] = counts.get(value, 0) + n
+                hits += n
+        return text, hits
+
+    def _scrub_action(node: Any, depth: int = 0) -> None:
+        if depth > _MAX_DEPTH or not isinstance(node, Dictionary):
+            return
+        uri = node.get("/URI")
+        if isinstance(uri, String):
+            masked, n = _replace(str(uri))
+            if n:
+                node["/URI"] = String(masked)
+        nxt = node.get("/Next")
+        if isinstance(nxt, Dictionary):
+            _scrub_action(nxt, depth + 1)
+        elif isinstance(nxt, Array):
+            for item in nxt:
+                _scrub_action(item, depth + 1)
+
+    with Pdf.open(str(src)) as pdf:
+        for annot in _iter_annots(pdf):
+            _scrub_action(annot.get("/A"))
+            uri = annot.get("/URI")
+            if isinstance(uri, String):
+                masked, n = _replace(str(uri))
+                if n:
+                    annot["/URI"] = String(masked)
+        for matched_meta in _scrub_metadata(pdf, _replace, targets):
+            counts[matched_meta] = counts.get(matched_meta, 0) + 1
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        pdf.save(str(dst))
     return counts
 
 
@@ -912,8 +975,22 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
             _drop_drawings(field)
             touched.add(field.objgen)
 
+    def _scrub_action_uris(node: Any, depth: int = 0) -> int:
+        if depth > _MAX_DEPTH or not isinstance(node, Dictionary):
+            return 0
+        sub = _mask_key(node, "/URI")
+        nxt = node.get("/Next")
+        if isinstance(nxt, Dictionary):
+            sub += _scrub_action_uris(nxt, depth + 1)
+        elif isinstance(nxt, Array):
+            for item in nxt:
+                sub += _scrub_action_uris(item, depth + 1)
+        return sub
+
     for annot in _iter_annots(pdf):
         n = sum(_mask_key(annot, key) for key in _TEXT_KEYS)
+        n += _mask_key(annot, "/URI")
+        n += _scrub_action_uris(annot.get("/A"))
         parent = annot.get("/Parent")
         inherited = isinstance(parent, Dictionary) and parent.objgen in touched
         if (n or inherited) and str(annot.get("/Subtype", "")) == "/Widget":
@@ -937,11 +1014,14 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
     return hits
 
 
-def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targets: list[str]) -> None:
+def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targets: list[str]) -> list[str]:
     """The document's title/author/subject fields and its XMP packet: a client
-    name or SSN typed there is a copy outside every page."""
+    name or SSN typed there is a copy outside every page. Returns the targets
+    removed from XMP ``/Metadata`` (``/Info`` hits are already counted by
+    *replace*)."""
     from pikepdf import String
 
+    xmp_removed: list[str] = []
     try:
         info = pdf.trailer.get("/Info")
         if info is not None:
@@ -957,10 +1037,13 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
         meta = pdf.Root.get("/Metadata")
         if meta is not None:
             xml = meta.read_bytes().decode("utf-8", errors="replace").lower()
-            if any(" ".join(t.split()).lower() in xml for t in targets):
+            matched = [t for t in targets if " ".join(t.split()).lower() in xml]
+            if matched:
                 del pdf.Root["/Metadata"]
+                xmp_removed.extend(matched)
     except Exception:  # noqa: BLE001
         pass
+    return xmp_removed
 
 
 #: Streams that carry no text the user reads (fonts, pictures, attachments,

@@ -688,7 +688,8 @@ def _local_only_now() -> bool:
 
 def _session_row_local_only(engine: Any, session_id: str) -> bool:
     """The session row's ``options.local_only`` (BLOCKING, one indexed read).
-    A missing row, junk in the column or a read fault is False."""
+    A missing row or empty ``options_json`` is False; corrupt/non-dict
+    ``options_json`` or a DB read error fails CLOSED (True)."""
     try:
         import json as _json
 
@@ -699,10 +700,16 @@ def _session_row_local_only(engine: Any, session_id: str) -> bool:
 
         with session_scope(engine) as db:
             raw = db.exec(select(Session.options_json).where(Session.id == session_id)).first()
-        opts = _json.loads(raw) if isinstance(raw, str) and raw else {}
-        return isinstance(opts, dict) and opts.get("local_only") is True
-    except Exception:  # noqa: BLE001
-        return False
+        if raw is None or raw == "":
+            return False
+        if not isinstance(raw, str):
+            return True
+        opts = _json.loads(raw)
+        if not isinstance(opts, dict):
+            return True
+        return opts.get("local_only") is True
+    except Exception:  # noqa: BLE001 — fail closed on DB/JSON errors
+        return True
 
 
 def event_is_local_only(event: Any, engine: Any = None) -> bool:

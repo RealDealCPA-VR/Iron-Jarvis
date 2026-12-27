@@ -311,7 +311,7 @@ class PixioProvider(MediaProvider):
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> tuple[Any, dict[str, str]]:
-        key = self._need_key()
+        key = await asyncio.to_thread(self._need_key)
         answer = await api_call(self._http, method, path, key, body, extra_headers)
         err = map_error(answer.status, answer.payload, answer.headers)
         if err:
@@ -359,7 +359,7 @@ class PixioProvider(MediaProvider):
         return ranked[0]
 
     async def _all_pricing(self) -> list[dict[str, Any]]:
-        key = self._need_key()
+        key = await asyncio.to_thread(self._need_key)
         key_fp = hashlib.sha256(key.encode("utf-8")).hexdigest()
         now = self._clock()
         cached = self._pricing_cache
@@ -538,7 +538,7 @@ class PixioProvider(MediaProvider):
         return True
 
     async def upload(self, path: Any, *, mime: str = "") -> str:
-        key = self._need_key()
+        key = await asyncio.to_thread(self._need_key)
         p = Path(path)
 
         def _read_and_publish() -> str:

@@ -1257,7 +1257,20 @@ def _with_chat(event: Any, payload: dict) -> Any:
 #: coding session's title, a workflow's question, a check's body, a reason.
 #: An alert for Local only work leaves them out: the title line only.
 LOCAL_ONLY_DROPPED_KEYS: tuple[str, ...] = (
-    "summary", "title", "chat_title", "question", "body", "reason",
+    "summary",
+    "title",
+    "chat_title",
+    "question",
+    "body",
+    "reason",
+    "words",
+    "workflow",
+    "failed_steps",
+    "rule",
+    "origin",
+    "unchecked_steps",
+    "skill_name",
+    "name",
 )
 
 

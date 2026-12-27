@@ -690,12 +690,19 @@ class InboundPoller:
         timeline), and clear the marker. Returns the result row for the pass,
         or ``None`` when nothing was in flight.
         """
-        with session_scope(self.engine) as db:
-            rec = db.get(InboundOffsetRecord, name)
-            if rec is None or (rec.inflight_update_id is None and not rec.inflight_chat_id):
-                return None
-            update_id, chat_id = rec.inflight_update_id, rec.inflight_chat_id
-        self._clear_inflight(name)
+        def _pop_inflight() -> tuple[Any, str] | None:
+            with session_scope(self.engine) as db:
+                rec = db.get(InboundOffsetRecord, name)
+                if rec is None or (rec.inflight_update_id is None and not rec.inflight_chat_id):
+                    return None
+                found = (rec.inflight_update_id, rec.inflight_chat_id)
+            self._clear_inflight(name)
+            return found
+
+        popped = await asyncio.to_thread(_pop_inflight)
+        if popped is None:
+            return None
+        update_id, chat_id = popped
         notified = False
         if chat_id:
             try:
@@ -858,8 +865,11 @@ class InboundPoller:
             ran = str(getattr(getattr(done, "status", None), "value", getattr(done, "status", ""))) == "completed"
         except asyncio.CancelledError:
             if self._shutting_down:
-                try:
+                def _rearm_inflight() -> None:
                     self._set_offset(name, self._get_offset(name), inflight=msg)
+
+                try:
+                    await asyncio.shield(asyncio.to_thread(_rearm_inflight))
                 except Exception:  # noqa: BLE001 — a shutdown never raises
                     log.exception(
                         "inbound: could not re-arm the inflight marker for %s on %r",

@@ -233,6 +233,46 @@ def private_host(url: str) -> bool:
         return False
 
 
+def endpoint_host_port(url: str) -> tuple[str, int] | None:
+    """Normalized ``(host_class, effective_port)`` for matching two URLs that
+    refer to the same local/network endpoint (C6-B6, C6-B14).
+
+    Treats all loopback spellings (``localhost``, ``*.localhost``,
+    ``127.0.0.0/8``, ``::1``, and IPv4-mapped ``::ffff:127.0.0.0/8``) as one
+    loopback class, canonicalizes IP literals, and fills default ports
+    (``443`` for ``https``, ``80`` otherwise). Returns ``None`` when *url* is
+    blank or has no host; raises ``ValueError`` on a malformed port so
+    security callers can fail closed."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "http://" + raw
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    if ":" in host:
+        host = host.split("%", 1)[0]
+    scheme = (parsed.scheme or "http").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if host == "localhost" or host.endswith(".localhost"):
+        norm_host = "__loopback__"
+    else:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            norm_host = host
+        else:
+            mapped = getattr(ip, "ipv4_mapped", None)
+            if mapped is not None:
+                ip = mapped
+            norm_host = "__loopback__" if ip.is_loopback else str(ip)
+    return (norm_host, port)
+
+
 def _innermost(adapter: Any) -> Any:
     inner = adapter
     for _ in range(4):
@@ -363,12 +403,29 @@ def stays_on_this_network(
             return True
         if not is_local_provider(p):
             return False
-        if p == "opencode-cli":
-            return True
         # Next leaps 42-a review: an Ollama CLOUD model (``…:cloud`` /
         # ``…-cloud``) is served through a local Ollama but RUNS on Ollama's
         # servers, under that Ollama's sign-in: never on this network.
         from ..fleet.library import is_cloud_name
+
+        if p == "opencode-cli":
+            target = (model or "").strip() or default_model_of(p, manager)
+            if target:
+                if is_cloud_name(target):
+                    return False
+                allowed: list[str] | None = None
+                if manager is not None:
+                    cached = getattr(manager, "_opencode_cache", None)
+                    if isinstance(cached, list):
+                        allowed = list(cached)
+                if allowed is None and config is not None:
+                    raw = str(getattr(config, "opencode_local_models", "") or "").strip()
+                    if raw:
+                        allowed = [m.strip() for m in raw.split(",") if m.strip()]
+                if allowed is None:
+                    return False
+                return target in allowed
+            return True
 
         if is_cloud_name((model or "").strip() or default_model_of(p, manager)):
             return False

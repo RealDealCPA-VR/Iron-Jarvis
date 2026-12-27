@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 # --------------------------------------------------------------- detection ---
 
@@ -674,6 +674,10 @@ def _text_attr_keys(el: Any) -> list[str]:
             keys.append(k)
     if local == "Relationship" and el.get("TargetMode") == "External" and "Target" in el.attrib:
         keys.append("Target")
+    if local == "hyperlink":
+        for k in ("location", "display"):
+            if k in el.attrib:
+                keys.append(k)
     return keys
 
 
@@ -1158,7 +1162,7 @@ _XLSX_HF_NAMES = (
 
 
 _XLSX_RICH_CONTAINERS = frozenset({"si", "text", "is", "rph"})
-_XLSX_PLAIN_TEXT_TAGS = frozenset({"t", "author", "text", "definedname", "comment"})
+_XLSX_PLAIN_TEXT_TAGS = frozenset({"t", "author", "text", "definedname", "comment", "lpwstr", "lpstr", "bstr"})
 _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "sheet": ("name",),
     "definedname": ("name",),
@@ -1167,6 +1171,9 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "person": ("displayname", "userid", "providerid"),
     "threadedcomment": ("personid",),
     "comment": ("author",),
+    "property": ("name",),
+    "sheetname": ("val",),
+    "hyperlink": ("location", "display", "tooltip"),
 }
 
 
@@ -1184,10 +1191,13 @@ def _xlsx_joined_runs(el: Any) -> str:
     return "".join(chunks)
 
 
-def _xlsx_worksheet_texts(root: Any) -> list[str]:
+def _xlsx_worksheet_texts(
+    root: Any, *, renamed_old: set[str] | None = None
+) -> list[str]:
     """Text in a worksheet XML part outside formulas (``<f>``) and numeric /
     shared-string-index / formula-cached ``<v>`` cells (numeric cells and
-    formulas are intentionally preserved by :func:`_redact_xlsx`)."""
+    formulas are intentionally preserved by :func:`_redact_xlsx`, except that
+    any renamed sheet tab name surviving in ``<f>`` is still surfaced)."""
     from lxml import etree
 
     out: list[str] = []
@@ -1196,6 +1206,10 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
             continue
         local = etree.QName(el).localname.lower()
         if local == "f":
+            if renamed_old and el.text:
+                low_f = el.text.lower()
+                if any(old_name in low_f for old_name in renamed_old):
+                    out.append(el.text)
             continue
         if local == "v":
             parent = el.getparent()
@@ -1213,10 +1227,17 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
                 out.append(joined)
         if el.text and el.text.strip():
             out.append(el.text)
+        seen_attr: set[str] = set()
         for key in _text_attr_keys(el):
             val = el.get(key) or ""
             if val:
                 out.append(val)
+                seen_attr.add(key)
+        for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
+            for raw_k, raw_v in el.attrib.items():
+                if raw_k not in seen_attr and raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
+                    out.append(raw_v)
+                    seen_attr.add(raw_k)
     return out
 
 
@@ -1257,6 +1278,8 @@ def _check_xlsx_output(
     dst: Path,
     removed: dict[str, tuple[str, str]],
     confirmed: list[str] | None,
+    *,
+    renamed_old: Iterable[str] | None = None,
 ) -> None:
     """THE READ-BACK for ``.xlsx``: inspect every non-formula XML part of *dst*
     (shared strings, comments, threaded comments, tables, persons,
@@ -1265,6 +1288,7 @@ def _check_xlsx_output(
     in plain words (matching :func:`_check_office_output`)."""
     import zipfile
 
+    renamed_old_set = {r.lower() for r in (renamed_old or ()) if r}
     needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
     for term in confirmed or []:
         t = (term or "").strip()
@@ -1290,8 +1314,13 @@ def _check_xlsx_output(
                 root = _parse_part(data)
                 if root is None:
                     continue
-                if low.startswith("xl/worksheets/"):
-                    hay = [h.lower() for h in _xlsx_worksheet_texts(root)]
+                if low.startswith("xl/worksheets/") and not low.endswith(".rels"):
+                    hay = [
+                        h.lower()
+                        for h in _xlsx_worksheet_texts(
+                            root, renamed_old=renamed_old_set
+                        )
+                    ]
                     coded: list[str] = []
                 else:
                     plain, enc = _xlsx_part_texts(root, name)
@@ -1352,19 +1381,171 @@ def _redact_xlsx(
 
     wb = load_workbook(str(src))  # formulas preserved (not data_only)
     counts: dict[str, int] = {}
+    renamed_sheets: dict[str, str] = {}
+
+    def _safe_sheet_title(masked: str, used_lower: set[str], fallback_idx: int) -> str:
+        # Excel sheet titles: <= 31 chars, no \ / ? * [ ] :, no leading/trailing '.
+        cleaned = re.sub(r"[:\\/?*\[\]]+", "_", masked).strip().strip("'")
+        if not cleaned:
+            cleaned = f"Sheet{fallback_idx}"
+        cand = cleaned[:31]
+        if cand.lower() not in used_lower:
+            return cand
+        n = 2
+        while True:
+            suffix = f"_{n}"
+            cand = f"{cleaned[: 31 - len(suffix)]}{suffix}"
+            if cand.lower() not in used_lower:
+                return cand
+            n += 1
+
+    def _safe_excel_ident(masked: str, used_lower: set[str], prefix: str, idx: int) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9_.]", "_", masked).strip("_")
+        if not cleaned or not (cleaned[0].isalpha() or cleaned[0] == "_"):
+            cleaned = f"{prefix}_{idx}"
+        if re.fullmatch(r"(?:[A-Za-z]{1,3}\d+|R\d*C\d*|[CcRr])", cleaned):
+            cleaned = f"{prefix}_{cleaned}"
+        cand = cleaned[:250]
+        if cand.lower() not in used_lower:
+            return cand
+        n = 2
+        while True:
+            suffix = f"_{n}"
+            cand = f"{cleaned[: 250 - len(suffix)]}{suffix}"
+            if cand.lower() not in used_lower:
+                return cand
+            n += 1
+
+    def _rewrite_sheet_refs(expr: str) -> str:
+        out_expr = expr
+        for old_t, new_t in sorted(
+            renamed_sheets.items(), key=lambda kv: len(kv[0]), reverse=True
+        ):
+            if not old_t or old_t == new_t:
+                continue
+            old_q = old_t.replace("'", "''")
+            new_q = new_t.replace("'", "''")
+            out_expr = re.sub(
+                re.escape(f"'{old_q}'!"),
+                lambda _m, rep=f"'{new_q}'!": rep,
+                out_expr,
+                flags=re.IGNORECASE,
+            )
+            out_expr = re.sub(
+                r"(?<![A-Za-z0-9_.'])" + re.escape(old_t) + r"!",
+                lambda _m, rep=f"'{new_q}'!": rep,
+                out_expr,
+                flags=re.IGNORECASE,
+            )
+        return out_expr
+
+    def _scrub_defined_names(dn_container: Any, fn: Callable[[str], list[_Span]]) -> None:
+        if not dn_container:
+            return
+        keys = list(dn_container.keys())
+        used_dn = {str(k).lower() for k in keys}
+        for dn_idx, key in enumerate(keys, start=1):
+            dn = dn_container[key]
+            dcomment = getattr(dn, "comment", None)
+            if isinstance(dcomment, str) and dcomment:
+                masked_c, part_c = _apply_spans(dcomment, fn(dcomment))
+                if part_c:
+                    dn.comment = masked_c
+                    _merge_counts(counts, part_c)
+            attr_text = getattr(dn, "attr_text", None)
+            if isinstance(attr_text, str) and attr_text:
+                updated_attr = _rewrite_sheet_refs(attr_text)
+                if updated_attr != attr_text:
+                    dn.attr_text = updated_attr
+                    attr_text = updated_attr
+                masked_a, part_a = _apply_spans(attr_text, fn(attr_text))
+                if part_a:
+                    dn.attr_text = masked_a
+                    _merge_counts(counts, part_a)
+            dname = getattr(dn, "name", None) or str(key)
+            if isinstance(dname, str) and dname:
+                masked_n, part_n = _apply_spans(dname, fn(dname))
+                if part_n:
+                    used_dn.discard(str(key).lower())
+                    safe_n = _safe_excel_ident(masked_n, used_dn, "Name", dn_idx)
+                    del dn_container[key]
+                    dn.name = safe_n
+                    dn_container.add(dn)
+                    used_dn.add(safe_n.lower())
+                    _merge_counts(counts, part_n)
 
     def _scrub_workbook(fn: Callable[[str], list[_Span]]) -> None:
+        from urllib.parse import quote
+
+        used_titles = {str(w.title or "").lower() for w in wb.worksheets}
+        used_table_names: set[str] = set()
+        for w in wb.worksheets:
+            for t in list((getattr(w, "tables", None) or {}).values()):
+                for tattr in ("name", "displayName"):
+                    tv = getattr(t, tattr, None)
+                    if isinstance(tv, str) and tv:
+                        used_table_names.add(tv.lower())
+        tbl_counter = 0
+
+        # Pass 1: rename ALL sheet titles first so renamed_sheets is complete
+        # before scanning any sheet's formulas, hyperlinks, or defined names.
+        for s_idx, ws in enumerate(wb.worksheets, start=1):
+            old_title = getattr(ws, "title", None)
+            if isinstance(old_title, str) and old_title:
+                masked_title, part_title = _apply_spans(old_title, fn(old_title))
+                if part_title:
+                    used_titles.discard(old_title.lower())
+                    new_title = _safe_sheet_title(masked_title, used_titles, s_idx)
+                    ws.title = new_title
+                    used_titles.add(new_title.lower())
+                    for orig_k, cur_v in list(renamed_sheets.items()):
+                        if cur_v == old_title:
+                            renamed_sheets[orig_k] = new_title
+                    renamed_sheets[old_title] = new_title
+                    _merge_counts(counts, part_title)
+
         for ws in wb.worksheets:
             for row in ws.iter_rows():
                 for cell in row:
                     v = cell.value
-                    # Only string cells: numbers/formulas/dates stay untouched
-                    # (a formula rewrite could corrupt the sheet; noted below).
-                    if isinstance(v, str) and not v.startswith("="):
+                    # Rewrite renamed sheet references inside formulas while
+                    # leaving calculation/numeric formulas otherwise untouched.
+                    if isinstance(v, str) and v.startswith("="):
+                        updated_f = _rewrite_sheet_refs(v)
+                        if updated_f != v:
+                            cell.value = updated_f
+                    elif isinstance(getattr(v, "text", None), str) and v.text.startswith("="):
+                        updated_f = _rewrite_sheet_refs(v.text)
+                        if updated_f != v.text:
+                            v.text = updated_f
+                    elif isinstance(v, str):
                         masked, part = _apply_spans(v, fn(v))
                         if part:
                             cell.value = masked
                             _merge_counts(counts, part)
+                    hl = getattr(cell, "hyperlink", None)
+                    if hl is not None:
+                        for hattr, is_uri in (
+                            ("target", True),
+                            ("location", False),
+                            ("tooltip", False),
+                            ("display", False),
+                        ):
+                            hval = getattr(hl, hattr, None)
+                            if isinstance(hval, str) and hval:
+                                if hattr == "location" or (
+                                    hattr == "target" and hval.startswith("#")
+                                ):
+                                    updated_h = _rewrite_sheet_refs(hval)
+                                    if updated_h != hval:
+                                        setattr(hl, hattr, updated_h)
+                                        hval = updated_h
+                                masked_h, part_h = _apply_spans(hval, fn(hval))
+                                if part_h:
+                                    if is_uri:
+                                        masked_h = quote(masked_h, safe=":/?#@!$&'()*+,;=%-._~")
+                                    setattr(hl, hattr, masked_h)
+                                    _merge_counts(counts, part_h)
                     comment = cell.comment
                     if comment is not None:
                         ctext = getattr(comment, "text", None)
@@ -1394,6 +1575,33 @@ def _redact_xlsx(
             tables = getattr(ws, "tables", None)
             if tables:
                 for tbl in list(tables.values()):
+                    tbl_counter += 1
+                    tname = getattr(tbl, "name", None)
+                    tdname = getattr(tbl, "displayName", None)
+                    part_tn: dict[str, int] = {}
+                    part_td: dict[str, int] = {}
+                    masked_tn = tname
+                    masked_td = tdname
+                    if isinstance(tname, str) and tname:
+                        masked_tn, part_tn = _apply_spans(tname, fn(tname))
+                    if isinstance(tdname, str) and tdname:
+                        masked_td, part_td = _apply_spans(tdname, fn(tdname))
+                    if part_tn or part_td:
+                        if isinstance(tname, str):
+                            used_table_names.discard(tname.lower())
+                        if isinstance(tdname, str):
+                            used_table_names.discard(tdname.lower())
+                        basis = (
+                            masked_td if part_td and isinstance(masked_td, str)
+                            else (masked_tn if isinstance(masked_tn, str) else "")
+                        )
+                        safe_t = _safe_excel_ident(basis, used_table_names, "Table", tbl_counter)
+                        tbl.name = safe_t
+                        tbl.displayName = safe_t
+                        used_table_names.add(safe_t.lower())
+                        _merge_counts(counts, part_tn)
+                        if tdname != tname:
+                            _merge_counts(counts, part_td)
                     cols = getattr(tbl, "tableColumns", None) or []
                     seen_names: set[str] = set()
                     for idx, col in enumerate(cols, start=1):
@@ -1416,6 +1624,10 @@ def _redact_xlsx(
                             if part_t:
                                 col.totalsRowLabel = masked_t
                                 _merge_counts(counts, part_t)
+            ws_dn = getattr(ws, "defined_names", None)
+            if ws_dn:
+                _scrub_defined_names(ws_dn, fn)
+        _scrub_defined_names(getattr(wb, "defined_names", None), fn)
         props = getattr(wb, "properties", None)
         if props is not None:
             for attr in _XLSX_PROP_ATTRS:
@@ -1428,10 +1640,14 @@ def _redact_xlsx(
 
     _scrub_workbook(recording)
 
-    if counts and confirmed is None and removed:
+    def _make_literal_fn() -> Callable[[str], list[_Span]] | None:
+        if confirmed is not None or not removed:
+            return None
         labels = [r.lower() for _c, r in removed.values()]
         literal_values = [v for v in removed if not any(v in lab for lab in labels)]
         literal_values.sort(key=len, reverse=True)
+        if not literal_values:
+            return None
 
         def literal(text: str) -> list[_Span]:
             spans = find_pii_spans(text, only_terms=literal_values)
@@ -1443,8 +1659,12 @@ def _redact_xlsx(
                 out.append((s_, e_, rec_cat, repl))
             return out
 
-        if literal_values:
-            _scrub_workbook(literal)
+        return literal
+
+    if counts and confirmed is None and removed:
+        lit_fn = _make_literal_fn()
+        if lit_fn is not None:
+            _scrub_workbook(lit_fn)
 
     pictures = embedded = 0
     try:
@@ -1468,7 +1688,117 @@ def _redact_xlsx(
         dst.unlink(missing_ok=True)
         raise
 
-    _check_xlsx_output(dst, removed, confirmed)
+    # C6-B5: scrub auxiliary XML parts that openpyxl does not expose or
+    # serializes verbatim (charts, drawings, threaded comments, persons,
+    # docProps/custom.xml, and .rels external targets), and update renamed
+    # sheet references inside chart formulas.
+    def _is_aux_xlsx_xml(name: str) -> bool:
+        low = name.lower()
+        if not low.endswith(_XML_PART_SUFFIXES):
+            return False
+        return (
+            low.startswith("xl/charts/")
+            or low.startswith("xl/drawings/")
+            or low.startswith("xl/threadedcomments/")
+            or low.startswith("xl/persons/")
+            or low == "docprops/custom.xml"
+            or low.endswith(".rels")
+        )
+
+    def _scrub_aux_xml_part(root: Any, part_name: str, fn: Callable[[str], list[_Span]]) -> bool:
+        from lxml import etree
+
+        changed_here = False
+        part_counts = _rewrite_xml(root, fn, part_name)
+        if part_counts:
+            _merge_counts(counts, part_counts)
+            changed_here = True
+        low = part_name.lower()
+        for el in root.iter():
+            if not isinstance(el.tag, str):
+                continue
+            local = etree.QName(el).localname.lower()
+            if low.startswith("xl/charts/") and local == "f" and el.text:
+                updated_f = _rewrite_sheet_refs(el.text)
+                if updated_f != el.text:
+                    el.text = updated_f
+                    changed_here = True
+            if (
+                (low.startswith("xl/threadedcomments/") and local == "text")
+                or (low == "docprops/custom.xml" and local in ("lpwstr", "lpstr", "bstr"))
+            ) and el.text and el.text.strip():
+                masked_el, part_el = _apply_spans(el.text, fn(el.text))
+                if part_el:
+                    el.text = masked_el
+                    _merge_counts(counts, part_el)
+                    changed_here = True
+            if low.startswith("xl/persons/") and local == "person":
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in ("displayname", "userid", "providerid"):
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_p, part_p = _apply_spans(raw_v, fn(raw_v))
+                            if part_p:
+                                el.set(attr_k, masked_p)
+                                _merge_counts(counts, part_p)
+                                changed_here = True
+            if low == "docprops/custom.xml" and local == "property":
+                pname = el.get("name") or ""
+                if pname:
+                    masked_pn, part_pn = _apply_spans(pname, fn(pname))
+                    if part_pn:
+                        el.set("name", masked_pn)
+                        _merge_counts(counts, part_pn)
+                        changed_here = True
+        return changed_here
+
+    try:
+        entries: list[list[Any]] = []
+        any_xml_changed = False
+        with zipfile.ZipFile(str(dst)) as zf:
+            z_comment = zf.comment
+            for info in zf.infolist():
+                data = zf.read(info)
+                root = None
+                part_changed = False
+                if not info.is_dir() and _is_aux_xlsx_xml(info.filename):
+                    root = _parse_part(data)
+                    if root is not None and _scrub_aux_xml_part(root, info.filename, recording):
+                        part_changed = True
+                        any_xml_changed = True
+                entries.append([info, data, root, part_changed])
+        if removed and confirmed is None:
+            lit_fn = _make_literal_fn()
+            if lit_fn is not None:
+                for entry in entries:
+                    if entry[2] is not None and _scrub_aux_xml_part(entry[2], entry[0].filename, lit_fn):
+                        entry[3] = True
+                        any_xml_changed = True
+        if any_xml_changed:
+            if counts:
+                _drop_thumbnails(entries)
+            tmp_dst = dst.with_name(f".{dst.name}.tmp")
+            try:
+                with zipfile.ZipFile(str(tmp_dst), "w") as zout:
+                    zout.comment = z_comment
+                    for info, data, root, part_changed in entries:
+                        if part_changed and root is not None:
+                            data = _serialize_part(root)
+                        copy = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                        copy.compress_type = info.compress_type
+                        copy.external_attr = info.external_attr
+                        copy.create_system = info.create_system
+                        copy.comment = info.comment
+                        zout.writestr(copy, data)
+                tmp_dst.replace(dst)
+            except Exception:
+                tmp_dst.unlink(missing_ok=True)
+                raise
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
+
+    _check_xlsx_output(dst, removed, confirmed, renamed_old=renamed_sheets.keys())
 
     extra = ""
     if pictures or embedded:
@@ -1524,7 +1854,13 @@ def _refuse_if_no_text_layer(src: Path, text: str) -> None:
         raise ValueError(NO_TEXT_LAYER_ERROR)
 
 
-def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
+def _redact_pdf(
+    src: Path,
+    dst: Path,
+    spans_for,
+    *,
+    confirmed: list[str] | None = None,
+) -> tuple[dict[str, int], str]:
     """Redact a PDF IN PLACE when we can prove it worked; rebuild when we can't.
 
     The in-place path (``pdf_redact``, v1.154.0) keeps the real page — form
@@ -1536,6 +1872,8 @@ def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
     The order matters and is the whole point: try to keep the document, but
     never keep it at the cost of the guarantee.
     """
+    import shutil
+
     from .readers import extract_text
     from .writers import write_document
 
@@ -1561,13 +1899,109 @@ def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
     # The exact strings the caller's rules matched — the same values the
     # in-place path must remove and then fail to find.
     values = sorted({text[s:e] for s, e, _cat, _repl in spans if e > s}, key=len, reverse=True)
-    if not values and not form_unreadable:
+    confirmed_terms = sorted(
+        {t.strip() for t in (confirmed or []) if isinstance(t, str) and t.strip()},
+        key=len,
+        reverse=True,
+    )
+    if not values and not form_unreadable and not confirmed_terms:
         # NOTHING FOUND: hand back the file itself, byte for byte (v1.499.3).
         # This used to fall through to the rebuild — a legal-size page came
         # back A4 — while the tool told the user "identical copy".
-        import shutil
-
         shutil.copyfile(src, dst)
+        return counts, (
+            "nothing was found to remove, so the copy is identical to the "
+            "original, byte for byte."
+        )
+    if not values and not form_unreadable and confirmed_terms:
+        # C6-B5: confirmed-mode terms may sit in /Info metadata, /Annots /A /URI,
+        # XMP /Metadata, or kerning-split TJ arrays that extract_text missed.
+        # Still scrub them in place and run pdf_redact._verify, failing closed
+        # on any survivor.
+        from .pdf_redact import (
+            RedactionUnverified,
+            UnsupportedPdf,
+            ValueOnPicture,
+            _verify,
+            redact_pdf,
+            strip_metadata_and_uris,
+        )
+
+        term_repls: dict[str, str] = {}
+        for t in confirmed_terms:
+            sp = spans_for(t)
+            term_repls[t] = sp[0][3] if sp else (" " * len(t))
+        repl_fn = lambda v: term_repls.get(v, " " * len(v))  # noqa: E731
+        try:
+            pdf_counts = redact_pdf(
+                src, dst, values=confirmed_terms, replacement=repl_fn
+            )
+        except ValueOnPicture as exc:
+            dst.unlink(missing_ok=True)
+            raise ValueError(str(exc)) from exc
+        except RedactionUnverified as exc:
+            dst.unlink(missing_ok=True)
+            raise ValueError(
+                f"confirmed term(s) could not be removed from the PDF, so no "
+                f"redacted copy was kept: {exc}"
+            ) from exc
+        except UnsupportedPdf as exc:
+            try:
+                stripped = strip_metadata_and_uris(
+                    src, dst, values=confirmed_terms, replacement=repl_fn
+                )
+                _verify(dst, confirmed_terms)
+            except RedactionUnverified as ver_exc:
+                dst.unlink(missing_ok=True)
+                raise ValueError(
+                    f"confirmed term(s) could not be removed from the PDF, so no "
+                    f"redacted copy was kept: {ver_exc}"
+                ) from ver_exc
+            except Exception as inner_exc:  # noqa: BLE001 — fail closed
+                dst.unlink(missing_ok=True)
+                raise ValueError(
+                    f"confirmed term(s) could not be verified on this PDF ({exc}; {inner_exc})"
+                ) from inner_exc
+            if stripped:
+                for val, n in stripped.items():
+                    cat = _categorize_term(val)
+                    counts[cat] = counts.get(cat, 0) + n
+                return counts, (
+                    "redacted in place — the original pages, form lines and fonts "
+                    "are untouched, and the removed text is verified gone from the "
+                    "output (not merely covered)."
+                )
+            shutil.copyfile(src, dst)
+            try:
+                _verify(dst, confirmed_terms)
+            except RedactionUnverified as ver_exc:
+                dst.unlink(missing_ok=True)
+                raise ValueError(
+                    f"confirmed term(s) could not be removed from the PDF, so no "
+                    f"redacted copy was kept: {ver_exc}"
+                ) from ver_exc
+            return counts, (
+                "nothing was found to remove, so the copy is identical to the "
+                "original, byte for byte."
+            )
+        if pdf_counts:
+            for val, n in pdf_counts.items():
+                cat = _categorize_term(val)
+                counts[cat] = counts.get(cat, 0) + n
+            return counts, (
+                "redacted in place — the original pages, form lines and fonts "
+                "are untouched, and the removed text is verified gone from the "
+                "output (not merely covered)."
+            )
+        shutil.copyfile(src, dst)
+        try:
+            _verify(dst, confirmed_terms)
+        except RedactionUnverified as ver_exc:
+            dst.unlink(missing_ok=True)
+            raise ValueError(
+                f"confirmed term(s) could not be removed from the PDF, so no "
+                f"redacted copy was kept: {ver_exc}"
+            ) from ver_exc
         return counts, (
             "nothing was found to remove, so the copy is identical to the "
             "original, byte for byte."
@@ -1586,11 +2020,16 @@ def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
             reason = str(exc)
         else:
             replacements = {text[s:e]: repl for s, e, _cat, repl in spans if e > s}
+            for t in confirmed_terms:
+                if t not in replacements:
+                    sp = spans_for(t)
+                    replacements[t] = sp[0][3] if sp else (" " * len(t))
+            all_targets = sorted(set(values) | set(confirmed_terms), key=len, reverse=True)
             try:
                 redact_pdf(
                     src,
                     dst,
-                    values=values,
+                    values=all_targets,
                     replacement=lambda v: replacements.get(v, " " * len(v)),
                 )
                 return counts, (
@@ -1616,6 +2055,17 @@ def _redact_pdf(src: Path, dst: Path, spans_for) -> tuple[dict[str, int], str]:
         reason = ""
 
     write_document(dst, masked, kind="pdf")
+    if confirmed_terms:
+        from .pdf_redact import RedactionUnverified, _verify
+
+        try:
+            _verify(dst, confirmed_terms)
+        except RedactionUnverified as exc:
+            dst.unlink(missing_ok=True)
+            raise ValueError(
+                f"confirmed term(s) still present after PDF rebuild, so no "
+                f"redacted copy was kept: {exc}"
+            ) from exc
     note = (
         "PDF REBUILT from extracted text — the content is truly removed but the "
         "layout is approximate (page size, form lines and fonts are not "
@@ -1655,7 +2105,7 @@ def redact_file(
     elif suffix == ".xlsx":
         counts, note = _redact_xlsx(src, dst, spans_for, confirmed=only_terms)
     elif suffix == ".pdf":
-        counts, note = _redact_pdf(src, dst, spans_for)
+        counts, note = _redact_pdf(src, dst, spans_for, confirmed=only_terms)
     elif suffix in _TEXT_SUFFIXES or suffix == "":
         # Decode the way every other reader in this package does (utf-8-sig →
         # strict cp1252 → charset-normalizer → latin-1) instead of hard-coding

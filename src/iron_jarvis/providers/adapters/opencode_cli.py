@@ -442,7 +442,7 @@ class OpencodeCliAdapter(LLMAdapter):
     ) -> LLMResponse:
         from ..opencode import binary
 
-        model = self._resolve_model()  # refuses BEFORE anything is spawned
+        model = await asyncio.to_thread(self._resolve_model)  # refuses BEFORE anything is spawned
         exe = binary(self._which)
         if not exe:
             raise RuntimeError("opencode-cli: the 'opencode' CLI is not installed/on PATH")

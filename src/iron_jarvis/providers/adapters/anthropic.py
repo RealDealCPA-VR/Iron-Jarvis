@@ -22,6 +22,7 @@ from .base import (
     ProviderRefusal,
     ToolCall,
     parse_retry_after,
+    scrub_sent_credentials,
 )
 from ..reasoning import ADAPTIVE, anthropic_thinking_mode, budget_tokens, normalize_level
 
@@ -54,8 +55,9 @@ def _anthropic_provider_error(exc: Exception) -> ProviderError:
         name = type(exc).__name__
         if "Timeout" in name or "Connection" in name:
             transient = True
+    raw_msg = str(exc) or f"anthropic error: {type(exc).__name__}"
     return ProviderError(
-        str(exc) or f"anthropic error: {type(exc).__name__}",
+        scrub_sent_credentials(raw_msg, resp),
         status_code=status,
         retry_after=retry_after,
         transient=transient,
@@ -683,6 +685,12 @@ class AnthropicAdapter(LLMAdapter):
                 final = await s.get_final_message()
         except Exception as exc:  # noqa: BLE001 — typed for the router's classifier
             raise _anthropic_provider_error(exc) from exc
+        if getattr(final, "stop_reason", None) is None:
+            import httpx
+
+            raise httpx.RemoteProtocolError(
+                f"{self.provider}: stream ended before the server reported a finish reason"
+            )
         # v1.378.0: a safety refusal is a typed error — after text streamed it
         # is `partial` (the text stays on the user's screen). MIRROR NOTE
         # (lock-step): complete() above.

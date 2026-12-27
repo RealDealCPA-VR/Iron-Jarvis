@@ -3652,6 +3652,20 @@ class WorkflowEngine:
         # (``rendered_args``): rendering again would blank a value that
         # happens to hold "{{...}}".
         rendered = dict(step.args) if rendered_args else _render_args(step.args, outputs)
+        # C6-B2: in a Local only workflow, block any tool that can reach
+        # outside this PC (internet tools and reaches_outside tools), including
+        # allow-tier and READONLY tools that would otherwise bypass approval.
+        from ..providers import egress as _egress
+
+        refused_by_local = ""
+        if _egress.current_scope().on and (
+            step.tool in _egress.INTERNET_TOOLS
+            or _egress.reaches_outside(tool_impl, self.platform.registry)
+        ):
+            refused_by_local = (
+                f"This workflow is local only, so step '{step.name}' cannot run "
+                f"'{step.tool}' because it can reach outside this PC."
+            )
         # GRANT POLICY (v1.121.0 security review): a STORED workflow def is
         # NOT interactive consent — defs can be authored by agents
         # (workflow_create) and fired headless by schedules, so blanket
@@ -3663,27 +3677,29 @@ class WorkflowEngine:
         # one key; a name-keyed grant silently denies them); everything else
         # refuses with the honest next step.
         rehearsal = self.rehearsal_of(run_id)
-        base = self.platform.permissions.authorize(tool_impl.perm_key(), rendered, None)
+        base = None
         grant = None
         refused_by_tier = ""
-        if not base.allowed:
-            if getattr(tool_impl, "reversibility", None) is Reversibility.READONLY:
-                grant = [tool_impl.perm_key()]
-            else:
-                # Third plan PG2 (step 3): in the app's words. Never "set the
-                # tool to auto-approve": a floor tool cannot be, and a stored
-                # workflow is not the place to lift a tool's ask.
-                refused_by_tier = tier_refusal_words(step, base)
-                if not rehearsal and not getattr(base, "held", ""):
-                    # A hold for the PC (next leaps 11-a) is recorded below,
-                    # through the registry's deny seam, like a refusal in a
-                    # rehearsal: the ledger says what was held and why.
-                    return {
-                        "status": "failed",
-                        "summary": refused_by_tier,
-                        "tool": step.tool,
-                        "kind": "tool",
-                    }
+        if not refused_by_local:
+            base = self.platform.permissions.authorize(tool_impl.perm_key(), rendered, None)
+            if not base.allowed:
+                if getattr(tool_impl, "reversibility", None) is Reversibility.READONLY:
+                    grant = [tool_impl.perm_key()]
+                else:
+                    # Third plan PG2 (step 3): in the app's words. Never "set the
+                    # tool to auto-approve": a floor tool cannot be, and a stored
+                    # workflow is not the place to lift a tool's ask.
+                    refused_by_tier = tier_refusal_words(step, base)
+                    if not rehearsal and not getattr(base, "held", ""):
+                        # A hold for the PC (next leaps 11-a) is recorded below,
+                        # through the registry's deny seam, like a refusal in a
+                        # rehearsal: the ledger says what was held and why.
+                        return {
+                            "status": "failed",
+                            "summary": refused_by_tier,
+                            "tool": step.tool,
+                            "kind": "tool",
+                        }
         ctx = ToolContext(
             workspace=Path(workspace_root)
             if workspace_root
@@ -3713,7 +3729,10 @@ class WorkflowEngine:
         # refused"; otherwise the own check is read, rehearsal or not, and a
         # step it refuses is "Would be refused" in its words, never "Would
         # write". One refusal call, one table row.
-        if refused_by_tier:
+        if refused_by_local:
+            refusal = refused_by_local
+            label = "local only"
+        elif refused_by_tier:
             refusal = refused_by_tier
             label = "held for your PC" if getattr(base, "held", "") else "permission denied"
         else:
@@ -4113,9 +4132,27 @@ class WorkflowEngine:
         the phone hears the question ONCE, in the copy it can answer; a
         destination it did not reach keeps this line (review)."""
         try:
+            from ..comm.channels import ConsoleChannel, DesktopChannel, MockChannel
+            from ..providers import egress as _egress
+
             notifier = self.platform.notifier
             msg = message if len(message) <= 3500 else message[:3500] + "…"
             targets = list(notifier.channels())
+            local_only = bool(_egress.current_scope().on)
+            if local_only:
+                # C6-B2: Local only workflows must never exfiltrate rendered
+                # step outputs to cloud destinations (Telegram, Slack, Discord,
+                # Email). Restrict delivery strictly to local-only channels.
+                local_types = (DesktopChannel, ConsoleChannel, MockChannel)
+                reg = getattr(notifier, "_channels", None)
+                local_targets: list[str] = []
+                for name in targets:
+                    if isinstance(reg, dict) and name in reg:
+                        if isinstance(reg[name], local_types):
+                            local_targets.append(name)
+                    elif str(name).strip().lower() in ("desktop", "console", "mock"):
+                        local_targets.append(name)
+                targets = local_targets
             if skip_desktop:
                 without = getattr(notifier, "without_desktop", None)
                 if callable(without):
@@ -4125,6 +4162,11 @@ class WorkflowEngine:
 
                 asked = question_destinations(notifier, skip_asked)
                 targets = [t for t in targets if t not in asked]
+            if local_only and not targets:
+                return (
+                    False,
+                    "this workflow is local only, so notify cannot send messages to cloud destinations",
+                )
             if (skip_desktop or skip_asked) and not targets:
                 # An EMPTY list would fall back to the default channel
                 # (Notifier._targets) — "This PC" again. Nothing else to
