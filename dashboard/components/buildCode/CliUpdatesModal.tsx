@@ -97,8 +97,8 @@ export function CliUpdatesModal({
         const updates = list.filter((t) => t.updateAvailable).length;
         setStatus(
           updates > 0
-            ? `Checked for updates — ${updates} ${updates === 1 ? "update" : "updates"} available.`
-            : "Checked for updates — all checked coding tools are up to date.",
+            ? `Checked for updates: ${updates} ${updates === 1 ? "update" : "updates"} available.`
+            : "Checked for updates: all checked coding tools are up to date.",
         );
       }
     } catch (e) {

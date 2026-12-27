@@ -32,6 +32,7 @@ import {
   LoaderInline,
   ConfirmButton,
 } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageHeader } from "@/components/PageHeader";
 import { AllConnectionsLink } from "@/components/connections/AllConnectionsLink";
 import { timeAgo } from "@/lib/format";
@@ -1182,6 +1183,8 @@ export default function ChannelsPage() {
           <Card title={`Destinations${channels.length ? ` · ${channels.length}` : ""}`} icon={<Radio size={15} />}>
             {loading && !data ? (
               <SkeletonRows rows={3} />
+            ) : error && !data ? (
+              <LoadFailedLine thing="Destinations" error={error} onRetry={reload} />
             ) : channels.length === 0 ? (
               <Empty icon={<Megaphone size={22} />}>
                 No destinations configured yet. Click{" "}

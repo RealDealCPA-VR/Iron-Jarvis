@@ -880,6 +880,11 @@ function SessionPane({
   const [continuingCut, setContinuingCut] = useState(false);
   /** Iron Jarvis stopped answering while a reply ran: looked for again. */
   const [lost, setLost] = useState(false);
+  const lostRef = useRef(false);
+  const markLost = useCallback((next: boolean) => {
+    lostRef.current = next;
+    setLost(next);
+  }, []);
   /** v1.441.0: what this tool can branch or rewind from (null = an older
    *  Iron Jarvis: nothing offered). */
   const [branch, setBranch] = useState<BranchFacts | null>(() => initialCache?.branch ?? null);
@@ -1077,7 +1082,7 @@ function SessionPane({
           void load(opts);
           return;
         }
-        setLost(false);
+        markLost(false);
         const view = decodeCodeSessionView(raw);
         if (!view) {
           setLoadError("This session could not be read.");
@@ -1197,14 +1202,17 @@ function SessionPane({
       } catch (e) {
         if (gen !== genRef.current) return;
         // Still not answering: keep looking (the lost-reply re-read).
-        if (lost) return;
+        if (lostRef.current) return;
         setLoadError(errorWords(e, "This session could not be read."));
       }
     },
     // `follow` is stable (declared below with useCallback and no deps).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessionId, onChanged, lost, forgetOldTool],
+    [sessionId, onChanged, markLost, forgetOldTool],
   );
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   /** Follow one turn's events (a new turn: `body`; a rejoin: none).
    *  `onRefused`: a new turn the daemon refused before any frame (409, any
@@ -1230,12 +1238,18 @@ function SessionPane({
       let first = true;
       let refused = false;
       let wentOffline = false;
+      let stalledOut = false;
       // A frame named "error" is also yielded by the generator (decoded for
       // the chat); only an error with no frame before it is the TRANSPORT's.
       let tappedError = false;
       try {
         for await (const ev of streamSSE(path, body, ctl.signal, {
+          onStall: () => {
+            if (abortRef.current !== ctl || gen !== genRef.current) return;
+            stalledOut = true;
+          },
           onFrame: (name, data, frameId) => {
+            if (abortRef.current !== ctl || gen !== genRef.current) return;
             tappedError = name === "error";
             const decoded = decodeCodeEvent(data, name);
             if (!decoded) return;
@@ -1254,17 +1268,20 @@ function SessionPane({
             append(gen, decoded);
           },
           onEventId: (id) => {
-            if (gen === genRef.current && trackTurnId && id) {
+            if (abortRef.current === ctl && gen === genRef.current && trackTurnId && id) {
               lastEventIdRef.current = { turnId: trackTurnId, eventId: id };
             }
           },
         })) {
-          if (ev.type !== "error") continue;
+          if (ev.type !== "error") {
+            if (abortRef.current !== ctl || gen !== genRef.current) break;
+            continue;
+          }
           if (tappedError) {
             tappedError = false;
             continue;
           }
-          const here = gen === genRef.current;
+          const here = abortRef.current === ctl && gen === genRef.current;
           const status = typeof ev.status === "number" ? ev.status : 0;
           if (first && status >= 400 && onRefused) {
             // (BEFORE the moved-on check: a refused message's comments must
@@ -1273,13 +1290,13 @@ function SessionPane({
             refused = true;
             continue;
           }
-          if (!here) continue;
-          if (ev.offline) {
-            // Iron Jarvis went away mid-reply: the reply goes on there; it is
-            // followed again once Iron Jarvis answers (keeping lastEventIdRef
-            // so the rejoin resumes incrementally via ?after=).
+          if (!here) break;
+          if (ev.offline || stalledOut) {
+            // Iron Jarvis went away or stream stalled mid-reply: the reply may
+            // still run server-side; rejoin incrementally via ?after= once it
+            // answers instead of showing a false "stopped" error.
             wentOffline = true;
-            setLost(true);
+            markLost(true);
             continue;
           }
           {
@@ -1295,20 +1312,21 @@ function SessionPane({
           }
         }
       } finally {
-        if (abortRef.current === ctl) abortRef.current = null;
-        if (gen === genRef.current) {
+        const isCurrent = abortRef.current === ctl;
+        if (isCurrent) abortRef.current = null;
+        if (isCurrent && gen === genRef.current) {
           flushNow();
           setFollowing(false);
           setRunning(false);
           // The saved record is the truth (titles, trimmed frames): read it
           // again once the turn is over, unless the user left this session,
-          // the message never went, or the transport went offline (the lost
-          // re-read will rejoin with ?after=).
+          // the message never went, or the transport went offline/stalled (the
+          // lost re-read will rejoin with ?after=).
           if (!ctl.signal.aborted && !refused && !wentOffline) void load({ follow: false });
         }
       }
     },
-    [append, load, flushNow],
+    [append, load, flushNow, markLost],
   );
 
   // A new session id: revalidate in the background (preserving any LRU-cached
@@ -1316,6 +1334,7 @@ function SessionPane({
   useEffect(() => {
     genRef.current += 1;
     abortRef.current?.abort();
+    markLost(false);
     optimisticRef.current = null;
     answeredRef.current = new Set();
     if (sessionRef.current?.id !== sessionId) {
@@ -1376,6 +1395,39 @@ function SessionPane({
   // Iron Jarvis stopped answering mid-reply: look again until it is back,
   // then follow the reply again (the read rejoins a running turn).
   useVisibleInterval(() => void load({ follow: true }), CODE_LOST_REREAD_MS, lost && !following);
+  // OS sleep/wake or network return: abort a half-open active stream on wake
+  // and immediately probe/rejoin via ?after= instead of waiting on silence.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const probeWake = (forceReopen: boolean) => {
+      const ctl = abortRef.current;
+      if (forceReopen && ctl) {
+        abortRef.current = null;
+        ctl.abort();
+        setFollowing(false);
+        markLost(true);
+        void loadRef.current({ follow: true });
+        return;
+      }
+      if (!ctl && (lostRef.current || runningRef.current)) {
+        void loadRef.current({ follow: true });
+      }
+    };
+    const onPowerResume = () => probeWake(true);
+    const onReady = (ev?: Event) => {
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      probeWake(reason === "resume");
+    };
+    const onOnline = () => probeWake(false);
+    window.addEventListener("ij-power-resume", onPowerResume);
+    window.addEventListener("ij-service-ready", onReady);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("ij-power-resume", onPowerResume);
+      window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [markLost]);
   // v1.422.0 review: a limit card that waits by itself carries the reply on
   // with nobody pressing anything — read the session again while it waits
   // (one read at a time), so the carried-on reply is followed here.

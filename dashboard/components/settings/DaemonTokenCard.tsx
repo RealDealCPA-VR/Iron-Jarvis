@@ -40,7 +40,7 @@ export function DaemonTokenCard() {
 
   function saveToken() {
     setIjToken(token);
-    setTokenNote(token.trim() ? "Token saved — it's now sent with every request." : "Token cleared.");
+    setTokenNote(token.trim() ? "Token saved. It's now sent with every request." : "Token cleared.");
   }
 
   function clearToken() {

@@ -6,6 +6,7 @@ import { usePolledApi } from "@/lib/useApi";
 import { useReviews } from "@/lib/useReviews";
 import type { SessionView } from "@/lib/types";
 import { OfflineHint, Empty, Skeleton } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -214,7 +215,13 @@ function RunsBoard({ switcher }: { switcher: ReactNode }) {
               ))}
             </div>
           </Reveal>
-        ) : !offline && list.length === 0 ? (
+        ) : !offline && error && !data ? (
+          <Reveal>
+            <div className="card-surface p-4">
+              <LoadFailedLine thing="The board" error={error} onRetry={refreshAll} />
+            </div>
+          </Reveal>
+        ) : !offline && !error && list.length === 0 ? (
           // v1.314.0 (UX wave 2): a fresh board used to be one sentence pointing
           // at another page, with the four lanes hidden — so the user never
           // learned what the board IS. Now the empty state says it and offers

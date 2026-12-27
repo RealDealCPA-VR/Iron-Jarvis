@@ -226,6 +226,8 @@ export function PluginsList() {
   const [importOpen, setImportOpen] = useState(false);
   /** The lines a press adds, under the list. */
   const saidRef = useRef<HTMLDivElement | null>(null);
+  /** Monotonic load sequence so slow responses from an older project scope never overwrite a newer one. */
+  const loadSeqRef = useRef(0);
 
   // A press's line out of the window comes into view as far as needed; one
   // already visible moves nothing (and a row never moves: it is under them).
@@ -236,16 +238,19 @@ export function PluginsList() {
 
   /** True when the list was read. */
   const load = useCallback(async (proj?: string): Promise<boolean> => {
+    const seq = ++loadSeqRef.current;
     const targetProject = proj !== undefined ? proj : project;
     const url = targetProject
       ? `${PLUGINS_PATH}?project=${encodeURIComponent(targetProject)}`
       : PLUGINS_PATH;
     try {
       const got = await get<PluginsRead>(url);
+      if (seq !== loadSeqRef.current) return false;
       setData(got);
       setError(null);
       return true;
     } catch (err) {
+      if (seq !== loadSeqRef.current) return false;
       setError(failureOf(err));
       return false;
     }
@@ -337,20 +342,28 @@ export function PluginsList() {
   }
 
   async function dismissNotice(n: PluginNoticeRow) {
+    setNote(null);
     try {
       await post("/plugins/notices/dismiss", { kind: n.kind, id: n.id });
       await load();
-    } catch {
-      // ignore dismiss errors
+    } catch (err) {
+      setNote({
+        text: err instanceof ApiError ? err.message : "Could not dismiss notice.",
+        warn: true,
+      });
     }
   }
 
   async function dismissSuggestion(s: PluginSuggestionRow) {
+    setNote(null);
     try {
       await post("/plugins/suggestions/dismiss", { id: s.id });
       await load();
-    } catch {
-      // ignore dismiss errors
+    } catch (err) {
+      setNote({
+        text: err instanceof ApiError ? err.message : "Could not dismiss suggestion.",
+        warn: true,
+      });
     }
   }
 
@@ -732,7 +745,7 @@ export function PluginsList() {
               >
                 <span className="min-w-0 truncate">
                   <span className="font-medium text-zinc-100">{s.name}</span>
-                  {s.blurb ? ` — ${s.blurb}` : ""}
+                  {s.blurb ? `: ${s.blurb}` : ""}
                 </span>
                 <div className="flex shrink-0 items-center gap-2.5">
                   <button

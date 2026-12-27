@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { Modal } from "@/components/Modal";
 import { ToolMark } from "@/components/buildCode/ToolMark";
 import {
@@ -155,11 +156,7 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
   const loadSeqRef = useRef(0);
   const openRef = useRef(open);
   openRef.current = open;
-  const tabRefs = useRef<Record<PiTab, HTMLButtonElement | null>>({
-    providers: null,
-    settings: null,
-    resources: null,
-  });
+  const tabIds = useMemo(() => TABS.map((t) => t.id), []);
 
   const applyConfig = useCallback((next: PiConfig) => {
     setConfig(next);
@@ -479,14 +476,11 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
         aria-label="Pi configuration sections"
         className="flex shrink-0 items-center gap-1 border-b border-white/[0.06] px-5 pt-2"
       >
-        {TABS.map((t, idx) => {
+        {TABS.map((t) => {
           const selected = tab === t.id;
           return (
             <button
               key={t.id}
-              ref={(el) => {
-                tabRefs.current[t.id] = el;
-              }}
               type="button"
               role="tab"
               id={`${baseId}-tab-${t.id}`}
@@ -495,13 +489,7 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
               tabIndex={selected ? 0 : -1}
               data-testid={`pi-config-tab-${t.id}`}
               onClick={() => setTab(t.id)}
-              onKeyDown={(e) => {
-                if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                e.preventDefault();
-                const next = TABS[(idx + (e.key === "ArrowRight" ? 1 : -1) + TABS.length) % TABS.length];
-                setTab(next.id);
-                tabRefs.current[next.id]?.focus();
-              }}
+              onKeyDown={(e) => onTabListKeyDown(e, tabIds, tab, setTab)}
               className={`border-b-2 px-3 pb-2.5 pt-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
                 selected
                   ? "border-accent font-medium text-zinc-100"

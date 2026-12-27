@@ -19,6 +19,7 @@ import {
   Loader2,
   Play,
   Plus,
+  RefreshCw,
   Square,
   Trash2,
   Users,
@@ -329,6 +330,8 @@ export function MultiHarnessTeamModal({
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
   const taskInputId = useId();
 
   const loadSeqRef = useRef(0);
@@ -370,25 +373,52 @@ export function MultiHarnessTeamModal({
   const loadInitial = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError(null);
+    setStatusUnavailable(false);
     setError(null);
     setStatus(null);
     try {
-      const [presetsRaw, statusRaw] = await Promise.all([
-        get<unknown>(teamPresetsPath(folder)).catch(() => null),
-        get<unknown>(teamStatusPath(sessionId)).catch(() => null),
+      const [presetsRes, statusRes] = await Promise.allSettled([
+        get<unknown>(teamPresetsPath(folder)),
+        get<unknown>(teamStatusPath(sessionId)),
       ]);
       if (seq !== loadSeqRef.current || !openRef.current) return;
 
-      const decodedPresets = decodeTeamPresets(presetsRaw);
-      const list = decodedPresets.length > 0 ? decodedPresets : [DEFAULT_TEAM_PRESET];
-      setPresets(list);
-      const picked = list[0];
-      if (picked) applyPreset(picked);
+      const presetsFailed = presetsRes.status === "rejected";
+      const statusFailed = statusRes.status === "rejected";
 
-      if (statusRaw !== null) {
-        const st = decodeTeamStatus(statusRaw);
+      if (!presetsFailed) {
+        const decodedPresets = decodeTeamPresets(presetsRes.value);
+        const list = decodedPresets.length > 0 ? decodedPresets : [DEFAULT_TEAM_PRESET];
+        setPresets(list);
+        const picked = list[0];
+        if (picked) applyPreset(picked);
+      } else {
+        setPresets([DEFAULT_TEAM_PRESET]);
+        applyPreset(DEFAULT_TEAM_PRESET);
+      }
+
+      if (!statusFailed) {
+        const st = decodeTeamStatus(statusRes.value);
         setLocalRun(st.run);
         onRunChangeRef.current?.(st.run);
+        setStatusUnavailable(false);
+      } else {
+        setStatusUnavailable(true);
+      }
+
+      if (statusFailed && presetsFailed) {
+        setLoadError(
+          errorWords(statusRes.reason, "Team status and presets could not be loaded."),
+        );
+      } else if (statusFailed) {
+        setLoadError(
+          errorWords(statusRes.reason, "Could not check whether a team is already running."),
+        );
+      } else if (presetsFailed) {
+        setLoadError(
+          errorWords(presetsRes.reason, "Saved team presets could not be loaded."),
+        );
       }
     } finally {
       if (seq === loadSeqRef.current && openRef.current) setLoading(false);
@@ -399,6 +429,8 @@ export function MultiHarnessTeamModal({
     if (!open) {
       loadSeqRef.current += 1;
       setLoading(false);
+      setLoadError(null);
+      setStatusUnavailable(false);
       setSaveOpen(false);
       return;
     }
@@ -650,7 +682,27 @@ export function MultiHarnessTeamModal({
             <Loader2 size={15} className="animate-spin" aria-hidden="true" />
             Reading team presets…
           </div>
-        ) : isRunning && run ? (
+        ) : (
+          <>
+            {loadError ? (
+              <div
+                role="alert"
+                data-testid="multi-team-load-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-tone-warn/30 bg-tone-warn/10 px-3.5 py-2.5 text-[12.5px] text-tone-warn"
+              >
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  data-testid="multi-team-retry"
+                  disabled={busy || loading}
+                  onClick={() => void loadInitial()}
+                  className={QUIET_BTN}
+                >
+                  <RefreshCw size={12} aria-hidden="true" /> Retry
+                </button>
+              </div>
+            ) : null}
+            {isRunning && run ? (
           /* Active live run view */
           <section
             data-testid="multi-team-active-run"
@@ -1135,6 +1187,8 @@ export function MultiHarnessTeamModal({
             </section>
           </>
         )}
+          </>
+        )}
       </div>
 
       {/* Footer */}
@@ -1163,7 +1217,7 @@ export function MultiHarnessTeamModal({
             <button
               type="button"
               data-testid="multi-team-start"
-              disabled={busy || loading || !folder}
+              disabled={busy || loading || statusUnavailable || !folder}
               onClick={() => void handleStart()}
               className={MAIN_BTN}
             >

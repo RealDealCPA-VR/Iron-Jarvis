@@ -106,6 +106,10 @@ function PhoneRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(phone.name);
+  const cancelEdit = () => {
+    setName(phone.name);
+    setEditing(false);
+  };
   return (
     <li className="flex flex-wrap items-center gap-2 py-2" data-testid={`phone-row-${phone.id}`}>
       <div className="min-w-0 flex-1">
@@ -114,8 +118,16 @@ function PhoneRow({
             className="flex flex-wrap items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
+              if (!name.trim()) return;
               setEditing(false);
               void onRename(name);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelEdit();
+              }
             }}
           >
             <input
@@ -127,6 +139,9 @@ function PhoneRow({
             />
             <Button size="sm" type="submit" disabled={busy || !name.trim()}>
               {SAVE}
+            </Button>
+            <Button size="sm" type="button" variant="secondary" disabled={busy} onClick={cancelEdit}>
+              Cancel
             </Button>
           </form>
         ) : (
@@ -141,7 +156,14 @@ function PhoneRow({
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {!editing && (
-          <Button size="sm" disabled={busy} onClick={() => setEditing(true)}>
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setName(phone.name);
+              setEditing(true);
+            }}
+          >
             {RENAME}
           </Button>
         )}

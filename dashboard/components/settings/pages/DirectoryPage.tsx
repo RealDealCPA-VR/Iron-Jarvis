@@ -405,7 +405,7 @@ function ConnectorCard({
         const res = await post<McpConnectResult>(connectPath, { values: payload });
         if (res.tools_loaded > 0) {
           setSuccess(
-            `Connected — ${res.tools_loaded} tool${res.tools_loaded === 1 ? "" : "s"} ready to use.`,
+            `Connected: ${res.tools_loaded} tool${res.tools_loaded === 1 ? "" : "s"} ready to use.`,
           );
         } else {
           // v1.351.0 (G08): the card's Retry loads it; no restart needed.

@@ -2105,6 +2105,9 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
     for (const cb of [...finishListenersRef.current]) cb();
   }, []);
   const abortRef = useRef<AbortController | null>(null);
+  // Monotonic turn sequence so a superseded turn's async teardown never
+  // corrupts a newer live (or already-finished) replacement turn.
+  const runSeqRef = useRef(0);
   // v1.384.0 / FE-P2-2: the running reply's folded state, built lazily on
   // demand in `seedOf()` instead of cloning arrays on every SSE frame.
   const liveRef = useRef<StreamSeed | null>(seed0);
@@ -2132,6 +2135,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       runOpts: RunOptions = {},
     ): Promise<ChatStreamResult> => {
       abortRef.current?.abort(); // tear down any prior turn
+      const seq = ++runSeqRef.current;
       const controller = new AbortController();
       abortRef.current = controller;
       // v1.384.0: CARRY ON from a kept state — nothing is cleared, the
@@ -2302,6 +2306,7 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
           controller.signal,
           watch,
         )) {
+          if (runSeqRef.current !== seq || abortRef.current !== controller) break;
           if (first) {
             first = false;
             // A kept state carried on ONLY when the daemon says it resumed;
@@ -2608,33 +2613,33 @@ export function useChatStream(opts: UseChatStreamOptions = {}): UseChatStream {
       } finally {
         // Readiness 12B (G05): this page no longer follows the turn.
         if (followed) noteNotFollowing(followed, viewer);
-        // A replay that ended before its `caught_up` (a finished turn's
-        // whole record) is drawn now, in one pass.
-        if (replaying) {
-          textRef.current = acc;
-          thinkingRef.current = thought;
-          setTools(cards);
-          setMcpAsks(asks);
-          publishFinish(fin);
-        }
-        // The last words land EXACTLY, not one frame late: flush synchronously
-        // and drop any queued frame (v1.250.0, S-03).
-        flushText();
-        // A NEWER turn owns the status line — this one must not blank it.
+        // A NEWER turn owns the live stream state — a superseded turn's async
+        // teardown must never overwrite or blank it.
         const superseded =
-          abortRef.current !== null && abortRef.current !== controller;
+          runSeqRef.current !== seq ||
+          (abortRef.current !== null && abortRef.current !== controller);
+        if (abortRef.current === controller) abortRef.current = null;
         if (!superseded) {
+          // A replay that ended before its `caught_up` (a finished turn's
+          // whole record) is drawn now, in one pass.
+          if (replaying) {
+            textRef.current = acc;
+            thinkingRef.current = thought;
+            setTools(cards);
+            setMcpAsks(asks);
+            publishFinish(fin);
+          }
+          // The last words land EXACTLY, not one frame late: flush synchronously
+          // and drop any queued frame (v1.250.0, S-03).
+          flushText();
           liveRef.current = buildSnapshot();
           if (liveSnapshotRef.current === buildSnapshot) liveSnapshotRef.current = null;
-        }
-        if (abortRef.current === controller) abortRef.current = null;
-        setStreaming(false);
-        // A turn that ends however it ends leaves no live question behind.
-        setApproval(null);
-        // v1.324.0: nor an app's open question — it is shown as "stopped"
-        // (kept on screen so the user can see what happened to it).
-        if (askIds.size) setMcpAsks((prev) => settleAsks(prev, askIds));
-        if (!superseded) {
+          setStreaming(false);
+          // A turn that ends however it ends leaves no live question behind.
+          setApproval(null);
+          // v1.324.0: nor an app's open question — it is shown as "stopped"
+          // (kept on screen so the user can see what happened to it).
+          if (askIds.size) setMcpAsks((prev) => settleAsks(prev, askIds));
           setPhase(null);
           setPrepStep(null);
           setWaitWords(null);

@@ -46,6 +46,7 @@ import {
   MockChip,
   SkeletonRows,
   ConfirmButton,
+  DataError,
   ErrorNote,
   LoaderInline,
 } from "@/components/ui";
@@ -447,9 +448,14 @@ export default function SessionDetailPage({
     setActionError(null);
     try {
       const s = await post<SessionView>(`/sessions/${id}/rerun?wait=false`);
-      if (s?.id) router.push(`/sessions/${s.id}`);
+      if (s?.id) {
+        router.push(`/sessions/${s.id}`);
+      } else {
+        setActionError("Could not open the new run. Try refreshing your runs list.");
+      }
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : String(err));
+    } finally {
       setActing(null);
     }
   }
@@ -487,9 +493,14 @@ export default function SessionDetailPage({
         // the run picks up where it was, with these words added.
         ...(restartOffer ? { resume: true } : {}),
       });
-      if (s?.id) router.push(`/sessions/${s.id}`);
+      if (s?.id) {
+        router.push(`/sessions/${s.id}`);
+      } else {
+        setActionError("Could not open the continued run. Try refreshing your runs list.");
+      }
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : String(err));
+    } finally {
       setActing(null);
     }
   }
@@ -592,6 +603,12 @@ export default function SessionDetailPage({
         <Reveal>
           <Card title="Loading session" icon={<FileText size={15} />}>
             <SkeletonRows rows={5} />
+          </Card>
+        </Reveal>
+      ) : !offline && !notFound && detail.error && !detail.data ? (
+        <Reveal>
+          <Card>
+            <DataError error={detail.error} what="this agent run" onRetry={detail.reload} />
           </Card>
         </Reveal>
       ) : session ? (

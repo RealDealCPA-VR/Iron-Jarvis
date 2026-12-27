@@ -29,6 +29,7 @@ import {
   LoaderInline,
   ConfirmButton,
 } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageHeader } from "@/components/PageHeader";
 import { ReportsTo } from "@/components/ReportsTo";
 import { startsRuleWords } from "@/lib/reflexRules";
@@ -606,6 +607,8 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
           )}
           {loading && !data ? (
             <SkeletonRows rows={4} />
+          ) : error && !data ? (
+            <LoadFailedLine thing="Your watchers" error={error} onRetry={reload} />
           ) : sentinels.length === 0 ? (
             <Empty
               icon={<Radar size={24} />}

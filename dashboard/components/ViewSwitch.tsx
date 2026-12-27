@@ -15,6 +15,7 @@
  */
 
 import type { ReactNode } from "react";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 
 export interface ViewSwitchOption<V extends string> {
   value: V;
@@ -37,6 +38,7 @@ export function ViewSwitch<V extends string>({
   /** The ids' and test ids' prefix ("chat-view", "build-view"). */
   prefix: string;
 }) {
+  const keys = views.map((v) => v.value);
   return (
     <div
       role="tablist"
@@ -44,7 +46,7 @@ export function ViewSwitch<V extends string>({
       data-testid={`${prefix}-switch`}
       className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-0.5"
     >
-      {views.map((v, i) => {
+      {views.map((v) => {
         const selected = value === v.value;
         return (
           <button
@@ -57,14 +59,7 @@ export function ViewSwitch<V extends string>({
             tabIndex={selected ? 0 : -1}
             data-testid={`${prefix}-${v.value}`}
             onClick={() => onChange(v.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-              e.preventDefault();
-              const step = e.key === "ArrowRight" ? 1 : -1;
-              const next = views[(i + step + views.length) % views.length].value;
-              onChange(next);
-              document.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-${next}"]`)?.focus();
-            }}
+            onKeyDown={(e) => onTabListKeyDown(e, keys, value, onChange)}
             className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 ${
               selected ? "bg-white/[0.08] font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-200"
             }`}

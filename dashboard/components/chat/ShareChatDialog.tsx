@@ -102,15 +102,6 @@ export function ShareChatDialog({
     void load(mode);
   }, [mode, load]);
 
-  // Escape closes (matches the other modals).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const cur = results[mode];
   const content = cur?.content ?? "";
 
@@ -162,6 +153,7 @@ export function ShareChatDialog({
     <Modal
       label={`Share ${title}`}
       onClose={onClose}
+      busy={htmlBusy}
       className="w-full max-w-[38rem]"
       testId="share-chat"
     >
@@ -173,9 +165,10 @@ export function ShareChatDialog({
           <button
             type="button"
             onClick={onClose}
+            disabled={htmlBusy}
             title="Close"
             aria-label="Close"
-            className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200"
+            className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
           >
             <X size={14} />
           </button>

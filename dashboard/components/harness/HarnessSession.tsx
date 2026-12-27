@@ -983,6 +983,9 @@ export function HarnessSession({
   const viewRef = useRef<BuildSessionView | null>(null);
   viewRef.current = view;
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadErrorRef = useRef<string | null>(null);
+  loadErrorRef.current = loadError;
+  const needsWakeProbeRef = useRef(false);
   // v1.417.0 (C2.7): the words this session's box held when it was left.
   const [input, setInput] = useState(() => readDraft(draftKeyOf(threadId)));
   const inputLiveRef = useRef(input);
@@ -999,6 +1002,8 @@ export function HarnessSession({
   const notSavedRef = useRef<{ turnId: string; words: string } | null>(null);
   const [unsaved, setUnsaved] = useState<UnsavedReply[]>(() => unsavedRepliesFor(threadId));
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<string | null>(null);
+  errorRef.current = error;
   // v1.418.0 (C2.6): the start composer's first message went out (once).
   const firstTakenRef = useRef(false);
   // v1.418.0 review: that first message's turn has not started yet (a
@@ -2022,9 +2027,45 @@ export function HarnessSession({
         clean = true;
         ended = res;
       } catch (e) {
-        if (e instanceof StreamError && e.status === 409) {
+        if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+          return;
+        }
+        let stallSettled = false;
+        if (e instanceof StreamError && e.stalled) {
+          // Stream went silent (long thinking/tool step or brief OS sleep):
+          // check session state before declaring the turn stopped, and rejoin
+          // incrementally if it is still running.
+          const v = await load();
+          if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+            return;
+          }
+          if (v) {
+            needsWakeProbeRef.current = false;
+            const runningId = v.running && v.turnId && v.turnId !== "running" ? v.turnId : null;
+            if (runningId) {
+              const seed = stream.seedOf?.() ?? null;
+              const after = posRef.current;
+              const nextResume = runningId === id && seed && after ? { after, seed } : undefined;
+              void runTurn(null, runningId, undefined, nextResume);
+              return;
+            }
+            // The turn finished while silent: settle cleanly without a false error.
+            started = true;
+            clean = true;
+            stallSettled = true;
+          } else {
+            needsWakeProbeRef.current = true;
+          }
+        }
+        if (!stallSettled && e instanceof StreamError && e.offline) {
+          needsWakeProbeRef.current = true;
+        }
+        if (!stallSettled && e instanceof StreamError && e.status === 409) {
           // Already answering (another window, a resumed wait): follow it.
           const v = await load();
+          if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+            return;
+          }
           if (v?.turnId && v.turnId !== "running") {
             turnRef.current = null;
             setSending(false);
@@ -2033,32 +2074,37 @@ export function HarnessSession({
             return;
           }
         }
-        // An account limit is said by its card; the error frame repeats it.
-        if (!limitSeenRef.current) {
-          const line = turnErrorText(e);
-          setError(line);
-          // Harness gaps (fix 2): the server's own words, folded under
-          // Details, and WHICH turn failed — a turn that started has its
-          // failure on its reply line (the daemon writes it before the last
-          // frame), so the note below steps aside once that line is read.
-          setErrorTech({ text: line, technical: turnErrorTechnical(e), turn: started ? id : null });
+        if (leavingRef.current || threadIdRef.current !== turnThreadId || runGenRef.current !== gen) {
+          return;
         }
-        if (!started && text !== null && firstPendingRef.current && onFirstRefusedRef.current) {
-          // v1.418.0 review: the START COMPOSER's first message never
-          // started: this session holds nothing — the host removes it and
-          // puts the words (and the refusal) back in the composer.
-          firstPendingRef.current = false;
-          setPending(null);
-          setError(null);
-          setErrorTech(null);
-          onFirstRefusedRef.current(turnErrorText(e));
-        } else if (!started && text !== null) {
-          // Never started: the words and what rode them go back in the box,
-          // nothing was lost (v1.373.0: a file-only message too).
-          // v1.422.0 (B1): a "Continue from where it stopped" typed nothing
-          // — its refusal is said on the error line, the box is left alone.
-          setPending(null);
-          if (!extras?.continueTurn) restoreToBox(text, extras);
+        if (!stallSettled) {
+          // An account limit is said by its card; the error frame repeats it.
+          if (!limitSeenRef.current) {
+            const line = turnErrorText(e);
+            setError(line);
+            // Harness gaps (fix 2): the server's own words, folded under
+            // Details, and WHICH turn failed — a turn that started has its
+            // failure on its reply line (the daemon writes it before the last
+            // frame), so the note below steps aside once that line is read.
+            setErrorTech({ text: line, technical: turnErrorTechnical(e), turn: started ? id : null });
+          }
+          if (!started && text !== null && firstPendingRef.current && onFirstRefusedRef.current) {
+            // v1.418.0 review: the START COMPOSER's first message never
+            // started: this session holds nothing — the host removes it and
+            // puts the words (and the refusal) back in the composer.
+            firstPendingRef.current = false;
+            setPending(null);
+            setError(null);
+            setErrorTech(null);
+            onFirstRefusedRef.current(turnErrorText(e));
+          } else if (!started && text !== null) {
+            // Never started: the words and what rode them go back in the box,
+            // nothing was lost (v1.373.0: a file-only message too).
+            // v1.422.0 (B1): a "Continue from where it stopped" typed nothing
+            // — its refusal is said on the error line, the box is left alone.
+            setPending(null);
+            if (!extras?.continueTurn) restoreToBox(text, extras);
+          }
         }
       } finally {
         // v1.384.0: only the NEWEST run owns these (a 409 above hands over to
@@ -2077,7 +2123,7 @@ export function HarnessSession({
           dropTurn(threadId, id);
         }
       }
-      if (!started || leavingRef.current) return;
+      if (!started || leavingRef.current || runGenRef.current !== gen) return;
       // v1.510.0 (S2): the session could not keep this turn's end — the reply
       // as it was drawn: the `done` frame's result, or (an `error` frame) the
       // stream's own last state.
@@ -2129,6 +2175,87 @@ export function HarnessSession({
     },
     [stream, threadId, onFrame, load, settle, restoreToBox, keepRunning, setPageHelpers, setPageAttempts, timeline],
   );
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const runTurnRef = useRef(runTurn);
+  runTurnRef.current = runTurn;
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+
+  // OS sleep/wake or network return: probe session state and rejoin any still-running turn.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const recover = (forceReopen: boolean) => {
+      if (leavingRef.current) return;
+      const curTid = threadIdRef.current;
+      if (forceReopen && inFlightRef.current && turnRef.current) {
+        const activeId = turnRef.current;
+        const seed = stream.seedOf?.() ?? null;
+        const after = posRef.current;
+        const gen = ++runGenRef.current;
+        stream.abort();
+        void loadRef.current().then((v) => {
+          if (leavingRef.current || threadIdRef.current !== curTid || runGenRef.current !== gen) return;
+          if (!v) {
+            inFlightRef.current = false;
+            turnRef.current = null;
+            setTurnId(null);
+            setSending(false);
+            needsWakeProbeRef.current = true;
+            return;
+          }
+          needsWakeProbeRef.current = false;
+          const runningId = v.running && v.turnId && v.turnId !== "running" ? v.turnId : null;
+          if (runningId) {
+            const nextResume = runningId === activeId && seed && after ? { after, seed } : undefined;
+            void runTurnRef.current(null, runningId, undefined, nextResume);
+            return;
+          }
+          inFlightRef.current = false;
+          turnRef.current = null;
+          setTurnId(null);
+          setSending(false);
+          dropTurn(curTid, activeId);
+          void settleRef.current(activeId, [], true, null);
+        });
+        return;
+      }
+      if (
+        !inFlightRef.current &&
+        (needsWakeProbeRef.current ||
+          Boolean(loadErrorRef.current) ||
+          Boolean(errorRef.current) ||
+          Boolean(viewRef.current?.running))
+      ) {
+        void loadRef.current().then((v) => {
+          if (leavingRef.current || threadIdRef.current !== curTid || inFlightRef.current) return;
+          if (!v) return;
+          needsWakeProbeRef.current = false;
+          const runningId = v.running && v.turnId && v.turnId !== "running" ? v.turnId : null;
+          if (runningId && turnRef.current !== runningId) {
+            setError(null);
+            setErrorTech(null);
+            void runTurnRef.current(null, runningId);
+          }
+        });
+      }
+    };
+    const onPowerResume = () => recover(true);
+    const onReady = (ev?: Event) => {
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      recover(reason === "resume");
+    };
+    const onOnline = () => recover(false);
+    window.addEventListener("ij-power-resume", onPowerResume);
+    window.addEventListener("ij-service-ready", onReady);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("ij-power-resume", onPowerResume);
+      window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [stream]);
 
   // Open: read the session, its accounts, and follow a turn already running.
   // v1.384.0: the session and its running reply were DRAWN already, from

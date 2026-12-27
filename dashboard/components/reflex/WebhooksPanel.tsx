@@ -26,6 +26,7 @@ import {
   ConfirmButton,
   Code,
 } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -447,6 +448,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
           {listError && <ErrorNote>{listError}</ErrorNote>}
           {loading && !data ? (
             <SkeletonRows rows={4} />
+          ) : error && !data ? (
+            <LoadFailedLine thing="Your webhooks" error={error} onRetry={reload} />
           ) : webhooks.length === 0 ? (
             <Empty
               icon={<WebhookIcon size={24} />}

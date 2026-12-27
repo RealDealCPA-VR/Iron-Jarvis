@@ -16,6 +16,7 @@ import {
   LoaderInline,
   ConfirmButton,
 } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { PageGrid } from "@/components/PageGrid";
@@ -189,6 +190,8 @@ export default function SecretsPage() {
             >
               {loading && !data ? (
                 <SkeletonRows rows={5} />
+              ) : error && !data ? (
+                <LoadFailedLine thing="Stored secrets" error={error} onRetry={reload} />
               ) : secrets.length === 0 ? (
                 <Empty
                   icon={<KeyRound size={24} />}
