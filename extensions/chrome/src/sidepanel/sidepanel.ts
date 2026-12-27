@@ -649,6 +649,8 @@ function paintLocalOnly(on: boolean): void {
  */
 let lastBridgeState: string | null = null;
 let lastBridgeActive: boolean | null = null;
+/** Declared here so `paintStatus` can clear an in-flight save without a TDZ hazard. */
+let recording: RecordingPanel | null = null;
 
 export function paintStatus(status: BridgeStatus): void {
   const before = lastBridgeState;
@@ -656,6 +658,27 @@ export function paintStatus(status: BridgeStatus): void {
   const isActive = status.active !== false;
   lastBridgeState = status.state;
   lastBridgeActive = isActive;
+  if (status.state !== "connected" || !isActive) {
+    // C5-C5: reset active dictation and any in-flight recording save when the
+    // bridge leaves "connected" or Browser access turns off so neither control
+    // wedges waiting for a final event from a dead socket.
+    const inactive = status.state === "connected" && !isActive;
+    if (voiceState !== "idle") {
+      const wasTranscribing = voiceState === "transcribing";
+      resetVoice();
+      say(
+        "error",
+        inactive
+          ? wasTranscribing
+            ? "Browser access was turned off before dictation finished. Turn it back on and try again."
+            : "Dictation stopped because Browser access was turned off."
+          : wasTranscribing
+            ? "Connection to Iron Jarvis was lost before dictation finished. Try again once reconnected."
+            : "Dictation stopped because Iron Jarvis is not connected.",
+      );
+    }
+    recording?.onConnectionLost(inactive);
+  }
   if (
     status.state === "connected" &&
     isActive &&
@@ -945,7 +968,7 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
     }
     case PANEL_EVENT_RECORDED: {
       // v1.458.0: the answer to saving a recorded task.
-      recording.onRecorded(payload);
+      recording?.onRecorded(payload);
       return;
     }
     case PANEL_EVENT_DELTA: {
@@ -1129,7 +1152,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender?: chrome.runtime.
     return;
   }
   // v1.458.0: the recording's progress and end come from the WORKER only.
-  if (!fromATab && body.kind && recording.onWorkerMessage(String(body.kind), body as Record<string, unknown>)) {
+  if (!fromATab && body.kind && recording?.onWorkerMessage(String(body.kind), body as Record<string, unknown>)) {
     return;
   }
   if (body.kind === "pick_ended" && !fromATab) {
@@ -1513,6 +1536,9 @@ el.deny?.addEventListener("click", () => {
 
 type VoiceState = "idle" | "listening" | "transcribing";
 let voiceState: VoiceState = "idle";
+/** C5-C5: monotonic dictation session token so stale async post() callbacks
+ *  cannot emit duplicate errors or reset a newer dictation session. */
+let voiceGen = 0;
 let voiceAvailable = false;
 let voiceHint = "";
 /** What the box held when dictation began; the transcript is appended to it. */
@@ -1557,6 +1583,7 @@ function setVoiceState(state: VoiceState): void {
 }
 
 function resetVoice(): void {
+  voiceGen += 1;
   teardownAudio();
   resetDictationText();
   setVoiceState("idle");
@@ -1653,11 +1680,17 @@ async function startDictation(): Promise<void> {
   } catch {
     ctx = new Ctor();
   }
+  const gen = ++voiceGen;
   voiceStream = stream;
   voiceCtx = ctx;
   beginDictationText();
   setVoiceState("listening");
   const started = await post(PANEL_ACTION_VOICE, { op: "start" });
+  if (gen !== voiceGen) {
+    // Connection dropped, dictation was reset, or a newer session started while
+    // `start` was in flight: never emit a duplicate error or clobber the live one.
+    return;
+  }
   if (!started) {
     resetVoice();
     say("error", "That did not reach Iron Jarvis — this browser is not connected.");
@@ -1667,10 +1700,15 @@ async function startDictation(): Promise<void> {
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   voiceProc = proc;
   proc.onaudioprocess = (e) => {
-    if (voiceState !== "listening") return;
+    if (gen !== voiceGen || voiceState !== "listening") return;
     const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
     if (pcm.byteLength) {
-      void post(PANEL_ACTION_VOICE, { op: "chunk", pcm_b64: base64Of(pcm) });
+      void post(PANEL_ACTION_VOICE, { op: "chunk", pcm_b64: base64Of(pcm) }).then((sent) => {
+        if (!sent && gen === voiceGen && voiceState === "listening") {
+          resetVoice();
+          say("error", "Dictation stopped because Iron Jarvis is not connected.");
+        }
+      });
     }
   };
   source.connect(proc);
@@ -1679,10 +1717,11 @@ async function startDictation(): Promise<void> {
 
 function stopDictation(): void {
   if (voiceState !== "listening") return;
+  const gen = voiceGen;
   teardownAudio();
   setVoiceState("transcribing");
   void post(PANEL_ACTION_VOICE, { op: "stop" }).then((sent) => {
-    if (!sent) {
+    if (!sent && gen === voiceGen && voiceState === "transcribing") {
       resetVoice();
       say("error", "That did not reach Iron Jarvis — this browser is not connected.");
     }
@@ -1774,9 +1813,7 @@ function applyTranscript(payload: Record<string, unknown>): void {
     // panel was still listening: the microphone is released and the line
     // says why. A dictation the person stopped already released it.
     const endedHere = voiceState === "listening";
-    teardownAudio();
-    resetDictationText();
-    setVoiceState("idle");
+    resetVoice();
     if (endedHere) say("tool", payload["limit"] === true ? DICTATION_LIMIT_WORDS : DICTATION_ENDED_WORDS);
     el.ask?.focus();
   } else {
@@ -2110,7 +2147,7 @@ el.unpoint?.addEventListener("click", () => {
 
 // v1.458.0: "Record a task" (sidepanel/recording.ts). A recording running in
 // this browser shows its strip again when the panel reopens.
-const recording = new RecordingPanel({
+recording = new RecordingPanel({
   save: (params) => post(PANEL_ACTION_RECORD_SAVE, params),
   say: (who, text) => {
     say(who, text);

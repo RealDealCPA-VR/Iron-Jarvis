@@ -20,6 +20,14 @@ import { browserError, envelopeFor } from "./errors";
 /** One method's implementation. Rejects with a `BridgeError` to refuse. */
 export type CommandHandler = (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
+/** Per-connection scoping for `Dispatcher.dispatch` (C5-C2). */
+export interface DispatchOptions {
+  /** Monotonic connection token so a dead socket's `req_1` never collides with a new daemon's `req_1`. */
+  scope?: string | number;
+  /** Returns false once the owning socket is no longer current, suppressing stale `onResult` glow/UI effects. */
+  isCurrent?: () => boolean;
+}
+
 export class Dispatcher {
   private readonly handlers = new Map<string, CommandHandler>();
   private readonly inFlight = new Map<string, string>();
@@ -57,7 +65,7 @@ export class Dispatcher {
    * ACTION_TIMEOUT after its 15-second deadline. A refusal that arrives in
    * milliseconds and names its remedy is the whole point of the error vocabulary.
    */
-  async dispatch(frame: CommandFrame): Promise<ResponseFrame> {
+  async dispatch(frame: CommandFrame, opts?: DispatchOptions): Promise<ResponseFrame> {
     const id = String(frame.id ?? "");
     const method = String(frame.method ?? "");
     if (!id) {
@@ -65,11 +73,16 @@ export class Dispatcher {
       // id would resolve nothing and hide the malformed frame; naming it does not.
       return fail("", browserError("EXTENSION_ERROR", { detail: "command frame carried no id" }));
     }
-    if (this.inFlight.has(id)) {
+    // C5-C2: scope inFlight by connection generation so a slow settling command
+    // from a dead daemon socket (`req_1`) never rejects the new daemon's `req_1`,
+    // while duplicate IDs on the SAME live connection are still rejected.
+    const scope = opts?.scope !== undefined ? String(opts.scope) : "";
+    const key = `${scope}\0${id}`;
+    if (this.inFlight.has(key)) {
       return fail(
         id,
         browserError("EXTENSION_ERROR", {
-          detail: `request id ${id} is already in flight for ${this.inFlight.get(id)}`,
+          detail: `request id ${id} is already in flight for ${this.inFlight.get(key)}`,
         }),
       );
     }
@@ -85,19 +98,29 @@ export class Dispatcher {
         }),
       );
     }
-    this.inFlight.set(id, method);
+    this.inFlight.set(key, method);
     try {
       const result = await handler({ ...(frame.params ?? {}) });
-      try {
-        this.onResult?.(method, result);
-      } catch {
-        // An observer must never turn a finished command into a failed one.
+      let current = true;
+      if (opts?.isCurrent) {
+        try {
+          current = Boolean(opts.isCurrent());
+        } catch {
+          current = false;
+        }
+      }
+      if (current) {
+        try {
+          this.onResult?.(method, result);
+        } catch {
+          // An observer must never turn a finished command into a failed one.
+        }
       }
       return { id, type: FRAME_RESPONSE, success: true, result };
     } catch (err) {
       return fail(id, envelopeFor(err));
     } finally {
-      this.inFlight.delete(id);
+      this.inFlight.delete(key);
     }
   }
 }
