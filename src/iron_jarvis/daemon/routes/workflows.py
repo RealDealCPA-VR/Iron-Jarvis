@@ -182,7 +182,7 @@ def register(app: FastAPI, d) -> None:
 
             try:
                 wf = await asyncio.to_thread(
-                    WorkflowStore(d.platform.engine).load_def, body.name
+                    lambda: WorkflowStore(d.platform.engine).load_def(body.name)
                 )
             except UnknownStepKind as exc:
                 raise _refused(exc)

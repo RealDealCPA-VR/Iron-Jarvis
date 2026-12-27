@@ -107,7 +107,10 @@ def is_local_candidate(
         has_oc_info = (
             (
                 provider_manager is not None
-                and isinstance(getattr(provider_manager, "_opencode_cache", None), list)
+                and (
+                    hasattr(provider_manager, "_opencode_cache")
+                    or callable(getattr(provider_manager, "_opencode_allowed", None))
+                )
             )
             or (
                 config is not None

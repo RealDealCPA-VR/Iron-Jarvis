@@ -641,8 +641,8 @@ def test_c7_b3_opencode_local_only_enforcement():
     )
     assert got == ["ollama/qwen3:8b"]
 
-    # (4) HTTP 401 / 403 / 500 from a keyed proxy fails CLOSED (admits zero aliases)
-    for code in (401, 403, 500, 502):
+    # (4) HTTP 3xx / 401 / 403 / 429 / 5xx & non-JSON 200 fail CLOSED
+    for code in (302, 401, 403, 429, 500, 502):
         got_err = opencode.local_models(
             runner=_runner,
             which=lambda _n: "/usr/bin/opencode",
@@ -650,6 +650,47 @@ def test_c7_b3_opencode_local_only_enforcement():
             http_get=lambda _url, c=code, **_kw: _Resp(c),
         )
         assert got_err == [], f"HTTP {code} must fail closed, got {got_err}"
+
+    class _Html200:
+        status_code = 200
+
+        def json(self) -> Any:
+            raise ValueError("not json")
+
+    assert (
+        opencode.local_models(
+            runner=_runner,
+            which=lambda _n: "/usr/bin/opencode",
+            providers={"ollama": "http://127.0.0.1:4000/v1"},
+            http_get=lambda _url, **_kw: _Html200(),
+        )
+        == []
+    )
+    assert (
+        opencode.local_models(
+            runner=_runner,
+            which=lambda _n: "/usr/bin/opencode",
+            providers={"ollama": "http://127.0.0.1:4000/v1"},
+            http_get=lambda _url, **_kw: _Resp(200, ["not-a-dict"]),
+        )
+        == []
+    )
+
+    # Also fail closed on major hosted cloud provider prefixes in opencode_local_models
+    for hosted_entry in (
+        "groq/llama3-70b",
+        "deepseek/deepseek-chat",
+        "together/llama-3",
+        "mistral/mistral-large",
+        "bedrock/anthropic.claude",
+        "vertex/gemini-2.5",
+        "azure/gpt-4o",
+    ):
+        cfg_hosted = SimpleNamespace(opencode_local_models=hosted_entry)
+        assert (
+            egress.stays_on_this_network("opencode-cli", None, cfg_hosted, model="")
+            is False
+        ), hosted_entry
 
     # Also fail closed when http_get raises httpx.HTTPStatusError(401)
     def _raise_401(url: str, **_kw: Any) -> Any:
@@ -717,29 +758,31 @@ async def test_c7_b4_openai_stream_premature_eof_empty_tool_args_raises():
     with pytest.raises(httpx.RemoteProtocolError):
         _ = [f async for f in ad._consume_chat_stream(_SSELines(header_only))]
 
-    # (b) Tool-call with empty "{}" and EOF (no finish_reason, no [DONE])
-    empty_obj_eof = [
-        {
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {
-                        "tool_calls": [
-                            {
-                                "index": 0,
-                                "id": "call_1",
-                                "type": "function",
-                                "function": {"name": "delete_file", "arguments": "{}"},
-                            }
-                        ]
-                    },
-                    "finish_reason": None,
-                }
-            ]
-        }
-    ]
-    with pytest.raises(httpx.RemoteProtocolError):
-        _ = [f async for f in ad._consume_chat_stream(_SSELines(empty_obj_eof))]
+    # (b) Tool-call with empty "{}", whitespace "{   }", or corrupt "{not valid json}"
+    #     and EOF (no finish_reason, no [DONE]) MUST raise RemoteProtocolError
+    for bad_args in ("{}", "{   }", "{not valid json}"):
+        bad_eof = [
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {"name": "delete_file", "arguments": bad_args},
+                                }
+                            ]
+                        },
+                        "finish_reason": None,
+                    }
+                ]
+            }
+        ]
+        with pytest.raises(httpx.RemoteProtocolError):
+            _ = [f async for f in ad._consume_chat_stream(_SSELines(bad_eof))]
 
     # (c) First call complete, second call header arrives with arguments="", then EOF
     between_calls = [
@@ -875,6 +918,37 @@ def test_c7_b5_xlsx_formula_string_literals_redacted_and_verified(tmp_path):
         _check_xlsx_output(surv, {}, ["123-45-6789", "alice@client.com"])
     assert not surv.exists(), "verifier must delete unverified output file"
 
+    # Anti-corruption test: redacting a numeric or function-matching term ("100", "Max", "Day")
+    # must NEVER mangle calculation formulas (=SUM(C1:C100), =A1+100, =MAX(C1:C10)) while
+    # still redacting quoted string literals and external workbook refs.
+    calc_src = tmp_path / "calc.xlsx"
+    calc_dst = tmp_path / "calc.redacted.xlsx"
+    wb_calc = openpyxl.Workbook()
+    ws_calc = wb_calc.active
+    ws_calc["A1"] = "Invoice 100"
+    ws_calc["B1"] = "=SUM(C1:C100)"
+    ws_calc["B2"] = "=A1+100"
+    ws_calc["B3"] = '=IF(A1=100,"Invoice 100","other")'
+    ws_calc["B4"] = "=MAX(C1:C10)"
+    ws_calc["B5"] = '="Client Day Max"'
+    ws_calc["B6"] = "=[alice@client.com.xlsx]Sheet1!A1"
+    wb_calc.save(str(calc_src))
+
+    redact_file(
+        calc_src,
+        calc_dst,
+        style="black",
+        only_terms=["100", "Max", "Day", "alice@client.com"],
+    )
+    out_calc = openpyxl.load_workbook(str(calc_dst)).active
+    assert out_calc["A1"].value == "Invoice ███"
+    assert out_calc["B1"].value == "=SUM(C1:C100)"
+    assert out_calc["B2"].value == "=A1+100"
+    assert out_calc["B3"].value == '=IF(A1=100,"Invoice ███","other")'
+    assert out_calc["B4"].value == "=MAX(C1:C10)"
+    assert out_calc["B5"].value == '="Client ███ ███"'
+    assert "alice@client.com" not in str(out_calc["B6"].value).lower()
+
 
 # =========================================================================== #
 # 6. C7-B6 (P1): PDF scan_document & auto-detect redact_file cover /Info, XMP, /URI
@@ -971,6 +1045,44 @@ def test_c7_b6_pdf_scan_and_auto_redact_cover_info_xmp_and_uri(tmp_path):
         hay_b = "\n".join(pdf_redact._every_string_in(out_b)).lower()
         for val in ("555-1234", "123-45-6789", "alice@client.com", "987-65-4321"):
             assert val not in hay_b, f"{val} survived in Case B output"
+
+    # Case C: Adobe XMP attribute shorthand (PII in XML attribute, no element text)
+    pdf_c = tmp_path / "case_c_xmp_attr.pdf"
+    dst_c = tmp_path / "case_c_xmp_attr.redacted.pdf"
+    pdf_obj = pikepdf.Pdf.new()
+    pg = pdf_obj.add_blank_page(page_size=(612, 792))
+    fnt = pdf_obj.make_indirect(
+        pikepdf.Dictionary(
+            Type=pikepdf.Name("/Font"),
+            Subtype=pikepdf.Name("/Type1"),
+            BaseFont=pikepdf.Name("/Helvetica"),
+            Encoding=pikepdf.Name("/WinAnsiEncoding"),
+        )
+    )
+    pg["/Resources"] = pikepdf.Dictionary(Font=pikepdf.Dictionary(F1=fnt))
+    pg.Contents = pdf_obj.make_stream(b"BT /F1 12 Tf 72 720 Td (Quarterly Financial Summary Q4 2026) Tj ET")
+    xmp_attr = (
+        b'<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        b'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description xmlns:pdf="http://ns.adobe.com/pdf/1.3/" '
+        b'pdf:Keywords="SSN 123-45-6789 contact carol@client.com" />'
+        b"</rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
+    )
+    ms = pikepdf.Stream(pdf_obj, xmp_attr)
+    ms["/Type"] = pikepdf.Name("/Metadata")
+    ms["/Subtype"] = pikepdf.Name("/XML")
+    pdf_obj.Root["/Metadata"] = pdf_obj.make_indirect(ms)
+    pdf_obj.save(str(pdf_c))
+
+    found_c = {f["value"] for f in scan_document(pdf_c)}
+    assert {"123-45-6789", "carol@client.com"} <= found_c, found_c
+    counts_c, note_c = redact_file(pdf_c, dst_c, style="black")
+    assert sum(counts_c.values()) >= 2 and "nothing was found" not in note_c.lower()
+    with pikepdf.Pdf.open(str(dst_c)) as out_c:
+        hay_c = "\n".join(pdf_redact._every_string_in(out_c)).lower()
+        assert "123-45-6789" not in hay_c and "carol@client.com" not in hay_c
+        assert "/Metadata" not in out_c.Root
 
     # Anti-vacuity: image-only / blank-text PDF with /Info metadata is STILL refused!
     scan_only = tmp_path / "no_text.pdf"
@@ -1102,6 +1214,30 @@ def test_c7_b7_local_first_excludes_cloud_custom_ollama_cloud_and_cloud_proxy(mo
     )
     picked_prov, _ = pm._auto_concrete_default()
     assert picked_prov == "fleet-box", f"expected genuine local fleet-box, got {picked_prov}"
+
+    # 4. Cold-cache opencode-cli with ONLY a :cloud model MUST NOT bypass
+    #    is_local_candidate and win _auto_concrete_default(prefer_local=True)!
+    monkeypatch.setattr(ProviderManager, "_cli_binary_present", staticmethod(lambda b: b == "opencode"))
+    pm_oc_cloud = ProviderManager(
+        presence_resolver=lambda p: p == "openai",
+        opencode_allowed=lambda: ["ollama/deepseek-r1:cloud"],
+    )
+    pm_oc_cloud.prefer_local = True
+    assert pm_oc_cloud._opencode_cache is None
+    picked_cloud_oc, _ = pm_oc_cloud._auto_concrete_default()
+    assert picked_cloud_oc == "openai", (
+        f"cold :cloud-only opencode-cli must NOT beat openai, got {picked_cloud_oc}"
+    )
+
+    # Anti-vacuity: cold-cache opencode-cli with a genuinely local model IS preferred
+    pm_oc_local = ProviderManager(
+        presence_resolver=lambda p: p == "openai",
+        opencode_allowed=lambda: ["ollama/qwen3:8b"],
+    )
+    pm_oc_local.prefer_local = True
+    assert pm_oc_local._opencode_cache is None
+    picked_local_oc, _ = pm_oc_local._auto_concrete_default()
+    assert picked_local_oc == "opencode-cli"
 
 
 # =========================================================================== #
@@ -1255,6 +1391,7 @@ async def test_c7_b10_workflow_and_fleet_async_routes_offload_blocking_io(tmp_pa
     d = app.state.d
     loop_tid = threading.get_ident()
     observed: dict[str, list[int]] = {
+        "wf_store_init": [],
         "get_project_id": [],
         "load_def": [],
         "fleet_add": [],
@@ -1266,8 +1403,13 @@ async def test_c7_b10_workflow_and_fleet_async_routes_offload_blocking_io(tmp_pa
     WorkflowStore(d.platform.engine).save(
         "offload_wf", [{"name": "S1", "kind": "ask", "question": "Ready?"}]
     )
+    real_init = WorkflowStore.__init__
     real_gpid = WorkflowStore.get_project_id
     real_ldef = WorkflowStore.load_def
+
+    def _spy_init(self, engine):
+        observed["wf_store_init"].append(threading.get_ident())
+        return real_init(self, engine)
 
     def _spy_gpid(self, name: str):
         observed["get_project_id"].append(threading.get_ident())
@@ -1277,6 +1419,7 @@ async def test_c7_b10_workflow_and_fleet_async_routes_offload_blocking_io(tmp_pa
         observed["load_def"].append(threading.get_ident())
         return real_ldef(self, name)
 
+    monkeypatch.setattr(WorkflowStore, "__init__", _spy_init)
     monkeypatch.setattr(WorkflowStore, "get_project_id", _spy_gpid)
     monkeypatch.setattr(WorkflowStore, "load_def", _spy_ldef)
     # Also exercise _spawn_run_or_interrupt fallback (when _spawn_bg returns None)

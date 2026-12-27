@@ -425,11 +425,42 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
             meta = pdf.Root.get("/Metadata")
             if meta is not None:
                 try:
-                    raw_xml = meta.read_bytes().decode("utf-8", errors="replace")
-                    for piece in re.split(r"<[^>]*>", raw_xml):
-                        cleaned = _html.unescape(piece).strip()
-                        if cleaned:
-                            lines.append(cleaned)
+                    raw_bytes = meta.read_bytes()
+                    extracted_xmp: list[str] = []
+                    try:
+                        from lxml import etree
+
+                        parser = etree.XMLParser(
+                            resolve_entities=False,
+                            no_network=True,
+                            recover=True,
+                        )
+                        root = etree.fromstring(raw_bytes, parser=parser)
+                        if root is not None:
+                            for el in root.iter():
+                                if el.text and el.text.strip():
+                                    extracted_xmp.append(el.text.strip())
+                                if el.tail and el.tail.strip():
+                                    extracted_xmp.append(el.tail.strip())
+                                for ak, av in el.attrib.items():
+                                    if isinstance(ak, str) and ak.startswith("xmlns"):
+                                        continue
+                                    if av and av.strip():
+                                        extracted_xmp.append(av.strip())
+                    except Exception:  # noqa: BLE001 — fallback to regex below
+                        extracted_xmp = []
+                    if extracted_xmp:
+                        lines.extend(extracted_xmp)
+                    else:
+                        raw_xml = raw_bytes.decode("utf-8", errors="replace")
+                        for piece in re.split(r"<[^>]*>", raw_xml):
+                            cleaned = _html.unescape(piece).strip()
+                            if cleaned:
+                                lines.append(cleaned)
+                        for m_attr in re.finditer(r'="([^"]+)"', raw_xml):
+                            cleaned = _html.unescape(m_attr.group(1)).strip()
+                            if cleaned:
+                                lines.append(cleaned)
                 except Exception:  # noqa: BLE001
                     pass
             for page in pdf.pages:
@@ -1268,17 +1299,45 @@ def _xlsx_joined_runs(el: Any) -> str:
     return "".join(chunks)
 
 
+#: Text-carrying segments inside Excel formulas (C7-B5):
+#: 1. double-quoted string literals (``"..."`` with ``""`` escapes),
+#: 2. single-quoted sheet/external references (``'...'`` with ``''`` escapes),
+#: 3. bracketed external workbook filenames (``[...]``).
+#: Unquoted Excel function names (``SUM``, ``DAY``, ``MAX``, ...), cell
+#: coordinates (``C1:C100``), and numeric constants are intentionally excluded
+#: so calculation formulas are never corrupted by redacting a numeric/name term.
+_XLSX_FORMULA_TEXT_RE = re.compile(r'"(?:""|[^"])*"|\'(?:\'\'|[^\'])*\'|\[[^\]]+\]')
+
+
+def _xlsx_formula_segment_texts(expr: str) -> list[str]:
+    """Extract unescaped text from text-carrying segments of an Excel formula."""
+    out: list[str] = []
+    for m in _XLSX_FORMULA_TEXT_RE.finditer(expr or ""):
+        seg = m.group(0)
+        if seg.startswith('"'):
+            inner = seg[1:-1].replace('""', '"')
+        elif seg.startswith("'"):
+            inner = seg[1:-1].replace("''", "'")
+        else:
+            inner = seg[1:-1]
+        if inner and inner.strip():
+            out.append(inner)
+    return out
+
+
 def _xlsx_worksheet_texts(
     root: Any, *, renamed_old: set[str] | None = None
 ) -> list[str]:
     """Text in a worksheet XML part for read-back verification (C7-B5).
 
-    Includes formula expressions (``<f>``) and cached formula results (``<v>``
-    inside formula cells or ``t="str"`` / ``t="inlineStr"`` cells) so PII
-    inside formula string literals (e.g. ``="SSN: ..."``, ``=HYPERLINK(...)``)
-    or stale cached ``<v>`` values can never pass read-back undetected.
-    Shared-string indices (``t="s"``) and plain numeric/boolean cell values are
-    still skipped.
+    Includes text-carrying segments inside formula expressions (``<f>``:
+    double-quoted string literals, single-quoted sheet/external refs, and
+    bracketed external workbook filenames, plus any surviving renamed sheet
+    name) and cached formula results (``<v>`` inside formula cells or
+    ``t="str"`` / ``t="inlineStr"`` cells) so PII in formula string literals or
+    stale cached ``<v>`` values never passes read-back undetected, while pure
+    calculation syntax (function names, cell coordinates, numeric constants) is
+    never false-flagged.
     """
     from lxml import etree
 
@@ -1289,7 +1348,11 @@ def _xlsx_worksheet_texts(
         local = etree.QName(el).localname.lower()
         if local == "f":
             if el.text and el.text.strip():
-                out.append(el.text)
+                out.extend(_xlsx_formula_segment_texts(el.text))
+                if renamed_old:
+                    low_f = el.text.lower()
+                    if any(old_name in low_f for old_name in renamed_old):
+                        out.append(el.text)
             continue
         if local == "v":
             parent = el.getparent()
@@ -1586,30 +1649,38 @@ def _redact_xlsx(
                     renamed_sheets[old_title] = new_title
                     _merge_counts(counts, part_title)
 
-        formula_str_re = re.compile(r'"(?:""|[^"])*"')
-
         def _redact_formula(expr: str) -> tuple[str, dict[str, int]]:
-            """Scrub PII inside Excel formula string literals (``"..."`` with
-            ``""`` escapes, e.g. ``="SSN: 123-45-6789"``,
-            ``=HYPERLINK("mailto:alice@client.com","Email Alice")``) while
-            keeping calculation formulas intact (C7-B5)."""
+            """Scrub PII inside text-carrying Excel formula segments (double-
+            quoted string literals, single-quoted sheet/external refs, and
+            bracketed external workbook filenames) while leaving unquoted
+            function names, cell coordinates, and numeric constants untouched
+            (C7-B5)."""
             f_counts: dict[str, int] = {}
 
-            def _repl_lit(match: re.Match[str]) -> str:
-                raw_inner = match.group(0)[1:-1].replace('""', '"')
+            def _repl_seg(match: re.Match[str]) -> str:
+                seg = match.group(0)
+                if seg.startswith('"'):
+                    raw_inner = seg[1:-1].replace('""', '"')
+                    masked_inner, part_inner = _apply_spans(raw_inner, fn(raw_inner))
+                    if not part_inner:
+                        return seg
+                    _merge_counts(f_counts, part_inner)
+                    return '"' + masked_inner.replace('"', '""') + '"'
+                if seg.startswith("'"):
+                    raw_inner = seg[1:-1].replace("''", "'")
+                    masked_inner, part_inner = _apply_spans(raw_inner, fn(raw_inner))
+                    if not part_inner:
+                        return seg
+                    _merge_counts(f_counts, part_inner)
+                    return "'" + masked_inner.replace("'", "''") + "'"
+                raw_inner = seg[1:-1]
                 masked_inner, part_inner = _apply_spans(raw_inner, fn(raw_inner))
                 if not part_inner:
-                    return match.group(0)
+                    return seg
                 _merge_counts(f_counts, part_inner)
-                return '"' + masked_inner.replace('"', '""') + '"'
+                return "[" + masked_inner.replace("[", "_").replace("]", "_") + "]"
 
-            out_expr = formula_str_re.sub(_repl_lit, expr)
-            # If any PII/confirmed value still appears outside string literals
-            # (e.g. an unquoted external workbook path), scrub it as well.
-            rem_spans = fn(out_expr)
-            if rem_spans:
-                out_expr, part_rem = _apply_spans(out_expr, rem_spans)
-                _merge_counts(f_counts, part_rem)
+            out_expr = _XLSX_FORMULA_TEXT_RE.sub(_repl_seg, expr)
             return out_expr, f_counts
 
         for ws in wb.worksheets:

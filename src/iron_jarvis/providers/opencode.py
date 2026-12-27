@@ -228,15 +228,27 @@ def _passthrough_aliases(
         url = f"{root}/model/info"
         resp = http_get(url, headers=dict(headers)) if headers else http_get(url)
         status = getattr(resp, "status_code", None)
-        if isinstance(status, int) and (status in (401, 403) or status >= 500):
+        if isinstance(status, int):
+            if status in (404, 405):
+                return out  # ordinary Ollama/vLLM/LM Studio without /model/info
+            if not (200 <= status < 300):
+                # C7-B3: fail closed on redirects (3xx), auth refusals (401/403),
+                # rate limits (429), and server errors (5xx).
+                return None
+        if not hasattr(resp, "json"):
             return None
-        if isinstance(status, int) and status >= 400:
-            return out
-        data = resp.json() if hasattr(resp, "json") else {}
-    except Exception as exc:  # noqa: BLE001 — fail closed on 401/403/5xx status errors
+        try:
+            data = resp.json()
+        except Exception:  # noqa: BLE001 — non-JSON 200 (e.g. login HTML) fails closed
+            return None
+        if not isinstance(data, dict):
+            return None
+    except Exception as exc:  # noqa: BLE001 — fail closed on non-404/405 HTTP errors
         err_resp = getattr(exc, "response", None)
         err_status = getattr(err_resp, "status_code", None)
-        if isinstance(err_status, int) and (err_status in (401, 403) or err_status >= 500):
+        if isinstance(err_status, int):
+            if err_status in (404, 405):
+                return out
             return None
         return out
     for row in (data or {}).get("data") or []:

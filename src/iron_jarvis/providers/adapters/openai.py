@@ -2195,15 +2195,19 @@ class OpenAIAdapter(LLMAdapter):
                     raise httpx.RemoteProtocolError(
                         f"{self.provider}: stream ended before the server reported done"
                     )
+                from ...core.jsonish import loads_object
+
                 incomplete_calls: list[str] = []
                 for _, slot in sorted(tool_accum.items()):
                     raw_args = (slot["args"] or "").strip()
                     name = (slot["name"] or "").strip()
+                    parsed_args = loads_object(raw_args) if raw_args else None
                     if (
                         not name
                         or not raw_args
-                        or raw_args == "{}"
                         or not (raw_args.startswith("{") and raw_args.endswith("}"))
+                        or not isinstance(parsed_args, dict)
+                        or not parsed_args
                     ):
                         incomplete_calls.append(name or "tool")
                 if incomplete_calls:
