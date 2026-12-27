@@ -612,6 +612,11 @@ def test_local_servers_seen_detects_vllm_omlx_and_registers_extra_fleet_node(tmp
             "/settings", json={"values": {"custom_base_url": "http://localhost:1234/v1"}}
         ).status_code == 200
         monkeypatch.setattr(fprobes, "detect_kind", lambda url, **_kw: ("vllm", ""))
+        monkeypatch.setattr(
+            fprobes,
+            "probe_node",
+            lambda node, **_kw: (fprobes.NodeSnapshot(node=node, status="online"), []),
+        )
 
         r_add = client.post("/connections/local-servers/vllm/connect")
         assert r_add.status_code == 200, r_add.text
@@ -627,6 +632,7 @@ def test_local_servers_seen_detects_vllm_omlx_and_registers_extra_fleet_node(tmp
         assert r_again.status_code == 200
         assert r_again.json()["fleet_node_id"] == body["fleet_node_id"]
     finally:
+        fprobes._close_probe_http_client()
         LSS.forget()
 
 
@@ -927,12 +933,13 @@ def test_cloud_storage_live_probes_and_unwired_specs_metadata(tmp_path, monkeypa
             return _FakeResp(401, text="invalid token")
         return _FakeResp(200, json_body={"ok": True})
 
-    def _fake_post(url, headers=None, timeout=None):
-        req = httpx.Request("POST", url, headers=headers)
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        req = httpx.Request("POST", url, headers=headers, json=json)
         seen_req.append(("POST", req.url, dict(headers or {})))
         if "bad-cred" in str((headers or {}).get("Authorization", "")):
             return _FakeResp(401, text="expired_access_token")
-        return _FakeResp(200, json_body={"account_id": "dbid:123"})
+        assert json == {"path": "", "limit": 1}, json
+        return _FakeResp(200, json_body={"entries": [], "has_more": False})
 
     monkeypatch.setattr(httpx, "get", _fake_get)
     monkeypatch.setattr(httpx, "post", _fake_post)
@@ -950,7 +957,7 @@ def test_cloud_storage_live_probes_and_unwired_specs_metadata(tmp_path, monkeypa
     assert drive_urls and drive_urls[0].params.get("fields") == "user", drive_urls
     od_urls = [u for m, u, _h in seen_req if m == "GET" and "graph.microsoft.com/v1.0/me/drive" in str(u)]
     assert od_urls and od_urls[0].params.get("$select") == "id,driveType", od_urls
-    assert any(m == "POST" and "api.dropboxapi.com/2/users/get_current_account" in str(u) for m, u, _h in seen_req)
+    assert any(m == "POST" and "api.dropboxapi.com/2/files/list_folder" in str(u) for m, u, _h in seen_req)
 
     # All UNWIRED_PROVIDERS carry tools_wired=False + pre_connect_note in specs & status().
     for pid in conn_probe.UNWIRED_PROVIDERS:

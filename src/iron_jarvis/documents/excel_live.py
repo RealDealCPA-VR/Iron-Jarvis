@@ -67,7 +67,10 @@ OVERWRITE_CARD_CELLS = 10
 UNDO_KEEP_DAYS, COPY_KEEP_DAYS, SNAP_KEEP_S = 30, 14, 600
 UNDO_KIND = "excel_live_restore"
 LIVE_PREFIX = "live:"
-NOT_WINDOWS = "Working in an open Excel workbook needs Excel on Windows."
+NOT_WINDOWS = (
+    "Working in an open Excel workbook needs Excel on Windows. "
+    "Use excel_edit (or write_document) to edit the saved .xlsx file instead."
+)
 NO_ANSWER = (
     "Excel did not answer in time. If a dialog box is open in Excel, or a cell is being "
     "typed in, finish that and try again."
@@ -631,6 +634,10 @@ def hide_unreadable(out: dict) -> None:
 
 def render_look(out: dict) -> str:
     if not out.get("excel_open"):
+        if out.get("hint") or out.get("process_running"):
+            from .office_live import rot_miss_hint  # noqa: PLC0415
+
+            return str(out.get("hint") or rot_miss_hint("Excel"))
         return "Excel is not open on this PC (or no workbook is open in it)."
     lines: list[str] = []
     for b in out.get("workbooks") or []:
@@ -814,12 +821,22 @@ class ExcelLiveLookTool(Tool):
             if bad:
                 return ToolResult(ok=False, error=bad)
         await asyncio.to_thread(hide_unreadable, out)
+        if not out.get("excel_open") and not out.get("workbooks") and not out.get("hint"):
+            if await asyncio.to_thread(excel_running):
+                from .office_live import rot_miss_hint  # noqa: PLC0415
+
+                out["process_running"] = True
+                out["hint"] = rot_miss_hint("Excel")
         # The record first: render and the data below drop no part of it,
         # but ``hide_unreadable`` already left out a workbook Jarvis may not
         # read (its range was refused above).
         smap = look_cells_map(rng) if rng else None
         text = render_look(out)
-        data = {k: out[k] for k in ("excel_open", "workbooks", "active", "range", "protected_view") if k in out}
+        data = {
+            k: out[k]
+            for k in ("excel_open", "workbooks", "active", "range", "protected_view", "process_running", "hint")
+            if k in out
+        }
         if smap:
             data["source_map"] = smap
         if args.get("show") and rng and str(getattr(ctx, "rehearsal_id", "") or ""):
@@ -1175,7 +1192,19 @@ async def now() -> dict:
     Excel is there but taking no requests."""
     if not await asyncio.to_thread(excel_running):
         return {"open": False}
-    return await now_of_look(await ask({"op": "look"}, LOOK_S))
+    look = await ask({"op": "look"}, LOOK_S)
+    ans = await now_of_look(look)
+    if (
+        not ans.get("open")
+        and not ans.get("busy")
+        and not ans.get("hint")
+        and isinstance(look, dict)
+        and not look.get("excel_open")
+    ):
+        from .office_live import rot_miss_hint  # noqa: PLC0415
+
+        ans = {**ans, "hint": rot_miss_hint("Excel")[:300]}
+    return ans
 
 
 async def now_of_look(out: dict) -> dict:
@@ -1190,6 +1219,10 @@ async def now_of_look(out: dict) -> dict:
     await asyncio.to_thread(hide_unreadable, out)
     act = out.get("active") or {}
     if not out.get("excel_open") or not act.get("workbook"):
+        if out.get("hint") or (out.get("process_running") and not out.get("excel_open")):
+            from .office_live import rot_miss_hint  # noqa: PLC0415
+
+            return {"open": False, "hint": str(out.get("hint") or rot_miss_hint("Excel"))[:300]}
         return {"open": False}
     if act.get("not_readable"):
         return {"open": False, "busy": f"{act.get('workbook')} is open from a folder that is not one Jarvis may read."}

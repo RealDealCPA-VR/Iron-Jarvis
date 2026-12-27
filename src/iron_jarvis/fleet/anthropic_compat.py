@@ -354,7 +354,7 @@ class AnthropicFleetAdapter(LLMAdapter):
         caps: Callable[[str], dict] | None = None,
         reply_facts: Any = None,
     ) -> None:
-        from ..providers.reply_budget import ReplyBudget
+        from ..providers.reply_budget import LOCAL_OFFLOAD_COMPLETE_READ_S, ReplyBudget
 
         self.node = node
         self.model = model or node.default_model or "default"
@@ -364,6 +364,11 @@ class AnthropicFleetAdapter(LLMAdapter):
         self._http = http
         self._caps = caps
         self._base = messages_base(node.base_url)
+        self._complete_timeout_s: float | None = (
+            LOCAL_OFFLOAD_COMPLETE_READ_S
+            if getattr(node, "source", "") != "peer"
+            else None
+        )
         #: v1.387.0: a node the user owns gets the LOCAL reply budget
         #: (providers/reply_budget.py) — the same rule as FleetAdapter.
         self._reply_budget = ReplyBudget(self.provider, self._base or "", facts=reply_facts)
@@ -393,6 +398,33 @@ class AnthropicFleetAdapter(LLMAdapter):
         if self._http is None:
             self._http = _new_client()
         return self._http
+
+    def _effective_complete_timeout_s(self) -> float | None:
+        """Resolved non-streaming read timeout for non-peer local Anthropic
+        fleet nodes, or ``None`` for peer/cloud nodes and cloud-routed aliases
+        (which keep ``_TIMEOUT_S`` = 60.0 s)."""
+        if self._complete_timeout_s is None:
+            return None
+        try:
+            from ..fleet.library import is_cloud_name
+
+            if is_cloud_name(self.model):
+                return None
+            if bool((self._reply_budget.facts(self.model) or {}).get("cloud")):
+                return None
+        except Exception:  # noqa: BLE001 — unknown facts never break completion
+            pass
+        return float(self._complete_timeout_s)
+
+    def _complete_kw(self) -> dict[str, Any]:
+        """Extra per-request timeout kwarg for non-streaming ``complete()`` on
+        non-peer local Anthropic fleet nodes (matches ``OpenAIAdapter._complete_kw``)."""
+        eff = self._effective_complete_timeout_s()
+        if eff is None:
+            return {}
+        import httpx
+
+        return {"timeout": httpx.Timeout(_TIMEOUT_S, read=eff)}
 
     def _key(self) -> str:
         if self._credential is None:
@@ -611,8 +643,9 @@ class AnthropicFleetAdapter(LLMAdapter):
         key = await asyncio.to_thread(self._key)
         self._preflight(key)
         body, raw_prompt = self._planned_body(system, messages, tools, stream=False)
+        complete_kw = self._complete_kw()
         resp = await self._client().post(
-            f"{self._base}/messages", headers=self._headers(key), json=body
+            f"{self._base}/messages", headers=self._headers(key), json=body, **complete_kw
         )
         status = int(getattr(resp, "status_code", 200) or 200)
         # v1.387.0: a budget the server says does not fit — retried ONCE.
@@ -620,7 +653,7 @@ class AnthropicFleetAdapter(LLMAdapter):
         if smaller is not None:
             body = smaller
             resp = await self._client().post(
-                f"{self._base}/messages", headers=self._headers(key), json=body
+                f"{self._base}/messages", headers=self._headers(key), json=body, **complete_kw
             )
             status = int(getattr(resp, "status_code", 200) or 200)
         if status >= 300:

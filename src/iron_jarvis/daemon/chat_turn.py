@@ -13997,6 +13997,7 @@ def office_audit_receipt(deliverables: Any) -> "dict[str, Any] | None":
         "files_checked": int(getattr(rep, "files_checked", 0) or 0),
         "formulas_checked": int(getattr(rep, "formulas_checked", 0) or 0),
         "formula_errors": list(getattr(rep, "formula_errors", ()) or ()),
+        "unverified_formulas": list(getattr(rep, "unverified_formulas", ()) or ()),
         "structural_issues": list(getattr(rep, "structural_issues", ()) or ()),
         "leak_warnings": list(getattr(rep, "leak_warnings", ()) or ()),
         "summary_line": str(getattr(rep, "summary_line", "") or ""),

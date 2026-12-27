@@ -364,7 +364,9 @@ class ConnectionRegistry:
                 state=state,
                 code_challenge=challenge,
             )
-            self._upsert(provider, method="oauth", status="needs_auth")
+            existing = self._get_record(provider)
+            if existing is None or existing.status != "connected":
+                self._upsert(provider, method="oauth", status="needs_auth")
             return {
                 "authorization_url": url,
                 "state": state,
@@ -540,21 +542,25 @@ class ConnectionRegistry:
         """Presence-only credential check — NEVER refreshes (safe on the loop).
 
         For ``api_key`` providers, reports whether the vault holds the key. For
-        ``oauth`` providers, reports whether a stored token exists WITHOUT calling
-        :meth:`_oauth_access_token` (i.e. no blocking network refresh). Wire this
-        into :class:`ProviderManager` as the ``presence_resolver`` so availability
-        / health checks stay off the network.
+        ``oauth`` providers, reports whether a usable stored token exists
+        WITHOUT calling :meth:`_oauth_access_token` (i.e. no blocking network
+        refresh), treating an OAuth token whose record status is ``needs_auth``
+        as unusable while still falling through to an API key if present. Wire
+        this into :class:`ProviderManager` as the ``presence_resolver`` so
+        availability / health checks stay off the network.
         """
         spec = self.get_spec(provider)
         if spec is None:
             return False
-        if spec.supports_oauth:
+        rec = self._get_record(provider)
+        oauth_usable = rec is None or rec.status != "needs_auth"
+        if spec.supports_oauth and oauth_usable:
             token = self.secrets.get_oauth(f"{provider}_oauth")
             if token and token.get("access_token"):
                 return True
         if spec.supports_api_key:
             return bool(self.secrets.get(spec.key_secret_name or f"{provider}_api_key"))
-        if spec.method == "oauth":
+        if spec.method == "oauth" and oauth_usable:
             token = self.secrets.get_oauth(f"{provider}_oauth")
             return bool(token and token.get("access_token"))
         return False
@@ -687,7 +693,13 @@ class ConnectionRegistry:
                     ),
                     "kind": "own_server",
                 }
-            if record is not None and record.status == "needs_auth" and self.has_credential(provider):
+            has_stale_oauth = bool(
+                (spec.supports_oauth or spec.method == "oauth")
+                and (self.secrets.get_oauth(f"{provider}_oauth") or {}).get("access_token")
+            )
+            if record is not None and record.status == "needs_auth" and (
+                has_stale_oauth or self.has_credential(provider)
+            ):
                 return {
                     "ok": False,
                     "detail": (

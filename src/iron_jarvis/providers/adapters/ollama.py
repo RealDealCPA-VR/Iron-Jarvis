@@ -1034,6 +1034,7 @@ class OllamaAdapter(OpenAIAdapter):
             min_total_chars=StreamRepetitionDetector.THINKING_LOOP_MIN_CHARS
         )
         repetition_aborted = False
+        saw_done = False
 
         async for line in resp.aiter_lines():
             s = line.strip()
@@ -1070,7 +1071,14 @@ class OllamaAdapter(OpenAIAdapter):
             if isinstance(tc_list, list) and tc_list:
                 raw_tool_calls.extend(tc for tc in tc_list if isinstance(tc, dict))
             if chunk.get("done"):
+                saw_done = True
                 final_meta = chunk
+
+        if not saw_done and not repetition_aborted:
+            raise ProviderError(
+                f"{self.provider}: stream ended before the server reported done",
+                status_code=502,
+            )
 
         aggregate: dict[str, Any] = {
             **final_meta,
