@@ -5647,13 +5647,20 @@ async def chat_stream(
     # dict, never three locals. ``trust`` (``"low"``) comes from an
     # unattended door — the comm poller passes it for a phone turn.
     # MIRROR NOTE (lock-step): chat_turn.run_chat_turn carries the same record.
+    from ..mcp_turn import resources_flagged as _resources_flagged
+
+    _res_flagged, _res_flag_src = _resources_flagged(resources_receipt)
     _trust_state: dict[str, Any] = {
         "low": normalize_trust(trust) == TRUST_LOW,
-        "tainted": False,
+        "tainted": _res_flagged,
         "reason": (
-            (" ".join(str(trust_reason or "").split()) or "started in low trust")
-            if normalize_trust(trust) == TRUST_LOW
-            else ""
+            _chat_turn.taint_reason(_res_flag_src, "prompt_injection")
+            if _res_flagged
+            else (
+                (" ".join(str(trust_reason or "").split()) or "started in low trust")
+                if normalize_trust(trust) == TRUST_LOW
+                else ""
+            )
         ),
         "kept": [],
     }
@@ -6216,11 +6223,11 @@ async def chat_stream(
     # LOW TRUST (v1.298.0): overrides NARROWED in place (deny wins) and the
     # one prompt sentence — lock-step with chat_turn. In place, because the
     # loop in ``gen()`` closes over this dict and a taint narrows it later.
-    if _trust_state["low"]:
+    if _trust_state["low"] or _trust_state["tainted"]:
         overrides.update(
             low_trust_overrides(
                 overrides,
-                deny_names(False, registry=d.platform.registry),
+                deny_names(bool(_trust_state["tainted"]), registry=d.platform.registry),
             )
         )
         _prompt.low_trust()

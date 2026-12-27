@@ -27,6 +27,7 @@ Closure-local state is reached through ``d`` (the create_app deps object).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -574,7 +575,19 @@ def register(app: FastAPI, d) -> None:
                 status_code=503, detail="the agent orchestrator is unavailable"
             )
         steward = _steward()
-        plan = _plan(steward)
+
+        def _plan_and_scope() -> tuple[dict[str, Any] | None, bool]:
+            p = _plan(steward)
+            if p is None or not str(p.get("task") or "").strip():
+                return p, False
+            from ...memory.steward import plan_is_local_only
+
+            return p, plan_is_local_only(d.platform.engine, p)
+
+        # C7-A1 (P0): Offload the steward's bounded SQLite scan + promptguard +
+        # Local-only check off the event loop, and lock the review session to
+        # local_only=True whenever any quoted chat or run is Local only.
+        plan, is_local_only = await asyncio.to_thread(_plan_and_scope)
         if plan is not None and not str(plan.get("task") or "").strip():
             # The steward's own contract: an EMPTY window must not fire a
             # session. Asking a model to curate nothing is how memory fills
@@ -587,9 +600,15 @@ def register(app: FastAPI, d) -> None:
                 "steward": True,
             }
         task = review_task(plan)
+        from ...providers.egress import LocalOnlyRefused
 
+        create_kw: dict[str, Any] = {"origin": "memory-review"}
+        if is_local_only:
+            create_kw["options"] = {"local_only": True}
         try:
-            session = await orchestrator.create_session(task, origin="memory-review")
+            session = await orchestrator.create_session(task, **create_kw)
+        except LocalOnlyRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         except (PermissionError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=plain_failure("The memory review could not start.", exc))
         # Background, like POST /workflows/run: a review reads a lot of history

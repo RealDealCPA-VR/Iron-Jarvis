@@ -72,9 +72,108 @@ _NO_VISION_ERROR = (
 )
 
 
+_IMAGE_WALL_CHUNK_CHARS = 3500
+_IMAGE_WALL_CHUNK_STEP = 3300
+
+
+def _image_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
+    """C7-A5 (P0): Client Wall state for image tools. Fails closed when
+    ``not turn.ok`` or the client map is unreadable. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return True, turn, client_store.EMPTY_MAP, "The Client Wall could not be verified, so this image was not accessed."
+    engine = getattr(ctx, "engine", None)
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
+            return True, turn, None, "The Client Wall could not be verified, so this image was not accessed."
+    except Exception:  # noqa: BLE001 — fail closed
+        if engine is None and not strict:
+            return False, turn, None, ""
+        return True, turn, None, "The Client Wall could not be verified, so this image was not accessed."
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
+    return True, turn, cmap, ""
+
+
+def _image_wall_check_path(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    """C7-A5 (P0): Verify *path* (both as written and resolved) against the
+    active Client Wall. BLOCKING."""
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _image_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        return False, "That image path could not be verified against the Client Wall."
+    for cand in candidates:
+        if not wall.may_tell(
+            turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+        ) or not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+            return False, "That image belongs to a client and cannot be shared here."
+    return True, ""
+
+
+def _image_wall_check_text(path: Path | None, text: str, ctx: ToolContext) -> tuple[bool, str]:
+    """C7-A5 (P0): Screen a vision transcription against the active Client Wall
+    in overlapping chunks. BLOCKING."""
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _image_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    # Pass folder="" so wall.may_tell runs named-attribution across the vision
+    # transcription rather than short-circuiting when path sits inside turn.owner.
+    full = str(text or "")
+    if not wall.may_tell(
+        turn, cmap, folder="", title="", files=(), snippet=full[:_IMAGE_WALL_CHUNK_CHARS]
+    ):
+        return False, "That image references client work and cannot be shared here."
+    if len(full) > _IMAGE_WALL_CHUNK_CHARS:
+        pos = _IMAGE_WALL_CHUNK_STEP
+        while pos < len(full):
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder="",
+                title="",
+                files=(),
+                snippet=full[pos : pos + _IMAGE_WALL_CHUNK_CHARS],
+            ):
+                return False, "That image references client work and cannot be shared here."
+            pos += _IMAGE_WALL_CHUNK_STEP
+    return True, ""
+
+
 def _resolve_read_path(raw: str, ctx: ToolContext) -> "tuple[Path | None, str | None]":
-    """Documents precedent: absolute paths are allowed for READS (fs-policy
-    gated); relative paths resolve under the workspace via ``safe_path``.
+    """Documents precedent: absolute paths are allowed for READS (fs-policy +
+    Client Wall gated); relative paths resolve under the workspace via
+    ``safe_path``. BLOCKING.
 
     Returns ``(path, None)`` or ``(None, error)``.
     """
@@ -86,19 +185,28 @@ def _resolve_read_path(raw: str, ctx: ToolContext) -> "tuple[Path | None, str | 
         allowed, reason = fs_read_ok(p)
         if not allowed:
             return None, reason
-        return p, None
-    try:
-        return safe_path(ctx.workspace, raw), None
-    except PermissionError as exc:
-        return None, str(exc)
+        target = p
+    else:
+        try:
+            target = safe_path(ctx.workspace, raw)
+        except PermissionError as exc:
+            return None, str(exc)
+    wall_ok, wall_err = _image_wall_check_path(target, ctx)
+    if not wall_ok:
+        return None, wall_err
+    return target, None
 
 
 def _resolve_write_path(raw: str, ctx: ToolContext) -> "tuple[Path | None, str | None]":
-    """WRITES are workspace-only (§17) — always through ``safe_path``."""
+    """WRITES are workspace-only (§17) — always through ``safe_path`` + Client Wall."""
     try:
-        return safe_path(ctx.workspace, raw), None
+        target = safe_path(ctx.workspace, raw)
     except PermissionError as exc:
         return None, str(exc)
+    wall_ok, wall_err = _image_wall_check_path(target, ctx)
+    if not wall_ok:
+        return None, wall_err
+    return target, None
 
 
 def _positive_int(value: Any, name: str) -> "tuple[int | None, str | None]":
@@ -197,11 +305,18 @@ class ViewImageTool(_ImageTool):
         raw = str(args.get("path") or "").strip()
         if not raw:
             return ToolResult(ok=False, error="path is required")
-        path, err = _resolve_read_path(raw, ctx)
+
+        def _check_source() -> tuple[Path | None, str | None]:
+            p, err = _resolve_read_path(raw, ctx)
+            if err or p is None:
+                return None, err or "path could not be resolved"
+            if not p.is_file():
+                return None, f"no such image: {raw}"
+            return p, None
+
+        path, err = await asyncio.to_thread(_check_source)
         if err or path is None:
             return ToolResult(ok=False, error=err or "path could not be resolved")
-        if not path.is_file():
-            return ToolResult(ok=False, error=f"no such image: {raw}")
         media_type = _VIEW_MEDIA_TYPES.get(path.suffix.lower())
         if not media_type:
             return ToolResult(
@@ -224,10 +339,11 @@ class ViewImageTool(_ImageTool):
                     "vision limit) — downscale it first with image_resize"
                 ),
             )
-        return await self._describe(raw, media_type, blob, args, ctx)
+        return await self._describe(raw, media_type, blob, args, ctx, path=path)
 
     async def _describe(
         self, raw: str, media_type: str, blob: bytes, args: dict[str, Any], ctx: ToolContext,
+        *, path: Path | None = None,
     ) -> ToolResult:
         """Ask a model that can see to answer ``question`` about the picture
         (the description path; v1.425.0 lifted it out of ``_run`` unchanged,
@@ -268,7 +384,14 @@ class ViewImageTool(_ImageTool):
                 session_id=ctx.session_id,
                 **held_kwargs,
             )
-            return _vision_result(result, raw, media_type, blob)
+            res = _vision_result(result, raw, media_type, blob)
+            if res.ok:
+                txt_ok, txt_err = await asyncio.to_thread(
+                    _image_wall_check_text, path, str(res.output or ""), ctx
+                )
+                if not txt_ok:
+                    return ToolResult(ok=False, error=txt_err)
+            return res
         vision = resolve_role(
             ctx.config,
             getattr(router, "manager", None),
@@ -287,7 +410,14 @@ class ViewImageTool(_ImageTool):
             session_id=ctx.session_id,
             **route_kwargs,
         )
-        return _vision_result(result, raw, media_type, blob)
+        res = _vision_result(result, raw, media_type, blob)
+        if res.ok:
+            txt_ok, txt_err = await asyncio.to_thread(
+                _image_wall_check_text, path, str(res.output or ""), ctx
+            )
+            if not txt_ok:
+                return ToolResult(ok=False, error=txt_err)
+        return res
 
     async def _picture_read(
         self, raw: str, path: Path, media_type: str, args: dict[str, Any], ctx: ToolContext,
@@ -681,14 +811,21 @@ class ImageConvertTool(_ImageTool):
         raw_target = str(args.get("target") or "").strip()
         if not raw_source or not raw_target:
             return ToolResult(ok=False, error="source and target are required")
-        source, err = _resolve_read_path(raw_source, ctx)
-        if err or source is None:
-            return ToolResult(ok=False, error=err or "source could not be resolved")
-        if not source.is_file():
-            return ToolResult(ok=False, error=f"no such image: {raw_source}")
-        target, err = _resolve_write_path(raw_target, ctx)
-        if err or target is None:
-            return ToolResult(ok=False, error=err or "target could not be resolved")
+
+        def _resolve_pair() -> tuple[Path | None, Path | None, str | None]:
+            src, err = _resolve_read_path(raw_source, ctx)
+            if err or src is None:
+                return None, None, err or "source could not be resolved"
+            if not src.is_file():
+                return None, None, f"no such image: {raw_source}"
+            dst, err = _resolve_write_path(raw_target, ctx)
+            if err or dst is None:
+                return None, None, err or "target could not be resolved"
+            return src, dst, None
+
+        source, target, err = await asyncio.to_thread(_resolve_pair)
+        if err or source is None or target is None:
+            return ToolResult(ok=False, error=err or "path could not be resolved")
         fmt = _SAVE_FORMATS.get(target.suffix.lower())
         if not fmt:
             return ToolResult(
@@ -788,28 +925,33 @@ class ImageResizeTool(_ImageTool):
             return ToolResult(
                 ok=False, error="provide max_width and/or max_height (at least one)"
             )
-        source, err = _resolve_read_path(raw_source, ctx)
-        if err or source is None:
-            return ToolResult(ok=False, error=err or "source could not be resolved")
-        if not source.is_file():
-            return ToolResult(ok=False, error=f"no such image: {raw_source}")
-
         raw_target = str(args.get("target") or "").strip()
-        if raw_target:
-            target, err = _resolve_write_path(raw_target, ctx)
-            if err or target is None:
-                return ToolResult(ok=False, error=err or "target could not be resolved")
-        else:
+
+        def _resolve_resize_pair() -> tuple[Path | None, Path | None, str, str | None]:
+            src, err = _resolve_read_path(raw_source, ctx)
+            if err or src is None:
+                return None, None, raw_target, err or "source could not be resolved"
+            if not src.is_file():
+                return None, None, raw_target, f"no such image: {raw_source}"
+            if raw_target:
+                dst, err = _resolve_write_path(raw_target, ctx)
+                if err or dst is None:
+                    return None, None, raw_target, err or "target could not be resolved"
+                return src, dst, raw_target, None
             # Default = overwrite source, which is only legal for workspace files.
-            if not source.resolve().is_relative_to(ctx.workspace.resolve()):
-                return ToolResult(
-                    ok=False,
-                    error=(
-                        "source is outside the workspace and writes are workspace-only — "
-                        "pass a workspace-relative target"
-                    ),
+            if not src.resolve().is_relative_to(ctx.workspace.resolve()):
+                return (
+                    None,
+                    None,
+                    raw_target,
+                    "source is outside the workspace and writes are workspace-only — "
+                    "pass a workspace-relative target",
                 )
-            target, raw_target = source, raw_source
+            return src, src, raw_source, None
+
+        source, target, raw_target, err = await asyncio.to_thread(_resolve_resize_pair)
+        if err or source is None or target is None:
+            return ToolResult(ok=False, error=err or "path could not be resolved")
 
         def _resize() -> tuple[int, int, int, int]:
             from PIL import Image
@@ -880,20 +1022,23 @@ class ImageInfoTool(_ImageTool):
         raw = str(args.get("path") or "").strip()
         if not raw:
             return ToolResult(ok=False, error="path is required")
-        path, err = _resolve_read_path(raw, ctx)
-        if err or path is None:
-            return ToolResult(ok=False, error=err or "path could not be resolved")
-        if not path.is_file():
-            return ToolResult(ok=False, error=f"no such image: {raw}")
 
-        def _probe() -> tuple[str, int, int, str]:
+        def _probe() -> tuple[str, int, int, str, int] | tuple[None, str]:
+            path, err = _resolve_read_path(raw, ctx)
+            if err or path is None:
+                return (None, err or "path could not be resolved")
+            if not path.is_file():
+                return (None, f"no such image: {raw}")
             from PIL import Image
 
             with Image.open(path) as img:
-                return str(img.format or "?"), img.width, img.height, img.mode
+                fmt, w, h, mode = str(img.format or "?"), img.width, img.height, img.mode
+            return (fmt, w, h, mode, path.stat().st_size)
 
-        fmt, width, height, mode = await asyncio.to_thread(_probe)
-        size = path.stat().st_size
+        probed = await asyncio.to_thread(_probe)
+        if probed[0] is None:
+            return ToolResult(ok=False, error=str(probed[1]))
+        fmt, width, height, mode, size = probed
         return ToolResult(
             ok=True,
             output=f"{fmt} {width}x{height} {mode} — {size} bytes",

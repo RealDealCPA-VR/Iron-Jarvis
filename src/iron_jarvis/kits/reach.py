@@ -495,6 +495,7 @@ def check_tool_reach(
     *,
     local_only: bool = False,
     card_approved: bool = False,
+    workspace: str | Path | None = None,
 ) -> str | None:
     """Enforce P6 reach policy and Local-only network refusal at ``ToolRegistry.invoke``.
 
@@ -558,18 +559,74 @@ def check_tool_reach(
                     )
 
         # Check folder confinement when bound to a folder (Sealed or May reach).
+        # C7-A10 (P1): Resolve relative paths against `workspace` (never against
+        # `bound_path`, which falsely allowed any relative filename when cwd was
+        # outside `bound_path`), reject unsafe spellings & symlinks/junctions,
+        # and fail closed on OSError.
         if bound_folder and level in ("sealed", "may_reach"):
-            bound_path = Path(bound_folder).resolve()
-            for raw_p in arg_paths:
-                candidate = Path(raw_p)
-                if not candidate.is_absolute():
-                    candidate = (bound_path / candidate).resolve()
+            from .script_tools import (
+                has_link_or_junction_ancestor,
+                is_link_or_junction,
+                is_unsafe_path_spelling,
+            )
+
+            if (
+                is_unsafe_path_spelling(bound_folder)
+                or is_link_or_junction(Path(bound_folder))
+                or has_link_or_junction_ancestor(Path(bound_folder))
+            ):
+                return f"'{item_id}' has an invalid allowed folder; the call was stopped."
+            try:
+                bound_path = Path(bound_folder).resolve()
+            except OSError:
+                return f"'{item_id}' has an unreadable allowed folder; the call was stopped."
+
+            ws_path: Path | None = None
+            ws_invalid = False
+            if workspace is not None and str(workspace).strip():
+                ws_raw = str(workspace).strip()
+                if (
+                    is_unsafe_path_spelling(ws_raw)
+                    or is_link_or_junction(Path(ws_raw))
+                    or has_link_or_junction_ancestor(Path(ws_raw))
+                ):
+                    ws_invalid = True
                 else:
                     try:
-                        candidate = candidate.resolve()
+                        ws_path = Path(ws_raw).resolve()
                     except OSError:
-                        pass
-                if not (pathcase.same(candidate, bound_path) or pathcase.within(candidate, bound_path)):
+                        ws_invalid = True
+
+            for raw_p in arg_paths:
+                if is_unsafe_path_spelling(raw_p):
+                    return f"'{item_id}' is limited to its allowed folder; unsafe path was stopped."
+                candidate = Path(raw_p)
+                if not candidate.is_absolute():
+                    if ws_invalid or ws_path is None:
+                        return (
+                            f"'{item_id}' is limited to its allowed folder; relative path could not "
+                            "be verified against an allowed workspace."
+                        )
+                    if not (pathcase.same(ws_path, bound_path) or pathcase.within(ws_path, bound_path)):
+                        return (
+                            f"'{item_id}' is limited to its allowed folder; reading or writing "
+                            "relative paths outside that folder was stopped."
+                        )
+                    candidate = ws_path / candidate
+                if is_link_or_junction(candidate) or has_link_or_junction_ancestor(
+                    candidate, stop_at=bound_path
+                ):
+                    return (
+                        f"'{item_id}' is limited to its allowed folder; symlink or junction path "
+                        "was stopped."
+                    )
+                try:
+                    cand_res = candidate.resolve()
+                except OSError:
+                    return (
+                        f"'{item_id}' is limited to its allowed folder; path could not be verified."
+                    )
+                if not (pathcase.same(cand_res, bound_path) or pathcase.within(cand_res, bound_path)):
                     return f"'{item_id}' is limited to its allowed folder; reading or writing outside that folder was stopped."
 
     return None

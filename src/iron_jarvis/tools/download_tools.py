@@ -168,6 +168,91 @@ def _same_file_as(path: Path, print_: dict[str, Any]) -> bool:
         return False
 
 
+def _download_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
+    """C7-A7 (P0): Client Wall state for browser download tools. Fails closed
+    when ``not turn.ok`` or the client map is unreadable. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return True, turn, client_store.EMPTY_MAP, "The Client Wall could not be verified."
+    engine = getattr(ctx, "engine", None)
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
+            return True, turn, None, "The Client Wall could not be verified."
+    except Exception:  # noqa: BLE001 — fail closed
+        if engine is None and not strict:
+            return False, turn, None, ""
+        return True, turn, None, "The Client Wall could not be verified."
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
+    return True, turn, cmap, ""
+
+
+def _download_path_allowed(
+    path: Path, turn: Any, cmap: Any, *, name: str = "", site: str = ""
+) -> bool:
+    """C7-A7 (P0): Verify a download path (written & resolved), filename, and
+    origin site against the active Client Wall."""
+    from ..workmap.clients import wall
+
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        return False
+    for cand in candidates:
+        title = str(name or cand.stem)
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder=str(cand.parent),
+            title=title,
+            files=[str(cand)],
+            snippet=str(site or ""),
+        ):
+            return False
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder=str(cand),
+            title=str(name or cand.name),
+            snippet=str(site or ""),
+        ):
+            return False
+    return True
+
+
+def _download_entry_allowed(entry: dict[str, Any], turn: Any, cmap: Any) -> bool:
+    raw_path = str(entry.get("path") or "").strip()
+    if not raw_path:
+        return False
+    return _download_path_allowed(
+        Path(raw_path),
+        turn,
+        cmap,
+        name=str(entry.get("name") or ""),
+        site=str(entry.get("site") or ""),
+    )
+
+
 class DownloadsListTool(Tool):
     """The browser's downloads, newest first (read-only)."""
 
@@ -204,7 +289,17 @@ class DownloadsListTool(Tool):
         except (TypeError, ValueError):
             limit = 10
         words = [w for w in str(args.get("query") or "").lower().split() if w]
-        rows = await asyncio.to_thread(self.ledger.entries)
+
+        def _load_visible() -> list[dict[str, Any]]:
+            all_rows = self.ledger.entries()
+            wall_active, turn, cmap, wall_err = _download_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return []
+                all_rows = [r for r in all_rows if _download_entry_allowed(r, turn, cmap)]
+            return all_rows
+
+        rows = await asyncio.to_thread(_load_visible)
         if words:
             rows = [
                 r for r in rows
@@ -285,7 +380,8 @@ class DownloadManageTool(Tool):
         if _network_or_device(ref) or (to and _network_or_device(to)):
             return {"error": "Iron Jarvis does not work with files on a network share or device path here"}
         entry = self.ledger.find(ref)
-        if entry is None:
+        wall_active, turn, cmap, wall_err = _download_wall_context(ctx)
+        if entry is None or (wall_active and (wall_err or not _download_entry_allowed(entry, turn, cmap))):
             return {"error": (
                 f"{ref!r} is not a file the browser downloaded. download_manage only works "
                 "on downloads Iron Jarvis saw (see downloads_list); for files in the work "
@@ -315,6 +411,8 @@ class DownloadManageTool(Tool):
             folder_problem = root_problem(src.parent)
             if folder_problem:
                 return {"error": folder_problem}
+            if wall_active and not _download_path_allowed(dst, turn, cmap, name=dst.name):
+                return {"error": "That destination belongs to a client and cannot be written to here."}
             return {"entry": entry, "src": src, "dst": dst, "action": action, "numbered": False}
         if to:
             folder = Path(to)
@@ -324,6 +422,8 @@ class DownloadManageTool(Tool):
             folder = Path(ctx.workspace)
         else:
             return {"error": "give the folder to move it to in `to`"}
+        if wall_active and not _download_path_allowed(folder / src.name, turn, cmap, name=src.name):
+            return {"error": "That destination belongs to a client and cannot be written to here."}
         if action == "copy" and not to:
             folder.mkdir(parents=True, exist_ok=True)
         if not folder.is_dir():
@@ -336,6 +436,8 @@ class DownloadManageTool(Tool):
         if same_path(str(folder), str(src.parent)) and action == "move":
             return {"error": f"{src.name} is already in {folder}"}
         dst = free_name(folder, src.name)
+        if wall_active and not _download_path_allowed(dst, turn, cmap, name=dst.name):
+            return {"error": "That destination belongs to a client and cannot be written to here."}
         return {"entry": entry, "src": src, "dst": dst, "action": action,
                 "numbered": dst.name != src.name}
 

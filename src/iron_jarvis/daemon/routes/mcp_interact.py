@@ -73,6 +73,9 @@ class PromptGetBody(BaseModel):
     pack: str
     name: str
     arguments: dict[str, str] = Field(default_factory=dict)
+    project_id: str | None = None
+    workspace_dir: str | None = None
+    local_only: bool | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -130,9 +133,32 @@ async def _cached_list(
     return rows, ""
 
 
-async def _list_all(kind: str, fetch) -> tuple[list[tuple[str, list[dict]]], list[dict]]:
+async def _list_all(
+    kind: str,
+    fetch,
+    *,
+    d: Any = None,
+    project_id: str | None = None,
+    workspace_dir: str | None = None,
+    local_only: bool | None = None,
+) -> tuple[list[tuple[str, list[dict]]], list[dict]]:
     clients = _live_clients()
     names = sorted(clients)
+    if d is not None and names:
+        allowed_names: list[str] = []
+        for n in names:
+            deny, _is_lo = await asyncio.to_thread(
+                mcp_turn.check_pack_access,
+                d,
+                n,
+                project_id=project_id,
+                workspace=workspace_dir,
+                local_only=local_only,
+                client=clients[n],
+            )
+            if not deny:
+                allowed_names.append(n)
+        names = allowed_names
     results = await asyncio.gather(
         *(_cached_list(n, clients[n], kind, fetch) for n in names)
     )
@@ -282,9 +308,21 @@ def register(app: FastAPI, d) -> None:
         return {"ok": True}
 
     @app.get("/mcp/prompts")
-    async def pack_prompts() -> dict[str, Any]:
-        """Every running pack's prompts, for the "/" picker."""
-        ok, failed = await _list_all("prompts", _fetch_prompts)
+    async def pack_prompts(
+        project_id: str | None = None,
+        workspace_dir: str | None = None,
+        local_only: bool | None = None,
+    ) -> dict[str, Any]:
+        """Every running pack's prompts, for the "/" picker (filtered by
+        Local-only, locked-pack, kits/scope, and P6 kits/reach — C7-A6)."""
+        ok, failed = await _list_all(
+            "prompts",
+            _fetch_prompts,
+            d=d,
+            project_id=project_id,
+            workspace_dir=workspace_dir,
+            local_only=local_only,
+        )
         prompts: list[dict[str, Any]] = []
         for pack, rows in ok:
             for p in rows:
@@ -301,6 +339,18 @@ def register(app: FastAPI, d) -> None:
         client = _live_clients().get(pack)
         if client is None:
             raise HTTPException(status_code=404, detail=f"no such app: {pack}")
+        deny, _is_lo = await asyncio.to_thread(
+            mcp_turn.check_pack_access,
+            d,
+            pack,
+            project_id=body.project_id,
+            workspace=body.workspace_dir,
+            local_only=body.local_only,
+            prompt_name=name,
+            client=client,
+        )
+        if deny:
+            raise HTTPException(status_code=403, detail=deny)
         rows, error = await _cached_list(pack, client, "prompts", _fetch_prompts)
         if rows is None:
             raise HTTPException(status_code=502, detail=error)
@@ -327,9 +377,22 @@ def register(app: FastAPI, d) -> None:
         return out
 
     @app.get("/mcp/resources")
-    async def pack_resources(q: str = "") -> dict[str, Any]:
-        """Every running pack's resources, for the "@" picker."""
-        ok, failed = await _list_all("resources", _fetch_resources)
+    async def pack_resources(
+        q: str = "",
+        project_id: str | None = None,
+        workspace_dir: str | None = None,
+        local_only: bool | None = None,
+    ) -> dict[str, Any]:
+        """Every running pack's resources, for the "@" picker (filtered by
+        Local-only, locked-pack, kits/scope, and P6 kits/reach — C7-A6)."""
+        ok, failed = await _list_all(
+            "resources",
+            _fetch_resources,
+            d=d,
+            project_id=project_id,
+            workspace_dir=workspace_dir,
+            local_only=local_only,
+        )
         needle = (q or "").strip().casefold()
         resources: list[dict[str, Any]] = []
         for pack, rows in ok:

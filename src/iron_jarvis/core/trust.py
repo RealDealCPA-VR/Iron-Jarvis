@@ -341,7 +341,7 @@ TAINTED_DENY: frozenset[str] = frozenset(
 #: ``LOW_TRUST_DENY``. The dashboard's low-trust words name both lists
 #: (``tests/test_trust_words_v13560``). Read through :func:`deny_names` and
 #: the default of :func:`low_trust_overrides`.
-CODE_DENY: frozenset[str] = frozenset({"run_code", "code_run", "repl"})
+CODE_DENY: frozenset[str] = frozenset({"run_code", "code_run", "repl", "run_data_script"})
 
 
 #: v1.509.0 (second review F1, decision E1): the tools that READ ACROSS THIS

@@ -106,6 +106,7 @@ def save_skill(
     created_session: str | None = None,
     pinned: bool | None = None,
     client: str | None = None,
+    local_only: bool | None = None,
 ) -> Path:
     """Write ``<skills_root>/<slug>/SKILL.md`` and return its dir.
 
@@ -149,6 +150,12 @@ def save_skill(
     if client is not None:
         # Next leaps 19-c: a skill for ONE client (``skills/client_only``).
         meta["client"] = str(client)
+    if local_only is not None:
+        # C7-A9 (P1): a skill authored in a Local-only turn stays Local only.
+        if local_only:
+            meta["local_only"] = True
+        else:
+            meta.pop("local_only", None)
     write_skill_md(skill_dir, meta, instructions)
     return skill_dir
 
@@ -205,6 +212,10 @@ class Skill:
     #: (``skills/client_only.may_offer``). "" = everyone's. A value that is
     #: not a client id is kept as written, so the gate refuses it everywhere.
     client: str = ""
+    #: C7-A9 (P1): True when ``local_only: true`` is recorded in frontmatter
+    #: (authored during a Local-only turn). Offered/loadable only when the
+    #: active turn stays on this network (``egress.may_recall_local_only_chats``).
+    local_only: bool = False
 
 
 def _list_files(directory: Path) -> list[str]:
@@ -322,4 +333,5 @@ def load_skill(dir: Path, source: str = "user") -> Skill:
         argument_hint=_hint(meta.get("argument-hint")),
         allowed_tools=_tool_list(meta.get("allowed-tools")),
         client=" ".join(str(meta.get("client") or "").split())[:80],
+        local_only=_flag(meta.get("local_only"), False),
     )

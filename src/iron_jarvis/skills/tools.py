@@ -49,21 +49,73 @@ def _wall_may_tell_chunked(
     return True
 
 
+def _skill_local_only_allowed(sk: Any) -> bool:
+    """C7-A9 (P1): A skill marked ``local_only: true`` may be searched or
+    loaded only on the owner's own screens or inside a turn allowed to recall
+    Local-only work. Fails closed if the egress scope cannot be read."""
+    if not bool(getattr(sk, "local_only", False)):
+        return True
+    try:
+        from ..providers import egress as _egress
+        from ..workmap.clients import wall as _wall
+
+        if _wall.on_owner_screen():
+            return True
+        return bool(_egress.may_recall_local_only_chats())
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+def _skill_dir_hidden_local_only(skill_dir: Any) -> bool:
+    """C7-A9 (P1): True when ``<skill_dir>/SKILL.md`` is marked
+    ``local_only: true`` and the active turn is cloud-bound."""
+    try:
+        from pathlib import Path
+
+        from .loader import SKILL_FILE, _flag, read_skill_md
+
+        p = Path(skill_dir)
+        if not (p / SKILL_FILE).is_file():
+            return False
+        meta, _ = read_skill_md(p)
+        if not _flag(meta.get("local_only"), False):
+            return False
+        from ..providers import egress as _egress
+        from ..workmap.clients import wall as _wall
+
+        if _wall.on_owner_screen():
+            return False
+        return not bool(_egress.may_recall_local_only_chats())
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+
+def _redact_skill_text(text: str) -> str:
+    """C7-A9 (P1): Mask secret-shaped values before saving to SKILL.md or scripts."""
+    if not text:
+        return text
+    from ..detections.redact import mask as redact_mask
+
+    return str(redact_mask(text))
+
+
 def skill_allowed_by_wall(
     sk: Any, turn: Any, cmap: Any, *, check_invocable: bool = True
 ) -> bool:
     """True iff *sk* may be listed or loaded under Client Wall ``(turn, cmap)``.
 
     Enforces ``archived_at``, optional ``model_invocable``,
-    ``client_only.may_offer``, and chunked ``wall.may_tell`` across the skill's
-    folder, slug, name, description, ``when_to_use``, and full instructions
-    (blocking client-named skills even when they lack explicit ``client:``
-    frontmatter). Fails closed when ``not turn.ok``.
+    ``local_only``, ``client_only.may_offer``, and chunked ``wall.may_tell``
+    across the skill's folder, slug, name, description, ``when_to_use``, and
+    full instructions (blocking client-named skills even when they lack
+    explicit ``client:`` frontmatter). Fails closed when ``not turn.ok``.
     """
     from ..workmap.clients import wall
     from .client_only import may_offer
 
     if getattr(sk, "archived_at", None):
+        return False
+    if not _skill_local_only_allowed(sk):
         return False
     if check_invocable and not getattr(sk, "model_invocable", True):
         return False
@@ -172,7 +224,7 @@ class SkillSearchTool(Tool):
             pool = self._registry.search(query, max(k + 8, all_count))
             hits = [s for s in pool if skill_allowed_by_wall(s, turn, cmap)][:k]
         else:
-            hits = _offered(self._registry.search(query, k + 8))[:k]
+            hits = [s for s in _offered(self._registry.search(query, k + 8)) if _skill_local_only_allowed(s)][:k]
 
         # C3-A2: Never expose workspace project-skill discovery to ext:* tokens
         # or outside-app walls.
@@ -195,7 +247,10 @@ class SkillSearchTool(Tool):
                     if skill_allowed_by_wall(s, turn, cmap)
                 ][: max(0, k - len(hits))]
             else:
-                local_hits = _offered(local.search(query, k - len(hits)))
+                local_hits = [
+                    s for s in _offered(local.search(query, k - len(hits) + 8))
+                    if _skill_local_only_allowed(s)
+                ][: max(0, k - len(hits))]
             hits = hits + local_hits
         # Review (v1.417.0): what the model reads of each hit is the list's
         # own (``native.shown_entry``) — a description from another program's
@@ -267,10 +322,10 @@ class SkillLoadTool(Tool):
         )
         from .client_only import may_offer as _may_offer
 
-        if skill is None or not _may_offer(skill):
-            # Next leaps 19-c: a client's skill outside that client's own
-            # folders answers exactly as a skill that does not exist (its
-            # name is never confirmed to another client's chat).
+        if skill is None or not _may_offer(skill) or not _skill_local_only_allowed(skill):
+            # Next leaps 19-c + C7-A9: a client's skill outside that client's
+            # own folders (or a Local-only skill in a cloud chat) answers
+            # exactly as a skill that does not exist.
             return ToolResult(ok=False, error=f"unknown skill '{name}'")
         # C4-A9 (P2): Check Client Wall BEFORE model_invocable so a hidden
         # client-named skill with model_invocable=False never leaks existence,
@@ -396,9 +451,56 @@ class SkillCreateTool(Tool):
     def _create_sync(
         self, args: dict[str, Any], session_id: str
     ) -> ToolResult:
+        from ..providers import egress as _egress
+        from ..workmap.clients import CLIENT_ID_RE, wall as _wall
         from .client_only import hidden_dir
         from .loader import SKILL_FILE, save_skill, slugify
         from .saved_scripts import check_code, with_run_note, write_script
+
+        # C7-A9 (P1): Inspect Client Wall & Local-only state BEFORE writing.
+        client_owner_id: str | None = None
+        if not _wall.on_owner_screen():
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return ToolResult(
+                    ok=False,
+                    error="nothing was saved: the Client Wall could not be verified.",
+                )
+            if getattr(turn, "outside", False):
+                return ToolResult(
+                    ok=False,
+                    error="nothing was saved: skills cannot be created from another app's turn.",
+                )
+            if getattr(turn, "spans", False):
+                return ToolResult(
+                    ok=False,
+                    error="nothing was saved: this folder spans multiple clients. Open one client's folder first.",
+                )
+            owner = getattr(turn, "owner", None)
+            if owner is not None:
+                raw_owner = str(owner)
+                if raw_owner.startswith("client:"):
+                    cid = raw_owner[len("client:") :]
+                    if not CLIENT_ID_RE.match(cid):
+                        return ToolResult(
+                            ok=False,
+                            error="nothing was saved: the active client owner could not be verified.",
+                        )
+                    client_owner_id = cid
+                else:
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            "nothing was saved: this folder belongs to an unconfirmed client, "
+                            "so a reusable skill cannot be saved until the client is confirmed."
+                        ),
+                    )
+
+        try:
+            _sc = _egress.current_scope()
+            is_local_only = bool(_sc.on or _sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            is_local_only = True
 
         skills_root = self._config.home / "skills"
         name = str(args.get("name", ""))
@@ -408,10 +510,12 @@ class SkillCreateTool(Tool):
         # anything is written, pointing to ``skill_update``, which keeps the
         # version before the change in ``.history``.
         if name.strip() and (skills_root / slugify(name) / SKILL_FILE).exists():
-            if hidden_dir(skills_root / slugify(name)):
-                # Next leaps 19-c: another client's skill holds this name.
-                # Never written over, and never confirmed as a skill to this
-                # chat: the name is refused in words that say neither.
+            if hidden_dir(skills_root / slugify(name)) or _skill_dir_hidden_local_only(
+                skills_root / slugify(name)
+            ):
+                # Next leaps 19-c + C7-A9: another client's (or Local-only)
+                # skill holds this name. Never written over, and never
+                # confirmed as a skill to this chat.
                 return ToolResult(ok=False, error=CREATE_NAME_TAKEN)
             return ToolResult(
                 ok=False,
@@ -421,18 +525,18 @@ class SkillCreateTool(Tool):
                     "before the change); to keep both, choose another name"
                 ),
             )
+        # C7-A9 (P1): Mask secrets in description, instructions, and script.
+        description = _redact_skill_text(str(args.get("description", "")))
+        instructions = _redact_skill_text(str(args.get("instructions", "")))
         # A SAVED SCRIPT (v1.473.0): checked before anything is written, so a
         # script that cannot be saved never leaves a skill that says it has one.
         script = args.get("script")
-        script = script if isinstance(script, str) and script.strip() else ""
+        script = _redact_skill_text(script) if isinstance(script, str) and script.strip() else ""
         if script:
             problem = check_code(script)
             if problem:
                 return ToolResult(ok=False, error=f"nothing was saved: {problem}")
-            args = dict(args)
-            args["instructions"] = with_run_note(
-                str(args.get("instructions", "")), name.strip()
-            )
+            instructions = with_run_note(instructions, name.strip())
         # Provenance (v1.297.0): a skill the LOOP CREATES is "agent"-made and
         # remembers the session — the curator's sweep only ever considers
         # agent/proposal skills, never the user's own. ONLY on a new file (an
@@ -450,12 +554,16 @@ class SkillCreateTool(Tool):
             # wrote the words), so it is still scanned before a model reads it.
             if provenance["created_session"] == "chat":
                 provenance["pinned"] = True
+        if client_owner_id is not None:
+            provenance["client"] = client_owner_id
+        if is_local_only:
+            provenance["local_only"] = True
         try:
             path = save_skill(
                 skills_root,
                 name,
-                str(args.get("description", "")),
-                str(args.get("instructions", "")),
+                description,
+                instructions,
                 **provenance,
             )
         except ValueError as exc:
@@ -544,11 +652,23 @@ class SkillUpdateTool(Tool):
             return "", {}, "which skill? Give its name"
         skills_root = self._config.home / "skills"
         skill_dir = skills_root / slugify(name)
+        from ..providers import egress as _egress
+        from ..workmap.clients import wall as _wall
         from .client_only import hidden_dir
 
-        if hidden_dir(skill_dir):
-            # Next leaps 19-c: a client's skill outside that client's own
-            # folders answers exactly as a skill that is not there.
+        if not _wall.on_owner_screen():
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return "", {}, "nothing was changed: the Client Wall could not be verified."
+            if getattr(turn, "outside", False):
+                return "", {}, "nothing was changed: skills cannot be changed from another app's turn."
+            if getattr(turn, "spans", False):
+                return "", {}, "nothing was changed: this folder spans multiple clients."
+
+        if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
+            # Next leaps 19-c + C7-A9: a client's skill outside that client's
+            # own folders (or a Local-only skill in a cloud chat) answers
+            # exactly as a skill that is not there.
             return "", {}, f"there is no skill named `{name}` in your skills"
         from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
 
@@ -570,7 +690,7 @@ class SkillUpdateTool(Tool):
                 )
             return "", {}, f"there is no skill named `{name}` in your skills"
         given = {
-            key: args.get(key)
+            key: _redact_skill_text(str(args.get(key)))
             for key in ("description", "instructions", "append", "script")
             if isinstance(args.get(key), str) and str(args.get(key)).strip()
         }
@@ -635,6 +755,12 @@ class SkillUpdateTool(Tool):
             text = with_run_note(text, display)
         if "description" in given:
             meta["description"] = given["description"].strip()
+        try:
+            _sc = _egress.current_scope()
+            if _sc.on or _sc.unread:
+                meta["local_only"] = True
+        except Exception:  # noqa: BLE001 — fail closed
+            meta["local_only"] = True
         write_skill_md(skill_dir, meta, text.strip())
         changed = [k for k in ("description", "instructions", "append", "script") if k in given]
         if "script" in given:

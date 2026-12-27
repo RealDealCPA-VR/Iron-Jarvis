@@ -689,10 +689,169 @@ def _resource_text(result: Any) -> str:
     return "\n\n".join(parts)
 
 
-async def _read_one(d: Any, pack: str, uri: str, name: str) -> tuple[str, dict[str, Any]]:
+def _pack_config_row(d: Any, pack: str) -> dict[str, Any]:
+    """Locate the configured ``mcp_servers`` entry for *pack* (or ``{}``)."""
+    cfg = getattr(getattr(d, "platform", None), "config", None)
+    servers = getattr(cfg, "mcp_servers", None) if cfg is not None else None
+    if isinstance(servers, list):
+        for entry in servers:
+            if isinstance(entry, dict) and str(entry.get("name") or "").strip() == pack:
+                return entry
+    return {}
+
+
+def _is_remote_pack(row: dict[str, Any], client: Any) -> bool:
+    if str(row.get("transport") or "").strip().lower() in ("http", "sse"):
+        return True
+    if str(row.get("url") or "").strip():
+        return True
+    if bool(getattr(client, "remote_http", False)):
+        return True
+    transport = getattr(client, "transport", None)
+    if transport is not None:
+        if bool(getattr(transport, "remote_http", False)) or str(getattr(transport, "url", "") or "").strip():
+            return True
+        cls_name = type(transport).__name__.lower()
+        if "http" in cls_name or "sse" in cls_name:
+            return True
+    return False
+
+
+def check_pack_access(
+    d: Any,
+    pack: str,
+    *,
+    uri: str = "",
+    project_id: str | None = None,
+    workspace: Any = None,
+    local_only: bool | None = None,
+    prompt_name: str = "",
+    client: Any = None,
+) -> tuple[str, bool]:
+    """C7-A6 (P0): Enforce locked/Local-only app guards, ``kits/scope``, and P6
+    ``kits/reach`` for chat-attached MCP resources and ``/mcp/{prompts,resources}``
+    HTTP routes (parity with C6-A4 in ``harness/tools.py``).
+
+    Returns ``(refusal_or_empty, is_local_only_pack)``. BLOCKING.
+    """
+    import os
+    from urllib.parse import unquote, urlparse
+
+    from ..mcp.tools import local_only_refusal
+    from ..providers import egress as _egress
+
+    pack = str(pack or "").strip()
+    if not pack:
+        return "No extension name was given.", False
+
+    row = _pack_config_row(d, pack)
+    live = client if client is not None else _live_client(pack)
+    is_locked = bool(row.get("locked")) or pack.lower() == "microsoft_365"
+    is_local_only_pack = bool(row.get("local_only") or is_locked)
+    app_name = str(row.get("display_name") or row.get("app_name") or pack)
+    remote_http = _is_remote_pack(row, live)
+
+    if local_only is None:
+        try:
+            sc = _egress.current_scope()
+            local_only_active = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            local_only_active = True
+    else:
+        local_only_active = bool(local_only)
+
+    # 1. Locked / Local-only pack (e.g. Microsoft 365): NEVER allow in cloud
+    # chats or when the active egress scope does not stay on this network.
+    if is_local_only_pack:
+        if not local_only_active:
+            ref = local_only_refusal(app_name)
+            return (
+                ref
+                or f"'{app_name}' is Local only and cannot be attached or queried from a cloud chat."
+            ), True
+        # Also verify the live egress scope when local_only was not explicitly forced.
+        if local_only is None:
+            ref = local_only_refusal(app_name)
+            if ref:
+                return ref, True
+
+    # 2. Remote HTTP/SSE pack in Local-only mode: refuse network egress.
+    if local_only_active and remote_http:
+        return f"'{app_name}' reaches the network and cannot be used in Local only mode.", is_local_only_pack
+
+    # 3. Per-project / per-folder switch (kits/scope) and P6 reach (kits/reach).
+    home = getattr(getattr(getattr(d, "platform", None), "config", None), "home", None)
+    if home:
+        from ..tools.registry import check_extension_scope_and_reach
+
+        reach_args: dict[str, Any] = {}
+        if uri:
+            reach_args["uri"] = uri
+            raw_uri = str(uri).strip()
+            if raw_uri.lower().startswith("file://"):
+                parsed_uri = urlparse(raw_uri)
+                uri_path = unquote(parsed_uri.path or "")
+                if os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
+                    uri_path = uri_path[1:]
+                if uri_path:
+                    reach_args["path"] = uri_path
+        if prompt_name:
+            reach_args["prompt"] = prompt_name
+        tool_name = (
+            "mcp_read_resource"
+            if uri
+            else ("mcp_get_prompt" if prompt_name else "mcp_list_resources")
+        )
+        policy_deny = check_extension_scope_and_reach(
+            home,
+            pack,
+            tool_name,
+            reach_args,
+            project_id=project_id,
+            workspace=workspace,
+            local_only=local_only_active,
+            remote_http=remote_http,
+        )
+        if policy_deny:
+            return policy_deny, is_local_only_pack
+
+    return "", is_local_only_pack
+
+
+def resources_flagged(receipt: list[dict[str, Any]] | None) -> tuple[bool, str]:
+    """C7-A6 (P0): Return ``(True, source_label)`` if any attached resource
+    tripped the prompt-injection scan, so both chat lanes taint ``_trust_state``."""
+    for row in receipt or ():
+        if isinstance(row, dict) and row.get("flagged") is True:
+            pack = str(row.get("pack") or "mcp_resource").strip()
+            return True, f"mcp_resource:{pack}"
+    return False, ""
+
+
+async def _read_one(
+    d: Any,
+    pack: str,
+    uri: str,
+    name: str,
+    *,
+    project_id: str | None = None,
+    workspace: Any = None,
+) -> tuple[str, dict[str, Any]]:
     label = name or uri
     receipt: dict[str, Any] = {"pack": pack, "uri": uri, "ok": False, "note": ""}
     client = _live_client(pack)
+    deny, _is_lo = await asyncio.to_thread(
+        check_pack_access,
+        d,
+        pack,
+        uri=uri,
+        project_id=project_id,
+        workspace=workspace,
+        client=client,
+    )
+    if deny:
+        receipt["note"] = deny
+        return "", receipt
     if client is None or not callable(getattr(client, "read_resource", None)):
         receipt["note"] = f"The app {pack} is not running, so {label} was not read."
         return "", receipt
@@ -728,6 +887,7 @@ async def _read_one(d: Any, pack: str, uri: str, name: str) -> tuple[str, dict[s
     if scan.blocked:
         publish_blocked(getattr(getattr(d, "platform", None), "event_bus", None), "chat", scan)
         notes.append("Part of it was removed as a suspected prompt injection.")
+        receipt["flagged"] = True
     receipt["ok"] = True
     receipt["note"] = " ".join(notes)
     block = f"\n\n## Resource from {pack}: {label}\n{text}"
@@ -743,13 +903,17 @@ async def read_turn_resources(d: Any, body: Any) -> tuple[str, list[dict[str, An
     refs = list(getattr(body, "resources", None) or [])[:MAX_RESOURCES]
     if not refs:
         return "", []
+    project_id = getattr(body, "project_id", None)
+    workspace = getattr(body, "workspace_dir", None)
     blocks: list[str] = []
     receipt: list[dict[str, Any]] = []
     for ref in refs:
         pack = str(getattr(ref, "pack", None) or (ref.get("pack") if isinstance(ref, dict) else "") or "").strip()
         uri = str(getattr(ref, "uri", None) or (ref.get("uri") if isinstance(ref, dict) else "") or "").strip()
         name = str(getattr(ref, "name", None) or (ref.get("name") if isinstance(ref, dict) else "") or "").strip()
-        block, row = await _read_one(d, pack, uri, name)
+        block, row = await _read_one(
+            d, pack, uri, name, project_id=project_id, workspace=workspace
+        )
         if block:
             blocks.append(block)
         receipt.append(row)
@@ -759,7 +923,9 @@ async def read_turn_resources(d: Any, body: Any) -> tuple[str, list[dict[str, An
 __all__ = [
     "PENDING",
     "TurnInteractions",
+    "check_pack_access",
     "find",
     "read_turn_resources",
+    "resources_flagged",
     "sampling_request",
 ]

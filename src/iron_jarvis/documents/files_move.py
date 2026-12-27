@@ -119,6 +119,62 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return False
 
 
+def _moves_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
+    """C7-A12 (P1): Client Wall state for ``files_move`` planning. Fails closed
+    when ``not turn.ok`` or the client map cannot be read. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return True, turn, client_store.EMPTY_MAP, "The Client Wall could not be verified, so nothing was moved."
+    engine = getattr(ctx, "engine", None)
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
+            return True, turn, None, "The Client Wall could not be verified, so nothing was moved."
+    except Exception:  # noqa: BLE001 — fail closed
+        if engine is None and not strict:
+            return False, turn, None, ""
+        return True, turn, None, "The Client Wall could not be verified, so nothing was moved."
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
+    return True, turn, cmap, ""
+
+
+def _moves_wall_path_ok(path: Path, turn: Any, cmap: Any) -> bool:
+    """C7-A12 (P1): Verify a source, destination, or twin path (written and
+    resolved) against the active Client Wall."""
+    from ..workmap.clients import wall
+
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        return False
+    for cand in candidates:
+        if not wall.may_tell(
+            turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+        ) or not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+            return False
+    return True
+
+
 def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_state: bool = True,
                check_copies: bool = True) -> MovePlan:
     """Every move resolved and checked BEFORE any is made. Raises
@@ -133,6 +189,9 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
     if len(raw) > MAX_MOVES:
         raise MoveRefused(f"That is {len(raw)} files; at most {MAX_MOVES} are moved at once. Split the list.")
     ws = Path(ctx.workspace)
+    wall_active, wall_turn, wall_cmap, wall_err = _moves_wall_context(ctx)
+    if wall_active and wall_err:
+        raise MoveRefused(wall_err)
     base = trash_base(ctx.config.home, stamp)
     plan = MovePlan()
     seen_src: dict[str, str] = {}
@@ -187,6 +246,20 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
             raise MoveRefused(f"{_shown(src, ws)} would keep its place and name; leave it out of the list.")
         seen_src[key_src] = src_raw
         seen_dst[key_dst] = dst_raw
+        if wall_active:
+            if not _moves_wall_path_ok(src, wall_turn, wall_cmap):
+                raise MoveRefused(
+                    f"{_shown(src, ws)} belongs to a client and cannot be moved or set aside here. Nothing was moved."
+                )
+            if trash:
+                if not _moves_wall_path_ok(twin, wall_turn, wall_cmap):
+                    raise MoveRefused(
+                        f"{_shown(twin, ws)} belongs to a client and cannot be used here. Nothing was moved."
+                    )
+            elif not _moves_wall_path_ok(dst, wall_turn, wall_cmap):
+                raise MoveRefused(
+                    f"{_shown(dst, ws)} belongs to a client and cannot be moved into here. Nothing was moved."
+                )
         plan.moves.append(Move(src=src, dst=dst, trash=trash))
     for m in plan.moves:
         if os.path.normcase(str(m.dst)) in seen_src:
