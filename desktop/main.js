@@ -3300,17 +3300,32 @@ function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid, opts = {})
     const e = norm(exe);
     let match = dirs.some((d) => e.startsWith(d));
     const cmd = Array.isArray(r && r.Cmdline) ? r.Cmdline : [];
-    const exeLooksOurs = /(?:ironjarvis|python)/i.test(path.posix.basename(e));
-    if (!match && dataDir && exeLooksOurs && cmd.includes("serve")) {
-      for (let i = 0; i < cmd.length - 1; i++) {
-        if (cmd[i] === "--root" && norm(cmd[i + 1]) === dataDir) {
-          match = true;
-          break;
-        }
+    const base = path.posix.basename(e);
+    const isIronJarvisBin = /ironjarvis/i.test(base);
+    const isPythonBin = /python/i.test(base);
+    const cmdNamesIronJarvis = cmd.some((a) => /ironjarvis/i.test(String(a)));
+    let cmdRoot = "";
+    for (let i = 0; i < cmd.length - 1; i++) {
+      if (cmd[i] === "--root" && cmd[i + 1]) {
+        cmdRoot = norm(cmd[i + 1]);
+        break;
+      }
+    }
+    if (!match && dataDir && cmdRoot === dataDir && cmd.includes("serve")) {
+      if (isIronJarvisBin || (isPythonBin && cmdNamesIronJarvis)) {
+        match = true;
       }
     }
     if (!match && recordedPid && pid === recordedPid) {
-      if (exeLooksOurs || (cmd.includes("serve") && cmd.includes("--root"))) {
+      if (cmd.length > 0) {
+        if (
+          cmd.includes("serve") &&
+          (isIronJarvisBin || cmdNamesIronJarvis) &&
+          (!dataDir || !cmdRoot || cmdRoot === dataDir)
+        ) {
+          match = true;
+        }
+      } else if (isIronJarvisBin) {
         match = true;
       }
     }
@@ -3409,9 +3424,6 @@ function sweepLinuxOrphanDaemons(opts = {}) {
     });
   } else {
     pids = knownDaemonPids().filter((pid) => pid !== spare);
-    if (recordedPid && recordedPid !== spare && recordedPid !== process.pid && !pids.includes(recordedPid)) {
-      pids.push(recordedPid);
-    }
     desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
   }
   // C2-27: include detached dashboardProc during quit/update teardown so a

@@ -575,8 +575,9 @@ def test_c2_27_linux_zombie_stat_dashboard_teardown_and_appimage_orphans(tmp_pat
                 "  '/proc/203/stat': '203 (ironjarvis) X 1 203 203 0 -1 0',",
                 "  '/proc/301/cmdline': '/tmp/.mount_Iron-JOLD99/resources/daemon/ironjarvis\\0serve\\0--host\\0127.0.0.1\\0--port\\08787\\0--root\\0/home/u/.config/Iron Jarvis\\0',",
                 "  '/proc/302/cmdline': '/tmp/.mount_Iron-JOLD99/resources/daemon/ironjarvis\\0serve\\0--root\\0/home/other/.config/Iron Jarvis\\0',",
-                "  '/proc/303/cmdline': '/usr/bin/ironjarvis\\0serve\\0--root\\0/tmp/other\\0',",
                 "  '/proc/304/cmdline': '/usr/bin/bash\\0-c\\0echo hi\\0',",
+                "  '/proc/305/cmdline': '/usr/bin/python3.12\\0/home/alice/tax_backup.py\\0',",
+                "  '/proc/306/cmdline': '/tmp/.mount_Iron-JOTHER/resources/daemon/ironjarvis\\0serve\\0--root\\0/tmp/other\\0',",
                 "};",
                 "const procLinks = {",
                 "  '/proc/201/exe': '/opt/IronJarvis/resources/daemon/ironjarvis',",
@@ -584,11 +585,15 @@ def test_c2_27_linux_zombie_stat_dashboard_teardown_and_appimage_orphans(tmp_pat
                 "  '/proc/302/exe': '/tmp/.mount_Iron-JOLD99/resources/daemon/ironjarvis',",
                 "  '/proc/303/exe': '/tmp/.mount_Iron-JREC/resources/daemon/ironjarvis',",
                 "  '/proc/304/exe': '/usr/bin/bash',",
+                "  '/proc/305/exe': '/usr/bin/python3.12',",
+                "  '/proc/306/exe': '/tmp/.mount_Iron-JOTHER/resources/daemon/ironjarvis',",
+                "  '/proc/307/exe': '/usr/bin/python3.12',",
                 "};",
                 "const writtenFiles = {};",
                 "const unlinkedFiles = [];",
+                "let failProcRead = false;",
                 "const fs = {",
-                "  readdirSync() { return ['100', '201', '301', '302', '303', '304']; },",
+                "  readdirSync() { if (failProcRead) throw new Error('EACCES'); return ['100', '201', '301', '302', '303', '304', '305', '306', '307']; },",
                 "  readlinkSync(p) { const k = p.replace(/\\\\/g, '/'); if (procLinks[k]) return procLinks[k]; throw new Error('ENOENT'); },",
                 "  readFileSync(p) { const k = p.replace(/\\\\/g, '/'); if (procFiles[k] !== undefined) return procFiles[k]; if (writtenFiles[k] !== undefined) return writtenFiles[k]; throw new Error('ENOENT'); },",
                 "  writeFileSync(p, data) { writtenFiles[p.replace(/\\\\/g, '/')] = String(data); },",
@@ -622,29 +627,41 @@ def test_c2_27_linux_zombie_stat_dashboard_teardown_and_appimage_orphans(tmp_pat
                 "const zombie201 = isLinuxZombiePid(201, '/proc');",
                 "const zombie202 = isLinuxZombiePid(202, '/proc');",
                 "const zombie203 = isLinuxZombiePid(203, '/proc');",
-                # 2. Persisted PID record + AppImage --root matching (301 matched by --root, 303 by persisted record, 302 wrong root skipped, 304 recycled bash PID skipped!)
+                # 2. Persisted PID record + AppImage --root matching:
+                #    - 301 matched by --root; 303 matched by ironjarvis exe + empty cmdline
+                #    - 304 (bash), 305 (unrelated python3.12 script), 306 (other --root checkout),
+                #      and 307 (generic python3.12 with empty cmdline) MUST NEVER be matched!
                 "writeLinuxDaemonPid(303);",
                 "const rows = listLinuxDaemonProcesses('/proc');",
-                "const pickedAppImage = pickLinuxOwnDaemonPids(rows, ['/tmp/.mount_Iron-JNEW11/resources/daemon'], 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 303 });",
-                "const pickedRecycledPid = pickLinuxOwnDaemonPids(rows, ['/tmp/.mount_Iron-JNEW11/resources/daemon'], 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 304 });",
+                "const ownDirs = ['/tmp/.mount_Iron-JNEW11/resources/daemon'];",
+                "const pickedAppImage = pickLinuxOwnDaemonPids(rows, ownDirs, 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 303 });",
+                "const pickedRecycledBash = pickLinuxOwnDaemonPids(rows, ownDirs, 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 304 });",
+                "const pickedRecycledPython = pickLinuxOwnDaemonPids(rows, ownDirs, 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 305 });",
+                "const pickedOtherCheckout = pickLinuxOwnDaemonPids(rows, ownDirs, 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 306 });",
+                "const pickedPythonNoCmd = pickLinuxOwnDaemonPids(rows, ownDirs, 0, 100, { dataDir: '/home/u/.config/Iron Jarvis', recordedPid: 307 });",
                 # 3. Zombie PID 201 returns immediately without waiting LINUX_SWEEP_WAIT_MS or sending SIGKILL
                 "const t0 = Date.now();",
                 "waitAndKillLinuxPidsSync([201], '/proc');",
                 "const zombieElapsedMs = Date.now() - t0;",
                 "const zombieSigs = sigs.slice();",
-                # 4. Daemon-only restart sweep (spareCodeHost: true, not quitting) does NOT kill dashboardProc 202
+                # 4. Unreadable /proc fallback does NOT blindly signal unverified recordedPid from daemon-pid.json
+                "sigs.length = 0; failProcRead = true; isQuitting = false;",
+                "sweepLinuxOrphanDaemons({ procDir: '/proc' });",
+                "const unreadableProcSigs = sigs.slice();",
+                "failProcRead = false;",
+                # 5. Daemon-only restart sweep (spareCodeHost: true, not quitting) does NOT kill dashboardProc 202
                 "sigs.length = 0;",
                 "sweepLinuxOrphanDaemons({ spareCodeHost: true, procDir: '/proc' });",
                 "const restartSweepSigs = sigs.slice();",
-                # 5. Quit sweep (isQuitting = true) DOES include hung dashboardProc 202 and escalates to SIGKILL
+                # 6. Quit sweep (isQuitting = true) DOES include hung dashboardProc 202 and escalates to SIGKILL
                 "sigs.length = 0; isQuitting = true;",
                 "sweepLinuxOrphanDaemons({ procDir: '/proc' });",
                 "const quitSweepSigs = sigs.slice();",
-                # 6. shutdown() on Linux synchronously kills hung dashboardProc 202 even when daemonProc is null
+                # 7. shutdown() on Linux synchronously kills hung dashboardProc 202 even when daemonProc is null
                 "sigs.length = 0; shuttingDown = false;",
                 "shutdown('quit');",
                 "const shutdownSigs = sigs.slice();",
-                "console.log(JSON.stringify({ zombie201, zombie202, zombie203, pickedAppImage, pickedRecycledPid, zombieElapsedMs, zombieSigs, restartSweepSigs, quitSweepSigs, shutdownSigs, unlinkedFiles }));",
+                "console.log(JSON.stringify({ zombie201, zombie202, zombie203, pickedAppImage, pickedRecycledBash, pickedRecycledPython, pickedOtherCheckout, pickedPythonNoCmd, unreadableProcSigs, zombieElapsedMs, zombieSigs, restartSweepSigs, quitSweepSigs, shutdownSigs, unlinkedFiles }));",
             ]
         ),
         tmp_path,
@@ -654,7 +671,11 @@ def test_c2_27_linux_zombie_stat_dashboard_teardown_and_appimage_orphans(tmp_pat
     assert out["zombie202"] is False
     assert out["zombie203"] is True
     assert out["pickedAppImage"] == [301, 303]
-    assert out["pickedRecycledPid"] == [301]  # bash (304) is NOT killed even if PID was recycled!
+    assert out["pickedRecycledBash"] == [301]
+    assert out["pickedRecycledPython"] == [301], "unrelated python3 script must NEVER be killed on PID recycle"
+    assert out["pickedOtherCheckout"] == [301], "another Iron Jarvis checkout (--root mismatch) must NEVER be killed"
+    assert out["pickedPythonNoCmd"] == [301], "generic python with empty cmdline must NEVER be killed"
+    assert out["unreadableProcSigs"] == [], "unreadable /proc fallback must NEVER blindly signal unverified recordedPid"
     assert out["zombieElapsedMs"] < 80, f"zombie spun for {out['zombieElapsedMs']}ms"
     assert out["zombieSigs"] == []
     assert not any(abs(p) == 202 for p, _s in out["restartSweepSigs"])
