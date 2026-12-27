@@ -271,9 +271,9 @@ def test_c3_a15_wire_mcp_reload_forwards_reason_fix_and_sign_in_to_cli_and_plugi
         parsed_json = json.loads(cli_json.output)
         assert parsed_json == body_oauth
 
-        # Path E: Cross-check PluginsList.tsx reads reason and last_error on reload.
+        # Path E: Cross-check PluginsList.tsx requests ?detail=1 and reads reason and last_error on reload.
         ui_src = _read_lf(DASHBOARD_DIR / "components" / "plugins" / "PluginsList.tsx")
-        assert "`/mcp/servers/${encodeURIComponent(row.id)}/reload`" in ui_src
+        assert "`/mcp/servers/${encodeURIComponent(row.id)}/reload?detail=1`" in ui_src
         assert "reason?: string" in ui_src
         assert "res.reason || res.last_error" in ui_src
     finally:
