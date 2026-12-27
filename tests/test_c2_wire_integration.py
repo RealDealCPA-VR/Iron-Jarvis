@@ -297,7 +297,7 @@ def test_c2_30_wire_plugins_extension_health_and_reload_route_match_plugins_list
         ui_src = _read_lf(DASHBOARD_DIR / "components" / "plugins" / "PluginsList.tsx")
         for key in ("state?: string | null", "reason?: string | null", "last_error?: string | null", "needs_sign_in?: boolean"):
             assert key in ui_src, f"PluginsList.tsx missing PluginRow field {key}"
-        assert "`/mcp/servers/${encodeURIComponent(row.id)}/reload`" in ui_src
+        assert "`/mcp/servers/${encodeURIComponent(row.id)}/reload?detail=1`" in ui_src
         assert "res.ok === false" in ui_src
         assert "res.reason || res.last_error" in ui_src
         assert "`/tools?server=${encodeURIComponent(r.id)}`" in ui_src
