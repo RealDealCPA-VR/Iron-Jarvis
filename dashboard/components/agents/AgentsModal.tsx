@@ -39,6 +39,7 @@ import type { ModelOption } from "@/lib/types";
 import { Empty } from "@/components/ui";
 import { Modal } from "@/components/Modal";
 import { timeAgo } from "@/lib/format";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import AgentFace, { type FaceOverride } from "./AgentFace";
 import { AgentInbox } from "./AgentInbox";
 import { AgentFiles } from "./AgentFiles";
@@ -208,9 +209,13 @@ export function AgentsPanel({
       key={id}
       type="button"
       role="tab"
+      id={`agents-tab-${id}`}
       data-testid={`agents-tab-${id}`}
       aria-selected={tab === id}
+      aria-controls={`agents-panel-${id}`}
+      tabIndex={tab === id ? 0 : -1}
       onClick={() => setTab(id)}
+      onKeyDown={(e) => onTabListKeyDown(e, ["agents", "manage"] as const, tab, setTab)}
       className={`rounded-md px-1.5 py-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
         tab === id ? "font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-200"
       }`}
@@ -249,7 +254,12 @@ export function AgentsPanel({
       </header>
 
       {tab === "agents" ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[15rem_minmax(0,1fr)]">
+        <div
+          id="agents-panel-agents"
+          role="tabpanel"
+          aria-labelledby="agents-tab-agents"
+          className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[15rem_minmax(0,1fr)]"
+        >
           {/* WHO EXISTS. Its own scroll region: a thirty-agent roster must not
               push the detail panel (or the dialog's own footer) anywhere. On
               a phone it is capped so the open agent shows under it. */}
@@ -388,7 +398,12 @@ export function AgentsPanel({
           </div>
         </div>
       ) : (
-        <div className={`min-h-0 flex-1 overflow-y-auto py-5 ${onClose ? "px-5" : "px-1"}`}>
+        <div
+          id="agents-panel-manage"
+          role="tabpanel"
+          aria-labelledby="agents-tab-manage"
+          className={`min-h-0 flex-1 overflow-y-auto py-5 ${onClose ? "px-5" : "px-1"}`}
+        >
           <div className="grid gap-8 lg:grid-cols-2">
             <YourAgentsSection
               dynamic={dynamic}

@@ -277,8 +277,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                     onChange={(e) => setDirection(e.target.value as Direction)}
                     className="field"
                   >
-                    <option value="inbound">Receive — another app tells Iron Jarvis something happened</option>
-                    <option value="outbound">Send — tell another app when something finishes</option>
+                    <option value="inbound">Receive: another app tells Iron Jarvis something happened</option>
+                    <option value="outbound">Send: tell another app when something finishes</option>
                   </select>
                 </div>
               </div>
@@ -413,8 +413,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
               <p>
                 {loopback
                   ? "A webhook is an address other apps on this computer can call to tell Iron Jarvis something happened"
-                  : "A webhook is an address other apps (a form, Zapier, GitHub) can call to tell Iron Jarvis something happened"}{" "}
-                — or one Iron Jarvis calls to tell another app when work finishes.
+                  : "A webhook is an address other apps (a form, Zapier, GitHub) can call to tell Iron Jarvis something happened"}
+                , or one Iron Jarvis calls to tell another app when work finishes.
               </p>
             )}
             <p className="text-[12px] text-zinc-500">
@@ -499,8 +499,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                               {delivery.ok
                                 ? `Last delivery: OK${typeof delivery.status_code === "number" ? ` (${delivery.status_code})` : ""}`
                                 : delivery.blocked
-                                  ? `Last delivery: Blocked${delivery.error ? ` — ${delivery.error}` : ""}`
-                                  : `Last delivery: Failed${typeof delivery.status_code === "number" ? ` (${delivery.status_code})` : ""}${delivery.error ? ` — ${delivery.error}` : ""}`}
+                                  ? `Last delivery: Blocked${delivery.error ? `: ${delivery.error}` : ""}`
+                                  : `Last delivery: Failed${typeof delivery.status_code === "number" ? ` (${delivery.status_code})` : ""}${delivery.error ? `: ${delivery.error}` : ""}`}
                               {delivery.at && (
                                 <span className="ml-1 text-zinc-500" title={delivery.at}>
                                   · {timeAgo(delivery.at)}
@@ -556,7 +556,7 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                               className={inbound ? "text-zinc-600" : "text-amber-300/80"}
                               title={inbound ? undefined : "Remove it and add it again with at least one event type."}
                             >
-                              {inbound ? "—" : "none — nothing is sent"}
+                              {inbound ? "—" : "none: nothing is sent"}
                             </span>
                           ) : (
                             <div className="flex flex-wrap gap-1">

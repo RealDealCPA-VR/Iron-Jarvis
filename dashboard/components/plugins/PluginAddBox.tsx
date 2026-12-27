@@ -136,7 +136,7 @@ export function PluginAddBox({
     <div className="space-y-3" data-testid="plugin-add-box">
       <form
         onSubmit={(e) => void inspect(e)}
-        className="flex items-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.025] px-3 py-2 focus-within:border-accent/50 transition-colors"
+        className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-xl border border-white/[0.1] bg-white/[0.025] px-3 py-2 focus-within:border-accent/50 transition-colors"
       >
         <Search size={15} className="shrink-0 text-zinc-500" aria-hidden />
         <input
@@ -146,7 +146,7 @@ export function PluginAddBox({
           placeholder={ADD_BOX_PLACEHOLDER}
           aria-label="Plug in an app, repo, folder, or file"
           data-testid="plugin-inspect-input"
-          className="w-full bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
         />
         <button
           type="button"

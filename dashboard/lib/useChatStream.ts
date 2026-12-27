@@ -36,7 +36,30 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { decodeProviderWait, dropCodePoints } from "@/lib/buildPatience";
+import * as apiClient from "./api";
 import { API_BASE, ApiError, flattenDetail, ijToken } from "./api";
+import { onPhoneDoor } from "./phoneDoor";
+
+function optionalPhoneSignedOut(): typeof apiClient.phoneSignedOut | undefined {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(apiClient, "phoneSignedOut")) return undefined;
+    return typeof apiClient.phoneSignedOut === "function" ? apiClient.phoneSignedOut : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function optionalPhoneRefusedWords(): string {
+  try {
+    if (Object.prototype.hasOwnProperty.call(apiClient, "PHONE_REFUSED_WORDS")) {
+      const words = apiClient.PHONE_REFUSED_WORDS;
+      if (typeof words === "string" && words) return words;
+    }
+  } catch {
+    /* partial mock of ./api */
+  }
+  return "Open this on your PC.";
+}
 // v1.354.0 (G30): a chat bubble says "Iron Jarvis", never "the daemon".
 import { OFFLINE_WORDS } from "./offlineWords";
 import { VIEWER_HEADER, noteFollowing, noteNotFollowing } from "./chatAway";
@@ -1343,6 +1366,20 @@ export async function* streamSSE(
 
     if (!res.ok) {
       let detail = `${res.status} ${res.statusText}`;
+      let hadDetail = false;
+      let parsed:
+        | {
+            detail?: unknown;
+            code?: unknown;
+            provider?: unknown;
+            model?: unknown;
+            title?: unknown;
+            fix?: unknown;
+            technical?: unknown;
+            fix_kind?: unknown;
+            fix_provider?: unknown;
+          }
+        | undefined;
       let refusal: {
         code?: string;
         provider?: string;
@@ -1354,19 +1391,12 @@ export async function* streamSSE(
         fix_provider?: string;
       } = {};
       try {
-        const parsed = (await res.json()) as {
-          detail?: unknown;
-          code?: unknown;
-          provider?: unknown;
-          model?: unknown;
-          title?: unknown;
-          fix?: unknown;
-          technical?: unknown;
-          fix_kind?: unknown;
-          fix_provider?: unknown;
-        };
+        parsed = (await res.json()) as NonNullable<typeof parsed>;
         // v1.226.0: a list-shaped pydantic 422 flattens to "field: msg" (C4).
-        if (parsed?.detail) detail = flattenDetail(parsed.detail);
+        if (parsed?.detail) {
+          detail = flattenDetail(parsed.detail);
+          hadDetail = true;
+        }
         // v1.332.0: a 409 "local only" refusal names what it did not send to.
         if (str(parsed?.code)) {
           refusal = { code: str(parsed.code), provider: str(parsed.provider), model: str(parsed.model) };
@@ -1385,6 +1415,15 @@ export async function* streamSSE(
         }
       } catch {
         /* body wasn't JSON — keep the status line */
+      }
+      if (onPhoneDoor()) {
+        const signOut = optionalPhoneSignedOut();
+        if (signOut && signOut(res.status, parsed)) {
+          return;
+        }
+        if (refusal.code === "phone_refused" && !hadDetail) {
+          detail = optionalPhoneRefusedWords();
+        }
       }
       yield { type: "error", detail, status: res.status, ...refusal };
       return;

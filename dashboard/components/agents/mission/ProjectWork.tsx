@@ -17,6 +17,7 @@ import { WaitingList } from "@/components/agents/world/WaitingList";
 import { CompletedList } from "@/components/agents/world/CompletedList";
 import { ProjectCodingSessions } from "@/components/project/ProjectCodingSessions";
 import { statusWords } from "@/lib/statusWords";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 
 type Tab = "waiting" | "board" | "completed";
 
@@ -41,26 +42,39 @@ export function ProjectWork({
     { key: "waiting", label: waiting.length ? `${waitingWord} (${waiting.length})` : waitingWord },
     { key: "completed", label: statusWords("completed").word },
   ];
+  const tabKeys: readonly Tab[] = tabs.map((t) => t.key);
   return (
     <section data-testid="mission-project-work">
       <div role="tablist" aria-label="Project work" className="flex flex-wrap items-center gap-2 border-b hairline px-1 pb-1.5">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            data-testid={`project-tab-${t.key}`}
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
-            className={`rounded-md px-1.5 py-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
-              tab === t.key ? "font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-200"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+        {tabs.map((t) => {
+          const active = tab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              id={`project-work-tab-${t.key}`}
+              data-testid={`project-tab-${t.key}`}
+              aria-selected={active}
+              aria-controls={`project-work-panel-${t.key}`}
+              tabIndex={active ? 0 : -1}
+              onClick={() => setTab(t.key)}
+              onKeyDown={(e) => onTabListKeyDown(e, tabKeys, tab, setTab)}
+              className={`rounded-md px-1.5 py-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ${
+                active ? "font-medium text-zinc-100" : "text-zinc-500 hover:text-zinc-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
       </div>
-      <div className="px-1 py-3">
+      <div
+        id={`project-work-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`project-work-tab-${tab}`}
+        className="px-1 py-3"
+      >
         {tab === "board" && (
           <div className="space-y-4">
             <ProjectCodingSessions items={coding} />

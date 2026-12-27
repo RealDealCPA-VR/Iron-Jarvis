@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { SquareKanban, Info, ArrowLeft } from "lucide-react";
 import { usePolledApi } from "@/lib/useApi";
 import { useReviews } from "@/lib/useReviews";
@@ -13,9 +13,11 @@ import { KanbanBoard } from "@/components/kanban/KanbanBoard";
 import { CodingBoard } from "@/components/kanban/CodingBoard";
 import { LANES } from "@/lib/kanban";
 import { workOfSearch } from "@/lib/codingBoard";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 
 /** The Board's two views (24-a, D-24.1): Coding and Agent runs. */
 export type BoardWork = "coding" | "runs";
+const BOARD_WORK_KEYS: readonly BoardWork[] = ["coding", "runs"];
 
 const RUNS_SUBTITLE =
   "Live session lifecycle — drag a card from Waiting for you onto Done to approve, or onto Failed to reject.";
@@ -32,6 +34,7 @@ export default function BoardPage() {
   // null until the address is read: neither view reads its records before it
   // is the one on screen (the server's render knows no address).
   const [work, setWork] = useState<BoardWork | null>(null);
+  const pendingFocusRef = useRef<BoardWork | null>(null);
   useEffect(() => {
     let next: BoardWork = "runs";
     try {
@@ -41,7 +44,13 @@ export default function BoardPage() {
     }
     setWork(next);
   }, []);
-  function choose(next: BoardWork) {
+  useEffect(() => {
+    if (!work || pendingFocusRef.current !== work) return;
+    pendingFocusRef.current = null;
+    document.getElementById(`board-work-tab-${work}`)?.focus();
+  }, [work]);
+  function choose(next: BoardWork, viaKeyboard = false) {
+    if (viaKeyboard) pendingFocusRef.current = next;
     setWork(next);
     try {
       const url = new URL(window.location.href);
@@ -65,9 +74,16 @@ export default function BoardPage() {
         <PageHeader title="Board" subtitle={CODING_SUBTITLE} actions={<AllRunsLink />} />
       </Reveal>
       <WorkSwitch work={work} onChoose={choose} />
-      <Reveal>
-        <CodingBoard />
-      </Reveal>
+      <div
+        id="board-work-panel-coding"
+        role="tabpanel"
+        aria-labelledby="board-work-tab-coding"
+        className="contents"
+      >
+        <Reveal>
+          <CodingBoard />
+        </Reveal>
+      </div>
     </PageShell>
   ) : (
     <RunsBoard switcher={<WorkSwitch work={work} onChoose={choose} />} />
@@ -75,7 +91,13 @@ export default function BoardPage() {
 }
 
 /** Coding | Agent runs: which view of the Board is in front. */
-function WorkSwitch({ work, onChoose }: { work: BoardWork; onChoose: (w: BoardWork) => void }) {
+function WorkSwitch({
+  work,
+  onChoose,
+}: {
+  work: BoardWork;
+  onChoose: (w: BoardWork, viaKeyboard?: boolean) => void;
+}) {
   return (
     <div role="tablist" aria-label="Board view" className="mb-3 flex gap-1" data-testid="board-work">
       {(
@@ -83,21 +105,28 @@ function WorkSwitch({ work, onChoose }: { work: BoardWork; onChoose: (w: BoardWo
           ["coding", "Coding"],
           ["runs", "Agent runs"],
         ] as const
-      ).map(([key, label]) => (
-        <button
-          key={key}
-          type="button"
-          role="tab"
-          aria-selected={work === key}
-          data-testid={`board-work-${key}`}
-          onClick={() => onChoose(key)}
-          className={`rounded-lg px-3 py-1.5 text-[13px] ${
-            work === key ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-          }`}
-        >
-          {label}
-        </button>
-      ))}
+      ).map(([key, label]) => {
+        const active = work === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`board-work-tab-${key}`}
+            aria-selected={active}
+            aria-controls={`board-work-panel-${key}`}
+            tabIndex={active ? 0 : -1}
+            data-testid={`board-work-${key}`}
+            onClick={() => onChoose(key)}
+            onKeyDown={(e) => onTabListKeyDown(e, BOARD_WORK_KEYS, work, (next) => onChoose(next, true))}
+            className={`rounded-lg px-3 py-1.5 text-[13px] ${
+              active ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -159,56 +188,62 @@ function RunsBoard({ switcher }: { switcher: ReactNode }) {
         />
       </Reveal>
       {switcher}
+      <div
+        id="board-work-panel-runs"
+        role="tabpanel"
+        aria-labelledby="board-work-tab-runs"
+        className="contents"
+      >
+        {offline && (
+          <Reveal>
+            <OfflineHint />
+          </Reveal>
+        )}
 
-      {offline && (
-        <Reveal>
-          <OfflineHint />
-        </Reveal>
-      )}
-
-      {loading && !data ? (
-        <Reveal>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-            {LANES.map((lane) => (
-              <div key={lane.id} className="space-y-3">
-                <Skeleton className="h-6 w-32" />
-                <div className="space-y-2.5 rounded-2xl border border-white/[0.04] bg-ink-900/40 p-2.5">
-                  <Skeleton className="h-24 w-full" />
-                  <Skeleton className="h-24 w-full" />
+        {loading && !data ? (
+          <Reveal>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              {LANES.map((lane) => (
+                <div key={lane.id} className="space-y-3">
+                  <Skeleton className="h-6 w-32" />
+                  <div className="space-y-2.5 rounded-2xl border border-white/[0.04] bg-ink-900/40 p-2.5">
+                    <Skeleton className="h-24 w-full" />
+                    <Skeleton className="h-24 w-full" />
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        </Reveal>
-      ) : !offline && list.length === 0 ? (
-        // v1.314.0 (UX wave 2): a fresh board used to be one sentence pointing
-        // at another page, with the four lanes hidden — so the user never
-        // learned what the board IS. Now the empty state says it and offers
-        // the door (Sessions' own task box, focused on arrival via ?new=1),
-        // and the four lanes still render with their own empty labels.
-        <Reveal>
-          <div className="space-y-4">
-            <div className="card-surface">
-              <Empty
-                icon={<SquareKanban size={26} />}
-                title="No sessions yet"
-                action={{ label: "Start a session", href: "/sessions?new=1" }}
-              >
-                Each task you give an agent becomes a card here, in the lane for where it stands: running, waiting for your review, done, failed, or stopped.
-              </Empty>
+              ))}
             </div>
-            <KanbanBoard sessions={[]} reviews={reviewsState.reviews} reload={refreshAll} />
-          </div>
-        </Reveal>
-      ) : (
-        <Reveal>
-          <KanbanBoard
-            sessions={list}
-            reviews={reviewsState.reviews}
-            reload={refreshAll}
-          />
-        </Reveal>
-      )}
+          </Reveal>
+        ) : !offline && list.length === 0 ? (
+          // v1.314.0 (UX wave 2): a fresh board used to be one sentence pointing
+          // at another page, with the four lanes hidden — so the user never
+          // learned what the board IS. Now the empty state says it and offers
+          // the door (Sessions' own task box, focused on arrival via ?new=1),
+          // and the four lanes still render with their own empty labels.
+          <Reveal>
+            <div className="space-y-4">
+              <div className="card-surface">
+                <Empty
+                  icon={<SquareKanban size={26} />}
+                  title="No sessions yet"
+                  action={{ label: "Start a session", href: "/sessions?new=1" }}
+                >
+                  Each task you give an agent becomes a card here, in the lane for where it stands: running, waiting for your review, done, failed, or stopped.
+                </Empty>
+              </div>
+              <KanbanBoard sessions={[]} reviews={reviewsState.reviews} reload={refreshAll} />
+            </div>
+          </Reveal>
+        ) : (
+          <Reveal>
+            <KanbanBoard
+              sessions={list}
+              reviews={reviewsState.reviews}
+              reload={refreshAll}
+            />
+          </Reveal>
+        )}
+      </div>
     </PageShell>
   );
 }

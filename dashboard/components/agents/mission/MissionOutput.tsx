@@ -43,6 +43,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { FileText, RotateCcw, Square } from "lucide-react";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { ApiError, post } from "@/lib/api";
 import { Markdown, MemoMarkdown, CopyIconButton } from "@/components/Markdown";
 import { MediaGroup } from "@/components/MediaLightbox";
@@ -674,29 +675,48 @@ export function MissionOutput({
       </header>
 
       <div role="tablist" aria-label="Output views" className="flex items-center gap-1 border-b hairline px-4 pt-2">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            data-testid={`mission-tab-${t.key}`}
-            aria-selected={tab === t.key}
-            onClick={() => setTab(t.key)}
-            className={`-mb-px rounded-t-lg border-b-2 px-3 py-1.5 text-[13px] transition-colors ${
-              tab === t.key
-                ? "border-accent font-semibold text-zinc-100"
-                : "border-transparent text-zinc-400 hover:text-zinc-200"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+        {tabs.map((t) => {
+          const active = tab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              id={`mission-output-tab-${t.key}`}
+              data-testid={`mission-tab-${t.key}`}
+              aria-selected={active}
+              aria-controls={`mission-output-panel-${t.key}`}
+              tabIndex={active ? 0 : -1}
+              onClick={() => setTab(t.key)}
+              onKeyDown={(e) =>
+                onTabListKeyDown(
+                  e,
+                  tabs.map((item) => item.key),
+                  tab,
+                  setTab,
+                )
+              }
+              className={`-mb-px rounded-t-lg border-b-2 px-3 py-1.5 text-[13px] transition-colors ${
+                active
+                  ? "border-accent font-semibold text-zinc-100"
+                  : "border-transparent text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
         <div className="ml-auto pb-1">
           {out.text && tab !== "preview" && <CopyIconButton text={out.text} title="Copy the result" />}
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div
+        id={`mission-output-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`mission-output-tab-${tab}`}
+        className="min-h-0 flex-1 overflow-y-auto px-5 py-4"
+      >
         {out.source === "draft" && (
           <div data-testid="mission-draft-note" className="mb-2 text-[12px] text-zinc-500">
             Draft in progress. {out.who} is writing.

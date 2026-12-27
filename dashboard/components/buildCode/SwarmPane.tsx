@@ -11,7 +11,7 @@
  */
 
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { Modal } from "@/components/Modal";
 import {
   ChevronLeft,
   ChevronRight,
@@ -1145,9 +1145,7 @@ export function SwarmPane({
     [sessionId, endpoint, visible],
   );
 
-  const overlayRef = useRef<HTMLDivElement | null>(null);
   const dockedExpandBtnRef = useRef<HTMLButtonElement | null>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
   const wasOverlayOpenRef = useRef(false);
   const overlayOpen = isExpanded && visible;
 
@@ -1165,92 +1163,21 @@ export function SwarmPane({
   }, [fetchSwarm]);
   useVisibleInterval(onTick, pollMs, pollEnabled);
 
-  // Escape docks the expanded overlay only when it is the top-most modal.
-  useEffect(() => {
-    if (!overlayOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== "Escape") return;
-      const box = overlayRef.current;
-      if (box) {
-        const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'));
-        const idx = modals.indexOf(box);
-        if (idx >= 0 && idx < modals.length - 1) return;
-      }
-      e.preventDefault();
-      setExpanded(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [overlayOpen, setExpanded]);
-
-  // Lock body scroll while expanded overlay is open, restoring the prior value on close.
-  useEffect(() => {
-    if (!overlayOpen || typeof document === "undefined") return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [overlayOpen]);
-
-  // Move focus into expanded overlay on open, trap Tab while top-most, and
-  // restore focus to the opener (or remounted docked Expand button) on close.
+  // Restore focus to the freshly remounted docked Expand button after Modal closes
+  // (the original opener unmounted while expanded, so Modal's opener ref is detached).
   useEffect(() => {
     if (typeof document === "undefined") return;
-    if (!overlayOpen) {
-      if (wasOverlayOpenRef.current) {
-        wasOverlayOpenRef.current = false;
-        const now = document.activeElement;
-        if (!now || now === document.body) {
-          const opener = openerRef.current;
-          if (opener && opener !== document.body && opener.isConnected) {
-            opener.focus();
-          } else if (dockedExpandBtnRef.current?.isConnected) {
-            dockedExpandBtnRef.current.focus();
-          }
-        }
-        openerRef.current = null;
-      }
+    if (overlayOpen) {
+      wasOverlayOpenRef.current = true;
       return;
     }
-    wasOverlayOpenRef.current = true;
-    const box = overlayRef.current;
-    const selector =
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    if (box && !box.contains(document.activeElement)) {
-      openerRef.current = document.activeElement as HTMLElement | null;
-      const firstFocusable = box.querySelector<HTMLElement>(selector);
-      (firstFocusable ?? box).focus();
+    if (wasOverlayOpenRef.current) {
+      wasOverlayOpenRef.current = false;
+      const now = document.activeElement;
+      if ((!now || now === document.body) && dockedExpandBtnRef.current?.isConnected) {
+        dockedExpandBtnRef.current.focus();
+      }
     }
-    const onTab = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !box) return;
-      const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'));
-      const idx = modals.indexOf(box);
-      if (idx >= 0 && idx < modals.length - 1) return;
-      const items = Array.from(box.querySelectorAll<HTMLElement>(selector)).filter(
-        (el) => !el.closest("[hidden], [inert]"),
-      );
-      if (items.length === 0) {
-        e.preventDefault();
-        box.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const activeEl = document.activeElement;
-      const inside = !!activeEl && box.contains(activeEl);
-      if (e.shiftKey && (!inside || activeEl === first || activeEl === box)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (!inside || activeEl === last)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onTab);
-    return () => {
-      document.removeEventListener("keydown", onTab);
-    };
   }, [overlayOpen]);
 
   const messages = useMemo(() => snapshot?.messages ?? [], [snapshot]);
@@ -2358,28 +2285,19 @@ export function SwarmPane({
             Dock here
           </button>
         </div>
-        {createPortal(
+        <Modal
+          label={snapshot?.title ? `${snapshot.title}: Swarm` : "Swarm"}
+          onClose={() => setExpanded(false)}
+          testId="swarm-expanded-backdrop"
+          className="h-[84vh] w-full max-w-6xl bg-ink-900"
+        >
           <div
-            data-testid="swarm-expanded-backdrop"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setExpanded(false);
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/75 p-4 backdrop-blur-sm"
+            data-testid="swarm-expanded-overlay"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            <div
-              ref={overlayRef}
-              role="dialog"
-              aria-modal="true"
-              aria-label={snapshot?.title ? `${snapshot.title} — Swarm` : "Swarm"}
-              tabIndex={-1}
-              data-testid="swarm-expanded-overlay"
-              className="flex h-[84vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-ink-900 shadow-card outline-none"
-            >
-              {renderContent(true)}
-            </div>
-          </div>,
-          document.body,
-        )}
+            {renderContent(true)}
+          </div>
+        </Modal>
       </>
     );
   }

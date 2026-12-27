@@ -95,7 +95,7 @@ export function ConnectorFieldInputs({
           }
         />
         <span className="block text-[11px] leading-relaxed text-zinc-500">
-          Stored encrypted — never shown again.
+          Stored encrypted. Never shown again.
         </span>
       </label>
     );

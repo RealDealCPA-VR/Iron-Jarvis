@@ -78,7 +78,7 @@ vi.mock("@/lib/api", () => ({
   },
   post: async (path: string) => {
     api.posts.push(path);
-    if (path.endsWith("/reload")) {
+    if (path.endsWith("/reload?detail=1")) {
       // The daemon refreshed its record: the next GET reflects it.
       api.servers = api.servers.map((s) =>
         s.name === "brave_search"
@@ -164,7 +164,7 @@ describe("Tools page names the pack that did not start (v1.229.0)", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("mcp-last-error-brave_search")).toBeNull();
     });
-    expect(api.posts).toContain("/mcp/servers/brave_search/reload");
+    expect(api.posts).toContain("/mcp/servers/brave_search/reload?detail=1");
     expect(screen.getByText(/Connected — 2 tools available now/)).not.toBeNull();
   });
 

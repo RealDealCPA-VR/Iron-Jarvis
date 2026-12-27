@@ -33,6 +33,7 @@ import {
 import { codingDropAction } from "@/lib/kanban";
 import { stopCard } from "@/lib/codingBoardActs";
 import { layoutTeams } from "@/lib/teamLayout";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { CodingCard, type CardAct } from "./CodingCard";
 import { MergeCard, TonightCard } from "./CodingBoardActs";
 
@@ -85,7 +86,14 @@ function LaneDrop({
       aria-label={label}
       className={className}
     >
-      {children}
+      <div
+        id={`coding-lane-panel-${lane}`}
+        role="tabpanel"
+        aria-labelledby={`coding-lane-tab-${lane}`}
+        className="flex min-w-0 flex-1 flex-col"
+      >
+        {children}
+      </div>
     </section>
   );
 }
@@ -270,16 +278,21 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
       <div role="tablist" aria-label="Lane" className="flex flex-wrap gap-1 md:hidden" data-testid="coding-lane-picker">
         {CODING_LANE_ORDER.map((lane) => {
           const w = codingLaneWords(lane);
+          const active = shown === lane;
           return (
             <button
               key={lane}
               type="button"
               role="tab"
-              aria-selected={shown === lane}
+              id={`coding-lane-tab-${lane}`}
+              aria-selected={active}
+              aria-controls={`coding-lane-panel-${lane}`}
+              tabIndex={active ? 0 : -1}
               data-testid={`coding-lane-pick-${lane}`}
               onClick={() => setPicked(lane)}
+              onKeyDown={(e) => onTabListKeyDown(e, CODING_LANE_ORDER, shown, setPicked)}
               className={`rounded-lg px-2.5 py-1.5 text-[12.5px] ${
-                shown === lane ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                active ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
               }`}
             >
               {w.title} <span className="tabular-nums text-zinc-500">{counts[lane] ?? 0}</span>

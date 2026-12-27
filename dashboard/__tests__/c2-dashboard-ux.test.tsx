@@ -242,7 +242,7 @@ vi.mock("@/lib/api", () => ({
   }),
   post: vi.fn(async (path: string, body: unknown) => {
     H.posts.push({ path, body });
-    if (path.endsWith("/reload")) return H.reloadResponse;
+    if (path.endsWith("/reload?detail=1")) return H.reloadResponse;
     if (path === "/plugins/custom-tools/hello_tool/test") {
       const args = (body as { arguments?: Record<string, unknown> })?.arguments ?? {};
       return { ok: true, output: `Hello ${String(args.text ?? "world")}` };
@@ -728,7 +728,7 @@ describe("C2-30 (P1): PluginsList /reload + inline health banner & ToolsPage ?se
     fireEvent.click(screen.getByTestId("plugin-ext-retry-jira/main"));
     await waitFor(() =>
       expect(H.posts).toContainEqual({
-        path: "/mcp/servers/jira%2Fmain/reload",
+        path: "/mcp/servers/jira%2Fmain/reload?detail=1",
         body: {},
       }),
     );
