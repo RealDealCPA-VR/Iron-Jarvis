@@ -537,6 +537,111 @@ print("C3_B3_OK")
     assert (ws / "outputs" / "ok_open.txt").read_bytes() == b"OK_OPEN"
 
 
+def test_c3_b3_wrap_disables_posix_shutil_use_fd_functions():
+    """Linux CI regression: even when shutil._use_fd_functions starts True (POSIX),
+    _wrap_fileio_and_os_open() disables fd-based rmtree and avoids_symlink_attacks
+    so O_DIRECTORY/dir_fd stay 100% blocked without breaking shutil.rmtree(OUTPUT_DIR / ...)."""
+    import _io
+
+    src_no_main = SB._BOOTSTRAP_SOURCE.rsplit("\n_main()", 1)[0]
+    ns: dict[str, Any] = {}
+    exec(compile(src_no_main, "<bootstrap_b3_shutil_fd>", "exec"), ns, ns)  # noqa: S102
+
+    def _orig_rmtree(path, *a, **kw):
+        return path
+
+    _orig_rmtree.avoids_symlink_attacks = True  # type: ignore[attr-defined]
+    fake_shutil = types.SimpleNamespace(
+        _use_fd_functions=True,
+        rmtree=_orig_rmtree,
+    )
+    fake_io = types.SimpleNamespace(
+        FileIO=type("FakeFileIO", (), {"__init__": lambda self, *a, **kw: None})
+    )
+    fake_os = types.SimpleNamespace(
+        name="posix",
+        open=lambda path, flags, mode=0o777: (path, flags, mode),
+        fchdir=lambda fd: fd,
+    )
+    fake_posix = types.SimpleNamespace(
+        open=lambda path, flags, mode=0o777: (path, flags, mode),
+        fchdir=lambda fd: fd,
+    )
+    ns["shutil"] = fake_shutil
+    ns["io"] = fake_io
+    ns["os"] = fake_os
+    ns["importlib"] = types.SimpleNamespace(import_module=lambda _n: fake_posix)
+
+    orig_c_fileio = _io.FileIO
+    try:
+        ns["_wrap_fileio_and_os_open"]()
+    finally:
+        _io.FileIO = orig_c_fileio
+
+    assert fake_shutil._use_fd_functions is False
+    assert _orig_rmtree.avoids_symlink_attacks is False
+    assert getattr(fake_shutil.rmtree, "avoids_symlink_attacks", None) is False
+    # dir_fd and fchdir remain blocked on both os and posix.
+    for mod in (fake_os, fake_posix):
+        with pytest.raises(PermissionError, match="dir_fd"):
+            mod.open("/tmp/ws/outputs/x.txt", 0, dir_fd=3)
+        with pytest.raises(PermissionError, match="fchdir"):
+            mod.fchdir(3)
+
+
+@pytest.mark.asyncio
+async def test_c3_b3_live_sandbox_nested_shutil_rmtree_and_o_directory_dir_fd_blocked(tmp_path):
+    """Nested shutil.rmtree(OUTPUT_DIR / ...) works cleanly with fd-based rmtree
+    disabled while INPUT_DIR stays read-only and O_DIRECTORY/dir_fd remain blocked."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    keep_dir = ws / "keep_dir"
+    keep_dir.mkdir()
+    (keep_dir / "keep.txt").write_text("KEEP_ME", encoding="utf-8", newline="\n")
+
+    script = """
+import os
+import shutil
+
+assert getattr(shutil, "_use_fd_functions", False) is False
+assert getattr(shutil.rmtree, "avoids_symlink_attacks", False) is False
+
+tree = OUTPUT_DIR / "nested_rm" / "child"
+tree.mkdir(parents=True)
+(tree / "f.txt").write_text("x", encoding="utf-8")
+shutil.rmtree(OUTPUT_DIR / "nested_rm")
+assert not (OUTPUT_DIR / "nested_rm").exists()
+
+# INPUT_DIR remains protected against shutil.rmtree.
+try:
+    shutil.rmtree(INPUT_DIR / "keep_dir")
+    raise AssertionError("shutil.rmtree(INPUT_DIR / 'keep_dir') was NOT blocked!")
+except PermissionError:
+    pass
+
+# dir_fd on os.open remains blocked.
+try:
+    os.open(str(OUTPUT_DIR / "never.txt"), os.O_CREAT | os.O_WRONLY, dir_fd=3)
+    raise AssertionError("os.open(dir_fd=3) was NOT blocked!")
+except PermissionError:
+    pass
+
+# O_DIRECTORY on POSIX os.open remains blocked.
+if hasattr(os, "O_DIRECTORY"):
+    try:
+        os.open(str(OUTPUT_DIR), os.O_RDONLY | os.O_DIRECTORY)
+        raise AssertionError("os.open(O_DIRECTORY) was NOT blocked!")
+    except PermissionError:
+        pass
+
+print("C3_B3_RMTREE_OK")
+"""
+    res = await SB.run_data_script(script, ws)
+    assert res.ok is True, (res.error, res.stderr, res.stdout)
+    assert "C3_B3_RMTREE_OK" in res.stdout
+    assert (keep_dir / "keep.txt").read_text(encoding="utf-8") == "KEEP_ME"
+
+
 # =========================================================================== #
 # 4. C3-B4 (P1): ntpath._path_isdevdrive, secrets/ segment, zero _tls closure
 # =========================================================================== #
