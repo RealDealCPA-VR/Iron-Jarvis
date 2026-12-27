@@ -89,15 +89,16 @@ def _validate_kit_id(kit_id: Any) -> str:
 
 def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
     """Resolve ``<home>/kits/<kit_id>`` and prove it stays strictly inside
-    ``<home>/kits`` (no path traversal, no symlink escape)."""
+    ``<home>/kits`` (no path traversal, no symlink or Windows junction escape)."""
     clean_id = _validate_kit_id(kit_id)
     root = _kits_root(home)
     root_resolved = root.resolve()
     target = root / clean_id
-    if target.is_symlink():
+    is_junc = getattr(target, "is_junction", None)
+    if target.is_symlink() or (callable(is_junc) and is_junc()):
         raise KitLifecycleError(
             "path_traversal",
-            f"Refused: kit directory for {clean_id!r} is a symbolic link.",
+            f"Refused: kit directory for {clean_id!r} is a symbolic link or junction.",
         )
     target_resolved = target.resolve()
     if target_resolved == root_resolved or not pathcase.within(target_resolved, root_resolved):
@@ -106,6 +107,73 @@ def _safe_kit_dir(home: Path | str, kit_id: str) -> Path:
             f"Refused: kit path for {clean_id!r} escapes {root_resolved}.",
         )
     return target
+
+
+def _safe_bundle_path(
+    bundle_root_resolved: Path,
+    rel: str,
+    *,
+    allow_root: bool = False,
+) -> Path:
+    """Resolve a bundle-relative path *rel* strictly inside *bundle_root_resolved*,
+    rejecting path traversal, unsafe spellings, and any symlink or Windows NTFS
+    junction at or below *bundle_root_resolved* (C3-A4)."""
+    from .script_tools import has_link_or_junction_ancestor, is_unsafe_path_spelling
+
+    root_res = Path(bundle_root_resolved).resolve()
+    raw = str(rel or "").strip()
+    if not raw:
+        raise KitLifecycleError("path_traversal", "Bundle path must not be empty.")
+    if raw == ".":
+        if allow_root:
+            return root_res
+        raise KitLifecycleError("path_traversal", "Bundle path '.' is not a file path.")
+    if raw.startswith(("/", "\\")) or ":" in raw or ".." in raw.replace("\\", "/").split("/"):
+        raise KitLifecycleError("path_traversal", f"Bundle path '{raw}' must be a safe bundle-relative path.")
+    why = is_unsafe_path_spelling(raw)
+    if why:
+        raise KitLifecycleError("path_traversal", why)
+    parts = [p for p in raw.replace("\\", "/").split("/") if p and p != "."]
+    if not parts:
+        raise KitLifecycleError("path_traversal", f"Bundle path '{raw}' is invalid.")
+    cand = root_res / Path(*parts)
+    if has_link_or_junction_ancestor(cand, stop_at=root_res):
+        raise KitLifecycleError(
+            "symlink_refused",
+            f"Bundle path '{raw}' cannot traverse a symbolic link or junction.",
+        )
+    resolved = cand.resolve()
+    if not pathcase.within(resolved, root_res):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Bundle path '{raw}' escapes the bundle folder.",
+        )
+    return resolved
+
+
+def _safe_existing_bundle_path(bundle_root_resolved: Path, candidate: Path | str) -> Path:
+    """Verify an existing candidate path stays strictly inside *bundle_root_resolved*
+    with no symlink or NTFS junction ancestor inside the bundle root (C3-A4)."""
+    from .script_tools import has_link_or_junction_ancestor, is_unsafe_path_spelling
+
+    raw = str(candidate or "").strip()
+    why = is_unsafe_path_spelling(raw)
+    if why:
+        raise KitLifecycleError("path_traversal", why)
+    root_res = Path(bundle_root_resolved).resolve()
+    cand = Path(raw)
+    if has_link_or_junction_ancestor(cand, stop_at=root_res):
+        raise KitLifecycleError(
+            "symlink_refused",
+            f"Bundle source '{cand.name}' cannot traverse a symbolic link or junction.",
+        )
+    resolved = cand.resolve()
+    if not pathcase.within(resolved, root_res):
+        raise KitLifecycleError(
+            "path_traversal",
+            f"Bundle source '{cand.name}' escapes the bundle folder.",
+        )
+    return resolved
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:

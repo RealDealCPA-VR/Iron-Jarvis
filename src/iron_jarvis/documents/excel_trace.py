@@ -989,7 +989,7 @@ class ExcelTraceTool(Tool):
     returns_untrusted_content = True
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from .excel_tools import _open_error, _read_target
+        from .excel_tools import _excel_wall_check_workbook, _open_error, _read_target
 
         path, ok, reason = await _read_target(str(args.get("path", "")), ctx)
         if not ok:
@@ -1003,6 +1003,9 @@ class ExcelTraceTool(Tool):
         def work() -> ToolResult:
             from .excel_recalc import too_large
 
+            w_ok, w_err = _excel_wall_check_workbook(path, ctx)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
             big = too_large(path)
             if big:
                 return ToolResult(ok=False, error=f"{path.name}: {big}")

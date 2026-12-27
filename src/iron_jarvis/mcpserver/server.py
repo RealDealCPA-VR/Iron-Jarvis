@@ -1845,24 +1845,32 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
 
     # 14-c: every call runs as one that came in on THIS connection: a reader
     # of the work record answers for the folder it was opened in only.
-    # v1.807.0 (P0-5): external API tokens (ext:*) ALWAYS run behind the
-    # outside-app Client Wall (wall.outside_and_map) with Local-only recall
-    # disabled (egress.local_only_scope(False) -> withhold=True) so
-    # work_history and memory tools can NEVER leak client or Local-only work.
+    # C3-A1 (P0): Enter wall.turn_scope(...) for ALL /mcp tools/call requests —
+    # never NO_CLIENT — so code:* / pane:* Build panes with Memory enabled can
+    # never bypass Client Wall on ltm_search, brain_search/read, or memory_*.
+    # Only a Build pane explicitly scoped to one confirmed client folder gets
+    # that client's folder wall; ext:*, app:*, and all non-client panes get
+    # wall.outside_and_map(engine).
+    from ..workmap.clients import wall as _client_wall
+
     is_ext = bool(external_token_of_grant(grant.pane_id))
+    is_app = bool(app_of_grant(grant.pane_id))
     door = await asyncio.to_thread(door_of, d, grant.pane_id)
-    ext_wall_cm: Any = contextlib.nullcontext()
+
+    def _resolve_call_wall() -> tuple[Any, Any]:
+        engine = getattr(platform, "engine", None)
+        if not is_ext and not is_app and door is not None and str(getattr(door, "folder", "") or "").strip():
+            folder_turn, folder_cmap = _client_wall.turn_and_map(engine, door.folder, "")
+            if getattr(folder_turn, "ok", False) and getattr(folder_turn, "client", None) is not None:
+                return folder_turn, folder_cmap
+        return _client_wall.outside_and_map(engine)
+
+    call_turn, call_cmap = await asyncio.to_thread(_resolve_call_wall)
+    wall_cm: Any = _client_wall.turn_scope(call_turn)
     ext_egress_cm: Any = contextlib.nullcontext()
-    outside_turn: Any = None
-    outside_cmap: Any = None
     if is_ext:
         from ..providers import egress as _egress_mod
-        from ..workmap.clients import wall as _client_wall
 
-        outside_turn, outside_cmap = await asyncio.to_thread(
-            _client_wall.outside_and_map, getattr(platform, "engine", None)
-        )
-        ext_wall_cm = _client_wall.turn_scope(outside_turn)
         if name == "work_history":
             # work_history only exposes Local-only chats when egress.local_only_scope
             # is True; force False here so outside external tokens withhold them.
@@ -1871,21 +1879,20 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             # Enforce Local only for all other ext:* tool calls (ltm_search,
             # brain_search, brain_read, etc.) so remote cloud connectors stay blocked.
             ext_egress_cm = _egress_mod.local_only_scope(True)
-        # C2-02 defense-in-depth: gate ALL OFFICE_READ_TOOLS target path arguments
-        # against the outside-app Client Wall BEFORE execution (covers tools in
-        # documents/office_tools.py and documents/excel_trace.py too).
-        if not deny_reason and CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name):
-            _office_wall_err = await asyncio.to_thread(
-                _office_args_wall_refusal,
-                outside_turn,
-                outside_cmap,
-                dict(arguments or {}),
-                str(getattr(ctx, "workspace", "") or ""),
-                tool_name=name,
-            )
-            if _office_wall_err:
-                deny_reason = _office_wall_err
-    with ext_egress_cm, ext_wall_cm, (door_scope(door) if door is not None else contextlib.nullcontext()):
+    # C2-02 / C3-A1 defense-in-depth: gate ALL OFFICE_READ_TOOLS target path
+    # arguments against the active Client Wall BEFORE execution.
+    if not deny_reason and CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name):
+        _office_wall_err = await asyncio.to_thread(
+            _office_args_wall_refusal,
+            call_turn,
+            call_cmap,
+            dict(arguments or {}),
+            str(getattr(ctx, "workspace", "") or ""),
+            tool_name=name,
+        )
+        if _office_wall_err:
+            deny_reason = _office_wall_err
+    with ext_egress_cm, wall_cm, (door_scope(door) if door is not None else contextlib.nullcontext()):
         result = await registry.invoke(
             name,
             dict(arguments or {}),
@@ -1906,25 +1913,51 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         )
     text = (result.output if result.ok else (result.error or "error")) or ""
     if (
-        is_ext
-        and result.ok
-        and outside_turn is not None
+        result.ok
+        and call_turn is not None
         and CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name)
     ):
         _full_check = str(getattr(result, "whole", None) or text)
         _out_allowed = await asyncio.to_thread(
-            _text_allowed_by_wall_full, outside_turn, outside_cmap, text=_full_check
+            _text_allowed_by_wall_full, call_turn, call_cmap, text=_full_check
         )
         if not _out_allowed:
             return {
                 "content": [
                     {
                         "type": "text",
-                        "text": "That document references client work and cannot be shared with an external API token.",
+                        "text": "That document references client work and cannot be shared over this connection.",
                     }
                 ],
                 "isError": True,
             }
+    if result.ok and CAPABILITY_TOOLS[CAPABILITY_SKILLS].admits(name):
+        # C3-A2 defense-in-depth: verify skill tool output against the active
+        # Client Wall, redact any secret-shaped strings, and strip local
+        # filesystem Base directory lines for ext:* tokens.
+        from ..detections.redact import mask as redact_mask
+
+        _skill_full = str(getattr(result, "whole", None) or text)
+        _skill_ok = await asyncio.to_thread(
+            _text_allowed_by_wall_full, call_turn, call_cmap, text=_skill_full
+        )
+        if not _skill_ok:
+            if name == "skill_load":
+                req_name = str((arguments or {}).get("name") or "").strip()
+                return {
+                    "content": [{"type": "text", "text": f"unknown skill '{req_name}'"}],
+                    "isError": True,
+                }
+            text = "(no matching skills)"
+        else:
+            if is_ext and name == "skill_load":
+                lines_out = str(text).splitlines()
+                if lines_out and lines_out[0].startswith("Base directory for this skill:"):
+                    lines_out = lines_out[1:]
+                    while lines_out and not lines_out[0].strip():
+                        lines_out = lines_out[1:]
+                    text = "\n".join(lines_out)
+            text = str(redact_mask(str(text)))
     if name in _SCANNED_HERE:
         # H-34 part B (H-31's open item): what a helper wrote crosses this
         # server SCANNED, as the chat lanes and the agent runtime scan the
@@ -2161,21 +2194,10 @@ def _text_allowed_by_wall(
 
 
 def _skill_allowed_as_prompt(sk: Any, turn: Any, cmap: Any) -> bool:
-    """True iff *sk* may be listed/read over MCP ``prompts/*``."""
-    from ..skills.client_only import may_offer
+    """True iff *sk* may be listed/read over MCP ``prompts/*`` or skill tools."""
+    from ..skills.tools import skill_allowed_by_wall
 
-    if getattr(sk, "archived_at", None):
-        return False
-    if not getattr(sk, "model_invocable", True):
-        return False
-    if not may_offer(sk, turn):
-        return False
-    name = str(getattr(sk, "slug", "") or getattr(sk, "name", "") or "").strip()
-    if not name:
-        return False
-    desc = str(getattr(sk, "description", "") or "")
-    body = str(getattr(sk, "instructions", "") or "")[:_MAX_RESOURCE_CHARS]
-    return _text_allowed_by_wall(turn, cmap, title=name, text=f"{desc}\n{body}")
+    return skill_allowed_by_wall(sk, turn, cmap)
 
 
 def _list_prompts_sync(platform: Any) -> list[dict[str, Any]]:

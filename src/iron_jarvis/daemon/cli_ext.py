@@ -93,7 +93,7 @@ def plugins_list(
         _emit_json(data)
         return
     kits = list(data.get("kits") or [])
-    items = list(data.get("items") or [])
+    items = list(data.get("plugins") or data.get("items") or [])
     if not kits and not items:
         console.print("No plug-ins or extensions installed.")
         return
@@ -105,11 +105,14 @@ def plugins_list(
     for k in kits:
         table.add_row(str(k.get("id") or ""), "kit", str(k.get("name") or ""), "yes" if k.get("enabled") else "no")
     for it in items:
+        is_on = it.get("on", it.get("enabled", True))
+        if is_on is None:
+            is_on = it.get("enabled", True)
         table.add_row(
             str(it.get("id") or ""),
             str(it.get("kind") or ""),
             str(it.get("name") or ""),
-            "yes" if it.get("enabled", True) else "no",
+            "yes" if is_on else "no",
         )
     console.print(table)
 
@@ -217,6 +220,7 @@ def plugins_passthrough_preview(
     folder: str = typer.Option("", "--folder", help="Optional session folder for scope evaluation."),
     project: str | None = typer.Option(None, "--project", help="Optional project id."),
     local_only: bool = typer.Option(False, "--local-only", help="Simulate Local only mode."),
+    harness: str = typer.Option("", "--harness", help="Optional coding tool harness (e.g. codex, claude-code)."),
     url: str = typer.Option(DEFAULT_DAEMON_URL, "--url", help="Daemon base URL."),
     token: str | None = typer.Option(None, "--token", help="Daemon bearer token."),
     as_json: bool = typer.Option(False, "--json", help="Print raw JSON output."),
@@ -227,7 +231,12 @@ def plugins_passthrough_preview(
         token,
         "GET",
         "/plugins/passthrough-preview",
-        params={"folder": folder, "project": project, "local_only": "true" if local_only else "false"},
+        params={
+            "folder": folder,
+            "project": project,
+            "local_only": "true" if local_only else "false",
+            "harness": harness,
+        },
         as_json=as_json,
     )
     if as_json:
@@ -561,6 +570,7 @@ def tokens_create(
 def tokens_rotate(
     token_id: str = typer.Argument(..., help="External API token id to rotate."),
     expires_in_days: int | None = typer.Option(None, "--expires-in-days", help="Optional new expiry TTL in days."),
+    clear_expiry: bool = typer.Option(False, "--clear-expiry", help="Clear expiry on the rotated token so it does not expire."),
     url: str = typer.Option(DEFAULT_DAEMON_URL, "--url", help="Daemon base URL."),
     token: str | None = typer.Option(None, "--token", help="Daemon bearer token."),
     as_json: bool = typer.Option(False, "--json", help="Print raw JSON output."),
@@ -569,6 +579,8 @@ def tokens_rotate(
     payload: dict[str, Any] = {}
     if expires_in_days is not None:
         payload["expires_in_days"] = expires_in_days
+    if clear_expiry:
+        payload["clear_expiry"] = True
     data = _request(
         url,
         token,

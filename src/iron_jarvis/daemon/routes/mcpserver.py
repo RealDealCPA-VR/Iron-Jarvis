@@ -156,6 +156,7 @@ class CreateExternalTokenBody(BaseModel):
 
 class RotateExternalTokenBody(BaseModel):
     expires_in_days: int | None = None
+    clear_expiry: bool = False
 
 
 def _tokens_connection_meta(d, request: Request, home: Any) -> dict[str, Any]:
@@ -465,12 +466,14 @@ def register(app: FastAPI, d) -> None:
         if not home:
             raise HTTPException(status_code=503, detail="Iron Jarvis is not ready yet.")
         exp_days = body.expires_in_days if body is not None else None
+        clear_exp = bool(body.clear_expiry) if body is not None else False
         try:
             rotated = await asyncio.to_thread(
                 rotate_external_token,
                 home,
                 token_id,
                 expires_in_days=exp_days,
+                clear_expiry=clear_exp,
             )
         except ValueError as exc:
             raise HTTPException(

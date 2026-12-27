@@ -814,8 +814,10 @@ def strip_json_comments(text: str) -> str:
         if ch == "/" and i + 1 < n:
             nxt = text[i + 1]
             if nxt == "/":
-                j = text.find("\n", i)
-                i = n if j < 0 else j
+                j = i + 2
+                while j < n and text[j] not in ("\n", "\r"):
+                    j += 1
+                i = j
                 continue
             if nxt == "*":
                 j = text.find("*/", i + 2)

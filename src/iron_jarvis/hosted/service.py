@@ -3837,6 +3837,7 @@ class HostedService:
                 project_id=active_project_id,
                 local_only=session_local_only,
                 enabled=True,
+                harness=str(row.harness or ""),
             )
         want_jarvis = bool(JT.wanted(live.caps) and url and took_before)
         if want_jarvis or passthrough_servers:
@@ -3850,6 +3851,28 @@ class HostedService:
                 extra_servers=passthrough_servers or None,
             )
             env.update(connection.env)
+            if connection.skipped:
+                skipped_desc = "; ".join(
+                    f"{s.get('name')}: {s.get('reason')}"
+                    for s in connection.skipped
+                    if isinstance(s, dict)
+                )
+                log.info(
+                    "hosted session %s (%s): skipped MCP passthrough server(s): %s",
+                    row.id,
+                    row.harness,
+                    skipped_desc,
+                )
+                try:
+                    self._emit(
+                        live,
+                        make(
+                            "notice",
+                            text=f"Skipped incompatible extension(s) for {row.harness}: {skipped_desc}",
+                        ),
+                    )
+                except Exception:  # noqa: BLE001 — notice emission never blocks session start
+                    pass
         resume = bool(row.harness_session_id)
         # Claude Code and Pi take the id to save under (`--session-id`): minted
         # here, so the row names the conversation before it starts.

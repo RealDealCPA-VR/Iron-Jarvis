@@ -1746,7 +1746,16 @@ def register(
                 r = _agents_mod().reload_mcp_pack(d, name)
             except KeyError:
                 raise HTTPException(status_code=404, detail="no such server")
-            return {"ok": r["ok"], "tools_loaded": r["tools_loaded"], "last_error": r["last_error"]}
+            payload: dict[str, Any] = {
+                "ok": r["ok"],
+                "tools_loaded": r["tools_loaded"],
+                "last_error": r["last_error"],
+                "reason": str(r.get("reason") or ""),
+                "fix": str(r.get("fix") or ""),
+            }
+            if "sign_in" in r:
+                payload["sign_in"] = r["sign_in"]
+            return payload
 
     @app.post("/mcp/servers/{name}/tools/{tool}/trust")
     def trust_mcp_tool(name: str, tool: str) -> dict[str, Any]:

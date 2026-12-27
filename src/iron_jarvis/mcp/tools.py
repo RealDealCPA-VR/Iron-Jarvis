@@ -2431,7 +2431,17 @@ def _load_one_server(
         # and follow the app's own "my tools changed" notice.
         _resilience.save_specs(home, cfg, specs, getattr(client, "server_instructions", ""))
         _resilience.watch(client, name)
-    return _wrap_specs(cfg, name, client, specs, record, home)
+        return _wrap_specs(cfg, name, client, specs, record, home)
+    try:
+        return _wrap_specs(cfg, name, client, specs, record, home)
+    finally:
+        # C3-A6 (P1): Probe loads (record=False) never register a live client
+        # and only inspect tool specs; always close the client so stdio child
+        # processes and SSE threads are never leaked (even on 0-tool packs).
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001 — cleanup must never mask probe output
+            log.debug("failed closing probe MCP client for %r", name, exc_info=True)
 
 
 def _wrap_specs(
