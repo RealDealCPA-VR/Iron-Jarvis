@@ -808,21 +808,21 @@ class CompareDocumentsTool(Tool):
         from .compare import CompareError, compare_documents, render_report
         from .excel_tools import _excel_wall_check_workbook
 
-        paths: list[Path] = []
-        for key in ("path_a", "path_b"):
-            p = _resolve_read_path(str(args.get(key) or ""), ctx)
-            allowed, reason = fs_read_ok(p)
-            if not allowed:
-                return ToolResult(ok=False, error=reason)
-            if not p.is_file():
-                return ToolResult(ok=False, error=f"no such document: {args.get(key)}")
-            paths.append(p)
+        raw_pairs = [(key, args.get(key)) for key in ("path_a", "path_b")]
+        paths = [_resolve_read_path(str(raw or ""), ctx) for _key, raw in raw_pairs]
 
-        def _wall_check_inputs() -> tuple[bool, str]:
-            for p in paths:
+        def _preflight_inputs() -> tuple[bool, str]:
+            for (_key, raw), p in zip(raw_pairs, paths):
+                allowed, reason = fs_read_ok(p)
+                if not allowed:
+                    return False, reason
+                # C4-A9 (P2): Run Client Wall path check BEFORE p.is_file() so
+                # client folders cannot be probed as a file-existence oracle.
                 w_ok, w_err = _wall_check_path(p, ctx)
                 if not w_ok:
                     return False, w_err
+                if not p.is_file():
+                    return False, f"no such document: {raw}"
                 if p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
                     c_ok, c_err = _excel_wall_check_workbook(p, ctx)
                 else:
@@ -831,7 +831,7 @@ class CompareDocumentsTool(Tool):
                     return False, c_err
             return True, ""
 
-        wall_ok, wall_err = await asyncio.to_thread(_wall_check_inputs)
+        wall_ok, wall_err = await asyncio.to_thread(_preflight_inputs)
         if not wall_ok:
             return ToolResult(ok=False, error=wall_err)
         try:
@@ -872,20 +872,22 @@ class PdfFormFieldsTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .pdf_forms import FormError, list_fields
 
-        path = _resolve_read_path(str(args.get("path") or ""), ctx)
-        allowed, reason = fs_read_ok(path)
-        if not allowed:
-            return ToolResult(ok=False, error=reason)
-        if not path.is_file():
-            return ToolResult(ok=False, error=f"no such file: {args.get('path')}")
+        raw_path = args.get("path")
+        path = _resolve_read_path(str(raw_path or ""), ctx)
 
-        def _wall_check_pdf() -> tuple[bool, str]:
+        def _preflight_pdf() -> tuple[bool, str]:
+            allowed, reason = fs_read_ok(path)
+            if not allowed:
+                return False, reason
+            # C4-A9 (P2): Check Client Wall BEFORE path.is_file() (off the loop).
             w_ok, w_err = _wall_check_path(path, ctx)
             if not w_ok:
                 return False, w_err
+            if not path.is_file():
+                return False, f"no such file: {raw_path}"
             return _wall_check_full_file(path, ctx)
 
-        wall_ok, wall_err = await asyncio.to_thread(_wall_check_pdf)
+        wall_ok, wall_err = await asyncio.to_thread(_preflight_pdf)
         if not wall_ok:
             return ToolResult(ok=False, error=wall_err)
         try:

@@ -219,10 +219,13 @@ async def test_an_entry_written_before_this_change_is_told_as_before(platform, t
     platform.memory.write("session", "old", "an old shared session note on the cash basis",
                           scope_id="sess-old")
     q = "cash basis"
-    for turn in (_turn(platform, S), _turn(platform, H), TurnWall(), TurnWall(ok=False)):
+    for turn in (_turn(platform, S), _turn(platform, H), TurnWall()):
         got = _recalled(platform, turn, q)
         assert "short answers about the cash basis" in got, turn
         assert "an old shared session note on the cash basis" in got, turn
+    # C4-A2: A turn whose client wall failed closed (ok=False) cannot verify
+    # unstamped rows do not name another client, so it fails closed too.
+    assert _recalled(platform, TurnWall(ok=False), q) == set()
 
 
 async def test_memory_search_and_read_follow_the_same_wall(platform, tmp_path):

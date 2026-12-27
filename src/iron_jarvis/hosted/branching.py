@@ -719,9 +719,21 @@ async def fork(svc: Any, sid: str, at: str = "") -> dict[str, Any]:
                     cwd_val = (drv.acp_cwd() if callable(getattr(drv, "acp_cwd", None)) else "") or row.folder or ""
                     drv._loading = True  # the new session's own updates are not this one's
                     try:
+                        # C4-A10 (P2): Send capability-gated ACP servers on
+                        # session/fork matching open(), without duplicate notices.
+                        if callable(getattr(drv, "fork_mcp_servers", None)):
+                            fork_servers = drv.fork_mcp_servers()
+                        elif callable(getattr(drv, "acp_servers", None)):
+                            agent_caps = getattr(drv, "agent_capabilities", None) or {}
+                            try:
+                                fork_servers = drv.acp_servers(agent_caps, emit_notices=False)
+                            except TypeError:
+                                fork_servers = drv.acp_servers(agent_caps)
+                        else:
+                            fork_servers = list(getattr(drv, "mcp_servers", []) or [])
                         res = await drv.request("session/fork", {
                             "sessionId": row.harness_session_id, "cwd": cwd_val,
-                            "mcpServers": list(getattr(drv, "mcp_servers", []) or []),
+                            "mcpServers": fork_servers,
                         })
                         new_hid = str((res or {}).get("sessionId") or "") if isinstance(res, dict) else ""
                         if new_hid:

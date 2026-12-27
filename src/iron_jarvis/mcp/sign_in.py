@@ -363,11 +363,33 @@ def _buildable(url: str) -> bool:
     return True
 
 
+def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Mirror ``webhooks.validate._is_blocked_ip`` (pure stdlib ``ipaddress``
+    so ``mcp`` adds no cross-package dependency on ``webhooks``): True for any
+    non-global, private, loopback, link-local, reserved, multicast, unspecified,
+    or IPv4-mapped internal address."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = ip.ipv4_mapped
+        if mapped is not None and _is_blocked_ip(mapped):
+            return True
+    return (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
 def _check_url(url: str, *, allow_http: bool) -> str:
     """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
-    itself on this PC), with no name or password in it, and one a request can
-    be built to (:func:`_buildable`); else :class:`SignInError`."""
+    itself on this PC), with no name or password in it, one a request can be
+    built to (:func:`_buildable`), and — when ``not allow_http`` — never a
+    non-global/private/loopback/link-local/reserved IP literal or localhost
+    host (C4-A8 SSRF defense); else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
@@ -381,7 +403,47 @@ def _check_url(url: str, *, allow_http: bool) -> str:
         raise SignInError(NOT_SAFE.format(host=host))
     if not _buildable(url):
         raise SignInError(UNREADABLE_ADDRESS)
+    if not allow_http:
+        low_host = host.strip("[]").lower().rstrip(".")
+        if _is_loopback_host(low_host) or low_host.endswith(".localhost"):
+            raise SignInError(NOT_SAFE.format(host=host))
+        try:
+            ip = ipaddress.ip_address(low_host)
+        except ValueError:
+            ip = None
+        if ip is not None and _is_blocked_ip(ip):
+            raise SignInError(NOT_SAFE.format(host=host))
     return str(url)
+
+
+def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
+    """Validate resolved DNS IPs for *url* before connecting when
+    ``not allow_http`` so OAuth metadata on a remote MCP server cannot steer
+    server-side fetches to loopback, LAN, CGNAT, or cloud metadata IPs
+    (C4-A8 SSRF defense)."""
+    if allow_http:
+        return
+    import socket
+
+    p = urlparse(str(url))
+    host = (p.hostname or "").strip("[]")
+    if not host:
+        raise SignInError(NOT_SAFE.format(host="an unreadable address"))
+    port = p.port or (443 if p.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError):
+        # Unresolvable host cannot reach an internal IP; let httpx report plain
+        # UNREACHABLE words on connect.
+        return
+    for info in infos:
+        raw_ip = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            raise SignInError(NOT_SAFE.format(host=host)) from None
+        if _is_blocked_ip(ip):
+            raise SignInError(NOT_SAFE.format(host=host))
 
 
 def resource_of(url: str) -> str:
@@ -522,6 +584,7 @@ def _fetch(
     current = _check_url(url, allow_http=allow_http)
     send_headers = {"Accept": "application/json", **dict(headers or {})}
     for _hop in range(REDIRECTS_MAX + 1):
+        _check_resolved_ips(current, allow_http=allow_http)
         left = _remaining(deadline)
         if left <= 0:
             raise SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)

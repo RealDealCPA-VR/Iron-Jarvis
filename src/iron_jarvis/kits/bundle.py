@@ -27,7 +27,13 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..core import pathcase
 from .contract import CONTRACT, _ID_RX, validate_manifest
+from .script_tools import (
+    has_link_or_junction_ancestor,
+    is_link_or_junction,
+    is_unsafe_path_spelling,
+)
 
 _WIN_PATH_RX = re.compile(r"[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
 _POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
@@ -186,18 +192,59 @@ def export_bundle(
 
     # 1. Skills
     skills_root = home / "skills"
+    skills_root_resolved = skills_root.resolve()
+
+    def _safe_skill_file(cand: Path) -> Path | None:
+        if has_link_or_junction_ancestor(cand, stop_at=skills_root):
+            raise ValueError("Refused symbolic link or junction in skill path.")
+        try:
+            cand_res = cand.resolve()
+        except OSError as exc:
+            raise ValueError("Skill path could not be resolved safely.") from exc
+        if not pathcase.within(cand_res, skills_root_resolved):
+            raise ValueError("Skill path escaped the skills folder.")
+        return cand_res if cand_res.is_file() else None
+
     for sname in skills:
-        slug = _safe_id(sname)
+        raw_sname = str(sname or "").strip()
+        if not raw_sname:
+            raise ValueError("Skill name must not be empty.")
+        raw_path = Path(raw_sname)
+        if (
+            raw_sname in (".", "..")
+            or "/" in raw_sname
+            or "\\" in raw_sname
+            or ".." in raw_sname
+            or ":" in raw_sname
+            or raw_path.is_absolute()
+            or bool(raw_path.drive)
+            or bool(raw_path.root)
+            or bool(is_unsafe_path_spelling(raw_sname))
+        ):
+            raise ValueError(f"Invalid skill name '{raw_sname}': path traversal is not allowed.")
+        slug = _safe_id(raw_sname)
         candidates = [
-            skills_root / sname / "SKILL.md",
+            skills_root / raw_sname / "SKILL.md",
             skills_root / slug / "SKILL.md",
         ]
-        found = next((p for p in candidates if p.is_file()), None)
+        found: Path | None = None
+        for cand in candidates:
+            if (
+                cand.exists()
+                or is_link_or_junction(cand)
+                or is_link_or_junction(cand.parent)
+            ):
+                found = _safe_skill_file(cand)
+                if found is not None:
+                    break
         if found is None and skills_root.is_dir():
             for child in skills_root.iterdir():
-                if child.is_dir() and child.name.lower() == sname.lower() and (child / "SKILL.md").is_file():
-                    found = child / "SKILL.md"
-                    break
+                if child.name.lower() == raw_sname.lower():
+                    cand = child / "SKILL.md"
+                    if is_link_or_junction(child) or is_link_or_junction(cand) or cand.is_file():
+                        found = _safe_skill_file(cand)
+                        if found is not None:
+                            break
         if found is None:
             continue
         rel_dir = f"skills/{slug}"

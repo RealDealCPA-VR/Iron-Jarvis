@@ -2324,10 +2324,10 @@ def _memory_row_allowed(
     if isinstance(scope_id, str) and scope_id.startswith("folder:"):
         scope_folder = scope_id[len("folder:"):]
     key = str(getattr(row, "key", "") or "")
-    full_text = str(getattr(row, "text", "") or "")[:_MAX_RESOURCE_CHARS]
+    full_text = str(getattr(row, "text", "") or "")
     if scope_folder and not wall.may_tell(turn, cmap, folder=scope_folder, title=key):
         return False
-    return _text_allowed_by_wall(turn, cmap, folder=origin_folder, title=key, text=full_text)
+    return _text_allowed_by_wall_full(turn, cmap, folder=origin_folder, title=key, text=full_text)
 
 
 def _artifact_allowed_and_text(
@@ -2469,10 +2469,9 @@ def _artifact_allowed_and_text(
         decoded = bytes(raw).decode("utf-8")
     except UnicodeDecodeError:
         return False, ""
-    text = decoded[:_MAX_RESOURCE_CHARS]
-    if not _text_allowed_by_wall(turn, cmap, folder=art_folder, title=clean, text=text):
+    if not _text_allowed_by_wall_full(turn, cmap, folder=art_folder, title=clean, text=decoded):
         return False, ""
-    return True, text
+    return True, decoded[:_MAX_RESOURCE_CHARS]
 
 
 def _list_resources_sync(platform: Any, *, outside: bool = True) -> list[dict[str, Any]]:

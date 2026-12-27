@@ -2987,14 +2987,15 @@ class LegacySseTransport(HttpTransport):
         gen: int | None = None,
     ) -> None:
         with self._waiters_lock:
-            if gen is not None and self._stream_gen != gen:
+            if mark_closed and gen is not None and self._stream_gen != gen:
                 return
             if mark_closed:
                 self._stream_closed.set()
                 if self._stream_error is None:
                     self._stream_error = exc
             waiters = [
-                w for w in self._waiters.values()
+                self._waiters.pop(rid)
+                for rid, w in list(self._waiters.items())
                 if gen is None or w.gen == gen
             ]
         for w in waiters:
@@ -3264,9 +3265,17 @@ class LegacySseTransport(HttpTransport):
         """Reset SSE stream state. Caller MUST hold ``self._lock``."""
         with self._waiters_lock:
             self._closing = True
+            old_gen = self._stream_gen
             self._stream_gen += 1
             resp = self._stream_response
             self._stream_response = None
+        # C4-A3 (P1): Wake and remove all in-flight waiters registered on the
+        # reset stream generation so concurrent calls never hang on 404/410/401.
+        self._fail_all_waiters(
+            MCPError(f"{self.label} SSE session was reset"),
+            mark_closed=False,
+            gen=old_gen,
+        )
         if resp is not None:
             closer = getattr(resp, "close", None)
             if callable(closer):

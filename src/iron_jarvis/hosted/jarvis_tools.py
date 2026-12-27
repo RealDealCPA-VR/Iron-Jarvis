@@ -714,22 +714,33 @@ def _evaluate_passthrough(
                     "reason": "Blocked by Local only (remote web address).",
                 })
                 continue
-            # Never emit auth / header_secrets / Cookie / credential headers or secret-shaped values.
+            # C4-A11 (P2): Never strip plaintext credential headers and pass a
+            # broken unauthenticated server to harnesses; skip the whole server
+            # with a plain-English reason (matching header_secrets / auth).
             raw_headers = srv.get("headers") if isinstance(srv.get("headers"), dict) else {}
             safe_headers: list[dict[str, str]] = []
+            has_cred_header = False
             for hk, hv in raw_headers.items():
                 hk_s = str(hk or "").strip()
                 hv_s = str(hv or "")
+                if not hk_s:
+                    continue
                 if (
-                    not hk_s
-                    or is_credential_header(hk_s)
+                    is_credential_header(hk_s)
                     or secret_name(hk_s)
                     or hk_s.lower() == "authorization"
+                    or redact_mask(hv_s) != hv_s
+                    or secret_value(hv_s)
                 ):
-                    continue
-                if redact_mask(hv_s) != hv_s or secret_value(hv_s):
-                    continue
+                    has_cred_header = True
+                    break
                 safe_headers.append({"name": hk_s, "value": hv_s})
+            if has_cred_header:
+                skipped.append({
+                    "name": name,
+                    "reason": "Uses credential headers, which stay inside Iron Jarvis and are not passed through.",
+                })
+                continue
             if transport == "sse" and str(harness or "").strip().lower() in _STREAMABLE_HTTP_ONLY_HARNESSES:
                 skipped.append({
                     "name": name,
@@ -775,19 +786,32 @@ def _evaluate_passthrough(
         raw_env = srv.get("env") if isinstance(srv.get("env"), dict) else {}
         safe_env: dict[str, str] = {}
         env_reaches_remote = False
+        has_cred_env = False
         for ek, ev in raw_env.items():
             ek_s = str(ek or "").strip()
             ev_s = "" if ev is None else str(ev)
-            if not ek_s or is_secret_key(ek_s) or secret_name(ek_s):
+            if not ek_s:
                 continue
-            if redact_mask(ev_s) != ev_s or secret_value(ev_s):
-                continue
+            if (
+                is_secret_key(ek_s)
+                or secret_name(ek_s)
+                or redact_mask(ev_s) != ev_s
+                or secret_value(ev_s)
+            ):
+                has_cred_env = True
+                break
             if effective_local:
                 env_hosts = _url_hosts_in_args([ev_s])
                 if any(not _is_loopback_host(h) for h in env_hosts):
                     env_reaches_remote = True
                     break
             safe_env[ek_s] = ev_s
+        if has_cred_env:
+            skipped.append({
+                "name": name,
+                "reason": "Uses credential environment variables, which stay inside Iron Jarvis and are not passed through.",
+            })
+            continue
         if env_reaches_remote:
             skipped.append({
                 "name": name,

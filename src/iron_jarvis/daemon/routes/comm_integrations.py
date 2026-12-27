@@ -231,6 +231,22 @@ def register_webhooks(app: FastAPI, d) -> None:
 
     @app.post("/webhooks")
     def create_webhook(body: WebhookCreate) -> dict[str, Any]:
+        from ...webhooks.models import WebhookRecord
+
+        # C4-A12 (P2): Refuse direction collision on an existing slug so
+        # overwriting an inbound webhook with an outbound one never leaves a
+        # stale live handler in inbound_webhooks._handlers (or vice versa).
+        with session_scope(d.platform.engine) as db:
+            existing = db.exec(select(WebhookRecord).where(WebhookRecord.slug == body.slug)).first()
+        if existing is not None and existing.direction != body.direction:
+            existing_kind = "send" if existing.direction == "outbound" else "receive"
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"A {existing_kind} webhook named '{body.slug}' already exists. "
+                    "Remove it first or choose a different name."
+                ),
+            )
         secret = d.platform.secrets.get(body.secret_name) if body.secret_name else None
         if body.direction == "outbound":
             if not body.target_url:
@@ -337,26 +353,40 @@ def register_webhooks(app: FastAPI, d) -> None:
             d.platform.inbound_webhooks._resolve_secret, slug
         )
         handler_active = slug in getattr(d.platform.inbound_webhooks, "_handlers", {})
+        enabled = bool(row.enabled)
         if secret_expected and not live_secret:
             return {
                 "ok": False,
                 "slug": slug,
                 "direction": "inbound",
+                "enabled": enabled,
                 "handler_active": handler_active,
                 "has_secret": False,
                 "secret_missing": True,
                 "error": f"Stored secret '{row.secret_name}' was not found in Vault.",
                 "endpoint": f"/webhooks/{slug}",
             }
-        return {
-            "ok": True,
+        # C4-A12 (P2): Report honest readiness — disabled or inactive inbound
+        # webhooks cannot receive requests and must return ok=False with error.
+        error = ""
+        if not enabled:
+            error = f"Inbound webhook '{slug}' is disabled."
+        elif not handler_active:
+            error = f"Inbound webhook '{slug}' has no active handler registered."
+        ok = bool(enabled and handler_active)
+        payload: dict[str, Any] = {
+            "ok": ok,
             "slug": slug,
             "direction": "inbound",
+            "enabled": enabled,
             "handler_active": handler_active,
             "has_secret": bool(secret_expected),
             "secret_missing": False,
             "endpoint": f"/webhooks/{slug}",
         }
+        if error:
+            payload["error"] = error
+        return payload
 
     @app.post("/webhooks/{slug}")
     async def inbound_webhook(slug: str, request: Request) -> Any:

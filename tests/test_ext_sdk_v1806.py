@@ -636,6 +636,15 @@ def test_passthrough_mcp_servers_opt_in_scope_local_only_and_no_secrets(tmp_path
                     "args": ["server.js"],
                     "env": {
                         "LOG_LEVEL": "info",
+                    },
+                },
+                {
+                    "name": "plain-env-cred-stdio",
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["cred_server.js"],
+                    "env": {
+                        "LOG_LEVEL": "info",
                         "API_TOKEN": leaked_env_token,
                     },
                 },
@@ -651,6 +660,12 @@ def test_passthrough_mcp_servers_opt_in_scope_local_only_and_no_secrets(tmp_path
                     "name": "cloud-http",
                     "transport": "http",
                     "url": "https://mcp.remote.example.com/v1",
+                    "headers": {"X-Mode": "read"},
+                },
+                {
+                    "name": "plain-hdr-cred-http",
+                    "transport": "http",
+                    "url": "https://mcp.cred.example.com/v1",
                     "headers": {"Authorization": f"Bearer {leaked_env_token}", "X-Mode": "read"},
                 },
                 {
@@ -693,12 +708,15 @@ def test_passthrough_mcp_servers_opt_in_scope_local_only_and_no_secrets(tmp_path
     assert leaked_env_token not in dumped_a
     assert "Authorization" not in dumped_a
 
-    # Folder B (cloud allowed): local-tools included with ONLY safe plain env;
-    # vault-env-stdio (env_secrets) MUST be skipped so it never passes broken/unauthenticated!
+    # Folder B (cloud allowed): local-tools included with safe plain env;
+    # vault-env-stdio, plain-env-cred-stdio, and plain-hdr-cred-http MUST all be
+    # skipped whole so broken unauthenticated servers are never passed (C4-A11)!
     res_b = passthrough_mcp_servers(fake_platform, folder=str(folder_b), local_only=False, enabled=True)
     by_name_b = {s["name"]: s for s in res_b}
     assert set(by_name_b) == {"local-tools", "cloud-http", "loopback-http"}
     assert "vault-env-stdio" not in by_name_b
+    assert "plain-env-cred-stdio" not in by_name_b
+    assert "plain-hdr-cred-http" not in by_name_b
     assert by_name_b["local-tools"]["env"] == {"LOG_LEVEL": "info"}
     assert "env_secrets" not in by_name_b["local-tools"]
     assert vault_secret not in json.dumps(res_b)
@@ -1059,9 +1077,15 @@ def test_finding5_passthrough_blocks_cookie_query_arg_secret_env_and_supports_st
             home=home,
             mcp_servers=[
                 {
-                    "name": "cookie-http",
+                    "name": "safe-streamable-http",
                     "transport": "streamable-http",
                     "url": "https://api.example.com/mcp",
+                    "headers": {"X-Safe": "1"},
+                },
+                {
+                    "name": "cookie-http",
+                    "transport": "streamable-http",
+                    "url": "https://api.example.com/mcp-cookie",
                     "headers": {"Cookie": "sid=secret_session_value", "X-Safe": "1"},
                 },
                 {
@@ -1074,6 +1098,15 @@ def test_finding5_passthrough_blocks_cookie_query_arg_secret_env_and_supports_st
                     "transport": "stdio",
                     "command": "node",
                     "args": ["srv.js", "--api-key", "my-plain-arg-secret"],
+                },
+                {
+                    "name": "safe-stdio",
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": ["srv.js"],
+                    "env": {
+                        "SAFE_FLAG": "yes",
+                    },
                 },
                 {
                     "name": "env-secret-stdio",
@@ -1097,24 +1130,25 @@ def test_finding5_passthrough_blocks_cookie_query_arg_secret_env_and_supports_st
         ),
     )
 
-    scope.set_project_scope(home, "extension", "env-secret-stdio", "proj_disabled", False)
+    scope.set_project_scope(home, "extension", "safe-stdio", "proj_disabled", False)
 
     out = passthrough_mcp_servers(fake_platform, project_id="proj_ok", local_only=False, enabled=True)
     by_name = {s["name"]: s for s in out}
-    # streamable-http is recognized, Cookie stripped, query-secret-http & arg-secret-stdio excluded!
-    assert "cookie-http" in by_name and by_name["cookie-http"]["type"] == "http"
-    assert by_name["cookie-http"].get("headers") == [{"name": "X-Safe", "value": "1"}]
+    # streamable-http is recognized; C4-A11 skips servers carrying Cookie/env/query/arg secrets whole!
+    assert "safe-streamable-http" in by_name and by_name["safe-streamable-http"]["type"] == "http"
+    assert by_name["safe-streamable-http"].get("headers") == [{"name": "X-Safe", "value": "1"}]
+    assert "cookie-http" not in by_name
     assert "query-secret-http" not in by_name
     assert "arg-secret-stdio" not in by_name
-    # SESSION_COOKIE & JWT_DATA stripped from env!
-    assert by_name["env-secret-stdio"].get("env") == {"SAFE_FLAG": "yes"}
+    assert "env-secret-stdio" not in by_name
+    assert by_name["safe-stdio"].get("env") == {"SAFE_FLAG": "yes"}
     dumped = json.dumps(out)
     for leaked in ("secret_session_value", "plainsecret999", "my-plain-arg-secret", "cookie_val_secret", "jwt_val_secret"):
         assert leaked not in dumped
 
     # project_id scope respected!
     out_disabled = passthrough_mcp_servers(fake_platform, project_id="proj_disabled", local_only=False, enabled=True)
-    assert "env-secret-stdio" not in {s["name"] for s in out_disabled}
+    assert "safe-stdio" not in {s["name"] for s in out_disabled}
 
     # Local only blocks stdio server with remote URL in env!
     out_lo = passthrough_mcp_servers(fake_platform, project_id="proj_ok", local_only=True, enabled=True)

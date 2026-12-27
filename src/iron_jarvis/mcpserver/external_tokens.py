@@ -413,8 +413,7 @@ def rotate_external_token(
             return None
         if _is_expired(target) and expires_in_days is None and not clear_expiry:
             raise ValueError(
-                "This API token has already expired. Pass a new expires_in_days "
-                "(or clear expiry explicitly) when rotating it so the new secret is active."
+                "This key has expired. Choose a new expiry or clear its expiry when rotating it."
             )
         # Flush any buffered usage counts into the row before writing.
         usage = _USAGE_CACHE.get((str(Path(home)), tid))
