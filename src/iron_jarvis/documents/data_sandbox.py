@@ -2693,6 +2693,15 @@ def _wrap_fileio_and_os_open():
         _iso.__name__ = getattr(_real_fn, "__name__", "shutil_wrapped")
         return _iso
 
+    # Disable POSIX fd-based shutil.rmtree (which uses O_DIRECTORY, dir_fd, and
+    # os.scandir(fd) — all intentionally blocked by _hook) so shutil.rmtree uses
+    # path-based ops validated by _hook on both Linux/macOS and Windows.
+    if hasattr(shutil, "_use_fd_functions"):
+        try:
+            shutil._use_fd_functions = False
+        except Exception:
+            pass
+
     for fn_name, pos_idxs, kw_names in (
         ("copyfile", (0, 1), ("src", "dst")),
         ("copymode", (0, 1), ("src", "dst")),
@@ -2703,8 +2712,16 @@ def _wrap_fileio_and_os_open():
     ):
         real_sh = getattr(shutil, fn_name, None)
         if callable(real_sh):
+            if fn_name == "rmtree" and hasattr(real_sh, "avoids_symlink_attacks"):
+                try:
+                    real_sh.avoids_symlink_attacks = False
+                except Exception:
+                    pass
             try:
-                setattr(shutil, fn_name, _make_shutil_wrapper(real_sh, pos_idxs, kw_names))
+                wrapped_sh = _make_shutil_wrapper(real_sh, pos_idxs, kw_names)
+                if fn_name == "rmtree":
+                    wrapped_sh.avoids_symlink_attacks = False
+                setattr(shutil, fn_name, wrapped_sh)
             except Exception:
                 pass
 
