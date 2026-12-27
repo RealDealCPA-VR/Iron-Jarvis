@@ -1141,14 +1141,19 @@ class DocumentVersionsTool(Tool):
                 n = int(args.get("compare"))
             except (TypeError, ValueError):
                 return ToolResult(ok=False, error="say which version to compare, as a number (1, 2, 3...)")
-            # Also verify the stored version copy files (n and n-1) against the
-            # Client Wall so truncated or unchanged client headers cannot leak.
+            # Also verify the stored version copy files (matching versions.compare:
+            # recs[idx] and recs[idx - 1], even when version numbers are non-contiguous)
+            # so truncated or unchanged client headers cannot leak.
             def _wall_check_compared_copies() -> tuple[bool, str]:
                 recs = versions.versions_of(ctx.engine, source)
-                by_n = {int(r.n): r for r in recs}
-                for target_n in (n, n - 1):
-                    rec = by_n.get(target_n)
-                    if rec is not None and rec.copy_path:
+                idx = next((i for i, r in enumerate(recs) if int(r.n) == n), None)
+                if idx is None:
+                    return True, ""
+                targets = [recs[idx]]
+                if idx > 0:
+                    targets.append(recs[idx - 1])
+                for rec in targets:
+                    if rec.copy_path:
                         cp = Path(rec.copy_path)
                         if cp.is_file():
                             c_ok, c_err = _wall_check_source_and_copy(cp)

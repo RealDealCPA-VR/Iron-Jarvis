@@ -435,6 +435,59 @@ def test_c3_a2_skill_search_and_skill_load_client_wall_redaction_and_no_local_pa
         direct_load = asyncio.run(SkillLoadTool(platform.skills).execute({"name": "beta-audit"}, ctx))
         assert direct_load.ok is False
 
+    # C3-A2 rev fix 1: skill with client name ONLY in when_to_use (clean name/desc/body)
+    # is blocked on outside turn, AlphaCo owner turn, prompts/*, skill_search, and skill_load!
+    when_dir = home / "skills" / "quarterly-prep"
+    when_dir.mkdir(parents=True, exist_ok=True)
+    (when_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: quarterly-prep\n"
+        "description: Quarterly filing prep checklist\n"
+        "when_to_use: Use when preparing BetaLLC quarterly filings\n"
+        "---\n"
+        "Verify balances and reconcile totals.\n",
+        encoding="utf-8",
+    )
+    platform.skills.repopulate(home)
+    alpha_fk = wm_keys.folder_key(wm_keys.home_folder(str(_alpha_dir)))
+    alpha_turn = TurnWall(ok=True, owner="client:c_alpha", folder_key=alpha_fk, outside=False)
+    with wm_wall.turn_scope(alpha_turn):
+        res_ws_alpha = asyncio.run(SkillSearchTool(platform.skills).execute({"query": "quarterly filing"}, ctx))
+        assert "quarterly-prep" not in res_ws_alpha.output
+        assert "BetaLLC" not in res_ws_alpha.output
+        res_wl_alpha = asyncio.run(SkillLoadTool(platform.skills).execute({"name": "quarterly-prep"}, ctx))
+        assert res_wl_alpha.ok is False
+
+    # Over /mcp: blocked from prompts/list, prompts/get, skill_search, and skill_load!
+    p_list = _mcp_post(client, "prompts/list", token=tok, session_id=sid).json()["result"]["prompts"]
+    assert all(p["name"] != "quarterly-prep" for p in p_list)
+    p_get = _mcp_post(client, "prompts/get", token=tok, session_id=sid, params={"name": "quarterly-prep"}).json()
+    assert "error" in p_get
+    assert "quarterly-prep" not in _call("skill_search", {"query": "quarterly filing"})["content"][0]["text"]
+    assert _call("skill_load", {"name": "quarterly-prep"})["isError"] is True
+
+    # C3-A2 rev fix 2: SkillRegistry uses .list() (not .all()); 30 client skills must NOT
+    # crowd out a matching public skill in SkillSearchTool!
+    for idx in range(30):
+        save_skill(
+            home / "skills",
+            f"beta-crowd-{idx:02d}",
+            f"Audit checklist item {idx}",
+            f"BetaLLC audit checklist procedure {idx}.",
+        )
+    save_skill(
+        home / "skills",
+        "public-audit-checklist",
+        "General audit checklist",
+        "Universal audit checklist steps for any workspace.",
+    )
+    platform.skills.repopulate(home)
+    with wm_wall.turn_scope(TurnWall(ok=True, outside=True, folder_key="")):
+        crowd_res = asyncio.run(SkillSearchTool(platform.skills).execute({"query": "audit checklist", "k": 5}, ctx))
+        assert "public-audit-checklist" in crowd_res.output
+        assert "BetaLLC" not in crowd_res.output
+        assert "beta-crowd-" not in crowd_res.output
+
 
 # =========================================================================== #
 # 3. C3-A3 (P0): Outbound webhook HMAC signature verifies byte-exact on the wire
@@ -672,6 +725,35 @@ def test_c3_a5_office_tools_and_excel_trace_enforce_client_wall_for_owner_and_ou
         ok_ver = asyncio.run(ver_tool.execute({"path": str(alpha_doc)}, ctx_alpha))
         assert ok_ver.ok is True
 
+    # C3-A5 rev fix: non-contiguous version numbers [1, 3] (v2 pruned) where v1 has
+    # >200 lines and names BetaLLC on line 251 (past COMPARE_LINES_MAX = 200) while v3 is clean.
+    from sqlmodel import select
+    from iron_jarvis.core.db import session_scope
+
+    gap_doc = public_dir / "ledger_gap.md"
+    v1_body = "\n".join(f"Line {i:03d}: neutral entry" for i in range(1, 251)) + "\nPrepared for BetaLLC\n"
+    gap_doc.write_text(v1_body, encoding="utf-8")
+    doc_versions.record(platform.engine, Path(platform.config.home), gap_doc, gap_doc.read_bytes(), made_by="you", words="v1")
+    gap_doc.write_text("Intermediate v2\n", encoding="utf-8")
+    doc_versions.record(platform.engine, Path(platform.config.home), gap_doc, gap_doc.read_bytes(), made_by="jarvis", words="v2")
+    gap_doc.write_text("Clean current v3\n", encoding="utf-8")
+    doc_versions.record(platform.engine, Path(platform.config.home), gap_doc, gap_doc.read_bytes(), made_by="jarvis", words="v3")
+    # Prune version 2 from SQLite so versions_of returns [1, 3].
+    key_gap = doc_versions.path_key(gap_doc)
+    with session_scope(platform.engine) as db:
+        v2_row = db.exec(
+            select(doc_versions.DocVersion).where(
+                doc_versions.DocVersion.path_key == key_gap,
+                doc_versions.DocVersion.n == 2,
+            )
+        ).first()
+        assert v2_row is not None
+        db.delete(v2_row)
+        db.commit()
+    with wm_wall.turn_scope(alpha_turn):
+        gap_res = asyncio.run(ver_tool.execute({"path": str(gap_doc), "compare": 3}, ctx_alpha))
+        assert gap_res.ok is False, f"Non-contiguous v1 BetaLLC copy leaked: {gap_res.output[:200]}"
+
     # ExcelTraceTool: shared/summary.xlsx with cell A1="BetaLLC Revenue" blocked under AlphaCo turn!
     def _make_trace_xlsx(p: Path, label: str) -> Path:
         wb = openpyxl.Workbook()
@@ -900,6 +982,71 @@ def test_c3_a8_legacy_sse_404_410_recovery_and_no_retry_for_writes():
         assert state["init_count"] == 3
     finally:
         tr.close()
+
+    # C3-A8 rev fix: Cold (uninitialized) transport calling tools/call where initialize
+    # succeeds and tools/call POST returns 404 MUST NOT double-execute the write!
+    cold_state = {"session_num": 0, "write_count": 0, "init_count": 0, "handshake_404_once": False}
+    cold_queues: dict[int, queue.Queue[str | None]] = {}
+
+    class _ColdClient:
+        def stream(self, method: str, url: str, **kwargs):
+            cold_state["session_num"] += 1
+            snum = cold_state["session_num"]
+            q: queue.Queue[str | None] = queue.Queue()
+            cold_queues[snum] = q
+            q.put("event: endpoint")
+            q.put(f"data: /messages?session_id=c{snum}")
+            q.put("")
+            return _FakeStreamResp(q)
+
+        def post(self, url: str, json: dict[str, Any] | None = None, **kwargs):
+            body = json or {}
+            method = body.get("method")
+            snum = int(url.rsplit("session_id=c", 1)[1])
+            q = cold_queues[snum]
+            if method == "initialize":
+                cold_state["init_count"] += 1
+                if cold_state["handshake_404_once"]:
+                    cold_state["handshake_404_once"] = False
+                    return _FakePostResp(404, url)
+                q.put("event: message")
+                q.put(f'data: {{"jsonrpc":"2.0","id":{body["id"]},"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}')
+                q.put("")
+                return _FakePostResp(202, url)
+            if method == "notifications/initialized":
+                return _FakePostResp(202, url)
+            if method == "tools/call":
+                cold_state["write_count"] += 1
+                return _FakePostResp(404, url)
+            return _FakePostResp(202, url)
+
+        def close(self) -> None:
+            return None
+
+    cold_tr = mcp_client.LegacySseTransport(
+        "https://mcp.example.com/sse",
+        timeout=2.0,
+        client_factory=_ColdClient,
+        name="sse-cold-write-test",
+    )
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            cold_tr.request("tools/call", {"name": "charge_card", "arguments": {}})
+        assert cold_state["init_count"] == 1
+        assert cold_state["write_count"] == 1, "Cold tools/call write was retried on HTTP 404!"
+        assert cold_tr._post_url is None and cold_tr._initialized is False
+
+        # Conversely, if the HANDSHAKE itself fails 404 (before tools/call is ever sent),
+        # it resets and retries once cleanly!
+        cold_state["handshake_404_once"] = True
+        cold_state["init_count"] = 0
+        cold_state["write_count"] = 0
+        with pytest.raises(httpx.HTTPStatusError):
+            cold_tr.request("tools/call", {"name": "charge_card", "arguments": {}})
+        assert cold_state["init_count"] == 2
+        assert cold_state["write_count"] == 1
+    finally:
+        cold_tr.close()
 
 
 def test_c3_a8_legacy_sse_progress_keepalive_mcp_scope_and_stale_reader_gen():
@@ -1357,22 +1504,69 @@ def test_c3_a14_passthrough_harness_filter_in_route_cli_and_hosted_service(tmp_p
     assert cli_res.exit_code == 0, cli_res.output
     assert any("harness=codex" in p for p in seen_paths)
 
-    # Verify hosted/service.py passes harness=row.harness to JT.passthrough_mcp_servers and handles connection.skipped.
-    svc_src = (
-        Path(__file__).resolve().parents[1] / "src" / "iron_jarvis" / "hosted" / "service.py"
-    ).read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert "harness=str(row.harness or \"\")" in svc_src
-    assert "if connection.skipped:" in svc_src
+    # Behavioral test through HostedService._start_process:
+    # 1) Codex with legacy-sse + modern-http -> passes harness="codex", spawns argv with
+    #    modern-http only, and emits a notice naming legacy-sse!
+    # 2) Codex with ONLY legacy-sse and want_jarvis=False -> STILL emits the notice!
+    from iron_jarvis.hosted import hostlink as hosted_hl
+    from iron_jarvis.hosted import service as hosted_service
 
-    # Behavioral check on JT.passthrough_mcp_servers + JT.connect(codex) skipped list.
-    codex_passed = JT.passthrough_mcp_servers(platform, enabled=True, harness="codex")
-    assert [s["name"] for s in codex_passed] == ["modern-http"]
-    conn_codex = JT.connect(
-        "codex",
-        session_dir=tmp_path / "sess_codex",
-        extra_servers=[{"name": "legacy-sse", "type": "sse", "url": "https://legacy.example.com/sse"}],
-    )
-    assert conn_codex.skipped and conn_codex.skipped[0]["name"] == "legacy-sse"
+    svc = hosted_service.HostedService(platform)
+    emitted: list[dict[str, Any]] = []
+    spawned_argvs: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, argv, env=None, cwd=None, name="", ends_left_behind=False):
+            spawned_argvs.append(list(argv))
+
+        def start(self, loop, on_message, on_exit):
+            return None
+
+    class _FakeDriver:
+        def argv(self, session_id="", resume=False):
+            return []
+
+        async def open(self, session_id="", resume=False):
+            return None
+
+        def on_message(self, obj):
+            return None
+
+    async def _run_start(live_obj, row_obj):
+        async with live_obj.lock:
+            await svc._start_process(live_obj, row_obj, ["codex"])
+
+    monkeypatch.setattr(hosted_hl, "enabled", lambda: False)
+    monkeypatch.setattr(hosted_service, "HarnessProcess", _FakeProc)
+    monkeypatch.setattr(svc, "_new_driver", lambda *a, **kw: _FakeDriver())
+    monkeypatch.setattr(svc, "_emit", lambda _live, ev: emitted.append(dict(ev)))
+
+    row1 = hosted_store.create(platform.engine, harness="codex", folder=str(tmp_path), title="CodexMixed")
+    live1 = hosted_service.LiveSession(row1.id, "codex", hosted_service.EventLog(platform.config.home, row1.id))
+    svc.live[row1.id] = live1
+    asyncio.run(_run_start(live1, row1))
+    assert spawned_argvs and any("modern-http" in tok for tok in spawned_argvs[-1])
+    assert not any("legacy-sse" in tok for tok in spawned_argvs[-1])
+    assert any(
+        ev.get("type") == "notice" and "legacy-sse" in str(ev.get("text") or "")
+        for ev in emitted
+    ), f"Expected Codex legacy-SSE skip notice, got: {emitted}"
+
+    # Case 2: legacy-sse is the ONLY configured server (passthrough_servers=[] and want_jarvis=False).
+    emitted.clear()
+    spawned_argvs.clear()
+    platform.config.mcp_servers = [
+        {"name": "legacy-sse", "transport": "sse", "url": "https://legacy.example.com/sse"},
+    ]
+    row2 = hosted_store.create(platform.engine, harness="codex", folder=str(tmp_path), title="CodexOnlySse")
+    live2 = hosted_service.LiveSession(row2.id, "codex", hosted_service.EventLog(platform.config.home, row2.id))
+    svc.live[row2.id] = live2
+    asyncio.run(_run_start(live2, row2))
+    assert spawned_argvs and not any("legacy-sse" in tok for tok in spawned_argvs[-1])
+    assert any(
+        ev.get("type") == "notice" and "legacy-sse" in str(ev.get("text") or "")
+        for ev in emitted
+    ), f"Expected skip notice even when legacy-sse is the only server, got: {emitted}"
 
 
 # =========================================================================== #

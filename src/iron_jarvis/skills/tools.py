@@ -30,18 +30,19 @@ def _wall_may_tell_chunked(
     turn: Any,
     cmap: Any,
     *,
+    folder: str = "",
     title: str = "",
     text: str = "",
 ) -> bool:
     full = str(text or "")
-    if not wall.may_tell(turn, cmap, folder="", title=title, snippet=full[:_WALL_CHUNK_CHARS]):
+    if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=full[:_WALL_CHUNK_CHARS]):
         return False
     if len(full) <= _WALL_CHUNK_CHARS:
         return True
     pos = _WALL_CHUNK_STEP
     while pos < len(full):
         if not wall.may_tell(
-            turn, cmap, folder="", title="", snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+            turn, cmap, folder=folder, title="", snippet=full[pos : pos + _WALL_CHUNK_CHARS]
         ):
             return False
         pos += _WALL_CHUNK_STEP
@@ -52,9 +53,10 @@ def skill_allowed_by_wall(sk: Any, turn: Any, cmap: Any) -> bool:
     """True iff *sk* may be listed or loaded under Client Wall ``(turn, cmap)``.
 
     Enforces ``archived_at``, ``model_invocable``, ``client_only.may_offer``,
-    and chunked ``wall.may_tell`` across the skill's slug/name, description,
-    and full instructions (blocking client-named skills even when they lack
-    explicit ``client:`` frontmatter). Fails closed when ``not turn.ok``.
+    and chunked ``wall.may_tell`` across the skill's folder, slug, name,
+    description, ``when_to_use``, and full instructions (blocking client-named
+    skills even when they lack explicit ``client:`` frontmatter). Fails closed
+    when ``not turn.ok``.
     """
     from ..workmap.clients import wall
     from .client_only import may_offer
@@ -67,12 +69,17 @@ def skill_allowed_by_wall(sk: Any, turn: Any, cmap: Any) -> bool:
         return False
     if not may_offer(sk, turn):
         return False
-    name = str(getattr(sk, "slug", "") or getattr(sk, "name", "") or "").strip()
-    if not name:
+    raw_slug = str(getattr(sk, "slug", "") or "").strip()
+    raw_name = str(getattr(sk, "name", "") or "").strip()
+    title = raw_slug or raw_name
+    if not title:
         return False
+    folder = str(getattr(sk, "dir", "") or "").strip()
     desc = str(getattr(sk, "description", "") or "")
+    when_to_use = str(getattr(sk, "when_to_use", "") or "")
     body = str(getattr(sk, "instructions", "") or "")
-    return _wall_may_tell_chunked(wall, turn, cmap, title=name, text=f"{desc}\n{body}")
+    combined = "\n".join(p for p in (raw_slug, raw_name, desc, when_to_use, body) if p)
+    return _wall_may_tell_chunked(wall, turn, cmap, folder=folder, title=title, text=combined)
 
 
 def _skill_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, bool]:
@@ -144,7 +151,12 @@ class SkillSearchTool(Tool):
         from .client_only import offered as _offered
 
         if wall_active:
-            all_count = len(self._registry.all()) if hasattr(self._registry, "all") else (k + 20)
+            if hasattr(self._registry, "list") and callable(self._registry.list):
+                all_count = len(self._registry.list() or ())
+            elif hasattr(self._registry, "all") and callable(self._registry.all):
+                all_count = len(self._registry.all() or ())
+            else:
+                all_count = k + 20
             pool = self._registry.search(query, max(k + 8, all_count))
             hits = [s for s in pool if skill_allowed_by_wall(s, turn, cmap)][:k]
         else:
@@ -165,8 +177,9 @@ class SkillSearchTool(Tool):
                 if self._registry.get(s.name) is None:
                     local._skills[s.name] = s
             if wall_active:
+                local_count = len(local.list()) if hasattr(local, "list") else 20
                 local_hits = [
-                    s for s in local.search(query, max(k - len(hits) + 8, 20))
+                    s for s in local.search(query, max(k - len(hits) + 8, local_count))
                     if skill_allowed_by_wall(s, turn, cmap)
                 ][: max(0, k - len(hits))]
             else:

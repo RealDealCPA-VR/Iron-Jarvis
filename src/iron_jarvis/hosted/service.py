@@ -3829,16 +3829,34 @@ class HostedService:
         _egress_sc = _egress_mod.current_scope()
         session_local_only = bool(getattr(row, "local_only", False) or _egress_sc.on or _egress_sc.unread)
         passthrough_servers: list[dict[str, Any]] = []
+        harness_skipped: list[dict[str, str]] = []
         if passthrough_on:
-            passthrough_servers = await asyncio.to_thread(
-                JT.passthrough_mcp_servers,
-                self.platform,
-                folder=str(row.folder or ""),
-                project_id=active_project_id,
-                local_only=session_local_only,
-                enabled=True,
-                harness=str(row.harness or ""),
-            )
+            def _resolve_passthrough() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+                h_name = str(row.harness or "")
+                included = JT.passthrough_mcp_servers(
+                    self.platform,
+                    folder=str(row.folder or ""),
+                    project_id=active_project_id,
+                    local_only=session_local_only,
+                    enabled=True,
+                    harness=h_name,
+                )
+                prev = JT.passthrough_preview(
+                    self.platform,
+                    folder=str(row.folder or ""),
+                    project_id=active_project_id,
+                    local_only=session_local_only,
+                    harness=h_name,
+                )
+                h_skipped = [
+                    {"name": str(s.get("name") or ""), "reason": str(s.get("reason") or "")}
+                    for s in (prev.get("skipped") or [])
+                    if isinstance(s, dict)
+                    and "does not support" in str(s.get("reason") or "").lower()
+                ]
+                return included, h_skipped
+
+            passthrough_servers, harness_skipped = await asyncio.to_thread(_resolve_passthrough)
         want_jarvis = bool(JT.wanted(live.caps) and url and took_before)
         if want_jarvis or passthrough_servers:
             token = self.tokens.mint(row.id, live.caps) if want_jarvis else ""
@@ -3851,28 +3869,34 @@ class HostedService:
                 extra_servers=passthrough_servers or None,
             )
             env.update(connection.env)
-            if connection.skipped:
-                skipped_desc = "; ".join(
-                    f"{s.get('name')}: {s.get('reason')}"
-                    for s in connection.skipped
-                    if isinstance(s, dict)
+        all_skipped: list[dict[str, str]] = []
+        seen_skip_names: set[str] = set()
+        for item in (*harness_skipped, *(connection.skipped or ())):
+            if not isinstance(item, dict):
+                continue
+            sname = str(item.get("name") or "").strip()
+            if not sname or sname in seen_skip_names:
+                continue
+            seen_skip_names.add(sname)
+            all_skipped.append({"name": sname, "reason": str(item.get("reason") or "")})
+        if all_skipped:
+            skipped_desc = "; ".join(f"{s['name']}: {s['reason']}" for s in all_skipped)
+            log.info(
+                "hosted session %s (%s): skipped MCP passthrough server(s): %s",
+                row.id,
+                row.harness,
+                skipped_desc,
+            )
+            try:
+                self._emit(
+                    live,
+                    make(
+                        "notice",
+                        text=f"Skipped incompatible extension(s) for {row.harness}: {skipped_desc}",
+                    ),
                 )
-                log.info(
-                    "hosted session %s (%s): skipped MCP passthrough server(s): %s",
-                    row.id,
-                    row.harness,
-                    skipped_desc,
-                )
-                try:
-                    self._emit(
-                        live,
-                        make(
-                            "notice",
-                            text=f"Skipped incompatible extension(s) for {row.harness}: {skipped_desc}",
-                        ),
-                    )
-                except Exception:  # noqa: BLE001 — notice emission never blocks session start
-                    pass
+            except Exception:  # noqa: BLE001 — notice emission never blocks session start
+                pass
         resume = bool(row.harness_session_id)
         # Claude Code and Pi take the id to save under (`--session-id`): minted
         # here, so the row names the conversation before it starts.
