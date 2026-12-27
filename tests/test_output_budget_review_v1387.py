@@ -135,10 +135,12 @@ async def test_a_stream_that_ends_inside_a_call_without_a_finish_reason_never_ru
     the middle of a call's arguments WITHOUT saying why (no finish_reason —
     a dropped proxy connection) was read as "tool_calls" and the half call
     went through the lenient JSON ladder. Now nothing from it runs: it is an
-    interrupted answer, raised in plain words."""
-    from iron_jarvis.providers.adapters.base import ProviderError
+    interrupted answer (httpx.RemoteProtocolError, so local_failure_kind
+    classifies it as 'interrupted' on both uncommitted and committed streams),
+    raised in plain words."""
+    import httpx
 
-    with pytest.raises(ProviderError) as info:
+    with pytest.raises(httpx.RemoteProtocolError) as info:
         await _consume(_call_chunks("write_file", HALF_WRITE))
     assert "write_file" in str(info.value) and "nothing" in str(info.value)
 

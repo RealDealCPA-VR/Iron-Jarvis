@@ -207,7 +207,9 @@ def live_probe(provider: str, credential: str) -> tuple[bool, str]:
         return ProbeResult(
             True, f"{provider} reachable — credential accepted", kind="ok", provider=provider
         )
-    if resp.status_code in (401, 403):
+    if resp.status_code in (401, 403) or (
+        style == "google_tokeninfo" and resp.status_code == 400
+    ):
         return ProbeResult(
             False,
             f"{provider} rejected the credential ({resp.status_code}) — "

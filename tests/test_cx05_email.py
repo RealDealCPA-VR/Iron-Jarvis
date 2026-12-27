@@ -2,9 +2,10 @@
 
 No real server: the IMAP connect seam (``channels._imap_connect``) is
 monkeypatched with a fake that serves canned RFC822 messages honouring the
-``UID {offset+1}:*`` search contract. Covers the receive leg (poll parses
-sender/subject/body, advances the durable UID offset, and dedupes on a second
-poll) plus the fail-closed From-address allowlist that guards it.
+``UID {max(1, offset)}:*`` inclusive search contract. Covers the receive leg
+(poll parses sender/subject/body, advances the durable UID offset without
+skipping consecutive UIDs, and dedupes on a second poll) plus the fail-closed
+From-address allowlist that guards it.
 """
 
 from __future__ import annotations
@@ -147,11 +148,22 @@ def test_poll_returns_parsed_messages_and_advances_offset(monkeypatch):
     assert fake.selected == "INBOX"
     assert fake.logged_out is True
 
-    # A second poll from the advanced offset returns NOTHING (the `> offset`
+    # A second poll from the advanced offset returns NOTHING (the `>= min_uid`
     # filter drops the server's clamped high-UID echo — no re-fire on restart).
     again, again_offset = ch.poll(next_offset)
     assert again == []
     assert again_offset == next_offset
+
+    # Consecutive UID == next_offset (UID 13) arrives next -> MUST be picked up
+    # on the very next poll (C4-B5 regression pin: no off-by-one skip).
+    fake.mails.append((13, _raw_email("Alice <alice@example.com>", "Follow-up", "Consecutive UID 13")))
+    third, third_offset = ch.poll(again_offset)
+    assert [m.update_id for m in third] == [13]
+    assert third_offset == 14
+    fake.mails.append((14, _raw_email("Alice <alice@example.com>", "Reply #2", "Consecutive UID 14")))
+    fourth, fourth_offset = ch.poll(third_offset)
+    assert [m.update_id for m in fourth] == [14]
+    assert fourth_offset == 15
 
 
 def test_poll_without_password_is_a_noop(monkeypatch):

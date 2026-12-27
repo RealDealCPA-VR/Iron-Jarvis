@@ -1398,15 +1398,16 @@ class EmailChannel(Channel):
     def poll(
         self, offset: int = 0, *, timeout: int = 0
     ) -> tuple[list[InboundMessage], int]:
-        """Fetch new inbox mail since ``offset`` (an IMAP UID) via IMAP4_SSL.
+        """Fetch new inbox mail from ``offset`` (next-expected IMAP UID, inclusive) via IMAP4_SSL.
 
-        Searches for UIDs greater than ``offset`` (``UID {offset+1}:*``), parses
+        Searches for UIDs ``>= max(1, offset)`` (``UID {min_uid}:*``), parses
         each message's sender / subject / text body, and returns
         ``(messages sorted by UID asc, max_uid + 1)`` — or ``([], offset)`` when
         there is nothing new. Each message carries ``update_id = UID`` (so the
-        durable offset dedupes across restarts) and ``reply_to = sender`` (so the
-        poller's private-chat guard passes and a reply reaches the sender via
-        :meth:`send`). Loop protection is the From-address allowlist upstream.
+        durable offset dedupes across restarts without skipping consecutive UIDs)
+        and ``reply_to = sender`` (so the poller's private-chat guard passes and
+        a reply reaches the sender via :meth:`send`). Loop protection is the
+        From-address allowlist upstream.
 
         ``imaplib``/``email`` are imported lazily and the whole pass is wrapped:
         on ANY error it returns ``([], offset)`` (mirrors :meth:`Channel.poll`),
@@ -1442,14 +1443,18 @@ class EmailChannel(Channel):
                     f"{str(exc)[:200] or type(exc).__name__}"
                 ) from exc
             conn.select(mailbox)
-            typ, search_data = conn.uid("SEARCH", None, f"UID {offset + 1}:*")
+            # Treat ``offset`` as next-expected UID inclusive (matching
+            # InboundPoller and TelegramChannel) so consecutive UIDs are never
+            # skipped while clamping at >= 1 for IMAP RFC 3501 UID ranges.
+            min_uid = max(1, int(offset or 0))
+            typ, search_data = conn.uid("SEARCH", None, f"UID {min_uid}:*")
             if typ != "OK":
                 return [], offset
             raw_ids = (search_data[0] or b"").split() if search_data else []
             # `UID n:*` clamps to the highest UID when n exceeds it, so filter
-            # to strictly-new UIDs (> offset) — otherwise we'd refetch the last.
+            # to UIDs >= min_uid — otherwise we'd refetch the last seen mail.
             uids = sorted({int(x) for x in raw_ids if x.isdigit()})
-            uids = [u for u in uids if u > offset]
+            uids = [u for u in uids if u >= min_uid]
 
             messages: list[InboundMessage] = []
             for uid in uids:

@@ -159,7 +159,7 @@ def _build_summary_line(
                 if n_unv == 1
                 else f"{n_unv} formulas calculate when opened in Excel"
             )
-            return f"Office check: {files_checked} {f_word} — Verified ({u_phrase})."
+            return f"Office check: {files_checked} {f_word}. Verified ({u_phrase})."
         if formulas_checked > 0:
             fm_word = "formula" if formulas_checked == 1 else "formulas"
             return f"Office check: {files_checked} {f_word} verified, {formulas_checked} {fm_word} clean."

@@ -142,6 +142,21 @@ class ConnectionRegistry:
         import threading
 
         self._lock = threading.RLock()
+        # Per-provider locks serialize concurrent OAuth token refreshes so
+        # rotating-refresh-token providers (OneDrive/Entra, Dropbox, Google)
+        # never race two HTTP refreshes on the same refresh_token and falsely
+        # brick the connection into status='needs_auth'.
+        self._refresh_locks: dict[str, threading.Lock] = {}
+
+    def _provider_refresh_lock(self, provider: str):
+        import threading
+
+        with self._lock:
+            lock = self._refresh_locks.get(provider)
+            if lock is None:
+                lock = threading.Lock()
+                self._refresh_locks[provider] = lock
+            return lock
 
     # --- specs ------------------------------------------------------------
 
@@ -591,65 +606,94 @@ class ConnectionRegistry:
         if _is_expired(token):
             if not token.get("refresh_token"):
                 return token.get("access_token")
-            app = self._oauth_app(provider) or {}
-            http = self._http_factory()
-            fresh = None
-            last_status: list[int] = []
-            last_body: list[object] = []
-            refresh_exc: BaseException | None = None
-
-            class _InspectHttp:
-                def post(self, *args, **kwargs):
-                    resp = http.post(*args, **kwargs)
-                    try:
-                        last_status.append(int(getattr(resp, "status_code", 0) or 0))
-                    except (TypeError, ValueError):
-                        pass
-                    try:
-                        last_body.append(resp.json())
-                    except Exception:  # noqa: BLE001
-                        pass
-                    return resp
-
-            try:
-                fresh = OAuthClient.refresh(
-                    spec,
-                    refresh_token=token["refresh_token"],
-                    client_id=app.get("client_id") or spec.oauth_client_id,
-                    client_secret=app.get("client_secret") or "",
-                    http=_InspectHttp(),
-                )
-            except Exception as exc:  # noqa: BLE001
-                refresh_exc = exc
-                fresh = None
-            finally:
-                _close(http)
-            if fresh and not fresh.get("error") and fresh.get("access_token"):
-                merged = {**token, **fresh}
-                # A refresh response often omits the refresh_token — keep the old one.
-                if not merged.get("refresh_token"):
-                    merged["refresh_token"] = token.get("refresh_token")
-                merged = self._stamp_expiry(merged, force=True)
-                with self._lock:
-                    self.secrets.set_oauth(secret_name, merged)
-                    rec = self._get_record(provider)
-                    if rec is not None and rec.status == "needs_auth":
-                        self._upsert(provider, status="connected")
-                token = merged
-            else:
-                if _is_hard_oauth_refresh_failure(
-                    last_status[-1] if last_status else 0,
-                    last_body[-1] if last_body else fresh,
-                    refresh_exc,
-                ):
-                    # Hard auth failure (invalid_grant / HTTP 400 / 401): mark
-                    # the connection as needing re-auth and NEVER silently
-                    # return the expired token.
-                    with self._lock:
-                        self._upsert(provider, status="needs_auth")
+            refresh_lock = self._provider_refresh_lock(provider)
+            with refresh_lock:
+                # Re-check record status and vault token after acquiring the
+                # per-provider lock: a concurrent caller may have already
+                # rotated the token (returning fresh without a second HTTP call)
+                # or transitioned the connection to needs_auth / disconnected.
+                rec = self._get_record(provider)
+                if rec is not None and rec.status == "needs_auth":
                     return None
-                # Transient network/5xx/429 error: keep existing token untouched
-                # without forcing a destructive reconnect.
+                token = self.secrets.get_oauth(secret_name)
+                if not token:
+                    return None
+                if not _is_expired(token):
+                    return token.get("access_token")
+                if not token.get("refresh_token"):
+                    return token.get("access_token")
+
+                attempted_access = token.get("access_token")
+                attempted_refresh = token.get("refresh_token")
+                attempted_expires = token.get("expires_at")
+                app = self._oauth_app(provider) or {}
+                http = self._http_factory()
+                fresh = None
+                last_status: list[int] = []
+                last_body: list[object] = []
+                refresh_exc: BaseException | None = None
+
+                class _InspectHttp:
+                    def post(self, *args, **kwargs):
+                        resp = http.post(*args, **kwargs)
+                        try:
+                            last_status.append(int(getattr(resp, "status_code", 0) or 0))
+                        except (TypeError, ValueError):
+                            pass
+                        try:
+                            last_body.append(resp.json())
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return resp
+
+                try:
+                    fresh = OAuthClient.refresh(
+                        spec,
+                        refresh_token=token["refresh_token"],
+                        client_id=app.get("client_id") or spec.oauth_client_id,
+                        client_secret=app.get("client_secret") or "",
+                        http=_InspectHttp(),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    refresh_exc = exc
+                    fresh = None
+                finally:
+                    _close(http)
+                if fresh and not fresh.get("error") and fresh.get("access_token"):
+                    merged = {**token, **fresh}
+                    # A refresh response often omits the refresh_token — keep the old one.
+                    if not merged.get("refresh_token"):
+                        merged["refresh_token"] = token.get("refresh_token")
+                    merged = self._stamp_expiry(merged, force=True)
+                    with self._lock:
+                        self.secrets.set_oauth(secret_name, merged)
+                        rec = self._get_record(provider)
+                        if rec is not None and rec.status == "needs_auth":
+                            self._upsert(provider, status="connected")
+                    token = merged
+                else:
+                    if _is_hard_oauth_refresh_failure(
+                        last_status[-1] if last_status else 0,
+                        last_body[-1] if last_body else fresh,
+                        refresh_exc,
+                    ):
+                        # Hard auth failure (invalid_grant / HTTP 400 / 401):
+                        # verify under self._lock that a concurrent refresh or
+                        # reconnect did not already update the stored token
+                        # before marking needs_auth.
+                        with self._lock:
+                            latest = self.secrets.get_oauth(secret_name)
+                            if latest and (
+                                not _is_expired(latest)
+                                or latest.get("access_token") != attempted_access
+                                or latest.get("refresh_token") != attempted_refresh
+                                or latest.get("expires_at") != attempted_expires
+                            ):
+                                return latest.get("access_token")
+                            self._upsert(provider, status="needs_auth")
+                        return None
+                    # Transient network/5xx/429 error: keep existing token untouched
+                    # without forcing a destructive reconnect.
         return token.get("access_token")
 
     # --- test / disconnect ------------------------------------------------
