@@ -1,11 +1,24 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, m } from "framer-motion"; // v1.250.0 (S-08)
 import { X } from "lucide-react";
 import { ArcMark, SidebarBody } from "@/components/AppSidebar";
+import { hasOpenModal } from "@/components/Modal";
+
+const DRAWER_TABBABLE =
+  'a[href], area[href], button, input, select, textarea, summary, [tabindex], [contenteditable="true"]';
+
+function drawerTabbables(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(DRAWER_TABBABLE)).filter((el) => {
+    if (el.hasAttribute("disabled")) return false;
+    if (el.getAttribute("tabindex") === "-1") return false;
+    if (el.closest("[hidden], [inert]")) return false;
+    return true;
+  });
+}
 
 // The persistent sidebar (and the body it shares with this drawer) lives in
 // components/AppSidebar.tsx since the calm UI redesign S7. This file is the
@@ -16,6 +29,7 @@ import { ArcMark, SidebarBody } from "@/components/AppSidebar";
  *  (`ij:toggle-nav`), closed by Escape, the backdrop or any navigation. */
 export function NavDrawer() {
   const [open, setOpen] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const pathname = usePathname();
 
   useEffect(() => {
@@ -30,15 +44,46 @@ export function NavDrawer() {
 
   useEffect(() => {
     if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    const drawer = drawerRef.current;
+    if (drawer && !drawer.contains(document.activeElement)) {
+      (drawerTabbables(drawer)[0] ?? drawer).focus();
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (hasOpenModal()) return;
+      if (e.key === "Escape") {
+        setOpen(false);
+        return;
+      }
+      if (e.key === "Tab" && drawer) {
+        const items = drawerTabbables(drawer);
+        if (items.length === 0) {
+          e.preventDefault();
+          drawer.focus();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        const inside = !!active && drawer.contains(active);
+        if (e.shiftKey && (!inside || active === first || active === drawer)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (!inside || active === last)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener("keydown", onKey);
+      const now = document.activeElement;
+      const lost = !now || now === document.body || (drawer?.contains(now) ?? false);
+      if (lost && opener && opener !== document.body && opener.isConnected) opener.focus();
     };
   }, [open]);
 
@@ -66,21 +111,23 @@ export function NavDrawer() {
             transition={{ type: "spring", stiffness: 360, damping: 38 }}
             className="fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-white/[0.06] bg-ink-900/95 backdrop-blur-xl"
           >
-            <div className="flex shrink-0 items-center justify-between px-3 py-3">
-              <Link href="/" className="flex items-center gap-2 text-zinc-100" onClick={() => setOpen(false)}>
-                <ArcMark />
-                <span className="text-[15px] font-semibold tracking-tight">Iron Jarvis</span>
-              </Link>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="Close navigation"
-                className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 text-zinc-400 transition-colors hover:text-zinc-100"
-              >
-                <X size={16} />
-              </button>
+            <div ref={drawerRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+              <div className="flex shrink-0 items-center justify-between px-3 py-3">
+                <Link href="/" className="flex items-center gap-2 text-zinc-100" onClick={() => setOpen(false)}>
+                  <ArcMark />
+                  <span className="text-[15px] font-semibold tracking-tight">Iron Jarvis</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close navigation"
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 text-zinc-400 transition-colors hover:text-zinc-100"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <SidebarBody variant="drawer" onNavigate={() => setOpen(false)} />
             </div>
-            <SidebarBody variant="drawer" onNavigate={() => setOpen(false)} />
           </m.aside>
         </>
       )}

@@ -27,6 +27,7 @@ import { ChevronDown, ChevronRight, Pin, PinOff, Search } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
 import { recordOpen } from "@/lib/appTiles";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import {
   EVERYTHING_GROUPS,
   MAX_PINS,
@@ -191,7 +192,9 @@ export default function EverythingPage() {
             id={`everything-tab-${key}`}
             aria-selected={tab === key}
             aria-controls={`everything-panel-${key}`}
+            tabIndex={tab === key ? 0 : -1}
             onClick={() => choose(key)}
+            onKeyDown={(e) => onTabListKeyDown(e, ["directory", "status"] as const, tab, choose)}
             className={`-mb-px border-b-2 px-3 py-2 text-[13px] transition-colors ${
               tab === key ? "border-accent text-zinc-100" : "border-transparent text-zinc-400 hover:text-zinc-200"
             }`}

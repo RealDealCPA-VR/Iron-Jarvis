@@ -39,6 +39,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, ClipboardPaste, FolderInput, Globe, Plus, TriangleAlert, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { Badge, ErrorNote, LoaderInline, SuccessNote, WarnNote } from "@/components/ui";
 import { addedButNotStarted, packDidNotStart } from "@/lib/packStartWords";
 import { appName, listWords } from "@/lib/importDiscovery";
@@ -1255,6 +1256,7 @@ function HttpDoor({ onAdded }: { onAdded: () => void }) {
 /** The Tools page's add area: its pack rows are on this page (`rowsHere`). */
 export function AddPack({ onAdded }: { onAdded: () => void }) {
   const [door, setDoor] = useState<Door>("sources");
+  const doorIds = DOORS.map((d) => d.id);
   return (
     <div data-testid="add-pack">
       <div role="tablist" aria-label="Ways to add a tool" className="mb-3 flex flex-wrap gap-1">
@@ -1263,9 +1265,13 @@ export function AddPack({ onAdded }: { onAdded: () => void }) {
             key={d.id}
             type="button"
             role="tab"
+            id={`add-pack-tab-${d.id}`}
             aria-selected={door === d.id}
+            aria-controls={`add-pack-panel-${d.id}`}
+            tabIndex={door === d.id ? 0 : -1}
             data-testid={`add-pack-door-${d.id}`}
             onClick={() => setDoor(d.id)}
+            onKeyDown={(e) => onTabListKeyDown(e, doorIds, door, setDoor)}
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[12px] font-medium transition-colors ${
               door === d.id
                 ? "border-accent/40 bg-accent/[0.12] text-accent-soft"
@@ -1277,9 +1283,15 @@ export function AddPack({ onAdded }: { onAdded: () => void }) {
           </button>
         ))}
       </div>
-      {door === "sources" && <SourcesDoor onAdded={onAdded} rowsHere />}
-      {door === "paste" && <PasteDoor onAdded={onAdded} rowsHere />}
-      {door === "http" && <HttpDoor onAdded={onAdded} />}
+      <div
+        id={`add-pack-panel-${door}`}
+        role="tabpanel"
+        aria-labelledby={`add-pack-tab-${door}`}
+      >
+        {door === "sources" && <SourcesDoor onAdded={onAdded} rowsHere />}
+        {door === "paste" && <PasteDoor onAdded={onAdded} rowsHere />}
+        {door === "http" && <HttpDoor onAdded={onAdded} />}
+      </div>
     </div>
   );
 }

@@ -30,6 +30,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Bell, Monitor, Smartphone } from "lucide-react";
 import { get, put } from "@/lib/api";
+import { useRecordChanged } from "@/lib/recordChanged";
 import { Card, ErrorNote } from "@/components/ui";
 
 export interface BellSwitch {
@@ -240,7 +241,7 @@ const CARDS: readonly { where: BellSwitch["where"]; title: string; icon: ReactNo
   { where: "pc", title: PC_CARD_TITLE, icon: <Monitor size={15} />, testId: "pc-notices" },
 ];
 
-export function BellNotices() {
+export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
   // null = not read yet, or unreadable: a switch whose state is unknown is
   // not drawn (it could show the wrong side).
   const [values, setValues] = useState<Record<string, unknown> | null>(null);
@@ -295,7 +296,11 @@ export function BellNotices() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
+
+  useRecordChanged("setting", () => {
+    void load();
+  });
 
   async function press(sw: BellSwitch, on: boolean) {
     setBusy(sw.key);

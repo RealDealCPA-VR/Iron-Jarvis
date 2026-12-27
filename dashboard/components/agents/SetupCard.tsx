@@ -1233,9 +1233,10 @@ function DynamicRow({
               onClick={resume}
               disabled={pauseBusy}
               title={`Resume "${agent.name}"`}
+              aria-label={`Resume "${agent.name}"`}
               className="grid h-6 w-6 place-items-center rounded-md text-tone-warn transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-50"
             >
-              <Play size={12} />
+              <Play size={12} aria-hidden />
             </button>
           ) : (
             <button
@@ -1248,9 +1249,10 @@ function DynamicRow({
               disabled={pauseBusy}
               aria-expanded={pausing}
               title={`Give "${agent.name}" a day off`}
+              aria-label={`Give "${agent.name}" a day off`}
               className="grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-50"
             >
-              <Pause size={12} />
+              <Pause size={12} aria-hidden />
             </button>
           )}
           {!editing && (
@@ -1258,9 +1260,10 @@ function DynamicRow({
               type="button"
               onClick={startEdit}
               title={`Edit the persona of "${agent.name}"`}
+              aria-label={`Edit the persona of "${agent.name}"`}
               className="grid h-6 w-6 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-accent-soft"
             >
-              <Pencil size={12} />
+              <Pencil size={12} aria-hidden />
             </button>
           )}
           <ConfirmButton variant="calm" onConfirm={remove} label="Delete" title={`Delete agent "${agent.name}"`} />

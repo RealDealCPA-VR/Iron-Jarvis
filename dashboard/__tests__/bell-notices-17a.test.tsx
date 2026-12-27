@@ -119,7 +119,7 @@ describe("the night review's bell switch (17-a)", () => {
       expect(home).toMatch(new RegExp(`\\b${sw.key}: "connections-notifications"`));
     }
     expect(home).toContain('id: "connections-notifications"');
-    expect(readSrc("components/settings/pages/NotificationsPage.tsx")).toContain("<BellNotices />");
+    expect(readSrc("components/settings/pages/NotificationsPage.tsx")).toMatch(/<BellNotices\b/);
   });
 });
 

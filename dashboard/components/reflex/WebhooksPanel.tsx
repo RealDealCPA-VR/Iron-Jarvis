@@ -133,6 +133,7 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
         error?: string;
         handler_active?: boolean;
         has_secret?: boolean;
+        secret_missing?: boolean;
       }>(`/webhooks/${encodeURIComponent(w.slug)}/test`, {});
       const dir = (res?.direction || w.direction || "").toLowerCase();
       if (dir === "outbound") {
@@ -148,14 +149,23 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
         reload();
       } else {
         const ready = res?.handler_active !== false;
-        const text = !ready
-          ? "Listener inactive."
-          : res?.has_secret
-            ? "Ready (signing secret set)."
-            : "Ready (no signing secret — add one when app sign-in or remote access is on).";
+        const secretMissing = Boolean(res?.secret_missing);
+        const failed = res?.ok === false || secretMissing;
+        const text = failed
+          ? res?.error?.trim() ||
+            (secretMissing
+              ? "Stored signing secret was not found in Vault."
+              : !ready
+                ? "Listener inactive."
+                : "Webhook check failed.")
+          : !ready
+            ? "Listener inactive."
+            : res?.has_secret
+              ? "Ready (signing secret set)."
+              : "Ready (no signing secret; add one when app sign-in or remote access is on).";
         setTestFeedback((prev) => ({
           ...prev,
-          [w.slug]: { ok: Boolean(res?.ok) && ready, text },
+          [w.slug]: { ok: Boolean(res?.ok) && ready && !secretMissing, text },
         }));
       }
     } catch (err) {
@@ -356,8 +366,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                     ) : (
                       <>
                         When set, Iron Jarvis signs outgoing deliveries with{" "}
-                        <code className="code-inline text-[10px]">X-IronJarvis-Signature</code> and{" "}
-                        <code className="code-inline text-[10px]">X-IronJarvis-Timestamp</code>.
+                        <code className="code-inline text-[10px]">X-IronJarvis-Signature</code>{" "}
+                        (HMAC-SHA256 of the canonical JSON body).
                       </>
                     )}
                   </div>

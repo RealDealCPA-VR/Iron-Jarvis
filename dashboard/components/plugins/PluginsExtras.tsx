@@ -40,6 +40,7 @@ import { ApiError } from "@/lib/api";
 import { apiBase } from "@/lib/phoneDoor";
 import { ConfirmButton } from "@/components/ui";
 import { FilePickerModal } from "@/components/FilePickerModal";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import {
   EXTERNAL_TOKEN_SCOPES,
   createCustomToolStarter,
@@ -88,6 +89,7 @@ const SNIPPET_TABS: readonly { id: SnippetClient; label: string }[] = [
   { id: "codex", label: "Codex" },
   { id: "curl", label: "curl" },
 ];
+const SNIPPET_TAB_IDS: readonly SnippetClient[] = SNIPPET_TABS.map((t) => t.id);
 
 export interface ClientSnippetMeta {
   bridgePath?: string;
@@ -121,7 +123,7 @@ export function buildClientSnippet(
             command,
             args,
             env: {
-              IRONJARVIS_MCP_TOKEN: "${IRONJARVIS_LOCAL_KEY}",
+              IRONJARVIS_MCP_TOKEN: "PASTE_YOUR_KEY_HERE",
             },
           },
         },
@@ -672,6 +674,91 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     () => buildClientSnippet(snippetTab, resolvedServerUrl, bridgeMeta),
     [snippetTab, resolvedServerUrl, bridgeMeta],
   );
+  const renderSnippetsBlock = () => (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+        <span className="font-medium text-zinc-200">Address:</span>
+        <code data-testid="plugins-key-endpoint-url" className="code-inline break-all text-[11px]">
+          {resolvedServerUrl}
+        </code>
+      </div>
+      <div
+        role="tablist"
+        aria-label="Client setup snippets"
+        data-testid="plugins-key-snippet-tabs"
+        className="flex flex-wrap items-center gap-1"
+      >
+        {SNIPPET_TABS.map((t) => {
+          const active = snippetTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              id={`plugins-key-snippet-tab-${t.id}`}
+              aria-selected={active}
+              aria-controls={`plugins-key-snippet-panel-${t.id}`}
+              tabIndex={active ? 0 : -1}
+              data-testid={`plugins-key-snippet-tab-${t.id}`}
+              onClick={() => {
+                setSnippetTab(t.id);
+                setCopiedSnippet(false);
+              }}
+              onKeyDown={(e) =>
+                onTabListKeyDown(e, SNIPPET_TAB_IDS, snippetTab, (next) => {
+                  setSnippetTab(next);
+                  setCopiedSnippet(false);
+                })
+              }
+              className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                active
+                  ? "bg-white/15 font-medium text-zinc-100"
+                  : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        id={`plugins-key-snippet-panel-${snippetTab}`}
+        role="tabpanel"
+        aria-labelledby={`plugins-key-snippet-tab-${snippetTab}`}
+        data-testid="plugins-key-snippet-panel"
+        className="space-y-1.5"
+      >
+        {snippetTab === "claude" && (
+          <p data-testid="plugins-key-claude-note" className="text-[11px] text-zinc-400">
+            Claude Desktop does not expand environment variables here. Paste the literal key value in place of{" "}
+            <code className="code-inline text-[10px]">PASTE_YOUR_KEY_HERE</code>.
+          </p>
+        )}
+        <div className="relative">
+          <pre
+            data-testid="plugins-key-snippet-code"
+            className="overflow-x-auto rounded-lg border border-white/10 bg-ink-950/70 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200"
+          >
+            {activeSnippet}
+          </pre>
+          <button
+            type="button"
+            data-testid="plugins-key-snippet-copy"
+            onClick={async () => {
+              if (await copyText(activeSnippet)) {
+                setCopiedSnippet(true);
+                window.setTimeout(() => setCopiedSnippet(false), 2000);
+              }
+            }}
+            className="btn-ghost btn-sm mt-1.5 inline-flex items-center gap-1"
+          >
+            {copiedSnippet ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
+            {copiedSnippet ? "Copied snippet" : "Copy snippet"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
   const scaffoldUnits = useMemo(() => detectedUnitsOf(scaffoldResult), [scaffoldResult]);
   const scaffoldWarnings = Array.isArray(scaffoldResult?.warnings) ? scaffoldResult.warnings : [];
 
@@ -1149,64 +1236,22 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                   </button>
                 </div>
 
-                <div className="space-y-2 border-t border-tone-success/20 pt-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
-                    <span className="font-medium text-zinc-200">Address:</span>
-                    <code data-testid="plugins-key-endpoint-url" className="code-inline break-all text-[11px]">
-                      {resolvedServerUrl}
-                    </code>
-                  </div>
-                  <div
-                    role="tablist"
-                    aria-label="Client setup snippets"
-                    data-testid="plugins-key-snippet-tabs"
-                    className="flex flex-wrap items-center gap-1"
-                  >
-                    {SNIPPET_TABS.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={snippetTab === t.id}
-                        data-testid={`plugins-key-snippet-tab-${t.id}`}
-                        onClick={() => {
-                          setSnippetTab(t.id);
-                          setCopiedSnippet(false);
-                        }}
-                        className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
-                          snippetTab === t.id
-                            ? "bg-white/15 font-medium text-zinc-100"
-                            : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="relative">
-                    <pre
-                      data-testid="plugins-key-snippet-code"
-                      className="overflow-x-auto rounded-lg border border-white/10 bg-ink-950/70 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-200"
-                    >
-                      {activeSnippet}
-                    </pre>
-                    <button
-                      type="button"
-                      data-testid="plugins-key-snippet-copy"
-                      onClick={async () => {
-                        if (await copyText(activeSnippet)) {
-                          setCopiedSnippet(true);
-                          window.setTimeout(() => setCopiedSnippet(false), 2000);
-                        }
-                      }}
-                      className="btn-ghost btn-sm mt-1.5 inline-flex items-center gap-1"
-                    >
-                      {copiedSnippet ? <Check size={11} aria-hidden /> : <Copy size={11} aria-hidden />}
-                      {copiedSnippet ? "Copied snippet" : "Copy snippet"}
-                    </button>
-                  </div>
+                <div className="border-t border-tone-success/20 pt-2">
+                  {renderSnippetsBlock()}
                 </div>
               </div>
+            )}
+
+            {!mintedSecret && tokens.length > 0 && (
+              <details
+                data-testid="plugins-key-snippets-disclosure"
+                className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
+              >
+                <summary className="cursor-pointer select-none text-[11px] font-medium text-zinc-400 transition-colors hover:text-zinc-200">
+                  Address and client setup snippets
+                </summary>
+                <div className="mt-2.5">{renderSnippetsBlock()}</div>
+              </details>
             )}
 
             {tokens.length > 0 ? (

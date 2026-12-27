@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, BadgeCheck, ExternalLink, FolderOpen, Info, ShieldCheck, X } from "lucide-react";
 import { BrandBadge } from "@/components/BrandGlyph";
+import { Modal } from "@/components/Modal";
 import { ChoiceField, type FieldOption } from "@/components/connections/AppSignIn";
 import { OAuthAppForm } from "@/components/connections/OAuthAppForm";
 import { ApiError, post } from "@/lib/api";
@@ -246,16 +247,6 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
 
-  useEffect(() => {
-    function onKeyDown(ev: KeyboardEvent) {
-      if (ev.key === "Escape" && !submitting) {
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [submitting, onClose]);
-
   async function connectSyncedFolder(folder: { label: string; path: string }) {
     if (submitting) return;
     setSubmitting(true);
@@ -365,17 +356,15 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   const showOauthNeeds = item.connect_via === "oauth" && !!needsApp;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="popular-connect-title"
-      data-testid="popular-connect-dialog"
-      onClick={(ev) => {
-        if (ev.target === ev.currentTarget && !submitting) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+    <Modal
+      label={item.name}
+      onClose={onClose}
+      busy={submitting}
+      testId="popular-connect-dialog"
+      className="w-full max-w-md"
+      z={50}
     >
-      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl border border-white/[0.12] bg-zinc-950/95 p-5 shadow-2xl space-y-4">
+      <div className="overflow-y-auto p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <BrandBadge id={item.id} name={item.name} />
@@ -564,6 +553,6 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           </div>
         </form>
       </div>
-    </div>
+    </Modal>
   );
 }

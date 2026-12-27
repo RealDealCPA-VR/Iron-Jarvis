@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, BadgeCheck, Check, Plus } from "lucide-react";
 import { BrandBadge } from "@/components/BrandGlyph";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import {
   ConnectorSetupModal,
   type ConnectorSetupField,
@@ -31,6 +32,7 @@ interface PopularPluginsProps {
 }
 
 type TabKey = "popular" | "practice";
+const POPULAR_TABS: readonly TabKey[] = ["popular", "practice"];
 
 export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCatalog }: PopularPluginsProps) {
   const [tab, setTab] = useState<TabKey>("popular");
@@ -77,8 +79,12 @@ export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCata
               <button
                 type="button"
                 role="tab"
+                id="popular-tab-popular"
                 aria-selected={tab === "popular"}
+                aria-controls="popular-panel-popular"
+                tabIndex={tab === "popular" ? 0 : -1}
                 onClick={() => setTab("popular")}
+                onKeyDown={(e) => onTabListKeyDown(e, POPULAR_TABS, tab, setTab)}
                 data-testid="popular-tab-popular"
                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                   tab === "popular"
@@ -91,8 +97,12 @@ export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCata
               <button
                 type="button"
                 role="tab"
+                id="popular-tab-practice"
                 aria-selected={tab === "practice"}
+                aria-controls="popular-panel-practice"
+                tabIndex={tab === "practice" ? 0 : -1}
                 onClick={() => setTab("practice")}
+                onKeyDown={(e) => onTabListKeyDown(e, POPULAR_TABS, tab, setTab)}
                 data-testid="popular-tab-practice"
                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                   tab === "practice"
@@ -123,6 +133,9 @@ export function PopularPlugins({ items, onConnected, openCatalogId, onOpenedCata
       )}
 
       <div
+        id={practiceCount > 0 && popularCount > 0 ? `popular-panel-${tab}` : undefined}
+        role={practiceCount > 0 && popularCount > 0 ? "tabpanel" : undefined}
+        aria-labelledby={practiceCount > 0 && popularCount > 0 ? `popular-tab-${tab}` : undefined}
         className="grid grid-cols-1 md:grid-cols-2 gap-x-8"
         data-testid="popular-plugins-grid"
       >

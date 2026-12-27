@@ -661,7 +661,7 @@ describe("C2-29 & C2-34 & C2-52 (P1/P2): Custom Script Test args, Local Tool Key
     const entry = parsed.mcpServers["iron-jarvis"];
     expect(entry.command).toBe("C:\\Users\\Test\\.ironjarvis\\bridge\\ironjarvis-bridge.exe");
     expect(entry.args).toEqual(["http://127.0.0.1:8787/mcp"]);
-    expect(entry.env).toEqual({ IRONJARVIS_MCP_TOKEN: "${IRONJARVIS_LOCAL_KEY}" });
+    expect(entry.env).toEqual({ IRONJARVIS_MCP_TOKEN: "PASTE_YOUR_KEY_HERE" });
     expect(entry).not.toHaveProperty("url");
     expect(entry).not.toHaveProperty("headers");
 

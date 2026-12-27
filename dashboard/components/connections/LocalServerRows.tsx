@@ -165,14 +165,18 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
 }
 
 /** The rows, for the Accounts card's list (each one its own divided row). */
-export function LocalServerRows() {
+export function LocalServerRows({ onChanged }: { onChanged?: () => void } = {}) {
   const { data, reload } = usePolledApi<unknown>("/connections/local-servers", LOCAL_SERVERS_POLL_MS);
   const rows = decodeLocalServers(data).filter((r) => r.running);
   if (rows.length === 0) return null;
+  const handleChanged = () => {
+    reload();
+    onChanged?.();
+  };
   return (
     <>
       {rows.map((r) => (
-        <LocalServerRowView key={r.key} row={r} onChanged={reload} />
+        <LocalServerRowView key={r.key} row={r} onChanged={handleChanged} />
       ))}
     </>
   );

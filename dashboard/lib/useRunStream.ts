@@ -194,7 +194,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       closeSource();
       let es: EventSource;
       try {
-        es = new EventSource(apiClient.sseUrl(`/sessions/${sessionId}/stream`));
+        es = new EventSource(apiClient.sseUrl(`/sessions/${encodeURIComponent(sessionId)}/stream`));
       } catch {
         if (runSeqRef.current === seq) setActive(false);
         return;

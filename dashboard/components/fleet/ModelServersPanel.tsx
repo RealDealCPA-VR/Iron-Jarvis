@@ -791,6 +791,7 @@ export interface ModelServersPanelConnectionsProps {
   refreshDaemon: () => void;
   onFeedback: (fb: ModelServerSaveFeedback) => void;
   renderReportLine?: (ep: EndpointRow) => ReactNode;
+  refreshKey?: number;
 }
 
 export interface ModelServersPanelFleetProps {
@@ -893,7 +894,7 @@ function FleetAddPanel({
           </summary>
           {detectOpen && (
             <div className="mt-2.5">
-              <LocalServerRows />
+              <LocalServerRows onChanged={onChanged} />
             </div>
           )}
         </details>
@@ -912,6 +913,7 @@ function ConnectionsServersPanel({
   refreshDaemon,
   onFeedback,
   renderReportLine,
+  refreshKey,
 }: ModelServersPanelConnectionsProps) {
   const [endpoints, setEndpoints] = useState<EndpointRow[]>([]);
   const [epBusy, setEpBusy] = useState<string | null>(null);
@@ -985,7 +987,7 @@ function ConnectionsServersPanel({
 
   useEffect(() => {
     void reloadEndpoints();
-  }, []);
+  }, [refreshKey]);
 
   const defaultEp =
     endpoints.find((ep) => defaultProvider === (ep.seeded ? ep.id : `fleet-${ep.id}`)) ?? null;
