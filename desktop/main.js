@@ -175,28 +175,45 @@ function lanAccessOn(tomlText) {
   return false;
 }
 
-//: This PC's PRIVATE network IPv4 addresses (the shape of
-//: os.networkInterfaces()): 10/8, 172.16/12, 192.168/16 and 100.64/10 (a
-//: Tailscale-style private network — providers/egress counts it as this
-//: network too). Loopback, link-local and public addresses never qualify:
-//: the setting says "my network", not the internet.
+//: This PC's PRIVATE network addresses (the shape of os.networkInterfaces()):
+//: RFC1918 IPv4 (10/8, 172.16/12, 192.168/16), Tailscale IPv4 CGNAT (100.64/10),
+//: and Tailscale IPv6 ULA (fd7a:115c:a1e0::/48). Loopback, link-local and public
+//: addresses never qualify: the setting says "my network", not the internet.
 function lanAddresses(ifaces) {
-  const out = [];
+  const v4 = [];
+  const v6 = [];
+  let isIPv6Fn = null;
+  try {
+    isIPv6Fn = require("net").isIPv6;
+  } catch {
+    isIPv6Fn = null;
+  }
   for (const list of Object.values(ifaces || {})) {
     for (const a of Array.isArray(list) ? list : []) {
-      if (!a || a.internal || !(a.family === "IPv4" || a.family === 4)) continue;
-      const ip = String(a.address || "");
-      const p = ip.split(".").map((n) => (/^\d{1,3}$/.test(n) ? Number(n) : -1));
-      if (p.length !== 4 || p.some((n) => n < 0 || n > 255)) continue;
-      const priv =
-        p[0] === 10 ||
-        (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
-        (p[0] === 192 && p[1] === 168) ||
-        (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
-      if (priv && !out.includes(ip)) out.push(ip);
+      if (!a || a.internal) continue;
+      if (a.family === "IPv4" || a.family === 4) {
+        const ip = String(a.address || "");
+        const p = ip.split(".").map((n) => (/^\d{1,3}$/.test(n) ? Number(n) : -1));
+        if (p.length !== 4 || p.some((n) => n < 0 || n > 255)) continue;
+        const priv =
+          p[0] === 10 ||
+          (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+          (p[0] === 192 && p[1] === 168) ||
+          (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+        if (priv && !v4.includes(ip)) v4.push(ip);
+      } else if (a.family === "IPv6" || a.family === 6) {
+        // C2-48: include Tailscale IPv6 ULA (fd7a:115c:a1e0::/48), stripping zone.
+        const ip = String(a.address || "").split("%")[0].trim().replace(/^\[|\]$/g, "").toLowerCase();
+        if (!/^fd7a:115c:a1e0:/i.test(ip)) continue;
+        const validV6 =
+          typeof isIPv6Fn === "function"
+            ? isIPv6Fn(ip)
+            : /^fd7a:115c:a1e0(?::[0-9a-f]{0,4}){1,5}$/i.test(ip);
+        if (validV6 && !v6.includes(ip)) v6.push(ip);
+      }
     }
   }
-  return out;
+  return v4.concat(v6);
 }
 
 //: Where the daemon listens and what it is told, from the setting and this
@@ -204,16 +221,20 @@ function lanAddresses(ifaces) {
 //: added to it, never replaces it). Pure: the node pins drive it directly.
 //: IRONJARVIS_LAN_ACCESS=1 tells the daemon the network is open on purpose,
 //: so its token-free reads (/health, the API docs) want the install token
-//: from another computer too (daemon/auth.LAN_ACCESS_ENV).
+//: from another computer too (daemon/auth.LAN_ACCESS_ENV) and the dynamic
+//: private/Tailscale allowlist stays active even if Wi-Fi/Tailscale connects
+//: after boot (C2-48; HostOriginGuardMiddleware fails closed until then).
 function daemonNetwork(on, addresses, ambientAllow) {
   const ips = (Array.isArray(addresses) ? addresses : []).filter((a) => typeof a === "string" && a);
-  if (!on || ips.length === 0) return { host: "127.0.0.1", env: {}, lan: [] };
+  if (!on) return { host: "127.0.0.1", env: {}, lan: [] };
   const allow = [];
   const ambient = String(ambientAllow || "").split(",").map((s) => s.trim()).filter(Boolean);
   for (const name of ambient.concat(ips)) if (!allow.includes(name)) allow.push(name);
+  const env = { IRONJARVIS_LAN_ACCESS: "1" };
+  if (allow.length > 0) env.IRONJARVIS_HOST_ALLOWLIST = allow.join(",");
   return {
     host: "0.0.0.0",
-    env: { IRONJARVIS_HOST_ALLOWLIST: allow.join(","), IRONJARVIS_LAN_ACCESS: "1" },
+    env,
     lan: ips,
   };
 }
@@ -247,7 +268,7 @@ function readDaemonNetwork(homeDir, ifaces) {
       "warn",
       ips.length
         ? `[network] ${LAN_ACCESS_KEY} is on — other computers on this network can reach ${ips.join(", ")} (token required)`
-        : `[network] ${LAN_ACCESS_KEY} is on but this PC has no private network address — listening on 127.0.0.1 only`
+        : `[network] ${LAN_ACCESS_KEY} is on with no private network address yet — listening on 0.0.0.0 with dynamic allowlist enabled (token required)`
     );
   }
   return net;
@@ -1827,8 +1848,12 @@ function startService(label, spawnFn) {
     }
   }
   const child = spawnFn();
-  if (label === "daemon") daemonProc = child;
-  else if (label === "dashboard") {
+  if (label === "daemon") {
+    daemonProc = child;
+    if (process.platform === "linux" && child && child.pid && typeof writeLinuxDaemonPid === "function") {
+      writeLinuxDaemonPid(child.pid);
+    }
+  } else if (label === "dashboard") {
     dashboardProc = child;
     armDashboardReload(); // a window on the error page gets this spawn's answer (audit D1)
   }
@@ -2420,8 +2445,34 @@ function shutdown(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
   const why = typeof reason === "string" ? reason : "quit"; // process.on("exit") passes the code
+  // C2-27: on Linux, detached children (both daemon and dashboard) rely on an
+  // .unref()'d SIGKILL timer that never fires if app.quit()/exit terminates
+  // immediately. Track live PIDs so we wait synchronously (treating zombies as
+  // exited) and escalate any survivor to SIGKILL before returning.
+  const linuxPids = [];
+  if (process.platform === "linux") {
+    for (const proc of [daemonProc, dashboardProc]) {
+      if (
+        proc &&
+        proc.exitCode === null &&
+        proc.signalCode === null &&
+        Number.isInteger(proc.pid) &&
+        proc.pid > 0 &&
+        proc.pid !== process.pid &&
+        !linuxPids.includes(proc.pid)
+      ) {
+        linuxPids.push(proc.pid);
+      }
+    }
+  }
   killChild(daemonProc, "daemon", why);
   killChild(dashboardProc, "dashboard", why);
+  if (process.platform === "linux" && linuxPids.length > 0 && typeof waitAndKillLinuxPidsSync === "function") {
+    waitAndKillLinuxPidsSync(linuxPids);
+  }
+  if (process.platform === "linux" && typeof clearLinuxDaemonPid === "function") {
+    clearLinuxDaemonPid();
+  }
 }
 
 // Ask the daemon to exit cleanly (POST /shutdown -> uvicorn SIGTERM -> lifespan
@@ -3130,10 +3181,76 @@ function sweepOrphanDaemons(opts = {}) {
   }
 }
 
-// P1-9: Linux /proc-verified own-folder orphan daemon listing and sweep.
-// Only signals PIDs whose /proc/<pid>/exe resolves inside THIS app's own daemon
-// folder (stripping Linux's " (deleted)" suffix after in-place upgrades) and
-// never touches other checkouts, other users' processes, or our own PID.
+// P1-9 / C2-27: Linux /proc-verified own-folder + AppImage-safe orphan daemon
+// listing and sweep. Reads /proc/<pid>/exe (stripping Linux's " (deleted)"
+// suffix after in-place upgrades) and best-effort /proc/<pid>/cmdline so
+// AppImage orphans across randomized /tmp/.mount_Iron-JXXXXXX/ paths are
+// matched reliably by `--root <dataDir>` or a persisted daemon PID record.
+function linuxDaemonRootDir() {
+  if (typeof IS_PACKAGED !== "undefined" && IS_PACKAGED) {
+    return typeof userDataDir === "string" && userDataDir ? userDataDir : "";
+  }
+  return typeof REPO_ROOT === "string" && REPO_ROOT ? REPO_ROOT : "";
+}
+
+function linuxDaemonPidPath() {
+  return typeof userDataDir === "string" && userDataDir
+    ? path.join(userDataDir, "daemon-pid.json")
+    : "";
+}
+
+function writeLinuxDaemonPid(pid) {
+  try {
+    const file = linuxDaemonPidPath();
+    if (!file || !Number.isInteger(pid) || pid <= 0) return;
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ pid, root: linuxDaemonRootDir(), startedAt: new Date().toISOString() }),
+      "utf8"
+    );
+  } catch {
+    /* best effort */
+  }
+}
+
+function readLinuxDaemonPid() {
+  try {
+    const file = linuxDaemonPidPath();
+    if (!file) return null;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const pid = Number(raw && raw.pid);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    return { pid, root: typeof raw.root === "string" ? raw.root : "" };
+  } catch {
+    return null;
+  }
+}
+
+function clearLinuxDaemonPid() {
+  try {
+    const file = linuxDaemonPidPath();
+    if (file) fs.unlinkSync(file);
+  } catch {
+    /* already absent */
+  }
+}
+
+// C2-27: parse /proc/<pid>/stat safely (comm may contain spaces/parens, so
+// locate the LAST ')') and treat state 'Z' (zombie) or 'X' (dead) as exited so
+// blocking the event loop while libuv hasn't reaped SIGCHLD never spins 1000ms.
+function isLinuxZombiePid(pid, procDir = "/proc") {
+  try {
+    if (typeof fs.readFileSync !== "function") return false;
+    const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
+    const closeIdx = statText.lastIndexOf(")");
+    if (closeIdx === -1) return false;
+    const state = statText.slice(closeIdx + 1).trim().charAt(0);
+    return state === "Z" || state === "X";
+  } catch {
+    return false;
+  }
+}
+
 function listLinuxDaemonProcesses(procDir = "/proc") {
   try {
     const entries = fs.readdirSync(procDir);
@@ -3145,7 +3262,18 @@ function listLinuxDaemonProcesses(procDir = "/proc") {
       try {
         const rawExe = fs.readlinkSync(path.join(procDir, entry, "exe"));
         const exe = String(rawExe || "").replace(/ \(deleted\)$/, "");
-        if (exe) rows.push({ ProcessId: pid, ExecutablePath: exe });
+        if (!exe) continue;
+        const row = { ProcessId: pid, ExecutablePath: exe };
+        if (typeof fs.readFileSync === "function") {
+          try {
+            const rawCmd = fs.readFileSync(path.join(procDir, entry, "cmdline"), "utf8");
+            const args = String(rawCmd || "").split("\0").filter(Boolean);
+            if (args.length) row.Cmdline = args;
+          } catch {
+            /* cmdline optional */
+          }
+        }
+        rows.push(row);
       } catch {
         /* EACCES (another user) or ENOENT (process exited) — skip */
       }
@@ -3156,9 +3284,12 @@ function listLinuxDaemonProcesses(procDir = "/proc") {
   }
 }
 
-function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid) {
+function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid, opts = {}) {
   const norm = (p) => path.posix.normalize(String(p).replace(/\\/g, "/")).replace(/\/+$/, "");
   const dirs = (ownDirs || []).filter(Boolean).map((d) => norm(d) + "/");
+  const dataDir = opts && typeof opts.dataDir === "string" && opts.dataDir ? norm(opts.dataDir) : "";
+  const recordedPid =
+    opts && Number.isInteger(opts.recordedPid) && opts.recordedPid > 0 ? opts.recordedPid : 0;
   const out = [];
   for (const r of rows || []) {
     const pid = Number(r && r.ProcessId);
@@ -3167,7 +3298,23 @@ function pickLinuxOwnDaemonPids(rows, ownDirs, spareHostPid, selfPid) {
     if (Number.isInteger(selfPid) && pid === selfPid) continue;
     if (Number.isInteger(spareHostPid) && spareHostPid > 0 && pid === spareHostPid) continue;
     const e = norm(exe);
-    if (dirs.some((d) => e.startsWith(d))) out.push(pid);
+    let match = dirs.some((d) => e.startsWith(d));
+    const cmd = Array.isArray(r && r.Cmdline) ? r.Cmdline : [];
+    const exeLooksOurs = /(?:ironjarvis|python)/i.test(path.posix.basename(e));
+    if (!match && dataDir && exeLooksOurs && cmd.includes("serve")) {
+      for (let i = 0; i < cmd.length - 1; i++) {
+        if (cmd[i] === "--root" && norm(cmd[i + 1]) === dataDir) {
+          match = true;
+          break;
+        }
+      }
+    }
+    if (!match && recordedPid && pid === recordedPid) {
+      if (exeLooksOurs || (cmd.includes("serve") && cmd.includes("--root"))) {
+        match = true;
+      }
+    }
+    if (match && !out.includes(pid)) out.push(pid);
   }
   return out;
 }
@@ -3192,15 +3339,100 @@ function _sleepSyncMs(ms) {
   }
 }
 
+function waitAndKillLinuxPidsSync(pids, procDir = "/proc") {
+  const waitMs = typeof LINUX_SWEEP_WAIT_MS === "number" ? LINUX_SWEEP_WAIT_MS : 1000;
+  const pollMs = typeof LINUX_SWEEP_POLL_MS === "number" ? LINUX_SWEEP_POLL_MS : 50;
+  const isZombie = (pid) => {
+    if (typeof isLinuxZombiePid === "function") return isLinuxZombiePid(pid, procDir);
+    try {
+      if (typeof fs.readFileSync !== "function") return false;
+      const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
+      const closeIdx = statText.lastIndexOf(")");
+      if (closeIdx === -1) return false;
+      const st = statText.slice(closeIdx + 1).trim().charAt(0);
+      return st === "Z" || st === "X";
+    } catch {
+      return false;
+    }
+  };
+  const deadline = Date.now() + waitMs;
+  let alive = Array.isArray(pids) ? pids.slice() : [];
+  while (alive.length > 0) {
+    const nextAlive = [];
+    for (const pid of alive) {
+      if (isZombie(pid)) continue;
+      try {
+        process.kill(pid, 0);
+        if (!isZombie(pid)) nextAlive.push(pid);
+      } catch (err) {
+        if (err && err.code === "EPERM") nextAlive.push(pid);
+      }
+    }
+    alive = nextAlive;
+    if (!alive.length || Date.now() >= deadline) break;
+    _sleepSyncMs(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+  }
+  for (const pid of alive) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already exited */
+      }
+    }
+  }
+}
+
 function sweepLinuxOrphanDaemons(opts = {}) {
+  const procDir = (opts && typeof opts.procDir === "string" && opts.procDir) || "/proc";
   const spare = opts.spareCodeHost ? (codeHostRecord(codeHostHome()) || {}).pid : 0;
-  const rows = listLinuxDaemonProcesses();
+  const rows = listLinuxDaemonProcesses(procDir);
+  const rec = typeof readLinuxDaemonPid === "function" ? readLinuxDaemonPid() : null;
+  const dataDir =
+    (opts && typeof opts.dataDir === "string" && opts.dataDir) ||
+    (typeof linuxDaemonRootDir === "function" ? linuxDaemonRootDir() : "") ||
+    (rec && rec.root) ||
+    "";
+  const recordedPid =
+    opts && Number.isInteger(opts.recordedPid) && opts.recordedPid > 0
+      ? opts.recordedPid
+      : rec && Number.isInteger(rec.pid)
+        ? rec.pid
+        : 0;
   let pids;
   if (rows) {
-    pids = pickLinuxOwnDaemonPids(rows, ownDaemonDirs(), spare, process.pid);
+    pids = pickLinuxOwnDaemonPids(rows, ownDaemonDirs(), spare, process.pid, {
+      dataDir,
+      recordedPid,
+    });
   } else {
     pids = knownDaemonPids().filter((pid) => pid !== spare);
+    if (recordedPid && recordedPid !== spare && recordedPid !== process.pid && !pids.includes(recordedPid)) {
+      pids.push(recordedPid);
+    }
     desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
+  }
+  // C2-27: include detached dashboardProc during quit/update teardown so a
+  // stalled Next.js server cannot outlive Electron holding port 8788.
+  const wantDashboard =
+    !!(opts && opts.includeDashboard) ||
+    (!opts.spareCodeHost &&
+      ((typeof isQuitting !== "undefined" && isQuitting) ||
+        (typeof shuttingDown !== "undefined" && shuttingDown)));
+  if (
+    wantDashboard &&
+    typeof dashboardProc !== "undefined" &&
+    dashboardProc &&
+    dashboardProc.exitCode === null &&
+    dashboardProc.signalCode === null &&
+    Number.isInteger(dashboardProc.pid) &&
+    dashboardProc.pid > 0 &&
+    dashboardProc.pid !== process.pid &&
+    !pids.includes(dashboardProc.pid)
+  ) {
+    pids.push(dashboardProc.pid);
   }
   if (!pids.length) return;
   const remaining = [];
@@ -3220,16 +3452,33 @@ function sweepLinuxOrphanDaemons(opts = {}) {
     if (sent) remaining.push(pid);
   }
   if (!remaining.length) return;
-  // Wait synchronously in bounded slices so SIGKILL actually lands before
-  // app.quit() / handleCorruptInstall exits immediately after sweepOrphanDaemons().
+  if (typeof waitAndKillLinuxPidsSync === "function") {
+    waitAndKillLinuxPidsSync(remaining, procDir);
+    return;
+  }
+  // Isolated-eval fallback (when sweepLinuxOrphanDaemons is lifted alone):
+  // still checks /proc/<pid>/stat Z/X state to avoid the 1000ms zombie spin.
+  const isZombie = (pid) => {
+    try {
+      if (typeof fs.readFileSync !== "function") return false;
+      const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
+      const closeIdx = statText.lastIndexOf(")");
+      if (closeIdx === -1) return false;
+      const st = statText.slice(closeIdx + 1).trim().charAt(0);
+      return st === "Z" || st === "X";
+    } catch {
+      return false;
+    }
+  };
   const deadline = Date.now() + LINUX_SWEEP_WAIT_MS;
   let alive = remaining;
   while (alive.length > 0) {
     const nextAlive = [];
     for (const pid of alive) {
+      if (isZombie(pid)) continue;
       try {
         process.kill(pid, 0);
-        nextAlive.push(pid);
+        if (!isZombie(pid)) nextAlive.push(pid);
       } catch (err) {
         if (err && err.code === "EPERM") nextAlive.push(pid);
       }
@@ -3415,18 +3664,31 @@ function quitCodeHost(stateHome, timeoutMs) {
 // run a half-downloaded installer.
 function findCachedInstaller() {
   try {
-    // P1-9: match cachedInstallerState() — Linux reads XDG_CACHE_HOME / ~/.cache.
-    const base =
-      UPDATE_PLATFORM === "linux"
-        ? process.env.XDG_CACHE_HOME || path.join(require("os").homedir(), ".cache")
-        : process.env.LOCALAPPDATA;
+    // C2-28: Linux pending .deb/.AppImage files are not directly spawnable
+    // (non-executable / lack +x), so Linux corrupt installs route cleanly to
+    // the Releases page instead of throwing async EACCES on spawn.
+    if (UPDATE_PLATFORM === "linux") return null;
+    const base = process.env.LOCALAPPDATA;
     if (!base) return null;
-    const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
+    const pending = path.resolve(base, "iron-jarvis-desktop-updater", "pending");
     const info = JSON.parse(fs.readFileSync(path.join(pending, "update-info.json"), "utf8"));
-    if (!info || !info.fileName) return null;
-    const exe = path.join(pending, info.fileName);
+    if (!info || typeof info.fileName !== "string" || !info.fileName) return null;
+    // C2-28: fail closed when sha512 is missing/empty (never run unverified installers).
+    if (typeof info.sha512 !== "string" || !info.sha512.trim()) return null;
+    // C2-28: reject path separators, traversal segments, and escapes outside pending/.
+    if (
+      info.fileName.includes("/") ||
+      info.fileName.includes("\\") ||
+      info.fileName === "." ||
+      info.fileName === ".." ||
+      path.basename(info.fileName) !== info.fileName
+    ) {
+      return null;
+    }
+    const exe = path.resolve(pending, info.fileName);
+    if (path.dirname(exe) !== pending) return null;
     const digest = crypto.createHash("sha512").update(fs.readFileSync(exe)).digest("base64");
-    if (info.sha512 && digest !== info.sha512) return null;
+    if (digest !== info.sha512) return null;
     return exe;
   } catch {
     return null;
@@ -3465,7 +3727,12 @@ function handleCorruptInstall(result) {
     sweepOrphanDaemons(); // clear any locks BEFORE the installer extracts
     try {
       const child = spawn(cached, [], { detached: true, stdio: "ignore" });
-      child.unref();
+      if (child && typeof child.on === "function") {
+        child.on("error", (err) => {
+          desktopLog("error", "[integrity] repair installer error:", err && err.message);
+        });
+      }
+      if (child && typeof child.unref === "function") child.unref();
     } catch (err) {
       desktopLog("error", "[integrity] could not launch repair installer:", err && err.message);
       shell.openExternal("https://github.com/RealDealCPA-VR/Iron-Jarvis/releases/latest");
@@ -3589,31 +3856,63 @@ function revealMainWindow() {
   loadingWin = null;
 }
 
-function notifyWindowDaemonReady(win) {
+function notifyWindowDaemonReady(win, detail) {
   if (!win || win.isDestroyed()) return;
   try {
-    win.webContents
-      .executeJavaScript("window.dispatchEvent(new Event('ij-service-ready'))")
-      .catch(() => {});
+    const js =
+      detail && typeof detail === "object"
+        ? `window.dispatchEvent(new CustomEvent('ij-service-ready', { detail: ${JSON.stringify(detail)} }))`
+        : "window.dispatchEvent(new Event('ij-service-ready'))";
+    win.webContents.executeJavaScript(js).catch(() => {});
   } catch {
     /* renderer not ready yet — it will poll on mount */
   }
 }
 
-// P0-10: notify every live dashboard window (main window, pop-outs, quick answer).
-function notifyAllWindowsDaemonReady() {
-  notifyWindowDaemonReady(mainWin);
+// P0-10 / C2-24: notify every live dashboard window (main window, pop-outs, quick answer).
+function notifyAllWindowsDaemonReady(detail) {
+  notifyWindowDaemonReady(mainWin, detail);
   if (typeof popouts !== "undefined" && popouts && typeof popouts.values === "function") {
-    for (const win of popouts.values()) notifyWindowDaemonReady(win);
+    for (const win of popouts.values()) notifyWindowDaemonReady(win, detail);
   }
   if (typeof quickAnswerWin !== "undefined" && quickAnswerWin) {
-    notifyWindowDaemonReady(quickAnswerWin);
+    notifyWindowDaemonReady(quickAnswerWin, detail);
   }
 }
 
-// P0-10 / P1-10: best-effort background peer model & phone-secure sync on wake.
-function kickPeerSyncOnResume() {
+// C2-49: delay post-resume peer sync so Wi-Fi/Tailscale finishes re-associating
+// before probing peers, with a 10s socket timeout and one follow-up retry.
+const PEER_SYNC_RESUME_DELAY_MS = 3500;
+const PEER_SYNC_RETRY_DELAY_MS = 6000;
+const PEER_SYNC_TIMEOUT_MS = 10000;
+
+// P0-10 / P1-10 / C2-49: best-effort background peer model & phone-secure sync on wake.
+function kickPeerSyncOnResume(opts = {}) {
   if (shuttingDown || isQuitting) return false;
+  const isRetry = !!(opts && opts.isRetry);
+  const timeoutMs =
+    typeof PEER_SYNC_TIMEOUT_MS === "number" && PEER_SYNC_TIMEOUT_MS > 0
+      ? PEER_SYNC_TIMEOUT_MS
+      : 10000;
+  const retryDelayMs =
+    typeof PEER_SYNC_RETRY_DELAY_MS === "number" && PEER_SYNC_RETRY_DELAY_MS >= 0
+      ? PEER_SYNC_RETRY_DELAY_MS
+      : 6000;
+  let retryArmed = false;
+  const scheduleRetry = () => {
+    if (isRetry || retryArmed || shuttingDown || isQuitting) return;
+    retryArmed = true;
+    if (kickPeerSyncOnResume._retryTimer) {
+      clearTimeout(kickPeerSyncOnResume._retryTimer);
+      kickPeerSyncOnResume._retryTimer = null;
+    }
+    const timer = setTimeout(() => {
+      kickPeerSyncOnResume._retryTimer = null;
+      kickPeerSyncOnResume({ isRetry: true });
+    }, retryDelayMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+    kickPeerSyncOnResume._retryTimer = timer;
+  };
   try {
     const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const req = http.request(
@@ -3624,15 +3923,24 @@ function kickPeerSyncOnResume() {
         method: "POST",
         headers,
       },
-      (res) => res.resume()
+      (res) => {
+        if (res && typeof res.resume === "function") res.resume();
+        if (res && typeof res.statusCode === "number" && res.statusCode >= 400) {
+          scheduleRetry();
+        }
+      }
     );
     req.on("error", () => {
-      /* best effort on resume */
+      scheduleRetry();
     });
-    req.setTimeout(3000, () => req.destroy());
+    req.setTimeout(timeoutMs, () => {
+      scheduleRetry();
+      if (typeof req.destroy === "function") req.destroy();
+    });
     req.end();
     return true;
   } catch {
+    scheduleRetry();
     return false;
   }
 }
@@ -3640,6 +3948,16 @@ function kickPeerSyncOnResume() {
 function handlePowerSuspend() {
   _systemSuspended = true;
   _dwMissed = 0;
+  if (typeof kickPeerSyncOnResume === "function") {
+    if (kickPeerSyncOnResume._resumeTimer) {
+      clearTimeout(kickPeerSyncOnResume._resumeTimer);
+      kickPeerSyncOnResume._resumeTimer = null;
+    }
+    if (kickPeerSyncOnResume._retryTimer) {
+      clearTimeout(kickPeerSyncOnResume._retryTimer);
+      kickPeerSyncOnResume._retryTimer = null;
+    }
+  }
   desktopLog("warn", "[power] system suspended — pausing daemon watchdog");
 }
 
@@ -3647,10 +3965,23 @@ function handlePowerResume() {
   _systemSuspended = false;
   _resumeGraceUntil = Date.now() + RESUME_WATCHDOG_GRACE_MS;
   _dwMissed = 0;
-  desktopLog("warn", "[power] system resumed — 15s watchdog grace, reconnecting events and syncing peers");
+  desktopLog("warn", "[power] system resumed — 15s watchdog grace, reconnecting events and scheduling peer sync");
   reconnectDaemonEvents();
-  notifyAllWindowsDaemonReady();
-  kickPeerSyncOnResume();
+  notifyAllWindowsDaemonReady({ reason: "resume" });
+  const delayMs =
+    typeof PEER_SYNC_RESUME_DELAY_MS === "number" && PEER_SYNC_RESUME_DELAY_MS >= 0
+      ? PEER_SYNC_RESUME_DELAY_MS
+      : 3500;
+  if (kickPeerSyncOnResume._resumeTimer) {
+    clearTimeout(kickPeerSyncOnResume._resumeTimer);
+    kickPeerSyncOnResume._resumeTimer = null;
+  }
+  const timer = setTimeout(() => {
+    kickPeerSyncOnResume._resumeTimer = null;
+    kickPeerSyncOnResume();
+  }, delayMs);
+  if (timer && typeof timer.unref === "function") timer.unref();
+  kickPeerSyncOnResume._resumeTimer = timer;
 }
 
 function prewarmMainWindow() {
@@ -4061,6 +4392,9 @@ function _scheduleDaemonEventsRetry() {
 }
 
 let _daemonEventsForceReconnected = false;
+// C2-24: tear down and reconnect /events if no frame (including keepalive ping)
+// arrives within 65s.
+const DAEMON_EVENTS_STALE_MS = 65000;
 
 function _connectDaemonEvents() {
   if (shuttingDown || isQuitting || !_daemonEventsStarted || _daemonEventsWs) return;
@@ -4078,12 +4412,46 @@ function _connectDaemonEvents() {
     return;
   }
   _daemonEventsWs = ws;
+  const staleMs =
+    typeof DAEMON_EVENTS_STALE_MS === "number" && DAEMON_EVENTS_STALE_MS > 0
+      ? DAEMON_EVENTS_STALE_MS
+      : 65000;
+  const clearStale = () => {
+    if (ws._ijStaleTimer) {
+      clearTimeout(ws._ijStaleTimer);
+      ws._ijStaleTimer = null;
+    }
+  };
+  const armStale = () => {
+    clearStale();
+    if (shuttingDown || isQuitting || !_daemonEventsStarted || ws !== _daemonEventsWs) return;
+    const t = setTimeout(() => {
+      ws._ijStaleTimer = null;
+      if (ws !== _daemonEventsWs) return;
+      _daemonEventsWs = null;
+      _daemonEventsConnected = false;
+      _daemonEventsForceReconnected = true;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+      _scheduleDaemonEventsRetry();
+    }, staleMs);
+    if (t && typeof t.unref === "function") t.unref();
+    ws._ijStaleTimer = t;
+  };
   ws.onopen = () => {
     if (ws !== _daemonEventsWs) return;
     const reconnected = _daemonEventsAttempts > 0 || _daemonEventsForceReconnected;
     _daemonEventsForceReconnected = false;
     _daemonEventsAttempts = 0;
     _daemonEventsConnected = true;
+    armStale();
     if (reconnected) {
       for (const fn of _daemonEventConnectListeners) {
         try {
@@ -4096,6 +4464,8 @@ function _connectDaemonEvents() {
   };
   ws.onmessage = (ev) => {
     if (ws !== _daemonEventsWs) return;
+    // C2-24: reset stale-socket watchdog on EVERY frame (including keepalive pings).
+    armStale();
     let data = null;
     try {
       data = JSON.parse(String(ev && ev.data));
@@ -4115,12 +4485,14 @@ function _connectDaemonEvents() {
     }
   };
   ws.onclose = () => {
+    clearStale();
     if (ws !== _daemonEventsWs) return;
     _daemonEventsWs = null;
     _daemonEventsConnected = false;
     _scheduleDaemonEventsRetry();
   };
   ws.onerror = () => {
+    clearStale();
     try {
       ws.close();
     } catch {
@@ -4147,6 +4519,10 @@ function reconnectDaemonEvents() {
   _daemonEventsWs = null;
   _daemonEventsConnected = false;
   if (ws) {
+    if (ws._ijStaleTimer) {
+      clearTimeout(ws._ijStaleTimer);
+      ws._ijStaleTimer = null;
+    }
     ws.onopen = null;
     ws.onmessage = null;
     ws.onclose = null;
@@ -4169,6 +4545,10 @@ function closeDaemonEvents() {
   if (_daemonEventsRetryTimer) {
     clearTimeout(_daemonEventsRetryTimer);
     _daemonEventsRetryTimer = null;
+  }
+  if (_daemonEventsWs && _daemonEventsWs._ijStaleTimer) {
+    clearTimeout(_daemonEventsWs._ijStaleTimer);
+    _daemonEventsWs._ijStaleTimer = null;
   }
   const ws = _daemonEventsWs;
   _daemonEventsWs = null;
@@ -9961,8 +10341,19 @@ function cachedInstallerState() {
     } catch {
       return "unknown"; // no marker to check against
     }
-    if (!info || !info.fileName) return "unknown";
-    const exe = path.join(pending, info.fileName);
+    if (!info || typeof info.fileName !== "string" || !info.fileName) return "unknown";
+    if (
+      info.fileName.includes("/") ||
+      info.fileName.includes("\\") ||
+      info.fileName === "." ||
+      info.fileName === ".." ||
+      path.basename(info.fileName) !== info.fileName
+    ) {
+      return "corrupt";
+    }
+    const pendingResolved = path.resolve(pending);
+    const exe = path.resolve(pendingResolved, info.fileName);
+    if (path.dirname(exe) !== pendingResolved) return "corrupt";
     if (!fs.existsSync(exe)) return "missing";
     if (!info.sha512) return "unknown";
     const digest = crypto.createHash("sha512").update(fs.readFileSync(exe)).digest("base64");
@@ -9990,8 +10381,19 @@ async function cachedInstallerStateAsync() {
     } catch {
       return "unknown";
     }
-    if (!info || !info.fileName) return "unknown";
-    const exe = path.join(pending, info.fileName);
+    if (!info || typeof info.fileName !== "string" || !info.fileName) return "unknown";
+    if (
+      info.fileName.includes("/") ||
+      info.fileName.includes("\\") ||
+      info.fileName === "." ||
+      info.fileName === ".." ||
+      path.basename(info.fileName) !== info.fileName
+    ) {
+      return "corrupt";
+    }
+    const pendingResolved = path.resolve(pending);
+    const exe = path.resolve(pendingResolved, info.fileName);
+    if (path.dirname(exe) !== pendingResolved) return "corrupt";
     try {
       await fs.promises.access(exe, fs.constants.F_OK);
     } catch {

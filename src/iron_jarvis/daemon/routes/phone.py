@@ -34,6 +34,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.background import BackgroundTask
 
 from ...peers import codes as C
 from ...phone import devices as D
@@ -340,31 +341,73 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=status_code, detail=detail)
 
         fh, leaf_name, suffix, _size_bytes = opened_info
-        safe_inline = (not download) and (suffix in _DELIVERABLE_INLINE_MEDIA)
-        media_type = _DELIVERABLE_INLINE_MEDIA[suffix] if safe_inline else "application/octet-stream"
-        disposition_kind = "inline" if safe_inline else "attachment"
-        # Omit hard-coded Content-Length on StreamingResponse so a file shrinking
-        # mid-stream never raises an ASGI Content-Length protocol mismatch.
-        headers = {
-            "Content-Disposition": _safe_content_disposition(disposition_kind, leaf_name),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-        }
+        closed = False
 
-        async def _stream_chunks():
+        def _close_fh() -> None:
+            nonlocal closed
+            if closed:
+                return
+            closed = True
             try:
-                remaining = _DELIVERABLE_MAX_DOWNLOAD_BYTES
-                while remaining > 0:
-                    chunk = await asyncio.to_thread(fh.read, min(_DELIVERABLE_CHUNK_BYTES, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                    yield chunk
-            finally:
-                await asyncio.to_thread(fh.close)
+                if not getattr(fh, "closed", False):
+                    fh.close()
+            except OSError:
+                pass
 
-        return StreamingResponse(_stream_chunks(), media_type=media_type, headers=headers)
+        try:
+            safe_inline = (not download) and (suffix in _DELIVERABLE_INLINE_MEDIA)
+            media_type = _DELIVERABLE_INLINE_MEDIA[suffix] if safe_inline else "application/octet-stream"
+            disposition_kind = "inline" if safe_inline else "attachment"
+            # Omit hard-coded Content-Length on StreamingResponse so a file shrinking
+            # mid-stream never raises an ASGI Content-Length protocol mismatch.
+            headers = {
+                "Content-Disposition": _safe_content_disposition(disposition_kind, leaf_name),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            }
+
+            async def _stream_chunks():
+                try:
+                    remaining = _DELIVERABLE_MAX_DOWNLOAD_BYTES
+                    while remaining > 0:
+                        chunk = await asyncio.to_thread(fh.read, min(_DELIVERABLE_CHUNK_BYTES, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        yield chunk
+                finally:
+                    # C2-22: synchronous close so ASGI http.disconnect cancellation
+                    # (anyio CancelledError) can never abort cleanup and leak FDs /
+                    # Windows file locks.
+                    _close_fh()
+
+            return _ClosingStreamingResponse(
+                _stream_chunks(),
+                media_type=media_type,
+                headers=headers,
+                background=BackgroundTask(_close_fh),
+                on_close=_close_fh,
+            )
+        except BaseException:
+            _close_fh()
+            raise
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """StreamingResponse that also guarantees ``on_close`` runs on exit even if
+    the client disconnects before iteration starts or ASGI 2.4 raises early."""
+
+    def __init__(self, *args: Any, on_close: Any = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if callable(self._on_close):
+                self._on_close()
 
 
 _DELIVERABLES_MAX_FILES = 50
@@ -826,6 +869,7 @@ def _list_safe_workspace_files(workspace_dir: str) -> tuple[list[dict[str, Any]]
                             "name": fname[:200],
                             "rel_path": rel_posix[:400],
                             "size": int(st.st_size),
+                            "size_bytes": int(st.st_size),
                             "modified_at": datetime.fromtimestamp(
                                 st.st_mtime, tz=timezone.utc
                             ).isoformat(),
@@ -857,10 +901,32 @@ def _check_row_is_safe(row: dict[str, Any]) -> bool:
     return True
 
 
+def _label_is_safe(raw_label: str) -> bool:
+    """True when a human check label carries no NUL, traversal, dotfile, pruned
+    directory segment, or secret filename (allows punctuation like ``:`` in
+    plain text labels such as ``Excel check: Q4.xlsx``)."""
+    s = str(raw_label or "").strip()
+    if not s or "\x00" in s:
+        return False
+    norm = s.replace("\\", "/")
+    if norm.startswith("//"):
+        return False
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False
+    for part in parts:
+        if part in (".", ".."):
+            return False
+        if part.startswith(".") or part.lower() in _DELIVERABLES_PRUNE_DIRS:
+            return False
+    return not _is_secret_filename(parts[-1])
+
+
 def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] | None:
     """Read recorded check receipts, deliverable records, and safe workspace
     filenames for *thread_id*. Returns ``None`` when unknown. BLOCKING."""
     import json
+    from pathlib import Path
 
     from ...checks import record as CR
     from ...core.db import session_scope
@@ -878,6 +944,9 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
     linked_sessions: list[str] = []
     recorded_deliverables: list[dict[str, Any]] = []
     seen_deliverables: set[str] = set()
+    msg_checks: list[dict[str, Any]] = []
+    fallback_summary_line = ""
+    fallback_summary_tone = "quiet"
 
     with session_scope(platform.engine) as db:
         thread = db.get(ChatThreadRecord, tid)
@@ -909,6 +978,7 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                 for msg in reversed(msgs):
                     if not isinstance(msg, dict):
                         continue
+                    turn_id = str(msg.get("turnId") or msg.get("turn_id") or "")[:80]
                     for sid_key in ("sessionId", "fromSession"):
                         sid = str(msg.get(sid_key) or "").strip()
                         if sid and sid != "chat" and sid not in linked_sessions:
@@ -916,9 +986,14 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                     docs = msg.get("documents")
                     if isinstance(docs, list):
                         for doc in docs:
-                            if not isinstance(doc, dict):
+                            if isinstance(doc, str):
+                                raw_path = doc.strip()
+                                doc_kind = ""
+                            elif isinstance(doc, dict):
+                                raw_path = str(doc.get("path") or doc.get("file") or doc.get("name") or "").strip()
+                                doc_kind = str(doc.get("kind") or doc.get("type") or "")[:40]
+                            else:
                                 continue
-                            raw_path = str(doc.get("path") or doc.get("file") or doc.get("name") or "").strip()
                             if not raw_path or _raw_path_has_blocked_segment(raw_path):
                                 continue
                             if workspace_dir:
@@ -941,36 +1016,105 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
                                 {
                                     "name": str(mask(base) or "")[:200],
                                     "rel_path": rel[:400] if rel else "",
-                                    "kind": str(doc.get("kind") or doc.get("type") or "")[:40],
-                                    "turn_id": str(msg.get("turnId") or msg.get("turn_id") or "")[:80],
+                                    "kind": doc_kind,
+                                    "turn_id": turn_id,
                                 }
                             )
                     checked = msg.get("checked")
                     if isinstance(checked, dict):
-                        items = checked.get("items") or checked.get("rows")
-                        if isinstance(items, list):
-                            for it in items:
-                                if not isinstance(it, dict):
+                        # C2-32: Chat saves `checked.checks` (label/said/who/result/check)
+                        # via `checkedForSave()`, while older records may use `items`/`rows`.
+                        items: list[Any] = []
+                        for key_name in ("checks", "items", "rows"):
+                            val = checked.get(key_name)
+                            if isinstance(val, list):
+                                items.extend(val)
+                        block_had_unsafe = False
+                        block_added_check = False
+                        for it in items:
+                            if not isinstance(it, dict):
+                                continue
+                            raw_file = str(it.get("file") or "").strip()
+                            raw_label = str(it.get("label") or "").strip()
+                            if raw_file:
+                                if _raw_path_has_blocked_segment(raw_file):
+                                    block_had_unsafe = True
                                     continue
-                                raw_it_file = str(it.get("file") or "").strip()
-                                if not raw_it_file or _raw_path_has_blocked_segment(raw_it_file):
+                                raw_target = raw_file
+                                from_file = True
+                            elif raw_label:
+                                if not _label_is_safe(raw_label):
+                                    block_had_unsafe = True
                                     continue
-                                fname = CR.file_name(raw_it_file)
-                                if not fname or _is_secret_filename(fname) or fname in seen_deliverables:
-                                    continue
-                                rel_it = _safe_rel_inside_workspace(raw_it_file, workspace_dir) if workspace_dir else ""
-                                if workspace_dir and not rel_it and _is_root_or_drive_relative(raw_it_file):
-                                    continue
-                                seen_deliverables.add(fname)
+                                raw_target = raw_label
+                                from_file = False
+                            else:
+                                continue
+
+                            fname = CR.file_name(raw_target) if from_file else (
+                                CR.file_name(raw_target) if ("/" in raw_target or "\\" in raw_target) else raw_target
+                            )
+                            if not fname or _is_secret_filename(fname):
+                                block_had_unsafe = True
+                                continue
+
+                            rel_it = ""
+                            if workspace_dir:
+                                if from_file:
+                                    rel_it = _safe_rel_inside_workspace(raw_target, workspace_dir)
+                                    if not rel_it and _is_root_or_drive_relative(raw_target):
+                                        continue
+                                elif not _raw_path_has_blocked_segment(raw_target):
+                                    cand_rel = _safe_rel_inside_workspace(raw_target, workspace_dir)
+                                    if cand_rel:
+                                        try:
+                                            if (Path(workspace_dir) / cand_rel).is_file():
+                                                rel_it = cand_rel
+                                        except OSError:
+                                            rel_it = ""
+                                    elif _is_root_or_drive_relative(raw_target):
+                                        continue
+
+                            check_code = str(it.get("check") or "")[:40]
+                            result_code = str(it.get("result") or "")[:30]
+                            detail_text = str(it.get("said") or it.get("detail") or "").strip()
+                            who_text = str(it.get("who") or it.get("by") or "").strip()
+                            masked_name = str(mask(fname) or "")[:200]
+                            masked_detail = str(mask(detail_text) or "")[:300]
+
+                            msg_checks.append(
+                                {
+                                    "id": str(it.get("id") or ""),
+                                    "check": check_code,
+                                    "file": masked_name,
+                                    "folder": "",
+                                    "result": result_code,
+                                    "detail": masked_detail,
+                                    "by": str(mask(who_text) or "")[:140],
+                                    "at": str(it.get("at") or ""),
+                                    "turn_id": turn_id,
+                                }
+                            )
+                            block_added_check = True
+
+                            dedupe_key = rel_it or fname
+                            if dedupe_key not in seen_deliverables and fname not in seen_deliverables:
+                                seen_deliverables.add(dedupe_key)
                                 recorded_deliverables.append(
                                     {
-                                        "name": str(mask(fname) or "")[:200],
+                                        "name": masked_name,
                                         "rel_path": rel_it[:400] if rel_it else "",
-                                        "kind": str(it.get("check") or "")[:40],
-                                        "result": str(it.get("result") or "")[:30],
-                                        "turn_id": str(msg.get("turnId") or msg.get("turn_id") or "")[:80],
+                                        "kind": check_code,
+                                        "result": result_code,
+                                        "turn_id": turn_id,
                                     }
                                 )
+                        if not fallback_summary_line and block_added_check and not block_had_unsafe:
+                            raw_line = str(checked.get("line") or "").strip()
+                            if raw_line:
+                                fallback_summary_line = str(mask(raw_line) or "")[:300]
+                                raw_tone = str(checked.get("tone") or "").strip()
+                                fallback_summary_tone = raw_tone if raw_tone in ("quiet", "warn") else "quiet"
 
         if sess is not None:
             if not title:
@@ -1004,32 +1148,49 @@ def _read_session_deliverables(platform: Any, thread_id: str) -> dict[str, Any] 
     safe_check_rows = [row for row in check_rows if _check_row_is_safe(row)]
     summary_line, summary_tone = CR.line_for(safe_check_rows)
     clean_checks: list[dict[str, Any]] = []
+    seen_check_sigs: set[tuple[str, str, str, str]] = set()
     for row in safe_check_rows[:60]:
         fname = CR.file_name(row.get("file") or "")
+        masked_fname = str(mask(fname) or "")[:200]
+        check_code = str(row.get("check") or "")
+        result_code = str(row.get("result") or "")
+        turn_id = str(row.get("turn_id") or "")
+        seen_check_sigs.add((turn_id, check_code, masked_fname, result_code))
         clean_checks.append(
             {
                 "id": str(row.get("id") or ""),
-                "check": str(row.get("check") or ""),
-                "file": str(mask(fname) or "")[:200],
+                "check": check_code,
+                "file": masked_fname,
                 "folder": str(mask(CR.file_name(row.get("folder") or "")) or "")[:60],
-                "result": str(row.get("result") or ""),
+                "result": result_code,
                 "detail": str(mask(str(row.get("detail") or "")) or "")[:300],
                 "by": CR.who_words(row.get("by")),
                 "at": str(row.get("at") or ""),
-                "turn_id": str(row.get("turn_id") or ""),
+                "turn_id": turn_id,
             }
         )
         if fname and fname not in seen_deliverables:
             seen_deliverables.add(fname)
             recorded_deliverables.append(
                 {
-                    "name": str(mask(fname) or "")[:200],
+                    "name": masked_fname,
                     "rel_path": _safe_rel_inside_workspace(fname, workspace_dir) if workspace_dir else "",
-                    "kind": str(row.get("check") or "")[:40],
-                    "result": str(row.get("result") or "")[:30],
-                    "turn_id": str(row.get("turn_id") or ""),
+                    "kind": check_code[:40],
+                    "result": result_code[:30],
+                    "turn_id": turn_id,
                 }
             )
+    for mc in msg_checks:
+        if len(clean_checks) >= 60:
+            break
+        sig = (mc["turn_id"], mc["check"], mc["file"], mc["result"])
+        if sig in seen_check_sigs:
+            continue
+        seen_check_sigs.add(sig)
+        clean_checks.append(mc)
+    if not summary_line and fallback_summary_line:
+        summary_line = fallback_summary_line
+        summary_tone = fallback_summary_tone
 
     workspace_files, truncated = _list_safe_workspace_files(workspace_dir)
     clean_title = " ".join(str(mask(title) or "").split())[:120]

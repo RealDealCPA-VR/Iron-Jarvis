@@ -82,9 +82,19 @@ def tailscale_addresses() -> list[str]:
     return v4 + v6
 
 
+def http_origin(ip: str, port: int) -> str:
+    """``http://<ip>:<port>`` with IPv6 addresses bracketed as
+    ``http://[<ip>]:<port>``."""
+    parsed = plain_ip(ip)
+    if parsed is not None:
+        host = f"[{parsed}]" if parsed.version == 6 else str(parsed)
+    else:
+        raw = str(ip or "").strip().strip("[]")
+        host = f"[{raw}]" if ":" in raw else raw
+    return f"http://{host}:{int(port)}"
+
+
 def pair_address(ip: str, port: int) -> str:
     """The address the phone opens to pair: ``http://<ip>:<port>/pair``
     (with IPv6 addresses bracketed as ``http://[<ip>]:<port>/pair``)."""
-    parsed = plain_ip(ip)
-    host = f"[{parsed}]" if parsed is not None and parsed.version == 6 else str(parsed or ip).strip().strip("[]")
-    return f"http://{host}:{int(port)}/pair"
+    return f"{http_origin(ip, port)}/pair"

@@ -640,19 +640,31 @@ function paintLocalOnly(on: boolean): void {
 }
 
 /**
- * Third review SB1: the add-on's connection to Iron Jarvis as last painted
- * (`null` before the first). When it comes back after a drop, the panel opens
- * again, so Iron Jarvis tells it the truth: a reply still running, what was
- * said so far, and a card still waiting to be answered.
+ * Third review SB1 + C2-26: the add-on's connection to Iron Jarvis as last
+ * painted (`null` before the first), plus whether Browser access was active.
+ * When it comes back after a drop OR when Browser access flips from off
+ * (`active: false`) to active (`active: true`), the panel opens again so Iron
+ * Jarvis sends authoritative history, models, skills, `local_only`, and
+ * `auto_allow`.
  */
 let lastBridgeState: string | null = null;
+let lastBridgeActive: boolean | null = null;
 
-function paintStatus(status: BridgeStatus): void {
+export function paintStatus(status: BridgeStatus): void {
   const before = lastBridgeState;
+  const beforeActive = lastBridgeActive;
+  const isActive = status.active !== false;
   lastBridgeState = status.state;
-  if (status.state === "connected" && before !== null && before !== "connected") {
-    // P1-7: mark transcript dirty so the upcoming history frame reconciles
-    // any missed deltas or completed turns from while the socket was down.
+  lastBridgeActive = isActive;
+  if (
+    status.state === "connected" &&
+    isActive &&
+    before !== null &&
+    (before !== "connected" || beforeActive === false)
+  ) {
+    // P1-7 / C2-26: mark transcript dirty so the upcoming history frame
+    // reconciles any missed deltas or completed turns from while the socket
+    // was down OR while Browser access was switched off.
     needsHistorySync = true;
     // The same one sender as the mount's and a tab switch's open (SB4).
     sendOpen().catch(() => false);
@@ -687,10 +699,9 @@ function paintStatus(status: BridgeStatus): void {
     el.toggle.hidden = view.toggle === "";
   }
   if (el.grant) {
-    // v1.274.0: connected but no site grant — the one-click path the worker
-    // already implements (request_host_permission → the setup page), which
-    // the panel used to describe as "open Jarvis and press…".
-    el.grant.hidden = !(status.state === "connected" && !status.hostPermission);
+    // v1.274.0 / C2-26: connected and active, but no site grant — hide while
+    // Browser access is off (`status.active === false`).
+    el.grant.hidden = !(status.state === "connected" && isActive && !status.hostPermission);
   }
 }
 

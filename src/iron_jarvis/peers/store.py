@@ -219,8 +219,14 @@ def inbound_url(address: str, remote_name: str) -> str:
 
 #: P0-11: short-TTL cache for live LAN + Tailscale interface resolution.
 LIVE_HOSTS_TTL_S = 15.0
+#: C2-05: minimum interval between force-refreshes so unauthenticated rejected
+#: requests cannot amplify psutil/tailscale subprocess execution.
+MIN_FORCE_REFRESH_INTERVAL_S = 3.0
 _LIVE_HOSTS_LOCK = threading.Lock()
-_LIVE_HOSTS_CACHE: tuple[float, frozenset[str]] | None = None
+_LIVE_HOSTS_REFRESH_LOCK = threading.Lock()
+_LIVE_TS_DNS_REFRESH_LOCK = threading.Lock()
+_LIVE_HOSTS_CACHE: tuple[float, frozenset[str], bool] | None = None
+_LIVE_TS_DNS_CACHE: tuple[float, str] | None = None
 _live_hosts_clock = time.monotonic
 
 #: Strictly allowed local/private networks for peer & LAN access:
@@ -344,58 +350,102 @@ def _verified_tailscale_dns_name() -> str:
 
 def forget_live_hosts_cache() -> None:
     """Tests: clear the cached result of :func:`live_lan_and_tailscale_hosts`."""
-    global _LIVE_HOSTS_CACHE
+    global _LIVE_HOSTS_CACHE, _LIVE_TS_DNS_CACHE
     with _LIVE_HOSTS_LOCK:
         _LIVE_HOSTS_CACHE = None
+        _LIVE_TS_DNS_CACHE = None
 
 
-def live_lan_and_tailscale_hosts(*, force_refresh: bool = False) -> frozenset[str]:
-    """P0-11: short-TTL cached live private LAN + Tailscale hosts on this PC.
+def _live_ip_hosts(*, force_refresh: bool) -> tuple[frozenset[str], bool]:
+    """Single-flight, cooldown-bounded NIC scan returning ``(ip_hosts, has_tailscale_ip)``."""
+    global _LIVE_HOSTS_CACHE
+    ttl = MIN_FORCE_REFRESH_INTERVAL_S if force_refresh else LIVE_HOSTS_TTL_S
+    now = _live_hosts_clock()
+    with _LIVE_HOSTS_LOCK:
+        cached = _LIVE_HOSTS_CACHE
+        if cached is not None and 0.0 <= (now - cached[0]) < ttl:
+            return cached[1], cached[2]
+
+    with _LIVE_HOSTS_REFRESH_LOCK:
+        now = _live_hosts_clock()
+        with _LIVE_HOSTS_LOCK:
+            cached = _LIVE_HOSTS_CACHE
+            if cached is not None and 0.0 <= (now - cached[0]) < ttl:
+                return cached[1], cached[2]
+
+        hosts: set[str] = set()
+        has_tailscale_ip = False
+        try:
+            import psutil
+
+            cards = psutil.net_if_addrs()
+        except Exception:  # noqa: BLE001 — no psutil / permission
+            cards = {}
+        for _iface, addrs in sorted(cards.items()):
+            for a in addrs:
+                ip = _plain_ip(getattr(a, "address", ""))
+                if ip is None or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+                    continue
+                if not any(ip.version == net.version and ip in net for net in _LIVE_ALLOWED_NETWORKS):
+                    continue
+                hosts.add(str(ip))
+                if any(ip.version == net.version and ip in net for net in _TS_NET_NETWORKS):
+                    has_tailscale_ip = True
+        result = frozenset(hosts)
+        with _LIVE_HOSTS_LOCK:
+            _LIVE_HOSTS_CACHE = (_live_hosts_clock(), result, has_tailscale_ip)
+        return result, has_tailscale_ip
+
+
+def _live_ts_dns_host(*, force_refresh: bool) -> str:
+    """Single-flight, cooldown-bounded Tailscale ``*.ts.net`` DNSName lookup."""
+    global _LIVE_TS_DNS_CACHE
+    ttl = MIN_FORCE_REFRESH_INTERVAL_S if force_refresh else LIVE_HOSTS_TTL_S
+    now = _live_hosts_clock()
+    with _LIVE_HOSTS_LOCK:
+        cached = _LIVE_TS_DNS_CACHE
+        if cached is not None and 0.0 <= (now - cached[0]) < ttl:
+            return cached[1]
+
+    with _LIVE_TS_DNS_REFRESH_LOCK:
+        now = _live_hosts_clock()
+        with _LIVE_HOSTS_LOCK:
+            cached = _LIVE_TS_DNS_CACHE
+            if cached is not None and 0.0 <= (now - cached[0]) < ttl:
+                return cached[1]
+
+        ts_name = _verified_tailscale_dns_name()
+        with _LIVE_HOSTS_LOCK:
+            _LIVE_TS_DNS_CACHE = (_live_hosts_clock(), ts_name)
+        return ts_name
+
+
+def live_lan_and_tailscale_hosts(
+    *, force_refresh: bool = False, include_ts_dns: bool = True
+) -> frozenset[str]:
+    """P0-11 / C2-05: short-TTL cached live private LAN + Tailscale hosts on this PC.
 
     Reads network cards via ``psutil.net_if_addrs()`` and keeps STRICTLY:
     - RFC1918 IPv4 (``10/8``, ``172.16/12``, ``192.168/16``)
     - Tailscale IPv4 CGNAT (``100.64/10``)
     - Tailscale IPv6 ULA (``fd7a:115c:a1e0::/48``)
-    - Verified Tailscale ``*.ts.net`` DNSName (only when Tailscale is live on
-      this PC).
+    - Verified Tailscale ``*.ts.net`` DNSName (only when ``include_ts_dns=True``
+      and Tailscale is live on this PC).
+
+    Concurrent refreshes coalesce behind single-flight locks and enforce
+    :data:`MIN_FORCE_REFRESH_INTERVAL_S` cooldown so unauthenticated rejected
+    requests cannot amplify ``tailscale status --json`` subprocesses.
 
     Never returns loopback, link-local, unspecified, or public internet
     addresses. Exported for both :func:`this_computers_addresses` and
     ``daemon/auth.py``. BLOCKING on cache miss; never raises.
     """
-    global _LIVE_HOSTS_CACHE
-    now = _live_hosts_clock()
-    if not force_refresh:
-        with _LIVE_HOSTS_LOCK:
-            cached = _LIVE_HOSTS_CACHE
-            if cached is not None and now - cached[0] < LIVE_HOSTS_TTL_S:
-                return cached[1]
-    hosts: set[str] = set()
-    has_tailscale_ip = False
-    try:
-        import psutil
-
-        cards = psutil.net_if_addrs()
-    except Exception:  # noqa: BLE001 — no psutil / permission
-        cards = {}
-    for _iface, addrs in sorted(cards.items()):
-        for a in addrs:
-            ip = _plain_ip(getattr(a, "address", ""))
-            if ip is None or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-                continue
-            if not any(ip.version == net.version and ip in net for net in _LIVE_ALLOWED_NETWORKS):
-                continue
-            hosts.add(str(ip))
-            if any(ip.version == net.version and ip in net for net in _TS_NET_NETWORKS):
-                has_tailscale_ip = True
-    if has_tailscale_ip:
-        ts_name = _verified_tailscale_dns_name()
+    ip_hosts, has_tailscale_ip = _live_ip_hosts(force_refresh=force_refresh)
+    if include_ts_dns and has_tailscale_ip:
+        ts_name = _live_ts_dns_host(force_refresh=force_refresh)
         if ts_name:
-            hosts.add(ts_name)
-    result = frozenset(hosts)
-    with _LIVE_HOSTS_LOCK:
-        _LIVE_HOSTS_CACHE = (_live_hosts_clock(), result)
-    return result
+            return ip_hosts | frozenset((ts_name,))
+    return ip_hosts
 
 
 def this_computers_addresses(port: int) -> list[str]:

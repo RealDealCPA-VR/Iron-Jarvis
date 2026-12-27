@@ -213,7 +213,7 @@ describe("Cycle 1 Chrome add-on bridge runtime (P1-7)", () => {
         _historyDebugState: () => { lastPaintedTurns: number };
       };
       const bgMod = (await loadModule("src/background/index.ts")) as {
-        openJarvisDesktopProtocol: (url?: string) => Promise<unknown>;
+        openJarvis: (url?: string) => Promise<{ tab_id: number | null; reused: boolean }>;
       };
 
       // 1. active:false -> BridgeStatus.active === false & neutral "Browser access is off"
@@ -290,11 +290,9 @@ describe("Cycle 1 Chrome add-on bridge runtime (P1-7)", () => {
       panelMod.applyPanelEvent("reset", {});
       const turnsCountAfterReset = panelMod._historyDebugState().lastPaintedTurns;
 
-      // 4. Open Jarvis prefers ironjarvis://computeruse, falls back on error or dev port
-      const protoOk = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8788/computeruse");
-      const protoDev = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8798/computeruse");
-      failProtocol = true;
-      const protoFallback = await bgMod.openJarvisDesktopProtocol("http://127.0.0.1:8788/computeruse");
+      // 4. C2-25: Open Jarvis routes cleanly via focusOrOpen (no ironjarvis:// blank tabs)
+      const openedProd = await bgMod.openJarvis("http://127.0.0.1:8788/computeruse");
+      const openedDev = await bgMod.openJarvis("http://127.0.0.1:8798/computeruse");
 
       expect(sockMod.STALENESS_DEADLINE_MS).toBe(50_000);
       expect(inactiveStatus.active).toBe(false);
@@ -307,13 +305,13 @@ describe("Cycle 1 Chrome add-on bridge runtime (P1-7)", () => {
       expect(noticeKept).toBe(true);
       expect(turnsCountWithLive).toBe(2);
       expect(turnsCountAfterReset).toBe(2);
-      expect(protoOk).toEqual({ tab_id: 42, reused: false });
-      expect(protoDev).toBeNull();
-      expect(protoFallback).toBeNull();
+      expect(openedProd).toEqual({ tab_id: 42, reused: false });
+      expect(openedDev).toEqual({ tab_id: 42, reused: false });
       expect(createdTabs.map((c) => c.url)).toEqual([
-        "ironjarvis://computeruse",
-        "ironjarvis://computeruse",
+        "http://127.0.0.1:8788/computeruse",
+        "http://127.0.0.1:8798/computeruse",
       ]);
+      expect(createdTabs.some((c) => String(c.url).startsWith("ironjarvis://"))).toBe(false);
     } finally {
       g.chrome = savedGlobals.chrome;
       g.document = savedGlobals.document;

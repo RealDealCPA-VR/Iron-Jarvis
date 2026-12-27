@@ -713,6 +713,7 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
                 "const _daemonEventConnectListeners = [() => calls.push(['onReconnectListener'])];",
                 "const DAEMON_PORT = 8787; const authToken = 'tok_test';",
                 "const DAEMON_EVENTS_RETRY_CAP_MS = 10000, DAEMON_EVENTS_RETRY_BASE_MS = 1000;",
+                "const PEER_SYNC_RESUME_DELAY_MS = 20, PEER_SYNC_TIMEOUT_MS = 10000, PEER_SYNC_RETRY_DELAY_MS = 50;",
                 "function _scheduleDaemonEventsRetry() {}",
                 "let createdWs = null;",
                 "class FakeWS { constructor(url) { this.url = url; createdWs = this; } close() {} }",
@@ -734,12 +735,15 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
                 "const pausedOnSuspend = daemonWatchdogPaused();",
                 "const missedAfterSuspend = _dwMissed;",
                 "handlePowerResume();",
+                "const syncCalledImmediately = calls.some((c) => c[0] === 'http' && c[2] === '/peers/sync');",
                 "const pausedOnResumeGrace = daemonWatchdogPaused();",
                 "const graceRemaining = _resumeGraceUntil - Date.now();",
                 "if (createdWs && createdWs.onopen) createdWs.onopen();",
                 "if (createdWs && createdWs.onmessage) createdWs.onmessage({ data: JSON.stringify({ type: 'ping', ts: 1 }) });",
                 "const lastIdAfterPing = _daemonEventsLastId;",
-                "console.log(JSON.stringify({ pausedOnSuspend, missedAfterSuspend, pausedOnResumeGrace, graceRemaining, closedOld, lastIdAfterPing, calls }));",
+                "setTimeout(() => {",
+                "  console.log(JSON.stringify({ pausedOnSuspend, missedAfterSuspend, pausedOnResumeGrace, graceRemaining, closedOld, lastIdAfterPing, syncCalledImmediately, calls }));",
+                "}, 60);",
             ]
         ),
         tmp_path,
@@ -751,11 +755,12 @@ def test_desktop_power_monitor_suspend_resume_and_events_ping_ignore(tmp_path):
     assert 10000 <= out["graceRemaining"] <= 15500
     assert out["closedOld"] is True
     assert out["lastIdAfterPing"] == "ev_42"
+    assert out["syncCalledImmediately"] is False
     assert ["onReconnectListener"] in out["calls"]
     assert not any(c[0] == "event" for c in out["calls"])
     assert ["http", "POST", "/peers/sync"] in out["calls"]
-    assert any(c[0] == "mainWin" and "ij-service-ready" in c[1] for c in out["calls"])
-    assert any(c[0] == "popout" and "ij-service-ready" in c[1] for c in out["calls"])
+    assert any(c[0] == "mainWin" and "ij-service-ready" in c[1] and "resume" in c[1] for c in out["calls"])
+    assert any(c[0] == "popout" and "ij-service-ready" in c[1] and "resume" in c[1] for c in out["calls"])
 
 
 @requires_node
@@ -870,38 +875,43 @@ def test_desktop_linux_parity_pgroup_kill_proc_sweep_xdg_cache_and_before_quit(t
     assert sweep_out["sigsAtReturn"][-1] == [-202, "SIGKILL"]
     assert not any(abs(p) == 404 for p, _s in sweep_out["sigsAtReturn"])
 
-    # 4. findCachedInstaller reads XDG_CACHE_HOME on Linux and verifies sha512
-    xdg = tmp_path / "xdg_cache"
-    pending = xdg / "iron-jarvis-desktop-updater" / "pending"
+    # 4. findCachedInstaller returns null on Linux (C2-28: routes corrupt installs
+    #    to Releases instead of spawning non-executable .deb/.AppImage) and
+    #    strictly requires matching sha512 on Windows.
+    local_app = tmp_path / "local_app"
+    pending = local_app / "iron-jarvis-desktop-updater" / "pending"
     pending.mkdir(parents=True)
-    appimage = pending / "Iron-Jarvis-1.807.0.AppImage"
-    payload = b"fake-appimage-bytes"
-    appimage.write_bytes(payload)
+    installer = pending / "Iron-Jarvis-Setup-1.807.0.exe"
+    payload = b"fake-installer-bytes"
+    installer.write_bytes(payload)
     digest = hashlib.sha512(payload).digest()
     import base64
 
     sha_b64 = base64.b64encode(digest).decode("ascii")
     (pending / "update-info.json").write_text(
-        json.dumps({"fileName": appimage.name, "sha512": sha_b64}), encoding="utf-8"
+        json.dumps({"fileName": installer.name, "sha512": sha_b64}), encoding="utf-8"
     )
     cache_out = _run_node_json(
         "\n".join(
             [
                 'const fs = require("fs"), path = require("path"), crypto = require("crypto");',
-                'const UPDATE_PLATFORM = "linux";',
-                f"process.env.XDG_CACHE_HOME = {json.dumps(str(xdg))};",
-                'delete process.env.LOCALAPPDATA;',
+                'let UPDATE_PLATFORM = "linux";',
+                f"process.env.XDG_CACHE_HOME = {json.dumps(str(local_app))};",
+                f"process.env.LOCALAPPDATA = {json.dumps(str(local_app))};",
                 _lift_js_block(src, "function findCachedInstaller("),
+                "const linuxRes = findCachedInstaller();",
+                'UPDATE_PLATFORM = "win32";',
                 "const good = findCachedInstaller();",
-                f"fs.writeFileSync({json.dumps(str(pending / 'update-info.json'))}, JSON.stringify({{ fileName: {json.dumps(appimage.name)}, sha512: 'BADHASH' }}));",
+                f"fs.writeFileSync({json.dumps(str(pending / 'update-info.json'))}, JSON.stringify({{ fileName: {json.dumps(installer.name)}, sha512: 'BADHASH' }}));",
                 "const corrupt = findCachedInstaller();",
-                "console.log(JSON.stringify({ good, corrupt }));",
+                "console.log(JSON.stringify({ linuxRes, good, corrupt }));",
             ]
         ),
         tmp_path,
         "linux_cache_pin.js",
     )
-    assert cache_out["good"] == str(appimage)
+    assert cache_out["linuxRes"] is None
+    assert cache_out["good"] == str(installer.resolve())
     assert cache_out["corrupt"] is None
 
     # 5. before-quit guards pendingUpdateInfo with cachedInstallerStateAsync()
@@ -1362,11 +1372,11 @@ def test_chrome_addon_staleness_active_false_reconcile_and_protocol_open():
     assert "export function shouldReconcileHistory(" in panel_src
     assert "export function applyPanelEvent(" in panel_src
     assert "export function _historyDebugState(" in panel_src
-    # 4. Open Jarvis prefers ironjarvis://computeruse with fallback
-    assert 'const JARVIS_PROTOCOL_URL = "ironjarvis://computeruse";' in bg_src
-    assert "export async function openJarvisDesktopProtocol(" in bg_src
+    # 4. C2-25: Open Jarvis routes cleanly via focusOrOpen (never leaks blank ironjarvis:// tabs)
+    assert "ironjarvis://" not in bg_src
+    assert "export async function openJarvis(" in bg_src
     # 5. Twin live runtime test exists in dashboard Vitest suite
-    assert "openJarvisDesktopProtocol" in vitest_pin
+    assert "openJarvis" in vitest_pin
     assert "STALENESS_DEADLINE_MS" in vitest_pin
 
 

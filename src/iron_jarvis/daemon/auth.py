@@ -96,10 +96,12 @@ def _plausible_live_host(candidate: str, *, allow_ts_dns: bool) -> bool:
 def _live_host_allowed(candidate: str, *, allow_ts_dns: bool) -> bool:
     """Resolve active private LAN + Tailscale hosts when ``IRONJARVIS_LAN_ACCESS=1``.
 
-    Consults ``peers.store.live_lan_and_tailscale_hosts`` (short-TTL cached)
-    and refreshes ONCE on miss so DHCP/Wi-Fi IP changes, late Tailscale
-    startup, and verified ``*.ts.net`` MagicDNS names work without restarting
-    the daemon. BLOCKING on cache miss/refresh; fail-closed on any error.
+    Consults ``peers.store.live_lan_and_tailscale_hosts`` (short-TTL cached,
+    single-flight locked with cooldown) and refreshes ONCE on miss so DHCP/Wi-Fi
+    IP changes, late Tailscale startup, and verified ``*.ts.net`` MagicDNS names
+    work without restarting the daemon. Skips ``tailscale status --json`` whenever
+    ``allow_ts_dns=False`` or ``candidate`` is a literal IP address. BLOCKING on
+    cache miss/refresh; fail-closed on any error.
     """
     if not _lan_opened():
         return False
@@ -107,12 +109,25 @@ def _live_host_allowed(candidate: str, *, allow_ts_dns: bool) -> bool:
         return False
     plain = _plain_address(candidate).rstrip(".")
     try:
+        ipaddress.ip_address(plain)
+        candidate_is_ip = True
+    except ValueError:
+        candidate_is_ip = False
+    need_ts_dns = bool(allow_ts_dns and not candidate_is_ip)
+    try:
         from ..peers.store import live_lan_and_tailscale_hosts
     except Exception:  # noqa: BLE001 — fail closed if peers store cannot load
         return False
     for force in (False, True):
         try:
-            hosts = live_lan_and_tailscale_hosts(force_refresh=force)
+            hosts = live_lan_and_tailscale_hosts(
+                force_refresh=force, include_ts_dns=need_ts_dns
+            )
+        except TypeError:
+            try:
+                hosts = live_lan_and_tailscale_hosts(force_refresh=force)
+            except Exception:  # noqa: BLE001
+                return False
         except Exception:  # noqa: BLE001
             return False
         for entry in hosts:
@@ -125,6 +140,35 @@ def _live_host_allowed(candidate: str, *, allow_ts_dns: bool) -> bool:
             if normalized == plain:
                 return True
     return False
+
+
+_LIVE_HOST_POOL: list = []
+#: C2-05: bounded timeout + dedicated 2-worker pool so unauthenticated rejected
+#: requests can never saturate the daemon's default asyncio threadpool.
+LIVE_HOST_CHECK_TIMEOUT_S = 6.0
+
+
+async def _live_host_allowed_async(candidate: str, *, allow_ts_dns: bool) -> bool:
+    """Run :func:`_live_host_allowed` off the event loop on its own small pool."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not _LIVE_HOST_POOL:
+        _LIVE_HOST_POOL.append(
+            ThreadPoolExecutor(max_workers=2, thread_name_prefix="ij-live-hosts")
+        )
+    loop = asyncio.get_running_loop()
+    try:
+        return bool(
+            await asyncio.wait_for(
+                loop.run_in_executor(
+                    _LIVE_HOST_POOL[0],
+                    lambda: _live_host_allowed(candidate, allow_ts_dns=allow_ts_dns),
+                ),
+                LIVE_HOST_CHECK_TIMEOUT_S,
+            )
+        )
+    except Exception:  # noqa: BLE001 — fail closed on timeout or pool error
+        return False
 
 
 def _host_ok_static(host: str) -> bool:
@@ -379,17 +423,15 @@ class HostOriginGuardMiddleware:
             if not host_allowed and _lan_opened():
                 label = _host_label(host_hdr)
                 if _plausible_live_host(label, allow_ts_dns=True):
-                    host_allowed = await asyncio.to_thread(
-                        _live_host_allowed, label, allow_ts_dns=True
-                    )
+                    host_allowed = await _live_host_allowed_async(label, allow_ts_dns=True)
             if not host_allowed:
                 return await self._reject(scope, receive, send, "host not allowed")
             arrived_allowed, arrived_plain = _arrived_ok_static(scope)
             if not arrived_allowed and arrived_plain and _plausible_live_host(
                 arrived_plain, allow_ts_dns=False
             ):
-                arrived_allowed = await asyncio.to_thread(
-                    _live_host_allowed, arrived_plain, allow_ts_dns=False
+                arrived_allowed = await _live_host_allowed_async(
+                    arrived_plain, allow_ts_dns=False
                 )
             if not arrived_allowed:
                 return await self._reject(scope, receive, send, "address not allowed")
