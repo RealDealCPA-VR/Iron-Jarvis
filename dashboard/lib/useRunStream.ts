@@ -351,6 +351,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       const currentEs = esRef.current;
       const isClosedOrMissing = !currentEs || currentEs.readyState === CLOSED;
       if (!forceReopen && !isClosedOrMissing) return;
+      if (forceReopen) closeSource();
       clearRetryTimer();
       retriesRef.current = 0;
       const wakeSeq = ++wakeSeqRef.current;
@@ -373,8 +374,30 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
           }
           stop();
         })
-        .catch(() => {
-          // Transient error right on wake — stay eligible for the next wake event.
+        .catch((err: unknown) => {
+          if (
+            wakeSeqRef.current !== wakeSeq ||
+            runSeqRef.current !== seqAtStart ||
+            activeSessionIdRef.current !== id
+          ) {
+            return;
+          }
+          const httpStatus =
+            err &&
+            typeof err === "object" &&
+            "status" in err &&
+            typeof (err as { status?: unknown }).status === "number"
+              ? (err as { status: number }).status
+              : 0;
+          if (httpStatus >= 400 && httpStatus < 500) {
+            stop();
+            return;
+          }
+          // Transient error (0 or 5xx) right on wake: mark inactive when closed,
+          // keeping activeSessionIdRef so the next wake event can recover cleanly.
+          if (!esRef.current || esRef.current.readyState === CLOSED) {
+            setActive(false);
+          }
         });
     };
     const onPowerResume = () => recover(true);
@@ -391,7 +414,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       window.removeEventListener("ij-service-ready", onReady);
       window.removeEventListener("online", onOnline);
     };
-  }, [clearRetryTimer, openStream, stop]);
+  }, [clearRetryTimer, closeSource, openStream, stop]);
 
   // Close the stream and cancel any queued frame/timer if the component unmounts mid-run (FE-P2-2).
   useEffect(

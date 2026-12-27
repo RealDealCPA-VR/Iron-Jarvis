@@ -697,6 +697,52 @@ describe("C4-D3 (P1): PluginsExtras honest load errors, custom-tools event sync,
     expect(rotateNote.textContent).toMatch(/Key rotated, but the saved list could not be refreshed/i);
     expect(rotateNote.textContent).not.toMatch(/Could not rotate/i);
   });
+
+  it("first-key creation with failing refresh hides 'No local tool keys yet.' and refreshes on drawer reopen", async () => {
+    H.tokensResponse = {
+      endpoint_url: "http://127.0.0.1:8787/mcp",
+      tokens: [],
+    };
+    render(<PluginsExtras />);
+    const drawer = screen.getByTestId("plugins-local-keys-drawer");
+    openDisclosure(drawer);
+    expect(await screen.findByTestId("plugins-keys-empty")).toBeTruthy();
+
+    // First key created, but post-create listExternalTokens fails:
+    // minted key banner must NOT sit above a false "No local tool keys yet." line!
+    H.tokensFailNext = true;
+    fireEvent.change(screen.getByTestId("plugins-key-label-input"), { target: { value: "First key" } });
+    fireEvent.submit(screen.getByTestId("plugins-key-create-form"));
+
+    expect(await screen.findByTestId("plugins-key-once-value")).toHaveTextContent("test-placeholder-c4-created");
+    expect(await screen.findByTestId("plugins-keys-note")).toHaveTextContent(
+      /Key created, but the saved list could not be refreshed/i,
+    );
+    expect(screen.queryByTestId("plugins-keys-empty")).toBeNull();
+
+    // Collapsing and reopening retries loadKeys() because keysLoaded was reset to false
+    H.tokensResponse = {
+      endpoint_url: "http://127.0.0.1:8787/mcp",
+      tokens: [
+        {
+          id: "tok_new",
+          label: "First key",
+          capabilities: ["memory"],
+          local_only: true,
+          created_at: "2026-12-27T00:00:00Z",
+          last_used_at: null,
+          expired: false,
+        },
+      ],
+    };
+    const callsBeforeReopen = H.gets.filter((g) => g === "/mcpserver/tokens").length;
+    closeDisclosure(drawer);
+    openDisclosure(drawer);
+    await waitFor(() =>
+      expect(H.gets.filter((g) => g === "/mcpserver/tokens").length).toBeGreaterThan(callsBeforeReopen),
+    );
+    expect(await screen.findByTestId("plugins-key-rotate-tok_new")).toBeTruthy();
+  });
 });
 
 /* ========================================================================== */
@@ -849,6 +895,85 @@ describe("C4-D4 (P1): useRunStream resumes active sessions on ij-power-resume, i
     });
     expect(H.gets.length).toBe(getsAfterStop);
     expect(sources.length).toBe(sourcesAfterStop);
+  });
+
+  it("closes half-open EventSource on ij-power-resume so transient 503 allows plain ij-service-ready/online to recover, and stops permanently on 404", async () => {
+    const sources = installFakeEventSource();
+    let mode: "running" | "503" | "404" = "running";
+    H.sessionHandler = async () => {
+      if (mode === "503") throw new ApiError("Daemon restarting", 503);
+      if (mode === "404") throw new ApiError("Session not found", 404);
+      return { session: { status: "running" } };
+    };
+
+    const { result } = renderHook(() => useRunStream());
+    act(() => {
+      result.current.start("sess_halfopen");
+    });
+    expect(result.current.active).toBe(true);
+    expect(sources).toHaveLength(1);
+    expect(sources[0].readyState).toBe(1); // still OPEN (half-open after OS sleep)
+
+    // First wake probe hits transient 503 while daemon is still restarting ->
+    // dead pre-sleep EventSource MUST be closed and active flips false,
+    // without deadlocking subsequent plain ij-service-ready or online events.
+    mode = "503";
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sources[0].closed).toBe(true);
+    expect(result.current.active).toBe(false);
+    expect(sources).toHaveLength(1);
+
+    // Daemon finishes booting and fires plain ij-service-ready (no reason:"resume") -> recovers!
+    mode = "running";
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-service-ready"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.active).toBe(true);
+    expect(sources).toHaveLength(2);
+
+    // Another transient failure on ij-power-resume followed by plain `online` also recovers!
+    mode = "503";
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sources[1].closed).toBe(true);
+    expect(result.current.active).toBe(false);
+    mode = "running";
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.active).toBe(true);
+    expect(sources).toHaveLength(3);
+
+    // Terminal 404 on wake stops cleanly and clears activeSessionIdRef (no further wake probes!)
+    mode = "404";
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.active).toBe(false);
+    const getsAfter404 = H.gets.length;
+    mode = "running";
+    await act(async () => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+      window.dispatchEvent(new Event("ij-service-ready"));
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(H.gets.length).toBe(getsAfter404);
+    expect(sources).toHaveLength(3);
   });
 });
 
@@ -1050,6 +1175,18 @@ describe("C4-D7 (P2): LocalServerRows showEmptyState renders checking, error, an
     const err = await screen.findByTestId("local-servers-error");
     expect(err.getAttribute("role")).toBe("alert");
     expect(err.textContent).toContain("Probe timed out");
+
+    cleanup();
+    __resetApiCache();
+
+    // 4. Offline error (status === 0) -> honest offline message, NEVER false empty claim
+    H.localServersHandler = async () => {
+      throw new ApiError("Iron Jarvis is not running.", 0);
+    };
+    render(<LocalServerRows showEmptyState />);
+    const offline = await screen.findByTestId("local-servers-offline");
+    expect(offline.textContent).toBe("Cannot check this PC while Iron Jarvis is offline.");
+    expect(screen.queryByTestId("local-servers-empty")).toBeNull();
   });
 
   it("ModelServersPanel (fleet variant) passes showEmptyState so expanding Auto-detect is never blank", async () => {

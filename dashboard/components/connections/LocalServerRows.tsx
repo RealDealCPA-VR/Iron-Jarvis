@@ -186,7 +186,14 @@ export function LocalServerRows({
         </p>
       );
     }
-    if (error && error.status !== 0) {
+    if (error) {
+      if (error.status === 0) {
+        return (
+          <p data-testid="local-servers-offline" className="text-xs text-zinc-500">
+            Cannot check this PC while Iron Jarvis is offline.
+          </p>
+        );
+      }
       return (
         <p role="alert" data-testid="local-servers-error" className="text-xs text-tone-warn">
           Could not check local model servers: {error.message}

@@ -639,6 +639,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         applyBridgeMeta(fresh);
         setKeysLoaded(true);
       } catch {
+        setKeysLoaded(false);
         setKeysNote({
           text: "Key created, but the saved list could not be refreshed right now.",
           tone: "warn",
@@ -674,6 +675,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         applyBridgeMeta(fresh);
         setKeysLoaded(true);
       } catch {
+        setKeysLoaded(false);
         setKeysNote({
           text: "Key rotated, but the saved list could not be refreshed right now.",
           tone: "warn",
