@@ -297,6 +297,48 @@ def result_words(state: "dict[str, Any]", *, finished: bool, phone: bool,
     return "\n".join(lines)
 
 
+def _wall_check_recording_output(
+    state: "dict[str, Any]",
+    ctx: ToolContext,
+    *,
+    rendered_words: str = "",
+) -> tuple[bool, str]:
+    """C6-A8 (P0): Verify persisted transcript, notes, and rendered
+    ``result_words`` against the Client Wall before returning them to the model.
+    Fails closed when files cannot be read while the Client Wall is active.
+    BLOCKING."""
+    from .tools import _wall_check_text, _wall_context
+
+    active, _turn, _cmap, err = _wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    source = Path(str(state.get("source") or state.get("transcript") or "recording.m4a"))
+    pieces: list[str] = []
+    if rendered_words:
+        pieces.append(rendered_words)
+    for key, flag in (("transcript", "transcript_written"), ("notes", "notes_written")):
+        if not state.get(flag):
+            continue
+        raw_p = str(state.get(key) or "").strip()
+        if not raw_p:
+            return False, "That recording could not be verified against the Client Wall."
+        try:
+            pieces.append(Path(raw_p).read_text(encoding="utf-8"))
+        except OSError:
+            return False, "That recording could not be verified against the Client Wall."
+    items = state.get("items")
+    if isinstance(items, dict):
+        for bucket in items.values():
+            if isinstance(bucket, list):
+                for it in bucket:
+                    if isinstance(it, dict) and it.get("note"):
+                        pieces.append(str(it["note"]))
+    combined = "\n".join(pieces)
+    return _wall_check_text(source, combined, ctx)
+
+
 def _check_unchanged(state: "dict[str, Any] | None", ws: Path) -> "list[tuple[Path, str]]":
     """The files the job has written in the chat's folder, as ``(path, the
     key of its hash)``; raises ``RevertConflict`` when one holds other bytes
@@ -580,6 +622,11 @@ class TranscribeRecordingTool(Tool):
             if finished and earlier.get("ended_by") == R.ENDED_YOU:
                 words += ("\nThe user stopped it part way. To turn all of it into text, they can take back that "
                           "transcript with its Undo and hand the recording again.")
+            w_ok, w_err = await asyncio.to_thread(
+                _wall_check_recording_output, earlier, ctx, rendered_words=words
+            )
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
             return ToolResult(ok=True, output=words,
                               data={"recording": J.card_of(earlier), "recording_id": earlier["id"]})
         try:
@@ -597,6 +644,7 @@ class TranscribeRecordingTool(Tool):
         # 33-c (D-33.2): a card is drawn for it (no phone's answer, no run
         # nobody watches), so the large speech model may be offered on it.
         state["speech_offer_ok"] = not phone
+        J.capture_wall_into_state(state)
         await asyncio.to_thread(J.save_state, env.home, state)
         if desc is not None:
             desc["pre_inline"] = json.dumps({
@@ -619,6 +667,11 @@ class TranscribeRecordingTool(Tool):
                 # Off the loop: the words read the two files back.
                 words = await asyncio.to_thread(
                     lambda: result_words(st, finished=finished, phone=phone, outlook=outlook, run=run))
+                w_ok, w_err = await asyncio.to_thread(
+                    _wall_check_recording_output, st, ctx, rendered_words=words
+                )
+                if not w_ok:
+                    return ToolResult(ok=False, error=w_err)
         except asyncio.CancelledError:
             # No reply carries it now: a Stop stops it, anything else lets it
             # carry on, and either way its end comes home (``reply_stopped``).

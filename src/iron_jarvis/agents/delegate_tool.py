@@ -792,7 +792,10 @@ class DelegateTool(Tool):
         # …and, inside a MISSION only, the right to ASK (v1.309.0): the member
         # origin, from the parent or the team root. Every other child: None.
         origin = inherited_origin(parent, _root)
+        from .orchestrator import inherited_tainted_at
+
         _trust, _trust_reason = inherited_trust(parent)
+        _tainted_at = inherited_tainted_at(parent)
         # The job card's posture and step budget apply when the caller states
         # none (v1.295.0); ``create_session`` normalises the posture.
         max_steps = None
@@ -834,8 +837,31 @@ class DelegateTool(Tool):
             if rec is not None:
                 approval_mode = approval_mode or (rec.approval_mode or "")
             _trust, _trust_reason = _hp.trust()
+            _tainted_at = _hp.inherited_tainted_at() or _tainted_at
             origin = _helpers.HELPER_ORIGIN
             _helper_options = _hp.options()
+
+        # C6-A2 (P0): Plain chat turns (and any turn running under
+        # ``turn_trust_scope`` without a parent Session row or HelperParent)
+        # MUST propagate low trust and taint down into child sessions.
+        from ..core.ids import utcnow as _utcnow
+        from ..core.trust import (
+            TRUST_LOW as _TRUST_LOW,
+            current_turn_trust as _current_turn_trust,
+            current_turn_trust_reason as _current_turn_trust_reason,
+        )
+
+        _chat_low, _chat_tainted = _current_turn_trust()
+        if _chat_low or _chat_tainted:
+            _trust = _TRUST_LOW
+            if not _trust_reason:
+                _trust_reason = _current_turn_trust_reason() or (
+                    "inherited from a tainted chat turn"
+                    if _chat_tainted
+                    else "inherited from a low-trust chat turn"
+                )
+            if _chat_tainted and _tainted_at is None:
+                _tainted_at = _utcnow()
 
         # BOUNDED FAN-OUT (v1.193.0). A coordinator emitting 8 delegate calls in
         # ONE assistant turn used to start 8 concurrent child runs — these calls
@@ -864,10 +890,12 @@ class DelegateTool(Tool):
                 # makes attribution survive a dropped or renamed event instead
                 # of silently falling back to the base type.
                 agent_name=target_name,
-                # …and the TRUST posture (v1.298.0): a low parent's child is
-                # low — trust only flows down (``inherited_trust``).
+                # …and the TRUST posture (v1.298.0 + C6-A2): a low or tainted
+                # parent's child inherits both trust and tainted_at — trust
+                # only flows down.
                 trust=_trust,
                 trust_reason=_trust_reason,
+                tainted_at=_tainted_at,
                 # A mission's teammate may ask the user (v1.309.0).
                 origin=origin,
                 # v1.372.0: a harness turn's local-only helper (passed only
@@ -1190,6 +1218,16 @@ class DelegateTool(Tool):
         :meth:`_delegate_remote` holds the hand-off (one rehearsed row)."""
         if _rehearsal_of_call(ctx):
             return await self._delegate_remote(entry, task, handoff=True, ctx=ctx)
+        # C6-A2 (P0): Refuse before publishing delegation.started or opening
+        # any room when caller is low-trust, tainted, or a remote-origin run.
+        trust_err = await self._remote_trust_refusal(ctx)
+        if trust_err:
+            return ToolResult(
+                ok=False,
+                output="",
+                error=trust_err,
+                data={"target": entry.name, "low_trust": True},
+            )
         handoff_id = new_id("handoff")
         edge = dict(
             session_id=ctx.session_id,
@@ -1206,6 +1244,7 @@ class DelegateTool(Tool):
                 handoff=True,
                 chat_thread_id=getattr(ctx, "thread_id", "") or "",
                 turn_id=getattr(ctx, "turn_id", "") or "",
+                ctx=ctx,
             )
         except asyncio.CancelledError:
             # Close the announced edge on the way out, as the local path does.
@@ -1242,6 +1281,65 @@ class DelegateTool(Tool):
         )
         return res
 
+    async def _remote_trust_refusal(self, ctx: "ToolContext | None") -> str:
+        """C6-A2 (P0): Refuse ``remote:*`` handoffs and consults whenever the
+        caller is low-trust, tainted, or running a task from another computer
+        (``run_is_remote``). Checked across ``HelperParent``, live chat trust
+        state, ``CallScope.agent_overrides``, and the parent ``Session`` row."""
+        from ..core.trust import (
+            TRUST_LOW,
+            current_turn_trust,
+            low_trust_refusal,
+            normalize_trust,
+            remote_run_refusal,
+        )
+        from ..harness import helpers as _helpers
+        from ..tools.registry import current_call_scope
+        from .runtime import run_is_remote
+
+        # 0. Active remote-origin ContextVar (blocks regardless of ctx.session_id)
+        if run_is_remote(None):
+            return remote_run_refusal("delegate_remote")
+
+        # 1. Harness HelperParent (coding session / build turn)
+        hp = _helpers.parent_for(ctx) if ctx is not None else None
+        if hp is None:
+            hp = _helpers.HELPER_PARENT.get()
+        if hp is not None and (hp.low_trust or hp.tainted or hp.tainted_at is not None):
+            return low_trust_refusal(
+                "delegate_remote",
+                bool(hp.tainted or hp.tainted_at is not None),
+            )
+
+        # 2. Live chat-turn trust state ContextVar
+        chat_low, chat_tainted = current_turn_trust()
+        if chat_low or chat_tainted:
+            return low_trust_refusal("delegate_remote", chat_tainted)
+
+        # 3. CallScope agent_overrides (low_trust_overrides sets delegate_remote="deny")
+        cs = current_call_scope()
+        if cs is not None and isinstance(cs.agent_overrides, dict):
+            if cs.agent_overrides.get("delegate_remote") == "deny":
+                return low_trust_refusal("delegate_remote", False)
+
+        # 4. Caller Session row (agent runs, subagents, remote-origin runs)
+        sid = str(getattr(ctx, "session_id", "") or "").strip() if ctx is not None else ""
+        if sid and sid != "chat" and getattr(self.platform, "engine", None) is not None:
+            try:
+                from .orchestrator import Orchestrator
+
+                orch = Orchestrator(self.platform)
+                parent = await asyncio.to_thread(orch.get_session, sid)
+            except Exception:  # noqa: BLE001 — fail closed if parent trust cannot be verified
+                return low_trust_refusal("delegate_remote", False)
+            if parent is not None:
+                if run_is_remote(parent):
+                    return remote_run_refusal("delegate_remote")
+                is_tainted = getattr(parent, "tainted_at", None) is not None
+                if is_tainted or normalize_trust(getattr(parent, "trust", "")) == TRUST_LOW:
+                    return low_trust_refusal("delegate_remote", is_tainted)
+        return ""
+
     async def _delegate_remote(
         self,
         entry,
@@ -1268,6 +1366,16 @@ class DelegateTool(Tool):
         local subagent's summary), so routing remote work through it would
         bypass the runtime's injection fence — the fence is therefore applied
         HERE, exactly as the runtime applies it for ``delegate_remote``."""
+        # C6-A2 (P0): Shared low-trust, taint, and remote-run gate for both
+        # ``delegate("remote:...")`` and ``consult("remote:...")``.
+        trust_err = await self._remote_trust_refusal(ctx)
+        if trust_err:
+            return ToolResult(
+                ok=False,
+                output="",
+                error=trust_err,
+                data={"target": entry.name, "low_trust": True},
+            )
         from ..computeruse.safety import detect_injection, wrap_untrusted
         from .remote import RemoteAgentRegistry
 

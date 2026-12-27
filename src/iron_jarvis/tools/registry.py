@@ -210,9 +210,54 @@ class CallScope:
     deadline_s: "float | None"
     grants: Any = None
     scopes: Any = None
+    card_allow: "frozenset[str] | None" = None
 
 
 _CALL_SCOPE: "ContextVar[CallScope | None]" = ContextVar("tool_call_scope", default=None)
+
+
+def check_extension_scope_and_reach(
+    home: Path | str | None,
+    server_name: str,
+    tool_name: str,
+    args: dict[str, Any] | None,
+    *,
+    project_id: str | None = None,
+    workspace: str | Path | None = None,
+    local_only: bool = False,
+    remote_http: bool = False,
+) -> str | None:
+    """C6-A4 (P0): Enforce ``kits/scope`` and ``kits/reach`` for a named MCP
+    extension server (used by ``mcp_list_resources`` / ``mcp_read_resource``
+    through ``tools`` so ``harness`` keeps its clean dependency boundary)."""
+    if not home or not server_name:
+        return None
+    if project_id or workspace:
+        from ..kits.scope import get_override
+
+        ov = get_override(
+            home,
+            "extension",
+            server_name,
+            project_id=project_id,
+            workspace=workspace,
+        )
+        if ov is False:
+            return f"The '{server_name}' extension is switched off for this project — `{tool_name}` was not run."
+    from ..kits.reach import check_tool_reach
+
+    class _Proxy:
+        def __init__(self, srv: str, is_http: bool) -> None:
+            self.server_name = srv
+            self.remote_http = is_http
+
+    return check_tool_reach(
+        home,
+        tool_name,
+        _Proxy(server_name, remote_http),
+        args,
+        local_only=local_only,
+    )
 
 
 def current_call_scope() -> "CallScope | None":
@@ -1383,6 +1428,10 @@ class ToolRegistry:
                     web_service_id_for_tool as _ws_id_for_tool,
                 )
                 from ..kits.reach import check_tool_reach as _check_reach
+                from ..kits.script_tools import (
+                    _is_script_tool as _is_kit_script_tool,
+                    check_script_tool_policy as _check_script_policy,
+                )
 
                 _args_dict = args if isinstance(args, dict) else None
                 if _ext_name_for_tool(name, tool) or _ws_id_for_tool(name, _args_dict, tool):
@@ -1419,6 +1468,29 @@ class ToolRegistry:
                         )
                         if _reach_deny:
                             deny_reason, deny_label = _reach_deny, "outside allowed reach"
+                elif _is_kit_script_tool(tool):
+                    # C6-A10 (P1): Enforce owning kit's enabled state, per-project
+                    # scope, and P6 reach policy for kit-owned ScriptTools.
+                    _is_local_only = bool(getattr(ctx, "local_only", False))
+                    if not _is_local_only:
+                        try:
+                            from ..providers.egress import current_scope as _egress_scope
+
+                            _is_local_only = bool(_egress_scope().on)
+                        except Exception:  # noqa: BLE001 — fail closed when egress scope is unreadable
+                            _is_local_only = True
+                    _script_deny, _script_label = await asyncio.to_thread(
+                        _check_script_policy,
+                        _home,
+                        name,
+                        tool,
+                        _args_dict,
+                        project_id=getattr(ctx, "project_id", None),
+                        workspace=getattr(ctx, "workspace", None),
+                        local_only=_is_local_only,
+                    )
+                    if _script_deny:
+                        deny_reason, deny_label = _script_deny, _script_label
 
         # `_store_as` (v1.159.0): put the RESULT IN A VARIABLE instead of in the
         # context window.
@@ -1938,6 +2010,9 @@ class ToolRegistry:
                     deadline_s=deadline_s,
                     grants=grants,
                     scopes=scopes,
+                    card_allow=(
+                        frozenset(card_allow) if card_allow is not None else None
+                    ),
                 ))
                 # v1.481.0: the task's scope, for ``safe_path``'s scratch folder.
                 from ..deliverables.scope import _SCOPE as _TASK_SCOPE
@@ -2540,18 +2615,17 @@ class ToolRegistry:
     # ---------------------------------------------------------------- #
 
     def _cache_scope(self, ctx: ToolContext) -> str:
-        """``session@folder`` — the SAME composite key shape the session
-        namespace uses (``repl.session.namespace_key``), and for the same
-        reason: chat runs every turn under the literal session id ``"chat"``
-        while its tool workspace follows the grounded project, so a key made of
-        the session id alone would carry one project's file text into the next.
+        """``<values_key>@<folder>`` — scoped per chat thread/turn (C6-A1) so
+        plain chats without a project never share cached reads across different
+        chats, while agent runs and coding sessions keep ``session_id@folder``.
         """
+        scope_id = values_key(ctx)
         try:
             from ..repl.session import namespace_key
 
-            return namespace_key(ctx.session_id, ctx.workspace)
+            return namespace_key(scope_id, ctx.workspace)
         except Exception:  # noqa: BLE001 — never let the cache break a call
-            return f"{ctx.session_id}@{ctx.workspace}"
+            return f"{scope_id}@{ctx.workspace}"
 
     def _ocr_capable(self, name: str) -> bool:
         """Can the tool registered under *name* transcribe a scan?
@@ -2692,7 +2766,7 @@ class ToolRegistry:
             # another computer is never remembered; the tool decides alone.
             return None
 
-        def _probe() -> tuple[str, int, int]:
+        def _probe() -> tuple[str, int, int, tuple[Any, ...]] | None:
             if name == "read_file":
                 # §17 filesystem=workspace_only — the tool's own first line.
                 target = safe_path(ctx.workspace, raw)
@@ -2704,13 +2778,73 @@ class ToolRegistry:
                 allowed, why = fs_read_ok(str(target))
                 if not allowed:
                     raise PermissionError(why)
+            # C6-A1 (P0): Include Client Wall state in the cache key (and bypass
+            # caching completely whenever the wall failed closed or cannot be read)
+            # so a document read allowed under one turn's Client Wall can never be
+            # served from cache to another chat, turn, or fail-closed wall.
+            from ..workmap.clients import store as _client_store
+            from ..workmap.clients import wall as _wall
+
+            on_owner = bool(_wall.on_owner_screen())
+            if on_owner:
+                wall_sig: tuple[Any, ...] = (True,)
+            else:
+                turn = _wall.current()
+                if not getattr(turn, "ok", True):
+                    return None
+                strict = bool(
+                    getattr(turn, "outside", False)
+                    or getattr(turn, "owner", None) is not None
+                    or getattr(turn, "spans", False)
+                )
+                engine = getattr(ctx, "engine", None)
+                map_sig: Any = ()
+                try:
+                    cmap = _client_store.load_wall_map(engine)
+                    if not isinstance(cmap, _client_store.ClientMap):
+                        if engine is not None or strict:
+                            return None
+                    else:
+                        map_sig = (
+                            int(getattr(cmap, "version", 0) or 0),
+                            tuple(
+                                sorted(
+                                    (str(r.client_id), str(r.key))
+                                    for r in (getattr(cmap, "confirmed", ()) or ())
+                                )
+                            ),
+                            tuple(
+                                sorted(
+                                    (str(w.client_id), tuple(sorted(str(h) for h in (w.homes or ()))))
+                                    for w in (getattr(cmap, "waiting", ()) or ())
+                                )
+                            ),
+                            tuple(sorted(str(k) for k in (getattr(cmap, "names", None) or {}))),
+                            tuple(sorted(str(k) for k in (getattr(cmap, "waiting_names", None) or {}))),
+                        )
+                except Exception:  # noqa: BLE001 — unreadable map: bypass cache (fail closed)
+                    if engine is not None or strict:
+                        return None
+                wall_sig = (
+                    False,
+                    True,
+                    bool(getattr(turn, "outside", False)),
+                    getattr(turn, "owner", None),
+                    bool(getattr(turn, "spans", False)),
+                    str(getattr(turn, "folder_key", "") or ""),
+                    tuple(sorted(str(x) for x in (getattr(turn, "named", ()) or ()))),
+                    map_sig,
+                )
             stat = target.stat()
-            return os.path.normcase(str(target)), stat.st_mtime_ns, stat.st_size
+            return os.path.normcase(str(target)), stat.st_mtime_ns, stat.st_size, wall_sig
 
         try:
-            resolved, mtime_ns, size = await asyncio.to_thread(_probe)
+            probed = await asyncio.to_thread(_probe)
         except Exception:  # noqa: BLE001 — unreadable/absent: no cache identity
             return None
+        if probed is None:
+            return None
+        resolved, mtime_ns, size, wall_sig = probed
         extra = {
             k: v
             for k, v in args.items()
@@ -2720,7 +2854,7 @@ class ToolRegistry:
             signature = json.dumps(extra, sort_keys=True, default=str)
         except (TypeError, ValueError):
             signature = repr(sorted(extra))
-        return (self._cache_scope(ctx), resolved, mtime_ns, size, signature)
+        return (self._cache_scope(ctx), resolved, mtime_ns, size, signature, wall_sig)
 
     def _current_step(self, ctx: ToolContext) -> int | None:
         """This run's step number, or None when there is no agent run (chat).

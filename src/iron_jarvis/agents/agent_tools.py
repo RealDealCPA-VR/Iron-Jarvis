@@ -518,7 +518,10 @@ class SpawnAgentTool(Tool):
         # …and, inside a MISSION only, the right to ASK (v1.309.0) — the same
         # predicate `delegate` uses; every other child keeps no origin.
         origin = inherited_origin(parent, _root)
+        from .orchestrator import inherited_tainted_at
+
         _trust, _trust_reason = inherited_trust(parent)
+        _tainted_at = inherited_tainted_at(parent)
         # The job card's posture and step budget apply when the caller states
         # none (v1.295.0); ``create_session`` normalises the posture.
         max_steps = None
@@ -603,8 +606,31 @@ class SpawnAgentTool(Tool):
             if record is not None:
                 approval_mode = approval_mode or (record.approval_mode or "")
             _trust, _trust_reason = _hp.trust()
+            _tainted_at = _hp.inherited_tainted_at() or _tainted_at
             origin = _helpers.HELPER_ORIGIN
             _helper_options = _hp.options()
+
+        # C6-A2 (P0): Plain chat turns (and any turn running under
+        # ``turn_trust_scope`` without a parent Session row or HelperParent)
+        # MUST propagate low trust and taint down into spawned child sessions.
+        from ..core.ids import utcnow as _utcnow
+        from ..core.trust import (
+            TRUST_LOW as _TRUST_LOW,
+            current_turn_trust as _current_turn_trust,
+            current_turn_trust_reason as _current_turn_trust_reason,
+        )
+
+        _chat_low, _chat_tainted = _current_turn_trust()
+        if _chat_low or _chat_tainted:
+            _trust = _TRUST_LOW
+            if not _trust_reason:
+                _trust_reason = _current_turn_trust_reason() or (
+                    "inherited from a tainted chat turn"
+                    if _chat_tainted
+                    else "inherited from a low-trust chat turn"
+                )
+            if _chat_tainted and _tainted_at is None:
+                _tainted_at = _utcnow()
 
         # BOUNDED FAN-OUT (v1.193.0), the same cap `delegate` takes — spawn is
         # the other door onto the identical hazard. Deliberately NOT
@@ -634,10 +660,11 @@ class SpawnAgentTool(Tool):
                 # one teammate's history across two keys — the exact defect
                 # canonical_roster_name exists to prevent.
                 agent_name=canonical_roster_name(self.platform, agent_name),
-                # …and the TRUST posture (v1.298.0): a low parent's child is
-                # low — trust only flows down (``inherited_trust``).
+                # …and the TRUST posture (v1.298.0 + C6-A2): a low or tainted
+                # parent's child inherits both trust and tainted_at.
                 trust=_trust,
                 trust_reason=_trust_reason,
+                tainted_at=_tainted_at,
                 # A mission's teammate may ask the user (v1.309.0).
                 origin=origin,
                 # v1.372.0: a harness turn's local-only helper (only then).
@@ -650,36 +677,30 @@ class SpawnAgentTool(Tool):
                     else {}
                 ),
             )
-            await publish_delegation_started(
-                self.platform,
-                session_id=ctx.session_id,
-                parent_run_id=ctx.agent_run_id,
-                child_session_id=child_session.id,
-                target=agent_name,
-                task=task,
-                role=_team_role if _route is not None else "",
-                reason=_route.reason if _route is not None else _forecast_note,
-            )
-            # v1.372.0: the harness row starts following the helper.
-            _helpers.child_started(
-                _hp, self.platform, child_session.id,
-                canonical_roster_name(self.platform, agent_name), task,
-            )
-            # v1.403.0: a piece really started on a worker of the session's team.
-            _helpers.note_team_piece(_hp, canonical_roster_name(self.platform, agent_name))
             # THE CHILD MUST ALWAYS SETTLE — the same guard `delegate` grew in
-            # v1.167.0, and since v1.193.0 spawn cannot go without it. A bare
-            # await left a crashed child ACTIVE forever; that used to strand a
-            # disposable scratch dir and block nothing, but now the child
-            # INHERITS the user's real folder, and
-            # `Orchestrator.continue_session`'s busy check refuses every later
-            # turn in a workspace that holds an ACTIVE session — so one provider
-            # refusal (the v1.162.0 case) would wedge the user's own chat/continue
-            # lane in that folder until a daemon restart ran reconcile. Worse, it
-            # is SILENT: `registry.invoke` traps this exception, so the parent run
-            # carries on and nothing surfaces the wedge. It would also leave
-            # `delegation.started` with no `delegation.completed`.
+            # v1.167.0 and tightened in v1.507.1 (C6-A12): the try block begins
+            # the moment `child_session` exists, covering `publish_delegation_started`,
+            # `_helpers.child_started`, and `_helpers.note_team_piece` so a
+            # cancellation or bus error there never leaves `child_session` stuck
+            # ACTIVE in the inherited workspace.
             try:
+                await publish_delegation_started(
+                    self.platform,
+                    session_id=ctx.session_id,
+                    parent_run_id=ctx.agent_run_id,
+                    child_session_id=child_session.id,
+                    target=agent_name,
+                    task=task,
+                    role=_team_role if _route is not None else "",
+                    reason=_route.reason if _route is not None else _forecast_note,
+                )
+                # v1.372.0: the harness row starts following the helper.
+                _helpers.child_started(
+                    _hp, self.platform, child_session.id,
+                    canonical_roster_name(self.platform, agent_name), task,
+                )
+                # v1.403.0: a piece really started on a worker of the session's team.
+                _helpers.note_team_piece(_hp, canonical_roster_name(self.platform, agent_name))
                 # v1.307.0: visibly working for its team + streamed to the team
                 # root (display only — agents/team.py), exactly as `delegate`.
                 with _team.working(

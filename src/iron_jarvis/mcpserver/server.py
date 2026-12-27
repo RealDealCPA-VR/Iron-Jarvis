@@ -2304,10 +2304,40 @@ def _memory_row_allowed(
     turn_and_map: tuple[Any, Any] | None = None,
 ) -> bool:
     """Check one MemoryRecord against scope, Client Wall (chunked), and Local-only (fail closed)."""
+    import json as _json
+
+    from ..core.db import session_scope
+    from ..core.models import Session as _Session
+    from ..providers import egress as _egress
     from ..workmap.clients import wall
 
     if bool(getattr(row, "local_only", False)):
         return False
+    # C6-A6 (P0): Also check origin_session against Local-only chat threads
+    # and Local-only Sessions (fail closed when DB lookup fails).
+    orig = str(getattr(row, "origin_session", "") or "").strip()
+    if orig and orig != "chat" and engine is not None:
+        if orig.startswith(("chat:", "build:")):
+            tid = orig.split(":", 1)[1].split("~", 1)[0].strip()
+            if tid:
+                try:
+                    lo_threads = _egress.local_only_thread_ids(engine)
+                except Exception:  # noqa: BLE001 — fail closed
+                    return False
+                if lo_threads is None or tid in lo_threads:
+                    return False
+        else:
+            try:
+                with session_scope(engine) as db:
+                    sess = db.get(_Session, orig)
+                    if sess is not None:
+                        raw_opts = getattr(sess, "options_json", None)
+                        if raw_opts:
+                            parsed = _json.loads(raw_opts) if isinstance(raw_opts, str) else raw_opts
+                            if not isinstance(parsed, dict) or parsed.get("local_only") is True:
+                                return False
+            except Exception:  # noqa: BLE001 — fail closed
+                return False
     layer = str(getattr(row, "layer", "") or "").strip().lower()
     scope_id = getattr(row, "scope_id", None)
     # Match memory/origin.py:_in_scope: outside MCP has no project/folder scope,

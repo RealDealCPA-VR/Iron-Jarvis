@@ -1443,6 +1443,29 @@ class ScriptTool(Tool):
         except ScriptToolError as exc:
             return ToolResult(ok=False, error=redact_mask(exc.message))
 
+        # 1b. C6-A10 (P1): Belt-and-suspenders kit enabled / scope / P6 reach
+        # check (also enforced authoritatively in ToolRegistry.invoke).
+        _home = getattr(getattr(ctx, "config", None), "home", None)
+        if _home:
+            _is_local = bool(getattr(ctx, "local_only", False))
+            if not _is_local:
+                try:
+                    _is_local = bool(egress.current_scope().on)
+                except Exception:  # noqa: BLE001 — fail closed
+                    _is_local = True
+            _pol_deny, _pol_label = await asyncio.to_thread(
+                check_script_tool_policy,
+                _home,
+                self.name,
+                self,
+                args if isinstance(args, dict) else None,
+                project_id=getattr(ctx, "project_id", None),
+                workspace=getattr(ctx, "workspace", None),
+                local_only=_is_local,
+            )
+            if _pol_deny:
+                return ToolResult(ok=False, error=redact_mask(_pol_deny))
+
         # 2. Strict Local only host-reach refusal BEFORE spawning anything.
         if egress.current_scope().on:
             if self.reach_hosts:
@@ -1641,12 +1664,247 @@ def _tools_from_inspection(
     return out
 
 
+def _script_belongs_to_kit(home: Path | str, script_path: Path) -> str | None:
+    """Return the installed kit id that owns *script_path*, or None for
+    standalone user scripts directly in ``<home>/custom-tools/``."""
+    kits_dir = Path(home) / "kits"
+    if not kits_dir.is_dir():
+        return None
+    try:
+        sp_res = script_path.resolve()
+    except OSError:
+        sp_res = script_path
+    ct_root = custom_tools_dir(home)
+    # Fast path: <home>/custom-tools/<kit_id>/<script>
+    try:
+        rel = sp_res.relative_to(ct_root.resolve())
+        if len(rel.parts) >= 2:
+            cand_dir = kits_dir / rel.parts[0]
+            if (cand_dir / "plugin.json").is_file() or (cand_dir / "state.json").is_file():
+                return cand_dir.name
+    except (ValueError, OSError):
+        pass
+    # Fallback: match against installed kit state.json custom_tool side_effects
+    # or directory names (case-insensitive / hyphen-vs-underscore normalized).
+    try:
+        entries = sorted(kits_dir.iterdir(), key=lambda p: p.name.casefold())
+    except OSError:
+        return None
+    for kdir in entries:
+        if kdir.name.startswith(".") or not kdir.is_dir():
+            continue
+        state_p = kdir / "state.json"
+        if not state_p.is_file():
+            continue
+        try:
+            st = json.loads(state_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(st, dict):
+            continue
+        kid = str(st.get("id") or kdir.name)
+        for eff in st.get("side_effects") or []:
+            if not isinstance(eff, dict) or eff.get("kind") != "custom_tool":
+                continue
+            for fraw in eff.get("files") or []:
+                try:
+                    if pathcase.same(sp_res, Path(str(fraw)).resolve()):
+                        return kid
+                except OSError:
+                    continue
+            eff_dir = str(eff.get("dir") or "").strip()
+            if eff_dir:
+                try:
+                    eff_dir_res = Path(eff_dir).resolve()
+                    if pathcase.within(sp_res, eff_dir_res):
+                        return kid
+                except OSError:
+                    continue
+    return None
+
+
+def kit_id_for_script_tool(home: Path | str, tool: Any) -> str | None:
+    """Return the owning installed kit id for a ``ScriptTool``, or None."""
+    if not _is_script_tool(tool):
+        return None
+    explicit = getattr(tool, "kit_id", None)
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    sp = getattr(tool, "script_path", None)
+    if sp is None:
+        return None
+    return _script_belongs_to_kit(home, Path(sp))
+
+
+def _is_script_disabled_by_kit(home: Path | str, script_path: Path) -> bool:
+    """C6-A10 (P1): True when *script_path* is owned by an installed kit whose
+    ``state.json["enabled"]`` is False (or corrupt)."""
+    kit_id = _script_belongs_to_kit(home, script_path)
+    if not kit_id:
+        return False
+    state_p = Path(home) / "kits" / kit_id / "state.json"
+    if not state_p.is_file():
+        return False
+    try:
+        st = json.loads(state_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True  # fail closed on corrupt state.json
+    if not isinstance(st, dict):
+        return True
+    return st.get("enabled") is False
+
+
+def check_script_tool_policy(
+    home: Path | str | None,
+    tool_name: str,
+    tool: Any,
+    args: dict[str, Any] | None,
+    *,
+    project_id: str | None = None,
+    workspace: str | Path | None = None,
+    local_only: bool = False,
+) -> tuple[str | None, str]:
+    """C6-A10 (P1): Enforce kit-level enabled state, ``kits/scope``, and P6
+    ``kits/reach`` for kit-owned ``ScriptTool``s.
+
+    Returns ``(refusal_or_none, deny_label)``.
+    """
+    if not home or not _is_script_tool(tool):
+        return None, ""
+    kit_id = kit_id_for_script_tool(home, tool)
+    if not kit_id:
+        return None, ""
+
+    # 1. Kit enabled state (state.json["enabled"]).
+    state_p = Path(home) / "kits" / kit_id / "state.json"
+    if state_p.is_file():
+        try:
+            st = json.loads(state_p.read_text(encoding="utf-8"))
+            if not isinstance(st, dict) or st.get("enabled") is False:
+                return (
+                    f"The '{kit_id}' plug-in is switched off — `{tool_name}` was not run.",
+                    "plug-in switched off",
+                )
+        except (OSError, ValueError):
+            return (
+                f"The '{kit_id}' plug-in state could not be verified — `{tool_name}` was not run.",
+                "plug-in switched off",
+            )
+
+    # 2. Per-project / per-folder scope (kits/scope).
+    if project_id or workspace:
+        from .scope import get_override
+
+        for scope_kind, item_id in (
+            ("kit", kit_id),
+            ("program", kit_id),
+            ("tool", tool_name),
+            ("program", tool_name),
+        ):
+            ov = get_override(home, scope_kind, item_id, project_id=project_id, workspace=workspace)
+            if ov is False:
+                return (
+                    f"The '{kit_id}' plug-in is switched off for this project — `{tool_name}` was not run.",
+                    "switched off for this project",
+                )
+
+    # 3. P6 reach policy + Local-only network guard (kits/reach).
+    from .reach import _extract_hosts, _extract_paths, get_reach
+
+    pol = get_reach(home, "kit", kit_id)
+    declared_hosts = [str(h).lower() for h in (getattr(tool, "reach_hosts", ()) or ()) if h]
+    arg_hosts = _extract_hosts(args)
+    all_hosts = list(dict.fromkeys([*declared_hosts, *arg_hosts]))
+
+    if local_only:
+        any_net_policy = bool(pol and pol.get("level") == "may_reach" and pol.get("hosts"))
+        if declared_hosts or any_net_policy:
+            return (
+                f"'{kit_id}' reaches the network and cannot run in Local only mode.",
+                "outside allowed reach",
+            )
+        if arg_hosts:
+            return (
+                f"'{kit_id}' tried to reach a network address during Local only mode and was stopped.",
+                "outside allowed reach",
+            )
+
+    if pol is None:
+        return None, ""
+
+    level = str(pol.get("level") or "sealed")
+    allowed_hosts = {str(h).lower() for h in (pol.get("hosts") or [])}
+    bound_folder = str(pol.get("folder") or "").strip()
+
+    if level == "sealed" and all_hosts:
+        return (
+            f"'{kit_id}' is Sealed (no network access), so reaching {all_hosts[0]} was stopped.",
+            "outside allowed reach",
+        )
+    if level == "may_reach" and all_hosts:
+        disallowed = [h for h in all_hosts if h not in allowed_hosts]
+        if disallowed:
+            return (
+                f"'{kit_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
+                f"reaching {disallowed[0]} was stopped.",
+                "outside allowed reach",
+            )
+
+    if bound_folder and level in ("sealed", "may_reach"):
+        if (
+            is_unsafe_path_spelling(bound_folder)
+            or is_link_or_junction(Path(bound_folder))
+            or has_link_or_junction_ancestor(Path(bound_folder))
+        ):
+            return (
+                f"'{kit_id}' has an invalid allowed folder, so `{tool_name}` was stopped.",
+                "outside allowed reach",
+            )
+        try:
+            bound_path = Path(bound_folder).resolve()
+        except OSError:
+            return (
+                f"'{kit_id}' has an unreadable allowed folder, so `{tool_name}` was stopped.",
+                "outside allowed reach",
+            )
+        for raw_p in _extract_paths(args):
+            if is_unsafe_path_spelling(raw_p):
+                return (
+                    f"'{kit_id}' is limited to its allowed folder; unsafe path was stopped.",
+                    "outside allowed reach",
+                )
+            cand = Path(raw_p)
+            if not cand.is_absolute():
+                cand = bound_path / cand
+            if is_link_or_junction(cand) or has_link_or_junction_ancestor(cand, stop_at=bound_path):
+                return (
+                    f"'{kit_id}' is limited to its allowed folder; symlink or junction path was stopped.",
+                    "outside allowed reach",
+                )
+            try:
+                cand_res = cand.resolve()
+            except OSError:
+                return (
+                    f"'{kit_id}' is limited to its allowed folder; path could not be verified.",
+                    "outside allowed reach",
+                )
+            if not (pathcase.same(cand_res, bound_path) or pathcase.within(cand_res, bound_path)):
+                return (
+                    f"'{kit_id}' is limited to its allowed folder; reading or writing outside that folder was stopped.",
+                    "outside allowed reach",
+                )
+
+    return None, ""
+
+
 def discover_custom_script_tools(home: Path | str) -> list[ScriptTool]:
     """Statically discover all valid custom script tools under ``<home>/custom-tools/``."""
     root = custom_tools_dir(home)
     tools: list[ScriptTool] = []
     seen_names: set[str] = set()
     for script_id, script_path in _iter_candidate_scripts(root):
+        if _is_script_disabled_by_kit(home, script_path):
+            continue
         insp = inspect_script(script_path, root=root)
         if not insp.get("ok"):
             continue
@@ -1753,6 +2011,10 @@ def reload_custom_script_tools(platform: Any) -> dict[str, Any]:
         # Collect every candidate's parsed/cached tools first (preserving mtime cache).
         candidate_entries: list[tuple[str, str, Path, list[ScriptTool], bool]] = []
         for script_id, script_path in candidates:
+            # C6-A10 (P1): Honor kit state.json["enabled"] — skip scripts owned
+            # by disabled kits so disable_kit removes them and reload never re-adds them.
+            if _is_script_disabled_by_kit(home, script_path):
+                continue
             pkey = str(script_path.resolve())
             current_paths.add(pkey)
             sig = _file_signature(script_path)
@@ -1961,6 +2223,7 @@ __all__ = [
     "ScriptTool",
     "ScriptToolError",
     "build_script_env",
+    "check_script_tool_policy",
     "create_starter_script",
     "custom_tools_dir",
     "discover_custom_script_tools",
@@ -1971,6 +2234,7 @@ __all__ = [
     "is_link_or_junction",
     "is_unsafe_path_spelling",
     "jarvis_tool",
+    "kit_id_for_script_tool",
     "list_custom_script_tools",
     "reload_custom_script_tools",
     "tool",

@@ -195,6 +195,33 @@ def _wall_check_full_file(path: Path, ctx: ToolContext) -> tuple[bool, str]:
     return _wall_check_text(path, full_text, ctx)
 
 
+def _pdf_wall_text(source: Path, text: str, ctx: ToolContext) -> tuple[str, str]:
+    """C6-A14 (P2): For ``.pdf`` sources, include AcroForm field and note text
+    (``redact._with_pdf_form_text``) in the text verified by ``_wall_check_text``.
+
+    Preserves password-locked PDF honest refusal; fails closed if PDF form
+    fields cannot be read while the Client Wall is active. BLOCKING."""
+    if source.suffix.lower() != ".pdf":
+        return text, ""
+    try:
+        from .redact import _with_pdf_form_text
+
+        return _with_pdf_form_text(source, text), ""
+    except ValueError as exc:
+        msg = str(exc)
+        if "password-protected" in msg.lower():
+            return "", msg
+        active, _turn, _cmap, err = _wall_context(ctx)
+        if active:
+            return "", err or "That PDF's form fields could not be verified against the Client Wall."
+        return text, ""
+    except Exception:  # noqa: BLE001 — fail closed when Client Wall is active
+        active, _turn, _cmap, err = _wall_context(ctx)
+        if active:
+            return "", err or "That PDF's form fields could not be verified against the Client Wall."
+        return text, ""
+
+
 def _resolve_read_path(raw: str, ctx: ToolContext) -> Path:
     """Absolute paths are used as-is; relative paths resolve under the workspace.
     A path inside the model's own scratch folder is read as the same name in
@@ -1799,7 +1826,10 @@ class RedactScanTool(Tool):
             text, ocr_note = await _with_ocr(
                 source, raw_text, self._router_resolver, ctx, tool=self.name
             )
-            w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, source, text, ctx)
+            wall_text, form_err = await asyncio.to_thread(_pdf_wall_text, source, text, ctx)
+            if form_err:
+                return ToolResult(ok=False, error=form_err)
+            w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, source, wall_text, ctx)
             if not w_text_ok:
                 return ToolResult(ok=False, error=w_text_err)
             unreadable = no_layer and not _carries_ocr_mark(ocr_note)
@@ -2078,7 +2108,10 @@ class RedactPiiTool(Tool):
             raw_text = await asyncio.to_thread(
                 extract_text, source, use_ocr_cache=False
             )
-            wt_ok, wt_err = await asyncio.to_thread(_wall_check_text, source, raw_text, ctx)
+            wall_text, form_err = await asyncio.to_thread(_pdf_wall_text, source, raw_text, ctx)
+            if form_err:
+                return ToolResult(ok=False, error=form_err)
+            wt_ok, wt_err = await asyncio.to_thread(_wall_check_text, source, wall_text, ctx)
             if not wt_ok:
                 return ToolResult(ok=False, error=wt_err)
             scanned = await asyncio.to_thread(_no_text_layer, source, raw_text)

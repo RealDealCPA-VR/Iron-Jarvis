@@ -158,17 +158,31 @@ def inherited_workspace_root(config, parent: Session | None) -> str | None:
 def inherited_trust(parent: Session | None) -> tuple[str | None, str]:
     """The TRUST posture a child (delegate / spawn_agent / an agent-queued
     assignment) inherits from its parent: ``(trust, trust_reason)``
-    (v1.298.0). A low parent hands down ``("low", <its reason>)``; a full or
-    unknown parent hands down ``(None, "")`` so ``create_session`` applies
-    its default. Trust only ever flows DOWN: a child never starts higher
-    than the run that asked for it, because the ask itself came from a run
-    that may be acting on flagged content."""
+    (v1.298.0). A low or tainted parent hands down ``("low", <its reason>)``;
+    a full or unknown parent hands down ``(None, "")`` so ``create_session``
+    applies its default. Trust only ever flows DOWN: a child never starts
+    higher than the run that asked for it, because the ask itself came from a
+    run that may be acting on flagged content."""
     from ..core.trust import TRUST_LOW, normalize_trust
 
-    if parent is None or normalize_trust(getattr(parent, "trust", "")) != TRUST_LOW:
+    if parent is None:
+        return None, ""
+    is_tainted = getattr(parent, "tainted_at", None) is not None
+    if normalize_trust(getattr(parent, "trust", "")) != TRUST_LOW and not is_tainted:
         return None, ""
     reason = " ".join(str(getattr(parent, "trust_reason", "") or "").split())
-    return TRUST_LOW, reason or "inherited from a low-trust parent run"
+    return TRUST_LOW, reason or (
+        "inherited from a tainted parent run" if is_tainted else "inherited from a low-trust parent run"
+    )
+
+
+def inherited_tainted_at(parent: Session | None) -> Any:
+    """C6-A2 (P0): Propagate ``Session.tainted_at`` down to child sessions so
+    a tainted parent cannot launder away ``TAINTED_DENY`` via delegation,
+    spawning, or queued assignments."""
+    if parent is None:
+        return None
+    return getattr(parent, "tainted_at", None)
 
 
 def session_local_only(session: Any) -> bool:
@@ -1225,6 +1239,7 @@ class Orchestrator:
         approval_mode: str | None = None,
         trust: str | None = None,
         trust_reason: str = "",
+        tainted_at: Any = None,
         options: dict | None = None,
         prior_tool_results: list | None = None,
         chat_thread_id: str = "",
@@ -1473,13 +1488,18 @@ class Orchestrator:
             # The folder note (see ``_project_folder``) rides ``summary`` until
             # the run finishes; the finalizers keep it under the result.
             summary=note,
-            # THE TRUST POSTURE (v1.298.0), normalised at this one door.
-            trust=_normalize_trust(trust),
+            # THE TRUST POSTURE (v1.298.0 + C6-A2), normalised at this one door.
+            # A session created with ``tainted_at`` set is ALWAYS low trust so
+            # ``_has_read_flagged(child)`` stays True and ``TAINTED_DENY`` holds.
+            trust=_TRUST_LOW if tainted_at is not None else _normalize_trust(trust),
             trust_reason=(
-                " ".join(str(trust_reason or "").split())
-                if _normalize_trust(trust) == _TRUST_LOW
+                (" ".join(str(trust_reason or "").split()) or (
+                    "inherited from a tainted parent run" if tainted_at is not None else ""
+                ))
+                if (tainted_at is not None or _normalize_trust(trust) == _TRUST_LOW)
                 else ""
             ),
+            tainted_at=tainted_at,
             # THE RUN OPTIONS (v1.299.0) — see the docstring. A non-dict is
             # refused into "{}", never stored as something the reader cannot
             # decode.

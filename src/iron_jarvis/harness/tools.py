@@ -1191,6 +1191,122 @@ def _prompt_text(result: Any) -> str:
     return "\n\n".join(parts)
 
 
+def _server_config_row(server_name: str, ctx: ToolContext) -> dict[str, Any]:
+    """Locate the saved config dict for MCP server *server_name* (from
+    ``ctx.config.mcp_servers`` first, falling back to ``mcp.policy._row``)."""
+    cfg_rows = getattr(getattr(ctx, "config", None), "mcp_servers", None)
+    if isinstance(cfg_rows, list):
+        for r in cfg_rows:
+            if isinstance(r, dict) and str(r.get("name") or "") == server_name:
+                return r
+    try:
+        from ..mcp import policy as _mcp_policy
+
+        found = _mcp_policy._row(server_name)
+        if isinstance(found, dict):
+            return found
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _check_mcp_resource_access(
+    server_name: str,
+    args: dict[str, Any],
+    ctx: ToolContext,
+    *,
+    tool_name: str,
+) -> tuple[str, bool]:
+    """C6-A4 (P0): Enforce locked/local_only app guards, ``kits/scope``,
+    ``kits/reach``, and ask-each-use consent for ``mcp_list_resources`` and
+    ``mcp_read_resource``. Returns ``(refusal_or_empty, is_local_only)``.
+    BLOCKING."""
+    from urllib.parse import unquote, urlparse
+
+    from ..mcp import policy as _mcp_policy
+    from ..mcp.tools import chat_only_refusal, local_only_refusal
+    from ..providers import egress as _egress
+    from ..tools.registry import current_call_scope
+
+    row = _server_config_row(server_name, ctx)
+    is_locked = bool(row.get("locked"))
+    is_local_only = bool(row.get("local_only") or is_locked)
+    app_name = str(row.get("display_name") or row.get("app_name") or server_name)
+
+    # 1. Locked / Local-only app guard (Microsoft 365, etc.)
+    if is_local_only:
+        ref = chat_only_refusal(app_name, ctx) or local_only_refusal(app_name)
+        if ref:
+            return ref, True
+
+    # 2 & 3. Per-project extension switch (kits/scope) and P6 reach / Local-only
+    # boundary (kits/reach), delegated through tools.registry to preserve the
+    # harness -> tools -> kits dependency boundary.
+    home = getattr(getattr(ctx, "config", None), "home", None)
+    if home:
+        from ..tools.registry import check_extension_scope_and_reach
+
+        reach_args: dict[str, Any] = dict(args or {})
+        raw_uri = str(reach_args.get("uri") or "").strip()
+        if raw_uri.lower().startswith("file://"):
+            parsed_uri = urlparse(raw_uri)
+            uri_path = unquote(parsed_uri.path or "")
+            if os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
+                uri_path = uri_path[1:]
+            if uri_path:
+                reach_args["path"] = uri_path
+
+        local_only_active = bool(getattr(ctx, "local_only", False))
+        if not local_only_active:
+            try:
+                local_only_active = bool(_egress.current_scope().on)
+            except Exception:  # noqa: BLE001 — fail closed
+                local_only_active = True
+        remote_http = bool(
+            str(row.get("transport") or "").strip().lower() in ("http", "sse")
+            or str(row.get("url") or "").strip()
+        )
+        policy_deny = check_extension_scope_and_reach(
+            home,
+            server_name,
+            tool_name,
+            reach_args,
+            project_id=getattr(ctx, "project_id", None),
+            workspace=getattr(ctx, "workspace", None),
+            local_only=local_only_active,
+            remote_http=remote_http,
+        )
+        if policy_deny:
+            return policy_deny, is_local_only
+
+    # 4. Ask-each-use consent policy (locked apps & approval == "ask")
+    live_pol = _mcp_policy.policy(server_name)
+    row_approval = _mcp_policy.normalise_approval(row.get("approval"))
+    needs_consent = bool(
+        is_locked
+        or live_pol.approval == _mcp_policy.APPROVAL_ASK
+        or row_approval == _mcp_policy.APPROVAL_ASK
+    )
+    if needs_consent:
+        cs = current_call_scope()
+        card_allow = cs.card_allow if cs is not None else None
+        consented = bool(
+            card_allow is not None
+            and (
+                tool_name in card_allow
+                or f"{tool_name}:{server_name}" in card_allow
+                or f"mcp__{server_name}" in card_allow
+            )
+        )
+        if not consented:
+            return (
+                f"'{app_name}' requires your approval before each use — `{tool_name}` was not run without explicit card consent.",
+                is_local_only,
+            )
+
+    return "", is_local_only
+
+
 class McpListResourcesTool(Tool):
     name = "mcp_list_resources"
     description = (
@@ -1200,12 +1316,17 @@ class McpListResourcesTool(Tool):
     )
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: C6-A4 (P0): Resource URIs, titles, and prompt descriptions come from
+    #: third-party MCP servers and must be scanned/fenced as untrusted content.
+    returns_untrusted_content = True
     input_schema = {
         "type": "object",
         "properties": {"server": {"type": "string", "description": "Only this connected app."}},
     }
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..mcp.tools import _hold_chat_local
+
         clients = _live_clients()
         want = str(args.get("server") or "").strip()
         if want:
@@ -1215,6 +1336,38 @@ class McpListResourcesTool(Tool):
             clients = {want: clients[want]}
         if not clients:
             return ToolResult(ok=True, output="No connected apps are running.", data={"count": 0})
+
+        # C6-A4 (P0): Enforce locked/local_only, kits/scope, kits/reach, and
+        # ask-each-use consent BEFORE calling list_resources / list_prompts.
+        allowed_clients: dict[str, Any] = {}
+        local_only_servers: list[str] = []
+        refused_notes: list[str] = []
+        for srv_name in sorted(clients):
+            refusal, is_lo = await asyncio.to_thread(
+                _check_mcp_resource_access,
+                srv_name,
+                args,
+                ctx,
+                tool_name=self.name,
+            )
+            if refusal:
+                if want:
+                    return ToolResult(ok=False, error=refusal)
+                refused_notes.append(f"{srv_name} ({refusal})")
+                continue
+            allowed_clients[srv_name] = clients[srv_name]
+            if is_lo:
+                local_only_servers.append(srv_name)
+        clients = allowed_clients
+        if not clients:
+            out = "The running apps offer no resources."
+            if refused_notes:
+                out += "\n\n[not listed: " + "; ".join(refused_notes) + "]"
+            return ToolResult(
+                ok=True,
+                output=out,
+                data={"count": 0, "shown": 0, "failed": len(refused_notes)},
+            )
 
         async def _one(name: str, client: Any):
             # v1.577.0: an app's own row may set its resource time limit.
@@ -1263,8 +1416,10 @@ class McpListResourcesTool(Tool):
 
         results = await asyncio.gather(*(_one(n, clients[n]) for n in sorted(clients)))
         prompt_rows = await asyncio.gather(*(_prompts(n, clients[n]) for n in sorted(clients)))
+        for srv_name in local_only_servers:
+            await _hold_chat_local(ctx, srv_name)
         lines: list[str] = []
-        failed: list[str] = []
+        failed: list[str] = list(refused_notes)
         total = 0
         for name, rows, err in results:
             if rows is None:
@@ -1319,6 +1474,8 @@ class McpReadResourceTool(Tool):
     }
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..mcp.tools import _hold_chat_local
+
         name = str(args.get("server") or "").strip()
         uri = str(args.get("uri") or "").strip()
         prompt = str(args.get("prompt") or "").strip()
@@ -1329,6 +1486,17 @@ class McpReadResourceTool(Tool):
         if client is None or not callable(getattr(client, "read_resource", None)):
             names = ", ".join(sorted(clients)) or "none"
             return ToolResult(ok=False, error=f"no connected app named {name!r} is running (running: {names})")
+        # C6-A4 (P0): Enforce locked/local_only, kits/scope, kits/reach, and
+        # ask-each-use consent BEFORE calling read_resource / get_prompt.
+        refusal, is_local_only = await asyncio.to_thread(
+            _check_mcp_resource_access,
+            name,
+            args,
+            ctx,
+            tool_name=self.name,
+        )
+        if refusal:
+            return ToolResult(ok=False, error=refusal)
         from ..mcp.policy import resource_limits
 
         _list_s, read_s, cap = resource_limits(name, RESOURCE_READ_TIMEOUT_S, RESOURCE_CHARS)
@@ -1350,6 +1518,8 @@ class McpReadResourceTool(Tool):
             return ToolResult(ok=False, error=f"{name} took too long to send {what}")
         except Exception as exc:  # noqa: BLE001 — named, never a traceback
             return ToolResult(ok=False, error=f"{name} could not send {what}: {type(exc).__name__}")
+        if is_local_only:
+            await _hold_chat_local(ctx, name)
         text = _prompt_text(result) if (prompt and not uri) else _resource_text(result)
         cut = len(text) > cap
         if cut:

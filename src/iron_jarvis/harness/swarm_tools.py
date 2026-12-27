@@ -261,6 +261,9 @@ class SwarmReadTool(Tool):
     permission_key = SWARM_READ
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: C6-A3 (P0): Board messages posted by workers can carry attacker-controlled
+    #: external content — scan and fence before feeding back into the Lead turn.
+    returns_untrusted_content = True
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         swarm, actor, err = _require_swarm(lead_only=False, tool_name=self.name)
@@ -350,6 +353,9 @@ class SwarmWaitTool(Tool):
     permission_key = SWARM_WAIT
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: C6-A3 (P0): Board messages returned from swarm_wait can carry untrusted
+    #: worker content — scan and fence before feeding back into the Lead turn.
+    returns_untrusted_content = True
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         swarm, actor, err = _require_swarm(lead_only=False, tool_name=self.name)

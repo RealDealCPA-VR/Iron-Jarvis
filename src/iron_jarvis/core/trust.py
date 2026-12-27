@@ -23,10 +23,48 @@ runtime (``AgentRuntime``) and the two chat lanes; the row columns live on
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterable, Iterator, Mapping
 
 TRUST_FULL = "full"
 TRUST_LOW = "low"
+
+#: C6-A2 (P0): Live chat-turn trust state bound around tool invocations in both
+#: chat lanes so nested tools (e.g. ``DelegateTool._delegate_remote`` /
+#: ``ConsultTool``) can enforce low-trust and taint blocks even without a
+#: ``Session`` row.
+_TURN_TRUST_STATE: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "iron_jarvis_turn_trust_state", default=None
+)
+
+
+@contextmanager
+def turn_trust_scope(state: Mapping[str, Any] | None) -> Iterator[None]:
+    """Bind a chat turn's mutable ``_trust_state`` dict for the current task."""
+    tok = _TURN_TRUST_STATE.set(state)
+    try:
+        yield
+    finally:
+        _TURN_TRUST_STATE.reset(tok)
+
+
+def current_turn_trust() -> tuple[bool, bool]:
+    """Return ``(is_low, is_tainted)`` for the chat turn currently in flight."""
+    st = _TURN_TRUST_STATE.get()
+    if not isinstance(st, Mapping):
+        return False, False
+    tainted = bool(st.get("tainted"))
+    low = bool(st.get("low")) or tainted
+    return low, tainted
+
+
+def current_turn_trust_reason() -> str:
+    """Return the recorded low-trust/taint reason on the current chat turn, or ``""``."""
+    st = _TURN_TRUST_STATE.get()
+    if not isinstance(st, Mapping):
+        return ""
+    return str(st.get("reason") or "").strip()
 
 #: Tools a LOW-trust run may never call: each one writes state that outlives
 #: the run and is read by a LATER run or by the user as if it were theirs.

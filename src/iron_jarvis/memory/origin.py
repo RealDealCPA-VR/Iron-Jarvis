@@ -140,6 +140,94 @@ def _may_tell_chunked(
     return True
 
 
+def local_only_flags(engine: Any, rows: Iterable[Any]) -> list[bool]:
+    """C6-A6 (P0): One boolean per row — True when the row is Local-only (either
+    ``r.local_only`` is True OR its ``origin_session`` belongs to a Local-only
+    chat thread / coding session / agent ``Session``). Fails closed (True) when
+    a stamped ``origin_session`` cannot be verified against *engine*. BLOCKING;
+    never raises."""
+    items = list(rows or ())
+    if not items:
+        return []
+    flags = [bool(getattr(r, "local_only", False)) for r in items]
+    thread_refs: dict[int, str] = {}
+    session_refs: dict[int, str] = {}
+    for idx, r in enumerate(items):
+        if flags[idx]:
+            continue
+        orig = str(getattr(r, "origin_session", "") or "").strip()
+        if not orig or orig == "chat":
+            continue
+        if orig.startswith("chat:"):
+            tid = orig[len("chat:") :].split("~", 1)[0].strip()
+            if tid:
+                thread_refs[idx] = tid
+        elif orig.startswith("build:"):
+            tid = orig[len("build:") :].split("~", 1)[0].strip()
+            if tid:
+                thread_refs[idx] = tid
+        else:
+            session_refs[idx] = orig
+
+    if thread_refs and engine is not None:
+        try:
+            from ..providers import egress as _egress
+
+            lo_threads = _egress.local_only_thread_ids(engine)
+        except Exception:  # noqa: BLE001 — unreadable: fail closed
+            lo_threads = None
+        if lo_threads is None:
+            for idx in thread_refs:
+                flags[idx] = True
+        else:
+            for idx, tid in thread_refs.items():
+                if tid in lo_threads:
+                    flags[idx] = True
+
+    if session_refs and engine is not None:
+        import json as _json
+
+        try:
+            from sqlmodel import select as _select
+
+            from ..core.db import session_scope
+            from ..core.models import Session as _Session
+
+            wanted = sorted(set(session_refs.values()))
+            found_opts: dict[str, str | None] = {}
+            with session_scope(engine) as db:
+                for chunk_i in range(0, len(wanted), 400):
+                    chunk = wanted[chunk_i : chunk_i + 400]
+                    for sid, opts_raw in db.exec(
+                        _select(_Session.id, _Session.options_json).where(_Session.id.in_(chunk))  # type: ignore[attr-defined]
+                    ).all():
+                        found_opts[str(sid)] = opts_raw
+            for idx, sid in session_refs.items():
+                if sid not in found_opts:
+                    continue
+                raw = found_opts[sid]
+                if not raw:
+                    continue
+                try:
+                    parsed = _json.loads(raw) if isinstance(raw, str) else raw
+                except (TypeError, ValueError):
+                    flags[idx] = True  # fail closed on corrupt options_json
+                    continue
+                if not isinstance(parsed, dict) or parsed.get("local_only") is True:
+                    flags[idx] = True
+        except Exception:  # noqa: BLE001 — unreadable: fail closed
+            for idx in session_refs:
+                flags[idx] = True
+
+    return flags
+
+
+def row_is_local_only(engine: Any, row: Any) -> bool:
+    """Single-row helper for :func:`local_only_flags` (used by ``mcpserver``)."""
+    got = local_only_flags(engine, [row])
+    return bool(got and got[0])
+
+
 def told(
     engine: Any,
     records: Iterable[Any],
@@ -152,13 +240,19 @@ def told(
     turn's own (a ``session`` / ``project`` row outside them is not told).
     When ``turn.outside`` is True (e.g. external MCP tokens), unstamped rows
     are also checked with chunked ``wall.may_tell`` across ``key`` + full
-    ``text`` and fail closed on any exception. Never raises."""
+    ``text`` and fail closed on any exception. Local-only memories (``r.local_only``
+    or Local-only ``origin_session``) are withheld whenever
+    ``not egress.may_recall_local_only_chats()`` or ``turn.outside`` (C6-A6).
+    Never raises."""
     rows = list(records or ())
     if not rows:
         return []
     is_outside = False
     wall_strict = False
+    lo_blocked: list[bool] = [bool(getattr(r, "local_only", False)) for r in rows]
+    enforce_local_only = True
     try:
+        from ..providers import egress as _egress
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
@@ -169,6 +263,14 @@ def told(
         turn_ok = bool(getattr(turn, "ok", True))
         if wall.on_owner_screen():
             return [True] * len(rows)
+        try:
+            enforce_local_only = is_outside or (not bool(_egress.may_recall_local_only_chats()))
+        except Exception:  # noqa: BLE001 — fail closed
+            enforce_local_only = True
+        if enforce_local_only:
+            lo_blocked = local_only_flags(engine, rows)
+        else:
+            lo_blocked = [False] * len(rows)
         # C4-A2 + C5-A6 (P0): Evaluate the Client Wall on unstamped rows too
         # whenever not on owner screen and either turn is outside, owned,
         # spanning, failed closed (not turn.ok), or the client map is non-empty
@@ -197,13 +299,13 @@ def told(
         )
         wall_active = wall_strict or has_clients or bool(folder) or (engine is not None and cmap is None)
         if not wall_active and not any(stamped(r) for r in rows):
-            return [True] * len(rows)
+            return [not blocked for blocked in lo_blocked]
         out: list[bool] = []
-        for r in rows:
+        for idx, r in enumerate(rows):
+            if lo_blocked[idx]:
+                out.append(False)
+                continue
             if is_outside:
-                if bool(getattr(r, "local_only", False)):
-                    out.append(False)
-                    continue
                 if cmap is None or not turn.ok:
                     out.append(False)
                     continue
@@ -289,7 +391,10 @@ def told(
         log.debug("memory: the client wall could not be read", exc_info=True)
         if is_outside or wall_strict:
             return [False] * len(rows)
-        return [not stamped(r) for r in rows]
+        return [
+            (not stamped(r)) and (not lo_blocked[idx])
+            for idx, r in enumerate(rows)
+        ]
 
 
 __all__ = [

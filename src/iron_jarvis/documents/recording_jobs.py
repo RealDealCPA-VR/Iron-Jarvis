@@ -610,10 +610,103 @@ class Job:
     #: Its task was cancelled after a Stop and it ended in words as it
     #: unwound (:func:`_end_stopped`); :func:`_stopped` saves and reports it.
     ended_by_stop: bool = False
+    #: C6-A8 (P0): Snapshot of the starting turn's Client Wall so transcript
+    #: and notes checks hold even if notes run later in a separate task.
+    wall_turn: Any = None
+    wall_owner_screen: bool = False
 
     @property
     def id(self) -> str:
         return str(self.state.get("id") or "")
+
+
+def _serialize_wall_turn(turn: Any, *, owner_screen: bool = False) -> dict[str, Any]:
+    """Serialize a ``TurnWall`` + ``owner_screen`` flag into ``state['wall_turn']``
+    so detached flows (``notes_after_yes``, ``reconcile_at_boot``) restore the
+    exact Client Wall posture."""
+    owner_val = getattr(turn, "owner", None)
+    return {
+        "ok": bool(getattr(turn, "ok", False)),
+        "outside": bool(getattr(turn, "outside", False)),
+        "owner": (str(owner_val) if owner_val is not None else None),
+        "spans": bool(getattr(turn, "spans", False)),
+        "folder_key": str(getattr(turn, "folder_key", "") or ""),
+        "named": sorted(str(x) for x in (getattr(turn, "named", None) or ()) if x),
+        "owner_screen": bool(owner_screen),
+    }
+
+
+def capture_wall_into_state(state: "dict[str, Any]") -> tuple[Any, bool]:
+    """Snapshot the active Client Wall into ``state['wall_turn']`` and return
+    ``(turn, owner_screen)``."""
+    from ..workmap.clients import wall as _wall
+
+    cur_turn = _wall.current()
+    cur_owner = bool(_wall.on_owner_screen())
+    state["wall_turn"] = _serialize_wall_turn(cur_turn, owner_screen=cur_owner)
+    return cur_turn, cur_owner
+
+
+def _wall_check_recording_text(job: Job, text: str) -> tuple[bool, str]:
+    """C6-A8 (P0): Verify transcribed audio or generated notes against the
+    Client Wall BEFORE persisting workspace deliverables. Restores the
+    persisted ``state['wall_turn']`` snapshot when ``job.wall_turn`` is None
+    (``notes_after_yes``, ``reconcile_at_boot``), falling back to
+    ``wall.turn_wall(env.engine, state['workspace'], '')`` for legacy on-disk
+    states that predate ``wall_turn``. BLOCKING."""
+    from types import SimpleNamespace
+
+    from ..workmap.clients import NO_CLIENT as _NO_CLIENT
+    from ..workmap.clients import TurnWall as _TurnWall
+    from ..workmap.clients import wall as _wall
+    from .tools import _wall_check_text
+
+    source = Path(str(job.state.get("source") or job.state.get("transcript") or "recording.m4a"))
+    ws_raw = str(job.state.get("workspace") or "").strip()
+    ctx = SimpleNamespace(
+        engine=getattr(job.env, "engine", None),
+        workspace=Path(ws_raw),
+    )
+    if job.wall_owner_screen:
+        return True, ""
+    if job.wall_turn is not None:
+        if _wall.on_owner_screen():
+            return True, ""
+        with _wall.turn_scope(job.wall_turn):
+            return _wall_check_text(source, text, ctx)
+
+    # Detached / reloaded jobs (notes_after_yes, reconcile_at_boot) have
+    # job.wall_turn == None: restore persisted state["wall_turn"] first.
+    if "wall_turn" in job.state:
+        raw_snap = job.state.get("wall_turn")
+        if not isinstance(raw_snap, dict):
+            with _wall.turn_scope(_TurnWall(ok=False)):
+                return _wall_check_text(source, text, ctx)
+        if raw_snap.get("owner_screen") is True:
+            return True, ""
+        restored = _TurnWall(
+            owner=(str(raw_snap["owner"]) if raw_snap.get("owner") is not None else None),
+            spans=bool(raw_snap.get("spans", False)),
+            named=frozenset(str(x) for x in (raw_snap.get("named") or ()) if x),
+            ok=bool(raw_snap.get("ok", False)),
+            folder_key=str(raw_snap.get("folder_key") or ""),
+            outside=bool(raw_snap.get("outside", False)),
+        )
+        with _wall.turn_scope(restored):
+            return _wall_check_text(source, text, ctx)
+
+    # Legacy on-disk state with no persisted wall_turn: honor any explicit active
+    # turn_scope/owner_screen, otherwise derive wall.turn_wall from workspace.
+    if (
+        not _wall.on_owner_screen()
+        and _wall.current() == _NO_CLIENT
+        and ws_raw
+        and getattr(job.env, "engine", None) is not None
+    ):
+        fallback = _wall.turn_wall(job.env.engine, ws_raw, "")
+        with _wall.turn_scope(fallback):
+            return _wall_check_text(source, text, ctx)
+    return _wall_check_text(source, text, ctx)
 
 
 _LIVE: dict[str, Job] = {}
@@ -702,7 +795,14 @@ def new_state(*, source: Path, sha256: str, workspace: Path, thread_id: str, tur
 
 def start(env: Env, state: "dict[str, Any]", transcriber: R.Transcriber) -> Job:
     """Start the job's task on the running loop and track it."""
-    job = Job(state=state, env=env, transcriber=transcriber)
+    cur_turn, cur_owner = capture_wall_into_state(state)
+    job = Job(
+        state=state,
+        env=env,
+        transcriber=transcriber,
+        wall_turn=cur_turn,
+        wall_owner_screen=cur_owner,
+    )
     _track(job)
     job.task = asyncio.get_running_loop().create_task(_run(job), name=f"recording:{job.id}")
     return job
@@ -1073,6 +1173,23 @@ async def _keep_heard(job: Job, got: "tuple[list[R.Line], float, float, bool, st
                       # ("" = it was heard to its end, or to the bound).
                       "ended_early": bool(ended), "ended_words": ended,
                       "ended_by": (job.cut_short or R.ENDED_FAILED) if ended else ""})
+    # C6-A8 (P0): Verify produced transcript against the Client Wall BEFORE
+    # writing workspace deliverables or saving lines.
+    tr_meta = job.state.get("transcriber") or {}
+    preview_text = R.transcript_markdown(
+        job.state["source_name"], lines,
+        who=str(tr_meta.get("who") or ""),
+        on_this_pc=tr_meta.get("kind") == R.THIS_PC,
+        duration=float(job.state.get("duration") or job.state.get("heard_s") or 0.0),
+        heard=float(job.state.get("heard_s") or 0.0),
+        cut=bool(job.state.get("cut")),
+        ended=str(job.state.get("ended_words") or ""),
+    )
+    w_ok, w_err = await asyncio.to_thread(_wall_check_recording_text, job, preview_text)
+    if not w_ok:
+        _fail(job, w_err)
+        await _save(job)
+        return
     await asyncio.to_thread(_write_transcript, job, lines)
     # 33-b: a Stop of the hearing is answered now (the hearing is over); one
     # pressed while the transcript was written came after the hearing, so the
@@ -1467,6 +1584,18 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
         st["notes_why"] = "No words were heard in the recording, so there are no notes."
         await _save(job)
         return
+    # C6-A8 (P0): Verify loaded transcript lines against the Client Wall before
+    # sending them to the notes model or persisting notes.
+    raw_lines_text = "\n".join(str(ln.text or "") for ln in lines)
+    wl_ok, wl_err = await asyncio.to_thread(_wall_check_recording_text, job, raw_lines_text)
+    if not wl_ok:
+        _set_status(job, STATUS_DONE if st.get("transcript_written") else STATUS_FAILED)
+        if st.get("transcript_written"):
+            st["notes_why"] = wl_err
+        else:
+            st["error"] = wl_err
+        await _save(job)
+        return
     router = env.router()
     parts = R.notes_parts(lines)
     raw: dict[str, list[dict[str, str]]] = {k: [] for k in R.KINDS}
@@ -1491,6 +1620,17 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
     made_by = (str(tr.get("who") or "the offline speech model on this PC"))
     text = R.notes_markdown(st["source_name"], checked, writer=str(choice.get("name") or "a model"),
                             made_by=made_by, duration=duration, part=part_words(st))
+    # C6-A8 (P0): Verify produced notes against the Client Wall BEFORE writing
+    # the notes deliverable into the workspace.
+    wn_ok, wn_err = await asyncio.to_thread(_wall_check_recording_text, job, text)
+    if not wn_ok:
+        _set_status(job, STATUS_DONE if st.get("transcript_written") else STATUS_FAILED)
+        if st.get("transcript_written"):
+            st["notes_why"] = wn_err
+        else:
+            st["error"] = wn_err
+        await _save(job)
+        return
 
     def _write() -> None:
         target = write_new(Path(st["notes"]), text)
