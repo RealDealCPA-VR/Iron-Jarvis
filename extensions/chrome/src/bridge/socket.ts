@@ -381,7 +381,10 @@ export class BridgeSocket {
     this.lastError = "";
     this.active = true;
     this.hostPermission = await this.opts.hostPermission();
-    if (ws !== this.ws) {
+    // C6-C9: bail if this socket was replaced or closed while hostPermission()
+    // was resolving — otherwise we would emit a stray browser.hello and clobber
+    // "replaced" with "connected" (causing onClose() to drop into "offline").
+    if (ws !== this.ws || this.state === "replaced" || ws.readyState !== WebSocket.OPEN) {
       return;
     }
     if (this.token) {

@@ -390,14 +390,16 @@ class PhoneDevices:
             rows[pid] = row
             return row.view(now), f"{pid}.{key}"
 
-    def sign_in_again(self, cookie: object, *, user_agent: object = "",
-                      address: str = "") -> tuple[dict[str, Any], str] | None:
+    def sign_in_again(
+        self, cookie: object, *, user_agent: object = "", address: str = ""
+    ) -> tuple[dict[str, Any], str, list[Callable[[], None]]] | None:
         """11-b (D-11.2): a phone that is still paired typed a new code from
         this PC: it keeps its row and its name, gets a NEW key (the old cookie
-        stops working) and its sign-in is now. Checked and written in ONE step
-        under the lock, so a switch-off meanwhile either comes first (None:
-        the caller pairs it as a new phone) or after (it stays off). None when
-        the cookie is not a phone that may come in now."""
+        stops working), clears and returns closers for open sockets tied to the
+        old cookie (C6-C8), and its sign-in is now. Checked and written in ONE
+        step under the lock, so a switch-off meanwhile either comes first
+        (None: the caller pairs it as a new phone) or after (it stays off).
+        None when the cookie is not a phone that may come in now."""
         now = self._clock()
         key = secrets.token_urlsafe(KEY_BYTES)
         with self._lock:
@@ -415,7 +417,9 @@ class PhoneDevices:
             row.last_address = where
             row.user_agent = agent
             row.written_at = now
-            return row.view(now), f"{row.id}.{key}"
+            closers = list(row.sockets.values())
+            row.sockets.clear()
+            return row.view(now), f"{row.id}.{key}", closers
 
     def switch_off(self, phone_id: str) -> tuple[dict[str, Any] | None, list[Callable[[], None]]]:
         """Switch a phone off: ``(its view, the closers of its open sockets)``.

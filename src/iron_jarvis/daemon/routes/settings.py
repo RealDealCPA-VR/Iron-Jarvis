@@ -1043,13 +1043,44 @@ def register(app: FastAPI, d) -> None:
         if action == "db_vacuum":
             # Standalone VACUUM (compact/defragment) — run outside a transaction
             # via the raw DBAPI connection in autocommit, as the offline CLI does.
+            # C6-C1: always restore `isolation_level` inside an inner `finally`
+            # (and invalidate the pooled connection if restoration fails or on
+            # error for file-backed pools) so a failed VACUUM never poisons a
+            # pooled SQLite connection into permanent autocommit.
             raw = d.platform.engine.raw_connection()
+            invalidated = False
             try:
                 dbapi = getattr(raw, "dbapi_connection", None) or raw.connection
                 old_iso = dbapi.isolation_level
                 dbapi.isolation_level = None  # VACUUM cannot run inside a transaction
-                dbapi.execute("VACUUM")
-                dbapi.isolation_level = old_iso
+                try:
+                    dbapi.execute("VACUUM")
+                finally:
+                    restored = False
+                    try:
+                        dbapi.isolation_level = old_iso
+                        restored = dbapi.isolation_level == old_iso
+                    except Exception:
+                        restored = False
+                    if not restored:
+                        try:
+                            raw.invalidate()
+                            invalidated = True
+                        except Exception:
+                            pass
+            except Exception:
+                if not invalidated:
+                    is_mem = getattr(getattr(d.platform.engine, "url", None), "database", None) in (
+                        None,
+                        "",
+                        ":memory:",
+                    )
+                    if not is_mem:
+                        try:
+                            raw.invalidate()
+                        except Exception:
+                            pass
+                raise
             finally:
                 raw.close()
             return {"action": action, "ok": True, "result": "vacuumed"}

@@ -38,11 +38,13 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import posixpath
 import re
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 #: The pages a phone may open (checked at 390 px). Anything else answers
 #: "Open this on your PC". Next leaps 11-b: ``/chat``'s coding view
@@ -421,11 +423,35 @@ def verdict(matcher: RouteMatcher, kind: str, method: str, path: str) -> tuple[s
     return "ok", None
 
 
+def is_canonical_path(path: str) -> bool:
+    """True only when ``path`` is an absolute POSIX path free of backslashes,
+    control characters, query/fragment delimiters, double slashes, and
+    dot-segments (``.`` / ``..``) both raw and after percent-decoding (C6-C6)."""
+    if not path or not path.startswith("/"):
+        return False
+    for candidate in (path, unquote(path)):
+        if not candidate.startswith("/") or "\\" in candidate or "//" in candidate:
+            return False
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in candidate):
+            return False
+        if "?" in candidate or "#" in candidate:
+            return False
+        if any(seg in (".", "..") for seg in candidate.split("/")):
+            return False
+        trimmed = candidate.rstrip("/") or "/"
+        if posixpath.normpath(trimmed) != trimmed:
+            return False
+    return True
+
+
 def page_allowed(path: str, query: dict[str, list[str]] | None = None) -> bool:
     """May the phone open the dashboard page ``path``? Only a page checked at
     390 px (:data:`PHONE_PAGES`), and not a view of it that is not checked
     yet (``/chat?view=code``)."""
-    p = (path or "/").rstrip("/") or "/"
+    raw = path or "/"
+    if not is_canonical_path(raw):
+        return False
+    p = raw.rstrip("/") or "/"
     if p not in PHONE_PAGES:
         return False
     views = [v.strip().lower() for v in (query or {}).get("view", [])]
@@ -447,10 +473,12 @@ HOME_SCREEN_FILES: frozenset[str] = frozenset({
 def is_asset(path: str) -> bool:
     """A file the pages load (scripts, styles, fonts, icons), not a page."""
     p = path or "/"
+    if not is_canonical_path(p):
+        return False
     if p.startswith("/_next/"):
         return True
     last = p.rsplit("/", 1)[-1]
-    return "." in last
+    return "." in last and last not in (".", "..")
 
 
 # --------------------------------------------------------------------------- #

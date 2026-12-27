@@ -1534,7 +1534,7 @@ el.deny?.addEventListener("click", () => {
 
 // --- the composer button + dictation (v1.269.0) ---------------------------------
 
-type VoiceState = "idle" | "listening" | "transcribing";
+type VoiceState = "idle" | "starting" | "listening" | "transcribing";
 let voiceState: VoiceState = "idle";
 /** C5-C5: monotonic dictation session token so stale async post() callbacks
  *  cannot emit duplicate errors or reset a newer dictation session. */
@@ -1580,6 +1580,10 @@ function refreshComposer(): void {
 function setVoiceState(state: VoiceState): void {
   voiceState = state;
   refreshComposer();
+}
+
+function currentVoiceState(): VoiceState {
+  return voiceState;
 }
 
 function resetVoice(): void {
@@ -1640,12 +1644,21 @@ async function startDictation(): Promise<void> {
     say("error", "No microphone is available to this panel.");
     return;
   }
+  // C6-C4: claim the starting state and bump voiceGen BEFORE awaiting
+  // getUserMedia so double-clicks cannot open duplicate streams and a
+  // disconnect/reset during permission acquisition tears down the stream.
+  const gen = ++voiceGen;
+  setVoiceState("starting");
   let stream: MediaStream;
   try {
     stream = await media.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
   } catch (err) {
+    if (gen !== voiceGen || currentVoiceState() !== "starting") {
+      return;
+    }
+    setVoiceState("idle");
     const name = err instanceof DOMException ? err.name : "";
     if (name === "NotAllowedError") {
       // v1.272.0: A SIDE PANEL CANNOT SHOW THE MICROPHONE PROMPT. Chromium
@@ -1665,12 +1678,19 @@ async function startDictation(): Promise<void> {
     say("error", "The microphone could not be opened.");
     return;
   }
+  if (gen !== voiceGen || currentVoiceState() !== "starting") {
+    // Connection dropped, Browser access turned off, or dictation was reset
+    // while getUserMedia was pending: release hardware tracks immediately.
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
   type AC = typeof AudioContext;
   const Ctor: AC | undefined =
     (window as unknown as { AudioContext?: AC; webkitAudioContext?: AC }).AudioContext ??
     (window as unknown as { webkitAudioContext?: AC }).webkitAudioContext;
   if (!Ctor) {
     stream.getTracks().forEach((t) => t.stop());
+    setVoiceState("idle");
     say("error", "This browser cannot capture audio here.");
     return;
   }
@@ -1678,17 +1698,24 @@ async function startDictation(): Promise<void> {
   try {
     ctx = new Ctor({ sampleRate: 16000 });
   } catch {
-    ctx = new Ctor();
+    try {
+      ctx = new Ctor();
+    } catch {
+      stream.getTracks().forEach((t) => t.stop());
+      setVoiceState("idle");
+      say("error", "This browser cannot capture audio here.");
+      return;
+    }
   }
-  const gen = ++voiceGen;
   voiceStream = stream;
   voiceCtx = ctx;
   beginDictationText();
   setVoiceState("listening");
   const started = await post(PANEL_ACTION_VOICE, { op: "start" });
-  if (gen !== voiceGen) {
-    // Connection dropped, dictation was reset, or a newer session started while
-    // `start` was in flight: never emit a duplicate error or clobber the live one.
+  if (gen !== voiceGen || currentVoiceState() !== "listening") {
+    // C6-C4: connection dropped, dictation was reset, Stop was clicked (closing
+    // ctx and entering "transcribing"), or a newer session started while `start`
+    // was in flight: never touch a closed AudioContext or emit a stale error.
     return;
   }
   if (!started) {

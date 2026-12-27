@@ -113,7 +113,11 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
     @event.listens_for(engine, "handle_error")
     def _note_stuck_writer(ctx):  # pragma: no cover - exercised at runtime
         nonlocal locked_logged
-        if locked_logged or "database is locked" not in str(ctx.original_exception):
+        if (
+            locked_logged
+            or getattr(_EVENT_FLUSH_TLS, "short_probe", False)
+            or "database is locked" not in str(ctx.original_exception)
+        ):
             return
         locked_logged = True
         logger.warning(
@@ -1421,6 +1425,12 @@ def row_values(model: type, **given: Any) -> dict[str, Any]:
 EVENT_BATCH_SIZE = 50
 EVENT_FLUSH_INTERVAL_S = 0.05
 EVENT_MAX_BUFFERED = 10_000
+#: Short bounded ``PRAGMA busy_timeout`` (ms) used by single-attempt background
+#: timer flushes (``max_attempts == 1``) when acquiring ``BEGIN IMMEDIATE``
+#: before popping ``_pending`` (C6-C3): 200x shorter than ``BUSY_TIMEOUT_MS``
+#: (30 s) so a long external write transaction never stalls ``_flush_lock``,
+#: while brief write transactions still settle without backoff churn.
+_TIMER_BUSY_TIMEOUT_MS = 150
 
 _EVENT_BATCHER_ATTR = "_ironjarvis_event_batcher"
 _EVENT_BATCHER_LOCK = threading.Lock()
@@ -1446,10 +1456,18 @@ def _write_event_rows(
 
     Uses ``INSERT OR IGNORE`` on SQLite so an event re-queued across a raw
     rollback/commit boundary can never fail an entire batch on a duplicate id.
+    When invoked by :meth:`_EventWriteBatcher.flush` with a thread-local
+    ``claim_batch`` callback (C6-C3), acquires SQLite's write lock via
+    ``BEGIN IMMEDIATE`` *before* claiming ``_pending`` (and bounds
+    ``PRAGMA busy_timeout`` on single-attempt timer flushes, restoring it in
+    ``finally``).
     """
     from sqlalchemy.exc import OperationalError
 
-    if not batch:
+    claim_batch = getattr(_EVENT_FLUSH_TLS, "claim_batch", None)
+    if claim_batch is not None:
+        _EVENT_FLUSH_TLS.claim_batch = None
+    if not batch and claim_batch is None:
         return
     table = EventRecord.__table__  # type: ignore[attr-defined]
     is_sqlite = getattr(getattr(engine, "dialect", None), "name", "") == "sqlite"
@@ -1457,15 +1475,72 @@ def _write_event_rows(
     attempts = max(1, int(max_attempts))
     prev = getattr(_EVENT_FLUSH_TLS, "flushing", False)
     _EVENT_FLUSH_TLS.flushing = True
+    claimed_rows: list[dict[str, Any]] | None = None
     try:
         if conn is not None:
-            conn.execute(stmt, batch)
+            rows = claim_batch() if claim_batch is not None else batch
+            if rows:
+                conn.execute(stmt, rows)
             return
         for attempt in range(attempts):
             try:
-                with engine.begin() as wconn:
-                    wconn.execute(stmt, batch)
-                return
+                if claim_batch is not None and is_sqlite:
+                    with engine.connect() as wconn:
+                        old_bt: int | None = None
+                        changed_bt = False
+                        prev_short_probe = getattr(_EVENT_FLUSH_TLS, "short_probe", False)
+                        if attempts == 1:
+                            try:
+                                raw_bt = wconn.exec_driver_sql("PRAGMA busy_timeout").scalar()
+                                old_bt = int(raw_bt) if raw_bt is not None else BUSY_TIMEOUT_MS
+                                probe_bt = min(old_bt, _TIMER_BUSY_TIMEOUT_MS)
+                                if probe_bt < old_bt:
+                                    wconn.exec_driver_sql(f"PRAGMA busy_timeout={probe_bt}")
+                                    changed_bt = True
+                                    _EVENT_FLUSH_TLS.short_probe = True
+                            except Exception:  # noqa: BLE001
+                                pass
+                        try:
+                            if not getattr(getattr(wconn, "connection", None), "in_transaction", False):
+                                wconn.exec_driver_sql("BEGIN IMMEDIATE")
+                            rows = claimed_rows if claimed_rows is not None else claim_batch()
+                            if claimed_rows is None and rows:
+                                claimed_rows = rows
+                            if not rows:
+                                wconn.rollback()
+                                return
+                            wconn.execute(stmt, rows)
+                            wconn.commit()
+                            return
+                        except Exception:
+                            try:
+                                wconn.rollback()
+                            except Exception:  # noqa: BLE001
+                                pass
+                            raise
+                        finally:
+                            _EVENT_FLUSH_TLS.short_probe = prev_short_probe
+                            if changed_bt and old_bt is not None:
+                                try:
+                                    wconn.exec_driver_sql(f"PRAGMA busy_timeout={old_bt}")
+                                except Exception:  # noqa: BLE001
+                                    try:
+                                        wconn.invalidate()
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                else:
+                    rows = (
+                        claimed_rows
+                        if claimed_rows is not None
+                        else (claim_batch() if claim_batch is not None else batch)
+                    )
+                    if claimed_rows is None and claim_batch is not None and rows:
+                        claimed_rows = rows
+                    if not rows:
+                        return
+                    with engine.begin() as wconn:
+                        wconn.execute(stmt, rows)
+                    return
             except OperationalError:
                 if attempt == attempts - 1:
                     raise
@@ -1714,10 +1789,12 @@ class _EventWriteBatcher:
         self.flush_interval_s = max(0.001, float(flush_interval_s))
         self.max_buffered = max(self.batch_size, int(max_buffered))
         self._lock = threading.Lock()
+        self._in_flight_cond = threading.Condition(self._lock)
         self._flush_lock = threading.Lock()
         self._pending: deque[dict[str, Any]] = deque()
         self._timer: threading.Timer | None = None
         self._in_flight = 0
+        self._external_in_flight = 0
         self._consecutive_failures = 0
         self._closed = False
         self._dropped = 0
@@ -1836,9 +1913,18 @@ class _EventWriteBatcher:
         """Flush buffered events onto an already-open transaction *conn* without
         ever blocking on ``self._flush_lock`` (eliminating the AB-BA deadlock
         when a background timer flush holds ``_flush_lock`` waiting on SQLite's
-        write lock held by *conn*). Records the flushed batch on ``conn.info``
-        so an unrelated rollback re-enqueues the rows instead of losing them."""
-        with self._lock:
+        write lock held by *conn*). Records the flushed batch on ``_INLINE_TX_STATE``
+        so an unrelated rollback re-enqueues the rows instead of losing them.
+
+        C6-C3: because external flushes only increment ``_external_in_flight``
+        *after* acquiring SQLite's write lock (``BEGIN IMMEDIATE``), waiting for
+        ``_external_in_flight == 0`` cannot AB-BA deadlock — if *conn* already
+        holds SQLite's write lock, ``_external_in_flight`` is guaranteed 0 and
+        ``_pending`` was never popped by the timer.
+        """
+        with self._in_flight_cond:
+            while self._external_in_flight > 0:
+                self._in_flight_cond.wait()
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
@@ -1900,39 +1986,85 @@ class _EventWriteBatcher:
                     self._timer = None
                 if not self._pending:
                     return 0
-                batch = list(self._pending)
-                self._pending.clear()
-                self._in_flight += 1
-            try:
-                _write_event_rows(engine, batch, conn=None, max_attempts=max_attempts)
+
+            # C6-C3: defer popping `self._pending` until `_write_event_rows`
+            # acquires SQLite's write lock via `BEGIN IMMEDIATE`, so a caller
+            # already holding the write lock still finds its events in
+            # `_pending` for `_flush_inline(conn=conn)` and never observes a
+            # read-after-write gap.
+            claimed: list[list[dict[str, Any]]] = []
+            in_flight_held = False
+
+            def _claim_batch() -> list[dict[str, Any]]:
+                nonlocal in_flight_held
                 with self._lock:
+                    if self._timer is not None:
+                        self._timer.cancel()
+                        self._timer = None
+                    if not self._pending:
+                        return []
+                    batch = list(self._pending)
+                    self._pending.clear()
+                    self._in_flight += 1
+                    self._external_in_flight += 1
+                    in_flight_held = True
+                    claimed.append(batch)
+                    return batch
+
+            prev_claim = getattr(_EVENT_FLUSH_TLS, "claim_batch", None)
+            _EVENT_FLUSH_TLS.claim_batch = _claim_batch
+            try:
+                _write_event_rows(engine, [], conn=None, max_attempts=max_attempts)
+                with self._in_flight_cond:
                     self._consecutive_failures = 0
-                return len(batch)
+                    if in_flight_held:
+                        self._in_flight -= 1
+                        self._external_in_flight -= 1
+                        in_flight_held = False
+                        self._in_flight_cond.notify_all()
+                return len(claimed[0]) if claimed else 0
             except Exception as exc:
-                # Put rows back at the front (bounded) and re-arm the flush timer
-                # so transient contention (e.g. OperationalError: database is
-                # locked) never drops events or strands them until the next write.
+                # Put any popped rows back at the front (bounded) and re-arm the
+                # flush timer so transient contention (e.g. OperationalError:
+                # database is locked) never drops events or strands them until
+                # the next write.
                 from sqlalchemy.exc import OperationalError
 
-                with self._lock:
+                with self._in_flight_cond:
                     self._consecutive_failures += 1
                     failures = self._consecutive_failures
                     backoff = min(2.0, self.flush_interval_s * (2 ** min(failures - 1, 6)))
-                    self._requeue_locked(batch, arm_timer=True, delay_s=backoff)
+                    if claimed:
+                        self._requeue_locked(claimed[0], arm_timer=True, delay_s=backoff)
+                    else:
+                        self._arm_timer_locked(delay_s=backoff)
+                    if in_flight_held:
+                        self._in_flight -= 1
+                        self._external_in_flight -= 1
+                        in_flight_held = False
+                        self._in_flight_cond.notify_all()
+                    pending_count = len(claimed[0]) if claimed else len(self._pending)
                 if raise_on_error:
                     raise
                 if isinstance(exc, OperationalError) and max_attempts == 1 and failures < 5:
                     logger.debug(
                         "event batch timer flush deferred on SQLite lock (%d rows, attempt %d)",
-                        len(batch),
+                        pending_count,
                         failures,
                     )
                 else:
-                    logger.warning("event batch flush failed (%d rows)", len(batch), exc_info=True)
+                    logger.warning("event batch flush failed (%d rows)", pending_count, exc_info=True)
                 return 0
             finally:
-                with self._lock:
-                    self._in_flight -= 1
+                _EVENT_FLUSH_TLS.claim_batch = prev_claim
+                if in_flight_held:
+                    with self._in_flight_cond:
+                        if claimed:
+                            self._requeue_locked(claimed[0], arm_timer=True)
+                        self._in_flight -= 1
+                        self._external_in_flight -= 1
+                        in_flight_held = False
+                        self._in_flight_cond.notify_all()
         finally:
             self._flush_lock.release()
 
