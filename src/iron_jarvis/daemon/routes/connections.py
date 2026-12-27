@@ -1404,7 +1404,7 @@ async def fetch_endpoint_models(d: Any, base_url: str, protocol: str = "openai",
     if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
         raise HTTPException(
             status_code=400,
-            detail="Enter the endpoint address first, starting with http:// or https://.",
+            detail="Enter the model server address first, starting with http:// or https://.",
         )
     protocol = (protocol or "openai").strip().lower()
     if protocol not in _ENDPOINT_PROTOCOLS:
@@ -1718,6 +1718,35 @@ def register(app: FastAPI, d) -> None:
             except Exception:  # noqa: BLE001 — registration cannot fail the connect
                 pass
             invalidate_model_catalog(discovery=True, provider=f"fleet-{node.id}")
+            # Best-effort initial probe + sampler record + fleet loop rearm
+            # (mirrors add_fleet_node so freshly connected local servers show
+            # loaded models / context windows right away without restart).
+            try:
+                from ...fleet.probes import probe_node
+                from .fleet import fleet_auth_kw
+
+                snapshot, children = probe_node(node, **fleet_auth_kw(fleet, node))
+                if children:
+                    try:
+                        fleet.absorb_children(node.id, children)
+                    except Exception:  # noqa: BLE001
+                        pass
+                record = getattr(getattr(d, "fleet_sampler", None), "record", None)
+                if callable(record):
+                    record(node, snapshot, [])
+            except Exception:  # noqa: BLE001 — telemetry never fails the connect
+                pass
+            live_rearm = getattr(d, "_live_rearm", None) or {}
+            rearm = live_rearm.get("fleet")
+            if callable(rearm):
+                try:
+                    loop = live_rearm.get("loop")
+                    if loop is not None and loop.is_running():
+                        loop.call_soon_threadsafe(rearm)
+                    else:
+                        rearm()
+                except Exception:  # noqa: BLE001
+                    pass
             return {
                 "ok": True,
                 "key": key,
@@ -1816,6 +1845,8 @@ def register(app: FastAPI, d) -> None:
             try:
                 srv.start()
             except OSError:
+                with d.platform.connections._lock:
+                    d.platform.connections._pending.pop(out.get("state", ""), None)
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -1850,22 +1881,39 @@ def register(app: FastAPI, d) -> None:
         }
 
     @app.get("/oauth/{provider}/callback")
-    def oauth_callback(provider: str, code: str = "", state: str = "", error: str = "") -> HTMLResponse:
+    def oauth_callback(
+        provider: str,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+        error_description: str = "",
+    ) -> HTMLResponse:
         if provider == "mcp" or provider.startswith("mcp-"):
             # Next leaps 45-a: the return from an extension's own sign-in
             # page (``routes/mcp_sign_in``); no provider is named "mcp…".
             from .mcp_sign_in import callback_page
 
             return callback_page(d, provider, code=code, state=state, error=error)
-        try:
+        err_code = (error or "").strip()
+        err_desc = (error_description or "").strip()
+        if err_code:
+            if err_code.lower() in ("access_denied", "user_cancelled", "user_cancelled_authorize", "consent_required"):
+                msg = f"Sign-in to {provider} was cancelled. Nothing changed. You can close this window."
+            elif err_desc:
+                msg = f"Sign-in to {provider} was not completed: {err_desc[:160]}. You can close this window."
+            else:
+                msg = f"Sign-in to {provider} was not completed ({err_code[:80]}). You can close this window."
+            ok = False
+        else:
             try:
-                d.platform.connections.complete_oauth(provider, code=code, state=state)
-            finally:
-                invalidate_model_catalog(discovery=True, provider=provider)  # v1.332.0
-            d._maybe_autopromote_default(provider)
-            msg, ok = f"Connected to {provider}. You can close this window.", True
-        except Exception as exc:  # noqa: BLE001
-            msg, ok = f"Connection failed: {exc}", False
+                try:
+                    d.platform.connections.complete_oauth(provider, code=code, state=state)
+                finally:
+                    invalidate_model_catalog(discovery=True, provider=provider)  # v1.332.0
+                d._maybe_autopromote_default(provider)
+                msg, ok = f"Connected to {provider}. You can close this window.", True
+            except Exception as exc:  # noqa: BLE001
+                msg, ok = f"Connection failed: {exc}", False
         color = "#22d3ee" if ok else "#fb7185"
         # SECURITY: this route is auth-exempt and `provider`/exception text are
         # attacker-influenced — a reflected-XSS sink. Escape every interpolated
@@ -1902,8 +1950,13 @@ def register(app: FastAPI, d) -> None:
         — the same answer ``GET /sessions`` gives (``_etagged_json``). The
         dashboard's ``useApi`` sends the tag it holds, so a picker that
         revalidates an unchanged catalog costs no body."""
+        from ...peers.model_relay import maybe_resync_later
         from .sessions import _etagged_json
 
+        try:
+            maybe_resync_later(d)
+        except Exception:  # noqa: BLE001 — lazy peer resync never blocks /models
+            pass
         return _etagged_json({"models": selectable_models(d)}, request)
 
     @app.post("/providers/rescan")

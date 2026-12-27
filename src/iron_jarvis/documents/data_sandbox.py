@@ -423,6 +423,8 @@ import urllib.request
 _NET_MSG = "Network access is disabled inside run_data_script"
 _SUBPROC_MSG = "Subprocess execution is disabled inside run_data_script"
 _FFI_MSG = "Native library loading (ctypes) is disabled inside run_data_script"
+_INTROSPECT_MSG = "Frame, debugger, and GC introspection is disabled inside run_data_script"
+_GUARD_MUTATE_MSG = "Modifying sandbox guards is disabled inside run_data_script"
 
 _REAL_REALPATH = os.path.realpath
 _REAL_ABSPATH = os.path.abspath
@@ -549,6 +551,17 @@ _NETWORK_EVENTS = frozenset({
     "urllib.Request", "http.client.connect", "ftplib.connect", "smtplib.connect",
     "imaplib.open", "poplib.connect", "nntplib.connect", "telnetlib.Telnet.open",
     "webbrowser.open",
+})
+
+_INTROSPECT_EVENTS = frozenset({
+    "sys._getframe",
+    "sys.settrace",
+    "sys.setprofile",
+    "sys._current_frames",
+    "sys._current_exceptions",
+    "gc.get_objects",
+    "gc.get_referrers",
+    "gc.get_referents",
 })
 
 _UNAUDITED_NT = {
@@ -776,22 +789,43 @@ def _runtime_roots(input_root, output_root, exclude_roots):
     return tuple(dict.fromkeys(roots))
 
 
+def _isolate_fn(fn):
+    return types.FunctionType(fn.__code__, {}, fn.__name__, fn.__defaults__, fn.__closure__)
+
+
 def _patch_network_and_subproc():
+    _net_msg = str(_NET_MSG)
+    _subproc_msg = str(_SUBPROC_MSG)
+    _introspect_msg = str(_INTROSPECT_MSG)
+    _PermissionError = PermissionError
+    _Exception = Exception
+    _getattr = getattr
+    _hasattr = hasattr
+    _callable = callable
+
     def _deny_net(*_a, **_kw):
-        raise PermissionError(_NET_MSG)
+        raise _PermissionError(_net_msg)
 
     def _deny_asyncio_run(main, *_a, **_kw):
-        close = getattr(main, "close", None)
-        if callable(close):
+        close = _getattr(main, "close", None)
+        if _callable(close):
             try:
                 close()
-            except Exception:
+            except _Exception:
                 pass
-        raise PermissionError(_NET_MSG)
+        raise _PermissionError(_net_msg)
 
-    class _BlockedSocket:
-        def __init__(self, *_a, **_kw):
-            raise PermissionError(_NET_MSG)
+    def _deny_introspect(*_a, **_kw):
+        raise _PermissionError(_introspect_msg)
+
+    _deny_net = _isolate_fn(_deny_net)
+    _deny_asyncio_run = _isolate_fn(_deny_asyncio_run)
+    _deny_introspect = _isolate_fn(_deny_introspect)
+
+    def _blocked_socket_init(self, *_a, **_kw):
+        raise _PermissionError(_net_msg)
+
+    _BlockedSocket = type("_BlockedSocket", (), {"__init__": _isolate_fn(_blocked_socket_init)})
 
     socket.socket = _BlockedSocket
     for name in (
@@ -860,11 +894,13 @@ def _patch_network_and_subproc():
             cls = getattr(mod, cls_name, None)
             orig_close = getattr(cls, "_close_self_pipe", None)
             if callable(orig_close):
-                def _safe_close(self, _orig=orig_close):
-                    if not hasattr(self, "_ssock") or not hasattr(self, "_csock"):
-                        return
-                    return _orig(self)
-                setattr(cls, "_close_self_pipe", _safe_close)
+                def _make_safe_close(_orig):
+                    def _safe_close(self):
+                        if not _hasattr(self, "_ssock") or not _hasattr(self, "_csock"):
+                            return
+                        return _orig(self)
+                    return _isolate_fn(_safe_close)
+                setattr(cls, "_close_self_pipe", _make_safe_close(orig_close))
         except Exception:
             pass
     if os.name != "nt":
@@ -877,23 +913,30 @@ def _patch_network_and_subproc():
                         setattr(u_cls, m_name, _deny_net)
                 orig_u_close = getattr(u_cls, "close", None)
                 if callable(orig_u_close):
-                    def _safe_unix_close(self, _orig=orig_u_close):
-                        if not hasattr(self, "_signal_handlers"):
-                            self._signal_handlers = {}
-                        return _orig(self)
-                    setattr(u_cls, "close", _safe_unix_close)
+                    def _make_safe_unix_close(_orig):
+                        def _safe_unix_close(self):
+                            if not _hasattr(self, "_signal_handlers"):
+                                self._signal_handlers = {}
+                            return _orig(self)
+                        return _isolate_fn(_safe_unix_close)
+                    setattr(u_cls, "close", _make_safe_unix_close(orig_u_close))
         except Exception:
             pass
 
     def _deny_subproc(*_a, **_kw):
-        raise PermissionError(_SUBPROC_MSG)
+        raise _PermissionError(_subproc_msg)
 
-    class _BlockedPopen:
-        def __init__(self, *_a, **_kw):
-            raise PermissionError(_SUBPROC_MSG)
+    def _blocked_popen_init(self, *_a, **_kw):
+        raise _PermissionError(_subproc_msg)
+
+    def _no_which(*_a, **_kw):
+        return None
+
+    _deny_subproc = _isolate_fn(_deny_subproc)
+    _BlockedPopen = type("_BlockedPopen", (), {"__init__": _isolate_fn(_blocked_popen_init)})
 
     subprocess.Popen = _BlockedPopen
-    shutil.which = lambda *_a, **_kw: None
+    shutil.which = _isolate_fn(_no_which)
     for name in (
         "system", "popen", "spawnl", "spawnle", "spawnlp", "spawnlpe",
         "spawnv", "spawnve", "spawnvp", "spawnvpe",
@@ -903,16 +946,306 @@ def _patch_network_and_subproc():
         if hasattr(os, name):
             setattr(os, name, _deny_subproc)
 
+    # Block PEP 669 sys.monitoring callbacks in Python 3.12+ (defense-in-depth
+    # alongside sys._getframe / sys.settrace / sys.setprofile audit-hook blocks).
+    mon = getattr(sys, "monitoring", None)
+    if mon is not None:
+        for m_name in ("use_tool_id", "register_callback", "set_events", "set_local_events"):
+            if hasattr(mon, m_name):
+                try:
+                    setattr(mon, m_name, _deny_introspect)
+                except Exception:
+                    pass
+
 
 def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, clean_sys_path=True):
-    input_root = _canonical(input_dir)
-    output_root = _canonical(output_dir)
-    scratch_root = _canonical(scratch_dir) if scratch_dir else ""
-    input_abs = os.path.normcase(_REAL_ABSPATH(input_dir))
-    output_abs = os.path.normcase(_REAL_ABSPATH(output_dir))
-    scratch_abs = os.path.normcase(_REAL_ABSPATH(scratch_dir)) if scratch_dir else ""
-    deny_roots = tuple(_canonical(r) for r in deny_raw if r)
-    exclude_roots = tuple(_canonical(r) for r in exclude_raw if r)
+    # Snapshot EVERY helper dependency and policy table into immutable locals so
+    # user code cannot subvert _hook or _check_path by mutating any globals dict
+    # (e.g. builtins.__import__.__globals__, os.stat.__globals__, or boot_ns).
+    _os_name = str(os.name)
+    _os_sep = str(os.sep)
+    _normcase = os.path.normcase
+    _basename = os.path.basename
+    _dirname = os.path.dirname
+    _islink = os.path.islink
+    _fspath = os.fspath
+    _fsdecode = os.fsdecode
+    _real_realpath = _REAL_REALPATH
+    _real_abspath = _REAL_ABSPATH
+    _ext_suffixes = tuple(_EXT_SUFFIXES)
+    _stdlib = frozenset(_STDLIB)
+    _script_modules = frozenset(_SCRIPT_MODULES)
+    _allow_native = frozenset(_ALLOW_NATIVE_MODULES)
+    _no_import_ffi = frozenset(_NO_IMPORT_FFI)
+    _no_import_subproc = frozenset(_NO_IMPORT_SUBPROC)
+    _no_import_gui = frozenset(_NO_IMPORT_GUI)
+    _reserved = frozenset(_RESERVED)
+    _write_flags = int(_WRITE_FLAGS)
+    _write_events = types.MappingProxyType(dict(_WRITE_EVENTS))
+    _copy_events = types.MappingProxyType(dict(_COPY_EVENTS))
+    _read_events = types.MappingProxyType(dict(_READ_EVENTS))
+    _link_events = frozenset(_LINK_EVENTS)
+    _spawn_events = frozenset(_SPAWN_EVENTS)
+    _ffi_events = frozenset(_FFI_EVENTS)
+    _network_events = frozenset(_NETWORK_EVENTS)
+    _introspect_events = frozenset(_INTROSPECT_EVENTS)
+    _blocked_hints = types.MappingProxyType(dict(_BLOCKED_IMPORT_HINTS))
+    _net_msg = str(_NET_MSG)
+    _subproc_msg = str(_SUBPROC_MSG)
+    _ffi_msg = str(_FFI_MSG)
+    _introspect_msg = str(_INTROSPECT_MSG)
+    _guard_mutate_msg = str(_GUARD_MUTATE_MSG)
+    _PermissionError = PermissionError
+    _ImportError = ImportError
+    _Exception = Exception
+    _isinstance = isinstance
+    _str = str
+    _int = int
+    _bool = bool
+    _bytes = bytes
+    _len = len
+    _any = any
+    _getattr = getattr
+    _id = id
+
+    # Pure closure-less helper functions (zero __closure__, zero __defaults__,
+    # empty {} __globals__, and their ids protected against object.__setattr__
+    # inside _hook so even traceback frame inspection cannot tamper with them).
+    def _p_canonical(path, os_name, real_realpath, real_abspath, normcase):
+        if os_name == "nt":
+            text = path.replace("/", "\\")
+            low = text.lower()
+            if low.startswith("\\\\?\\unc\\"):
+                text = "\\\\" + text[8:]
+            elif low.startswith("\\\\?\\") or low.startswith("\\\\.\\"):
+                text = text[4:]
+            path = text
+        return normcase(real_realpath(real_abspath(path)))
+
+    def _p_within(target, root, os_sep):
+        return target == root or target.startswith(root.rstrip(os_sep) + os_sep)
+
+    def _p_blocked_raw(path, to_str):
+        text = to_str(path).strip()
+        if not text:
+            return False
+        if text.startswith("\\") or text.startswith("//"):
+            return True
+        norm = text.replace("/", "\\")
+        if norm.startswith("\\\\") or norm.startswith("\\??\\"):
+            return True
+        return False
+
+    def _p_network_spelled(path, to_str, get_len):
+        text = to_str(path).strip().replace("/", "\\")
+        if text.startswith("\\??\\"):
+            rest_nt = text[4:]
+            if (
+                get_len(rest_nt) >= 2
+                and rest_nt[0].isalpha()
+                and rest_nt[1] == ":"
+                and (get_len(rest_nt) == 2 or rest_nt[2] == "\\")
+            ):
+                return False
+            return True
+        if not text.startswith("\\\\"):
+            return False
+        rest = text[2:]
+        if (
+            rest[:2] in ("?\\", ".\\")
+            and get_len(rest) >= 4
+            and rest[2].isalpha()
+            and rest[3] == ":"
+            and (get_len(rest) == 4 or rest[4] == "\\")
+        ):
+            return False
+        return True
+
+    def _p_as_path(value, isinst, int_t, bool_t, bytes_t, str_t, fsdecode, fspath, exc_t):
+        if value is None or isinst(value, (int_t, bool_t)):
+            return None
+        if isinst(value, bytes_t):
+            try:
+                return fsdecode(value)
+            except exc_t:
+                return None
+        if isinst(value, str_t):
+            return value
+        try:
+            return fspath(value)
+        except exc_t:
+            return None
+
+    def _p_parts_of(path, os_name, to_str, get_len):
+        norm = to_str(path).replace("/", "\\")
+        if os_name == "nt":
+            low = norm.lower()
+            if low.startswith(("\\\\?\\", "\\\\.\\")):
+                norm = norm[4:]
+            if get_len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha():
+                norm = norm[2:]
+        return [p for p in norm.split("\\") if p]
+
+    def _p_has_reserved_or_ads(raw_path, parts_fn, os_name, to_str, get_len, reserved):
+        for seg in parts_fn(raw_path, os_name, to_str, get_len):
+            if ":" in seg:
+                return True
+            cleaned = seg.rstrip(" .")
+            if cleaned and cleaned.split(".", 1)[0].upper() in reserved:
+                return True
+        return False
+
+    def _p_is_sensitive_path(raw_path, canonical_path, parts_fn, os_name, to_str, get_len):
+        for p in (raw_path, canonical_path):
+            segs = parts_fn(p, os_name, to_str, get_len)
+            for seg in segs:
+                low = seg.strip().rstrip(" .").lower()
+                if low == ".git":
+                    return True
+            if segs:
+                base = segs[-1].strip().rstrip(" .").lower()
+                if (
+                    base == ".env"
+                    or base.startswith(".env.")
+                    or base.endswith(".pem")
+                    or base.endswith(".key")
+                    or base == "secrets"
+                    or base.startswith("secrets.")
+                    or base.startswith((".secrets.key", ".vault.key"))
+                    or base.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"))
+                ):
+                    return True
+        return False
+
+    def _p_is_stdlib_secrets(canonical_path, rt_roots, basename, within_fn, os_sep):
+        base = basename(canonical_path).lower()
+        if not (base == "secrets.py" or (base.startswith("secrets.") and base.endswith(".pyc"))):
+            return False
+        for r in rt_roots:
+            if within_fn(canonical_path, r, os_sep):
+                return True
+        return False
+
+    def _p_disabled_import_error(name, top, hints, imp_err, to_str):
+        base = f"Importing {name[:80]} is disabled inside run_data_script"
+        hint = hints.get(to_str(top or "").lower())
+        if hint:
+            return imp_err(f"{base}: {hint}")
+        return imp_err(base)
+
+    def _p_check_path(
+        target,
+        writing,
+        tls,
+        input_root,
+        output_root,
+        scratch_root,
+        deny_roots,
+        exclude_roots,
+        rt_roots,
+        os_name,
+        os_sep,
+        real_realpath,
+        real_abspath,
+        normcase,
+        basename,
+        reserved,
+        perm_err,
+        exc_t,
+        to_str,
+        get_len,
+        get_attr,
+        blocked_raw_fn,
+        net_spelled_fn,
+        parts_fn,
+        has_reserved_fn,
+        canonical_fn,
+        within_fn,
+        sensitive_fn,
+        stdlib_secrets_fn,
+    ):
+        if target is None:
+            return
+        if blocked_raw_fn(target, to_str) or net_spelled_fn(target, to_str, get_len):
+            raise perm_err(f"Network or device path is blocked inside run_data_script: {target}")
+        if has_reserved_fn(target, parts_fn, os_name, to_str, get_len, reserved):
+            raise perm_err(f"Reserved Windows name or alternate data stream is blocked: {target}")
+        prev_checking = get_attr(tls, "checking", False)
+        tls.checking = True
+        try:
+            canonical = canonical_fn(target, os_name, real_realpath, real_abspath, normcase)
+        except exc_t as exc:
+            raise perm_err(f"Path could not be resolved safely: {target}") from exc
+        finally:
+            tls.checking = prev_checking
+        if has_reserved_fn(canonical, parts_fn, os_name, to_str, get_len, reserved):
+            raise perm_err(f"Reserved Windows name or alternate data stream is blocked: {target}")
+        for droot in deny_roots:
+            if within_fn(canonical, droot, os_sep):
+                raise perm_err(f"Access to protected path is blocked: {target}")
+        for exroot in exclude_roots:
+            if within_fn(canonical, exroot, os_sep) and not (
+                within_fn(canonical, input_root, os_sep) or within_fn(canonical, output_root, os_sep)
+            ):
+                raise perm_err(f"Access to protected path is blocked: {target}")
+        in_runtime = False
+        if not writing:
+            for r in rt_roots:
+                if within_fn(canonical, r, os_sep):
+                    in_runtime = True
+                    break
+        if sensitive_fn(target, canonical, parts_fn, os_name, to_str, get_len):
+            if not (in_runtime and stdlib_secrets_fn(canonical, rt_roots, basename, within_fn, os_sep)):
+                action = "Writing" if writing else "Reading"
+                raise perm_err(f"{action} sensitive path is blocked inside run_data_script: {target}")
+        if writing:
+            if not (
+                within_fn(canonical, output_root, os_sep)
+                or (scratch_root and within_fn(canonical, scratch_root, os_sep))
+            ):
+                raise perm_err(
+                    f"Writes outside OUTPUT_DIR are blocked inside run_data_script: {target}"
+                )
+            return
+        if in_runtime:
+            return
+        if not (
+            within_fn(canonical, input_root, os_sep)
+            or within_fn(canonical, output_root, os_sep)
+            or (scratch_root and within_fn(canonical, scratch_root, os_sep))
+        ):
+            raise perm_err(
+                f"Reads outside INPUT_DIR are blocked inside run_data_script: {target}"
+            )
+
+    _p_canonical = _isolate_fn(_p_canonical)
+    _p_within = _isolate_fn(_p_within)
+    _p_blocked_raw = _isolate_fn(_p_blocked_raw)
+    _p_network_spelled = _isolate_fn(_p_network_spelled)
+    _p_as_path = _isolate_fn(_p_as_path)
+    _p_parts_of = _isolate_fn(_p_parts_of)
+    _p_has_reserved_or_ads = _isolate_fn(_p_has_reserved_or_ads)
+    _p_is_sensitive_path = _isolate_fn(_p_is_sensitive_path)
+    _p_is_stdlib_secrets = _isolate_fn(_p_is_stdlib_secrets)
+    _p_disabled_import_error = _isolate_fn(_p_disabled_import_error)
+    _p_check_path = _isolate_fn(_p_check_path)
+
+    input_root = _p_canonical(input_dir, _os_name, _real_realpath, _real_abspath, _normcase)
+    output_root = _p_canonical(output_dir, _os_name, _real_realpath, _real_abspath, _normcase)
+    scratch_root = (
+        _p_canonical(scratch_dir, _os_name, _real_realpath, _real_abspath, _normcase)
+        if scratch_dir
+        else ""
+    )
+    input_abs = _normcase(_real_abspath(input_dir))
+    output_abs = _normcase(_real_abspath(output_dir))
+    scratch_abs = _normcase(_real_abspath(scratch_dir)) if scratch_dir else ""
+    deny_roots = tuple(
+        _p_canonical(r, _os_name, _real_realpath, _real_abspath, _normcase) for r in deny_raw if r
+    )
+    exclude_roots = tuple(
+        _p_canonical(r, _os_name, _real_realpath, _real_abspath, _normcase) for r in exclude_raw if r
+    )
 
     # Remove CWD, workspace, scratch, and editable app source dirs from sys.path
     # so workspace files or Iron Jarvis internals cannot be imported.
@@ -922,14 +1255,14 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
             if not entry or entry == ".":
                 continue
             try:
-                c = _canonical(entry)
+                c = _p_canonical(entry, _os_name, _real_realpath, _real_abspath, _normcase)
             except Exception:
                 continue
             if (
-                _within(c, input_root)
-                or _within(c, output_root)
-                or (scratch_root and _within(c, scratch_root))
-                or any(_within(c, ex) for ex in exclude_roots)
+                _p_within(c, input_root, _os_sep)
+                or _p_within(c, output_root, _os_sep)
+                or (scratch_root and _p_within(c, scratch_root, _os_sep))
+                or any(_p_within(c, ex, _os_sep) for ex in exclude_roots)
             ):
                 continue
             clean_path.append(entry)
@@ -937,158 +1270,359 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
 
     rt_roots = _runtime_roots(input_root, output_root, exclude_roots)
     if scratch_root:
-        rt_roots = tuple(r for r in rt_roots if not _within(r, scratch_root))
+        rt_roots = tuple(r for r in rt_roots if not _p_within(r, scratch_root, _os_sep))
     stdlib_dynload_roots = _stdlib_dynload_roots(
         input_root, output_root, scratch_root, deny_roots, exclude_roots
+    )
+    blocked_native_roots = tuple(
+        b
+        for b in (
+            input_root,
+            output_root,
+            input_abs,
+            output_abs,
+            *deny_roots,
+            *exclude_roots,
+            scratch_root,
+            scratch_abs,
+        )
+        if b
     )
 
     _tls = threading.local()
 
+    _guard_fn_ids = frozenset((
+        _id(_p_canonical),
+        _id(_p_within),
+        _id(_p_blocked_raw),
+        _id(_p_network_spelled),
+        _id(_p_as_path),
+        _id(_p_parts_of),
+        _id(_p_has_reserved_or_ads),
+        _id(_p_is_sensitive_path),
+        _id(_p_is_stdlib_secrets),
+        _id(_p_disabled_import_error),
+        _id(_p_check_path),
+        _id(_normcase),
+        _id(_basename),
+        _id(_dirname),
+        _id(_islink),
+        _id(_real_realpath),
+        _id(_real_abspath),
+        _id(_fspath),
+        _id(_fsdecode),
+    ))
+
     def _check_path(target, writing):
-        if target is None:
-            return
-        if _is_blocked_raw_path(target) or _network_spelled(target):
-            raise PermissionError(f"Network or device path is blocked inside run_data_script: {target}")
-        if _has_reserved_or_ads(target):
-            raise PermissionError(f"Reserved Windows name or alternate data stream is blocked: {target}")
-        prev_checking = getattr(_tls, "checking", False)
-        _tls.checking = True
-        try:
-            canonical = _canonical(target)
-        except Exception as exc:
-            raise PermissionError(f"Path could not be resolved safely: {target}") from exc
-        finally:
-            _tls.checking = prev_checking
-        if _has_reserved_or_ads(canonical):
-            raise PermissionError(f"Reserved Windows name or alternate data stream is blocked: {target}")
-        for droot in deny_roots:
-            if _within(canonical, droot):
-                raise PermissionError(f"Access to protected path is blocked: {target}")
-        for exroot in exclude_roots:
-            if _within(canonical, exroot) and not (
-                _within(canonical, input_root) or _within(canonical, output_root)
-            ):
-                raise PermissionError(f"Access to protected path is blocked: {target}")
-        in_runtime = (not writing) and any(_within(canonical, r) for r in rt_roots)
-        if _is_sensitive_path(target, canonical):
-            if not (in_runtime and _is_stdlib_secrets_module(canonical, rt_roots)):
-                action = "Writing" if writing else "Reading"
-                raise PermissionError(f"{action} sensitive path is blocked inside run_data_script: {target}")
-        if writing:
-            if not (_within(canonical, output_root) or (scratch_root and _within(canonical, scratch_root))):
-                raise PermissionError(
-                    f"Writes outside OUTPUT_DIR are blocked inside run_data_script: {target}"
-                )
-            return
-        if in_runtime:
-            return
-        if not (
-            _within(canonical, input_root)
-            or _within(canonical, output_root)
-            or (scratch_root and _within(canonical, scratch_root))
-        ):
-            raise PermissionError(
-                f"Reads outside INPUT_DIR are blocked inside run_data_script: {target}"
-            )
+        return _p_check_path(
+            target,
+            writing,
+            _tls,
+            input_root,
+            output_root,
+            scratch_root,
+            deny_roots,
+            exclude_roots,
+            rt_roots,
+            _os_name,
+            _os_sep,
+            _real_realpath,
+            _real_abspath,
+            _normcase,
+            _basename,
+            _reserved,
+            _PermissionError,
+            _Exception,
+            _str,
+            _len,
+            _getattr,
+            _p_blocked_raw,
+            _p_network_spelled,
+            _p_parts_of,
+            _p_has_reserved_or_ads,
+            _p_canonical,
+            _p_within,
+            _p_is_sensitive_path,
+            _p_is_stdlib_secrets,
+        )
 
     def _hook(event, args):
         if event == "open":
-            path = _as_path(args[0]) if args else None
-            mode = args[1] if len(args) > 1 else None
-            flags = args[2] if len(args) > 2 else None
+            path = (
+                _p_as_path(args[0], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception)
+                if args
+                else None
+            )
+            mode = args[1] if _len(args) > 1 else None
+            flags = args[2] if _len(args) > 2 else None
             writing = False
-            if isinstance(mode, str) and mode:
-                writing = any(c in mode for c in "wxa+")
-            elif isinstance(flags, int):
-                writing = bool(flags & _WRITE_FLAGS)
-            _check_path(path, writing=writing)
+            if _isinstance(mode, _str) and mode:
+                for ch in mode:
+                    if ch in "wxa+":
+                        writing = True
+                        break
+            elif _isinstance(flags, _int):
+                writing = _bool(flags & _write_flags)
+            _p_check_path(
+                path,
+                writing,
+                _tls,
+                input_root,
+                output_root,
+                scratch_root,
+                deny_roots,
+                exclude_roots,
+                rt_roots,
+                _os_name,
+                _os_sep,
+                _real_realpath,
+                _real_abspath,
+                _normcase,
+                _basename,
+                _reserved,
+                _PermissionError,
+                _Exception,
+                _str,
+                _len,
+                _getattr,
+                _p_blocked_raw,
+                _p_network_spelled,
+                _p_parts_of,
+                _p_has_reserved_or_ads,
+                _p_canonical,
+                _p_within,
+                _p_is_sensitive_path,
+                _p_is_stdlib_secrets,
+            )
             return
-        if event in _WRITE_EVENTS:
-            for idx in _WRITE_EVENTS[event]:
-                if idx < len(args):
-                    _check_path(_as_path(args[idx]), writing=True)
+        if event in _write_events:
+            for idx in _write_events[event]:
+                if idx < _len(args):
+                    _p_check_path(
+                        _p_as_path(args[idx], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception),
+                        True,
+                        _tls,
+                        input_root,
+                        output_root,
+                        scratch_root,
+                        deny_roots,
+                        exclude_roots,
+                        rt_roots,
+                        _os_name,
+                        _os_sep,
+                        _real_realpath,
+                        _real_abspath,
+                        _normcase,
+                        _basename,
+                        _reserved,
+                        _PermissionError,
+                        _Exception,
+                        _str,
+                        _len,
+                        _getattr,
+                        _p_blocked_raw,
+                        _p_network_spelled,
+                        _p_parts_of,
+                        _p_has_reserved_or_ads,
+                        _p_canonical,
+                        _p_within,
+                        _p_is_sensitive_path,
+                        _p_is_stdlib_secrets,
+                    )
             return
-        if event in _COPY_EVENTS:
-            r_idx, w_idx = _COPY_EVENTS[event]
-            if r_idx < len(args):
-                _check_path(_as_path(args[r_idx]), writing=False)
-            if w_idx < len(args):
-                _check_path(_as_path(args[w_idx]), writing=True)
+        if event in _copy_events:
+            r_idx, w_idx = _copy_events[event]
+            if r_idx < _len(args):
+                _p_check_path(
+                    _p_as_path(args[r_idx], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception),
+                    False,
+                    _tls,
+                    input_root,
+                    output_root,
+                    scratch_root,
+                    deny_roots,
+                    exclude_roots,
+                    rt_roots,
+                    _os_name,
+                    _os_sep,
+                    _real_realpath,
+                    _real_abspath,
+                    _normcase,
+                    _basename,
+                    _reserved,
+                    _PermissionError,
+                    _Exception,
+                    _str,
+                    _len,
+                    _getattr,
+                    _p_blocked_raw,
+                    _p_network_spelled,
+                    _p_parts_of,
+                    _p_has_reserved_or_ads,
+                    _p_canonical,
+                    _p_within,
+                    _p_is_sensitive_path,
+                    _p_is_stdlib_secrets,
+                )
+            if w_idx < _len(args):
+                _p_check_path(
+                    _p_as_path(args[w_idx], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception),
+                    True,
+                    _tls,
+                    input_root,
+                    output_root,
+                    scratch_root,
+                    deny_roots,
+                    exclude_roots,
+                    rt_roots,
+                    _os_name,
+                    _os_sep,
+                    _real_realpath,
+                    _real_abspath,
+                    _normcase,
+                    _basename,
+                    _reserved,
+                    _PermissionError,
+                    _Exception,
+                    _str,
+                    _len,
+                    _getattr,
+                    _p_blocked_raw,
+                    _p_network_spelled,
+                    _p_parts_of,
+                    _p_has_reserved_or_ads,
+                    _p_canonical,
+                    _p_within,
+                    _p_is_sensitive_path,
+                    _p_is_stdlib_secrets,
+                )
             return
-        if event in _READ_EVENTS:
-            for idx in _READ_EVENTS[event]:
-                if idx < len(args):
-                    _check_path(_as_path(args[idx]), writing=False)
+        if event in _read_events:
+            for idx in _read_events[event]:
+                if idx < _len(args):
+                    _p_check_path(
+                        _p_as_path(args[idx], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception),
+                        False,
+                        _tls,
+                        input_root,
+                        output_root,
+                        scratch_root,
+                        deny_roots,
+                        exclude_roots,
+                        rt_roots,
+                        _os_name,
+                        _os_sep,
+                        _real_realpath,
+                        _real_abspath,
+                        _normcase,
+                        _basename,
+                        _reserved,
+                        _PermissionError,
+                        _Exception,
+                        _str,
+                        _len,
+                        _getattr,
+                        _p_blocked_raw,
+                        _p_network_spelled,
+                        _p_parts_of,
+                        _p_has_reserved_or_ads,
+                        _p_canonical,
+                        _p_within,
+                        _p_is_sensitive_path,
+                        _p_is_stdlib_secrets,
+                    )
             return
-        if event in _LINK_EVENTS:
-            raise PermissionError("Creating links or junctions is disabled inside run_data_script")
-        if event in _SPAWN_EVENTS:
-            raise PermissionError(_SUBPROC_MSG)
-        if event in _FFI_EVENTS:
-            raise PermissionError(_FFI_MSG)
-        if event in _NETWORK_EVENTS or (event.startswith("socket.") and event != "socket.gethostname"):
-            raise PermissionError(_NET_MSG)
+        if event in _introspect_events:
+            raise _PermissionError(_introspect_msg)
+        if event in ("object.__setattr__", "object.__delattr__") and args and _id(args[0]) in _guard_fn_ids:
+            raise _PermissionError(_guard_mutate_msg)
+        if event in _link_events:
+            raise _PermissionError("Creating links or junctions is disabled inside run_data_script")
+        if event in _spawn_events:
+            raise _PermissionError(_subproc_msg)
+        if event in _ffi_events:
+            raise _PermissionError(_ffi_msg)
+        if event in _network_events or (event.startswith("socket.") and event != "socket.gethostname"):
+            raise _PermissionError(_net_msg)
         if event.startswith("winreg.") or event.startswith("sqlite3.") or event == "_wmi.exec_query":
-            raise PermissionError(f"Operation {event} is disabled inside run_data_script")
+            raise _PermissionError(f"Operation {event} is disabled inside run_data_script")
         if event == "import" and args:
-            name = str(args[0])
+            name = _str(args[0])
             top = name.partition(".")[0]
-            if top in _NO_IMPORT_FFI:
-                raise PermissionError(_FFI_MSG)
-            if top in _NO_IMPORT_SUBPROC:
-                raise PermissionError(_SUBPROC_MSG)
-            if top in _NO_IMPORT_GUI:
-                raise PermissionError("GUI toolkit imports are disabled inside run_data_script")
-            native = len(args) > 1 and args[1] is not None
+            if top in _no_import_ffi:
+                raise _PermissionError(_ffi_msg)
+            if top in _no_import_subproc:
+                raise _PermissionError(_subproc_msg)
+            if top in _no_import_gui:
+                raise _PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            native = _len(args) > 1 and args[1] is not None
             if native:
-                mod_path = _as_path(args[1])
-                if mod_path is None or _is_blocked_raw_path(mod_path) or _network_spelled(mod_path) or _has_reserved_or_ads(mod_path):
-                    raise PermissionError(_FFI_MSG)
-                prev_checking = getattr(_tls, "checking", False)
+                mod_path = _p_as_path(args[1], _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception)
+                if (
+                    mod_path is None
+                    or _p_blocked_raw(mod_path, _str)
+                    or _p_network_spelled(mod_path, _str, _len)
+                    or _p_has_reserved_or_ads(mod_path, _p_parts_of, _os_name, _str, _len, _reserved)
+                ):
+                    raise _PermissionError(_ffi_msg)
+                prev_checking = _getattr(_tls, "checking", False)
                 _tls.checking = True
                 try:
-                    if os.path.islink(mod_path):
-                        raise PermissionError(_FFI_MSG)
-                    raw_abs = os.path.normcase(_REAL_ABSPATH(mod_path))
-                    c_mod = _canonical(mod_path)
-                except PermissionError:
+                    if _islink(mod_path):
+                        raise _PermissionError(_ffi_msg)
+                    raw_abs = _normcase(_real_abspath(mod_path))
+                    c_mod = _p_canonical(mod_path, _os_name, _real_realpath, _real_abspath, _normcase)
+                except _PermissionError:
                     raise
-                except Exception as exc:
-                    raise PermissionError(_FFI_MSG) from exc
+                except _Exception as exc:
+                    raise _PermissionError(_ffi_msg) from exc
                 finally:
                     _tls.checking = prev_checking
-                blocked_roots = (input_root, output_root, input_abs, output_abs, *deny_roots, *exclude_roots)
-                if scratch_root:
-                    blocked_roots = (*blocked_roots, scratch_root)
-                if scratch_abs:
-                    blocked_roots = (*blocked_roots, scratch_abs)
-                if (
-                    _has_reserved_or_ads(c_mod)
-                    or any(_within(c_mod, b) or _within(raw_abs, b) for b in blocked_roots if b)
-                ):
-                    raise PermissionError(_FFI_MSG)
+                blocked_hit = _p_has_reserved_or_ads(c_mod, _p_parts_of, _os_name, _str, _len, _reserved)
+                if not blocked_hit:
+                    for b in blocked_native_roots:
+                        if _p_within(c_mod, b, _os_sep) or _p_within(raw_abs, b, _os_sep):
+                            blocked_hit = True
+                            break
+                if blocked_hit:
+                    raise _PermissionError(_ffi_msg)
                 leaf = name.rpartition(".")[2].lower()
-                base_low = os.path.basename(c_mod).lower()
-                if not base_low.startswith(leaf + ".") or not any(base_low.endswith(sfx) for sfx in _EXT_SUFFIXES):
-                    raise PermissionError(_FFI_MSG)
-                if name in _ALLOW_NATIVE_MODULES:
-                    mod_dirs = [seg.lower() for seg in _parts_of(c_mod)[:-1]]
+                base_low = _basename(c_mod).lower()
+                sfx_ok = False
+                for sfx in _ext_suffixes:
+                    if base_low.endswith(sfx):
+                        sfx_ok = True
+                        break
+                if not base_low.startswith(leaf + ".") or not sfx_ok:
+                    raise _PermissionError(_ffi_msg)
+                if name in _allow_native:
+                    mod_dirs = [seg.lower() for seg in _p_parts_of(c_mod, _os_name, _str, _len)[:-1]]
                     expected_pkg = [seg.lower() for seg in name.split(".")[:-1]]
+                    in_rt = False
+                    for r in rt_roots:
+                        if _p_within(c_mod, r, _os_sep):
+                            in_rt = True
+                            break
                     if not (
-                        any(_within(c_mod, r) for r in rt_roots)
+                        in_rt
                         and "fonttools" in mod_dirs
-                        and len(mod_dirs) >= len(expected_pkg)
-                        and mod_dirs[-len(expected_pkg):] == expected_pkg
+                        and _len(mod_dirs) >= _len(expected_pkg)
+                        and mod_dirs[-_len(expected_pkg):] == expected_pkg
                     ):
-                        raise PermissionError(_FFI_MSG)
-                elif _STDLIB and top in _STDLIB and "." not in name:
-                    if not any(_within(c_mod, r) for r in stdlib_dynload_roots):
-                        raise PermissionError(_FFI_MSG)
+                        raise _PermissionError(_ffi_msg)
+                elif _stdlib and top in _stdlib and "." not in name:
+                    in_dyn = False
+                    for r in stdlib_dynload_roots:
+                        if _p_within(c_mod, r, _os_sep):
+                            in_dyn = True
+                            break
+                    if not in_dyn:
+                        raise _PermissionError(_ffi_msg)
                 else:
-                    raise _disabled_import_error(name, top)
+                    raise _p_disabled_import_error(name, top, _blocked_hints, _ImportError, _str)
                 return
-            if _STDLIB and (top not in _STDLIB and top not in _SCRIPT_MODULES):
-                raise _disabled_import_error(name, top)
+            if _stdlib and (top not in _stdlib and top not in _script_modules):
+                raise _p_disabled_import_error(name, top, _blocked_hints, _ImportError, _str)
 
     def _guard_unaudited_fn(real):
         def _wrapped(path=None, *a, **kw):
@@ -1102,19 +1636,52 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
                 raw_arg = kw["s"]
             else:
                 raw_arg = None
-            text = _as_path(raw_arg)
-            checking = getattr(_tls, "checking", False)
-            if text is not None and ((not checking and _is_blocked_raw_path(text)) or _network_spelled(text)):
-                raise PermissionError(
+            text = _p_as_path(raw_arg, _isinstance, _int, _bool, _bytes, _str, _fsdecode, _fspath, _Exception)
+            checking = _getattr(_tls, "checking", False)
+            if text is not None and (
+                (not checking and _p_blocked_raw(text, _str))
+                or _p_network_spelled(text, _str, _len)
+            ):
+                raise _PermissionError(
                     f"Network or device path is blocked inside run_data_script: {text}"
                 )
             if not checking:
                 if kw.get("dir_fd") is not None:
-                    raise PermissionError("dir_fd path lookups are disabled inside run_data_script")
+                    raise _PermissionError("dir_fd path lookups are disabled inside run_data_script")
                 if text is not None:
                     _tls.checking = True
                     try:
-                        _check_path(text, writing=False)
+                        _p_check_path(
+                            text,
+                            False,
+                            _tls,
+                            input_root,
+                            output_root,
+                            scratch_root,
+                            deny_roots,
+                            exclude_roots,
+                            rt_roots,
+                            _os_name,
+                            _os_sep,
+                            _real_realpath,
+                            _real_abspath,
+                            _normcase,
+                            _basename,
+                            _reserved,
+                            _PermissionError,
+                            _Exception,
+                            _str,
+                            _len,
+                            _getattr,
+                            _p_blocked_raw,
+                            _p_network_spelled,
+                            _p_parts_of,
+                            _p_has_reserved_or_ads,
+                            _p_canonical,
+                            _p_within,
+                            _p_is_sensitive_path,
+                            _p_is_stdlib_secrets,
+                        )
                     finally:
                         _tls.checking = False
             _tls.checking = True
@@ -1125,11 +1692,12 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
             finally:
                 _tls.checking = checking
 
-        _wrapped.__name__ = getattr(real, "__name__", "guarded")
-        _wrapped.__doc__ = getattr(real, "__doc__", None)
-        return _wrapped
+        _isolated = _isolate_fn(_wrapped)
+        _isolated.__name__ = _getattr(real, "__name__", "guarded")
+        _isolated.__doc__ = _getattr(real, "__doc__", None)
+        return _isolated
 
-    return _check_path, _hook, _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
+    return _isolate_fn(_check_path), _isolate_fn(_hook), _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
 
 
 def _scrub_preloaded_modules():
@@ -1148,29 +1716,47 @@ def _scrub_preloaded_modules():
 
 
 def _install_import_guard():
-    """Defense-in-depth builtins.__import__ allowlist check on top of the audit hook."""
+    """Defense-in-depth builtins.__import__ allowlist check on top of the audit hook.
+
+    Captures all policy sets and hints as immutable closure locals and isolates
+    ``__globals__`` to an empty dict so ``__import__.__globals__`` never exposes
+    or affects bootstrap helpers or audit-hook policy."""
     orig_import = builtins.__import__
+    _no_import_ffi = frozenset(_NO_IMPORT_FFI)
+    _no_import_subproc = frozenset(_NO_IMPORT_SUBPROC)
+    _no_import_gui = frozenset(_NO_IMPORT_GUI)
+    _stdlib = frozenset(_STDLIB)
+    _script_modules = frozenset(_SCRIPT_MODULES)
+    _blocked_hints = types.MappingProxyType(dict(_BLOCKED_IMPORT_HINTS))
+    _ffi_msg = str(_FFI_MSG)
+    _subproc_msg = str(_SUBPROC_MSG)
+    _PermissionError = PermissionError
+    _ImportError = ImportError
+    _str = str
 
     def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
         if level == 0:
-            top = str(name or "").partition(".")[0]
-            if top in _NO_IMPORT_FFI:
-                raise PermissionError(_FFI_MSG)
-            if top in _NO_IMPORT_SUBPROC:
-                raise PermissionError(_SUBPROC_MSG)
-            if top in _NO_IMPORT_GUI:
-                raise PermissionError("GUI toolkit imports are disabled inside run_data_script")
+            name_s = _str(name or "")
+            top = name_s.partition(".")[0]
+            if top in _no_import_ffi:
+                raise _PermissionError(_ffi_msg)
+            if top in _no_import_subproc:
+                raise _PermissionError(_subproc_msg)
+            if top in _no_import_gui:
+                raise _PermissionError("GUI toolkit imports are disabled inside run_data_script")
             if (
-                _STDLIB
+                _stdlib
                 and top
                 and top != "__main__"
-                and top not in _STDLIB
-                and top not in _SCRIPT_MODULES
+                and top not in _stdlib
+                and top not in _script_modules
             ):
-                raise _disabled_import_error(str(name), top)
+                base = f"Importing {name_s[:80]} is disabled inside run_data_script"
+                hint = _blocked_hints.get(top.lower())
+                raise _ImportError(f"{base}: {hint}" if hint else base)
         return orig_import(name, globals, locals, fromlist, level)
 
-    builtins.__import__ = _guarded_import
+    builtins.__import__ = _isolate_fn(_guarded_import)
 
 
 def _main():
@@ -1240,7 +1826,17 @@ def _main():
     })
     sys.modules["__main__"] = user_main
     compiled = compile(code, "<data_script>", "exec")
-    exec(compiled, user_main.__dict__, user_main.__dict__)
+    user_ns = user_main.__dict__
+    _exec = builtins.exec
+    # Clear bootstrap namespace and drop all guard/payload locals before exec so
+    # no live reference to _hook, helpers, or payload survives in globals/frames.
+    globals().clear()
+    del (
+        payload, code, input_dir, output_dir, scratch_dir, deny_raw, exclude_raw,
+        _check_path, _hook, _guard_unaudited_fn, _rt_roots, _stdlib_dynload_roots,
+        unaudited_map, user_main,
+    )
+    _exec(compiled, user_ns, user_ns)
 
 
 _main()
@@ -1514,9 +2110,10 @@ class DataSandboxTool(Tool):
         "Run a short Python script inside a confined, zero-network sandbox to "
         "transform data (CSV, JSON, tables) and build formatted Excel (.xlsx) or "
         "PDF (.pdf) files using pure-Python stdlib (`csv`, `json`, `statistics`, "
-        "`decimal`, `math`, `xml.etree.ElementTree`) plus `openpyxl`, `xlsxwriter`, "
-        "`fpdf`, `pypdf`, `defusedxml`, and `dateutil`. Native C-extensions "
-        "(`docx`, `pptx`, `lxml`, `PIL`, `pandas`, `numpy`, `ctypes`) are disabled: "
+        "`decimal`, `math`, `datetime`, `xml.etree.ElementTree`) plus bundled "
+        "`openpyxl` (for Excel .xlsx workbooks), `fpdf`, `pypdf`, and `defusedxml`. "
+        "Native C-extensions (`docx`, `pptx`, `lxml`, `PIL`, `pandas`, `numpy`, "
+        "`ctypes`) are disabled: "
         "use Iron-Jarvis's built-in `word_live_*`/`docx_edit`/`write_document` for "
         "Word, `pptx_edit`/`slides_live_*`/`write_document` for PowerPoint, "
         "`excel_*` for spreadsheet edits, and `view_image`/`image_*` for images. "

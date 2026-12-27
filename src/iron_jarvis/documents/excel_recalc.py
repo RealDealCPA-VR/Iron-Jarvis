@@ -56,6 +56,7 @@ class Recalc:
     values: dict[tuple[str, int, int], Any] = field(default_factory=dict)
     raw: dict[tuple[str, int, int], Any] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)
+    failed_coords: set[tuple[str, int, int]] = field(default_factory=set)
     skipped: int = 0  # not attempted (a bound was reached)
     filled: int = 0  # results put into a caller's rows (fill_rows)
     stored: int = 0  # results written into the file
@@ -165,8 +166,11 @@ def compute_missing(
     *,
     max_formulas: int = MAX_FORMULAS,
     deadline_s: float = DEADLINE_S,
+    recompute_cached: bool = False,
 ) -> Recalc:
-    """Work out every formula cell of *path* that has no saved result."""
+    """Work out every formula cell of *path* that has no saved result (or every
+    formula cell including existing cached ``<v>`` values when
+    ``recompute_cached=True``)."""
     out = Recalc()
     p = Path(path)
     if not has_formulas(p):
@@ -177,6 +181,8 @@ def compute_missing(
     grid: "Grid | None" = None
     try:
         grid = Grid(p)
+        if recompute_cached:
+            grid.fresh = True
         fwb = grid._formulas()
         wanted = {s.lower() for s in sheets} if sheets else None
         started = time.monotonic()
@@ -189,15 +195,17 @@ def compute_missing(
                     if v is None or cell.data_type != "f":
                         continue
                     r, c = cell.row, cell.column
-                    try:
-                        if grid.saved(ws.title, c, r) is not None:
+                    if not recompute_cached:
+                        try:
+                            if grid.saved(ws.title, c, r) is not None:
+                                continue
+                        except Exception:  # noqa: BLE001
                             continue
-                    except Exception:  # noqa: BLE001
-                        continue
                     out.found += 1
                     where = f"{ws.title}!{_col_letters(c)}{r}"
                     if not isinstance(v, str):
                         out.failed[where] = "an array formula, which only Excel works out"
+                        out.failed_coords.add((ws.title, r, c))
                         continue
                     if out.computed + len(out.failed) >= max_formulas or (
                         time.monotonic() - started > deadline_s
@@ -209,12 +217,15 @@ def compute_missing(
                         value = grid.get(ws.title, c, r)
                     except ExcelError as exc:
                         out.failed[where] = f"its result is the error {exc.code}"
+                        out.failed_coords.add((ws.title, r, c))
                         continue
                     except FormulaError as exc:
                         out.failed[where] = str(exc).split(" — ")[0][:160]
+                        out.failed_coords.add((ws.title, r, c))
                         continue
                     except Exception as exc:  # noqa: BLE001 - one odd cell never fails the pass
                         out.failed[where] = type(exc).__name__
+                        out.failed_coords.add((ws.title, r, c))
                         continue
                     if value is None:
                         value = 0.0  # a formula that points at a blank shows 0
@@ -268,6 +279,16 @@ _CELL_XML = re.compile(
     r"(<f(?:\s[^>]*)?>[^<]*</f>|<f(?:\s[^>]*)?/>)"
     r"(?:<v\s*/>|<v></v>)?</c>"
 )
+#: Matches a formula cell WITH OR WITHOUT an existing cached ``<v>...</v>``
+#: value (used only when ``recompute_cached=True`` / ``force_recalc=True`` so
+#: placeholder ``<v>0</v>`` values from writers like ``xlsxwriter`` are
+#: overwritten with real computed results or stripped on formula errors).
+_CELL_XML_ANY_V = re.compile(
+    r'<c r="([A-Z]{1,3}[0-9]{1,7})"((?:\s+[A-Za-z:]+="[^"]*")*)>'
+    r"(<f(?:\s[^>]*)?>[^<]*</f>|<f(?:\s[^>]*)?/>)"
+    r"(?P<vtag><v(?:\s[^>]*)?/>|<v(?:\s[^>]*)?>[^<]*</v>)?</c>"
+)
+_T_ATTR_RX = re.compile(r'\st="([^"]*)"')
 _BAD_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 #: Matches ``<calcPr ... fullCalcOnLoad="1"|"true" ...>`` (with optional namespace prefix).
 _FULL_CALC_RX = re.compile(
@@ -360,14 +381,15 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
     ``fullCalcOnLoad="1"`` onto ``<calcPr>`` so Excel recalculates on open and
     every downstream reader sees accurate computed cached values immediately."""
     p = Path(path)
-    res = compute_missing(p)
-    if not res.raw:
+    res = compute_missing(p, recompute_cached=force_recalc)
+    if not res.raw and not (force_recalc and res.failed_coords):
         return res
     # The copy keeps the workbook's own extension: the library opens a file
     # by its name, and a ".tmp" is refused before it is read.
     tmp = p.with_name(f".recalc-{os.getpid()}-{p.name}")
     try:
         by_part: dict[str, dict[str, Any]] = {}
+        failed_by_part: dict[str, set[str]] = {}
         with zipfile.ZipFile(p) as zin:
             workbook_xml = zin.read("xl/workbook.xml").decode("utf-8", "replace")
             has_full_calc = _FULL_CALC_RX.search(workbook_xml) is not None
@@ -385,7 +407,14 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
                 part = parts.get(title)
                 if part:
                     by_part.setdefault(part, {})[f"{_col_letters(c)}{r}"] = value
+            if force_recalc:
+                for title, r, c in res.failed_coords:
+                    part = parts.get(title)
+                    if part:
+                        failed_by_part.setdefault(part, set()).add(f"{_col_letters(c)}{r}")
             stored = 0
+            cleared = 0
+            cell_rx = _CELL_XML_ANY_V if force_recalc else _CELL_XML
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
                 for item in zin.infolist():
                     if item.filename == "xl/workbook.xml" and updated_wb_xml is not None:
@@ -393,32 +422,45 @@ def store_results(path: "str | Path", *, force_recalc: bool = False) -> Recalc:
                         continue
                     data = zin.read(item.filename)
                     wanted = by_part.get(item.filename)
-                    if wanted and item.file_size <= MAX_SHEET_XML_BYTES:
+                    failed_refs = failed_by_part.get(item.filename)
+                    if (wanted or failed_refs) and item.file_size <= MAX_SHEET_XML_BYTES:
                         count = 0
+                        cleared_here = 0
 
                         def put(m: "re.Match[str]") -> str:
-                            nonlocal count
+                            nonlocal count, cleared_here
                             ref, attrs, formula = m.group(1), m.group(2), m.group(3)
-                            if ref not in wanted:
-                                return m.group(0)
-                            made = _value_xml(wanted[ref])
-                            if made is None:
-                                return m.group(0)
-                            existing_t = re.search(r'\st="([^"]*)"', attrs)
-                            if existing_t is not None:
-                                want_t = "n" if not made[0] else made[0].split('"', 2)[1]
-                                if existing_t.group(1) != want_t:
+                            if wanted and ref in wanted:
+                                made = _value_xml(wanted[ref])
+                                if made is None:
                                     return m.group(0)
+                                existing_t = _T_ATTR_RX.search(attrs)
+                                if existing_t is not None:
+                                    want_t = "n" if not made[0] else made[0].split('"', 2)[1]
+                                    if existing_t.group(1) != want_t:
+                                        if not force_recalc:
+                                            return m.group(0)
+                                        attrs = _T_ATTR_RX.sub("", attrs)
+                                        count += 1
+                                        return f'<c r="{ref}"{attrs}{made[0]}>{formula}{made[1]}</c>'
+                                    count += 1
+                                    return f'<c r="{ref}"{attrs}>{formula}{made[1]}</c>'
                                 count += 1
-                                return f'<c r="{ref}"{attrs}>{formula}{made[1]}</c>'
-                            count += 1
-                            return f'<c r="{ref}"{attrs}{made[0]}>{formula}{made[1]}</c>'
+                                return f'<c r="{ref}"{attrs}{made[0]}>{formula}{made[1]}</c>'
+                            if force_recalc and failed_refs and ref in failed_refs:
+                                vtag = m.group("vtag")
+                                if vtag:
+                                    clean_attrs = _T_ATTR_RX.sub("", attrs)
+                                    cleared_here += 1
+                                    return f'<c r="{ref}"{clean_attrs}>{formula}</c>'
+                            return m.group(0)
 
-                        text = _CELL_XML.sub(put, data.decode("utf-8"))
+                        text = cell_rx.sub(put, data.decode("utf-8"))
                         stored += count
+                        cleared += cleared_here
                         data = text.encode("utf-8")
                     zout.writestr(item, data)
-        if stored and _stored_reads_back(tmp, res):
+        if (stored or cleared) and _stored_reads_back(tmp, res):
             os.replace(tmp, p)
             res.stored = stored
     except Exception:  # noqa: BLE001 - the workbook as written stays as it was

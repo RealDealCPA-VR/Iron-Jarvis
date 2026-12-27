@@ -155,11 +155,33 @@ def _openrouter_models(key: str) -> list[str]:
     return ordered
 
 
+#: Non-chat model ID substrings excluded from live chat pickers (xAI, Google).
+_NON_CHAT_MODEL_TOKENS: tuple[str, ...] = (
+    "image",
+    "imagine",
+    "video",
+    "audio",
+    "tts",
+    "whisper",
+    "embedding",
+    "moderation",
+    "realtime",
+)
+#: Maximum number of ``nextPageToken`` pages fetched from Gemini ``v1beta/models``.
+_GOOGLE_MAX_PAGES = 3
+
+
+def _is_non_chat_model(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return any(tok in low for tok in _NON_CHAT_MODEL_TOKENS)
+
+
 def _google_models(key: str) -> list[str]:
     """Live Gemini model discovery via Generative Language ``v1beta/models``.
 
     Honors :func:`google_key.is_google_api_key` (``x-goog-api-key``) vs OAuth
-    Bearer tokens, and keeps only models supporting ``generateContent``.
+    Bearer tokens, paginates ``nextPageToken`` up to :data:`_GOOGLE_MAX_PAGES`
+    pages, and keeps only chat-capable ``generateContent`` models.
     """
     from .google_key import GOOGLE_MODELS_URL, is_google_api_key
 
@@ -171,26 +193,43 @@ def _google_models(key: str) -> list[str]:
         if is_google_api_key(cred)
         else {"Authorization": f"Bearer {cred}"}
     )
-    data = _get_json(f"{GOOGLE_MODELS_URL}?pageSize=100", headers)
-    rows = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        return []
     out: list[str] = []
-    for m in rows:
-        if not isinstance(m, dict):
-            continue
-        methods = m.get("supportedGenerationMethods") or []
-        if not isinstance(methods, list) or "generateContent" not in methods:
-            continue
-        mid = str(m.get("name") or "").strip().removeprefix("models/")
-        if mid and mid not in out:
-            out.append(mid)
+    seen_tokens: set[str] = set()
+    page_token = ""
+    for _ in range(_GOOGLE_MAX_PAGES):
+        url = f"{GOOGLE_MODELS_URL}?pageSize=100"
+        if page_token:
+            url += f"&pageToken={quote(page_token, safe='')}"
+        data = _get_json(url, headers)
+        if not isinstance(data, dict):
+            break
+        rows = data.get("models")
+        if isinstance(rows, list):
+            for m in rows:
+                if not isinstance(m, dict):
+                    continue
+                methods = m.get("supportedGenerationMethods") or []
+                if not isinstance(methods, list) or "generateContent" not in methods:
+                    continue
+                mid = str(m.get("name") or "").strip().removeprefix("models/")
+                if mid and not _is_non_chat_model(mid) and mid not in out:
+                    out.append(mid)
+        next_token = str(data.get("nextPageToken") or "").strip()
+        if not next_token or next_token in seen_tokens:
+            break
+        seen_tokens.add(next_token)
+        page_token = next_token
     return out
 
 
 def _xai_models(key: str) -> list[str]:
-    """Live xAI (Grok) model discovery via OpenAI-compatible ``/v1/models``."""
-    return _openai_compatible_models("https://api.x.ai/v1", key)
+    """Live xAI (Grok) model discovery via OpenAI-compatible ``/v1/models``,
+    excluding non-chat image/video/audio/embedding endpoints."""
+    return [
+        mid
+        for mid in _openai_compatible_models("https://api.x.ai/v1", key)
+        if not _is_non_chat_model(mid)
+    ]
 
 
 def _ollama_models(base_url: str) -> list[str]:

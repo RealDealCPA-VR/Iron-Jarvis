@@ -247,7 +247,7 @@ def test_a_redirect_is_not_followed_so_the_key_stays_put(client, server):
 def test_a_missing_or_odd_address_is_a_400_sentence(client, url):
     r = _probe(client, base_url=url, api_key=KEY)
     assert r.status_code == 400
-    assert r.json()["detail"].startswith("Enter the endpoint address first")
+    assert r.json()["detail"].startswith("Enter the model server address first")
     assert KEY not in r.text
 
 

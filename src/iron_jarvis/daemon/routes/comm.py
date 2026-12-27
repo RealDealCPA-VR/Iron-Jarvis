@@ -537,13 +537,14 @@ def register(app: FastAPI, d) -> None:
         if raw_events:
             from ...comm.notifier import DEFAULT_ALERT_EVENTS
 
+            allowed_events = DEFAULT_ALERT_EVENTS | {"walkaway"}
             wanted = [str(e).strip() for e in raw_events if str(e).strip()]
-            unknown = [e for e in wanted if e not in DEFAULT_ALERT_EVENTS]
+            unknown = [e for e in wanted if e not in allowed_events]
             if unknown:
                 raise HTTPException(
                     status_code=400,
                     detail=f"unknown alert event(s): {', '.join(unknown)} — "
-                           f"valid: {', '.join(sorted(DEFAULT_ALERT_EVENTS))}",
+                           f"valid: {', '.join(sorted(allowed_events))}",
                 )
             config["events"] = wanted
 

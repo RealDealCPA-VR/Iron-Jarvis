@@ -151,6 +151,65 @@ def _chat_models(
     return tuple(out)
 
 
+def _strict_pos_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _base_root(base: str) -> str:
+    stripped = base.rstrip("/")
+    return stripped[:-3] if stripped.endswith("/v1") else stripped
+
+
+def _is_llamacpp_props(client: Any, root: str) -> bool:
+    """True when ``GET <root>/props`` returns a llama.cpp-shaped JSON body
+    (``default_generation_settings`` dict or positive ``total_slots``)."""
+    try:
+        pr = client.get(f"{root}/props")
+        if pr.status_code != 200:
+            return False
+        pb = pr.json()
+        return isinstance(pb, dict) and (
+            isinstance(pb.get("default_generation_settings"), dict)
+            or _strict_pos_int(pb.get("total_slots")) is not None
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _is_vllm_metrics(client: Any, root: str) -> bool:
+    """True when ``GET <root>/metrics`` exposes vLLM Prometheus metrics."""
+    try:
+        mr = client.get(f"{root}/metrics")
+        if mr.status_code != 200:
+            return False
+        text = getattr(mr, "text", "") or ""
+        return "vllm:" in text
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _looks_like_mlx_model(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return (
+        low.startswith("mlx-community/")
+        or "/mlx-community/" in low
+        or low.endswith("-mlx")
+        or "-mlx-" in low
+    )
+
+
+def _owners_absent(body: Any) -> bool:
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return False
+    return not any(
+        isinstance(r, dict) and str(r.get("owned_by") or "").strip()
+        for r in rows
+    )
+
+
 def probe_one_detail(
     server: LocalServer, *, timeout_s: float | None = None
 ) -> tuple[tuple[str, ...], str]:
@@ -169,9 +228,29 @@ def probe_one_detail(
                 r = c.get(f"{base.rstrip('/')}/models")
                 if r.status_code != 200:
                     continue
-                models = _chat_models(r.json(), server.owned_by, server.owned_by_any)
+                body = r.json()
+                models = _chat_models(body, server.owned_by, server.owned_by_any)
                 if models:
                     return models, base
+                root = _base_root(base)
+                # Single-model llama-server builds omitting owned_by="llamacpp"
+                # still answer /props with default_generation_settings / total_slots.
+                if server.key == "llamacpp":
+                    cand = _chat_models(body)
+                    if cand and _is_llamacpp_props(c, root):
+                        return cand, base
+                # Upstream ml-explore/mlx-lm (`mlx_lm.server`) omits `owned_by`
+                # entirely; match when models carry MLX naming and neither
+                # llama.cpp (/props) nor vLLM (/metrics) claims the port.
+                elif server.key == "omlx" and _owners_absent(body):
+                    cand = _chat_models(body)
+                    if (
+                        cand
+                        and any(_looks_like_mlx_model(m) for m in cand)
+                        and not _is_llamacpp_props(c, root)
+                        and not _is_vllm_metrics(c, root)
+                    ):
+                        return cand, base
         except Exception:  # noqa: BLE001 — not running is the normal case
             continue
     return (), server.base_url
