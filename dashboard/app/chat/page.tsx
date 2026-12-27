@@ -4772,6 +4772,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     };
   } | null>(null);
   const wakeProbeRef = useRef(false);
+  const wakeMountedRef = useRef(true);
+  const queueSaveWakeRef = useRef<(msgs: ChatMessage[]) => void>(() => {});
+  const restoreDraftWakeRef = useRef<(history: ChatMessage[]) => boolean>(() => false);
   const completeChatRef = useRef<
     | ((
         history: ChatMessage[],
@@ -11827,7 +11830,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       }
     }
   }
+  const streamWakeRef = useRef(stream);
+  streamWakeRef.current = stream;
   completeChatRef.current = completeChat;
+  queueSaveWakeRef.current = queueSave;
+  restoreDraftWakeRef.current = restoreComposerDraft;
 
   // C6-D1: OS sleep/wake and network-return recovery for Main Chat.
   // On sleep/wake (`ij-power-resume` or `ij-service-ready` with `reason:"resume"`),
@@ -11838,7 +11845,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // rejoins automatically instead of forcing a duplicate Retry.
   useEffect(() => {
     if (typeof window === "undefined") return;
+    wakeMountedRef.current = true;
     const recover = (forceReopen: boolean) => {
+      if (!wakeMountedRef.current) return;
       const liveId = turnIdRef.current;
       const active = activeTurnRef.current;
       if (forceReopen && liveId && active && active.turnId === liveId && !active.opts.quietly) {
@@ -11847,9 +11856,11 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         const wakeGen = chatGenRef.current;
         turnIdRef.current = "";
         activeTurnRef.current = null;
-        stream.abort();
+        const liveStream = streamWakeRef.current;
+        const partial = (liveStream.textStore?.get() ?? liveStream.text).trim();
+        liveStream.abort();
         void lookupTurn(get, liveId).then((found) => {
-          if (chatGenRef.current !== wakeGen || convGenRef.current !== conv) return;
+          if (!wakeMountedRef.current || chatGenRef.current !== wakeGen || convGenRef.current !== conv) return;
           const st = found.known ? (found.turn.status ?? "") : "";
           const running = found.known && (found.turn.running === true || st === "running");
           const ended =
@@ -11867,7 +11878,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
               rejoin: liveId,
               afterSilence: true,
             })?.finally(() => {
-              setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              if (wakeMountedRef.current) {
+                setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              }
             });
             return;
           }
@@ -11886,6 +11899,20 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             setFailedTurn({ history: active.history, atts: active.atts });
             return;
           }
+          const withPartial: ChatMessage[] = partial
+            ? [
+                ...active.history,
+                { role: "assistant", content: partial, interrupted: true, turnId: liveId },
+              ]
+            : active.history;
+          if (partial) setMessages(withPartial);
+          queueSaveWakeRef.current(withPartial);
+          const draftBack = restoreDraftWakeRef.current(active.history);
+          errorTechRef.current = {
+            text: SILENCE_GONE_WORDS,
+            technical: "",
+            ...(draftBack ? { draftBack: true } : {}),
+          };
           sendingRef.current = false;
           busyRef.current = false;
           setChatBusy(false);
@@ -11907,6 +11934,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       void lookupTurn(get, pending.turnId)
         .then((found) => {
           if (
+            !wakeMountedRef.current ||
+            unreachableTurnRef.current !== pending ||
             chatGenRef.current !== probeGen ||
             convGenRef.current !== pending.conv ||
             busyRef.current ||
@@ -11933,7 +11962,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
               rejoin: pending.turnId,
               afterSilence: true,
             })?.finally(() => {
-              setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              if (wakeMountedRef.current) {
+                setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              }
             });
             return;
           }
@@ -11953,11 +11984,12 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     window.addEventListener("ij-service-ready", onServiceReady);
     window.addEventListener("online", onOnline);
     return () => {
+      wakeMountedRef.current = false;
       window.removeEventListener("ij-power-resume", onPowerResume);
       window.removeEventListener("ij-service-ready", onServiceReady);
       window.removeEventListener("online", onOnline);
     };
-  }, [stream]);
+  }, []);
 
   /** MESSAGING (daemon-owned) thread reply: the desktop composer posts through
    *  POST /comm/threads/{id}/send — the daemon persists BOTH sides itself and

@@ -1818,18 +1818,24 @@ function Canvas() {
       const res = await post<{ id: string; status: string }>(
         `/workflows/runs/${encodeURIComponent(id)}/cancel`,
       );
-      // Reflect the returned status immediately; if already terminal (e.g. a
-      // waiting_until run that cancelled synchronously), settle polling/busy now.
-      setActiveRun((r) => (r ? { ...r, status: res.status } : r));
-      if (WORKFLOW_RUN_TERMINAL.has(String(res.status ?? ""))) {
+      // Reflect the returned status only if this run is still active; if already
+      // terminal (e.g. a waiting_until run that cancelled synchronously), settle
+      // polling/busy only when no newer run has replaced it.
+      setActiveRun((r) => (r && String(r.id) === id ? { ...r, status: res.status } : r));
+      if (
+        WORKFLOW_RUN_TERMINAL.has(String(res.status ?? "")) &&
+        (pollRunRef.current === id || pollRunRef.current === null)
+      ) {
         stopPolling();
         setBusy(false);
         setCancelling(false);
       }
     } catch (err) {
-      // 409 = the run already finished; surface it and stop the spinner.
-      setCancelling(false);
-      setError(err instanceof ApiError ? err.message : String(err));
+      // 409 = the run already finished; surface it and stop the spinner unless a newer run owns polling.
+      if (pollRunRef.current === id || pollRunRef.current === null) {
+        setCancelling(false);
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     }
   }, [activeRun, stopPolling]);
 

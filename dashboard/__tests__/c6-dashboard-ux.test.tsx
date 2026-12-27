@@ -447,6 +447,304 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
     await waitFor(() => expect(h.getRejoinCalls()).toBe(1));
     expect(await screen.findByText("Recovered answer from daemon.")).toBeInTheDocument();
   });
+
+  it("ignores a stale in-flight online lookupTurn after the user sends and completes a newer turn Q2 -> A2", async () => {
+    let streamCount = 0;
+    let t1Id = "";
+    let resolveStaleLookup: ((r: Response) => void) | null = null;
+    let lookupCallsForT1 = 0;
+    let rejoinCallsForT1 = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const u = new URL(String(url), "http://127.0.0.1:8787");
+      const p = u.pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (p === "/chat/stream" && method === "POST") {
+        streamCount += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { turn_id?: string };
+        if (streamCount === 1) {
+          t1Id = body.turn_id ?? "";
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        return Promise.resolve(
+          sseRes([
+            { event: "token", data: { text: "Fresh answer A2" } },
+            { event: "done", data: { reply: "Fresh answer A2", provider: "anthropic", model: "claude" } },
+          ]),
+        );
+      }
+      if (t1Id && p === `/chat/turns/${t1Id}` && method === "GET") {
+        lookupCallsForT1 += 1;
+        if (lookupCallsForT1 === 1) {
+          // Initial offline lookup fails -> records unreachableTurnRef = pending1
+          return Promise.reject(new TypeError("Failed to fetch"));
+        }
+        // Slow online probe: held until AFTER Q2 -> A2 finishes!
+        return new Promise<Response>((res) => {
+          resolveStaleLookup = res;
+        });
+      }
+      if (t1Id && p === `/chat/turns/${t1Id}/stream` && method === "GET") {
+        rejoinCallsForT1 += 1;
+        return Promise.resolve(
+          sseRes([
+            { event: "token", data: { text: "STALE_T1_OVERWRITE" } },
+            { event: "done", data: { reply: "STALE_T1_OVERWRITE" } },
+          ]),
+        );
+      }
+      if (p.startsWith("/chat/threads/") && method === "PUT") {
+        return Promise.resolve(jsonRes({ id: "thr_stale_q2", updated_at: "2026-12-27T00:00:00Z" }));
+      }
+      if (p === "/chat/threads") return Promise.resolve(jsonRes({ threads: [] }));
+      if (p === "/settings") return Promise.resolve(jsonRes({ settings: {} }));
+      if (p === "/projects") return Promise.resolve(jsonRes({ projects: [] }));
+      if (p === "/skills") return Promise.resolve(jsonRes({ skills: [] }));
+      if (p === "/tools") return Promise.resolve(jsonRes({ tools: [] }));
+      if (p === "/connectors") return Promise.resolve(jsonRes({ connectors: [] }));
+      if (p === "/models") return Promise.resolve(jsonRes({ models: [] }));
+      if (p === "/agents") return Promise.resolve(jsonRes({ builtin: [], dynamic: [] }));
+      if (p === "/agents/roster") return Promise.resolve(jsonRes({ roster: [] }));
+      if (p === "/health") {
+        return Promise.resolve(
+          jsonRes({ status: "ok", version: "1.811.0", default_provider: "anthropic", providers: {} }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    render(<ChatPage />);
+    await sendOneChatMessage();
+    await waitFor(() => expect(lookupCallsForT1).toBe(1));
+
+    // Fire online -> starts slow lookupTurn(t1)
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(resolveStaleLookup).not.toBeNull());
+
+    // While lookupTurn(t1) is still in flight, user sends Q2 and gets A2 cleanly
+    const box = await screen.findByPlaceholderText(/message|ask|type/i);
+    fireEvent.change(box, { target: { value: "Second question Q2" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: false });
+    expect(await screen.findByText("Fresh answer A2")).toBeInTheDocument();
+
+    // Now the stale lookupTurn(t1) resolves -> MUST NOT rejoin or overwrite Q2/A2!
+    await act(async () => {
+      resolveStaleLookup?.(jsonRes({ turn_id: t1Id, status: "done", running: false }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rejoinCallsForT1).toBe(0);
+    expect(screen.getByText("Fresh answer A2")).toBeInTheDocument();
+    expect(screen.queryByText(/STALE_T1_OVERWRITE/)).toBeNull();
+  });
+
+  it("does not start a post-unmount rejoin when unmounted during in-flight wake or online lookupTurn, and registers wake listeners once (no per-render churn)", async () => {
+    const addSpy = vi.spyOn(window, "addEventListener");
+    let tId = "";
+    let resolveWakeLookup: ((r: Response) => void) | null = null;
+    let rejoinCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const u = new URL(String(url), "http://127.0.0.1:8787");
+      const p = u.pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (p === "/chat/stream" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { turn_id?: string };
+        tId = body.turn_id ?? "";
+        return Promise.resolve(hangingSse(init?.signal));
+      }
+      if (tId && p === `/chat/turns/${tId}` && method === "GET") {
+        return new Promise<Response>((res) => {
+          resolveWakeLookup = res;
+        });
+      }
+      if (tId && p === `/chat/turns/${tId}/stream` && method === "GET") {
+        rejoinCalls += 1;
+        return Promise.resolve(
+          sseRes([
+            { event: "token", data: { text: "SHOULD_NOT_REJOIN" } },
+            { event: "done", data: { reply: "SHOULD_NOT_REJOIN" } },
+          ]),
+        );
+      }
+      if (p.startsWith("/chat/threads/") && method === "PUT") {
+        return Promise.resolve(jsonRes({ id: "thr_unmount", updated_at: "2026-12-27T00:00:00Z" }));
+      }
+      if (p === "/chat/threads") return Promise.resolve(jsonRes({ threads: [] }));
+      if (p === "/settings") return Promise.resolve(jsonRes({ settings: {} }));
+      if (p === "/projects") return Promise.resolve(jsonRes({ projects: [] }));
+      if (p === "/skills") return Promise.resolve(jsonRes({ skills: [] }));
+      if (p === "/tools") return Promise.resolve(jsonRes({ tools: [] }));
+      if (p === "/connectors") return Promise.resolve(jsonRes({ connectors: [] }));
+      if (p === "/models") return Promise.resolve(jsonRes({ models: [] }));
+      if (p === "/agents") return Promise.resolve(jsonRes({ builtin: [], dynamic: [] }));
+      if (p === "/agents/roster") return Promise.resolve(jsonRes({ roster: [] }));
+      if (p === "/health") {
+        return Promise.resolve(
+          jsonRes({ status: "ok", version: "1.811.0", default_provider: "anthropic", providers: {} }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    const view = render(<ChatPage />);
+    await screen.findByPlaceholderText(/message|ask|type/i);
+    const resumeRegsAfterMount = addSpy.mock.calls.filter(([ev]) => ev === "ij-power-resume").length;
+    expect(resumeRegsAfterMount).toBeGreaterThanOrEqual(1);
+
+    await sendOneChatMessage();
+    await waitFor(() => expect(tId).not.toBe(""));
+
+    // Zero additional ij-power-resume registrations across composer edits & streaming re-renders
+    const resumeRegsAfterSend = addSpy.mock.calls.filter(([ev]) => ev === "ij-power-resume").length;
+    expect(resumeRegsAfterSend).toBe(resumeRegsAfterMount);
+
+    // Fire ij-power-resume -> starts lookupTurn, then unmount BEFORE lookupTurn resolves
+    act(() => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+    });
+    await waitFor(() => expect(resolveWakeLookup).not.toBeNull());
+
+    view.unmount();
+
+    await act(async () => {
+      resolveWakeLookup?.(jsonRes({ turn_id: tId, status: "done", running: false }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rejoinCalls).toBe(0);
+
+    // Also cover unmount during an in-flight `online` lookupTurn (`recover(false)`)
+    let onlineTid = "";
+    let onlineLookupCount = 0;
+    let resolveOnlineLookup: ((r: Response) => void) | null = null;
+    let onlineRejoinCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const u = new URL(String(url), "http://127.0.0.1:8787");
+      const p = u.pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (p === "/chat/stream" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { turn_id?: string };
+        onlineTid = body.turn_id ?? "";
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+      if (onlineTid && p === `/chat/turns/${onlineTid}` && method === "GET") {
+        onlineLookupCount += 1;
+        if (onlineLookupCount === 1) return Promise.reject(new TypeError("Failed to fetch"));
+        return new Promise<Response>((res) => {
+          resolveOnlineLookup = res;
+        });
+      }
+      if (onlineTid && p === `/chat/turns/${onlineTid}/stream` && method === "GET") {
+        onlineRejoinCalls += 1;
+        return Promise.resolve(sseRes([{ event: "done", data: { reply: "SHOULD_NOT_REJOIN" } }]));
+      }
+      if (p.startsWith("/chat/threads/") && method === "PUT") {
+        return Promise.resolve(jsonRes({ id: "thr_unmount_online", updated_at: "2026-12-27T00:00:00Z" }));
+      }
+      if (p === "/chat/threads") return Promise.resolve(jsonRes({ threads: [] }));
+      if (p === "/settings") return Promise.resolve(jsonRes({ settings: {} }));
+      if (p === "/projects") return Promise.resolve(jsonRes({ projects: [] }));
+      if (p === "/skills") return Promise.resolve(jsonRes({ skills: [] }));
+      if (p === "/tools") return Promise.resolve(jsonRes({ tools: [] }));
+      if (p === "/connectors") return Promise.resolve(jsonRes({ connectors: [] }));
+      if (p === "/models") return Promise.resolve(jsonRes({ models: [] }));
+      if (p === "/agents") return Promise.resolve(jsonRes({ builtin: [], dynamic: [] }));
+      if (p === "/agents/roster") return Promise.resolve(jsonRes({ roster: [] }));
+      if (p === "/health") {
+        return Promise.resolve(jsonRes({ status: "ok", version: "1.811.0", default_provider: "anthropic", providers: {} }));
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    const view2 = render(<ChatPage />);
+    await sendOneChatMessage();
+    await waitFor(() => expect(onlineLookupCount).toBe(1));
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(resolveOnlineLookup).not.toBeNull());
+    view2.unmount();
+    await act(async () => {
+      resolveOnlineLookup?.(jsonRes({ turn_id: onlineTid, status: "done", running: false }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onlineRejoinCalls).toBe(0);
+  });
+
+  it("preserves streamed partial text as an interrupted bubble when ij-power-resume finds the turn gone (404 -> SILENCE_GONE_WORDS)", async () => {
+    let tId = "";
+    const enc = new TextEncoder();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      const u = new URL(String(url), "http://127.0.0.1:8787");
+      const p = u.pathname;
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (p === "/chat/stream" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { turn_id?: string };
+        tId = body.turn_id ?? "";
+        const signal = init?.signal;
+        const streamBody = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            ctrl.enqueue(enc.encode(`event: token\ndata: ${JSON.stringify({ text: "Partial work kept before sleep." })}\n\n`));
+            signal?.addEventListener(
+              "abort",
+              () => {
+                try {
+                  ctrl.error(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+                } catch {
+                  /* noop */
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        return Promise.resolve(
+          new Response(streamBody, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+        );
+      }
+      if (tId && p === `/chat/turns/${tId}` && method === "GET") {
+        // Daemon is reachable but no longer has this turn (404)
+        return Promise.resolve(jsonRes({ detail: "not found" }, 404));
+      }
+      if (p.startsWith("/chat/threads/") && method === "PUT") {
+        return Promise.resolve(jsonRes({ id: "thr_partial", updated_at: "2026-12-27T00:00:00Z" }));
+      }
+      if (p === "/chat/threads") return Promise.resolve(jsonRes({ threads: [] }));
+      if (p === "/settings") return Promise.resolve(jsonRes({ settings: {} }));
+      if (p === "/projects") return Promise.resolve(jsonRes({ projects: [] }));
+      if (p === "/skills") return Promise.resolve(jsonRes({ skills: [] }));
+      if (p === "/tools") return Promise.resolve(jsonRes({ tools: [] }));
+      if (p === "/connectors") return Promise.resolve(jsonRes({ connectors: [] }));
+      if (p === "/models") return Promise.resolve(jsonRes({ models: [] }));
+      if (p === "/agents") return Promise.resolve(jsonRes({ builtin: [], dynamic: [] }));
+      if (p === "/agents/roster") return Promise.resolve(jsonRes({ roster: [] }));
+      if (p === "/health") {
+        return Promise.resolve(
+          jsonRes({ status: "ok", version: "1.811.0", default_provider: "anthropic", providers: {} }),
+        );
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    render(<ChatPage />);
+    await sendOneChatMessage();
+    expect(await screen.findByText("Partial work kept before sleep.")).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("ij-power-resume"));
+    });
+
+    expect(await screen.findByText(/What it already wrote is kept/i)).toBeInTheDocument();
+    expect(screen.getByText("Partial work kept before sleep.")).toBeInTheDocument();
+  });
 });
 
 /* ========================================================================== */
@@ -1870,11 +2168,13 @@ describe("C6-D12 (P2): TracesPanel LoadFailedLine, WorkflowCanvas cancel/loadDef
     expect(await screen.findByText("llm")).toBeInTheDocument();
   });
 
-  it("WorkflowCanvas settles synchronous terminal cancel responses and resets polling/busy/cancelling in loadDef", () => {
+  it("WorkflowCanvas settles synchronous terminal cancel responses with run-identity guard and resets polling/busy/cancelling in loadDef", () => {
     const src = readDash("components/workflow/WorkflowCanvas.tsx");
     const cancelAt = src.indexOf("const cancelRun = useCallback");
     expect(cancelAt).toBeGreaterThan(-1);
-    const cancelBlock = src.slice(cancelAt, cancelAt + 900);
+    const cancelBlock = src.slice(cancelAt, cancelAt + 1100);
+    expect(cancelBlock).toContain("r && String(r.id) === id");
+    expect(cancelBlock).toContain("pollRunRef.current === id || pollRunRef.current === null");
     expect(cancelBlock).toContain("WORKFLOW_RUN_TERMINAL.has(String(res.status ?? \"\"))");
     expect(cancelBlock).toContain("stopPolling();");
     expect(cancelBlock).toContain("setBusy(false);");
