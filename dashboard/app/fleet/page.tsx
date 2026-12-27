@@ -327,7 +327,7 @@ function ModelRow({
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-zinc-500">
-        {ctx && <span title="Context window">{ctx} ctx</span>}
+        {ctx && <span title="How much this model can hold at once">{ctx} ctx</span>}
         {model.parameter_size && <span>{model.parameter_size}</span>}
         {model.quantization && <span className="text-zinc-600">{model.quantization}</span>}
         {vram !== null && (

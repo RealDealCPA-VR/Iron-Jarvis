@@ -291,10 +291,30 @@ export function createExternalToken(body: {
   return apiClient.post<ExternalTokenCreateResponse>("/mcpserver/tokens", body);
 }
 
-export function rotateExternalToken(tokenId: string): Promise<ExternalTokenCreateResponse> {
+export interface RotateExternalTokenOptions {
+  expires_in_days?: number;
+  clear_expiry?: boolean;
+}
+
+export function rotateExternalToken(
+  tokenId: string,
+  opts?: RotateExternalTokenOptions,
+): Promise<ExternalTokenCreateResponse> {
+  const body: Record<string, unknown> = {};
+  if (opts) {
+    if (opts.clear_expiry === true) {
+      body.clear_expiry = true;
+    } else if (
+      typeof opts.expires_in_days === "number" &&
+      Number.isFinite(opts.expires_in_days) &&
+      opts.expires_in_days > 0
+    ) {
+      body.expires_in_days = opts.expires_in_days;
+    }
+  }
   return apiClient.post<ExternalTokenCreateResponse>(
     `/mcpserver/tokens/${encodeURIComponent(tokenId)}/rotate`,
-    {},
+    body,
   );
 }
 

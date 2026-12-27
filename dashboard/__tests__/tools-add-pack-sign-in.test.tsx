@@ -63,7 +63,7 @@ vi.mock("@/lib/api", () => ({
   },
   post: async (path: string, body?: unknown) => {
     api.posts.push({ path, body });
-    if (path.endsWith("/reload")) {
+    if (path.endsWith("/reload?detail=1")) {
       // The daemon's Retry: what the row reads afterwards is its own.
       if (api.afterReload) api.servers = api.afterReload;
       return api.reloadResult;
@@ -449,7 +449,7 @@ describe("its row in Tools when the sign-in runs out", () => {
     fireEvent.click(await screen.findByTestId("mcp-retry-notion"));
     const line = await screen.findByTestId("mcp-sign-in-notion");
     expect(within(line).getByTestId("sign-in-notion").textContent).toContain("Sign in with Notion");
-    expect(api.posts.map((p) => p.path)).toContain("/mcp/servers/notion/reload");
+    expect(api.posts.map((p) => p.path)).toContain("/mcp/servers/notion/reload?detail=1");
     await waitFor(() => expect(screen.queryByTestId("mcp-retry-notion")).toBeNull());
     // The Retry's own failure is not repeated under the line that says it.
     expect(screen.queryByTestId("mcp-test-fail-notion")).toBeNull();

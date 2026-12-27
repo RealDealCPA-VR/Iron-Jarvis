@@ -81,6 +81,7 @@ import {
   type CodeEvent,
 } from "@/lib/buildApp";
 import { SWARM_LIVE_POLL_MS, SwarmPane } from "@/components/buildCode/SwarmPane";
+import { Modal } from "@/components/Modal";
 import { CODE_PANE_TABS, CodePanes } from "@/components/buildCode/CodePanes";
 import { BuildCodeView } from "@/components/buildCode/BuildCodeView";
 
@@ -654,7 +655,7 @@ describe("SwarmPane UI", () => {
     expect(within(screen.getByTestId("swarm-expanded-overlay")).getByTestId("swarm-hive-svg")).toBeInTheDocument();
 
     // Pressing Escape docks it back.
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("swarm-expanded-overlay")).toBeNull();
     expect(screen.getByTestId("swarm-hive-svg")).toBeInTheDocument();
 
@@ -666,7 +667,8 @@ describe("SwarmPane UI", () => {
   });
 
   it("expanded overlay locks body scroll, yields Escape to stacked top-most modals, and restores focus on close", async () => {
-    render(<SwarmPane sessionId="app_swarm_1" visible />);
+    const closeTop = vi.fn();
+    const { rerender } = render(<SwarmPane sessionId="app_swarm_1" visible />);
     await screen.findByTestId("swarm-hive-svg");
 
     const expandBtn = screen.getByTestId("swarm-expand-toggle");
@@ -675,21 +677,22 @@ describe("SwarmPane UI", () => {
     expect(screen.getByTestId("swarm-expanded-overlay")).toBeInTheDocument();
     expect(document.body.style.overflow).toBe("hidden");
 
-    // Simulate CommandPalette (another aria-modal dialog) stacked on top in DOM order.
-    const topModal = document.createElement("div");
-    topModal.setAttribute("role", "dialog");
-    topModal.setAttribute("aria-modal", "true");
-    document.body.appendChild(topModal);
-    try {
-      fireEvent.keyDown(window, { key: "Escape" });
-      // Swarm MUST stay open because topModal is above it!
-      expect(screen.getByTestId("swarm-expanded-overlay")).toBeInTheDocument();
-    } finally {
-      topModal.remove();
-    }
+    // Mount a second <Modal> on top -> Escape closes only the top Modal, leaving Swarm open.
+    rerender(
+      <>
+        <SwarmPane sessionId="app_swarm_1" visible />
+        <Modal label="Top dialog" onClose={closeTop}>
+          <button type="button">Inside top</button>
+        </Modal>
+      </>,
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(closeTop).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("swarm-expanded-overlay")).toBeInTheDocument();
 
-    // Now Swarm is top-most -> Escape docks it and restores body scroll + opener focus.
-    fireEvent.keyDown(window, { key: "Escape" });
+    // Unmount top modal -> Swarm is top-most -> Escape docks it and restores body scroll + opener focus.
+    rerender(<SwarmPane sessionId="app_swarm_1" visible />);
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("swarm-expanded-overlay")).toBeNull();
     expect(document.body.style.overflow).toBe("");
     expect(document.activeElement).toBe(screen.getByTestId("swarm-expand-toggle"));

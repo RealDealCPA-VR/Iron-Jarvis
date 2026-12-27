@@ -22,7 +22,7 @@
  * expanded. Semantic design tokens only (no raw pale hues).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
@@ -42,6 +42,7 @@ import { ConfirmButton } from "@/components/ui";
 import { FilePickerModal } from "@/components/FilePickerModal";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import {
+  CUSTOM_TOOLS_RELOADED_EVENT,
   EXTERNAL_TOKEN_SCOPES,
   createCustomToolStarter,
   createExternalToken,
@@ -64,6 +65,7 @@ import {
   type ExternalTokenScope,
   type ExternalTokenSummary,
   type McpPassthroughPreviewResponse,
+  type RotateExternalTokenOptions,
   type ScaffoldPluginResponse,
 } from "@/lib/v1806Client";
 
@@ -245,6 +247,19 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [scaffoldResult, setScaffoldResult] = useState<ScaffoldPluginResponse | null>(null);
   const [scaffoldErr, setScaffoldErr] = useState<string | null>(null);
 
+  const scriptsOpenRef = useRef(scriptsOpen);
+  scriptsOpenRef.current = scriptsOpen;
+  const selfReloadingRef = useRef(false);
+
+  const emitCustomToolsReloaded = useCallback(() => {
+    selfReloadingRef.current = true;
+    try {
+      notifyCustomToolsReloaded();
+    } finally {
+      selfReloadingRef.current = false;
+    }
+  }, []);
+
   const loadScripts = useCallback(async () => {
     setScriptsBusy(true);
     try {
@@ -259,6 +274,20 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       setScriptsBusy(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onReloaded = () => {
+      if (selfReloadingRef.current) return;
+      if (scriptsOpenRef.current) {
+        void loadScripts();
+      } else {
+        setScriptsLoaded(false);
+      }
+    };
+    window.addEventListener(CUSTOM_TOOLS_RELOADED_EVENT, onReloaded);
+    return () => window.removeEventListener(CUSTOM_TOOLS_RELOADED_EVENT, onReloaded);
+  }, [loadScripts]);
 
   async function handleReloadScripts() {
     setScriptsBusy(true);
@@ -282,7 +311,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         setScriptErrors(fresh.errors);
       }
       setScriptsLoaded(true);
-      notifyCustomToolsReloaded();
+      emitCustomToolsReloaded();
     } catch (err) {
       setScriptNote({ text: errorWords(err, "Could not reload custom script tools."), tone: "warn" });
     } finally {
@@ -329,7 +358,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       setScripts(Array.isArray(fresh?.tools) ? fresh.tools : []);
       setScriptErrors(Array.isArray(fresh?.errors) ? fresh.errors : []);
       setScriptsLoaded(true);
-      notifyCustomToolsReloaded();
+      emitCustomToolsReloaded();
     } catch (err) {
       setScriptNote({ text: errorWords(err, "Could not create a starter script."), tone: "warn" });
     } finally {
@@ -479,10 +508,13 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [keysOpen, setKeysOpen] = useState(false);
   const [keysLoaded, setKeysLoaded] = useState(false);
   const [keysBusy, setKeysBusy] = useState(false);
+  const [keysLoadError, setKeysLoadError] = useState<string | null>(null);
   const [tokens, setTokens] = useState<ExternalTokenSummary[]>([]);
   const [serverUrl, setServerUrl] = useState("");
   const [bridgeMeta, setBridgeMeta] = useState<ClientSnippetMeta>({});
   const [keysNote, setKeysNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
+  const [rotatingExpiredId, setRotatingExpiredId] = useState<string | null>(null);
+  const [rotateExpiryChoice, setRotateExpiryChoice] = useState<"30" | "90" | "never">("30");
 
   const [newLabel, setNewLabel] = useState("");
   const [selectedScopes, setSelectedScopes] = useState<ReadonlySet<ExternalTokenScope>>(
@@ -538,6 +570,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
 
   const loadKeys = useCallback(async () => {
     setKeysBusy(true);
+    setKeysLoadError(null);
     try {
       const tokRes = await listExternalTokens();
       setTokens(Array.isArray(tokRes?.tokens) ? tokRes.tokens : []);
@@ -547,8 +580,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       applyBridgeMeta(tokRes);
       setKeysLoaded(true);
     } catch (err) {
-      setKeysNote({ text: errorWords(err, "Could not load local tool keys."), tone: "warn" });
-      setKeysLoaded(true);
+      setKeysLoadError(errorWords(err, "Could not load local tool keys."));
     } finally {
       setKeysBusy(false);
     }
@@ -600,9 +632,18 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       if (created.endpoint_url) setServerUrl(created.endpoint_url);
       applyBridgeMeta(created);
       setNewLabel("");
-      const fresh = await listExternalTokens();
-      setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
-      applyBridgeMeta(fresh);
+      setKeysLoadError(null);
+      try {
+        const fresh = await listExternalTokens();
+        setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
+        applyBridgeMeta(fresh);
+        setKeysLoaded(true);
+      } catch {
+        setKeysNote({
+          text: "Key created, but the saved list could not be refreshed right now.",
+          tone: "warn",
+        });
+      }
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not create that local tool key."), tone: "warn" });
     } finally {
@@ -610,13 +651,13 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     }
   }
 
-  async function handleRotateKey(tok: ExternalTokenSummary) {
+  async function handleRotateKey(tok: ExternalTokenSummary, opts?: RotateExternalTokenOptions) {
     setKeysBusy(true);
     setKeysNote(null);
     setMintedSecret(null);
     setCopiedSecret(false);
     try {
-      const rotated = await rotateExternalToken(tok.id);
+      const rotated = await rotateExternalToken(tok.id, opts);
       setMintedSecret({
         id: rotated.id || tok.id,
         label: rotated.label || tok.label,
@@ -625,9 +666,19 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       });
       if (rotated.endpoint_url) setServerUrl(rotated.endpoint_url);
       applyBridgeMeta(rotated);
-      const fresh = await listExternalTokens();
-      setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
-      applyBridgeMeta(fresh);
+      setRotatingExpiredId(null);
+      setKeysLoadError(null);
+      try {
+        const fresh = await listExternalTokens();
+        setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
+        applyBridgeMeta(fresh);
+        setKeysLoaded(true);
+      } catch {
+        setKeysNote({
+          text: "Key rotated, but the saved list could not be refreshed right now.",
+          tone: "warn",
+        });
+      }
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not rotate that key."), tone: "warn" });
     } finally {
@@ -653,6 +704,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     try {
       await revokeExternalToken(tok.id);
       setTokens((prev) => prev.filter((item) => item.id !== tok.id));
+      setRotatingExpiredId((prev) => (prev === tok.id ? null : prev));
       setMintedSecret((prev) => {
         if (prev && prev.id === tok.id) {
           setCopiedSecret(false);
@@ -770,7 +822,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
           setScriptsOpen(isOpen);
-          if (isOpen && !scriptsLoaded) void loadScripts();
+          if (isOpen && !scriptsLoaded && !scriptsBusy) void loadScripts();
         }}
         data-testid="plugins-custom-tools-drawer"
         className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
@@ -1073,7 +1125,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         onToggle={(e) => {
           const isOpen = e.currentTarget.open;
           setPassthroughOpen(isOpen);
-          if (isOpen && !passthroughLoaded) void loadPassthrough();
+          if (isOpen && !passthroughLoaded && !passthroughBusy) void loadPassthrough();
         }}
         data-testid="plugins-passthrough-drawer"
         className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3"
@@ -1153,7 +1205,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                     <ul className="list-disc pl-4 space-y-0.5">
                       {passthroughPreview.skipped.map((item, idx) => (
                         <li key={`${item.name}-${idx}`}>
-                          <span className="text-zinc-200">{item.name}</span> — {item.reason}
+                          <span className="text-zinc-200">{item.name}</span>: {item.reason}
                         </li>
                       ))}
                     </ul>
@@ -1174,7 +1226,8 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
           if (!isOpen) {
             setMintedSecret(null);
             setCopiedSecret(false);
-          } else if (!keysLoaded) {
+            setRotatingExpiredId(null);
+          } else if (!keysLoaded && !keysBusy) {
             void loadKeys();
           }
         }}
@@ -1190,6 +1243,25 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
             <p className="text-xs text-zinc-400">
               Keys that let other apps on this PC use the parts of Iron Jarvis you choose. You can rotate or revoke any key at any time.
             </p>
+
+            {keysLoadError && (
+              <div
+                role="alert"
+                data-testid="plugins-keys-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-xs text-tone-warn"
+              >
+                <span>{keysLoadError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadKeys()}
+                  disabled={keysBusy}
+                  data-testid="plugins-keys-retry"
+                  className="btn-ghost btn-sm"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
 
             {keysNote && (
               <p
@@ -1208,7 +1280,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                 className="space-y-3 rounded-lg border border-tone-success/30 bg-tone-success/10 p-3 text-xs"
               >
                 <div className="font-medium text-tone-success">
-                  Key ready for &ldquo;{mintedSecret.label}&rdquo; — copy it now (shown once).
+                  Key ready for &ldquo;{mintedSecret.label}&rdquo;. Copy it now (shown once).
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="code-inline break-all text-[11px]" data-testid="plugins-key-once-value">
@@ -1261,57 +1333,112 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
               >
                 {tokens.map((tok) => {
                   const scopesText = tok.capabilities.map(formatExternalScopeLabel).join(", ");
+                  const showExpiredChoice = Boolean(tok.expired) && rotatingExpiredId === tok.id;
                   return (
-                    <li key={tok.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-zinc-100">{tok.label}</span>
-                          {tok.local_only && (
-                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
-                              Local only
-                            </span>
-                          )}
-                          {tok.expired && (
-                            <span className="rounded bg-tone-warn/15 px-1.5 py-0.5 text-[10px] text-tone-warn">
-                              Expired
-                            </span>
-                          )}
+                    <li key={tok.id} className="space-y-2 px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-zinc-100">{tok.label}</span>
+                            {tok.local_only && (
+                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                Local only
+                              </span>
+                            )}
+                            {tok.expired && (
+                              <span className="rounded bg-tone-warn/15 px-1.5 py-0.5 text-[10px] text-tone-warn">
+                                Expired
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-500">
+                            Access: {scopesText} · Created {shortDate(tok.created_at, "Unknown")} · Last used{" "}
+                            {shortDate(tok.last_used_at)}
+                            {typeof tok.use_count === "number" && tok.use_count > 0 ? ` (${tok.use_count})` : ""}
+                            {tok.expires_at ? ` · Expires ${shortDate(tok.expires_at, "")}` : ""}
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-zinc-500">
-                          Access: {scopesText} · Created {shortDate(tok.created_at, "Unknown")} · Last used{" "}
-                          {shortDate(tok.last_used_at)}
-                          {typeof tok.use_count === "number" && tok.use_count > 0 ? ` (${tok.use_count})` : ""}
-                          {tok.expires_at ? ` · Expires ${shortDate(tok.expires_at, "")}` : ""}
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={keysBusy}
+                            onClick={() => {
+                              if (tok.expired) {
+                                setRotateExpiryChoice("30");
+                                setRotatingExpiredId((prev) => (prev === tok.id ? null : tok.id));
+                              } else {
+                                void handleRotateKey(tok);
+                              }
+                            }}
+                            data-testid={`plugins-key-rotate-${tok.id}`}
+                            className="btn-ghost btn-sm inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100"
+                          >
+                            <RotateCw size={12} aria-hidden />
+                            Rotate
+                          </button>
+                          <ConfirmButton
+                            variant="calm"
+                            label="Revoke"
+                            confirmLabel="Confirm?"
+                            onConfirm={() => handleRevokeKey(tok)}
+                            testId={`plugins-key-revoke-${tok.id}`}
+                          />
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={keysBusy}
-                          onClick={() => void handleRotateKey(tok)}
-                          data-testid={`plugins-key-rotate-${tok.id}`}
-                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100"
+                      {showExpiredChoice && (
+                        <div
+                          data-testid={`plugins-key-rotate-expiry-${tok.id}`}
+                          className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 text-[11px]"
                         >
-                          <RotateCw size={12} aria-hidden />
-                          Rotate
-                        </button>
-                        <ConfirmButton
-                          variant="calm"
-                          label="Revoke"
-                          confirmLabel="Confirm?"
-                          onConfirm={() => handleRevokeKey(tok)}
-                          testId={`plugins-key-revoke-${tok.id}`}
-                        />
-                      </div>
+                          <span className="text-zinc-300">New expiry:</span>
+                          <select
+                            value={rotateExpiryChoice}
+                            onChange={(e) =>
+                              setRotateExpiryChoice(e.target.value as "30" | "90" | "never")
+                            }
+                            aria-label={`New expiry for ${tok.label}`}
+                            data-testid={`plugins-key-rotate-expiry-select-${tok.id}`}
+                            className="field w-auto py-1 text-[11px]"
+                          >
+                            <option value="30">30 days</option>
+                            <option value="90">90 days</option>
+                            <option value="never">Never expires</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={keysBusy}
+                            onClick={() => {
+                              const opts: RotateExternalTokenOptions =
+                                rotateExpiryChoice === "never"
+                                  ? { clear_expiry: true }
+                                  : { expires_in_days: Number(rotateExpiryChoice) };
+                              void handleRotateKey(tok, opts);
+                            }}
+                            data-testid={`plugins-key-rotate-confirm-${tok.id}`}
+                            className="btn-accent btn-sm"
+                          >
+                            Rotate key
+                          </button>
+                          <button
+                            type="button"
+                            disabled={keysBusy}
+                            onClick={() => setRotatingExpiredId(null)}
+                            data-testid={`plugins-key-rotate-cancel-${tok.id}`}
+                            className="btn-ghost btn-sm"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
                     </li>
                   );
                 })}
               </ul>
-            ) : (
+            ) : keysLoaded && !keysLoadError ? (
               <p className="text-xs text-zinc-500" data-testid="plugins-keys-empty">
                 No local tool keys yet.
               </p>
-            )}
+            ) : null}
 
             <form
               onSubmit={(e) => void handleCreateKey(e)}

@@ -1079,7 +1079,7 @@ export function CommandPalette() {
       // the whole listener (and therefore Esc) down with it.
       if ((e.metaKey || e.ctrlKey) && e.key?.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((o) => !o);
+        setOpen((o) => (o ? false : hasOpenModal() ? false : true));
       } else if (e.key === "Escape") {
         if (!hasOpenModal()) setOpen(false);
       }

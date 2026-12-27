@@ -165,10 +165,40 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
 }
 
 /** The rows, for the Accounts card's list (each one its own divided row). */
-export function LocalServerRows({ onChanged }: { onChanged?: () => void } = {}) {
-  const { data, reload } = usePolledApi<unknown>("/connections/local-servers", LOCAL_SERVERS_POLL_MS);
+export function LocalServerRows({
+  onChanged,
+  showEmptyState = false,
+}: {
+  onChanged?: () => void;
+  showEmptyState?: boolean;
+} = {}) {
+  const { data, error, loading, reload } = usePolledApi<unknown>(
+    "/connections/local-servers",
+    LOCAL_SERVERS_POLL_MS,
+  );
   const rows = decodeLocalServers(data).filter((r) => r.running);
-  if (rows.length === 0) return null;
+  if (rows.length === 0) {
+    if (!showEmptyState) return null;
+    if (loading && !data && !error) {
+      return (
+        <p data-testid="local-servers-checking" className="text-xs text-zinc-500">
+          Checking this PC…
+        </p>
+      );
+    }
+    if (error && error.status !== 0) {
+      return (
+        <p role="alert" data-testid="local-servers-error" className="text-xs text-tone-warn">
+          Could not check local model servers: {error.message}
+        </p>
+      );
+    }
+    return (
+      <p data-testid="local-servers-empty" className="text-xs text-zinc-500">
+        No other local model servers found running on this PC.
+      </p>
+    );
+  }
   const handleChanged = () => {
     reload();
     onChanged?.();

@@ -102,7 +102,7 @@ describe("Webhooks page: no 'all' promise for an empty event list", () => {
     seed([INBOUND, OUTBOUND_EMPTY, OUTBOUND_TYPED]);
     render(<WebhooksPage />);
     const zapRow = (await screen.findByText("zap")).closest("tr") as HTMLElement;
-    expect(within(zapRow).getByText(/none — nothing is sent/)).toBeTruthy();
+    expect(within(zapRow).getByText(/none: nothing is sent/)).toBeTruthy();
     // The table never says "all" anywhere.
     const table = screen.getByRole("table");
     expect(table.textContent).not.toMatch(/\ball\b/);

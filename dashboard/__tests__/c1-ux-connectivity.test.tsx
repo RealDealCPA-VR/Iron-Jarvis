@@ -645,7 +645,7 @@ describe("Group 2: Plug-ins, Custom Tools, Scaffold, Local Tool Keys & Passthrou
 
     fireEvent.click(screen.getByTestId("plugin-ext-retry-broken-ext"));
     await waitFor(() =>
-      expect(H.posts.some((p) => p.path === "/mcp/servers/broken-ext/reload")).toBe(true),
+      expect(H.posts.some((p) => p.path === "/mcp/servers/broken-ext/reload?detail=1")).toBe(true),
     );
 
     // Export dialog uses <Modal>: nested FilePickerModal stays a sibling so

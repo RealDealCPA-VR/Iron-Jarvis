@@ -10,6 +10,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { describeEngineExit } from "@/lib/format";
+import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import {
   Sparkles,
   Image as ImageIcon,
@@ -3595,6 +3596,7 @@ const VIEWS: { id: View; label: string; icon: ReactNode }[] = [
   { id: "library", label: "Library", icon: <FolderOpen size={14} /> },
   { id: "create", label: "Create", icon: <Wand2 size={14} /> },
 ];
+const VIEW_KEYS: readonly View[] = VIEWS.map((v) => v.id);
 
 const ARTIFACT_EVENTS = { types: ["artifact.generated"] };
 
@@ -4066,8 +4068,12 @@ export default function CreativePage() {
                 key={v.id}
                 type="button"
                 role="tab"
+                id={`creative-view-tab-${v.id}`}
                 aria-selected={selectedTab}
+                aria-controls={`creative-view-panel-${v.id}`}
+                tabIndex={selectedTab ? 0 : -1}
                 onClick={() => switchView(v.id)}
+                onKeyDown={(e) => onTabListKeyDown(e, VIEW_KEYS, view, switchView)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors ${
                   selectedTab
                     ? "border border-accent/30 bg-accent/[0.12] text-accent-soft"
@@ -4093,13 +4099,24 @@ export default function CreativePage() {
       {/* The studio stays MOUNTED across tab switches — unmounting killed the
           live conversation (messages, media timeline, polls) every time the
           user peeked at the Gallery, leaving only the lossy resume flow. */}
-      <div className={view === "create" ? "contents" : "hidden"}>
+      <div
+        id="creative-view-panel-create"
+        role="tabpanel"
+        aria-labelledby="creative-view-tab-create"
+        hidden={view !== "create"}
+        className={view === "create" ? "contents" : "hidden"}
+      >
         <StudioView pins={pins} onUnpin={unpin} active={view === "create"} />
       </div>
 
       {view === "creations" ? (
         /* ---- Creations (everything exactly as before) --------------------- */
-        <>
+        <div
+          id="creative-view-panel-creations"
+          role="tabpanel"
+          aria-labelledby="creative-view-tab-creations"
+          className="contents"
+        >
           {offline && (
             <Reveal>
               <OfflineHint />
@@ -4166,13 +4183,20 @@ export default function CreativePage() {
               </div>
             )}
           </Reveal>
-        </>
+        </div>
       ) : view === "create" ? (
         /* ---- Create (studio): rendered ABOVE the chain, always mounted ---- */
         null
-      ) : libDir === null ? (
-        /* ---- Library home: pinned folders + drives ------------------------ */
-        <>
+      ) : (
+        <div
+          id="creative-view-panel-library"
+          role="tabpanel"
+          aria-labelledby="creative-view-tab-library"
+          className="contents"
+        >
+          {libDir === null ? (
+            /* ---- Library home: pinned folders + drives ------------------------ */
+            <>
           {drivesOffline && (
             <Reveal>
               <OfflineHint />
@@ -4366,6 +4390,8 @@ export default function CreativePage() {
             )}
           </Reveal>
         </>
+          )}
+        </div>
       )}
 
       {selected && (

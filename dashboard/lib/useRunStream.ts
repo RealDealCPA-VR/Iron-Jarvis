@@ -172,7 +172,9 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
 
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runSeqRef = useRef(0);
+  const wakeSeqRef = useRef(0);
   const retriesRef = useRef(0);
+  const activeSessionIdRef = useRef<string | null>(null);
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -181,7 +183,19 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
     }
   }, []);
 
+  /** Pause transport after bounded retries exhaust during sleep/disconnect,
+   *  keeping `activeSessionIdRef` so wake listeners can probe and resume. */
+  const pauseStream = useCallback(() => {
+    runSeqRef.current += 1;
+    clearRetryTimer();
+    cancelFrame();
+    closeSource();
+    setActive(false);
+  }, [cancelFrame, clearRetryTimer, closeSource]);
+
   const stop = useCallback(() => {
+    activeSessionIdRef.current = null;
+    wakeSeqRef.current += 1;
     runSeqRef.current += 1;
     clearRetryTimer();
     cancelFrame();
@@ -235,6 +249,7 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
       });
       es.addEventListener("done", () => {
         if (runSeqRef.current !== seq) return;
+        activeSessionIdRef.current = null;
         flushText(); // the final token must land BEFORE the stream is torn down
         stop();
       });
@@ -247,14 +262,18 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
         flushText(); // a dropped transport still keeps whatever did arrive
         closeSource();
         const getFn = optionalApiGet();
-        if (retriesRef.current >= MAX_RUN_STREAM_RETRIES || !getFn) {
+        if (!getFn) {
           stop();
+          return;
+        }
+        if (retriesRef.current >= MAX_RUN_STREAM_RETRIES) {
+          pauseStream();
           return;
         }
         const scheduleRetry = () => {
           if (runSeqRef.current !== seq) return;
           if (retriesRef.current >= MAX_RUN_STREAM_RETRIES) {
-            stop();
+            pauseStream();
             return;
           }
           const attempt = retriesRef.current;
@@ -296,11 +315,13 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
           });
       });
     },
-    [clearRetryTimer, closeSource, flushText, scheduleText, stop],
+    [clearRetryTimer, closeSource, flushText, pauseStream, scheduleText, stop],
   );
 
   const start = useCallback(
     (sessionId: string) => {
+      activeSessionIdRef.current = sessionId;
+      wakeSeqRef.current += 1;
       const seq = ++runSeqRef.current;
       clearRetryTimer();
       closeSource();
@@ -317,9 +338,66 @@ export function useRunStream(opts: UseRunStreamOptions = {}): UseRunStream {
     [cancelFrame, clearRetryTimer, closeSource, openStream],
   );
 
+  // Resume a still-live agent stream after OS sleep/wake, daemon restart, or
+  // network return (mirroring `useMission.ts`).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const CLOSED = typeof EventSource !== "undefined" ? EventSource.CLOSED : 2;
+    const recover = (forceReopen: boolean) => {
+      const id = activeSessionIdRef.current;
+      if (!id) return;
+      const getFn = optionalApiGet();
+      if (!getFn) return;
+      const currentEs = esRef.current;
+      const isClosedOrMissing = !currentEs || currentEs.readyState === CLOSED;
+      if (!forceReopen && !isClosedOrMissing) return;
+      clearRetryTimer();
+      retriesRef.current = 0;
+      const wakeSeq = ++wakeSeqRef.current;
+      const seqAtStart = runSeqRef.current;
+      void getFn<unknown>(`/sessions/${encodeURIComponent(id)}`, { timeoutMs: 8000 })
+        .then((raw) => {
+          if (
+            wakeSeqRef.current !== wakeSeq ||
+            runSeqRef.current !== seqAtStart ||
+            activeSessionIdRef.current !== id
+          ) {
+            return;
+          }
+          const status = readSessionStatus(raw);
+          if (ACTIVE_SESSION_STATUSES.has(status)) {
+            const nextSeq = ++runSeqRef.current;
+            setActive(true);
+            openStream(id, nextSeq);
+            return;
+          }
+          stop();
+        })
+        .catch(() => {
+          // Transient error right on wake — stay eligible for the next wake event.
+        });
+    };
+    const onPowerResume = () => recover(true);
+    const onReady = (ev?: Event) => {
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      recover(reason === "resume");
+    };
+    const onOnline = () => recover(false);
+    window.addEventListener("ij-power-resume", onPowerResume);
+    window.addEventListener("ij-service-ready", onReady);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("ij-power-resume", onPowerResume);
+      window.removeEventListener("ij-service-ready", onReady);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [clearRetryTimer, openStream, stop]);
+
   // Close the stream and cancel any queued frame/timer if the component unmounts mid-run (FE-P2-2).
   useEffect(
     () => () => {
+      activeSessionIdRef.current = null;
+      wakeSeqRef.current += 1;
       runSeqRef.current += 1;
       clearRetryTimer();
       cancelFrame();

@@ -523,17 +523,19 @@ export function PluginsList() {
     setRetryingExt(row.id);
     setNote(null);
     try {
-      const res = await post<{ ok?: boolean; tools_loaded?: number; last_error?: string; reason?: string }>(
-        `/mcp/servers/${encodeURIComponent(row.id)}/reload`,
+      const res = await post<{ ok?: boolean; tools_loaded?: number; last_error?: string; reason?: string; fix?: string }>(
+        `/mcp/servers/${encodeURIComponent(row.id)}/reload?detail=1`,
         {},
       );
       if (await load()) {
         if (res && res.ok === false) {
           const detail = (res.reason || res.last_error || "").trim();
-          setNote({
-            text: detail ? `Could not reconnect "${row.name}": ${detail}` : `Could not reconnect "${row.name}".`,
-            warn: true,
-          });
+          const fix = (res.fix || "").trim();
+          const base = detail
+            ? `Could not reconnect "${row.name}": ${detail}`
+            : `Could not reconnect "${row.name}".`;
+          const text = fix && !base.includes(fix) ? `${base.replace(/\.?$/, ".")} ${fix}` : base;
+          setNote({ text, warn: true });
         } else {
           setNote({ text: `Retried "${row.name}".`, warn: false });
         }
@@ -797,7 +799,7 @@ export function PluginsList() {
           {rows.map((r) => (
             <li
               key={rowKey(r)}
-              className="flex items-center justify-between gap-4 px-4 py-3"
+              className="flex flex-wrap items-center justify-between gap-4 px-4 py-3"
               data-testid={`plugin-row-${r.kind}`}
               data-plugin={r.kind === "program" ? r.name : r.id}
             >
@@ -878,7 +880,7 @@ export function PluginsList() {
                   );
                 })()}
               </div>
-              <div className="flex shrink-0 items-center gap-3">
+              <div className="flex max-w-full flex-wrap items-center gap-3">
                 {r.switch && (r.kind === "extension" || r.kind === "web_service") && (
                   <button
                     type="button"
@@ -1024,7 +1026,7 @@ export function PluginsList() {
                       </div>
                       <p className="mt-0.5 truncate text-xs text-zinc-400">{kit.description}</p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {kitScreen && (
                         <button
                           type="button"

@@ -65,7 +65,7 @@ vi.mock("@/lib/api", () => ({
   post: async (path: string) => {
     api.posts.push(path);
     if (path.endsWith("/test")) return api.test;
-    if (path.endsWith("/reload")) return api.reload;
+    if (path.endsWith("/reload?detail=1")) return api.reload;
     return {};
   },
   put: async () => ({}),
@@ -196,7 +196,7 @@ describe("Directory (F2): a connected connector card says the backend's status",
     expect(screen.queryByText("0 tools loaded")).toBeNull();
     fireEvent.click(screen.getByTestId("connector-retry-notion"));
     await screen.findByText("Connected, 2 tools ready to use.");
-    expect(api.posts).toContain("/mcp/servers/notion/reload");
+    expect(api.posts).toContain("/mcp/servers/notion/reload?detail=1");
   });
 
   it("failed: Didn't start with the reason, the last output folded, and a Retry that reports a second failure", async () => {
@@ -355,7 +355,7 @@ describe("Retry shows for failed, failing and zero-tools packs", () => {
     render(<ToolsPage />);
     await screen.findByTestId("mcp-state-flaky");
     fireEvent.click(within(rowOf("flaky")).getByRole("button", { name: /Retry/ }));
-    await waitFor(() => expect(api.posts).toContain("/mcp/servers/flaky/reload"));
+    await waitFor(() => expect(api.posts).toContain("/mcp/servers/flaky/reload?detail=1"));
     expect(await screen.findByText(/Connected — 4 tools available now/)).toBeTruthy();
   });
 

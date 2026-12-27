@@ -469,7 +469,7 @@ function ConnectorCard({
     setTestResult(null);
     try {
       const res = await post<McpReloadResult>(
-        `/mcp/servers/${encodeURIComponent(c.id)}/reload`,
+        `/mcp/servers/${encodeURIComponent(c.id)}/reload?detail=1`,
       );
       if (res.ok && res.tools_loaded > 0) {
         setSuccess(

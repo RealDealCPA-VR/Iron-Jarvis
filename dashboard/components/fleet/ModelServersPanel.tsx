@@ -894,7 +894,7 @@ function FleetAddPanel({
           </summary>
           {detectOpen && (
             <div className="mt-2.5">
-              <LocalServerRows onChanged={onChanged} />
+              <LocalServerRows onChanged={onChanged} showEmptyState />
             </div>
           )}
         </details>

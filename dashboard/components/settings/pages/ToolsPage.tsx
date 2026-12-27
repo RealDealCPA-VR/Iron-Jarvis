@@ -1042,7 +1042,7 @@ export default function ToolsPage() {
     });
     try {
       const res = await post<McpReloadResult>(
-        `/mcp/servers/${encodeURIComponent(serverName)}/reload`,
+        `/mcp/servers/${encodeURIComponent(serverName)}/reload?detail=1`,
       );
       setMcpTests((t) => ({
         ...t,

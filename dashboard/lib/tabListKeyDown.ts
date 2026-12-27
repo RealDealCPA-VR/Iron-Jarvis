@@ -13,7 +13,7 @@ export function onTabListKeyDown<T extends string>(
   onSelect: (next: T) => void,
 ): void {
   if (keys.length === 0) return;
-  const idx = keys.indexOf(current);
+  const idx = Math.max(0, keys.indexOf(current));
   let nextIdx = -1;
   if (e.key === "ArrowRight") nextIdx = (idx + 1) % keys.length;
   else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + keys.length) % keys.length;
