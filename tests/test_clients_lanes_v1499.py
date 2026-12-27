@@ -328,16 +328,30 @@ def test_both_lanes_are_byte_identical_without_a_client(scene, monkeypatch):
     def locked(*a, **k):
         raise C.ClientsUnreadable()
 
+    lessons_block = f"\n\n{LESSONS_HEAD}\n- {LESSON}"
     for broken in ("load_map",):
         with monkeypatch.context() as m:
             m.setattr(store_mod, broken, locked)
+            locked_systems: dict[str, str] = {}
             for lane in LANES:
                 before = len(seen["systems"])
                 done = _turn(scene.client, lane, _body("tidy these notes", folder))
-                assert seen["systems"][before] == with_hop[lane], f"{lane}: an empty client hop added bytes"
+                got_sys = seen["systems"][before]
+                locked_systems[lane] = got_sys
+                # C6-A5: when the client list is unreadable, told_lessons fails
+                # closed and withholds unsourced preferences so a client-named
+                # preference cannot leak; removing only that lessons block proves
+                # the empty client hop itself added zero bytes.
+                assert LESSONS_HEAD not in got_sys, (
+                    f"{lane}: lessons should fail closed when client map is unreadable"
+                )
+                assert got_sys == with_hop[lane].replace(lessons_block, "", 1), (
+                    f"{lane}: an empty client hop added bytes"
+                )
                 assert "client" in (done["context"].get("late") or []), (
                     f"{broken}/{lane}: a client block that could not be read must be named: {done['context']}"
                 )
+            assert locked_systems["post"] == locked_systems["stream"]
     assert with_hop["post"] == with_hop["stream"]
 
 

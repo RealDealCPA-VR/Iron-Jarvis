@@ -3554,7 +3554,12 @@ def build_platform(
                     s_chat = str(getattr(task, "chat_thread_id", "") or "").strip()
                     if s_chat and thread_local_only_or_unread(platform.engine, s_chat):
                         return True
-                    g = goal_engine.store.get(goal_id)
+                    store = getattr(goal_engine, "store", None)
+                    if store is None:
+                        from .goals.store import GoalStore
+
+                        store = GoalStore(platform.engine)
+                    g = store.get(goal_id)
                     if g is None:
                         return False
                     if getattr(g, "local_only", False) is True:

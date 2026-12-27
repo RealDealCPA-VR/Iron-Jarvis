@@ -2291,6 +2291,10 @@ class ToolRegistry:
                 self._remember_read(cache_key, name, result, ctx, cache_gen, step=step_num)
         elif result.ok and self._mutates(name, result, undo_desc):
             self._invalidate_scope(self._cache_scope(ctx))
+            if str(getattr(ctx, "session_id", "") or "") == "chat" and not str(
+                getattr(ctx, "thread_id", "") or ""
+            ).strip():
+                self._invalidate_scope(self._cache_scope(ctx, strict_chat_isolation=False))
 
         # Hand the payload to the namespace and return a RECEIPT. Only on
         # success AND when `repl` is actually armed/reachable (otherwise the
@@ -2614,12 +2618,21 @@ class ToolRegistry:
     # READ CACHE (contract 3, v1.174.0)
     # ---------------------------------------------------------------- #
 
-    def _cache_scope(self, ctx: ToolContext) -> str:
-        """``<values_key>@<folder>`` — scoped per chat thread/turn (C6-A1) so
-        plain chats without a project never share cached reads across different
-        chats, while agent runs and coding sessions keep ``session_id@folder``.
+    def _cache_scope(
+        self, ctx: ToolContext, *, strict_chat_isolation: bool = True
+    ) -> str:
+        """``<scope_id>@<folder>`` — isolates saved chat threads (``chat:<tid>``),
+        agent runs, coding sessions, and (whenever Client Wall or Local-only is
+        active) unsaved chat turns via ``values_key(ctx)`` (C6-A1). Only plain
+        unsaved non-client non-local-only chats fall back to ``chat@<folder>``
+        so same-workspace remembered reads across unsaved turns remain intact.
         """
-        scope_id = values_key(ctx)
+        sid = str(getattr(ctx, "session_id", "") or "")
+        tid = str(getattr(ctx, "thread_id", "") or "").strip()
+        if sid == "chat" and not tid and not strict_chat_isolation:
+            scope_id = "chat"
+        else:
+            scope_id = values_key(ctx)
         try:
             from ..repl.session import namespace_key
 
@@ -2766,7 +2779,17 @@ class ToolRegistry:
             # another computer is never remembered; the tool decides alone.
             return None
 
-        def _probe() -> tuple[str, int, int, tuple[Any, ...]] | None:
+        local_only_active = bool(getattr(ctx, "local_only", False))
+        if not local_only_active:
+            try:
+                from ..providers import egress as _egress
+
+                _sc = _egress.current_scope()
+                local_only_active = bool(_sc.on or _sc.unread)
+            except Exception:  # noqa: BLE001 — fail closed
+                local_only_active = True
+
+        def _probe() -> tuple[str, int, int, tuple[Any, ...], bool] | None:
             if name == "read_file":
                 # §17 filesystem=workspace_only — the tool's own first line.
                 target = safe_path(ctx.workspace, raw)
@@ -2778,16 +2801,18 @@ class ToolRegistry:
                 allowed, why = fs_read_ok(str(target))
                 if not allowed:
                     raise PermissionError(why)
-            # C6-A1 (P0): Include Client Wall state in the cache key (and bypass
-            # caching completely whenever the wall failed closed or cannot be read)
-            # so a document read allowed under one turn's Client Wall can never be
-            # served from cache to another chat, turn, or fail-closed wall.
+            # C6-A1 (P0): Include Client Wall + Local-only state in the cache key
+            # (and bypass caching completely whenever the wall failed closed or
+            # cannot be read) so a document read allowed under one turn's Client
+            # Wall can never be served from cache to another chat, turn, or
+            # fail-closed wall.
             from ..workmap.clients import store as _client_store
             from ..workmap.clients import wall as _wall
 
             on_owner = bool(_wall.on_owner_screen())
+            strict_chat = bool(local_only_active)
             if on_owner:
-                wall_sig: tuple[Any, ...] = (True,)
+                wall_sig: tuple[Any, ...] = (True, local_only_active)
             else:
                 turn = _wall.current()
                 if not getattr(turn, "ok", True):
@@ -2799,12 +2824,16 @@ class ToolRegistry:
                 )
                 engine = getattr(ctx, "engine", None)
                 map_sig: Any = ()
+                has_clients = False
                 try:
                     cmap = _client_store.load_wall_map(engine)
                     if not isinstance(cmap, _client_store.ClientMap):
                         if engine is not None or strict:
                             return None
                     else:
+                        has_clients = bool(
+                            cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+                        )
                         map_sig = (
                             int(getattr(cmap, "version", 0) or 0),
                             tuple(
@@ -2825,9 +2854,11 @@ class ToolRegistry:
                 except Exception:  # noqa: BLE001 — unreadable map: bypass cache (fail closed)
                     if engine is not None or strict:
                         return None
+                strict_chat = bool(strict_chat or strict or has_clients)
                 wall_sig = (
                     False,
                     True,
+                    local_only_active,
                     bool(getattr(turn, "outside", False)),
                     getattr(turn, "owner", None),
                     bool(getattr(turn, "spans", False)),
@@ -2836,7 +2867,7 @@ class ToolRegistry:
                     map_sig,
                 )
             stat = target.stat()
-            return os.path.normcase(str(target)), stat.st_mtime_ns, stat.st_size, wall_sig
+            return os.path.normcase(str(target)), stat.st_mtime_ns, stat.st_size, wall_sig, strict_chat
 
         try:
             probed = await asyncio.to_thread(_probe)
@@ -2844,7 +2875,7 @@ class ToolRegistry:
             return None
         if probed is None:
             return None
-        resolved, mtime_ns, size, wall_sig = probed
+        resolved, mtime_ns, size, wall_sig, strict_chat = probed
         extra = {
             k: v
             for k, v in args.items()
@@ -2854,7 +2885,14 @@ class ToolRegistry:
             signature = json.dumps(extra, sort_keys=True, default=str)
         except (TypeError, ValueError):
             signature = repr(sorted(extra))
-        return (self._cache_scope(ctx), resolved, mtime_ns, size, signature, wall_sig)
+        return (
+            self._cache_scope(ctx, strict_chat_isolation=strict_chat),
+            resolved,
+            mtime_ns,
+            size,
+            signature,
+            wall_sig,
+        )
 
     def _current_step(self, ctx: ToolContext) -> int | None:
         """This run's step number, or None when there is no agent run (chat).

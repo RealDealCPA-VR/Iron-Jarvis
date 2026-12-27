@@ -433,8 +433,11 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
     render(<ChatPage />);
     await sendOneChatMessage();
 
-    // First lookupTurn failed while unreachable -> no rejoin yet
+    // First lookupTurn failed while unreachable -> wait until completeChat's
+    // catch + setTimeout(0) + finally have settled (Retry visible => busyRef,
+    // sendingRef, turnIdRef cleared and unreachableTurnRef recorded).
     await waitFor(() => expect(h.getTurnLookupCalls()).toBe(1));
+    await screen.findByRole("button", { name: /^Retry$/i });
     expect(h.getRejoinCalls()).toBe(0);
 
     // Network/daemon comes back -> online event retries lookupTurn and rejoins!
@@ -517,6 +520,9 @@ describe("C6-D1 (P0): Main Chat sleep/wake recovery and StreamError.offline turn
     render(<ChatPage />);
     await sendOneChatMessage();
     await waitFor(() => expect(lookupCallsForT1).toBe(1));
+    // Wait until completeChat's catch + setTimeout(0) + finally have settled so
+    // unreachableTurnRef is stored and busy/sending/turnId refs are cleared.
+    await screen.findByRole("button", { name: /^Retry$/i });
 
     // Fire online -> starts slow lookupTurn(t1)
     act(() => {
@@ -2120,11 +2126,16 @@ describe("C6-D11 (P2): Zero spaced em/en dashes in user-visible copy of the 10 l
     "components/buildCode/BuildCodeView.tsx",
   ];
 
-  // EmergencyStopStrip's exported constant EMERGENCY_STOP_ON_WORDS is pinned
-  // verbatim by emergency-stop-strip-v1446.test.tsx; line 340's trailing prose is fixed.
+  // Externally pinned verbatim strings from prior release suites:
+  // - EmergencyStopStrip.tsx: EMERGENCY_STOP_ON_WORDS (emergency-stop-strip-v1446.test.tsx)
+  // - app/sessions/[id]/page.tsx: Time-travel hint (page-copy-v1232.test.tsx) and
+  //   live-run-phase separator ` — ` (run-page-v13540.test.tsx).
   const PINNED_ALLOW = (file: string, text: string) =>
-    file === "components/EmergencyStopStrip.tsx" &&
-    text.trim() === "Emergency stop is on — nothing starts on its own";
+    (file === "components/EmergencyStopStrip.tsx" &&
+      text.trim() === "Emergency stop is on — nothing starts on its own") ||
+    (file === "app/sessions/[id]/page.tsx" &&
+      (text.trim() === "every action this run took, newest first — undo what allows it" ||
+        text === " — "));
 
   it("has zero spaced em/en dashes in readableCopy across all 10 listed files", () => {
     const violations: string[] = [];

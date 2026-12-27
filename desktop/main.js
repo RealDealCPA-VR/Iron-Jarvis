@@ -10725,7 +10725,7 @@ async function applyPendingUpdate() {
   if (!stopped) killChild(daemonProc, "daemon", "update");
   // C6-C7: if the daemon was adopted (exit-75 handoff), we just stopped it —
   // clear `adopted` so respawnStoppedServices() respawns a fresh daemon if
-  // quitAndInstall() fails below.
+  // installing the update fails below.
   if (typeof _services !== "undefined" && _services && _services.daemon) {
     _services.daemon.adopted = false;
   }

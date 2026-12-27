@@ -2183,7 +2183,7 @@ class OpenAIAdapter(LLMAdapter):
                     f"{', '.join(dict.fromkeys(open_calls))} call before the server said it "
                     "was done, so nothing from that call was run"
                 )
-            if not saw_done:
+            if not saw_done and not tool_accum:
                 import httpx
 
                 raise httpx.RemoteProtocolError(

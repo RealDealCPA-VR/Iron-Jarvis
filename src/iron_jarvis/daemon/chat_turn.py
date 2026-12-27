@@ -16530,57 +16530,54 @@ async def run_chat_turn(
                     # (lock-step: the stream lane).
                     return None, step_crash_words(exc)
 
-            def _registry_invoke(tc, _deny_kw):
+            async def _registry_invoke(tc, _deny_kw):
                 """The call through the registry (an awaitable) — its own
                 function since v1.372.0 so a helper call can be armed around
                 it."""
-                async def _run_with_trust():
-                    from ..core.trust import turn_trust_scope as _turn_trust_scope
+                from ..core.trust import turn_trust_scope as _turn_trust_scope
 
-                    with _turn_trust_scope(_trust_state):
-                        return await d.platform.registry.invoke(
-                            tc.name,
-                            # ``shell`` isolates under low trust (v1.298.0).
-                            _low_trust_args(_trust_state, tc.name, tc.arguments),
-                            # v1.366.0: a translated call's ctx carries the name
-                            # the model used, for the ledger row (lock-step).
-                            _harness.ctx_for(ctx, tc) if _harness is not None else ctx,
-                            d.platform.permissions,
-                            overrides, session_allow=armed_grant,
-                            allowed_names=_gate_now,
-                            # PG1 (third fix plan): a held-back app tool is lifted
-                            # only by the user's card answers, never by the names
-                            # arming put in `armed_grant`. Only for such a tool, so
-                            # every other call is byte-identical. MIRROR NOTE:
-                            # routes/chat.py `_registry_invoke`.
-                            # Owner decision 8: a LOCKED app's tool too, and for it no
-                            # answer at all (this lane shows no card, and a
-                            # conversation answer never covers its next use).
-                            **(
-                                {"card_allow": (
-                                    frozenset() if _locked(d.platform, tc.name) else frozenset(_card_grants)
-                                )}
-                                if _held(d.platform, tc.name, ctx)
-                                else {}
-                            ),
-                            # v1.246.0: the agent run's tool deadline, so a hung
-                            # tool ends as a failed result instead of a hung turn.
-                            deadline_s=chat_tool_deadline(d.platform),
-                            **_deny_kw,
-                            # STANDING GRANTS (v1.299.0) — lock-step with the
-                            # stream lane: the store + this turn's scopes ride
-                            # into the registry's gate (only when a store
-                            # exists). This lane never CARDS — every armed tool
-                            # is its own grant — so it has no "always" to
-                            # answer; the kwargs keep the ledger's grant id
-                            # honest for a call a standing grant lifted.
-                            **_grant_invoke_kwargs(
-                                d.platform,
-                                chat_grant_scopes(pid if resolved_proj is not None else None),
-                            ),
-                        )
-
-                return _run_with_trust()
+                with _turn_trust_scope(_trust_state):
+                    return await d.platform.registry.invoke(
+                        tc.name,
+                        # ``shell`` isolates under low trust (v1.298.0).
+                        _low_trust_args(_trust_state, tc.name, tc.arguments),
+                        # v1.366.0: a translated call's ctx carries the name
+                        # the model used, for the ledger row (lock-step).
+                        _harness.ctx_for(ctx, tc) if _harness is not None else ctx,
+                        d.platform.permissions,
+                        overrides, session_allow=armed_grant,
+                        allowed_names=_gate_now,
+                        # PG1 (third fix plan): a held-back app tool is lifted
+                        # only by the user's card answers, never by the names
+                        # arming put in `armed_grant`. Only for such a tool, so
+                        # every other call is byte-identical. MIRROR NOTE:
+                        # routes/chat.py `_registry_invoke`.
+                        # Owner decision 8: a LOCKED app's tool too, and for it no
+                        # answer at all (this lane shows no card, and a
+                        # conversation answer never covers its next use).
+                        **(
+                            {"card_allow": (
+                                frozenset() if _locked(d.platform, tc.name) else frozenset(_card_grants)
+                            )}
+                            if _held(d.platform, tc.name, ctx)
+                            else {}
+                        ),
+                        # v1.246.0: the agent run's tool deadline, so a hung
+                        # tool ends as a failed result instead of a hung turn.
+                        deadline_s=chat_tool_deadline(d.platform),
+                        **_deny_kw,
+                        # STANDING GRANTS (v1.299.0) — lock-step with the
+                        # stream lane: the store + this turn's scopes ride
+                        # into the registry's gate (only when a store
+                        # exists). This lane never CARDS — every armed tool
+                        # is its own grant — so it has no "always" to
+                        # answer; the kwargs keep the ledger's grant id
+                        # honest for a call a standing grant lifted.
+                        **_grant_invoke_kwargs(
+                            d.platform,
+                            chat_grant_scopes(pid if resolved_proj is not None else None),
+                        ),
+                    )
 
             async def _settle(i: int, outcome: tuple[Any, str]) -> None:
                 tc = calls[i]

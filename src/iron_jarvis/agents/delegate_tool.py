@@ -1367,15 +1367,18 @@ class DelegateTool(Tool):
         bypass the runtime's injection fence — the fence is therefore applied
         HERE, exactly as the runtime applies it for ``delegate_remote``."""
         # C6-A2 (P0): Shared low-trust, taint, and remote-run gate for both
-        # ``delegate("remote:...")`` and ``consult("remote:...")``.
-        trust_err = await self._remote_trust_refusal(ctx)
-        if trust_err:
-            return ToolResult(
-                ok=False,
-                output="",
-                error=trust_err,
-                data={"target": entry.name, "low_trust": True},
-            )
+        # ``delegate("remote:...")`` and ``consult("remote:...")`` (skipped in
+        # dry-run rehearsals, which hold via ``_hold_remote`` and never send).
+        rehearsing = _rehearsal_of_call(ctx)
+        if not rehearsing:
+            trust_err = await self._remote_trust_refusal(ctx)
+            if trust_err:
+                return ToolResult(
+                    ok=False,
+                    output="",
+                    error=trust_err,
+                    data={"target": entry.name, "low_trust": True},
+                )
         from ..computeruse.safety import detect_injection, wrap_untrusted
         from .remote import RemoteAgentRegistry
 
@@ -1403,7 +1406,6 @@ class DelegateTool(Tool):
                 error=f"{sat_out} Nothing was sent to it.",
                 data={"target": entry.name, "kind": record.kind, "local_only": True},
             )
-        rehearsing = _rehearsal_of_call(ctx)
         if rehearsing:
             return await _hold_remote(
                 self.platform, ctx, rehearsing, name=name, task=task, handoff=handoff,

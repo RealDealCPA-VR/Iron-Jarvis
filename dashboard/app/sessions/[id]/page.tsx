@@ -1074,7 +1074,7 @@ export default function SessionDetailPage({
                   runStream.phase ? (
                     <span data-testid="live-run-phase" className="text-[11px] text-accent-soft/80">
                       {runStream.phase.detail
-                        ? `${phaseLabel(runStream.phase.phase).replace(/…$/, "")}: ${runStream.phase.detail}`
+                        ? `${phaseLabel(runStream.phase.phase).replace(/…$/, "")} — ${runStream.phase.detail}`
                         : phaseLabel(runStream.phase.phase)}
                     </span>
                   ) : (
@@ -1216,7 +1216,7 @@ export default function SessionDetailPage({
                 icon={<History size={15} />}
                 right={
                   <span className="text-[11px] text-zinc-500">
-                    every action this run took, newest first (undo what allows it)
+                    every action this run took, newest first — undo what allows it
                   </span>
                 }
               >

@@ -272,7 +272,7 @@ describe("the run's page reads as a receipt", () => {
     for (const t of ["Time-travel", "Evaluation", "Agent runs · 1", "Tool invocations · 1"]) {
       expect(within(region as HTMLElement).getByText(t)).toBeInTheDocument();
     }
-    expect(within(region as HTMLElement).getByTestId("time-travel-feed")).toBeInTheDocument();
+    expect(await within(region as HTMLElement).findByTestId("time-travel-feed")).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(screen.queryByText("Time-travel")).toBeNull();
   });

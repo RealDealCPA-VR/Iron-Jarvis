@@ -109,13 +109,6 @@ ALLOWED: dict[str, dict[str, str]] = {
             "torn down by _kill (terminals.backend._tree_kill on its Job / killpg)"
         ),
     },
-    "providers/claude_models.py": {
-        "_run_handshake": (
-            "the model picker's one `claude -p` initialize exchange: "
-            "communicate(timeout=), and on a timeout the TREE is killed "
-            "(sandbox.native._kill_tree) before the pipes are drained for 5 s"
-        ),
-    },
     "terminals/backend.py": {
         "PosixPtyBackend.start": (
             "os.execvpe runs INSIDE the pty.fork child (it becomes the terminal's "

@@ -37,7 +37,9 @@ class MemoryRecord(SQLModel, table=True):
     #: C6-A6 (P0): True when written inside a Local-only scope (additive column;
     #: core.db reconciler adds it automatically on existing DBs). Prevents
     #: Local-only memories from leaking to cloud chats or external /mcp clients.
-    local_only: bool = Field(default=False)
+    #: SQLite ``server_default="0"`` keeps raw SQL inserts that omit
+    #: ``local_only`` compatible without weakening ORM defaults.
+    local_only: bool = Field(default=False, sa_column_kwargs={"server_default": "0"})
 
 
 class MemoryLinkRecord(SQLModel, table=True):
