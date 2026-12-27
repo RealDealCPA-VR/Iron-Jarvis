@@ -57,7 +57,7 @@ export function shellKnowsDown(d: ShellDaemonState | null): boolean {
  *  main.js changes nothing on a refusal, so the tray item it names is still
  *  there; quitting and reopening is the way back that always exists. */
 export const RESTART_REFUSED_NOTE =
-  "This window could not restart it. Use Restart Iron Jarvis in the tray menu instead (the Iron Jarvis icon by the clock — it may be under the ^ arrow), or quit Iron Jarvis and open it again.";
+  "This window could not restart it. Use Restart Iron Jarvis in the tray menu instead (the Iron Jarvis icon by the clock; it may be under the ^ arrow), or quit Iron Jarvis and open it again.";
 
 /** OS-accurate location of the packaged access token file shown in the browser
  *  auth banner (P2-4). Defaults to Windows when platform cannot be read. */
@@ -120,7 +120,7 @@ function DesktopOfflineWords({
     return (
       <>
         Iron Jarvis found that its install is damaged, so it stopped restarting its service.
-        Follow the repair window, or reinstall the latest version — your data is untouched.
+        Follow the repair window, or reinstall the latest version. Your data is untouched.
       </>
     );
   }
@@ -488,14 +488,14 @@ export function DaemonBanner() {
                 {isDesktopShell() ? (
                   <>
                     Iron Jarvis is running, but this window&apos;s access token is missing or
-                    out of date — data below may look empty. Re-enter it to reconnect.
+                    out of date, so data below may look empty. Re-enter it to reconnect.
                   </>
                 ) : (
                   /* v1.264.0: the add-on's Open Jarvis button lands here — a
                      browser tab has no token, and "re-enter it" sent the user
                      hunting. Name the way out and the file. */
                   <>
-                    This page was opened in a browser, so it has no token — data below may look
+                    This page was opened in a browser, so it has no token and data below may look
                     empty. Open it in the Iron Jarvis app instead, or paste the token from{" "}
                     <code
                       data-testid="daemon-banner-token-path"
@@ -548,7 +548,7 @@ export function DaemonBanner() {
               {/* v1.354.0 (G30): was "A request to the daemon failed." */}
               <span className="font-semibold text-amber-200">{PART_FAILED_TITLE}</span>{" "}
               <span className="text-amber-100/70">
-                Some of what is below may be out of date — reload if it stays.
+                Some of what is below may be out of date. Reload if it stays.
               </span>
             </div>
             <button

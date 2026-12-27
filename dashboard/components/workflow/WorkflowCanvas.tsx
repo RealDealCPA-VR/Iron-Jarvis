@@ -53,6 +53,7 @@ import {
   Info,
 } from "lucide-react";
 import { get, post, patch, del, ApiError } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   WORKFLOW_RUN_TERMINAL,
@@ -1489,7 +1490,9 @@ function Canvas() {
       if (addRef.current && !addRef.current.contains(e.target as HTMLElement)) setAddOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAddOpen(false);
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      setAddOpen(false);
     };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);

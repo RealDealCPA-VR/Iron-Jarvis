@@ -203,11 +203,14 @@ export default function SessionDetailPage({
   const offline = detail.error && detail.error.status === 0;
   const notFound = detail.error && detail.error.status === 404;
 
-  const session = detail.data?.session;
-  const runs = detail.data?.transcript.runs ?? [];
-  const tools = detail.data?.transcript.tools ?? [];
+  // C7-D5: only bind data whose session id matches the current route `id`, so
+  // switching to a failing/404 run never hides DataError or mutates the wrong run.
+  const matchedDetail = detail.data?.session?.id === id ? detail.data : null;
+  const session = matchedDetail?.session;
+  const runs = matchedDetail?.transcript.runs ?? [];
+  const tools = matchedDetail?.transcript.tools ?? [];
   // v1.504.0 (north-star plan 4.9): an aged run says its details were removed.
-  const detailsRemoved = detailsRemovedWords(detail.data?.transcript.details_removed_after_days);
+  const detailsRemoved = detailsRemovedWords(matchedDetail?.transcript.details_removed_after_days);
 
   // Token usage is present on the live session view but not on the static type.
   const tokens = session as
@@ -429,6 +432,18 @@ export default function SessionDetailPage({
    * drive the SAME embedded DocPreview (the chat right-rail component, reused
    * — never chat/page.tsx). */
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [redirectNote, setRedirectNote] = useState<string | null>(null);
+
+  // C7-D5: clear per-run local drafts & UI state whenever the route `id` changes.
+  useEffect(() => {
+    setActing(null);
+    setActionError(null);
+    setFollowup("");
+    setRedirectNote(null);
+    setPreviewPath(null);
+    setRecordOpen(false);
+    setReceipt(null);
+  }, [id]);
 
   async function stop() {
     setActing("stop");
@@ -466,7 +481,6 @@ export default function SessionDetailPage({
    *  finished — a run that already finished is followed up at once. */
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
-  const [redirectNote, setRedirectNote] = useState<string | null>(null);
   async function redirectRun(words: string): Promise<void> {
     const note = words.trim();
     if (!note) return;
@@ -599,13 +613,13 @@ export default function SessionDetailPage({
         </Reveal>
       )}
 
-      {detail.loading && !detail.data ? (
+      {detail.loading && !matchedDetail ? (
         <Reveal>
           <Card title="Loading session" icon={<FileText size={15} />}>
             <SkeletonRows rows={5} />
           </Card>
         </Reveal>
-      ) : !offline && !notFound && detail.error && !detail.data ? (
+      ) : !offline && !notFound && detail.error && !matchedDetail ? (
         <Reveal>
           <Card>
             <DataError error={detail.error} what="this agent run" onRetry={detail.reload} />

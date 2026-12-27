@@ -30,6 +30,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { hasOpenModal } from "@/components/Modal";
 
 /** How long the pointer rests before the tip shows (a passing pointer shows nothing). */
 export const ICON_TIP_DELAY_MS = 400;
@@ -98,7 +99,9 @@ export function useIconTip(text: string, testId?: string) {
   useEffect(() => {
     if (!shown) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") hide();
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      hide();
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("scroll", hide, true);

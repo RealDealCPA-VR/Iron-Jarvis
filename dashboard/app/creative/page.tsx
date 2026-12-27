@@ -64,7 +64,7 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
-import { Modal } from "@/components/Modal";
+import { hasOpenModal, Modal } from "@/components/Modal";
 import { PageQuestionDialog, usePageQuestion, type PageQuestionLabels } from "@/components/PageQuestion";
 import { PageShell, Reveal } from "@/components/motion";
 import { VoiceInput, appendDictation } from "@/components/VoiceInput";
@@ -532,7 +532,9 @@ function TileShare({
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      setOpen(false);
     };
     const onReflow = () => setOpen(false);
     window.addEventListener("mousedown", onDown);

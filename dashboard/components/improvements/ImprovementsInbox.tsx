@@ -61,6 +61,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { Lightbulb } from "lucide-react";
 import { get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { diffLines } from "@/lib/diff";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { useEvents } from "@/lib/useEvents";
@@ -700,12 +701,17 @@ function NightOfferCard({ offer, onAnswered }: { offer: NightOffer; onAnswered: 
 }
 
 export function ImprovementsInbox() {
+  const epoch = useDaemonEpoch();
   const [inbox, setInbox] = useState<Inbox | null>(null);
   // Problem reports Phase 3: the "fixed" lines this visit showed. Kept here
   // (the next read no longer lists them once they are marked seen).
   const [fixedShown, setFixedShown] = useState<{ fingerprint: string; words: string }[]>([]);
   const [night, setNight] = useState<NightReview | null>(null);
   const [failure, setFailure] = useState<FailureLike | null>(null);
+  const inboxRef = useRef<Inbox | null>(inbox);
+  inboxRef.current = inbox;
+  const failureRef = useRef<FailureLike | null>(failure);
+  failureRef.current = failure;
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [note, setNote] = useState("");
   // 03-d: the question the third No in a row carried, and where its No was
@@ -758,6 +764,23 @@ export function ImprovementsInbox() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // C7-D13: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failureRef.current || !inboxRef.current) void load();
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (failureRef.current || !inboxRef.current) void load();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [load]);
 
   // The window is looked at again: read once, unless it was just read.

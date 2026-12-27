@@ -37,6 +37,10 @@ import {
 } from "lucide-react";
 
 import { get, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { hasOpenModal } from "@/components/Modal";
 import {
   Card,
   ConfirmButton,
@@ -74,10 +78,29 @@ const GROUP_ICON = {
 } as const;
 
 export default function MemoryGraph() {
+  const epoch = useDaemonEpoch();
   const [dto, setDto] = useState<GraphDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<FailureLike | null>(null);
   const [offline, setOffline] = useState(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const dtoRef = useRef<GraphDto | null>(dto);
+  dtoRef.current = dto;
+  const loadFailureRef = useRef<FailureLike | null>(loadFailure);
+  loadFailureRef.current = loadFailure;
+  const offlineRef = useRef(offline);
+  offlineRef.current = offline;
+  const errorRef = useRef<string | null>(error);
+  errorRef.current = error;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [linkFrom, setLinkFrom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false); // link/unlink/delete in flight
@@ -115,20 +138,48 @@ export default function MemoryGraph() {
   }, [selectedId]);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    if (!dtoRef.current) setLoading(true);
     setError(null);
+    setLoadFailure(null);
     setOffline(false);
     try {
       const res = await get<GraphDto>("/memory/graph?threshold=0.45");
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setDto(res);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 0) setOffline(true);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      const f = failureOf(e);
+      setLoadFailure(f);
+      if (f.status === 0) setOffline(true);
       else setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // C7-D8: auto-recover when the daemon reconnects or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!dtoRef.current && (loadFailureRef.current || offlineRef.current || errorRef.current)) {
+      void load();
+    }
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (!dtoRef.current && (loadFailureRef.current || offlineRef.current || errorRef.current)) {
+        void load();
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [load]);
 
   const data = useMemo(
@@ -237,6 +288,7 @@ export default function MemoryGraph() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
       if (linkFrom) setLinkFrom(null);
       else setSelectedId(null);
     };
@@ -256,10 +308,27 @@ export default function MemoryGraph() {
               <div className="grid h-full place-items-center">
                 <LoaderInline label="Mapping memory…" />
               </div>
+            ) : !dto && offline ? (
+              <div className="grid h-full place-items-center px-6">
+                <OfflineHint />
+              </div>
+            ) : !dto && (error || loadFailure) ? (
+              <div className="grid h-full place-items-center px-6">
+                <LoadFailedLine
+                  thing="Memory graph"
+                  error={loadFailure ?? { status: 500, message: error ?? undefined }}
+                  onRetry={() => void load()}
+                  testId="memory-graph-load-error"
+                />
+              </div>
+            ) : !dto ? (
+              <div className="grid h-full place-items-center">
+                <LoaderInline label="Mapping memory…" />
+              </div>
             ) : data.nodes.length === 0 ? (
               <div className="grid h-full place-items-center px-6">
                 <Empty icon={<BrainCircuit size={24} />}>
-                  Nothing remembered yet — lessons, working memory, and
+                  Nothing remembered yet. Lessons, working memory, and
                   long-term notes will appear here as they accumulate.
                 </Empty>
               </div>
@@ -364,8 +433,8 @@ export default function MemoryGraph() {
                     confirmLabel={pickedLink.kind === "manual" ? "Really remove?" : "Really hide?"}
                     title={
                       pickedLink.kind === "manual"
-                        ? "Remove this link — the two memories stay"
-                        : "Hide this similarity link — it stays hidden until you link them again"
+                        ? "Remove this link. The two memories stay."
+                        : "Hide this similarity link. It stays hidden until you link them again."
                     }
                     className="px-2.5 py-1.5 text-[12px]"
                   />
@@ -407,7 +476,7 @@ export default function MemoryGraph() {
                   )}
                   {detail?.partial && (
                     <p className="mt-1 text-[11px] text-zinc-600">
-                      Preview only — the full note lives in the{" "}
+                      Preview only. The full note lives in the{" "}
                       <span className="text-zinc-400">{detail.meta.base}</span> base.
                     </p>
                   )}
@@ -429,7 +498,7 @@ export default function MemoryGraph() {
                           <button
                             type="button"
                             onClick={() => pickNode(nb.node)}
-                            title={nb.kind === "manual" ? "Your link — jump to it" : "Similar — jump to it"}
+                            title={nb.kind === "manual" ? "Your link. Jump to it." : "Similar. Jump to it."}
                             className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12px] text-zinc-300 transition-colors hover:bg-white/[0.06]"
                           >
                             <span
@@ -465,7 +534,7 @@ export default function MemoryGraph() {
                       onConfirm={deleteSelected}
                       label="Delete"
                       confirmLabel="Really delete?"
-                      title="Delete this memory — the node and its links go with it"
+                      title="Delete this memory. The node and its links go with it."
                       className="px-2.5 py-1.5 text-[12px]"
                     />
                   ) : (
@@ -474,14 +543,14 @@ export default function MemoryGraph() {
                       <span className="text-zinc-300">
                         {"base" in del ? del.base : "long-term"}
                       </span>{" "}
-                      memory base — manage it there.
+                      memory base; manage it there.
                     </p>
                   )}
                 </div>
               </div>
             ) : (
               <p className="text-[12px] leading-relaxed text-zinc-500">
-                Click a node to see its text and act on it — or search above to
+                Click a node to see its text and act on it, or search above to
                 jump straight to one.
               </p>
             )}
@@ -520,8 +589,8 @@ export default function MemoryGraph() {
               </button>
             </div>
 
-            {error && <ErrorNote>{error}</ErrorNote>}
-            {offline && <OfflineHint />}
+            {dto && error && <ErrorNote>{error}</ErrorNote>}
+            {dto && offline && <OfflineHint />}
           </div>
         </div>
       </Card>

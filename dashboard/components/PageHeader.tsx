@@ -46,6 +46,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { m } from "framer-motion"; // v1.250.0 (S-08)
 import { Info } from "lucide-react";
+import { hasOpenModal } from "@/components/Modal";
 import { useEmbeddedPage } from "./EmbeddedPage";
 
 export function ModuleTitle({
@@ -77,7 +78,9 @@ export function ModuleTitle({
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      setOpen(false);
     }
     function onDown(e: MouseEvent) {
       if (!hostRef.current?.contains(e.target as Node)) setOpen(false);

@@ -31,6 +31,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Bot, Check, ChevronDown, CircleAlert, Loader2 } from "lucide-react";
+import { hasOpenModal } from "@/components/Modal";
 import { ProviderMark } from "@/components/BrandGlyph";
 import {
   ACCOUNT_VENDORS,
@@ -301,7 +302,9 @@ export function AccountChip({
       if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
+      setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);

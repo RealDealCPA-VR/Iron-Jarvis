@@ -379,28 +379,53 @@ export default function ChannelsPage() {
   // messages their bot — the classic "what is my chat id" wall, removed.
   const [detecting, setDetecting] = useState(false);
   const [detectErr, setDetectErr] = useState<string | null>(null);
+  const [detectNote, setDetectNote] = useState<string | null>(null);
   const [detectChats, setDetectChats] = useState<Array<{ id: number; label: string }>>([]);
   const detectTimerRef = useRef<number | null>(null);
+  const detectTimeoutRef = useRef<number | null>(null);
+  const detectGenRef = useRef(0);
+  const detectInFlightRef = useRef(false);
+  const detectMountedRef = useRef(true);
 
   function stopDetect() {
-    if (detectTimerRef.current) window.clearInterval(detectTimerRef.current);
-    detectTimerRef.current = null;
-    setDetecting(false);
+    detectGenRef.current += 1;
+    detectInFlightRef.current = false;
+    if (detectTimerRef.current !== null) {
+      window.clearInterval(detectTimerRef.current);
+      detectTimerRef.current = null;
+    }
+    if (detectTimeoutRef.current !== null) {
+      window.clearTimeout(detectTimeoutRef.current);
+      detectTimeoutRef.current = null;
+    }
+    if (detectMountedRef.current) setDetecting(false);
   }
-  useEffect(() => () => stopDetect(), []); // never leak the poller
+  useEffect(() => {
+    detectMountedRef.current = true;
+    return () => {
+      detectMountedRef.current = false;
+      stopDetect();
+    };
+  }, []); // never leak the poller or timeout
 
   function startDetect() {
     const token = (addValues["token"] ?? "").trim();
     if (!token || detecting) return;
+    stopDetect();
+    const gen = ++detectGenRef.current;
     setDetectErr(null);
+    setDetectNote(null);
     setDetectChats([]);
     setDetecting(true);
     const poll = async () => {
+      if (!detectMountedRef.current || gen !== detectGenRef.current || detectInFlightRef.current) return;
+      detectInFlightRef.current = true;
       try {
         const r = await post<{ chats: Array<{ id: number; label: string }> }>(
           "/comm/telegram/detect-chat",
           { token },
         );
+        if (!detectMountedRef.current || gen !== detectGenRef.current) return;
         if (r.chats.length === 1) {
           // One chat answered — that's you. Fill and stop. With chat already
           // ticked, the id also becomes the allowed sender (lib/phoneChat).
@@ -411,15 +436,22 @@ export default function ChannelsPage() {
           stopDetect();
         }
       } catch (err) {
+        if (!detectMountedRef.current || gen !== detectGenRef.current) return;
         // A bad token is an answer, not a retry loop.
         setDetectErr(err instanceof ApiError ? err.message : String(err));
         stopDetect();
+      } finally {
+        if (gen === detectGenRef.current) detectInFlightRef.current = false;
       }
     };
     void poll();
     detectTimerRef.current = window.setInterval(() => void poll(), 2500);
     // Watching an unmessaged bot forever helps nobody — give up after 90s.
-    window.setTimeout(() => stopDetect(), 90_000);
+    detectTimeoutRef.current = window.setTimeout(() => {
+      if (!detectMountedRef.current || gen !== detectGenRef.current) return;
+      stopDetect();
+      setDetectNote("No message received after 90 seconds. Message your bot and try again.");
+    }, 90_000);
   }
 
   // ?focus=add (the global search's deep link) opens the form directly.
@@ -578,6 +610,10 @@ export default function ChannelsPage() {
       setAddValues({});
       setAddEvents(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
       setAdvOpen(false);
+      stopDetect();
+      setDetectErr(null);
+      setDetectNote(null);
+      setDetectChats([]);
       setShowAdd(false);
       setEditing(null);
     } catch (err) {
@@ -591,6 +627,10 @@ export default function ChannelsPage() {
 
   /** Open the form to RECONFIGURE an existing channel (name + type locked). */
   function openEdit(c: ChannelInfo) {
+    stopDetect();
+    setDetectErr(null);
+    setDetectNote(null);
+    setDetectChats([]);
     setEditing(c.name);
     setAddType(c.type);
     setAddName(c.name);
@@ -658,6 +698,10 @@ export default function ChannelsPage() {
               type="button"
               onClick={() => {
                 // Always open a FRESH add (never inherit an in-progress edit).
+                stopDetect();
+                setDetectErr(null);
+                setDetectNote(null);
+                setDetectChats([]);
                 if (editing) {
                   setEditing(null);
                   setAddType("");
@@ -731,6 +775,7 @@ export default function ChannelsPage() {
                       setAdvOpen(false);
                       stopDetect();
                       setDetectErr(null);
+                      setDetectNote(null);
                       setDetectChats([]);
                       setManifestOpen(false);
                       setManifestCopied(false);
@@ -964,6 +1009,9 @@ export default function ChannelsPage() {
                         {detectErr && (
                           <p className="text-[11.5px] text-rose-300">{detectErr}</p>
                         )}
+                        {detectNote && (
+                          <p role="status" className="text-[11.5px] text-zinc-400">{detectNote}</p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1101,6 +1149,10 @@ export default function ChannelsPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    stopDetect();
+                    setDetectErr(null);
+                    setDetectNote(null);
+                    setDetectChats([]);
                     setShowAdd(false);
                     setEditing(null);
                     setAddError(null);

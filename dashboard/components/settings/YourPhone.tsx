@@ -276,11 +276,19 @@ export function YourPhone() {
     void (async () => {
       const next: Record<string, string> = {};
       for (const a of addressKey.split(",")) {
+        if (!live) break;
         const url = await qrPicture(a);
-        if (url) {
-          next[a] = url;
-          made.push(url);
+        if (!url) continue;
+        if (!live) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            /* ignore */
+          }
+          break;
         }
+        next[a] = url;
+        made.push(url);
       }
       if (live) setQr(next);
     })();

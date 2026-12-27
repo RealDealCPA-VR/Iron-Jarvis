@@ -56,6 +56,7 @@ export interface SwarmGifExportOptions {
   speed?: 1 | 2;
   expandAll?: boolean;
   maxFrames?: number;
+  signal?: AbortSignal;
   onProgress?: (current: number, total: number) => void;
 }
 
@@ -1111,7 +1112,17 @@ export async function exportSwarmGif(
   const steps = selectExportSteps(snapshot.messages, maxFrames);
   const frames: GifFrame[] = [];
 
+  const checkAborted = () => {
+    if (opts.signal?.aborted) {
+      const err = new Error("GIF export cancelled.");
+      err.name = "AbortError";
+      throw err;
+    }
+  };
+  checkAborted();
+
   for (let i = 0; i < steps.length; i += 1) {
+    checkAborted();
     const msg = steps[i];
     const nextMsg = i + 1 < steps.length ? steps[i + 1] : null;
     const stateFrame = swarmStateAt(snapshot, msg.seq);
@@ -1130,9 +1141,11 @@ export async function exportSwarmGif(
     // Yield periodically so large swarms keep the UI responsive.
     if (i > 0 && i % 8 === 0) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      checkAborted();
     }
   }
 
+  checkAborted();
   const bytes = encodeGif89a(frames, width, height);
   return new Blob([bytes.buffer as ArrayBuffer], { type: "image/gif" });
 }

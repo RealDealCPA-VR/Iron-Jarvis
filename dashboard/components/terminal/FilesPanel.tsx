@@ -961,7 +961,7 @@ export function FilesPanel({
           </div>
         ) : files.length === 0 ? (
           <Empty icon={<FileIcon size={22} />}>
-            No files yet — they&apos;ll appear here as they&apos;re created.
+            No files yet. They&apos;ll appear here as they&apos;re created.
           </Empty>
         ) : shown.length === 0 ? (
           <p className="px-4 py-3 text-[12px] text-zinc-500">
@@ -1029,9 +1029,9 @@ export function FilesPanel({
           {filteredFiles.length > MAX_ROWS ? `Showing ${MAX_ROWS} of ` : ""}
           {filterLower ? `${filteredFiles.length} matching · ` : ""}
           {count} file{count === 1 ? "" : "s"}
-          {truncated ? ` (capped at ${FILES_LIMIT} — newest shown)` : ""}
+          {truncated ? ` (capped at ${FILES_LIMIT}, newest shown)` : ""}
           {scanCut !== null
-            ? ` — newest of the first ${scanCut.toLocaleString()} entries scanned; this folder is too big to read in full`
+            ? `, newest of the first ${scanCut.toLocaleString()} entries scanned (this folder is too big to read in full)`
             : ""}
         </footer>
       )}
