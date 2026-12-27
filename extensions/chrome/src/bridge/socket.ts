@@ -203,6 +203,9 @@ export class BridgeSocket {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stalenessTimer: ReturnType<typeof setTimeout> | null = null;
   private pairingRequestId = "";
+  /** C7-C8: deduplicate concurrent start() calls and fence suspend()/resume() races. */
+  private startPromise: Promise<void> | null = null;
+  private lifecycleGen = 0;
 
   constructor(opts: BridgeSocketOptions) {
     this.opts = opts;
@@ -232,13 +235,41 @@ export class BridgeSocket {
    * while a valid token sits in storage would ask the user to pair a browser that
    * is already paired, and the daemon would mint a second credential for it.
    */
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    if (this.startPromise !== null) {
+      return this.startPromise;
+    }
+    const run = this.doStart().finally(() => {
+      if (this.startPromise === run) {
+        this.startPromise = null;
+      }
+    });
+    this.startPromise = run;
+    return run;
+  }
+
+  private async doStart(): Promise<void> {
+    const gen = this.lifecycleGen;
     const stored = await chrome.storage.local.get([STORAGE_TOKEN_KEY, STORAGE_SUSPENDED_KEY]);
     const token = stored[STORAGE_TOKEN_KEY];
+    if (typeof token === "string" && !this.token) {
+      this.token = token;
+    }
+    if (gen !== this.lifecycleGen) {
+      return;
+    }
     this.token = typeof token === "string" ? token : "";
     this.suspended = stored[STORAGE_SUSPENDED_KEY] === true;
-    this.hostPermission = await this.opts.hostPermission();
-    this.browserSession = await browserSessionId();
+    const hostPermission = await this.opts.hostPermission();
+    if (gen !== this.lifecycleGen) {
+      return;
+    }
+    this.hostPermission = hostPermission;
+    const browserSession = await browserSessionId();
+    if (gen !== this.lifecycleGen) {
+      return;
+    }
+    this.browserSession = browserSession;
     if (this.suspended) {
       this.setState("suspended");
       return;
@@ -248,6 +279,10 @@ export class BridgeSocket {
 
   /** Open the socket now, cancelling any pending retry. Safe to call when open. */
   connect(): void {
+    if (this.suspended) {
+      this.setState("suspended");
+      return;
+    }
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -311,8 +346,8 @@ export class BridgeSocket {
    * no action of their own.
    */
   async suspend(): Promise<void> {
+    const gen = ++this.lifecycleGen;
     this.suspended = true;
-    await chrome.storage.local.set({ [STORAGE_SUSPENDED_KEY]: true });
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -320,12 +355,20 @@ export class BridgeSocket {
     this.clearStalenessTimer();
     this.closeSocket();
     this.setState("suspended");
+    await chrome.storage.local.set({ [STORAGE_SUSPENDED_KEY]: true });
+    if (gen !== this.lifecycleGen) {
+      return;
+    }
   }
 
   /** Clear the suspend flag and connect. The exact inverse of `suspend`. */
   async resume(): Promise<void> {
+    const gen = ++this.lifecycleGen;
     this.suspended = false;
     await chrome.storage.local.set({ [STORAGE_SUSPENDED_KEY]: false });
+    if (gen !== this.lifecycleGen) {
+      return;
+    }
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
     this.connect();

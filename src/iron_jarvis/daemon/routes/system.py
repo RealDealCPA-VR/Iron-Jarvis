@@ -37,6 +37,9 @@ _HEALTH_PROJECT_CACHE_MAX_AGE_S = 15.0
 #: P0-10: lightweight server keepalive ping interval on ``/events`` WebSocket
 #: so proxies, OS sleep/wake, and half-open sockets are detected promptly.
 _EVENTS_KEEPALIVE_S = 25.0
+#: C7-C11: bound every ``/events`` WebSocket send so a half-open / stalled
+#: client cannot hang the handler and pin an EventBus subscriber indefinitely.
+_EVENTS_SEND_TIMEOUT_S = 10.0
 
 
 def _bump_project_gen(*_args: Any, **_kwargs: Any) -> None:
@@ -378,9 +381,13 @@ def register(app: FastAPI, d) -> None:
                     replay = hist[i + 1 :]
                     break
         replayed_ids = {ev.id for ev in replay}
+
+        async def _send_bounded(text: str) -> None:
+            await asyncio.wait_for(ws.send_text(text), timeout=_EVENTS_SEND_TIMEOUT_S)
+
         try:
             for ev in replay:
-                await ws.send_text(
+                await _send_bounded(
                     ev.to_json() if hasattr(ev, "to_json") else json.dumps(ev.to_dict(), default=str)
                 )
             while True:
@@ -392,7 +399,7 @@ def register(app: FastAPI, d) -> None:
                 if not done:
                     # P0-10: idle keepalive ping (no ``id`` so replay cursors
                     # stay intact and existing subscribers ignore ``ping``).
-                    await ws.send_text(json.dumps({"type": "ping", "ts": round(time.time(), 3)}))
+                    await _send_bounded(json.dumps({"type": "ping", "ts": round(time.time(), 3)}))
                     continue
                 if recv_task in done:
                     try:
@@ -408,7 +415,7 @@ def register(app: FastAPI, d) -> None:
                         except (TypeError, ValueError):
                             parsed = None
                         if isinstance(parsed, dict) and parsed.get("type") == "ping":
-                            await ws.send_text(json.dumps({"type": "pong", "ts": round(time.time(), 3)}))
+                            await _send_bounded(json.dumps({"type": "pong", "ts": round(time.time(), 3)}))
                     recv_task = asyncio.ensure_future(ws.receive())
                     continue
                 if next_task in done:
@@ -416,22 +423,24 @@ def register(app: FastAPI, d) -> None:
                     if event.id in replayed_ids:
                         replayed_ids.discard(event.id)
                     else:
-                        await ws.send_text(
+                        await _send_bounded(
                             event.to_json()
                             if hasattr(event, "to_json")
                             else json.dumps(event.to_dict(), default=str)
                         )
                     next_task = asyncio.ensure_future(it.__anext__())
-        except (WebSocketDisconnect, StopAsyncIteration, RuntimeError):
+        except (WebSocketDisconnect, StopAsyncIteration, RuntimeError, TimeoutError, asyncio.TimeoutError):
             pass
         finally:
-            recv_task.cancel()
-            next_task.cancel()
+            for task in (recv_task, next_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(recv_task, next_task, return_exceptions=True)
             try:
                 await it.aclose()
             except Exception:
                 pass
             try:
-                await ws.close()
+                await asyncio.wait_for(ws.close(), timeout=min(2.0, _EVENTS_SEND_TIMEOUT_S))
             except Exception:
                 pass

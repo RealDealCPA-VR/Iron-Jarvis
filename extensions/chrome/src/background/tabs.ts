@@ -571,12 +571,21 @@ export async function navigate(
   }
   const tab = await pageTab(params["tab_id"]);
   const tabId = tab.id as number;
+  const prevUrl = tab.url ?? "";
+  const wasComplete = tab.status === "complete";
+  let settled: SettledTab;
   try {
-    await chrome.tabs.update(tabId, { url });
+    settled = await settle(tabId, {
+      prevUrl,
+      wasComplete,
+      targetUrl: url,
+      trigger: async () => {
+        await chrome.tabs.update(tabId, { url });
+      },
+    });
   } catch (err) {
     throw new BridgeError("NAVIGATION_FAILED", { url: `${url} (${reason(err)})` });
   }
-  const settled = await settle(tabId);
   return {
     tab_id: tabId,
     url: settled.url ?? url,
@@ -591,6 +600,28 @@ export async function navigate(
 
 /** How long a create or a navigate waits for the tab to report `complete`. */
 export const SETTLE_TIMEOUT_MS = 20000;
+/** Short fallback for same-document / identical-URL navigations that never emit `loading`. */
+export const SAME_DOC_SETTLE_MS = 500;
+
+function isSameDocumentUrl(a: string, b: string): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  try {
+    const ua = new URL(a);
+    const ub = new URL(b);
+    return ua.origin === ub.origin && ua.pathname === ub.pathname && ua.search === ub.search;
+  } catch {
+    return a.split("#", 1)[0] === b.split("#", 1)[0];
+  }
+}
+
+interface SettleOptions {
+  prevUrl?: string;
+  wasComplete?: boolean;
+  targetUrl?: string;
+  trigger?: () => Promise<void>;
+}
 
 /**
  * The three things a settled tab is asked for, and nothing else.
@@ -609,18 +640,19 @@ interface SettledTab {
 /**
  * Wait for `tabId` to finish loading, and return it however it ends up.
  *
- * NEVER REJECTS AND NEVER HANGS. A page that loads slowly, a page that never
- * finishes, and a tab the user closes mid-load all resolve — with whatever the tab
- * last said. A wait that could hang would burn the daemon's whole command timeout
- * and report ACTION_TIMEOUT ("your browser did not answer"), which is false: the
- * browser answered, the page is just still loading, and the two need different
- * remedies.
+ * NEVER REJECTS AND NEVER HANGS (unless an optional `trigger` itself rejects,
+ * in which case listeners are cleaned up before rethrowing). A page that loads
+ * slowly, a page that never finishes, and a tab the user closes mid-load all
+ * resolve — with whatever the tab last said.
  *
- * The listener is removed on every exit path, including the timeout. A service
- * worker accumulates listeners across calls and is evicted while holding them, so a
- * leaked one is a leak that survives nothing and confuses everything in between.
+ * C7-C5: listeners are attached BEFORE `trigger()` (`chrome.tabs.update`) and
+ * BEFORE `chrome.tabs.get(tabId)` so fast cached loads or tab removals during
+ * IPC round trips cannot be missed, and pre-navigation `status === "complete"`
+ * snapshots on the old document are ignored until a `loading` transition or
+ * URL change arrives (with a short `SAME_DOC_SETTLE_MS` fallback for hash /
+ * identical-URL navigations).
  */
-async function settle(tabId: number): Promise<SettledTab> {
+async function settle(tabId: number, opts?: SettleOptions): Promise<SettledTab> {
   const current = async (): Promise<SettledTab> => {
     try {
       const tab = await chrome.tabs.get(tabId);
@@ -632,42 +664,124 @@ async function settle(tabId: number): Promise<SettledTab> {
       return { status: "unknown" };
     }
   };
-  const already = await current();
-  if (already.status === "complete" || already.status === "unknown") {
-    return already;
-  }
-  return new Promise<SettledTab>((resolve) => {
-    let done = false;
-    const finish = (tab: SettledTab): void => {
-      if (done) {
-        return;
-      }
-      done = true;
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      chrome.tabs.onRemoved?.removeListener(onRemoved);
-      clearTimeout(timer);
-      resolve(tab);
-    };
-    const onUpdated = (
-      id: number,
-      change: chrome.tabs.OnUpdatedInfo,
-      tab: chrome.tabs.Tab,
-    ): void => {
-      if (id === tabId && change.status === "complete") {
-        finish({ url: tab.url, title: tab.title, status: tab.status });
-      }
-    };
-    const onRemoved = (id: number): void => {
-      if (id === tabId) {
-        finish({ status: "unknown" });
-      }
-    };
-    const timer = setTimeout(() => {
-      void current().then(finish);
-    }, SETTLE_TIMEOUT_MS);
-    chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.onRemoved?.addListener(onRemoved);
+  const expectTransition = opts?.wasComplete === true;
+  const prevUrl = opts?.prevUrl ?? "";
+  const sameDoc = expectTransition && isSameDocumentUrl(prevUrl, opts?.targetUrl ?? "");
+
+  let done = false;
+  let sawTransition = false;
+  let resolvePromise!: (tab: SettledTab) => void;
+  const promise = new Promise<SettledTab>((resolve) => {
+    resolvePromise = resolve;
   });
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let sameDocTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = (): void => {
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+    chrome.tabs.onRemoved?.removeListener(onRemoved);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (sameDocTimer !== null) {
+      clearTimeout(sameDocTimer);
+      sameDocTimer = null;
+    }
+  };
+
+  const finish = (tab: SettledTab): void => {
+    if (done) {
+      return;
+    }
+    done = true;
+    cleanup();
+    resolvePromise(tab);
+  };
+
+  const isFreshComplete = (tab: SettledTab): boolean => {
+    if (tab.status !== "complete") {
+      return false;
+    }
+    if (!expectTransition || sawTransition) {
+      return true;
+    }
+    if (tab.url && tab.url !== prevUrl) {
+      return true;
+    }
+    return false;
+  };
+
+  const onUpdated = (
+    id: number,
+    change: chrome.tabs.OnUpdatedInfo,
+    tab: chrome.tabs.Tab,
+  ): void => {
+    if (id !== tabId) {
+      return;
+    }
+    if (change.status === "loading") {
+      sawTransition = true;
+      if (sameDocTimer !== null) {
+        clearTimeout(sameDocTimer);
+        sameDocTimer = null;
+      }
+      return;
+    }
+    if (change.status === "complete") {
+      const settled: SettledTab = { url: tab.url, title: tab.title, status: tab.status };
+      if (isFreshComplete(settled)) {
+        finish(settled);
+      }
+      return;
+    }
+    if (sameDoc && typeof change.url === "string" && change.url !== prevUrl && tab.status === "complete") {
+      finish({ url: tab.url, title: tab.title, status: tab.status });
+    }
+  };
+
+  const onRemoved = (id: number): void => {
+    if (id === tabId) {
+      finish({ status: "unknown" });
+    }
+  };
+
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  chrome.tabs.onRemoved?.addListener(onRemoved);
+
+  if (opts?.trigger) {
+    try {
+      await opts.trigger();
+    } catch (err) {
+      done = true;
+      cleanup();
+      throw err;
+    }
+  }
+
+  if (done) {
+    return promise;
+  }
+
+  timer = setTimeout(() => {
+    void current().then(finish);
+  }, SETTLE_TIMEOUT_MS);
+
+  const already = await current();
+  if (done) {
+    return promise;
+  }
+  if (already.status === "unknown" || isFreshComplete(already)) {
+    finish(already);
+    return promise;
+  }
+  if (sameDoc && !sawTransition && already.status === "complete") {
+    sameDocTimer = setTimeout(() => {
+      void current().then(finish);
+    }, SAME_DOC_SETTLE_MS);
+  }
+  return promise;
 }
 
 // --- acting inside a page (Ship 3) ------------------------------------------

@@ -58,32 +58,43 @@ RELAY_PY = (
     "        while True:\n"
     "            d=s.recv(65536)\n"
     "            if not d: break\n"
-    "            os.write(1,d)\n"
+    "            mv=memoryview(d)\n"
+    "            while mv:\n"
+    "                n=os.write(1,mv)\n"
+    "                if n<=0: raise OSError\n"
+    "                mv=mv[n:]\n"
     "    except OSError: pass\n"
     "    os._exit(0)\n"
-    "threading.Thread(target=down,daemon=True).start()\n"
+    "t=threading.Thread(target=down,daemon=True)\n"
+    "t.start()\n"
     "try:\n"
     "    while True:\n"
     "        d=os.read(0,65536)\n"
     "        if not d: break\n"
     "        s.sendall(d)\n"
     "except OSError: pass\n"
+    "try: s.shutdown(socket.SHUT_WR)\n"
+    "except OSError: pass\n"
+    "t.join()\n"
     "os._exit(0)\n"
 )
 #: ...in Node.
 RELAY_JS = (
     "const net=require('net'),p=+process.argv[1];"
+    "process.stdout.on('error',()=>process.exit(0));"
     "function go(h,next){const c=net.connect(p,h);"
     "c.once('error',()=>next?go(next,''):process.exit(1));"
     "c.once('connect',()=>{c.removeAllListeners('error');c.on('error',()=>process.exit(1));"
-    "process.stdin.pipe(c);c.pipe(process.stdout);c.on('close',()=>process.exit(0));"
-    "process.stdin.on('end',()=>process.exit(0));});}"
+    "let exiting=false;const fin=()=>{if(exiting)return;exiting=true;process.stdout.write('',()=>process.exit(0));};"
+    "process.stdin.pipe(c);c.pipe(process.stdout,{end:false});"
+    "c.on('end',fin);c.on('close',fin);"
+    "process.stdin.on('end',()=>c.end());});}"
     "go('127.0.0.1','::1');"
 )
 #: ...in bash (its own /dev/tcp).
 RELAY_BASH = (
     '{ exec 3<>"/dev/tcp/127.0.0.1/$1"; } 2>/dev/null || { exec 3<>"/dev/tcp/::1/$1"; } 2>/dev/null || exit 1; '
-    'cat <&3 & cat >&3; kill $! 2>/dev/null'
+    'cat <&3 & cat >&3; wait $! 2>/dev/null'
 )
 #: The relay: the first of python3, node, nc and bash the image holds.
 RELAY = (

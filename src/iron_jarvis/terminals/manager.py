@@ -617,6 +617,8 @@ class TerminalManager:
         # every pane after its shell.
         shell_name, argv = resolve_shell(shell)
         with self._lock:
+            if self._closing:
+                raise RuntimeError("terminal manager is shutting down")
             # Evict stale dead sessions first so the dict can't grow without bound,
             # then enforce the cap — counting the creates still IN FLIGHT and
             # reserving this one's slot in the SAME lock hold. Registration
@@ -693,6 +695,8 @@ class TerminalManager:
         caps = _capabilities_or_none(capabilities)
         recipe_outcome: dict[str, Any] | None = None
         with self._lock:
+            if self._closing:
+                raise RuntimeError("terminal manager is shutting down")
             self._pending_panes.add(pane_id)
         try:
             if recipe:
@@ -703,6 +707,11 @@ class TerminalManager:
                         required=recipe_required, outcome=recipe_outcome,
                     )
                 )
+            with self._lock:
+                closing_before_spawn = self._closing
+            if closing_before_spawn:
+                self._revoke_pane_tokens([pane_id])
+                raise RuntimeError("terminal manager is shutting down")
             session = self._spawn(
                 cwd,
                 shell_name,
@@ -727,15 +736,27 @@ class TerminalManager:
             session.recipe_outcome = recipe_outcome
             # 24-c: a set-up press's terminal is marked before anyone can read it.
             session.setup_job = setup_job or None
+            closing_after_spawn = False
             with self._lock:
-                self._sessions[session.id] = session
-                # Dropped INSIDE the same lock hold that registers the session,
-                # so there is no instant in which the pane is in neither the
-                # pending set nor `_sessions` — that instant is the bug.
-                self._pending_panes.discard(pane_id)
-                if slot is not None:  # TM19: live now; its slot counts once
-                    slot["registered"] = True
-                    self._registered_in_flight += 1
+                if self._closing:
+                    closing_after_spawn = True
+                    self._pending_panes.discard(pane_id)
+                else:
+                    self._sessions[session.id] = session
+                    # Dropped INSIDE the same lock hold that registers the session,
+                    # so there is no instant in which the pane is in neither the
+                    # pending set nor `_sessions` — that instant is the bug.
+                    self._pending_panes.discard(pane_id)
+                    if slot is not None:  # TM19: live now; its slot counts once
+                        slot["registered"] = True
+                        self._registered_in_flight += 1
+            if closing_after_spawn:
+                try:
+                    session.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._revoke_pane_tokens([pane_id])
+                raise RuntimeError("terminal manager is shutting down")
         except BaseException:
             with self._lock:
                 self._pending_panes.discard(pane_id)
@@ -1371,6 +1392,8 @@ class TerminalManager:
         listed), :class:`SessionCapReached`, or ``KeyError`` (no such
         terminal). BLOCKING (a spawn, bounded as every start is)."""
         with self._lock:
+            if self._closing:
+                raise RuntimeError("terminal manager is shutting down")
             entry = self._restore_failed.pop(rid, None)
             if entry is None:
                 raise KeyError(rid)
@@ -1398,10 +1421,34 @@ class TerminalManager:
                 raise
             log.warning("a terminal still could not be reopened", exc_info=True)
             raise ReopenFailed(sentence) from None
+        with self._lock:
+            closing_before_drain = self._closing
+            if closing_before_drain:
+                self._reserved -= 1
+                self._restore_failed[rid] = entry
+        if closing_before_drain:
+            try:
+                session.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self._revoke_pane_tokens([session.id])
+            raise RuntimeError("terminal manager is shutting down")
         session.start_autodrain()
+        closing_after_drain = False
         with self._lock:
             self._reserved -= 1
-            self._sessions[session.id] = session
+            if self._closing:
+                closing_after_drain = True
+                self._restore_failed[rid] = entry
+            else:
+                self._sessions[session.id] = session
+        if closing_after_drain:
+            try:
+                session.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self._revoke_pane_tokens([session.id])
+            raise RuntimeError("terminal manager is shutting down")
         self._persist()
         return session
 
@@ -1648,8 +1695,19 @@ class TerminalManager:
         session._respawn_env = spawn_env
         session._untouched = True
         if register:
+            closing_on_register = False
             with self._lock:
-                self._sessions[rid] = session
+                if self._closing:
+                    closing_on_register = True
+                else:
+                    self._sessions[rid] = session
+            if closing_on_register:
+                try:
+                    session.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._revoke_pane_tokens([rid])
+                return None
         return session
 
     @staticmethod

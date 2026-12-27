@@ -686,6 +686,7 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
   void (async () => {
     switch (kind) {
       case "status":
+        await ready;
         respond(lastStatus ?? socket.status());
         return;
       case "open_jarvis": {
@@ -696,6 +697,7 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
         return;
       }
       case "toggle_connection": {
+        await ready;
         // One button, both directions, and the DIRECTION comes from the same
         // function that writes the button's word (`toggleAction`), so the press can
         // never do the opposite of what the label said. It used to switch on
@@ -732,6 +734,7 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
         return;
       }
       case "panel_action": {
+        await ready;
         // The panel asks; the DAEMON decides. Nothing here inspects the action, gates
         // it, or answers it locally: access mode, risk tier and the approval registry
         // all live on the other end of this socket, and a check written here would be
@@ -940,14 +943,20 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
 
 // --- boot -------------------------------------------------------------------
 
-function boot(): void {
-  void socket.start();
+function boot(): Promise<void> {
+  return socket.start().catch(() => {
+    // Best effort: message handlers still answer if storage reads fail.
+  });
 }
 
-chrome.runtime.onStartup.addListener(boot);
-chrome.runtime.onInstalled.addListener(boot);
+// C7-C8: single shared startup promise awaited by `status`, `toggle_connection`,
+// and `panel_action` so early MV3 wake messages never observe uninitialized
+// offline/unpaired defaults before storage is loaded.
+export const ready: Promise<void> = boot();
 
-// And on plain worker wake-up, which is neither of the above and is by far the most
-// common case: Chrome evicts an idle worker and re-runs this file when anything
-// needs it again.
-boot();
+chrome.runtime.onStartup.addListener(() => {
+  void boot();
+});
+chrome.runtime.onInstalled.addListener(() => {
+  void boot();
+});

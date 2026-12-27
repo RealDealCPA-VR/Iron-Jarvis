@@ -550,9 +550,19 @@ function shouldInjectAuth(details, dashboardOrigins, daemonPort) {
     if (lk === "origin") origin = String(headers[k] || "");
   }
   if (origin) return dashboardOrigins.has(origin);
-  const frame = String((details && details.frameUrl) || "");
+  const frame = String((details && details.frameUrl) || "").trim();
   const frameOrigin = /^https?:/i.test(frame) ? originOf(frame) : "";
-  if (frameOrigin && !dashboardOrigins.has(frameOrigin)) return false;
+  // C7-C12: fail closed on any known non-HTTP(S) frame URL (about:srcdoc,
+  // data:, blob:, file:, javascript:, etc.). Only an uncommitted initial
+  // "about:blank" frame (e.g. a dashboard iframe navigating to a daemon file
+  // URL, pinned by test_desktop_trust_fixes_v1499.py) may defer to referrer.
+  if (
+    frame &&
+    frame.toLowerCase() !== "about:blank" &&
+    (!frameOrigin || !dashboardOrigins.has(frameOrigin))
+  ) {
+    return false;
+  }
   const referrer = String((details && details.referrer) || "");
   if (referrer) return dashboardOrigins.has(originOf(referrer));
   return Boolean(frameOrigin) && dashboardOrigins.has(frameOrigin);
@@ -2522,7 +2532,7 @@ function killChild(child, label, reason = "quit") {
       // (resources/daemon/ironjarvis.exe) — if we return before the process tree
       // dies, NSIS hits a file lock and CORRUPTS the upgrade. spawnSync blocks
       // until taskkill has force-terminated the tree. /T = tree, /F = force.
-      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 15000 });
     } else {
       // P1-9: children are spawned detached on Linux/macOS (pgid === pid), so
       // signal the entire process group (-pid) first with bounded SIGKILL fallback.
@@ -3334,7 +3344,7 @@ function sweepOrphanDaemons(opts = {}) {
   }
   for (const pid of pids) {
     try {
-      spawnSync("taskkill", sweepArgs(pid), { windowsHide: true });
+      spawnSync("taskkill", sweepArgs(pid), { windowsHide: true, timeout: 15000 });
     } catch {
       /* best effort */
     }
@@ -10755,6 +10765,27 @@ async function applyPendingUpdate() {
   if (failure) {
     // R-02: the daemon was stopped for an install that never started — bring
     // it back BEFORE the dialog, so the app is whole while the user reads it.
+    // C7-C7: if the daemon was signalled (e.g. async SIGTERM via killChild on
+    // Linux) and has not exited yet, wait/SIGKILL synchronously on Linux and
+    // mark manualRestart so its delayed onGone respawns cleanly without
+    // incrementing crash counters.
+    const daemonStillAlive = () =>
+      Boolean(daemonProc) &&
+      daemonProc.exitCode === null &&
+      daemonProc.signalCode === null;
+    if (daemonStillAlive()) {
+      if (
+        process.platform === "linux" &&
+        Number.isInteger(daemonProc.pid) &&
+        daemonProc.pid > 0 &&
+        typeof waitAndKillLinuxPidsSync === "function"
+      ) {
+        waitAndKillLinuxPidsSync([daemonProc.pid]);
+      }
+      if (daemonStillAlive() && typeof _services !== "undefined" && _services && _services.daemon) {
+        _services.daemon.manualRestart = true;
+      }
+    }
     isQuitting = false;
     respawnStoppedServices();
     abortUpdateInstall(failure);
