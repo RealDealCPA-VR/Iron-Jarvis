@@ -325,8 +325,15 @@ async def transcribe_clip(
     #    or any server that names its model differently, only ever 404'd).
     last_err = "transcription failed"
     from ...core import http as _http  # v1.332.0: the shared TLS context
+    from ...providers import egress as _egress
 
-    async with _http.async_client(timeout=60.0) as client:
+    # C7-B1: disable ambient proxy env vars for Local-only dictation and for
+    # any on-network speech server so audio & auth keys never leak to HTTP_PROXY.
+    no_proxy = bool(local_only or _egress.local_only_now() or _egress.private_host(url))
+    client_kw: dict[str, Any] = {"timeout": 60.0}
+    if no_proxy:
+        client_kw["trust_env"] = False
+    async with _http.async_client(**client_kw) as client:
         if override:
             models = [override]
         elif label == "openai":

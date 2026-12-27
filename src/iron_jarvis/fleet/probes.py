@@ -104,6 +104,7 @@ def _probe_http_client() -> Any:
 
             client = _http_client(
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                trust_env=False,
             )
             _PROBE_HTTP_CLIENT = client
         return client

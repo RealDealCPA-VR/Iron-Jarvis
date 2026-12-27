@@ -363,6 +363,11 @@ def scan_document(
         # a typed SSN in a W-9 field was never scanned, so the list said
         # nothing about it. Read on every scan, supplied text or not.
         text = _with_pdf_form_text(Path(path), text)
+        # C7-B6: also include /Info metadata, XMP /Metadata, and /Annots /A /URI
+        # links so scan_document surfaces PII hidden outside page content.
+        meta_text = _pdf_metadata_and_uri_text(Path(path))
+        if meta_text:
+            text = f"{text}\n{meta_text}" if text else meta_text
     return scan_text(text, extra_terms=extra_terms, categories=categories)
 
 
@@ -375,6 +380,78 @@ FORM_UNREADABLE_ERROR = (
     "Print it to a new PDF (which flattens the form) and try again, or review "
     "the form by eye"
 )
+
+
+_PDF_ACTION_MAX_DEPTH = 12
+
+
+def _pdf_metadata_and_uri_text(path: Path) -> str:
+    """Extract text from PDF ``/Info`` metadata, XMP ``/Metadata`` streams,
+    and ``/Annots`` ``/URI`` / ``/A`` ``/URI`` links (C7-B6).
+
+    Deduplicates non-empty lines while preserving order. Never weakens
+    :func:`_refuse_if_no_text_layer` (callers evaluate the text layer on page
+    body text first).
+    """
+    import html as _html
+
+    try:
+        from pikepdf import Array, Dictionary, Pdf, String
+    except ImportError:
+        return ""
+    lines: list[str] = []
+
+    def _collect_action_uris(node: Any, depth: int = 0) -> None:
+        if depth > _PDF_ACTION_MAX_DEPTH or not isinstance(node, Dictionary):
+            return
+        uri = node.get("/URI")
+        if isinstance(uri, String):
+            lines.append(str(uri))
+        nxt = node.get("/Next")
+        if isinstance(nxt, Dictionary):
+            _collect_action_uris(nxt, depth + 1)
+        elif isinstance(nxt, Array):
+            for item in nxt:
+                _collect_action_uris(item, depth + 1)
+
+    try:
+        with Pdf.open(str(path)) as pdf:
+            info = pdf.trailer.get("/Info")
+            if info is not None:
+                for key in list(info.keys()):
+                    val = info.get(key)
+                    if isinstance(val, String):
+                        lines.append(str(val))
+            meta = pdf.Root.get("/Metadata")
+            if meta is not None:
+                try:
+                    raw_xml = meta.read_bytes().decode("utf-8", errors="replace")
+                    for piece in re.split(r"<[^>]*>", raw_xml):
+                        cleaned = _html.unescape(piece).strip()
+                        if cleaned:
+                            lines.append(cleaned)
+                except Exception:  # noqa: BLE001
+                    pass
+            for page in pdf.pages:
+                for annot in page.get("/Annots") or []:
+                    if not isinstance(annot, Dictionary):
+                        continue
+                    uri = annot.get("/URI")
+                    if isinstance(uri, String):
+                        lines.append(str(uri))
+                    _collect_action_uris(annot.get("/A"))
+    except Exception:  # noqa: BLE001 — unread PDF handled by _with_pdf_form_text
+        return ""
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        for piece in str(line).splitlines():
+            piece = piece.strip()
+            if piece and piece not in seen:
+                seen.add(piece)
+                out.append(piece)
+    return "\n".join(out)
 
 
 def _with_pdf_form_text(path: Path, text: str) -> str:
@@ -1194,10 +1271,15 @@ def _xlsx_joined_runs(el: Any) -> str:
 def _xlsx_worksheet_texts(
     root: Any, *, renamed_old: set[str] | None = None
 ) -> list[str]:
-    """Text in a worksheet XML part outside formulas (``<f>``) and numeric /
-    shared-string-index / formula-cached ``<v>`` cells (numeric cells and
-    formulas are intentionally preserved by :func:`_redact_xlsx`, except that
-    any renamed sheet tab name surviving in ``<f>`` is still surfaced)."""
+    """Text in a worksheet XML part for read-back verification (C7-B5).
+
+    Includes formula expressions (``<f>``) and cached formula results (``<v>``
+    inside formula cells or ``t="str"`` / ``t="inlineStr"`` cells) so PII
+    inside formula string literals (e.g. ``="SSN: ..."``, ``=HYPERLINK(...)``)
+    or stale cached ``<v>`` values can never pass read-back undetected.
+    Shared-string indices (``t="s"``) and plain numeric/boolean cell values are
+    still skipped.
+    """
     from lxml import etree
 
     out: list[str] = []
@@ -1206,10 +1288,8 @@ def _xlsx_worksheet_texts(
             continue
         local = etree.QName(el).localname.lower()
         if local == "f":
-            if renamed_old and el.text:
-                low_f = el.text.lower()
-                if any(old_name in low_f for old_name in renamed_old):
-                    out.append(el.text)
+            if el.text and el.text.strip():
+                out.append(el.text)
             continue
         if local == "v":
             parent = el.getparent()
@@ -1219,7 +1299,9 @@ def _xlsx_worksheet_texts(
                     for ch in parent
                 )
                 cell_type = parent.get("t") or ""
-                if has_formula or cell_type != "inlineStr":
+                if cell_type == "s":
+                    continue
+                if not has_formula and cell_type not in ("inlineStr", "str"):
                     continue
         if local in _XLSX_RICH_CONTAINERS:
             joined = _xlsx_joined_runs(el)
@@ -1504,20 +1586,53 @@ def _redact_xlsx(
                     renamed_sheets[old_title] = new_title
                     _merge_counts(counts, part_title)
 
+        formula_str_re = re.compile(r'"(?:""|[^"])*"')
+
+        def _redact_formula(expr: str) -> tuple[str, dict[str, int]]:
+            """Scrub PII inside Excel formula string literals (``"..."`` with
+            ``""`` escapes, e.g. ``="SSN: 123-45-6789"``,
+            ``=HYPERLINK("mailto:alice@client.com","Email Alice")``) while
+            keeping calculation formulas intact (C7-B5)."""
+            f_counts: dict[str, int] = {}
+
+            def _repl_lit(match: re.Match[str]) -> str:
+                raw_inner = match.group(0)[1:-1].replace('""', '"')
+                masked_inner, part_inner = _apply_spans(raw_inner, fn(raw_inner))
+                if not part_inner:
+                    return match.group(0)
+                _merge_counts(f_counts, part_inner)
+                return '"' + masked_inner.replace('"', '""') + '"'
+
+            out_expr = formula_str_re.sub(_repl_lit, expr)
+            # If any PII/confirmed value still appears outside string literals
+            # (e.g. an unquoted external workbook path), scrub it as well.
+            rem_spans = fn(out_expr)
+            if rem_spans:
+                out_expr, part_rem = _apply_spans(out_expr, rem_spans)
+                _merge_counts(f_counts, part_rem)
+            return out_expr, f_counts
+
         for ws in wb.worksheets:
             for row in ws.iter_rows():
                 for cell in row:
                     v = cell.value
-                    # Rewrite renamed sheet references inside formulas while
-                    # leaving calculation/numeric formulas otherwise untouched.
+                    # Rewrite renamed sheet references and redact string
+                    # literals inside formulas while leaving pure calculation
+                    # formulas untouched (C7-B5).
                     if isinstance(v, str) and v.startswith("="):
                         updated_f = _rewrite_sheet_refs(v)
-                        if updated_f != v:
-                            cell.value = updated_f
+                        masked_f, part_f = _redact_formula(updated_f)
+                        if part_f:
+                            _merge_counts(counts, part_f)
+                        if masked_f != v:
+                            cell.value = masked_f
                     elif isinstance(getattr(v, "text", None), str) and v.text.startswith("="):
                         updated_f = _rewrite_sheet_refs(v.text)
-                        if updated_f != v.text:
-                            v.text = updated_f
+                        masked_f, part_f = _redact_formula(updated_f)
+                        if part_f:
+                            _merge_counts(counts, part_f)
+                        if masked_f != v.text:
+                            v.text = masked_f
                     elif isinstance(v, str):
                         masked, part = _apply_spans(v, fn(v))
                         if part:
@@ -1817,9 +1932,9 @@ def _redact_xlsx(
             "original, byte for byte." + extra
         )
     return counts, (
-        "string cells, comments, headers/footers, and workbook properties "
-        "redacted and verified on read-back; numeric cells and formulas are "
-        "untouched." + extra
+        "string cells, formula string literals, comments, headers/footers, and "
+        "workbook properties redacted and verified on read-back; numeric cells "
+        "and calculation formulas are untouched." + extra
     )
 
 
@@ -1896,9 +2011,25 @@ def _redact_pdf(
     spans = spans_for(text)
     masked, counts = _apply_spans(text, spans)
 
+    # C7-B6: auto-detect redaction must also discover PII inside /Info
+    # metadata, XMP /Metadata, and /Annots /A /URI links (not just page body
+    # and AcroForm fields). Kept separate from `masked` so any rebuild fallback
+    # does not print raw metadata/XML lines onto PDF pages.
+    meta_text = _pdf_metadata_and_uri_text(src)
+    meta_spans = spans_for(meta_text) if meta_text else []
+    meta_replacements: dict[str, str] = {}
+    if meta_spans:
+        _, meta_counts = _apply_spans(meta_text, meta_spans)
+        _merge_counts(counts, meta_counts)
+        for s, e, _cat, repl in meta_spans:
+            if e > s:
+                meta_replacements.setdefault(meta_text[s:e], repl)
+
     # The exact strings the caller's rules matched — the same values the
     # in-place path must remove and then fail to find.
-    values = sorted({text[s:e] for s, e, _cat, _repl in spans if e > s}, key=len, reverse=True)
+    body_values = {text[s:e] for s, e, _cat, _repl in spans if e > s}
+    meta_values = {meta_text[s:e] for s, e, _cat, _repl in meta_spans if e > s}
+    values = sorted(body_values | meta_values, key=len, reverse=True)
     confirmed_terms = sorted(
         {t.strip() for t in (confirmed or []) if isinstance(t, str) and t.strip()},
         key=len,
@@ -2020,6 +2151,8 @@ def _redact_pdf(
             reason = str(exc)
         else:
             replacements = {text[s:e]: repl for s, e, _cat, repl in spans if e > s}
+            for k, v in meta_replacements.items():
+                replacements.setdefault(k, v)
             for t in confirmed_terms:
                 if t not in replacements:
                     sp = spans_for(t)
@@ -2047,7 +2180,30 @@ def _redact_pdf(
                 # honest redaction, so nothing is handed back.
                 dst.unlink(missing_ok=True)
                 raise ValueError(str(exc)) from exc
-            except (UnsupportedPdf, RedactionUnverified) as exc:
+            except UnsupportedPdf as exc:
+                if not body_values and meta_values:
+                    # C7-B6: all auto-detected PII sat in /Info, XMP, or /URI
+                    # (body had zero hits), so scrub metadata/URIs in place and
+                    # verify without rebuilding pages.
+                    from .pdf_redact import _verify, strip_metadata_and_uris
+
+                    try:
+                        strip_metadata_and_uris(
+                            src,
+                            dst,
+                            values=all_targets,
+                            replacement=lambda v: replacements.get(v, " " * len(v)),
+                        )
+                        _verify(dst, all_targets)
+                        return counts, (
+                            "redacted in place — the original pages, form lines and fonts "
+                            "are untouched, and the removed text is verified gone from the "
+                            "output (not merely covered)."
+                        )
+                    except Exception:  # noqa: BLE001 — fall back to rebuild below
+                        dst.unlink(missing_ok=True)
+                reason = str(exc)
+            except RedactionUnverified as exc:
                 reason = str(exc)
             except Exception as exc:  # noqa: BLE001 — any surprise falls back too
                 reason = f"{type(exc).__name__}: {exc}"

@@ -2425,6 +2425,7 @@ class GoalEngine:
                         messages=[LLMMessage(role="user", content=user)],
                         tools=[],
                         session_id=session.id,
+                        pin=bool(session.provider),
                     ),
                     _JUDGE_TIMEOUT_S,
                 )

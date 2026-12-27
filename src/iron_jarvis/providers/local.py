@@ -67,6 +67,64 @@ def model_size_b(model: str) -> float | None:
     return max(sizes) if sizes else None
 
 
+def is_local_candidate(
+    provider: str,
+    model: str = "",
+    provider_manager: Any = None,
+    config: Any = None,
+) -> bool:
+    """True when *(provider, model)* genuinely belongs in the local-first pool
+    (C7-B7).
+
+    Unlike name-only :func:`is_local_provider`, this excludes:
+    * Ollama ``:cloud`` / ``-cloud`` models;
+    * ``custom`` / ``ollama`` / ``fleet-*`` endpoints whose configured URL is
+      public (e.g. ``custom`` pointed at ``https://openrouter.ai/api/v1``);
+    * model proxies whose cached upstream routing table sends *model* to cloud;
+    * ``opencode-cli`` entries that are cloud-tagged or outside its allowlist.
+
+    When *provider_manager* is a lightweight unit-test stub with no endpoint URL
+    attributes on its adapters/config, falls back to provider-name locality so
+    synthetic pool tests stay hermetic while every configured endpoint is
+    checked against :func:`egress.private_host`.
+    """
+    p = (provider or "").strip().lower()
+    if p == "mock" or not is_local_provider(p):
+        return False
+    from .egress import (
+        default_model_of,
+        endpoint_url,
+        is_cloud_model_name,
+        opencode_model_is_local,
+        private_host,
+        proxy_routes_to_cloud,
+    )
+
+    target_model = (model or "").strip() or default_model_of(p, provider_manager)
+    if target_model and is_cloud_model_name(target_model):
+        return False
+    if p == "opencode-cli":
+        has_oc_info = (
+            (
+                provider_manager is not None
+                and isinstance(getattr(provider_manager, "_opencode_cache", None), list)
+            )
+            or (
+                config is not None
+                and bool(str(getattr(config, "opencode_local_models", "") or "").strip())
+            )
+        )
+        if has_oc_info:
+            return opencode_model_is_local(provider_manager, config, target_model)
+        return True
+    if proxy_routes_to_cloud(p, target_model, provider_manager):
+        return False
+    url = endpoint_url(p, provider_manager, config)
+    if url:
+        return bool(private_host(url))
+    return True
+
+
 def local_models(provider_manager: Any, config: Any) -> list[dict[str, Any]]:
     """Connected, AVAILABLE local models as ``[{provider, model, size_b}]``,
     smallest first (unknown sizes last — they cannot be ordered honestly).
@@ -84,9 +142,11 @@ def local_models(provider_manager: Any, config: Any) -> list[dict[str, Any]]:
         return []
     for entry in pool:
         provider = str(entry.get("provider") or "")
-        if not is_local_provider(provider):
-            continue
         model = str(entry.get("model") or "")
+        if "local" in entry and not bool(entry["local"]):
+            continue
+        if not is_local_candidate(provider, model, provider_manager, config):
+            continue
         out.append({"provider": provider, "model": model, "size_b": model_size_b(model)})
     # Smallest first; unknown size sorts last (a stable, documented order beats
     # an invented guess). Ties break on the id so the ladder is deterministic.

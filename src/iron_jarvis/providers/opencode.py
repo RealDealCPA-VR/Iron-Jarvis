@@ -70,28 +70,23 @@ def installed(which: Callable[[str], str | None] = shutil.which) -> bool:
 def is_local_url(url: str) -> bool:
     """True when *url*'s host is on this machine or this private network.
 
-    Uses ``not is_global`` rather than ``is_private`` on purpose: Tailscale
-    hands out 100.64.0.0/10 (CGNAT), which ``is_private`` reports as False even
-    though it is emphatically not the public internet.
+    C7-B3: delegates to :func:`egress.private_host` so decimal/hex/octal IPs
+    (e.g. ``134744072``, ``0x08080808``), unspecified ``0.0.0.0``, and special
+    non-local ranges (TEST-NET ``192.0.2.0/24``, benchmark ``198.18.0.0/15``)
+    are rejected consistently with the rest of Local-only egress enforcement.
     """
+    raw = str(url or "").strip()
+    if not raw or "://" not in raw:
+        return False
     try:
-        host = (urlparse(url).hostname or "").strip().rstrip(".").lower()
+        parsed = urlparse(raw)
+        if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.hostname:
+            return False
     except Exception:  # noqa: BLE001 — an unparseable URL is simply not local
         return False
-    if not host:
-        return False
-    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        # A SINGLE-LABEL hostname ("spark-049d") cannot be a public internet
-        # name — public names carry a TLD. It is a LAN / Tailscale MagicDNS
-        # short name, i.e. a machine on this network. This case is not
-        # theoretical: the user's proxy reports its backends exactly this way,
-        # and treating them as remote hid a genuinely local model.
-        return "." not in host
-    return not ip.is_global
+    from .egress import private_host
+
+    return bool(private_host(raw))
 
 
 # --- OpenCode's own config -----------------------------------------------------
@@ -192,14 +187,17 @@ def _passthrough_aliases(
     base_url: str,
     http_get: Callable[..., Any] | None = None,
     headers: dict[str, str] | None = None,
-) -> set[str]:
-    """Aliases a proxy forwards to a REMOTE backend (so: not local).
+) -> set[str] | None:
+    """Aliases a proxy forwards to a REMOTE backend (so: not local), or
+    ``None`` when a proxy answered HTTP 401/403/5xx (fail closed: caller skips
+    every alias of that proxy provider rather than assuming they are local).
 
     Reads a LiteLLM-style ``/model/info``. An entry whose backend ``api_base``
     is missing, or is itself a public host, is a passthrough — the request
     leaves your network even though the proxy in front of it did not.
-    Unreadable proxy => empty set, and the caller stays conservative by other
-    means (an explicit allowlist).
+    HTTP 404/405 (ordinary Ollama/vLLM servers without ``/model/info``) or a
+    transport error returns an empty set so provider-level locality still
+    applies.
 
     *headers* (the gateway-key fix): the saved key of the Iron Jarvis
     endpoint that IS this server (``FleetRegistry.headers_for_url``). The
@@ -214,15 +212,32 @@ def _passthrough_aliases(
     out: set[str] = set()
     try:
         if http_get is None:
-            import httpx
+            from ..core import http as _http
 
             def http_get(url: str, headers: dict[str, str] | None = None) -> Any:  # type: ignore[misc]
-                return httpx.get(url, headers=headers or {}, timeout=_PROBE_TIMEOUT)
+                # C7-B1: never route local proxy /model/info probes (or gateway
+                # keys) through ambient HTTP_PROXY/HTTPS_PROXY env vars.
+                return _http.get(
+                    url,
+                    headers=headers or {},
+                    timeout=_PROBE_TIMEOUT,
+                    follow_redirects=False,
+                    trust_env=False,
+                )
 
         url = f"{root}/model/info"
         resp = http_get(url, headers=dict(headers)) if headers else http_get(url)
+        status = getattr(resp, "status_code", None)
+        if isinstance(status, int) and (status in (401, 403) or status >= 500):
+            return None
+        if isinstance(status, int) and status >= 400:
+            return out
         data = resp.json() if hasattr(resp, "json") else {}
-    except Exception:  # noqa: BLE001 — a proxy that won't answer teaches nothing
+    except Exception as exc:  # noqa: BLE001 — fail closed on 401/403/5xx status errors
+        err_resp = getattr(exc, "response", None)
+        err_status = getattr(err_resp, "status_code", None)
+        if isinstance(err_status, int) and (err_status in (401, 403) or err_status >= 500):
+            return None
         return out
     for row in (data or {}).get("data") or []:
         if not isinstance(row, dict):
@@ -248,11 +263,13 @@ def local_models(
 
     ``headers_for`` (the gateway-key fix) answers the saved key's headers for
     a provider address (``FleetRegistry.headers_for_url``)."""
+    from .egress import is_cloud_model_name
+
     provs = providers if providers is not None else config_providers()
     local_provs = {pid: url for pid, url in provs.items() if url and is_local_url(url)}
     if not local_provs:
         return []
-    passthrough: dict[str, set[str]] = {}
+    passthrough: dict[str, set[str] | None] = {}
     for pid, url in local_provs.items():
         headers: dict[str, str] = {}
         if headers_for is not None:
@@ -266,8 +283,13 @@ def local_models(
         pid, _, model = entry.partition("/")
         if pid not in local_provs:
             continue  # hosted/remote provider (e.g. OpenCode's own free tier)
-        if model in passthrough.get(pid, set()):
+        pt = passthrough.get(pid)
+        if pt is None:
+            continue  # C7-B3: proxy returned 401/403/5xx — fail closed
+        if model in pt:
             continue  # local-looking proxy alias that forwards off-network
+        if is_cloud_model_name(model) or is_cloud_model_name(entry):
+            continue  # C7-B3: Ollama :cloud/-cloud model runs off this network
         out.append(entry)
     return out
 

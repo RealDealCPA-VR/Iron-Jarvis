@@ -1328,6 +1328,10 @@ class WorkflowEngine:
         question hears it. Its report is read where it was asked for."""
         if self.rehearsal_of(run_id):
             return
+        from ..providers.egress import local_only_now
+
+        if local_only_now() and isinstance(payload, dict) and payload.get("local_only") is not True:
+            payload = {**payload, "local_only": True}
         await self.platform.event_bus.publish(etype, payload)
 
     @staticmethod
@@ -2093,12 +2097,22 @@ class WorkflowEngine:
         self, record: WorkflowRunRecord, answer: str
     ) -> WorkflowRunRecord:
         """:meth:`_resume_after_answer`, ended honestly when it raises
-        (v1.505.0, :meth:`_settled_on_raise`)."""
-        return await self._settled_on_raise(
-            record.id,
-            record.workflow_name,
-            self._resume_after_answer(record, answer),
-        )
+        (v1.505.0, :meth:`_settled_on_raise`).
+
+        C7-B2: enter ``local_only_scope(True)`` BEFORE any retry ``_deliver()``,
+        ``_fail_after_park()``, or event publish when the run is Local only.
+        """
+        import contextlib
+
+        from ..providers.egress import local_only_now, local_only_scope
+
+        local = getattr(record, "local_only", False) is True or local_only_now()
+        with local_only_scope(True) if local else contextlib.nullcontext():
+            return await self._settled_on_raise(
+                record.id,
+                record.workflow_name,
+                self._resume_after_answer(record, answer),
+            )
 
     async def _resume_after_answer(
         self, record: WorkflowRunRecord, answer: str
@@ -2261,6 +2275,13 @@ class WorkflowEngine:
             finished_at=utcnow(),
             waiting_json="",
         )
+        from ..providers.egress import local_only_now
+
+        is_local = (
+            getattr(record, "local_only", False) is True
+            or getattr(wf, "local_only", False) is True
+            or local_only_now()
+        )
         await self._publish(
             EventType.WORKFLOW_COMPLETED,
             {
@@ -2273,6 +2294,7 @@ class WorkflowEngine:
                 "failed_session": ended_by_session(
                     (s.name for s in wf.steps), outputs
                 ),
+                **({"local_only": True} if is_local else {}),
                 **(await self._chat_payload(record.id, final)),
             },
             run_id=record.id,
@@ -2375,12 +2397,22 @@ class WorkflowEngine:
         self, record: WorkflowRunRecord, reason: str, detail: "dict | None" = None
     ) -> WorkflowRunRecord:
         """:meth:`_resume_after_wait`, ended honestly when it raises
-        (v1.505.0, :meth:`_settled_on_raise`), as the other resumes are."""
-        return await self._settled_on_raise(
-            record.id,
-            record.workflow_name,
-            self._resume_after_wait(record, reason, detail or {}),
-        )
+        (v1.505.0, :meth:`_settled_on_raise`), as the other resumes are.
+
+        C7-B2: enter ``local_only_scope(True)`` BEFORE any event publish or
+        ``_fail_after_park()`` when the run is Local only.
+        """
+        import contextlib
+
+        from ..providers.egress import local_only_now, local_only_scope
+
+        local = getattr(record, "local_only", False) is True or local_only_now()
+        with local_only_scope(True) if local else contextlib.nullcontext():
+            return await self._settled_on_raise(
+                record.id,
+                record.workflow_name,
+                self._resume_after_wait(record, reason, detail or {}),
+            )
 
     async def _resume_after_wait(
         self, record: WorkflowRunRecord, reason: str, detail: dict
@@ -2475,6 +2507,7 @@ class WorkflowEngine:
                 "steps": steps_raw,
                 "project_id": record.project_id,
                 "folder": str(folder or ""),
+                "local_only": getattr(record, "local_only", False) is True,
             }
         )
 
@@ -2539,10 +2572,20 @@ class WorkflowEngine:
 
     async def resume_interrupted(self, record: WorkflowRunRecord) -> WorkflowRunRecord:
         """:meth:`_resume_interrupted`, ended honestly when it raises
-        (v1.505.0, :meth:`_settled_on_raise`)."""
-        return await self._settled_on_raise(
-            record.id, record.workflow_name, self._resume_interrupted(record)
-        )
+        (v1.505.0, :meth:`_settled_on_raise`).
+
+        C7-B2: enter ``local_only_scope(True)`` when the run is Local only so
+        every step, event publish, and error settlement stays scoped.
+        """
+        import contextlib
+
+        from ..providers.egress import local_only_now, local_only_scope
+
+        local = getattr(record, "local_only", False) is True or local_only_now()
+        with local_only_scope(True) if local else contextlib.nullcontext():
+            return await self._settled_on_raise(
+                record.id, record.workflow_name, self._resume_interrupted(record)
+            )
 
     async def _resume_interrupted(self, record: WorkflowRunRecord) -> WorkflowRunRecord:
         """Resume an ``interrupted`` run from its first non-completed step —

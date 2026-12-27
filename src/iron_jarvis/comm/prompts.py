@@ -934,6 +934,51 @@ def _held_card(payload: Any, engine: Any = None) -> bool:
         return False
 
 
+def _prompt_event_local_only(event: Any, engine: Any = None) -> bool:
+    """True when *event* belongs to Local only work (C7-B2 / C7-B9).
+
+    Checks the payload's own ``local_only`` stamp, ``core.events.event_is_local_only``,
+    and (defense-in-depth for workflow runs and chat-linked runs) the
+    ``WorkflowRunRecord.local_only`` column and ``chat_thread_id`` chat switch.
+    Never raises.
+    """
+    try:
+        payload = _event_field(event, "payload", {}) or {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if payload.get("local_only") is True:
+            return True
+        from ..core.events import event_is_local_only
+
+        if event_is_local_only(event, engine):
+            return True
+        if engine is None:
+            return False
+        run_id = str(payload.get("run_id") or "").strip()
+        if run_id:
+            try:
+                from ..workflows.models import WorkflowRunRecord
+
+                with session_scope(engine) as db:
+                    rec = db.get(WorkflowRunRecord, run_id)
+                if rec is not None and getattr(rec, "local_only", False) is True:
+                    return True
+            except Exception:  # noqa: BLE001 — non-workflow / minimal DB double
+                pass
+        chat_tid = str(payload.get("chat_thread_id") or "").strip()
+        if chat_tid:
+            try:
+                from ..providers.egress import thread_local_only_or_unread
+
+                if thread_local_only_or_unread(engine, chat_tid):
+                    return True
+            except Exception:  # noqa: BLE001
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def handle_approval_requested(
     event: Any,
     *,
@@ -976,7 +1021,7 @@ def handle_approval_requested(
             # Next leaps 11-a (sixth review): a card for a tool held for the
             # PC waits for the PC; no destination is given an answer for it.
             return []
-        from .notifier import phone_home, remote_asks_on
+        from .notifier import _title_only, phone_home, remote_asks_on
 
         #: Remote OFF (``config.remote_asks``, the default): the ask went to
         #: no destination, so none may answer it, except the one the work
@@ -986,17 +1031,30 @@ def handle_approval_requested(
             only = phone_home(_event_field(event, "session_id"), getattr(store, "engine", None))
             if not only:
                 return []
-        tool = str(payload.get("tool") or "").strip() or "a tool"
+        # C7-B9: strip LOCAL_ONLY_DROPPED_KEYS (including coding session title)
+        # via notifier._title_only before composing PendingPromptRecord.question
+        # or appending to comm threads, matching Notifier's Local-only protection.
+        safe_payload = payload
+        if _prompt_event_local_only(event, getattr(store, "engine", None)):
+            scrubbed = _title_only(
+                {
+                    "type": _event_field(event, "type"),
+                    "payload": {**payload, "local_only": True},
+                    "session_id": _event_field(event, "session_id"),
+                }
+            )
+            safe_payload = _event_field(scrubbed, "payload", {}) or {}
+        tool = str(safe_payload.get("tool") or "").strip() or "a tool"
         question = approval_question(tool)
         thread_line = approval_prompt_line(tool)
-        if payload.get("surface") == "build":
+        if safe_payload.get("surface") == "build":
             # v1.392.0 (decision 3): a coding session's card, sent on after
             # five minutes unanswered in the app — named as the session's,
             # in the card's own words (the notifier's phone line says the
             # same, ``notifier.build_ask_words``).
             from .notifier import build_ask_words
 
-            question = build_ask_words(payload)[:_QUESTION_CAP]
+            question = build_ask_words(safe_payload)[:_QUESTION_CAP]
             thread_line = (
                 f"⏸ {question} — reply approve or deny (or 1 / 2), or answer in Iron Jarvis."
             )
@@ -1117,6 +1175,10 @@ def handle_workflow_waiting(
         payload = _event_field(event, "payload", {}) or {}
         run_id = str(payload.get("run_id") or "").strip()
         if not run_id:
+            return []
+        # C7-B2: a Local-only workflow's ask question never leaves this PC over
+        # Telegram/Slack/Email/Discord or lands on remote comm threads.
+        if _prompt_event_local_only(event, getattr(store, "engine", None)):
             return []
         workflow = str(payload.get("workflow") or "").strip() or run_id
         question = str(payload.get("question") or "").strip()

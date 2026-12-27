@@ -46,29 +46,33 @@ def ssl_context() -> ssl.SSLContext:
         return _ctx
 
 
-def _with_context(kw: dict[str, Any]) -> dict[str, Any]:
+def _with_context(
+    kw: dict[str, Any], *, trust_env: bool | None = None
+) -> dict[str, Any]:
     # A caller's own ``verify`` (False, a path, its own context) always wins.
     if "verify" not in kw:
         kw["verify"] = ssl_context()
+    if trust_env is not None and "trust_env" not in kw:
+        kw["trust_env"] = bool(trust_env)
     return kw
 
 
-def client(**kw: Any) -> Any:
+def client(*, trust_env: bool | None = None, **kw: Any) -> Any:
     """``httpx.Client(**kw)`` on the shared TLS context."""
     import httpx
 
-    return httpx.Client(**_with_context(kw))
+    return httpx.Client(**_with_context(kw, trust_env=trust_env))
 
 
-def async_client(**kw: Any) -> Any:
+def async_client(*, trust_env: bool | None = None, **kw: Any) -> Any:
     """``httpx.AsyncClient(**kw)`` on the shared TLS context."""
     import httpx
 
-    return httpx.AsyncClient(**_with_context(kw))
+    return httpx.AsyncClient(**_with_context(kw, trust_env=trust_env))
 
 
-def get(url: str, **kw: Any) -> Any:
+def get(url: str, *, trust_env: bool | None = None, **kw: Any) -> Any:
     """``httpx.get`` on the shared TLS context (one request, one client)."""
     import httpx
 
-    return httpx.get(url, **_with_context(kw))
+    return httpx.get(url, **_with_context(kw, trust_env=trust_env))

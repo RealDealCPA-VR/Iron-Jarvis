@@ -1159,8 +1159,11 @@ class ProviderManager:
             if p != "mock" and p not in ordered and may_pick_by_itself(p):
                 ordered.append(p)
         if self._prefer_local_on():
-            locals_first = [p for p in ordered if is_local_provider(p)]
-            others = [p for p in ordered if not is_local_provider(p)]
+            from .local import is_local_candidate
+
+            locals_first = [p for p in ordered if is_local_candidate(p, "", self)]
+            local_set = set(locals_first)
+            others = [p for p in ordered if p not in local_set]
             ordered = locals_first + others
         for p in ordered:
             if self.available(p):

@@ -677,14 +677,14 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
         model_streams=model_streams,
     )
     try:
-        node = d.fleet.add(node) or node
+        node = (await asyncio.to_thread(d.fleet.add, node)) or node
     except ValueError as exc:  # invalid/duplicate id — surface the reason
         raise HTTPException(status_code=400, detail=plain_failure("That model server could not be added.", exc))
     # A routable node becomes a provider NOW, not on the next boot —
     # register_providers is idempotent over the whole routable set.
     if node.routable:
         try:
-            d.fleet.register_providers(d.platform.providers)
+            await asyncio.to_thread(d.fleet.register_providers, d.platform.providers)
         except Exception:  # noqa: BLE001 — registration can't fail the add
             pass
     _catalog_changed(node.id)
@@ -696,7 +696,7 @@ async def add_fleet_node(d: Any, body: "FleetNodeBody") -> dict[str, Any]:
         # A LiteLLM proxy names its own backends; adopt them so the fleet
         # shows the real topology instead of one opaque box.
         try:
-            d.fleet.absorb_children(node.id, children)
+            await asyncio.to_thread(d.fleet.absorb_children, node.id, children)
         except Exception:  # noqa: BLE001 — a bad child can't fail the add
             pass
     # v1.329.0: that probe is a REAL reading, so the sampler keeps it and
@@ -1251,8 +1251,10 @@ def register(app: FastAPI, d) -> None:
         kind, reason = await asyncio.to_thread(
             lambda: detect_kind(node.base_url, **_auth_kw(node))
         )
-        updated = d.fleet.update(
-            node_id, kind=kind, kind_detected_at=time.time(), kind_rules=KIND_RULES
+        updated = await asyncio.to_thread(
+            lambda: d.fleet.update(
+                node_id, kind=kind, kind_detected_at=time.time(), kind_rules=KIND_RULES
+            )
         )
         # The gateway-key review: a remembered "/metrics is not there" is
         # asked again after a Re-detect.
@@ -1355,13 +1357,17 @@ def register(app: FastAPI, d) -> None:
         # model — one model's check no longer speaks for every model behind
         # a gateway.
         asked = model or str(getattr(adapter, "model", "") or "")
-        _record_check(node_id, asked, default=None if model else True, tool_use=tool_use)
+        await asyncio.to_thread(
+            lambda: _record_check(
+                node_id, asked, default=None if model else True, tool_use=tool_use
+            )
+        )
         # The completion above proves the endpoint is REACHABLE right now —
         # record it, so availability agrees with what verify just observed.
         # (Previously a green "tools ✓" could still read unavailable until the
         # sampler's next pass — the two signals were decoupled.)
         try:
-            d.fleet.set_reachable(node_id, True)
+            await asyncio.to_thread(d.fleet.set_reachable, node_id, True)
         except Exception:  # noqa: BLE001 — telemetry sync never fails verify
             pass
 
@@ -1398,7 +1404,11 @@ def register(app: FastAPI, d) -> None:
             vision_error = plain_failure(VISION_CHECK_FAILED, exc)
             vision_error_detail = _program_words(exc)
         if vision is not None:
-            _record_check(node_id, asked, default=None if model else True, vision=vision)
+            await asyncio.to_thread(
+                lambda: _record_check(
+                    node_id, asked, default=None if model else True, vision=vision
+                )
+            )
         return {
             "node": _dump(d.fleet.get(node_id)),
             "tool_use": tool_use,
@@ -1458,8 +1468,12 @@ def register(app: FastAPI, d) -> None:
                     if hasattr(tresp, "tool_calls"):
                         out["tool_use"] = bool(tresp.tool_calls)
                         # It asked the node's DEFAULT model (none named).
-                        _record_check(node.id, asked, default=True, tool_use=out["tool_use"])
-                    d.fleet.set_reachable(node.id, True)
+                        await asyncio.to_thread(
+                            lambda: _record_check(
+                                node.id, asked, default=True, tool_use=out["tool_use"]
+                            )
+                        )
+                    await asyncio.to_thread(d.fleet.set_reachable, node.id, True)
                     # Vision probe — same red-square contract as the single verify.
                     try:
                         vresp = await asyncio.wait_for(
@@ -1486,7 +1500,11 @@ def register(app: FastAPI, d) -> None:
                         )
                         answer = (getattr(vresp, "text", "") or "").strip().lower()
                         out["vision"] = "red" in answer
-                        _record_check(node.id, asked, default=True, vision=out["vision"])
+                        await asyncio.to_thread(
+                            lambda: _record_check(
+                                node.id, asked, default=True, vision=out["vision"]
+                            )
+                        )
                     except Exception:  # noqa: BLE001 — vision unknown, tools stand
                         pass
                 except Exception as exc:  # noqa: BLE001 — this node only
