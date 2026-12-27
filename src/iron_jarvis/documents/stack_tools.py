@@ -150,8 +150,23 @@ class StackPlanTool(Tool):
             return ToolResult(ok=False, error="Say which PDF to sort.")
 
         def _gate() -> "tuple[Path, tuple[bool, str], bool, bool]":
+            from .tools import _wall_check_path
+
             p = _resolve_read_path(raw, ctx)
-            return p, fs_read_ok(p), p.is_file(), p.is_dir()
+            ok, why = fs_read_ok(p)
+            if not ok:
+                return p, (False, why), False, False
+            # C5-A5: check Client Wall BEFORE inspecting existence so client
+            # files/folders never leak via existence oracles.
+            is_d = p.is_dir()
+            w_ok, w_err = _wall_check_path(p, ctx, is_dir=is_d)
+            if not w_ok:
+                return p, (False, w_err), False, False
+            if not is_d:
+                wd_ok, wd_err = _wall_check_path(p, ctx, is_dir=True)
+                if not wd_ok:
+                    return p, (False, wd_err), False, False
+            return p, (True, ""), p.is_file(), is_d
 
         path, (allowed, reason), exists, is_dir = await asyncio.to_thread(_gate)
         if not allowed:
@@ -167,6 +182,22 @@ class StackPlanTool(Tool):
         if isinstance(raw_files, list) and raw_files:
             only = [str(_resolve_read_path(str(x), ctx)) for x in raw_files[:500]
                     if isinstance(x, str) and x.strip()]
+            from .tools import _wall_check_path
+
+            def _gate_only() -> str:
+                for item in only or ():
+                    ip = Path(item)
+                    ok_i, why_i = fs_read_ok(ip)
+                    if not ok_i:
+                        return why_i
+                    w_ok_i, w_err_i = _wall_check_path(ip, ctx, is_dir=False)
+                    if not w_ok_i:
+                        return w_err_i
+                return ""
+
+            only_err = await asyncio.to_thread(_gate_only)
+            if only_err:
+                return ToolResult(ok=False, error=only_err)
         if own_rule is not None:
             # A rule's run plans ONLY the files whose arrival started it: a
             # folder with none named plans those; a file that did not arrive
@@ -200,6 +231,12 @@ class StackPlanTool(Tool):
             pages = await asyncio.to_thread(
                 lambda: S.read_pages(path, ctx.config, home=getattr(ctx.config, "home", None), digest=sha)
             )
+            from .tools import _wall_check_text
+
+            page_text = "\n".join(str(getattr(pg, "text", "") or "") for pg in pages)
+            wt_ok, wt_err = await asyncio.to_thread(_wall_check_text, path, page_text, ctx)
+            if not wt_ok:
+                return ToolResult(ok=False, error=wt_err)
             readable = [pg for pg in pages if pg.how in (S.HOW_TEXT, S.HOW_THIS_PC, S.HOW_VISION)]
             if readable:
                 docs = await S.plan_pages_async(pages, source_name=path.name, router=router, config=ctx.config)
@@ -319,6 +356,24 @@ class StackPlanTool(Tool):
             prep = await asyncio.to_thread(
                 lambda: F.prepare(root, ctx.config, home=getattr(ctx.config, "home", None), only=rels)
             )
+            from .tools import _wall_check_path, _wall_check_text
+
+            def _wall_check_prep() -> str:
+                for entry in getattr(prep, "entries", ()) or ():
+                    ep = Path(getattr(entry, "path", root / str(getattr(entry, "rel", ""))))
+                    wp_ok, wp_err = _wall_check_path(ep, ctx, is_dir=False)
+                    if not wp_ok:
+                        return wp_err
+                    head = getattr(entry, "head", None)
+                    htext = str(getattr(head, "text", "") or "")
+                    wt_ok, wt_err = _wall_check_text(ep, htext, ctx)
+                    if not wt_ok:
+                        return wt_err
+                return ""
+
+            prep_wall_err = await asyncio.to_thread(_wall_check_prep)
+            if prep_wall_err:
+                return ToolResult(ok=False, error=prep_wall_err)
             if not prep.entries:
                 left = "; ".join(f"{s['rel']}: {s['reason']}" for s in prep.skipped[:5])
                 # Files named (a rule's arrivals): gone, or left alone.

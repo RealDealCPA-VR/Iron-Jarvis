@@ -137,6 +137,8 @@ def read_saved_screen(home: Path | str, kit_id: str, screen_name: str | None = N
     kit = get_installed_kit(home, kit_id)
     if kit is None:
         raise FileNotFoundError(f"No installed kit named '{kit_id}'.")
+    if not kit.get("enabled", True):
+        raise PermissionError(f"Plug-in '{kit_id}' is disabled.")
     kit_units = kit.get("units") or (kit.get("manifest") or {}).get("units") or []
     units = [u for u in kit_units if u.get("kind") == "screen"]
     if not units:
@@ -205,6 +207,20 @@ async def _screen_own_check_refusal(
     return f'"{tool_name}" requires approval in chat ({reason}). Not run from a sealed screen.'
 
 
+def _has_live_office_arg(value: Any, *, _depth: int = 0) -> bool:
+    """C5-A4 (P0): Detect any ``live:`` Office workbook path inside *value* so
+    sealed plug-in screens can never reach open Excel/Office documents."""
+    if _depth >= 8:
+        return False
+    if isinstance(value, str):
+        return value.strip().lower().startswith("live:")
+    if isinstance(value, dict):
+        return any(_has_live_office_arg(v, _depth=_depth + 1) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_live_office_arg(v, _depth=_depth + 1) for v in value)
+    return False
+
+
 async def handle_screen_ask(
     platform: Any,
     kit_id: str,
@@ -218,10 +234,13 @@ async def handle_screen_ask(
     Enforces:
     * Explicit non-network, read-only default allowlist (``DEFAULT_SCREEN_ASK_TOOLS``)
       when ``allowed_tools is None``.
+    * Refusal of ``live:`` live-Office paths (C5-A4) and kit P6 folder/reach
+      confinement via ``kits.reach.check_screen_reach`` (C5-A9).
     * Outside-app Client Wall (``wall.outside_and_map`` + ``wall.turn_scope``)
       and ``egress.local_only_scope(False)`` so client files/memory and
       Local-only data cannot leak to a sealed screen.
-    * Low-trust deny overrides (``core.trust.low_trust_overrides``) on every call.
+    * Low-trust deny overrides (``core.trust.low_trust_overrides`` including
+      registered custom host tools) on every call.
     * ``spend_checks_for`` via ``_screen_own_check_refusal`` and no
       ``session_allow`` / ``card_allow``.
     * ``redact_mask`` on ``output``, ``error``, and ``data``.
@@ -231,30 +250,52 @@ async def handle_screen_ask(
     from ..providers import egress
     from ..tools.base import ToolContext
     from ..workmap.clients import wall
+    from .reach import check_screen_reach
 
     if not _ID_RX.fullmatch(str(kit_id or "")):
         return {"ok": False, "error": "Invalid kit identifier."}
 
-    def _load_kit_and_wall() -> tuple[dict[str, Any] | None, Any]:
+    clean_args = args if isinstance(args, dict) else {}
+    if _has_live_office_arg(clean_args):
+        return {"ok": False, "error": "Sealed screens cannot read live Office documents."}
+
+    def _load_kit_and_wall() -> tuple[dict[str, Any] | None, Any, str | None, Path | None]:
         loaded_kit = get_installed_kit(platform.config.home, kit_id)
         if loaded_kit is None or not loaded_kit.get("enabled", False):
-            return loaded_kit, None
+            return loaded_kit, None, None, None
+        manifest_reach = (loaded_kit.get("manifest") or {}).get("reach")
+        reach_err, bound_folder = check_screen_reach(
+            platform.config.home,
+            kit_id,
+            tool_name,
+            clean_args,
+            manifest_reach=manifest_reach if isinstance(manifest_reach, dict) else None,
+        )
+        if reach_err:
+            return loaded_kit, None, reach_err, bound_folder
         outside_turn, _cmap = wall.outside_and_map(getattr(platform, "engine", None))
-        return loaded_kit, outside_turn
+        return loaded_kit, outside_turn, None, bound_folder
 
-    kit, outside_turn = await asyncio.to_thread(_load_kit_and_wall)
+    kit, outside_turn, reach_err, bound_folder = await asyncio.to_thread(_load_kit_and_wall)
     if kit is None or not kit.get("enabled", False):
         return {"ok": False, "error": f"'{kit_id}' is not enabled."}
+    if reach_err:
+        return {"ok": False, "error": reach_err}
 
     effective_allowed = (
         set(DEFAULT_SCREEN_ASK_TOOLS) if allowed_tools is None else set(allowed_tools)
     )
-    low_overrides = low_trust_overrides(None, deny_names(True))
-    clean_args = args if isinstance(args, dict) else {}
+    low_overrides = low_trust_overrides(
+        None, deny_names(True, registry=getattr(platform, "registry", None))
+    )
     ws_raw = (
-        getattr(platform.config, "workspace", None)
-        or getattr(platform.config, "project_root", None)
-        or platform.config.home
+        bound_folder
+        if bound_folder is not None
+        else (
+            getattr(platform.config, "workspace", None)
+            or getattr(platform.config, "project_root", None)
+            or platform.config.home
+        )
     )
     ctx = ToolContext(
         workspace=Path(ws_raw),

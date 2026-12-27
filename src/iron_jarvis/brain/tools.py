@@ -137,20 +137,29 @@ def _wall_load_if_active(engine: Any) -> tuple[bool, Any, Any, str]:
     if wall.on_owner_screen():
         return False, None, None, ""
     turn = wall.current()
-    if not (
+    strict = bool(
         getattr(turn, "outside", False)
         or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
         or not getattr(turn, "ok", True)
-    ):
-        return False, turn, None, ""
-    if not turn.ok:
+    )
+    if not getattr(turn, "ok", True):
         return True, turn, client_store.EMPTY_MAP, ""
     try:
         cmap = client_store.load_wall_map(engine)
         if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
             return True, turn, None, "The Client Wall could not be verified, so notes were withheld."
     except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, ""
         return True, turn, None, "The Client Wall could not be verified, so notes were withheld."
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
     return True, turn, cmap, ""
 
 

@@ -23,7 +23,7 @@ runtime (``AgentRuntime``) and the two chat lanes; the row columns live on
 
 from __future__ import annotations
 
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 TRUST_FULL = "full"
 TRUST_LOW = "low"
@@ -357,15 +357,122 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
 )
 
 
-def deny_names(tainted: bool, remote: bool = False) -> frozenset[str]:
+def is_custom_host_tool(
+    name: str,
+    tool: Any = None,
+    registry: Any = None,
+) -> bool:
+    """C5-A1 (P0): True when *name* / *tool* is a native host-executing custom
+    tool (``CommandTool`` ``custom:*`` or ``ScriptTool`` ``custom_script:*``)
+    that spawns host processes outside Docker isolation."""
+    raw_name = str(name or "")
+    if raw_name.startswith(("custom:", "custom_script:")):
+        return True
+    if registry is not None:
+        try:
+            custom_fn = getattr(registry, "custom_names", None)
+            if callable(custom_fn) and raw_name in set(custom_fn()):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        if tool is None:
+            try:
+                tool = registry.get(raw_name)
+            except Exception:  # noqa: BLE001
+                tool = None
+    if tool is not None:
+        pkey = str(getattr(tool, "permission_key", "") or "")
+        if not pkey:
+            try:
+                perm_fn = getattr(tool, "perm_key", None)
+                pkey = str(perm_fn() if callable(perm_fn) else "")
+            except Exception:  # noqa: BLE001
+                pkey = ""
+        if pkey.startswith(("custom:", "custom_script:")):
+            return True
+        cls_name = type(tool).__name__
+        if cls_name in ("CommandTool", "ScriptTool"):
+            return True
+    return False
+
+
+def custom_deny_names(registry: Any = None) -> frozenset[str]:
+    """C5-A1 (P0): All registered custom host-executing tool names
+    (``registry.custom_names()``: ``CommandTool`` ``custom:*`` and
+    ``ScriptTool`` ``custom_script:*``) plus their ``perm_key()``s.
+
+    Kept away from every low-trust run (door or taint) because they spawn host
+    processes with full host filesystem and network access outside Docker.
+    Never raises."""
+    if registry is None:
+        return frozenset()
+    out: set[str] = set()
+    try:
+        custom_fn = getattr(registry, "custom_names", None)
+        cnames = list(custom_fn()) if callable(custom_fn) else []
+    except Exception:  # noqa: BLE001
+        cnames = []
+    for cname in cnames:
+        s = str(cname or "")
+        if not s:
+            continue
+        out.add(s)
+        try:
+            tool = registry.get(s)
+        except Exception:  # noqa: BLE001
+            tool = None
+        if tool is not None:
+            try:
+                pkey = str(tool.perm_key() or "")
+                if pkey:
+                    out.add(pkey)
+            except Exception:  # noqa: BLE001
+                pass
+    # Belt-and-suspenders: catch any CommandTool/ScriptTool registered without
+    # custom=True (e.g. direct register() in tests or dynamic extensions).
+    try:
+        names_fn = getattr(registry, "names", None)
+        all_names = list(names_fn()) if callable(names_fn) else []
+    except Exception:  # noqa: BLE001
+        all_names = []
+    for tname in all_names:
+        s = str(tname or "")
+        if not s or s in out:
+            continue
+        try:
+            tool = registry.get(s)
+        except Exception:  # noqa: BLE001
+            tool = None
+        if tool is not None and is_custom_host_tool(s, tool):
+            out.add(s)
+            try:
+                pkey = str(tool.perm_key() or "")
+                if pkey:
+                    out.add(pkey)
+            except Exception:  # noqa: BLE001
+                pass
+    return frozenset(out)
+
+
+def deny_names(
+    tainted: bool,
+    remote: bool = False,
+    *,
+    registry: Any = None,
+) -> frozenset[str]:
     """The names kept away from a low run NOW: ``LOW_TRUST_DENY`` and
-    ``CODE_DENY``, plus ``TAINTED_DENY`` once the run has read flagged
-    content, plus ``REMOTE_RUN_DENY`` for a run another computer's task
-    started."""
+    ``CODE_DENY`` (plus registered custom host tools and their permission keys
+    when *registry* is supplied, C5-A1), plus ``TAINTED_DENY`` once the run has
+    read flagged content, plus ``REMOTE_RUN_DENY`` for a run another computer's
+    task started."""
     names = LOW_TRUST_DENY | CODE_DENY
     if tainted:
         names = names | TAINTED_DENY
-    return (names | REMOTE_RUN_DENY) if remote else names
+    if remote:
+        names = names | REMOTE_RUN_DENY
+    if registry is not None:
+        names = names | custom_deny_names(registry)
+    return names
 
 
 #: v1.509.0 (lead review of F1): the ONLY tools a run another computer's
@@ -456,6 +563,8 @@ def normalize_trust(value: object) -> str:
 def low_trust_overrides(
     base: Mapping[str, str] | None,
     names: Iterable[str] = LOW_TRUST_DENY | CODE_DENY,
+    *,
+    registry: Any = None,
 ) -> dict[str, str]:
     """``base`` merged with ``{name: "deny"}`` for every kept-away name.
 
@@ -463,12 +572,17 @@ def low_trust_overrides(
     base ``deny`` on any name stays ``deny``, and nothing not listed changes —
     so this can only ever NARROW what a run may do, never widen it. ``names``
     lets the caller add the registry's permission KEYS beside the tool names
-    (the engine authorises on ``perm_key()``).
+    (the engine authorises on ``perm_key()``). When *registry* is supplied,
+    registered custom host tools and their permission keys are also denied.
     """
     merged: dict[str, str] = {str(k): str(v) for k, v in dict(base or {}).items()}
     for name in names:
         if name:
             merged[str(name)] = "deny"
+    if registry is not None:
+        for name in custom_deny_names(registry):
+            if name:
+                merged[str(name)] = "deny"
     return merged
 
 
@@ -487,11 +601,13 @@ def effective_trust(session_trust: object, tainted: bool) -> str:
     return normalize_trust(session_trust)
 
 
-def low_trust_refusal(tool: str, tainted: bool) -> str:
+def low_trust_refusal(tool: str, tainted: bool, *, is_custom: bool = False) -> str:
     """The sentence a kept-away call is refused with. ``tainted`` names the
     cause the model can act on (it READ something), the other wording is for
     a run that was low from its door. A code tool (``CODE_DENY``) also says
-    why, and what still works: the shell, which a low run keeps (isolated)."""
+    why, and what still works: the shell, which a low run keeps (isolated).
+    Custom host tools (``CommandTool`` / ``ScriptTool``, C5-A1) likewise state
+    that they run outside the isolated sandbox."""
     if tainted:
         sentence = (
             f"this run is in low trust after reading flagged content — "
@@ -505,12 +621,18 @@ def low_trust_refusal(tool: str, tainted: bool) -> str:
             "The shell tool is not kept away: it runs commands in the isolated "
             "sandbox."
         )
+    elif is_custom or str(tool or "").startswith(("custom:", "custom_script:")):
+        sentence += (
+            ", because it runs a custom command or script on this computer "
+            "outside the isolated sandbox."
+        )
     return sentence
 
 
-def kept_away(armed: Iterable[str]) -> list[str]:
+def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
     """The names in ``armed`` (order kept) that low trust keeps away."""
-    return [str(t) for t in armed if str(t) in LOW_TRUST_DENY]
+    blocked = LOW_TRUST_DENY | (custom_deny_names(registry) if registry is not None else frozenset())
+    return [str(t) for t in armed if str(t) in blocked]
 
 
 def low_trust_note(count: int) -> str:

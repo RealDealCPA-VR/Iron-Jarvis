@@ -85,12 +85,6 @@ class InboundWebhooks:
         injected. The persisted ``secret_name`` is the real vault key, never the
         slug.
         """
-        self._handlers[slug] = handler
-        if secret:
-            self._secrets[slug] = secret
-        else:
-            self._secrets.pop(slug, None)
-
         # Persist the caller's real vault key. Fall back to the slug only for
         # legacy callers that supply a secret value but no key (so the old
         # in-memory path keeps a non-empty marker).
@@ -109,6 +103,15 @@ class InboundWebhooks:
                     )
                 )
             else:
+                # C5-A12 (P1): Refuse direction collision matching
+                # OutboundWebhooks.register so registering an inbound webhook
+                # never overwrites an existing outbound row and leaves stale
+                # outbound in-memory state behind.
+                if row.direction != "inbound":
+                    raise ValueError(
+                        f"A send webhook named '{slug}' already exists. "
+                        "Remove it first or choose a different name."
+                    )
                 row.direction = "inbound"
                 row.secret_name = persisted_secret_name
                 db.add(row)
@@ -121,6 +124,11 @@ class InboundWebhooks:
                 db.rollback()
                 _apply(db.exec(select(WebhookRecord).where(WebhookRecord.slug == slug)).first(), db)
                 db.commit()
+        self._handlers[slug] = handler
+        if secret:
+            self._secrets[slug] = secret
+        else:
+            self._secrets.pop(slug, None)
         return slug
 
     def slugs(self) -> list[str]:

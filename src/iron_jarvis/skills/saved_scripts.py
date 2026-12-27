@@ -29,7 +29,53 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..core import pathcase
 from .loader import SKILL_FILE, slugify
+
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def is_link_or_junction(path: Path) -> bool:
+    """C5-A15: True if *path* is a symbolic link OR a Windows NTFS directory
+    junction (``Path.is_symlink()`` returns False for NTFS junctions on Windows
+    Python 3.12+). Fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """C5-A15: True if *path* itself or any ancestor up to *stop_at* (or root)
+    is a symbolic link or Windows NTFS directory junction."""
+    cur = Path(os.path.abspath(str(path)))
+    if is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if stop_resolved is not None:
+            if cur == stop_abs:
+                return is_link_or_junction(cur)
+            try:
+                if cur.resolve() == stop_resolved:
+                    return is_link_or_junction(cur)
+            except OSError:
+                return True
+        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if is_link_or_junction(cur):
+            return True
+    return False
 
 SCRIPT_DIR = "scripts"
 SCRIPT_FILE = "main.py"
@@ -46,8 +92,16 @@ def script_path(skills_root: Any, name: str) -> Path:
 
 def has_script(skill_dir: Any) -> bool:
     try:
-        path = Path(skill_dir) / SCRIPT_DIR / SCRIPT_FILE
-        return path.is_file() and not path.is_symlink()
+        sdir = Path(skill_dir)
+        sfolder = sdir / SCRIPT_DIR
+        path = sfolder / SCRIPT_FILE
+        if (
+            is_link_or_junction(sdir)
+            or is_link_or_junction(sfolder)
+            or is_link_or_junction(path)
+        ):
+            return False
+        return path.is_file()
     except OSError:
         return False
 
@@ -128,15 +182,22 @@ def write_script(skills_root: Any, name: str, code: str) -> Path:
     problem = check_code(code)
     if problem:
         raise ValueError(problem)
-    skill_dir = Path(skills_root) / slugify(name)
-    if not (skill_dir / SKILL_FILE).is_file():
+    root = Path(skills_root)
+    skill_dir = root / slugify(name)
+    if (
+        is_link_or_junction(skill_dir)
+        or has_link_or_junction_ancestor(skill_dir, stop_at=root)
+        or not (skill_dir / SKILL_FILE).is_file()
+    ):
+        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(skill_dir, stop_at=root):
+            raise ValueError("that skill's folder is a link, so nothing was written through it")
         raise ValueError(f"there is no skill named {name!r} to save a script with")
     folder = skill_dir / SCRIPT_DIR
-    if skill_dir.is_symlink() or (folder.exists() and folder.is_symlink()):
+    if is_link_or_junction(folder) or has_link_or_junction_ancestor(folder, stop_at=root):
         raise ValueError("that skill's folder is a link, so nothing was written through it")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / SCRIPT_FILE
-    if path.is_symlink():
+    if is_link_or_junction(path) or not pathcase.within(path.resolve(), root.resolve()):
         raise ValueError("that skill's script is a link, so nothing was written through it")
     tmp = folder / f".{SCRIPT_FILE}.{os.getpid()}.tmp"
     try:
@@ -216,7 +277,13 @@ def read_script(home: Any, name: str) -> "tuple[str, str]":
             # Next leaps 19-c: a client's skill outside that client's own
             # folders answers exactly as a skill that is not there.
             return "", f"there is no skill named `{label}` in your skills"
-        if skill_dir.is_symlink() or (skill_dir / SCRIPT_DIR).is_symlink() or path.is_symlink():
+        if (
+            is_link_or_junction(skill_dir)
+            or has_link_or_junction_ancestor(skill_dir, stop_at=root)
+            or is_link_or_junction(skill_dir / SCRIPT_DIR)
+            or is_link_or_junction(path)
+            or not pathcase.within(path.resolve(), root.resolve())
+        ):
             return "", f"the skill `{label}` is a link, so its script was not run"
         if not path.is_file():
             return "", (

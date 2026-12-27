@@ -242,6 +242,8 @@ class PdfArrangeTool(Tool):
             )
 
         def _prepare() -> "tuple[list[tuple[Path, dict[str, Any]]], Path] | str":
+            from .tools import _wall_check_full_file, _wall_check_path
+
             srcs: list[tuple[Path, dict[str, Any]]] = []
             for item in raw_inputs:
                 if not isinstance(item, dict) or not str(item.get("path") or "").strip():
@@ -250,8 +252,14 @@ class PdfArrangeTool(Tool):
                 allowed, reason = fs_read_ok(str(src))
                 if not allowed:
                     return f"read denied: {reason}"
+                w_ok, w_err = _wall_check_path(src, ctx, is_dir=False)
+                if not w_ok:
+                    return w_err
                 if not src.is_file():
                     return f"not a file: {item['path']}"
+                wf_ok, wf_err = _wall_check_full_file(src, ctx)
+                if not wf_ok:
+                    return wf_err
                 srcs.append((src, item))
             try:
                 tgt = safe_path(ctx.workspace, str(args.get("output") or ""))
@@ -560,12 +568,20 @@ class PdfSplitTool(Tool):
             modes["per_page"] = True
 
         def _prepare() -> "tuple[Path, Path] | str":
+            from .tools import _wall_check_full_file, _wall_check_path
+
             s = _resolve_read_path(str(args.get("path") or ""), ctx)
             allowed, reason = fs_read_ok(str(s))
             if not allowed:
                 return f"read denied: {reason}"
+            w_ok, w_err = _wall_check_path(s, ctx, is_dir=False)
+            if not w_ok:
+                return w_err
             if not s.is_file():
                 return f"not a file: {args.get('path')}"
+            wf_ok, wf_err = _wall_check_full_file(s, ctx)
+            if not wf_ok:
+                return wf_err
             if len(modes) != 1:
                 return (
                     "pick exactly one split mode: ranges, every, or per_page "

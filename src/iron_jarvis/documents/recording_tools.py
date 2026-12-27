@@ -482,6 +482,11 @@ class TranscribeRecordingTool(Tool):
         allowed, reason = fs_read_ok(p)
         if not allowed:
             return None, reason
+        from .tools import _wall_check_path
+
+        w_ok, w_err = _wall_check_path(p, ctx, is_dir=False)
+        if not w_ok:
+            return None, w_err
         if state and not p.is_file():
             return None, f"There is no file at {p}."
         if not R.is_recording(p):

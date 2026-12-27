@@ -323,6 +323,310 @@ def _restore_custom_tools_snapshot(
                 pass
 
 
+def _kit_owned_skill_slugs(
+    kit_state: dict[str, Any] | None,
+    kit_manifest: dict[str, Any] | None = None,
+    kit_id: str = "",
+) -> list[str]:
+    """Collect skill folder slugs owned by this kit from ``side_effects`` and
+    manifest ``units``."""
+    from ..skills.loader import slugify
+
+    slugs: list[str] = []
+    seen: set[str] = set()
+    for eff in (kit_state or {}).get("side_effects") or []:
+        if not isinstance(eff, dict) or eff.get("kind") != "skill":
+            continue
+        raw = str(eff.get("slug") or "").strip()
+        if raw.lower() == "skills":
+            raw = ""
+        if not raw and eff.get("dir"):
+            cand_name = Path(str(eff["dir"])).name
+            if cand_name.lower() != "skills":
+                raw = cand_name
+        if not raw and eff.get("name"):
+            raw = slugify(str(eff["name"]))
+        if raw and raw not in seen:
+            seen.add(raw)
+            slugs.append(raw)
+    manifest = kit_manifest or {}
+    for unit in manifest.get("units") or []:
+        if not isinstance(unit, dict) or unit.get("kind") != "skill":
+            continue
+        raw = slugify(str(unit.get("name") or manifest.get("name") or kit_id))
+        if raw and raw not in seen:
+            seen.add(raw)
+            slugs.append(raw)
+    return slugs
+
+
+def _kit_owned_workflow_names(
+    kit_state: dict[str, Any] | None,
+    kit_manifest: dict[str, Any] | None = None,
+    kit_dir: Path | None = None,
+    kit_id: str = "",
+) -> list[str]:
+    """Collect SQLite ``WorkflowStore`` names owned by this kit from
+    ``side_effects`` and manifest ``units``."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for eff in (kit_state or {}).get("side_effects") or []:
+        if not isinstance(eff, dict) or eff.get("kind") != "workflow":
+            continue
+        wname = str(eff.get("name") or "").strip()
+        if wname and wname not in seen:
+            seen.add(wname)
+            names.append(wname)
+    manifest = kit_manifest or {}
+    for unit in manifest.get("units") or []:
+        if not isinstance(unit, dict) or unit.get("kind") != "workflow":
+            continue
+        rel = str(unit.get("path") or "").strip()
+        fallback = str(unit.get("name") or kit_id).strip()
+        parsed_name = ""
+        if kit_dir is not None and rel:
+            wf_file = kit_dir / Path(*rel.split("/"))
+            if wf_file.is_file():
+                try:
+                    from .door import _parse_workflow_payload
+
+                    parsed_name, _d, _s = _parse_workflow_payload(
+                        wf_file.read_bytes(), fallback, wf_file.suffix.lower()
+                    )
+                except Exception:  # noqa: BLE001
+                    parsed_name = ""
+        wname = (parsed_name or fallback).strip()
+        if wname and wname not in seen:
+            seen.add(wname)
+            names.append(wname)
+    return names
+
+
+def _safe_skill_dir_for_slug(home: Path | str, slug: str) -> Path | None:
+    from .script_tools import (
+        has_link_or_junction_ancestor,
+        is_link_or_junction,
+        is_unsafe_path_spelling,
+    )
+
+    clean = str(slug or "").strip()
+    if (
+        not clean
+        or clean in (".", "..")
+        or "/" in clean
+        or "\\" in clean
+        or ".." in clean
+        or ":" in clean
+        or is_unsafe_path_spelling(clean)
+    ):
+        return None
+    skills_root = (Path(home) / "skills").resolve()
+    cand = Path(home) / "skills" / clean
+    if is_link_or_junction(cand) or has_link_or_junction_ancestor(cand, stop_at=Path(home)):
+        return None
+    try:
+        cand_res = cand.resolve()
+    except OSError:
+        return None
+    if cand_res == skills_root or not pathcase.within(cand_res, skills_root):
+        return None
+    return cand
+
+
+def _snapshot_skills_and_workflows(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    kit_state: dict[str, Any] | None = None,
+    kit_manifest: dict[str, Any] | None = None,
+    kit_dir: Path | None = None,
+    engine: Any = None,
+    extra_skill_slugs: list[str] | tuple[str, ...] = (),
+    extra_workflow_names: list[str] | tuple[str, ...] = (),
+) -> None:
+    """C5-A10 (P1): Snapshot the kit's installed skill dirs and SQLite workflow
+    rows into ``snap_dir/.ij-snapshot-sidecar`` so ``rollback_version`` (and
+    failed-update auto-rollback) restores v1 skills and workflows cleanly."""
+    from .script_tools import is_link_or_junction
+
+    sidecar = snap_dir / _SNAP_SIDECAR_DIR
+    sidecar.mkdir(parents=True, exist_ok=True)
+
+    # 1. Skills snapshot
+    skill_slugs = list(
+        dict.fromkeys(
+            [
+                *_kit_owned_skill_slugs(kit_state, kit_manifest, kit_id),
+                *(str(s).strip() for s in extra_skill_slugs if str(s).strip()),
+            ]
+        )
+    )
+    skill_records: list[dict[str, Any]] = []
+    snap_skills_root = sidecar / "skills"
+    for slug in skill_slugs:
+        sdir = _safe_skill_dir_for_slug(home, slug)
+        if sdir is None:
+            continue
+        if sdir.is_dir() and not is_link_or_junction(sdir):
+            dst = snap_skills_root / slug
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(
+                sdir,
+                dst,
+                symlinks=False,
+                ignore=lambda src_d, names: [
+                    n for n in names if is_link_or_junction(Path(src_d) / n)
+                ],
+            )
+            skill_records.append({"slug": slug, "existed": True})
+        else:
+            skill_records.append({"slug": slug, "existed": False})
+    (sidecar / "skills_meta.json").write_text(
+        json.dumps({"skills": skill_records}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    # 2. Workflows snapshot
+    wf_names = list(
+        dict.fromkeys(
+            [
+                *_kit_owned_workflow_names(kit_state, kit_manifest, kit_dir, kit_id),
+                *(str(n).strip() for n in extra_workflow_names if str(n).strip()),
+            ]
+        )
+    )
+    wf_records: list[dict[str, Any]] = []
+    if engine is not None and wf_names:
+        try:
+            from ..workflows.store import WorkflowStore
+
+            store = WorkflowStore(engine)
+            for wname in wf_names:
+                rec = store.get(wname)
+                if rec is None:
+                    wf_records.append({"name": wname, "existed": False})
+                else:
+                    try:
+                        steps = json.loads(rec.steps_json or "[]")
+                    except ValueError:
+                        steps = []
+                    wf_records.append(
+                        {
+                            "name": rec.name,
+                            "existed": True,
+                            "description": str(rec.description or ""),
+                            "steps": steps if isinstance(steps, list) else [],
+                        }
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+    (sidecar / "workflows_meta.json").write_text(
+        json.dumps({"workflows": wf_records}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _restore_skills_and_workflows_snapshot(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    current_state: dict[str, Any] | None = None,
+    current_manifest: dict[str, Any] | None = None,
+    current_kit_dir: Path | None = None,
+    platform: Any = None,
+    engine: Any = None,
+) -> None:
+    """C5-A10 (P1): Restore snapshotted skill dirs and SQLite workflow rows
+    and reload the live skill registry."""
+    from .script_tools import is_link_or_junction
+
+    sidecar = snap_dir / _SNAP_SIDECAR_DIR
+
+    # 1. Restore skills
+    skills_meta_file = sidecar / "skills_meta.json"
+    if skills_meta_file.is_file():
+        try:
+            smeta = json.loads(skills_meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            smeta = {}
+        snap_skills_root = sidecar / "skills"
+        snap_slugs: dict[str, bool] = {}
+        for entry in (smeta.get("skills") or []) if isinstance(smeta, dict) else []:
+            if isinstance(entry, dict) and entry.get("slug"):
+                snap_slugs[str(entry["slug"])] = bool(entry.get("existed", False))
+        # Remove any skill slugs that v2 introduced and that did not exist in v1.
+        cur_slugs = set(_kit_owned_skill_slugs(current_state, current_manifest, kit_id))
+        for slug in sorted(cur_slugs | {k for k, v in snap_slugs.items() if not v}):
+            if snap_slugs.get(slug, False):
+                continue
+            target = _safe_skill_dir_for_slug(home, slug)
+            if target is not None and target.is_dir() and not is_link_or_junction(target):
+                shutil.rmtree(target, ignore_errors=True)
+        # Restore snapshotted v1 skill directories byte-for-byte.
+        for slug, existed in snap_slugs.items():
+            if not existed:
+                continue
+            src = snap_skills_root / slug
+            if not src.is_dir():
+                continue
+            target = _safe_skill_dir_for_slug(home, slug)
+            if target is None:
+                continue
+            if target.exists():
+                if is_link_or_junction(target):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        "Skill restore destination cannot be a symbolic link or junction.",
+                    )
+                shutil.rmtree(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src, target, symlinks=False)
+        if platform is not None and hasattr(getattr(platform, "skills", None), "repopulate"):
+            try:
+                platform.skills.repopulate(Path(home))
+            except Exception:  # noqa: BLE001
+                pass
+
+    # 2. Restore workflows
+    eff_engine = engine if engine is not None else getattr(platform, "engine", None)
+    wf_meta_file = sidecar / "workflows_meta.json"
+    if eff_engine is not None and wf_meta_file.is_file():
+        try:
+            wmeta = json.loads(wf_meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            wmeta = {}
+        try:
+            from ..workflows.store import WorkflowStore
+
+            store = WorkflowStore(eff_engine)
+            snap_wfs: dict[str, dict[str, Any]] = {}
+            for entry in (wmeta.get("workflows") or []) if isinstance(wmeta, dict) else []:
+                if isinstance(entry, dict) and entry.get("name"):
+                    snap_wfs[str(entry["name"])] = entry
+            cur_wfs = set(
+                _kit_owned_workflow_names(current_state, current_manifest, current_kit_dir, kit_id)
+            )
+            for wname in sorted(cur_wfs):
+                entry = snap_wfs.get(wname)
+                if entry is None or not entry.get("existed", False):
+                    store.remove(wname)
+            for wname, entry in snap_wfs.items():
+                if entry.get("existed", False):
+                    store.save(
+                        wname,
+                        list(entry.get("steps") or []),
+                        description=str(entry.get("description") or ""),
+                    )
+                else:
+                    store.remove(wname)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def apply_update(
     home: Path | str,
     kit_id: str,
@@ -330,6 +634,9 @@ def apply_update(
     *,
     files: dict[str, bytes] | None = None,
     approved: bool = False,
+    engine: Any = None,
+    extra_skill_slugs: list[str] | tuple[str, ...] = (),
+    extra_workflow_names: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Snapshot the installed version byte-for-byte, then apply an approved update."""
     if not approved:
@@ -349,6 +656,17 @@ def apply_update(
         snap_dir = snap_root / f"{prev_ver}__{stamp}"
         shutil.copytree(kit_dir, snap_dir)
         _snapshot_custom_tools(home, kit_id, snap_dir, kit_state=cur_state, kit_dir=kit_dir)
+        _snapshot_skills_and_workflows(
+            home,
+            kit_id,
+            snap_dir,
+            kit_state=cur_state,
+            kit_manifest=cur_manifest,
+            kit_dir=kit_dir,
+            engine=engine,
+            extra_skill_slugs=extra_skill_slugs,
+            extra_workflow_names=extra_workflow_names,
+        )
         # Clean old files in kit_dir before installing updated files so removed files don't linger.
         # C3-A9 (P1): Restore kit_dir from snap_dir on ANY exception so a failed
         # update never permanently destroys the installed kit.
@@ -397,8 +715,11 @@ def rollback_version(
     kit_id: str,
     *,
     snapshot_id: str | None = None,
+    platform: Any = None,
+    engine: Any = None,
 ) -> dict[str, Any]:
-    """Put back the exact previous version byte-for-byte (including custom-tools)."""
+    """Put back the exact previous version byte-for-byte (including custom-tools,
+    skills, and workflows, C5-A10)."""
     kit_dir = _safe_kit_dir(home, kit_id)
     snap_root = (_versions_root(home) / kit_id).resolve()
     if not snap_root.is_dir():
@@ -418,12 +739,28 @@ def rollback_version(
 
     with _LOCK:
         cur_state: dict[str, Any] = {}
+        cur_manifest: dict[str, Any] = {}
         if (kit_dir / STATE_FILE).is_file():
             try:
                 cur_state = json.loads((kit_dir / STATE_FILE).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 cur_state = {}
+        if (kit_dir / MANIFEST_FILE).is_file():
+            try:
+                cur_manifest = json.loads((kit_dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cur_manifest = {}
         cur_owned, cur_created_dir = _kit_owned_custom_tools(cur_state, kit_dir)
+        _restore_skills_and_workflows_snapshot(
+            home,
+            kit_id,
+            chosen,
+            current_state=cur_state,
+            current_manifest=cur_manifest,
+            current_kit_dir=kit_dir,
+            platform=platform,
+            engine=engine,
+        )
         if kit_dir.exists():
             shutil.rmtree(kit_dir)
         shutil.copytree(
@@ -695,11 +1032,54 @@ def apply_source_update(
     )
 
     cand_manifest, cand_files, tool_sources = _candidate_from_source_with_tools(home, kit_id)
-    res = apply_update(home, kit_id, cand_manifest, files=cand_files, approved=approved)
+
+    # C5-A10 (P1): Pre-compute candidate skill slugs & workflow names so the
+    # snapshot records their pre-update state (including newly added v2 names
+    # as existed=False so rollback removes them cleanly).
+    cand_skill_slugs: list[str] = []
+    cand_workflow_names: list[str] = []
+    try:
+        from ..skills.loader import slugify as _slugify
+
+        for unit in cand_manifest.get("units") or []:
+            if not isinstance(unit, dict):
+                continue
+            ukind = str(unit.get("kind") or "")
+            rel = str(unit.get("path") or "")
+            if ukind == "skill":
+                s = _slugify(str(unit.get("name") or cand_manifest.get("name") or kit_id))
+                if s and s not in cand_skill_slugs:
+                    cand_skill_slugs.append(s)
+            elif ukind == "workflow" and rel in cand_files:
+                try:
+                    from .door import _parse_workflow_payload
+
+                    wn, _wd, _ws = _parse_workflow_payload(
+                        cand_files[rel], str(unit.get("name") or kit_id), Path(rel).suffix.lower()
+                    )
+                    if wn and wn not in cand_workflow_names:
+                        cand_workflow_names.append(wn)
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    res = apply_update(
+        home,
+        kit_id,
+        cand_manifest,
+        files=cand_files,
+        approved=approved,
+        engine=getattr(platform, "engine", None),
+        extra_skill_slugs=cand_skill_slugs,
+        extra_workflow_names=cand_workflow_names,
+    )
     if res.get("needs_approval"):
         return res
     # Refresh any wired skill, workflow, or custom script tool side-effects from the updated bytes.
     expected_custom_tool_names: list[str] = []
+    new_skill_effects: list[dict[str, Any]] = []
+    new_wf_effects: list[dict[str, Any]] = []
     for unit in cand_manifest.get("units") or []:
         ukind = str(unit["kind"])
         rel = str(unit["path"])
@@ -708,12 +1088,22 @@ def apply_source_update(
                 from ..skills.loader import save_skill
 
                 raw_text = cand_files[f"{rel}/SKILL.md"].decode("utf-8", errors="replace")
-                save_skill(
+                sname = str(unit.get("name") or cand_manifest.get("name") or kit_id)
+                saved_p = save_skill(
                     home / "skills",
-                    str(unit.get("name") or cand_manifest.get("name") or kit_id),
+                    sname,
                     str(cand_manifest.get("description") or kit_id),
                     raw_text,
                     created_by="plugin",
+                )
+                saved_dir = saved_p.parent if saved_p.is_file() else saved_p
+                new_skill_effects.append(
+                    {
+                        "kind": "skill",
+                        "name": sname,
+                        "dir": str(saved_dir),
+                        "slug": saved_dir.name,
+                    }
                 )
                 if hasattr(getattr(platform, "skills", None), "repopulate"):
                     platform.skills.repopulate(home)
@@ -728,6 +1118,14 @@ def apply_source_update(
                     cand_files[rel], str(unit.get("name") or kit_id), Path(rel).suffix.lower()
                 )
                 WorkflowStore(platform.engine).save(wf_name, wf_steps, description=wf_desc)
+                new_wf_effects.append(
+                    {
+                        "kind": "workflow",
+                        "name": wf_name,
+                        "description": wf_desc,
+                        "steps": wf_steps,
+                    }
+                )
             except Exception:  # noqa: BLE001
                 pass
         elif ukind == "tool" and rel in cand_files:
@@ -738,6 +1136,30 @@ def apply_source_update(
                         expected_custom_tool_names.append(str(t_spec["name"]))
             except ValueError:
                 pass
+
+    # Persist updated skill/workflow side_effects into state.json so subsequent
+    # rollbacks and removals see the v2 slugs/names accurately.
+    state_path_sw = kit_dir / STATE_FILE
+    if (new_skill_effects or new_wf_effects) and state_path_sw.is_file():
+        try:
+            cur_st_sw = json.loads(state_path_sw.read_text(encoding="utf-8"))
+            kept_effs = [
+                e
+                for e in (cur_st_sw.get("side_effects") or [])
+                if not (
+                    isinstance(e, dict)
+                    and (
+                        (new_skill_effects and e.get("kind") == "skill")
+                        or (new_wf_effects and e.get("kind") == "workflow")
+                    )
+                )
+            ]
+            kept_effs.extend(new_skill_effects)
+            kept_effs.extend(new_wf_effects)
+            cur_st_sw["side_effects"] = kept_effs
+            _write_json_atomic(state_path_sw, cur_st_sw)
+        except (OSError, ValueError):
+            pass
 
     # C4-A7 (P1): Reconcile kit-owned custom-tools files even when tool_sources == []
     # (e.g. v2 dropped all tool units), check dest_script/dest_sidecar symlinks,
@@ -935,7 +1357,7 @@ def apply_source_update(
             snap_id = res.get("snapshot_id")
             if snap_id:
                 try:
-                    rollback_version(home, kit_id, snapshot_id=str(snap_id))
+                    rollback_version(home, kit_id, snapshot_id=str(snap_id), platform=platform)
                     reload_custom_script_tools(platform)
                 except Exception:  # noqa: BLE001
                     pass

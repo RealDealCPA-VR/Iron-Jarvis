@@ -49,21 +49,23 @@ def _wall_may_tell_chunked(
     return True
 
 
-def skill_allowed_by_wall(sk: Any, turn: Any, cmap: Any) -> bool:
+def skill_allowed_by_wall(
+    sk: Any, turn: Any, cmap: Any, *, check_invocable: bool = True
+) -> bool:
     """True iff *sk* may be listed or loaded under Client Wall ``(turn, cmap)``.
 
-    Enforces ``archived_at``, ``model_invocable``, ``client_only.may_offer``,
-    and chunked ``wall.may_tell`` across the skill's folder, slug, name,
-    description, ``when_to_use``, and full instructions (blocking client-named
-    skills even when they lack explicit ``client:`` frontmatter). Fails closed
-    when ``not turn.ok``.
+    Enforces ``archived_at``, optional ``model_invocable``,
+    ``client_only.may_offer``, and chunked ``wall.may_tell`` across the skill's
+    folder, slug, name, description, ``when_to_use``, and full instructions
+    (blocking client-named skills even when they lack explicit ``client:``
+    frontmatter). Fails closed when ``not turn.ok``.
     """
     from ..workmap.clients import wall
     from .client_only import may_offer
 
     if getattr(sk, "archived_at", None):
         return False
-    if not getattr(sk, "model_invocable", True):
+    if check_invocable and not getattr(sk, "model_invocable", True):
         return False
     if not getattr(turn, "ok", False):
         return False
@@ -85,9 +87,10 @@ def skill_allowed_by_wall(sk: Any, turn: Any, cmap: Any) -> bool:
 def _skill_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, bool]:
     """Return ``(active, turn, cmap, failed_closed)`` for skill tools.
 
-    Active whenever ``turn.outside``, ``turn.owner`` is set, ``not turn.ok``,
-    or the call originates over ``/mcp``. Fails closed if the Client Wall map
-    cannot be read. BLOCKING.
+    Active whenever ``not wall.on_owner_screen()`` and either ``turn.outside``,
+    ``turn.owner``, ``turn.spans``, ``not turn.ok``, the call originates over
+    ``/mcp``, or the Client Wall map is non-empty (C5-A6). Fails closed if the
+    Client Wall map cannot be read. BLOCKING.
     """
     from ..workmap.clients import store as client_store
     from ..workmap.clients import wall
@@ -96,22 +99,31 @@ def _skill_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, bool]:
         return False, None, None, False
     turn = wall.current()
     is_mcp = _is_mcp_session(ctx)
-    active = bool(
+    strict = bool(
         getattr(turn, "outside", False)
         or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
         or not getattr(turn, "ok", True)
         or is_mcp
     )
-    if not active:
-        return False, turn, None, False
     if not getattr(turn, "ok", False):
         return True, turn, client_store.EMPTY_MAP, True
+    engine = getattr(ctx, "engine", None)
     try:
-        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        cmap = client_store.load_wall_map(engine)
         if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, False
             return True, turn, None, True
     except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, False
         return True, turn, None, True
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, False
     return True, turn, cmap, False
 
 
@@ -261,8 +273,10 @@ class SkillLoadTool(Tool):
             # name is never confirmed to another client's chat).
             return ToolResult(ok=False, error=f"unknown skill '{name}'")
         # C4-A9 (P2): Check Client Wall BEFORE model_invocable so a hidden
-        # client-named skill with model_invocable=False never leaks existence.
-        if wall_active and not skill_allowed_by_wall(skill, turn, cmap):
+        # client-named skill with model_invocable=False never leaks existence,
+        # while a public non-client manual-only skill still gives the explicit
+        # user-invocable message below.
+        if wall_active and not skill_allowed_by_wall(skill, turn, cmap, check_invocable=False):
             return ToolResult(ok=False, error=f"unknown skill '{name}'")
         if not getattr(skill, "model_invocable", True):
             # Claude Code's rule (``disable-model-invocation: true``; Codex's
@@ -575,16 +589,28 @@ class SkillUpdateTool(Tool):
             text = text.rstrip() + "\n\n" + given["append"].strip() + "\n"
         if not text.strip():
             return "", {}, "nothing was changed: a skill needs instructions"
+        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
+
+        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root):
+            return "", {}, "nothing was changed: that skill's folder is a link"
         # The version before the change, kept beside the skill.
         history = skill_dir / ".history"
         stamp = time.strftime("%Y%m%d-%H%M%S")
         try:
+            if is_link_or_junction(history):
+                return "", {}, "nothing was changed: the history folder is a link"
             history.mkdir(exist_ok=True)
             (history / f"{stamp}-{SKILL_FILE}").write_bytes(
                 (skill_dir / SKILL_FILE).read_bytes()
             )
             old_script = skill_dir / SCRIPT_DIR / SCRIPT_FILE
-            if "script" in given and old_script.is_file() and not old_script.is_symlink():
+            if (
+                "script" in given
+                and not is_link_or_junction(skill_dir / SCRIPT_DIR)
+                and not is_link_or_junction(old_script)
+                and not has_link_or_junction_ancestor(old_script, stop_at=skill_dir)
+                and old_script.is_file()
+            ):
                 (history / f"{stamp}-{SCRIPT_FILE}").write_bytes(old_script.read_bytes())
             kept = sorted(p for p in history.iterdir() if p.is_file())
             for stale in kept[: max(0, len(kept) - SKILL_HISTORY_KEEP * 2)]:

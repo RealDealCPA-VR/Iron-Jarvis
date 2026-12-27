@@ -424,15 +424,32 @@ def refresh_pack_tools(platform: Any, name: str) -> dict[str, list[str]]:
         if getattr(old[n], "manifest_spec", lambda: None)() != new_tools[n].manifest_spec()
         or getattr(old[n], "description", "") != new_tools[n].description
     )
+    # C5-A8 (P0): Apply quarantine BEFORE registering added/changed tools so
+    # concurrent turns never invoke a new/mutated write tool before quarantine
+    # takes effect, and fail closed if the manifest cannot be read/written.
+    changed_or_added = set(added) | set(changed)
+    all_for_manifest = [
+        new_tools[n] if n in changed_or_added else (old.get(n) or new_tools[n])
+        for n in new_tools
+    ]
+    try:
+        apply_quarantine(name, all_for_manifest, platform.config.home)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("the hold-back for %r was not applied after its tools changed: %s", name, exc)
+        for n in (*added, *changed):
+            t = new_tools[n]
+            try:
+                ms = t.manifest_spec()
+                write_like = bool(ms.get("write_like", True)) if isinstance(ms, dict) else True
+            except Exception:  # noqa: BLE001 — fail closed
+                write_like = True
+            if write_like or getattr(t, "description_flagged", False):
+                t.quarantined = True
     for n in removed:
         registry.unregister(f"mcp__{name}__{n}")
     for n in (*added, *changed):
         registry.unregister(f"mcp__{name}__{n}")
         registry.register(new_tools[n], mcp=True)
-    try:
-        apply_quarantine(name, [registry.get(f"mcp__{name}__{n}") for n in new_tools], platform.config.home)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("the hold-back for %r was not applied after its tools changed: %s", name, exc)
     save_specs(platform.config.home, cfg, specs, getattr(client, "server_instructions", ""))
     if added or removed or changed:
         log.info("app %r changed its tools: +%s -%s ~%s", name, added, removed, changed)

@@ -484,16 +484,31 @@ def _standing_tools() -> frozenset[str]:
 
 
 def _custom_command(name: str, tool: Any) -> bool:
-    """A saved custom command tool (``custom:*``): the judge would see only
-    its arguments, never the command it runs."""
-    if str(name or "").startswith("custom:"):
+    """A saved custom command or external script tool (``custom:*`` /
+    ``custom_script:*``): the judge would see only its arguments, never the
+    command or script source it runs (C5-A3)."""
+    if str(name or "").startswith(("custom:", "custom_script:")):
         return True
+    if tool is not None:
+        pkey = str(getattr(tool, "permission_key", "") or "")
+        if not pkey:
+            try:
+                perm_fn = getattr(tool, "perm_key", None)
+                pkey = str(perm_fn() if callable(perm_fn) else "")
+            except Exception:  # noqa: BLE001
+                pkey = ""
+        if pkey.startswith(("custom:", "custom_script:")):
+            return True
+        if any(cls.__name__ == "ScriptTool" for cls in type(tool).__mro__):
+            return True
     try:
         from ..tools.dynamic import CommandTool
 
-        return isinstance(tool, CommandTool)
+        if isinstance(tool, CommandTool):
+            return True
     except Exception:  # noqa: BLE001
-        return False
+        pass
+    return False
 
 
 def _reaches_out(name: str, tool: Any) -> bool:

@@ -87,17 +87,30 @@ def _wall_filter_ltm_hits(
     if wall.on_owner_screen():
         return True, hits, ""
     turn = wall.current()
-    if not (getattr(turn, "outside", False) or getattr(turn, "owner", None) is not None or not getattr(turn, "ok", True)):
-        return True, hits, ""
-    if not turn.ok:
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
         cmap = client_store.EMPTY_MAP
     else:
         try:
             cmap = client_store.load_wall_map(engine)
             if not isinstance(cmap, client_store.ClientMap):
+                if engine is None and not strict:
+                    return True, hits, ""
                 return False, [], "The Client Wall could not be verified, so memory results were withheld."
         except Exception:  # noqa: BLE001 — fail closed when unreadable
+            if engine is None and not strict:
+                return True, hits, ""
             return False, [], "The Client Wall could not be verified, so memory results were withheld."
+        has_clients = bool(
+            cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+        )
+        if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+            return True, hits, ""
 
     kept: list[dict[str, Any]] = []
     for h in hits or []:

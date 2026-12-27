@@ -194,6 +194,12 @@ def test_c4_a1_handle_screen_ask_blocks_escape_network_writes_and_masks_data(tmp
         "units": [{"kind": "screen", "name": "main", "path": "screens/main.html"}],
     }
     kit_lifecycle.install_kit(home, manifest, files={"screens/main.html": b"<h1>hi</h1>"})
+    # C5-A9: Bind the sealed kit's allowed folder to tmp_path so merger_file
+    # (inside tmp_path) still tests Client Wall blocking while pub_file tests
+    # non-client reads + secret masking under P6 folder confinement.
+    from iron_jarvis.kits import reach as kit_reach
+
+    kit_reach.set_reach(home, "kit", "demo-screen", "sealed", folder=str(tmp_path), approved=True)
 
     # Seed confirmed client folder and a non-client folder containing a synthetic secret.
     client_dir = tmp_path / "Clients" / "AcmeCorp"

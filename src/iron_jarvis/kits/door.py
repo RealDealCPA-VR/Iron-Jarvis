@@ -483,11 +483,12 @@ def add_from_target(
                 )
                 if hasattr(getattr(platform, "skills", None), "repopulate"):
                     platform.skills.repopulate(home)
+                saved_dir = saved_path.parent if saved_path.is_file() else saved_path
                 side_effects.append({
                     "kind": "skill",
                     "name": uname if kind == "kit_manifest" else report["name"],
-                    "dir": str(saved_path.parent),
-                    "slug": saved_path.parent.name,
+                    "dir": str(saved_dir),
+                    "slug": saved_dir.name,
                 })
 
             elif ukind == "workflow":
@@ -871,7 +872,15 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
         try:
             if ekind == "skill":
                 sdir = Path(str(eff.get("dir") or ""))
-                if sdir.is_dir():
+                skills_root_res = (home / "skills").resolve()
+                # Guard against legacy installs where dir pointed to <home>/skills itself.
+                if sdir.exists() and sdir.resolve() == skills_root_res and eff.get("name"):
+                    from ..skills.loader import slugify as _slugify
+
+                    sdir = home / "skills" / _slugify(str(eff["name"]))
+                    snap["dir"] = str(sdir)
+                    snap["slug"] = sdir.name
+                if sdir.is_dir() and sdir.resolve() != skills_root_res:
                     dest = trash_entry / "side_effects" / f"skill_{idx}"
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(sdir), str(dest))
@@ -1042,8 +1051,10 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     # Move skill & custom_tool folders/files back only after all restore preconditions passed.
     from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
 
-    # Pre-validate custom_tool restore targets are not symlinks/junctions before
-    # mutating trash or restoring kit_dir (C4-A7).
+    # Pre-validate skill & custom_tool restore targets are not symlinks/junctions
+    # and stay inside their expected roots before mutating trash or restoring kit_dir (C4-A7 / C5-A11).
+    skills_root_res = (home / "skills").resolve()
+    custom_tools_root_res = (home / "custom-tools").resolve()
     for eff in staged_effects:
         if eff.get("kind") == "custom_tool" and isinstance(eff.get("trashed_files"), list):
             for entry in eff["trashed_files"]:
@@ -1061,6 +1072,11 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                         "symlink_refused",
                         "Custom script restore destination cannot be a symbolic link or junction.",
                     )
+                if not pathcase.within(dest_f.resolve(), custom_tools_root_res):
+                    raise KitLifecycleError(
+                        "path_traversal",
+                        "Custom script restore destination escaped custom-tools.",
+                    )
         elif eff.get("kind") == "custom_tool" and eff.get("trashed_dir") and eff.get("dir"):
             dest_ct = Path(str(eff["dir"]))
             if (
@@ -1071,6 +1087,28 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                 raise KitLifecycleError(
                     "symlink_refused",
                     "Custom script restore destination cannot be a symbolic link or junction.",
+                )
+            if not pathcase.within(dest_ct.resolve(), custom_tools_root_res):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    "Custom script restore destination escaped custom-tools.",
+                )
+        elif eff.get("kind") == "skill" and eff.get("trashed_dir") and eff.get("dir"):
+            dest_sk = Path(str(eff["dir"]))
+            if (
+                is_link_or_junction(dest_sk)
+                or is_link_or_junction(dest_sk.parent)
+                or has_link_or_junction_ancestor(dest_sk, stop_at=home)
+            ):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    "Skill restore destination cannot be a symbolic link or junction.",
+                )
+            dest_sk_res = dest_sk.resolve()
+            if dest_sk_res == skills_root_res or not pathcase.within(dest_sk_res, skills_root_res):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    "Skill restore destination escaped skills directory.",
                 )
 
     for eff in staged_effects:
