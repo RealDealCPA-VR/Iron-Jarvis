@@ -223,7 +223,7 @@ def door_address(platform: Any) -> str:
         ips = N.tailscale_addresses()
         if not ips:
             return ""
-        return f"http://{ips[0]}:{int(port)}"
+        return N.http_origin(ips[0], port)
     except Exception:  # noqa: BLE001
         log.debug("the door's address could not be read for a link", exc_info=True)
         return ""

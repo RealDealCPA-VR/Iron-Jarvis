@@ -563,9 +563,9 @@ export class BridgeSocket {
   private onReady(frame: Record<string, unknown>): void {
     this.backoffMs = BACKOFF_MIN_MS;
     this.lastError = "";
-    // P1-7: honor `active: false` when Browser access is switched off in Iron
-    // Jarvis so the side panel shows neutral "Browser access is off" instead of
-    // green "Connected".
+    // P1-7 / C2-26: honor `active: false` when Browser access is switched off
+    // in Iron Jarvis so the side panel shows neutral "Browser access is off"
+    // instead of green "Connected", and re-emit cleanly on `false -> true`.
     this.active = frame["active"] !== false;
     const access = frame["access"];
     if (typeof access === "string") {
@@ -575,6 +575,8 @@ export class BridgeSocket {
       this.access = access;
     } else if (!this.active) {
       this.access = "off";
+    } else if (this.access === "off") {
+      this.access = "";
     }
     this.setState("connected");
   }

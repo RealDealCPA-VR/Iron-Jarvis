@@ -1805,42 +1805,59 @@ async def sync_on_wake(d: Any, *, force: bool = False) -> dict[str, str]:
 
 
 def maybe_resync_later(d: Any, *, ttl_s: float = LAZY_RESYNC_TTL_S) -> bool:
-    """P1-10: lazy 60 s re-probe helper (for model menu open / wake).
+    """P1-10 / C2-49: lazy 60 s re-probe helper (for model menu open / wake).
 
     Starts one background :func:`sync_later` call when the last sync is absent
-    or older than ``ttl_s`` and no sync is already running on ``d``. Returns
-    ``True`` iff a new background sync was scheduled."""
+    or older than ``ttl_s`` and no sync is already running on ``d``. Safe to
+    call from a sync worker thread (hops onto ``d._live_rearm["loop"]``).
+    Returns ``True`` iff a new background sync was scheduled (never stamps
+    ``_peer_models_last_sync_at`` when no running loop exists)."""
     now = _sync_clock()
     if _has_inflight_sync(d):
         return False
     last = getattr(d, "_peer_models_last_sync_at", None)
     if isinstance(last, (int, float)) and (now - float(last)) < float(ttl_s):
         return False
+    if sync_later(d) is False:
+        return False
     try:
         d._peer_models_last_sync_at = now  # noqa: SLF001
     except Exception:  # noqa: BLE001
         pass
-    sync_later(d)
     return True
 
 
-def sync_later(d: Any, peer_name: "str | None" = None) -> None:
+def sync_later(d: Any, peer_name: "str | None" = None) -> bool:
     """:func:`sync` in the background (never holds up the caller). The task
-    is kept on the app's own state until it ends."""
+    is kept on the app's own state until it ends. Safe to call either on the
+    event loop or from a sync worker thread (hops onto ``d._live_rearm["loop"]``
+    via ``call_soon_threadsafe``). Returns ``True`` iff a task was scheduled."""
+    def _schedule(loop: asyncio.AbstractEventLoop) -> None:
+        tasks = getattr(d, "peer_model_syncs", None)
+        if tasks is None:
+            tasks = set()
+            try:
+                d.peer_model_syncs = tasks
+            except Exception:  # noqa: BLE001
+                pass
+        task = loop.create_task(sync(d, peer_name), name=SYNC_TASK_NAME)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
-    tasks = getattr(d, "peer_model_syncs", None)
-    if tasks is None:
-        tasks = set()
+        rearm = getattr(d, "_live_rearm", None)
+        loop = rearm.get("loop") if isinstance(rearm, dict) else None
+        if loop is None or not loop.is_running():
+            return False
         try:
-            d.peer_model_syncs = tasks
-        except Exception:  # noqa: BLE001
-            pass
-    task = loop.create_task(sync(d, peer_name), name=SYNC_TASK_NAME)
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+            loop.call_soon_threadsafe(_schedule, loop)
+        except RuntimeError:
+            return False
+        return True
+    _schedule(loop)
+    return True
 
 
 async def drain_syncs(timeout: float = 30.0) -> None:

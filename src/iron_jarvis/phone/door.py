@@ -888,14 +888,18 @@ class PhoneDoor:
         if A.is_asset(path):
             await _plain(send, 401, words)
             return
-        where = b"/pair" + (f"?why={why}".encode() if why in (D.OFF, D.IDLE) else b"")
-        if why not in (D.OFF, D.IDLE):
+        query = (scope.get("query_string") or b"").decode("latin-1")
+        target = linked_page(f"{path}?{query}") if query else ""
+        if why in (D.OFF, D.IDLE):
+            # C2-50: preserve alert deep-link destination alongside why=idle/off.
+            next_qs = f"&next={quote(target, safe='')}" if target else ""
+            where = f"/pair?why={why}{next_qs}".encode("latin-1")
+        elif target:
             # 11-c: a page named with a query (an alert's link) opened with
             # no sign-in: the pairing page says why and offers it again.
-            query = (scope.get("query_string") or b"").decode("latin-1")
-            target = linked_page(f"{path}?{query}") if query else ""
-            if target:
-                where = f"/pair?why={WHY_LINK}&next={quote(target, safe='')}".encode("latin-1")
+            where = f"/pair?why={WHY_LINK}&next={quote(target, safe='')}".encode("latin-1")
+        else:
+            where = b"/pair"
         await send({
             "type": "http.response.start", "status": 303,
             "headers": [(b"location", where),

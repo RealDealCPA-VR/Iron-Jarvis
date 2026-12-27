@@ -202,12 +202,18 @@ def test_off_is_exactly_the_spawn_it_always_was(tmp_path):
 
 @requires_node
 def test_on_with_no_private_address_still_opens_nothing(tmp_path):
+    """C2-48: booting offline with lan_access=true keeps IRONJARVIS_LAN_ACCESS=1
+    and binds 0.0.0.0 with NO static allowlist so dynamic LAN/Tailscale allowlist
+    activates once Wi-Fi/Tailscale connects (HostOriginGuardMiddleware fails
+    closed until a private/Tailscale interface is present)."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.toml").write_text("lan_access = true\n", encoding="utf-8")
     only_public = {"lo": IFACES["Loopback Pseudo-Interface 1"], "pub": IFACES["Public"]}
     out = _node({"home": str(home), "homeIfaces": only_public}, tmp_path, "on_none")
-    assert out["net"]["host"] == "127.0.0.1" and out["net"]["env"] == {}
+    assert out["net"]["host"] == "0.0.0.0"
+    assert out["net"]["env"] == {"IRONJARVIS_LAN_ACCESS": "1"}
+    assert out["net"]["lan"] == []
     assert any("no private network address" in line for line in out["logs"]), out["logs"]
 
 
