@@ -1741,7 +1741,7 @@ def register(
         register_reload(app, d)
     else:
         @app.post("/mcp/servers/{name}/reload")
-        def reload_mcp_server(name: str) -> dict[str, Any]:
+        def reload_mcp_server(name: str, detail: bool = False) -> dict[str, Any]:
             try:
                 r = _agents_mod().reload_mcp_pack(d, name)
             except KeyError:
@@ -1750,11 +1750,12 @@ def register(
                 "ok": r["ok"],
                 "tools_loaded": r["tools_loaded"],
                 "last_error": r["last_error"],
-                "reason": str(r.get("reason") or ""),
-                "fix": str(r.get("fix") or ""),
             }
-            if "sign_in" in r:
-                payload["sign_in"] = r["sign_in"]
+            if detail:
+                payload["reason"] = str(r.get("reason") or "")
+                payload["fix"] = str(r.get("fix") or "")
+                if "sign_in" in r:
+                    payload["sign_in"] = r["sign_in"]
             return payload
 
     @app.post("/mcp/servers/{name}/tools/{tool}/trust")

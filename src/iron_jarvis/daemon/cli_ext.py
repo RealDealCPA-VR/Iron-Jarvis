@@ -325,6 +325,7 @@ def mcp_reload(
         token,
         "POST",
         f"/mcp/servers/{quote(name, safe='')}/reload",
+        params={"detail": "1"},
         timeout=60.0,
         as_json=as_json,
     )
@@ -344,9 +345,12 @@ def mcp_reload(
         company = str(sign_in.get("company") or name)
         err_console.print(f"Sign-in needed: sign in with {company} to finish connecting '{name}'.")
     reason = str(data.get("reason") or "").strip()
+    fix = str(data.get("fix") or "").strip()
     last_error = str(data.get("last_error") or "").strip()
     if reason:
         err_console.print(f"Reason: {reason}")
+    if fix:
+        err_console.print(f"Fix: {fix}")
     if last_error and last_error != reason:
         err_console.print(f"Error: {last_error}")
     raise typer.Exit(code=1)

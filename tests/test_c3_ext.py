@@ -1588,7 +1588,13 @@ def test_c3_a15_mcp_reload_routes_forward_reason_fix_and_sign_in(tmp_path, monke
     monkeypatch.setattr(mcp_tools_mod, "reload_pack", lambda *a, **kw: dict(canned))
 
     # 1) Route registered via daemon/routes/agents.py (_register_reload_mcp_route).
-    r1 = client.post("/mcp/servers/notion/reload", headers=_auth_headers())
+    # Default (no detail param) preserves the v1.229.0 3-key shape byte-for-byte.
+    r_compat = client.post("/mcp/servers/notion/reload", headers=_auth_headers())
+    assert r_compat.status_code == 200, r_compat.text
+    assert r_compat.json() == {"ok": False, "tools_loaded": 0, "last_error": "HTTP 401 Unauthorized"}
+
+    # With ?detail=1, reason, fix, and (when present) sign_in are forwarded.
+    r1 = client.post("/mcp/servers/notion/reload?detail=1", headers=_auth_headers())
     assert r1.status_code == 200, r1.text
     b1 = r1.json()
     assert b1["ok"] is False
@@ -1596,10 +1602,10 @@ def test_c3_a15_mcp_reload_routes_forward_reason_fix_and_sign_in(tmp_path, monke
     assert b1["fix"] == canned["fix"]
     assert b1["sign_in"] == {"needed": True, "company": "Notion"}
 
-    # When sign_in is absent, it is omitted cleanly while reason/fix stay present.
+    # When sign_in is absent, it is omitted cleanly while reason/fix stay present under ?detail=1.
     no_si = {k: v for k, v in canned.items() if k != "sign_in"}
     monkeypatch.setattr(mcp_tools_mod, "reload_pack", lambda *a, **kw: dict(no_si))
-    r1b = client.post("/mcp/servers/notion/reload", headers=_auth_headers())
+    r1b = client.post("/mcp/servers/notion/reload?detail=1", headers=_auth_headers())
     assert r1b.status_code == 200
     assert "sign_in" not in r1b.json()
     assert r1b.json()["reason"] == canned["reason"]
@@ -1614,7 +1620,10 @@ def test_c3_a15_mcp_reload_routes_forward_reason_fix_and_sign_in(tmp_path, monke
     )
     agents_mcp.register(sub_app, app.state.d, register_reload=None)
     sub_client = TestClient(sub_app)
-    r2 = sub_client.post("/mcp/servers/notion/reload")
+    r2_compat = sub_client.post("/mcp/servers/notion/reload")
+    assert r2_compat.status_code == 200, r2_compat.text
+    assert r2_compat.json() == {"ok": False, "tools_loaded": 0, "last_error": "HTTP 401 Unauthorized"}
+    r2 = sub_client.post("/mcp/servers/notion/reload?detail=1")
     assert r2.status_code == 200, r2.text
     b2 = r2.json()
     assert b2["reason"] == canned["reason"]

@@ -10,8 +10,9 @@ Track 3A (`feat/c3-ext`), Track 3B (`feat/c3-models`), Track 3C
    (`!res?.ok || secretMissing`).
 2. C3-A15 (`daemon/routes/agents.py` & `daemon/routes/agents_mcp.py` <->
    `daemon/cli_ext.py` & `dashboard/components/plugins/PluginsList.tsx`):
-   `POST /mcp/servers/{name}/reload` forwards `reason`, `fix`, and `sign_in`
-   cleanly across both route registrations, consumed by `cli_ext.mcp_reload`
+   `POST /mcp/servers/{name}/reload` preserves the v1.229.0 3-key shape by
+   default and forwards `reason`, `fix`, and `sign_in` cleanly with `?detail=1`
+   across both route registrations, consumed end-to-end by `cli_ext.mcp_reload`
    and `PluginsList.tsx`.
 3. C3-B10 (`daemon/app.py` <-> `daemon/routes/comm.py` <-> `comm/channels.py`):
    Slack channel schema marks `webhook_url` as `secret: True`, `POST /comm/channels`
@@ -172,7 +173,17 @@ def test_c3_a15_wire_mcp_reload_forwards_reason_fix_and_sign_in_to_cli_and_plugi
 
     try:
         # Path A: Live app route (registered through agents_mcp -> agents._register_reload_mcp_route).
-        resp_oauth = client.post("/mcp/servers/acme-oauth/reload", json={}, headers=_auth_headers())
+        # Default (no detail param) keeps the v1.229.0 3-key shape byte-for-byte.
+        resp_compat = client.post("/mcp/servers/acme-oauth/reload", json={}, headers=_auth_headers())
+        assert resp_compat.status_code == 200
+        assert resp_compat.json() == {
+            "ok": False,
+            "tools_loaded": 0,
+            "last_error": "HTTP 401 Unauthorized",
+        }
+
+        # Opt-in ?detail=1 forwards reason, fix, and sign_in.
+        resp_oauth = client.post("/mcp/servers/acme-oauth/reload?detail=1", json={}, headers=_auth_headers())
         assert resp_oauth.status_code == 200
         body_oauth = resp_oauth.json()
         assert body_oauth == {
@@ -184,8 +195,8 @@ def test_c3_a15_wire_mcp_reload_forwards_reason_fix_and_sign_in_to_cli_and_plugi
             "sign_in": sign_in_payload,
         }
 
-        # When reload_pack omits sign_in, the route omits sign_in while preserving reason and fix.
-        resp_plain = client.post("/mcp/servers/plain-fail/reload", json={}, headers=_auth_headers())
+        # When reload_pack omits sign_in, ?detail=1 omits sign_in while preserving reason and fix.
+        resp_plain = client.post("/mcp/servers/plain-fail/reload?detail=1", json={}, headers=_auth_headers())
         assert resp_plain.status_code == 200
         body_plain = resp_plain.json()
         assert body_plain == {
@@ -198,13 +209,16 @@ def test_c3_a15_wire_mcp_reload_forwards_reason_fix_and_sign_in_to_cli_and_plugi
         assert "sign_in" not in body_plain
 
         # Path B: Verify the fallback route registration inside daemon/routes/agents_mcp.py
-        # (register_reload=None) forwards the exact same keys as daemon/routes/agents.py.
+        # (register_reload=None) matches daemon/routes/agents.py for both default and ?detail=1.
         from iron_jarvis.daemon.routes import agents_mcp as agents_mcp_routes
 
         standalone_fallback = FastAPI()
         agents_mcp_routes.register(standalone_fallback, d, register_reload=None)
         fallback_client = TestClient(standalone_fallback)
-        fb_resp = fallback_client.post("/mcp/servers/acme-oauth/reload", json={})
+        fb_compat = fallback_client.post("/mcp/servers/acme-oauth/reload", json={})
+        assert fb_compat.status_code == 200
+        assert fb_compat.json() == resp_compat.json()
+        fb_resp = fallback_client.post("/mcp/servers/acme-oauth/reload?detail=1", json={})
         assert fb_resp.status_code == 200
         assert fb_resp.json() == body_oauth
 
@@ -212,36 +226,48 @@ def test_c3_a15_wire_mcp_reload_forwards_reason_fix_and_sign_in_to_cli_and_plugi
         standalone_agents = FastAPI()
         agents_routes._register_reload_mcp_route(standalone_agents, d)
         agents_client = TestClient(standalone_agents)
-        ag_resp = agents_client.post("/mcp/servers/acme-oauth/reload", json={})
+        ag_compat = agents_client.post("/mcp/servers/acme-oauth/reload", json={})
+        assert ag_compat.status_code == 200
+        assert ag_compat.json() == resp_compat.json()
+        ag_resp = agents_client.post("/mcp/servers/acme-oauth/reload?detail=1", json={})
         assert ag_resp.status_code == 200
         assert ag_resp.json() == body_oauth
 
-        # Path D: Drive cli_ext.mcp_reload against the live FastAPI route via TestClient.
-        def _bridge_request(
-            _url: str,
-            _token: str | None,
+        # Path D: Drive cli_ext.mcp_reload -> cli_ext._request -> DaemonClient._call
+        # against the live FastAPI route via TestClient, verifying real query-string
+        # serialization (?detail=1) through the actual FastAPI route parser.
+        from iron_jarvis.daemon.client import DaemonClient
+
+        seen_paths: list[str] = []
+
+        def _bridge_call(
+            _self: DaemonClient,
             method: str,
             path: str,
             **_kwargs: Any,
         ) -> dict[str, Any]:
+            seen_paths.append(path)
             r = client.request(method, path, headers=_auth_headers())
             assert r.status_code == 200, r.text
             return r.json()
 
-        monkeypatch.setattr(cli_ext, "_request", _bridge_request)
+        monkeypatch.setattr(DaemonClient, "_call", _bridge_call)
         runner = CliRunner()
 
-        # Human output surfaces sign_in company, reason, and error cleanly with exit code 1.
+        # Human output surfaces sign_in company, reason, fix, and error cleanly with exit code 1.
         cli_human = runner.invoke(cli_ext.mcp_app, ["reload", "acme-oauth"])
         assert cli_human.exit_code == 1
+        assert seen_paths[-1] == "/mcp/servers/acme-oauth/reload?detail=1"
         out_text = cli_human.output
         assert "Sign-in needed: sign in with Acme Cloud" in out_text
         assert "Reason: Acme Cloud needs you to sign in again." in out_text
+        assert "Fix: Open Tools and press Sign in with Acme Cloud." in out_text
         assert "Error: HTTP 401 Unauthorized" in out_text
 
         # JSON output forwards reason, fix, and sign_in verbatim.
         cli_json = runner.invoke(cli_ext.mcp_app, ["reload", "acme-oauth", "--json"])
         assert cli_json.exit_code == 1
+        assert seen_paths[-1] == "/mcp/servers/acme-oauth/reload?detail=1"
         parsed_json = json.loads(cli_json.output)
         assert parsed_json == body_oauth
 

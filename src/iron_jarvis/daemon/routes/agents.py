@@ -227,7 +227,7 @@ def _register_reload_mcp_route(app: FastAPI, d) -> None:
     """Register ``POST /mcp/servers/{name}/reload`` via ``mcp.tools.reload_pack`` (pinned in ``routes/agents.py``)."""
 
     @app.post("/mcp/servers/{name}/reload")
-    def reload_mcp_server(name: str) -> dict[str, Any]:
+    def reload_mcp_server(name: str, detail: bool = False) -> dict[str, Any]:
         from ...mcp.tools import reload_pack
 
         try:
@@ -240,11 +240,12 @@ def _register_reload_mcp_route(app: FastAPI, d) -> None:
             "ok": r["ok"],
             "tools_loaded": r["tools_loaded"],
             "last_error": r["last_error"],
-            "reason": str(r.get("reason") or ""),
-            "fix": str(r.get("fix") or ""),
         }
-        if "sign_in" in r:
-            payload["sign_in"] = r["sign_in"]
+        if detail:
+            payload["reason"] = str(r.get("reason") or "")
+            payload["fix"] = str(r.get("fix") or "")
+            if "sign_in" in r:
+                payload["sign_in"] = r["sign_in"]
         return payload
 
 

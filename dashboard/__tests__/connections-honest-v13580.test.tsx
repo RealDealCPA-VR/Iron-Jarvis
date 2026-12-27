@@ -423,7 +423,7 @@ describe("(6) model servers on this PC", () => {
   it("the Connections page mounts the rows in the Accounts card, under Local Ollama", () => {
     const page = src("components/settings/pages/ConnectionsPage.tsx");
     const ollama = page.indexOf("{CLI_PROVIDERS.map((info) => (");
-    const rows = page.indexOf("<LocalServerRows />");
+    const rows = page.search(/<LocalServerRows\b/);
     expect(ollama).toBeGreaterThan(0);
     expect(rows).toBeGreaterThan(ollama);
   });
