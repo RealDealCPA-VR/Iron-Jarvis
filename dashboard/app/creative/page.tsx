@@ -64,7 +64,7 @@ import {
   Skeleton,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
-import { hasOpenModal, Modal } from "@/components/Modal";
+import { Modal, hasOpenModal } from "@/components/Modal";
 import { PageQuestionDialog, usePageQuestion, type PageQuestionLabels } from "@/components/PageQuestion";
 import { PageShell, Reveal } from "@/components/motion";
 import { VoiceInput, appendDictation } from "@/components/VoiceInput";

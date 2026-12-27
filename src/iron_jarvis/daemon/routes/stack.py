@@ -163,10 +163,13 @@ def register(app: FastAPI, d) -> None:
             engine=d.platform.engine,
             thread_id=str(plan.get("thread_id") or body.thread_id or ""),
         )
-        result = await d.platform.registry.invoke(
-            "files_move", {"plan_id": plan_id, "moves": moves}, ctx, d.platform.permissions, None,
-            session_allow={"files_move"}, allowed_names={"files_move"},
-        )
+        from ...workmap.clients import wall as _wall
+
+        with _wall.owner_screen():
+            result = await d.platform.registry.invoke(
+                "files_move", {"plan_id": plan_id, "moves": moves}, ctx, d.platform.permissions, None,
+                session_allow={"files_move"}, allowed_names={"files_move"},
+            )
         if not result.ok:
             raise HTTPException(status_code=409, detail=result.error or "The files were not moved.")
         action_id = await asyncio.to_thread(_apply_action, d.platform.engine, plan_id)

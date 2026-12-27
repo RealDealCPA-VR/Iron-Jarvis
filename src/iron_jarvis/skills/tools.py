@@ -457,6 +457,18 @@ class SkillCreateTool(Tool):
         from .loader import SKILL_FILE, save_skill, slugify
         from .saved_scripts import check_code, with_run_note, write_script
 
+        skills_root = self._config.home / "skills"
+        name = str(args.get("name", ""))
+        # Next leaps 19-c + C7-A9: check hidden client/Local-only skill name
+        # collision BEFORE turn-wall error wording so another client's (or
+        # Local-only) skill always answers uniformly as CREATE_NAME_TAKEN
+        # (including on ok=False / outside / waiting turns — zero existence oracle).
+        if name.strip() and (skills_root / slugify(name) / SKILL_FILE).exists():
+            if hidden_dir(skills_root / slugify(name)) or _skill_dir_hidden_local_only(
+                skills_root / slugify(name)
+            ):
+                return ToolResult(ok=False, error=CREATE_NAME_TAKEN)
+
         # C7-A9 (P1): Inspect Client Wall & Local-only state BEFORE writing.
         client_owner_id: str | None = None
         if not _wall.on_owner_screen():
@@ -502,21 +514,12 @@ class SkillCreateTool(Tool):
         except Exception:  # noqa: BLE001 — fail closed
             is_local_only = True
 
-        skills_root = self._config.home / "skills"
-        name = str(args.get("name", ""))
         # NEVER A SILENT REPLACE (v1.501.0, north-star 1.10): a skill of the
         # same name (the same folder) is the user's work; ``save_skill`` would
         # overwrite it in place with no earlier version kept. Refused before
         # anything is written, pointing to ``skill_update``, which keeps the
         # version before the change in ``.history``.
         if name.strip() and (skills_root / slugify(name) / SKILL_FILE).exists():
-            if hidden_dir(skills_root / slugify(name)) or _skill_dir_hidden_local_only(
-                skills_root / slugify(name)
-            ):
-                # Next leaps 19-c + C7-A9: another client's (or Local-only)
-                # skill holds this name. Never written over, and never
-                # confirmed as a skill to this chat.
-                return ToolResult(ok=False, error=CREATE_NAME_TAKEN)
             return ToolResult(
                 ok=False,
                 error=(
@@ -655,6 +658,33 @@ class SkillUpdateTool(Tool):
         from ..providers import egress as _egress
         from ..workmap.clients import CLIENT_ID_RE, wall as _wall
         from .client_only import hidden_dir
+        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
+
+        if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
+            # Next leaps 19-c + C7-A9: a client's skill outside that client's
+            # own folders (or a Local-only skill in a cloud chat) answers
+            # exactly as a skill that is not there (checked BEFORE turn-wall
+            # error wording so ok=False / outside / waiting turns never leak an
+            # existence oracle).
+            return "", {}, f"there is no skill named `{name}` in your skills"
+
+        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(
+            skill_dir, stop_at=skills_root
+        ):
+            return "", {}, f"the skill `{name}` is a link, so it was not changed"
+        if not (skill_dir / SKILL_FILE).is_file():
+            known = None
+            try:
+                known = self._registry.get(name)
+            except Exception:  # noqa: BLE001
+                known = None
+            if known is not None:
+                return "", {}, (
+                    f"`{name}` is not one of your own skills (it is built in, or "
+                    "belongs to another program), so it was not changed. Make a "
+                    "skill of your own with skill_create instead"
+                )
+            return "", {}, f"there is no skill named `{name}` in your skills"
 
         client_owner_id: str | None = None
         if not _wall.on_owner_screen():
@@ -678,31 +708,6 @@ class SkillUpdateTool(Tool):
                         "nothing was changed: this folder belongs to an unconfirmed client, "
                         "so skills cannot be changed until the client is confirmed."
                     )
-
-        if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
-            # Next leaps 19-c + C7-A9: a client's skill outside that client's
-            # own folders (or a Local-only skill in a cloud chat) answers
-            # exactly as a skill that is not there.
-            return "", {}, f"there is no skill named `{name}` in your skills"
-        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
-
-        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(
-            skill_dir, stop_at=skills_root
-        ):
-            return "", {}, f"the skill `{name}` is a link, so it was not changed"
-        if not (skill_dir / SKILL_FILE).is_file():
-            known = None
-            try:
-                known = self._registry.get(name)
-            except Exception:  # noqa: BLE001
-                known = None
-            if known is not None:
-                return "", {}, (
-                    f"`{name}` is not one of your own skills (it is built in, or "
-                    "belongs to another program), so it was not changed. Make a "
-                    "skill of your own with skill_create instead"
-                )
-            return "", {}, f"there is no skill named `{name}` in your skills"
         given = {
             key: _redact_skill_text(str(args.get(key)))
             for key in ("description", "instructions", "append", "script")

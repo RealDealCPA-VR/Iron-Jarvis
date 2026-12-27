@@ -973,7 +973,7 @@ def _run_record(platform: Any, sessions: list[Any], names: _Names) -> _Paths:
     with session_scope(getattr(platform, "engine", None)) as db:
         while True:
             page = list(db.exec(
-                select(T.session_id, T.agent_run_id, T.args_json, T.output, T.created_at)
+                select(T.session_id, T.agent_run_id, T.args_json, T.output, T.created_at, T.ok)
                 .where(T.session_id.in_(list(where)))  # type: ignore[attr-defined]
                 .order_by(T.created_at, T.id)  # type: ignore[arg-type]
                 .offset(read)
@@ -981,7 +981,17 @@ def _run_record(platform: Any, sessions: list[Any], names: _Names) -> _Paths:
             ))
             if read + len(page) > LEDGER_ROWS:
                 raise _TooMuch
-            for sid, run_id, args_json, output, at in page:
+            for sid, run_id, args_json, output, at, ok in page:
+                # C7-A4 + 44-a defense-in-depth: if a built-in reader or tool
+                # refused a file because it touched client work (or failed closed
+                # on Client Wall verification), hold the run's result back from
+                # the outside app too instead of returning a model fallback reply.
+                if ok is False:
+                    low_out = str(output or "").lower()
+                    if "belongs to a client" in low_out or "references client work" in low_out:
+                        raise _Owned
+                    if "client wall" in low_out:
+                        raise _Unresolved
                 base = where.get(str(sid), "")
                 try:
                     args = json.loads(args_json or "{}")

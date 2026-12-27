@@ -242,7 +242,11 @@ def test_models_on_one_provider_are_judged_separately(tmp_path):
 def test_connected_local_model_with_no_runs_gets_a_zero_sample_row(
     tmp_path, monkeypatch
 ):
-    client, _ = _client(tmp_path)
+    client, platform = _client(tmp_path)
+    platform.config.custom_base_url = "http://127.0.0.1:8000/v1"
+    platform.providers.configure_local(
+        custom_base_url="http://127.0.0.1:8000/v1", custom_model="qwen3-32b"
+    )
     monkeypatch.setattr(
         "iron_jarvis.providers.routing.connected_real_models",
         lambda m, c: [
@@ -256,6 +260,13 @@ def test_connected_local_model_with_no_runs_gets_a_zero_sample_row(
     assert row["samples"] == 0
     assert row["clears"] is False
     assert all(r["provider"] != "openai" for r in rows)
+
+    # C7-B7: a custom endpoint pointed at a public cloud URL is excluded from local quality rows.
+    platform.config.custom_base_url = "https://openrouter.ai/api/v1"
+    platform.providers.configure_local(
+        custom_base_url="https://openrouter.ai/api/v1", custom_model="qwen3-32b"
+    )
+    assert all(r["provider"] != "custom" for r in _rows(client))
 
 
 def test_routable_fleet_node_gets_zero_sample_row_without_any_runs(tmp_path):

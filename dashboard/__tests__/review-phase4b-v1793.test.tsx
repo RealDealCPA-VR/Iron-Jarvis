@@ -628,13 +628,13 @@ describe("Phase 4B Track 3 — Unified Goals on /autonomy", () => {
 
     render(<AutonomyPage />);
     const unified = await screen.findByTestId("autonomy-unified-goals");
-    expect(within(unified).getByTestId("goal-card-g1")).toBeTruthy();
-    expect(within(unified).getByTestId("simple-goal-s1")).toBeTruthy();
+    expect(await within(unified).findByTestId("goal-card-g1")).toBeTruthy();
+    expect(await within(unified).findByTestId("simple-goal-s1")).toBeTruthy();
     expect(unified.textContent).not.toContain("Goals made in Chat are different");
 
     // Links to /improvements (with badge count) and Settings › Standing grants.
     expect(screen.getByTestId("autonomy-improvements-link").getAttribute("href")).toBe("/improvements");
-    expect(screen.getByTestId("autonomy-improvements-count").textContent).toBe("2");
+    expect((await screen.findByTestId("autonomy-improvements-count")).textContent).toBe("2");
     expect(screen.getByTestId("autonomy-grants-settings-link").getAttribute("href")).toBe(
       "/settings?section=permissions-grants",
     );

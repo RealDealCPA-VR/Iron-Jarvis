@@ -175,8 +175,60 @@ def _moves_wall_path_ok(path: Path, turn: Any, cmap: Any) -> bool:
     return True
 
 
+def _plan_client_place_ok(
+    src: Path,
+    dst: Path,
+    ws: Path,
+    plan: "dict[str, Any] | None",
+    turn: Any,
+    ctx: ToolContext,
+) -> bool:
+    """H-33 + C7-A12: Allow an on-plan sorting move (``stack_plan``) to file a
+    non-client incoming file INTO a confirmed client's folder when the file's
+    OWN name/words uniquely name that client (``sort_memory.Clients.may_place``).
+
+    Never relaxes moves OUT OF a client folder (caller already checked ``src``),
+    never applies inside a client-scoped or outside-app turn, never applies when
+    ``turn.ok`` is False, and never applies to ad-hoc ``files_move`` calls
+    without a verified sorting plan. BLOCKING."""
+    if not isinstance(plan, dict):
+        return False
+    if not getattr(turn, "ok", True) or getattr(turn, "outside", False):
+        return False
+    if getattr(turn, "owner", None) is not None:
+        return False
+    root = Path(str(plan.get("root") or ws))
+    want_src = os.path.normcase(os.path.normpath(str(src)))
+    want_dst = os.path.normcase(os.path.normpath(str(dst)))
+    on_plan = False
+    for r in plan.get("rows") or []:
+        if not isinstance(r, dict) or r.get("trash") or not r.get("from") or not r.get("to"):
+            continue
+        r_src = os.path.normcase(os.path.normpath(str(root / str(r["from"]))))
+        r_dst = os.path.normcase(os.path.normpath(str(root / str(r["to"]))))
+        if r_src == want_src and r_dst == want_dst:
+            on_plan = True
+            break
+    if not on_plan:
+        return False
+    if os.path.islink(src) or not src.is_file():
+        return False
+    try:
+        from . import folder_sort as _fs
+        from . import sort_memory as _sm
+
+        clients = _sm.Clients(getattr(ctx, "engine", None))
+        if not clients.ok:
+            return False
+        head = _fs.read_head(src, getattr(ctx, "config", None), [0])
+        text = " ".join(x for x in (src.name, getattr(head, "text", "") or "") if x)
+        return clients.may_place(dst.parent, root, text)
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
 def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_state: bool = True,
-               check_copies: bool = True) -> MovePlan:
+               check_copies: bool = True, plan_data: "dict[str, Any] | None" = None) -> MovePlan:
     """Every move resolved and checked BEFORE any is made. Raises
     :class:`MoveRefused` in words. ``check_state`` False tests only WHERE the
     paths point (a rehearsal after a held change). ``check_copies`` False
@@ -256,7 +308,9 @@ def plan_moves(args: dict[str, Any], ctx: ToolContext, stamp: str, *, check_stat
                     raise MoveRefused(
                         f"{_shown(twin, ws)} belongs to a client and cannot be used here. Nothing was moved."
                     )
-            elif not _moves_wall_path_ok(dst, wall_turn, wall_cmap):
+            elif not _moves_wall_path_ok(dst, wall_turn, wall_cmap) and not _plan_client_place_ok(
+                src, dst, ws, plan_data, wall_turn, ctx
+            ):
                 raise MoveRefused(
                     f"{_shown(dst, ws)} belongs to a client and cannot be moved into here. Nothing was moved."
                 )
@@ -776,7 +830,6 @@ class FilesMoveTool(Tool):
 
     def rehearsal_preflight(self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False) -> str:
         try:
-            moves = plan_moves(args, ctx, "rehearsal", check_state=not after_held)
             plan_id = str(args.get("plan_id") or "").strip()
             # Idea 31-c: a rule's rehearsal says what its live run would
             # refuse (no plan, a plan it did not make, a move its plan does
@@ -784,11 +837,14 @@ class FilesMoveTool(Tool):
             own_rule = rule_of_run(ctx)
             if own_rule is not None and not plan_id:
                 raise MoveRefused(RULE_NEEDS_PLAN)
+            plan = None
             if plan_id and (own_rule is not None or not after_held):
                 plan = self._plan_problem(plan_id, ctx, check_turn=False)
                 if own_rule is not None:
                     own_plan_problem(plan, own_rule)
-                    off_plan(plan, moves, own_rule)
+            moves = plan_moves(args, ctx, "rehearsal", check_state=not after_held, plan_data=plan)
+            if own_rule is not None and plan is not None:
+                off_plan(plan, moves, own_rule)
         except MoveRefused as exc:
             return str(exc)
         except Exception:  # noqa: BLE001 — a check that cannot run says nothing
@@ -821,8 +877,15 @@ class FilesMoveTool(Tool):
         stamp = new_stamp()
 
         def _capture() -> "dict[str, Any] | None":
+            plan_id_c = str(args.get("plan_id") or "").strip()
+            plan_c = None
+            if plan_id_c:
+                try:
+                    plan_c = self._plan_problem(plan_id_c, ctx, check_turn=False)
+                except MoveRefused:
+                    plan_c = None
             try:
-                plan = plan_moves(args, ctx, stamp, check_copies=False)
+                plan = plan_moves(args, ctx, stamp, check_copies=False, plan_data=plan_c)
             except MoveRefused:
                 # H-19: refused HERE (outside the lock) is not refused where
                 # it counts: the folder may change before :meth:`execute`
@@ -836,7 +899,7 @@ class FilesMoveTool(Tool):
                 # the lock, with exactly the moves it makes, or empties it,
                 # and it is dropped, when it moves nothing.
                 try:
-                    plan = plan_moves(args, ctx, stamp, check_state=False)
+                    plan = plan_moves(args, ctx, stamp, check_state=False, plan_data=plan_c)
                 except MoveRefused:
                     plan = MovePlan()
             return envelope(plan, Path(ctx.workspace), plan_id=str(args.get("plan_id") or ""), stamp=stamp)
@@ -875,7 +938,7 @@ class FilesMoveTool(Tool):
                     plan = self._plan_problem(plan_id, ctx, check_turn=own_rule is None) if plan_id else None
                     if own_rule is not None and plan is not None:
                         own_plan_problem(plan, own_rule)
-                    moves = plan_moves(args, ctx, stamp)
+                    moves = plan_moves(args, ctx, stamp, plan_data=plan)
                     if own_rule is not None and plan is not None:
                         off_plan(plan, moves, own_rule)
                 except MoveRefused as exc:
