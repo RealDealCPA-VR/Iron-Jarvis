@@ -81,7 +81,6 @@ from lxml import etree
 from starlette.websockets import WebSocketDisconnect
 
 import iron_jarvis.daemon.routes.system as system_routes
-import iron_jarvis.settings.writer as writer_mod
 from iron_jarvis.agents.orchestrator import Orchestrator
 from iron_jarvis.comm.channels import DesktopChannel, TelegramChannel
 from iron_jarvis.comm.notifier import Notifier
@@ -136,7 +135,6 @@ from iron_jarvis.workflows.models import WorkflowRunRecord
 from iron_jarvis.workmap import keys as wm_keys
 from iron_jarvis.workmap.clients import (
     ClientRoot,
-    TurnWall,
     names as client_names,
     store as client_store,
     wall as wm_wall,
@@ -845,6 +843,33 @@ async def test_c7_wire_client_wall_trust_tools_redaction_and_openai_stream(
             )
             assert res_ds_ok.ok is True and "321" in (res_ds_ok.output or "")
 
+        # Deep provisional client subtree (WorkPlain/2026/Clients/AcmeProv) refused by DataSandboxTool.
+        work_plain = tmp_path / "WorkPlain"
+        acme_prov = work_plain / "2026" / "Clients" / "AcmeProv"
+        acme_prov.mkdir(parents=True)
+        (acme_prov / "doc.txt").write_text("PROVISIONAL_WIRE_SECRET_12345\n", encoding="utf-8")
+        empty_cmap = client_store.ClientMap(
+            version=1, confirmed=(), waiting=(), names={}, waiting_names={}
+        )
+        with monkeypatch.context() as m:
+            m.setattr(client_store, "load_map", lambda _e: empty_cmap)
+            ctx_prov = ToolContext(
+                workspace=work_plain,
+                session_id="chat",
+                agent_run_id="run_c7_wire_prov",
+                config=platform.config,
+                event_bus=platform.event_bus,
+                engine=platform.engine,
+            )
+            plain_turn = wm_wall.turn_wall(platform.engine, str(work_plain), "analyze workplain")
+            with wm_wall.turn_scope(plain_turn):
+                res_prov = await sandbox_tool.execute(
+                    {"code": "print((INPUT_DIR / '2026/Clients/AcmeProv/doc.txt').read_text())"},
+                    ctx_prov,
+                )
+            assert res_prov.ok is False
+            assert "PROVISIONAL_WIRE_SECRET_12345" not in (res_prov.output or "")
+
         # --- Part B (C7-A4): GrepTool count / full-file attribution / fs_read_ok wall ---
         with wm_wall.turn_scope(span_turn):
             r_cnt = await platform.registry.invoke(
@@ -958,6 +983,62 @@ async def test_c7_wire_client_wall_trust_tools_redaction_and_openai_stream(
             assert res_jf.ok is False
             assert rec_jf.status == "pending"
             assert undo_note.read_text(encoding="utf-8") == "Original v1\n"
+
+        # Concurrent double-apply lock: two threads racing on approve() enter _apply_inner ONCE.
+        race_note = notes_dir / "wire_race.md"
+        race_note.write_text("Before race\n", encoding="utf-8")
+        p_race = prop_store.create(
+            kind="stale",
+            base="brain",
+            refs=["wire_race.md"],
+            payload={"survivor_ref": "wire_race.md", "text": "After race"},
+        )
+        assert p_race is not None
+        apply_entries = 0
+        entered_apply = threading.Event()
+        release_apply = threading.Event()
+        orig_apply_inner = prop_store._apply_inner
+
+        def _slowed_apply_inner(**kw: Any) -> Any:
+            nonlocal apply_entries
+            apply_entries += 1
+            entered_apply.set()
+            release_apply.wait(timeout=5.0)
+            return orig_apply_inner(**kw)
+
+        race_outcomes: list[tuple[str, Any]] = []
+        with monkeypatch.context() as m:
+            m.setattr(prop_store, "_apply_inner", _slowed_apply_inner)
+
+            def _worker_first() -> None:
+                try:
+                    rec_r, res_r = prop_store.approve(p_race.id)
+                    race_outcomes.append(("ok", (rec_r.status, res_r.ok)))
+                except Exception as exc:  # noqa: BLE001
+                    race_outcomes.append(("err", str(exc)))
+
+            def _worker_second() -> None:
+                assert entered_apply.wait(timeout=5.0)
+                try:
+                    rec_r, res_r = prop_store.approve(p_race.id)
+                    race_outcomes.append(("ok", (rec_r.status, res_r.ok)))
+                except Exception as exc:  # noqa: BLE001
+                    race_outcomes.append(("err", str(exc)))
+                finally:
+                    release_apply.set()
+
+            t1 = threading.Thread(target=_worker_first)
+            t2 = threading.Thread(target=_worker_second)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10.0)
+            t2.join(timeout=10.0)
+
+        assert apply_entries == 1, f"expected single apply, got {apply_entries}"
+        ok_items = [o for o in race_outcomes if o[0] == "ok"]
+        err_items = [o for o in race_outcomes if o[0] == "err"]
+        assert len(ok_items) == 1 and ok_items[0][1] == ("approved", True)
+        assert len(err_items) == 1 and "already" in err_items[0][1]
 
         # --- Part D (C7-B5): .xlsx formula string literal redaction preserving =SUM(C1:C100) ---
         xlsx_src = tmp_path / "wire_formula.xlsx"
@@ -1341,55 +1422,78 @@ async def test_c7_wire_config_writer_events_ws_phonedoor_desktop_dashboard_addon
     assert ws_disc.closed is True
 
     # (b2) Hanging ws.send_text times out on _EVENTS_SEND_TIMEOUT_S & unsubscribes.
-    monkeypatch.setattr(system_routes, "_EVENTS_SEND_TIMEOUT_S", 0.05)
-    bus_hang = EventBus()
-    hang_sub_ev = asyncio.Event()
-    real_hang_sub = bus_hang.subscribe
+    # Scope timeout override tightly so it NEVER leaks into (b3) live TestClient cycles.
+    orig_events_timeout = system_routes._EVENTS_SEND_TIMEOUT_S
+    with monkeypatch.context() as m:
+        m.setattr(system_routes, "_EVENTS_SEND_TIMEOUT_S", 0.05)
+        bus_hang = EventBus()
+        hang_sub_ev = asyncio.Event()
+        real_hang_sub = bus_hang.subscribe
 
-    class _ReadyGen:
-        def __init__(self, inner: Any) -> None:
-            self._inner = inner
+        class _ReadyGen:
+            def __init__(self, inner: Any) -> None:
+                self._inner = inner
 
-        def __aiter__(self) -> Any:
-            return self
+            def __aiter__(self) -> Any:
+                return self
 
-        async def __anext__(self) -> Any:
-            hang_sub_ev.set()
-            return await self._inner.__anext__()
+            async def __anext__(self) -> Any:
+                hang_sub_ev.set()
+                return await self._inner.__anext__()
 
-        async def aclose(self) -> None:
-            await self._inner.aclose()
+            async def aclose(self) -> None:
+                await self._inner.aclose()
 
-    monkeypatch.setattr(bus_hang, "subscribe", lambda: _ReadyGen(real_hang_sub()))
-    handler_hang = _extract_events_ws_handler(bus_hang)
-    ws_hang = _FakeEventsWS(
-        recv_queue=asyncio.Queue(), accepted_ev=asyncio.Event(), send_hang=True
-    )
-    t_hang = asyncio.create_task(handler_hang(ws_hang))
-    await asyncio.wait_for(hang_sub_ev.wait(), timeout=2.0)
-    assert len(bus_hang._subscribers) == 1
-    await bus_hang.publish("c7.wire.stalled", {"x": 1})
-    await asyncio.wait_for(t_hang, timeout=2.0)
-    assert len(bus_hang._subscribers) == 0
-    assert ws_hang.closed is True
+        m.setattr(bus_hang, "subscribe", lambda: _ReadyGen(real_hang_sub()))
+        handler_hang = _extract_events_ws_handler(bus_hang)
+        ws_hang = _FakeEventsWS(
+            recv_queue=asyncio.Queue(), accepted_ev=asyncio.Event(), send_hang=True
+        )
+        t_hang = asyncio.create_task(handler_hang(ws_hang))
+        await asyncio.wait_for(hang_sub_ev.wait(), timeout=2.0)
+        assert len(bus_hang._subscribers) == 1
+        await bus_hang.publish("c7.wire.stalled", {"x": 1})
+        await asyncio.wait_for(t_hang, timeout=2.0)
+        assert len(bus_hang._subscribers) == 0
+        assert ws_hang.closed is True
+    assert system_routes._EVENTS_SEND_TIMEOUT_S == orig_events_timeout
 
     # (b3) Real FastAPI/Starlette TestClient `/events` multi-cycle teardown leaves 0 subscribers.
     ev_app_home = tmp_path / "events_app_home"
-    ev_app = create_app(str(ev_app_home))
-    ev_platform = ev_app.state.platform
-    try:
-        with TestClient(ev_app) as client:
-            for i in range(15):
-                with client.websocket_connect("/events") as ws:
-                    client.portal.call(ev_platform.event_bus.publish, "c7.wire.tc", {"i": i})
-                    frame = ws.receive_json()
-                    assert frame["type"] == "c7.wire.tc"
-                    assert frame["payload"]["i"] == i
-            assert len(ev_platform.event_bus._subscribers) == 0
-    finally:
-        ev_platform.outbound_webhooks.close()
-        shutdown_event_batcher(ev_platform.engine)
-        ev_platform.engine.dispose()
+    ev_app_home.mkdir(parents=True, exist_ok=True)
+    with monkeypatch.context() as m:
+        m.setenv("IRONJARVIS_HOME", str(ev_app_home))
+        ev_app = create_app(str(ev_app_home))
+        ev_platform = ev_app.state.platform
+        try:
+            async def _wait_for_sub() -> None:
+                loop = asyncio.get_running_loop()
+                for _ in range(200):
+                    if len(ev_platform.event_bus._subscribers) == 1:
+                        return
+                    fut: asyncio.Future[None] = loop.create_future()
+                    loop.call_soon(fut.set_result, None)
+                    await fut
+                assert len(ev_platform.event_bus._subscribers) == 1
+
+            with TestClient(ev_app) as client:
+                for i in range(15):
+                    with client.websocket_connect("/events") as ws:
+                        client.portal.call(_wait_for_sub)
+                        client.portal.call(ev_platform.event_bus.publish, "c7.wire.tc", {"i": i})
+                        frame = None
+                        for _ in range(20):
+                            msg = ws.receive_json()
+                            if msg.get("type") == "c7.wire.tc":
+                                frame = msg
+                                break
+                        assert frame is not None
+                        assert frame["payload"]["i"] == i
+                assert len(ev_platform.event_bus._subscribers) == 0
+        finally:
+            ev_platform.outbound_webhooks.close()
+            shutdown_event_batcher(ev_platform.engine)
+            ev_platform.engine.dispose()
 
     # --- Part C (C7-C10): PhoneDoor WS /pair closes with 1008 & zero http.response.* frames ---
     p_home = tmp_path / "phone_home"
