@@ -368,7 +368,7 @@ def own_addresses(channels: Iterable[Any]) -> frozenset[str]:
 def _slack(cfg: dict[str, Any]) -> Reach:
     # Alerts go the way ``SlackChannel.send`` sends a line with no reply
     # address: the webhook when one is set, else the bot token's channel.
-    if _text(cfg.get("webhook_url")):
+    if _text(cfg.get("webhook_url_secret")) or _text(cfg.get("webhook_url")):
         return Reach(UNKNOWN, WHY_SLACK_WEBHOOK)
     if not cfg.get("token_secret"):
         return Reach(UNKNOWN, WHY_CANNOT_TELL)

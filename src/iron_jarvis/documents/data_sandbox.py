@@ -401,9 +401,7 @@ def _recalc_xlsx_outputs(
 # --------------------------------------------------------------------------- #
 
 _BOOTSTRAP_SOURCE = r'''
-import asyncio
 import builtins
-import http.client
 import importlib
 import importlib.machinery
 import io
@@ -418,7 +416,14 @@ import sys
 import sysconfig
 import threading
 import types
-import urllib.request
+
+# Lazily imported inside _patch_network_and_subproc() AFTER _main() stubs
+# sys.modules["ssl"] = None and sys.modules["_ssl"] = None so OpenSSL/_ssl is
+# never loaded into the sandbox child process (and offline unit tests executing
+# this bootstrap without _main() can still inject fake module doubles here).
+asyncio = None
+http = None
+urllib = None
 
 _NET_MSG = "Network access is disabled inside run_data_script"
 _SUBPROC_MSG = "Subprocess execution is disabled inside run_data_script"
@@ -528,10 +533,14 @@ _NO_IMPORT_OS_LOW = frozenset({
     "_overlapped", "_winapi", "msvcrt", "_wmi", "winreg", "_msi",
     "sqlite3", "_sqlite3", "pwd", "grp", "spwd",
     "fcntl", "termios", "pty", "resource", "syslog", "_socket",
+    "ssl", "_ssl", "dbm", "_dbm", "_gdbm", "_ndbm",
 })
 
 _S_IFDIR = 0o040000
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_TEMPORARY = getattr(os, "O_TEMPORARY", 0)
+_O_SHORT_LIVED = getattr(os, "O_SHORT_LIVED", 0)
+_O_TMPFILE = getattr(os, "O_TMPFILE", 0)
 _DEFAULT_DIR_FDS = frozenset((-1, -2, -100))
 
 _DIR_FD_ARGS = {
@@ -547,6 +556,7 @@ _DIR_FD_ARGS = {
 _WRITE_FLAGS = (
     os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
     | getattr(os, "O_EXCL", 0)
+    | _O_TEMPORARY | _O_SHORT_LIVED | _O_TMPFILE
 )
 
 _WRITE_EVENTS = {
@@ -896,24 +906,30 @@ def _patch_network_and_subproc():
         except Exception:
             pass
 
-    urllib.request.urlopen = _deny_net
-    urllib.request.urlretrieve = _deny_net
-    urllib.request.OpenerDirector.open = _deny_net
-    http.client.HTTPConnection.connect = _deny_net
-    http.client.HTTPSConnection.connect = _deny_net
-    http.client.HTTPConnection.request = _deny_net
-    http.client.HTTPSConnection.request = _deny_net
+    _urllib_request = urllib.request if urllib is not None else importlib.import_module("urllib.request")
+    _http_client = http.client if http is not None else importlib.import_module("http.client")
+    _asyncio = asyncio if asyncio is not None else importlib.import_module("asyncio")
+
+    _urllib_request.urlopen = _deny_net
+    _urllib_request.urlretrieve = _deny_net
+    _urllib_request.OpenerDirector.open = _deny_net
+    _http_client.HTTPConnection.connect = _deny_net
+    _http_client.HTTPConnection.request = _deny_net
+    if hasattr(_http_client, "HTTPSConnection"):
+        _http_client.HTTPSConnection.__init__ = _deny_net
+        _http_client.HTTPSConnection.connect = _deny_net
+        _http_client.HTTPSConnection.request = _deny_net
 
     # Patch asyncio network and loop-creation entrypoints synchronously so
     # asyncio.run(...) and open_connection(...) fail cleanly with PermissionError
     # before constructing any Selector/Proactor event loop on Windows or POSIX.
-    asyncio.run = _deny_asyncio_run
+    _asyncio.run = _deny_asyncio_run
     for name in (
         "open_connection", "start_server", "open_unix_connection", "start_unix_server",
         "new_event_loop",
     ):
-        if hasattr(asyncio, name):
-            setattr(asyncio, name, _deny_net)
+        if hasattr(_asyncio, name):
+            setattr(_asyncio, name, _deny_net)
     for mod_name in ("asyncio.events", "asyncio.runners"):
         try:
             mod = importlib.import_module(mod_name)
@@ -927,7 +943,7 @@ def _patch_network_and_subproc():
         except Exception:
             pass
     try:
-        pol = asyncio.get_event_loop_policy()
+        pol = _asyncio.get_event_loop_policy()
         if pol is not None and hasattr(type(pol), "new_event_loop"):
             setattr(type(pol), "new_event_loop", _deny_net)
     except Exception:
@@ -939,8 +955,8 @@ def _patch_network_and_subproc():
         "sock_sendto", "sock_recvfrom",
         "create_unix_connection", "create_unix_server",
     ):
-        if hasattr(asyncio.BaseEventLoop, name):
-            setattr(asyncio.BaseEventLoop, name, _deny_net)
+        if hasattr(_asyncio.BaseEventLoop, name):
+            setattr(_asyncio.BaseEventLoop, name, _deny_net)
 
     # Guard BaseProactorEventLoop / BaseSelectorEventLoop / _UnixSelectorEventLoop
     # cleanup so even direct instantiation (blocked socketpair in _make_self_pipe)
@@ -1482,6 +1498,35 @@ def _make_path_helpers():
             )
         return canonical
 
+    def _p_coerce_once(
+        arg, allow_int, get_type, isinst, str_t, bytes_t, int_t, bool_t,
+        str_str, bytes_slice, slice_all, fspath, perm_err, type_err,
+    ):
+        if arg is None:
+            return None
+        t = get_type(arg)
+        if t is str_t or t is bytes_t:
+            return arg
+        if t is int_t:
+            if allow_int:
+                return arg
+            raise perm_err("Non-primitive path argument is blocked inside run_data_script")
+        if t is bool_t:
+            raise perm_err("Non-primitive path argument is blocked inside run_data_script")
+        if isinst(arg, str_t):
+            return str_str(arg)
+        if isinst(arg, bytes_t):
+            return bytes_slice(arg, slice_all)
+        raw = fspath(arg)
+        rt = get_type(raw)
+        if rt is str_t or rt is bytes_t:
+            return raw
+        if isinst(raw, str_t):
+            return str_str(raw)
+        if isinst(raw, bytes_t):
+            return bytes_slice(raw, slice_all)
+        raise type_err("os.fspath() must return str or bytes")
+
     return (
         _isolate_fn(_p_normcase),
         _isolate_fn(_p_basename),
@@ -1500,7 +1545,28 @@ def _make_path_helpers():
         _isolate_fn(_p_is_stdlib_secrets),
         _isolate_fn(_p_disabled_import_error),
         _isolate_fn(_p_check_path),
+        _isolate_fn(_p_coerce_once),
     )
+
+
+def _make_audit_proxy_fn(op_name, orig_name="guarded", orig_doc=None):
+    """Build a minimal guarded wrapper that closes over ONLY an op-name string
+    and the public ``sys`` module (ZERO callable C builtins, ZERO raw ``real``
+    or ``c_lstat``/``c_final``/``c_full``/``_real_open`` cells, empty ``{}``
+    ``__globals__``, ZERO ``LOAD_GLOBAL``). All validation and raw C dispatch
+    execute exclusively inside ``_hook`` in CPython's unreachable audit hook list."""
+    _op = str(op_name)
+    _sys_mod = sys
+
+    def _audit_proxy(*args, **kwargs):
+        box = []
+        _sys_mod.audit("_ij_sandbox_op", _op, args, kwargs, box)
+        return box[0]
+
+    _iso = _isolate_fn(_audit_proxy)
+    _iso.__name__ = orig_name
+    _iso.__doc__ = orig_doc
+    return _iso
 
 
 def _make_audit_hook(
@@ -1542,6 +1608,7 @@ def _make_audit_hook(
     reserved,
     write_flags,
     o_directory,
+    o_temporary,
     default_dir_fds,
     dir_fd_args,
     write_events,
@@ -1558,13 +1625,17 @@ def _make_audit_hook(
     ffi_msg,
     introspect_msg,
     guard_mutate_msg,
+    raw_ops=None,
 ):
     """Build the C-level sys.addaudithook callback in its own isolated scope.
 
     Shares ZERO closure cells, ZERO helper functions, and ZERO mutable state
     (_tls) with _guard_unaudited_fn, _install_import_guard, or any user-reachable
-    object. Resolves paths directly via unbound C builtins (nt/posix) so mutating
-    ntpath.__dict__ / posixpath.__dict__ / os.__dict__ cannot alter confinement.
+    object. Holds the private raw C op dispatch table (``raw_ops``) exclusively
+    inside CPython's unreachable audit-hook list so no user-inspectable
+    ``__closure__`` exposes raw C builtins. Resolves paths directly via unbound
+    C builtins (nt/posix) so mutating ntpath.__dict__ / posixpath.__dict__ /
+    os.__dict__ cannot alter confinement.
     """
     (
         _p_normcase,
@@ -1584,10 +1655,12 @@ def _make_audit_hook(
         _p_is_stdlib_secrets,
         _p_disabled_import_error,
         _p_check_path,
+        _p_coerce_once,
     ) = _make_path_helpers()
 
     _PermissionError = PermissionError
     _ImportError = ImportError
+    _TypeError = TypeError
     _Exception = Exception
     _isinstance = isinstance
     _type = type
@@ -1595,13 +1668,24 @@ def _make_audit_hook(
     _int = int
     _bool = bool
     _bytes = bytes
+    _tuple = tuple
+    _dict = dict
+    _list = list
+    _list_append = list.append
+    _list_clear = list.clear
     _len = len
     _getattr = getattr
     _id = id
     _str_str = str.__str__
+    _str_enc = str.encode
     _bytes_dec = bytes.decode
+    _bytes_slice = bytes.__getitem__
+    _slice_all = slice(None)
     _int_and = int.__and__
     _int_bool = int.__bool__
+    _int_index = int.__index__
+    op_table = raw_ops
+    open_ops = frozenset(("os.open", "nt.open", "posix.open"))
 
     _guard_fn_ids = frozenset((
         _id(_p_normcase),
@@ -1621,6 +1705,7 @@ def _make_audit_hook(
         _id(_p_is_stdlib_secrets),
         _id(_p_disabled_import_error),
         _id(_p_check_path),
+        _id(_p_coerce_once),
         _id(real_realpath),
         _id(real_abspath),
         _id(normcase_fb),
@@ -1629,6 +1714,143 @@ def _make_audit_hook(
 
     def _hook(event, args):
         ev = _str_str(event) if _isinstance(event, _str) else ""
+        if ev == "_ij_sandbox_op":
+            if op_table is None or _len(args) != 4:
+                raise _PermissionError("Invalid sandbox dispatch inside run_data_script")
+            op_name, call_args, call_kwargs, result_box = args
+            if (
+                _type(op_name) is not _str
+                or _type(call_args) is not _tuple
+                or _type(call_kwargs) is not _dict
+                or _type(result_box) is not _list
+            ):
+                raise _PermissionError("Invalid sandbox dispatch arguments inside run_data_script")
+            real_fn = op_table.get(op_name)
+            if real_fn is None:
+                raise _PermissionError("Unknown sandbox operation inside run_data_script")
+            for k in call_kwargs:
+                if _type(k) is not _str:
+                    raise _PermissionError("Invalid keyword argument name inside run_data_script")
+            _list_clear(result_box)
+            if op_name in open_ops:
+                if "dir_fd" in call_kwargs and call_kwargs["dir_fd"] is not None:
+                    raise _PermissionError("dir_fd path operations are disabled inside run_data_script")
+                for k in call_kwargs:
+                    if k not in ("path", "flags", "mode", "dir_fd"):
+                        raise _TypeError(f"open() got an unexpected keyword argument {k!r}")
+                n_pos = _len(call_args)
+                if n_pos > 3:
+                    raise _TypeError(f"open() takes at most 3 positional arguments ({n_pos} given)")
+                if n_pos >= 1:
+                    if "path" in call_kwargs:
+                        raise _TypeError("open() got multiple values for argument 'path'")
+                    raw_path = call_args[0]
+                elif "path" in call_kwargs:
+                    raw_path = call_kwargs["path"]
+                else:
+                    raise _TypeError("open() missing required argument 'path' (pos 1)")
+                if n_pos >= 2:
+                    if "flags" in call_kwargs:
+                        raise _TypeError("open() got multiple values for argument 'flags'")
+                    raw_flags = call_args[1]
+                elif "flags" in call_kwargs:
+                    raw_flags = call_kwargs["flags"]
+                else:
+                    raise _TypeError("open() missing required argument 'flags' (pos 2)")
+                if n_pos >= 3:
+                    if "mode" in call_kwargs:
+                        raise _TypeError("open() got multiple values for argument 'mode'")
+                    raw_mode = call_args[2]
+                elif "mode" in call_kwargs:
+                    raw_mode = call_kwargs["mode"]
+                else:
+                    raw_mode = 0o777
+                coerced_path = _p_coerce_once(
+                    raw_path, False, _type, _isinstance, _str, _bytes, _int, _bool,
+                    _str_str, _bytes_slice, _slice_all, c_fspath, _PermissionError, _TypeError,
+                )
+                coerced_flags = _int_index(raw_flags) if _isinstance(raw_flags, _int) else raw_flags
+                coerced_mode = _int_index(raw_mode) if _isinstance(raw_mode, _int) else raw_mode
+                _list_append(result_box, real_fn(coerced_path, coerced_flags, coerced_mode))
+                return
+            if "dir_fd" in call_kwargs and call_kwargs["dir_fd"] is not None:
+                raise _PermissionError("dir_fd path lookups are disabled inside run_data_script")
+            kw_key = None
+            if _len(call_args) >= 1:
+                raw_arg = call_args[0]
+                rest_args = call_args[1:]
+            elif "path" in call_kwargs:
+                kw_key = "path"
+                raw_arg = call_kwargs["path"]
+                rest_args = ()
+            elif "filename" in call_kwargs:
+                kw_key = "filename"
+                raw_arg = call_kwargs["filename"]
+                rest_args = ()
+            elif "s" in call_kwargs:
+                kw_key = "s"
+                raw_arg = call_kwargs["s"]
+                rest_args = ()
+            else:
+                raw_arg = None
+                rest_args = ()
+            text = _p_as_path(
+                raw_arg, _isinstance, _int, _bool, _bytes, _str, _str_str, _bytes_dec,
+                fs_enc, fs_err, c_fspath, _Exception, _PermissionError,
+            )
+            if text is not None:
+                _p_check_path(
+                    text,
+                    False,
+                    None,
+                    input_root,
+                    output_root,
+                    scratch_root,
+                    deny_roots,
+                    exclude_roots,
+                    rt_roots,
+                    os_name,
+                    os_sep,
+                    use_c_path,
+                    c_full,
+                    c_final,
+                    c_getcwd,
+                    c_lstat,
+                    c_readlink,
+                    s_ifmt,
+                    s_iflnk,
+                    reparse_tags,
+                    real_realpath,
+                    real_abspath,
+                    normcase_fb,
+                    reserved,
+                    _PermissionError,
+                    _Exception,
+                    _len,
+                    _getattr,
+                    _p_blocked_raw,
+                    _p_network_spelled,
+                    _p_parts_of,
+                    _p_has_reserved_or_ads,
+                    _p_canonical,
+                    _p_c_realpath_nt,
+                    _p_c_realpath_posix,
+                    _p_normcase,
+                    _p_basename,
+                    _p_within,
+                    _p_is_sensitive_path,
+                    _p_is_stdlib_secrets,
+                )
+                fwd = _str_enc(text, fs_enc, fs_err) if _isinstance(raw_arg, _bytes) else text
+                if kw_key is not None:
+                    fwd_kw = _dict(call_kwargs)
+                    fwd_kw[kw_key] = fwd
+                    _list_append(result_box, real_fn(*call_args, **fwd_kw))
+                    return
+                _list_append(result_box, real_fn(fwd, *rest_args, **call_kwargs))
+                return
+            _list_append(result_box, real_fn(*call_args, **call_kwargs))
+            return
         if ev == "open":
             path = (
                 _p_strict_path(
@@ -1648,8 +1870,15 @@ def _make_audit_hook(
                         if ch in "wxa+":
                             writing = True
                             break
+            has_o_temp = (
+                _int_bool(_int_and(flags, o_temporary))
+                if (o_temporary and _isinstance(flags, _int))
+                else False
+            )
             if not writing and _isinstance(flags, _int):
                 writing = _int_bool(_int_and(flags, write_flags))
+            if has_o_temp:
+                writing = True
             if os_name != "nt" and mode is None:
                 if o_directory and _isinstance(flags, _int) and _int_bool(_int_and(flags, o_directory)):
                     raise _PermissionError("Opening directory file descriptors is disabled inside run_data_script")
@@ -1695,6 +1924,16 @@ def _make_audit_hook(
                 _p_is_sensitive_path,
                 _p_is_stdlib_secrets,
             )
+            if has_o_temp and (
+                canonical is None
+                or not (
+                    _p_within(canonical, output_root, os_sep)
+                    or (scratch_root and _p_within(canonical, scratch_root, os_sep))
+                )
+            ):
+                raise _PermissionError(
+                    "O_TEMPORARY is only permitted inside OUTPUT_DIR or scratch space inside run_data_script"
+                )
             if os_name != "nt" and mode is None and canonical is not None and use_c_path and c_lstat is not None:
                 try:
                     st_open = c_lstat(canonical)
@@ -1718,9 +1957,14 @@ def _make_audit_hook(
                             )
             for idx in write_events[ev]:
                 if idx < _len(args):
+                    raw_arg = args[idx]
+                    if _isinstance(raw_arg, _int):
+                        raise _PermissionError(
+                            "Integer file descriptor write operations are disabled inside run_data_script"
+                        )
                     _p_check_path(
                         _p_strict_path(
-                            args[idx], _type, _int, _bytes, _str, _bytes_dec,
+                            raw_arg, _type, _int, _bytes, _str, _bytes_dec,
                             fs_enc, fs_err, _Exception, _PermissionError,
                         ),
                         True,
@@ -1925,7 +2169,12 @@ def _make_audit_hook(
             raise _PermissionError(ffi_msg)
         if ev in network_events or (ev.startswith("socket.") and ev != "socket.gethostname"):
             raise _PermissionError(net_msg)
-        if ev.startswith("winreg.") or ev.startswith("sqlite3.") or ev == "_wmi.exec_query":
+        if (
+            ev.startswith("winreg.")
+            or ev.startswith("sqlite3.")
+            or ev.startswith("ssl.")
+            or ev in ("_wmi.exec_query", "os.listvolumes", "os.listmounts")
+        ):
             raise _PermissionError(f"Operation {ev} is disabled inside run_data_script")
         if ev == "import" and args:
             raw_name = args[0]
@@ -2091,6 +2340,7 @@ def _make_unaudited_guard(
         _p_is_stdlib_secrets,
         _p_disabled_import_error,
         _p_check_path,
+        _p_coerce_once,
     ) = _make_path_helpers()
 
     _PermissionError = PermissionError
@@ -2160,7 +2410,13 @@ def _make_unaudited_guard(
             _p_is_stdlib_secrets,
         )
 
-    def _guard_unaudited_fn(real):
+    def _guard_unaudited_fn(real, op_name=None):
+        if op_name is not None:
+            return _make_audit_proxy_fn(
+                op_name,
+                _getattr(real, "__name__", "guarded"),
+                _getattr(real, "__doc__", None),
+            )
         if use_c_path:
             # C-path wrappers never recurse back into ntpath/posixpath/os, so
             # omit _tls completely from their closure (no mutable _tls.checking
@@ -2347,7 +2603,9 @@ def _make_unaudited_guard(
     return _isolate_fn(_check_path), _guard_unaudited_fn
 
 
-def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, clean_sys_path=True):
+def _build_guards(
+    input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, clean_sys_path=True, raw_ops=None
+):
     # Use direct C builtins (nt/posix) in all real runs; only fall back to
     # os.path.* / _REAL_* when an offline simulation test explicitly swapped
     # module globals (e.g. simulating POSIX on Windows).
@@ -2458,6 +2716,21 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         if b
     )
 
+    eff_o_temp = int(getattr(os, "O_TEMPORARY", 0))
+    eff_o_short = int(getattr(os, "O_SHORT_LIVED", 0))
+    eff_o_tmpfile = int(getattr(os, "O_TMPFILE", 0))
+    eff_write_flags = (
+        int(getattr(os, "O_WRONLY", 0))
+        | int(getattr(os, "O_RDWR", 0))
+        | int(getattr(os, "O_APPEND", 0))
+        | int(getattr(os, "O_CREAT", 0))
+        | int(getattr(os, "O_TRUNC", 0))
+        | int(getattr(os, "O_EXCL", 0))
+        | eff_o_temp
+        | eff_o_short
+        | eff_o_tmpfile
+    )
+
     _hook = _make_audit_hook(
         input_root,
         output_root,
@@ -2495,8 +2768,9 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         frozenset(_NO_IMPORT_GUI),
         frozenset(_NO_IMPORT_OS_LOW),
         frozenset(_RESERVED),
-        int(_WRITE_FLAGS),
+        eff_write_flags,
         int(_O_DIRECTORY),
+        eff_o_temp,
         frozenset(_DEFAULT_DIR_FDS),
         types.MappingProxyType(dict(_DIR_FD_ARGS)),
         types.MappingProxyType(dict(_WRITE_EVENTS)),
@@ -2513,6 +2787,7 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
         str(_FFI_MSG),
         str(_INTROSPECT_MSG),
         str(_GUARD_MUTATE_MSG),
+        raw_ops=types.MappingProxyType(dict(raw_ops)) if raw_ops is not None else None,
     )
 
     _check_path, _guard_unaudited_fn = _make_unaudited_guard(
@@ -2545,7 +2820,7 @@ def _build_guards(input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, *, 
     return _check_path, _hook, _guard_unaudited_fn, rt_roots, stdlib_dynload_roots
 
 
-def _wrap_fileio_and_os_open():
+def _wrap_fileio_and_os_open(*, wrap_os_open=True):
     """Wrap io.FileIO/_io.FileIO, os.open/fchdir (and posix/nt equivalents), and
     shutil path helpers so:
     1) PathLike objects (like pathlib.Path) are coerced ONCE to exact str/bytes
@@ -2662,12 +2937,13 @@ def _wrap_fileio_and_os_open():
     except Exception:
         pass
     for mod in target_os_mods:
-        real_open = getattr(mod, "open", None)
-        if callable(real_open):
-            try:
-                setattr(mod, "open", _make_guarded_open(real_open))
-            except Exception:
-                pass
+        if wrap_os_open:
+            real_open = getattr(mod, "open", None)
+            if callable(real_open):
+                try:
+                    setattr(mod, "open", _make_guarded_open(real_open))
+                except Exception:
+                    pass
         if hasattr(mod, "fchdir"):
             try:
                 setattr(mod, "fchdir", _deny_fchdir)
@@ -2693,6 +2969,15 @@ def _wrap_fileio_and_os_open():
         _iso.__name__ = getattr(_real_fn, "__name__", "shutil_wrapped")
         return _iso
 
+    # Disable POSIX fd-based shutil.rmtree (which uses O_DIRECTORY, dir_fd, and
+    # os.scandir(fd) — all intentionally blocked by _hook) so shutil.rmtree uses
+    # path-based ops validated by _hook on both Linux/macOS and Windows.
+    if hasattr(shutil, "_use_fd_functions"):
+        try:
+            shutil._use_fd_functions = False
+        except Exception:
+            pass
+
     for fn_name, pos_idxs, kw_names in (
         ("copyfile", (0, 1), ("src", "dst")),
         ("copymode", (0, 1), ("src", "dst")),
@@ -2703,8 +2988,16 @@ def _wrap_fileio_and_os_open():
     ):
         real_sh = getattr(shutil, fn_name, None)
         if callable(real_sh):
+            if fn_name == "rmtree" and hasattr(real_sh, "avoids_symlink_attacks"):
+                try:
+                    real_sh.avoids_symlink_attacks = False
+                except Exception:
+                    pass
             try:
-                setattr(shutil, fn_name, _make_shutil_wrapper(real_sh, pos_idxs, kw_names))
+                wrapped_sh = _make_shutil_wrapper(real_sh, pos_idxs, kw_names)
+                if fn_name == "rmtree":
+                    wrapped_sh.avoids_symlink_attacks = False
+                setattr(shutil, fn_name, wrapped_sh)
             except Exception:
                 pass
 
@@ -2731,25 +3024,31 @@ def _scrub_preloaded_modules():
         if _STDLIB and top not in _STDLIB and top not in _SCRIPT_MODULES:
             sys.modules.pop(mod_name, None)
 
-    # Scrub cached references to blocked OS/socket C modules from preloaded stdlib
-    # modules (subprocess._winapi, asyncio.windows_events._overlapped, shutil._winapi,
+    # Scrub cached references to blocked OS/socket/ssl/dbm C modules from
+    # preloaded stdlib modules (subprocess._winapi, http.client.ssl,
+    # asyncio.sslproto.ssl, asyncio.windows_events._overlapped, shutil._winapi,
     # mimetypes._mimetypes_read_windows_registry, socket._socket, etc.).
-    for mname in (
+    _scrub_explicit = {
         "subprocess", "shutil", "mimetypes", "socket",
-        "asyncio", "asyncio.windows_events", "asyncio.windows_utils",
+        "http.client", "urllib.request", "smtplib", "imaplib", "poplib",
+        "ftplib", "nntplib", "xmlrpc.client",
+        "asyncio", "asyncio.sslproto", "asyncio.base_events",
+        "asyncio.windows_events", "asyncio.windows_utils",
         "asyncio.proactor_events", "asyncio.selector_events",
         "asyncio.base_subprocess", "asyncio.unix_events",
-    ):
-        mod = sys.modules.get(mname)
-        if mod is None:
+    }
+    for mname, mod in list(sys.modules.items()):
+        if mod is None or mname.startswith("_frozen_importlib") or mname in ("__main__", "builtins"):
             continue
         mdict = getattr(mod, "__dict__", None)
         if not isinstance(mdict, dict):
             continue
+        explicit = mname in _scrub_explicit
         for attr, val in list(mdict.items()):
             is_blocked_mod = id(val) in blocked_mod_ids
             is_blocked_fn = (
-                mname != "socket"
+                explicit
+                and mname != "socket"
                 and callable(val)
                 and getattr(val, "__module__", None) in blocked_tops
             )
@@ -2759,8 +3058,15 @@ def _scrub_preloaded_modules():
                 mdict[attr] = None
             elif mname == "mimetypes" and attr in ("_winreg", "_mimetypes_read_windows_registry"):
                 mdict[attr] = None
+            elif mname in ("http.client", "asyncio.sslproto", "urllib.request") and attr in ("ssl", "_ssl"):
+                mdict[attr] = None
             else:
                 mdict.pop(attr, None)
+
+    # Stub ssl/_ssl to None so neither CPython's import machinery nor stdlib
+    # helpers (http.client, urllib.request, asyncio.sslproto) can load OpenSSL.
+    sys.modules["ssl"] = None
+    sys.modules["_ssl"] = None
 
     for imp_mod_name in ("_frozen_importlib_external", "importlib._bootstrap_external"):
         imp_mod = sys.modules.get(imp_mod_name)
@@ -2846,8 +3152,53 @@ def _main():
     deny_raw = list(payload.get("deny_roots") or [])
     exclude_raw = list(payload.get("exclude_roots") or [])
 
+    # Stub ssl/_ssl before lazily importing asyncio/http.client/urllib.request
+    # so OpenSSL/_ssl is never loaded in fresh sandbox child processes.
+    if "ssl" not in sys.modules:
+        sys.modules["ssl"] = None
+    if "_ssl" not in sys.modules:
+        sys.modules["_ssl"] = None
+
+    # Capture every raw os.open / nt.open / posix.open and unaudited C/stdlib
+    # callable into a private dispatch table stored EXCLUSIVELY inside _hook
+    # (CPython's unreachable sys.addaudithook list). Each user-facing wrapper
+    # closes over ONLY an op-name string and the public sys module — ZERO raw
+    # C builtins or path helpers appear in any __closure__.
+    unaudited_map = _UNAUDITED_NT if os.name == "nt" else _UNAUDITED_POSIX
+    raw_ops = {}
+    raw_meta = []
+    target_open_mods = [("os", os)]
+    _c_os = None
+    try:
+        _c_os = importlib.import_module("nt" if os.name == "nt" else "posix")
+        target_open_mods.append((_c_os.__name__, _c_os))
+    except Exception:
+        pass
+    _mname = _mod = _ropen = _key = _attr = _oname = _odoc = None
+    for _mname, _mod in target_open_mods:
+        _ropen = getattr(_mod, "open", None)
+        if callable(_ropen):
+            _key = f"{_mname}.open"
+            raw_ops[_key] = _ropen
+            raw_meta.append((_mod, "open", _key, "open", getattr(_ropen, "__doc__", None)))
+    mod_name = fn_names = mod = fn_name = fn = None
+    for mod_name, fn_names in unaudited_map.items():
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for fn_name in fn_names:
+            fn = getattr(mod, fn_name, None)
+            if callable(fn):
+                _key = f"{mod_name}.{fn_name}"
+                raw_ops[_key] = fn
+                raw_meta.append(
+                    (mod, fn_name, _key, getattr(fn, "__name__", fn_name), getattr(fn, "__doc__", None))
+                )
+
     _check_path, _hook, _guard_unaudited_fn, _rt_roots, _stdlib_dynload_roots = _build_guards(
-        input_dir, output_dir, scratch_dir, deny_raw, exclude_raw, clean_sys_path=True
+        input_dir, output_dir, scratch_dir, deny_raw, exclude_raw,
+        clean_sys_path=True, raw_ops=raw_ops,
     )
     os.chdir(input_dir)
     _tempfile = None
@@ -2867,25 +3218,16 @@ def _main():
     except Exception:
         pass
     _patch_network_and_subproc()
-    _wrap_fileio_and_os_open()
+    _wrap_fileio_and_os_open(wrap_os_open=False)
     _scrub_preloaded_modules()
     _install_import_guard()
     sys.addaudithook(_hook)
 
-    unaudited_map = _UNAUDITED_NT if os.name == "nt" else _UNAUDITED_POSIX
-    mod_name = fn_names = mod = fn_name = fn = None
-    for mod_name, fn_names in unaudited_map.items():
+    for _mod, _attr, _key, _oname, _odoc in raw_meta:
         try:
-            mod = importlib.import_module(mod_name)
+            setattr(_mod, _attr, _make_audit_proxy_fn(_key, _oname, _odoc))
         except Exception:
-            continue
-        for fn_name in fn_names:
-            fn = getattr(mod, fn_name, None)
-            if callable(fn):
-                try:
-                    setattr(mod, fn_name, _guard_unaudited_fn(fn))
-                except Exception:
-                    pass
+            pass
 
     user_main = types.ModuleType("__main__")
     user_main.__dict__.update({
@@ -2905,7 +3247,9 @@ def _main():
     del (
         payload, code, input_dir, output_dir, scratch_dir, deny_raw, exclude_raw,
         _check_path, _hook, _guard_unaudited_fn, _rt_roots, _stdlib_dynload_roots,
-        unaudited_map, user_main, _tempfile, mod_name, fn_names, mod, fn_name, fn,
+        unaudited_map, raw_ops, raw_meta, target_open_mods, _c_os,
+        _mname, _mod, _ropen, _key, _attr, _oname, _odoc,
+        user_main, _tempfile, mod_name, fn_names, mod, fn_name, fn,
     )
     _exec(compiled, user_ns, user_ns)
 

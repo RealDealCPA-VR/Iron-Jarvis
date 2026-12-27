@@ -782,7 +782,12 @@ def _default_address(ch: Any) -> str:
     for key in ("chat_id", "to_addr"):
         if cfg.get(key) not in (None, ""):
             return _address(cfg.get(key))
-    if cfg.get("channel") and cfg.get("token_secret") and not cfg.get("webhook_url"):
+    if (
+        cfg.get("channel")
+        and cfg.get("token_secret")
+        and not cfg.get("webhook_url")
+        and not cfg.get("webhook_url_secret")
+    ):
         return _address(cfg.get("channel"))
     return ""
 

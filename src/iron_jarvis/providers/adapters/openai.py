@@ -951,9 +951,16 @@ class OpenAIAdapter(LLMAdapter):
 
     def _effective_complete_timeout_s(self) -> float | None:
         """Resolved non-streaming read timeout when widened for local model
-        servers, or ``None`` for hosted/cloud endpoints and cloud-routed aliases
-        (which keep 60.0 s)."""
+        servers, or ``None`` for hosted/cloud/public-host endpoints and
+        cloud-routed aliases (which keep 60.0 s)."""
         if self._complete_timeout_s is None or self._endpoint == _ENDPOINT:
+            return None
+        try:
+            from ..egress import private_host
+
+            if not private_host(self._endpoint):
+                return None
+        except Exception:  # noqa: BLE001 — fail closed to standard 60s timeout
             return None
         try:
             from ...fleet.library import is_cloud_name
@@ -2165,11 +2172,12 @@ class OpenAIAdapter(LLMAdapter):
                 if unterminated_arguments(slot["args"])
             ]
             if open_calls:
-                raise ProviderError(
+                import httpx
+
+                raise httpx.RemoteProtocolError(
                     f"{self.provider}: the answer stopped in the middle of its "
                     f"{', '.join(dict.fromkeys(open_calls))} call before the server said it "
-                    "was done, so nothing from that call was run",
-                    status_code=502,
+                    "was done, so nothing from that call was run"
                 )
             finish_reason = "tool_calls" if tool_accum else "stop"
         data: dict[str, Any] = {
