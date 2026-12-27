@@ -124,7 +124,7 @@ async def _custom_tool_own_check_refusal(
         or getattr(check, "reason", "")
         or "needs your approval"
     ).strip()
-    return f"`{tool_name}` requires approval in chat ({reason}) — not run from the test button."
+    return f'"{tool_name}" requires approval in chat ({reason}). Not run from the test button.'
 
 
 def register(app: FastAPI, d) -> None:

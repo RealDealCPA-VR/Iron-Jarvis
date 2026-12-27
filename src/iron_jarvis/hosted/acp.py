@@ -454,7 +454,7 @@ class AcpDriver(Driver):
         self.takes_pictures = bool(prompt_caps.get("image"))
         return caps
 
-    def acp_servers(self, caps: dict[str, Any]) -> list[dict[str, Any]]:
+    def acp_servers(self, caps: dict[str, Any], *, emit_notices: bool = True) -> list[dict[str, Any]]:
         """v1.414.0 / v1.807.0 (P0-6) / C2-15: MCP servers for THIS session,
         given the ACP way — gate Streamable HTTP entries on
         ``mcpCapabilities.http`` and legacy SSE entries on
@@ -479,9 +479,9 @@ class AcpDriver(Driver):
                 dropped_sse.append(str(srv.get("name") or "extension"))
                 continue
             servers.append(_JT.format_acp_server(srv))
-        if dropped_http:
+        if emit_notices and dropped_http:
             self.emit(make("notice", text=JARVIS_TOOLS_NOT_TAKEN.format(label=self.LABEL)))
-        if dropped_sse:
+        if emit_notices and dropped_sse:
             names_str = ", ".join(dropped_sse)
             self.emit(
                 make(
@@ -490,6 +490,12 @@ class AcpDriver(Driver):
                 )
             )
         return servers
+
+    def fork_mcp_servers(self) -> list[dict[str, Any]]:
+        """Capability-gated ACP ``mcpServers`` list for ``session/fork`` without
+        emitting duplicate drop notices (C4-A10)."""
+        caps = getattr(self, "agent_capabilities", None)
+        return AcpDriver.acp_servers(self, caps if isinstance(caps, dict) else {}, emit_notices=False)
 
     # -- the user's side ----------------------------------------------------------
     async def _prompt_blocks(self, text: str, files: list[str]) -> list[dict[str, Any]]:

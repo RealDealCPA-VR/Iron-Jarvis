@@ -260,6 +260,10 @@ class SkillLoadTool(Tool):
             # folders answers exactly as a skill that does not exist (its
             # name is never confirmed to another client's chat).
             return ToolResult(ok=False, error=f"unknown skill '{name}'")
+        # C4-A9 (P2): Check Client Wall BEFORE model_invocable so a hidden
+        # client-named skill with model_invocable=False never leaks existence.
+        if wall_active and not skill_allowed_by_wall(skill, turn, cmap):
+            return ToolResult(ok=False, error=f"unknown skill '{name}'")
         if not getattr(skill, "model_invocable", True):
             # Claude Code's rule (``disable-model-invocation: true``; Codex's
             # ``allow_implicit_invocation: false``): only the user runs it.
@@ -270,8 +274,6 @@ class SkillLoadTool(Tool):
                     f"(they type /{skill.name}); it cannot be loaded by a model."
                 ),
             )
-        if wall_active and not skill_allowed_by_wall(skill, turn, cmap):
-            return ToolResult(ok=False, error=f"unknown skill '{name}'")
 
         # v1.372.0: the ONE rule ``inject`` and the "/skill" playbook follow
         # (``framework.guarded_instructions``): a skill that did not come from

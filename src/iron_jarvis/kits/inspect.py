@@ -325,7 +325,33 @@ def _inspect_html_screen(path: Path) -> dict[str, Any]:
     }
 
 
+def _unsafe_symlink_report(target: Path | str, name: str | None = None) -> dict[str, Any]:
+    """Uniform refusal report when a target file/folder or inspected child file
+    is or traverses a symbolic link or Windows directory junction (C4-A6)."""
+    label = name if name is not None else Path(str(target)).name
+    return {
+        "target": str(target),
+        "detected_kind": "unsafe_path",
+        "supported": False,
+        "id": "",
+        "name": str(label)[:80],
+        "what_it_is": "Refused symbolic link or junction path.",
+        "gives": [],
+        "needs": [],
+        "installs_packages": 0,
+        "reach": {"level": "sealed", "hosts": []},
+        "logins": "none",
+        "warnings": [],
+        "refusal_reason": "Symbolic links and directory junctions are refused.",
+        "manifest": None,
+    }
+
+
 def _inspect_local_file(path: Path) -> dict[str, Any]:
+    from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+    if is_link_or_junction(path) or has_link_or_junction_ancestor(path):
+        return _unsafe_symlink_report(path, path.name)
     suffix = path.suffix.lower()
     if suffix in DOC_EXTENSIONS:
         return {
@@ -596,16 +622,33 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
 
 
 def _inspect_local_folder(folder: Path) -> dict[str, Any]:
+    from ..core import pathcase
+    from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+    if is_link_or_junction(folder) or has_link_or_junction_ancestor(folder):
+        return _unsafe_symlink_report(folder, folder.name)
+
+    def _child_is_link(child: Path) -> bool:
+        return is_link_or_junction(child) or has_link_or_junction_ancestor(child, stop_at=folder)
+
     kit_manifest = folder / "plugin.json"
+    if _child_is_link(kit_manifest):
+        return _unsafe_symlink_report(folder, kit_manifest.name)
     if kit_manifest.is_file():
         return _inspect_local_file(kit_manifest)
 
     skill_md = folder / "SKILL.md"
+    if _child_is_link(skill_md):
+        return _unsafe_symlink_report(folder, skill_md.name)
     if skill_md.is_file():
         return _inspect_local_file(skill_md)
 
     pkg_json = folder / "package.json"
     pyproject = folder / "pyproject.toml"
+    if _child_is_link(pkg_json):
+        return _unsafe_symlink_report(folder, pkg_json.name)
+    if _child_is_link(pyproject):
+        return _unsafe_symlink_report(folder, pyproject.name)
     warnings: list[str] = []
     needs: list[str] = []
     installs_packages = 0
@@ -642,7 +685,7 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
                 if hook in scripts:
                     postinstall_scripts.append(hook)
             lock = folder / "package-lock.json"
-            if lock.is_file():
+            if lock.is_file() and not _child_is_link(lock):
                 try:
                     ldata = json.loads(lock.read_text(encoding="utf-8", errors="replace"))
                     if isinstance(ldata.get("packages"), dict):
@@ -691,8 +734,13 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
     if is_mcp:
         entrypoint_ready = True
         if len(start_cmd) >= 2 and start_cmd[0] == "node":
-            ep = (folder / start_cmd[1]).resolve()
-            if not ep.is_file():
+            ep_cand = folder / start_cmd[1]
+            ep = ep_cand.resolve()
+            if (
+                _child_is_link(ep_cand)
+                or not pathcase.within(ep, folder.resolve())
+                or not ep.is_file()
+            ):
                 entrypoint_ready = False
                 warnings.append(
                     f"Entrypoint '{start_cmd[1]}' was not found yet — build the project before switching it on."

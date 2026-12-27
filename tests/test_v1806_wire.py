@@ -303,6 +303,13 @@ async def test_hosted_adopt_honors_config_mcp_passthrough_project_id_and_local_o
             "transport": "http",
             "url": "http://127.0.0.1:9100/mcp",
             "enabled": True,
+            "headers": {"X-Safe": "yes"},
+        },
+        {
+            "name": "cred-local",
+            "transport": "http",
+            "url": "http://127.0.0.1:9102/mcp",
+            "enabled": True,
             "headers": {"Authorization": "Bearer placeholder-not-leaked", "X-Safe": "yes"},
         },
         {
@@ -427,11 +434,12 @@ async def test_hosted_adopt_honors_config_mcp_passthrough_project_id_and_local_o
     acp_off = await _run_adopt(passthrough_enabled=False, local_only=False)
     assert acp_off == []
 
-    # 2. Opt-in ON (cloud allowed) -> active_project_id scope honored, Authorization stripped!
+    # 2. Opt-in ON (cloud allowed) -> active_project_id scope honored, cred-local skipped whole (C4-A11)!
     acp_on = await _run_adopt(passthrough_enabled=True, local_only=False)
     names_on = [s["name"] for s in acp_on]
     assert "scoped-local" in names_on
     assert "cloud-ext" in names_on
+    assert "cred-local" not in names_on
     assert "disabled-for-proj" not in names_on
     assert "Authorization" not in json.dumps(acp_on)
     assert "placeholder-not-leaked" not in json.dumps(acp_on)

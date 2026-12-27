@@ -157,21 +157,30 @@ def told(
     if not rows:
         return []
     is_outside = False
+    wall_strict = False
     try:
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
         turn = wall.current()
         is_outside = bool(getattr(turn, "outside", False))
+        has_owner = getattr(turn, "owner", None) is not None
+        turn_ok = bool(getattr(turn, "ok", True))
         if wall.on_owner_screen():
             return [True] * len(rows)
-        if not is_outside and not any(stamped(r) for r in rows):
+        # C4-A2 (P0): Whenever a turn is outside, scoped to a client/folder
+        # owner (e.g. Build pane in Client A's folder), or failed closed
+        # (turn.ok is False), unstamped rows must also pass _may_tell_chunked
+        # (and fail closed if the client map cannot be loaded) so Client B
+        # memories written via Memory page/CLI never leak into Client A.
+        wall_strict = is_outside or has_owner or (not turn_ok)
+        if not wall_strict and not any(stamped(r) for r in rows):
             return [True] * len(rows)
         folder = str(turn.folder_key or "")
         try:
             # H-37 review rounds 3-4: EVERY turn reads the client list where
             # it really is (``store.load_wall_map``).
-            if is_outside:
+            if wall_strict:
                 cmap = client_store.load_wall_map(engine)
             else:
                 cmap = client_store.load_wall_map(engine) if engine is not None else None
@@ -217,6 +226,21 @@ def told(
                 )
                 continue
             if not stamped(r):
+                if wall_strict:
+                    if cmap is None:
+                        out.append(False)
+                        continue
+                    out.append(
+                        _may_tell_chunked(
+                            wall,
+                            turn,
+                            cmap,
+                            folder="",
+                            title=str(getattr(r, "key", "") or ""),
+                            text=str(getattr(r, "text", "") or ""),
+                        )
+                    )
+                    continue
                 out.append(True)
                 continue
             # A record that cannot be read tells nothing to a turn that read
@@ -238,9 +262,9 @@ def told(
                 )
             )
         return out
-    except Exception:  # noqa: BLE001 — fail closed for outside turns; unstamped only for owner
+    except Exception:  # noqa: BLE001 — fail closed for strict/outside turns; unstamped only for open owner
         log.debug("memory: the client wall could not be read", exc_info=True)
-        if is_outside:
+        if is_outside or wall_strict:
             return [False] * len(rows)
         return [not stamped(r) for r in rows]
 

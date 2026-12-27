@@ -16,6 +16,7 @@ and permission engine as chat.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -23,6 +24,33 @@ from urllib.parse import urlparse
 from ..core import pathcase
 from .contract import _ID_RX, _OWN_PAGE_RX
 from .lifecycle import KITS_DIR, get_installed_kit
+
+#: C4-A1 (P0): Explicit non-network, read-only, Client-Wall-aware allowlist for
+#: sealed plug-in screens when ``allowed_tools is None``. Blocks ``web_fetch``,
+#: ``web_search``, all write/edit/delete/schedule/workflow/webhook/script-exec
+#: tools, and non-walled workspace file readers.
+DEFAULT_SCREEN_ASK_TOOLS: frozenset[str] = frozenset(
+    {
+        "calculate",
+        "find_capability",
+        "read_document",
+        "list_folder",
+        "excel_read",
+        "excel_profile",
+        "excel_query",
+        "excel_formula_check",
+        "excel_accounts_diff",
+        "excel_sheet_spec",
+        "excel_trace",
+        "compare_documents",
+        "pdf_form_fields",
+        "document_versions",
+        "memory_read",
+        "memory_search",
+        "skill_search",
+        "skill_load",
+    }
+)
 
 SAVED_PAGE_CSP = (
     "default-src 'none'; "
@@ -128,11 +156,34 @@ def read_saved_screen(home: Path | str, kit_id: str, screen_name: str | None = N
     return target.read_text(encoding="utf-8", errors="replace"), SAVED_PAGE_CSP
 
 
+def _mask_screen_data(value: Any, *, _depth: int = 0) -> Any:
+    """Recursively mask any string values in a tool's structured ``data``
+    before returning it to a sealed plug-in screen (C4-A1)."""
+    from ..detections.redact import mask as redact_mask
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return redact_mask(value)
+    if _depth >= 8:
+        return redact_mask(str(value))
+    if isinstance(value, dict):
+        return {
+            redact_mask(str(k)): _mask_screen_data(v, _depth=_depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_mask_screen_data(v, _depth=_depth + 1) for v in value]
+    return redact_mask(str(value))
+
+
 async def _screen_own_check_refusal(
     platform: Any,
     tool_name: str,
     args: dict[str, Any],
     ctx: Any,
+    *,
+    allowed_names: set[str] | None = None,
 ) -> str:
     """Honour a tool's own spend/file-guard check before a sealed screen can
     invoke it: any call whose own check asks is refused, never run."""
@@ -141,12 +192,17 @@ async def _screen_own_check_refusal(
     from ..tools.base import spend_checks_for
 
     call = SimpleNamespace(name=tool_name, arguments=args)
-    checks = await spend_checks_for(platform.registry, [call], ctx)
+    checks = await spend_checks_for(platform.registry, [call], ctx, allowed_names)
     check = checks.get(id(call))
     if check is None or not getattr(check, "ask", False):
         return ""
-    reason = str(getattr(check, "reason", "") or getattr(check, "question", "") or "needs your approval").strip()
-    return f"`{tool_name}` requires approval in chat ({reason}) — not run from a sealed screen."
+    reason = str(
+        getattr(check, "words", "")
+        or getattr(check, "reason", "")
+        or getattr(check, "question", "")
+        or "needs your approval"
+    ).strip()
+    return f'"{tool_name}" requires approval in chat ({reason}). Not run from a sealed screen.'
 
 
 async def handle_screen_ask(
@@ -159,20 +215,49 @@ async def handle_screen_ask(
 ) -> dict[str, Any]:
     """Route a sealed screen's ``jarvis:ask`` request through the real tool gate.
 
-    Honours ``spend_checks_for`` and never bypasses ``ToolRegistry.invoke`` or
-    ``PermissionEngine`` (passes no ``session_allow``).
+    Enforces:
+    * Explicit non-network, read-only default allowlist (``DEFAULT_SCREEN_ASK_TOOLS``)
+      when ``allowed_tools is None``.
+    * Outside-app Client Wall (``wall.outside_and_map`` + ``wall.turn_scope``)
+      and ``egress.local_only_scope(False)`` so client files/memory and
+      Local-only data cannot leak to a sealed screen.
+    * Low-trust deny overrides (``core.trust.low_trust_overrides``) on every call.
+    * ``spend_checks_for`` via ``_screen_own_check_refusal`` and no
+      ``session_allow`` / ``card_allow``.
+    * ``redact_mask`` on ``output``, ``error``, and ``data``.
     """
+    from ..core.trust import deny_names, low_trust_overrides
+    from ..detections.redact import mask as redact_mask
+    from ..providers import egress
     from ..tools.base import ToolContext
+    from ..workmap.clients import wall
 
     if not _ID_RX.fullmatch(str(kit_id or "")):
         return {"ok": False, "error": "Invalid kit identifier."}
-    kit = get_installed_kit(platform.config.home, kit_id)
+
+    def _load_kit_and_wall() -> tuple[dict[str, Any] | None, Any]:
+        loaded_kit = get_installed_kit(platform.config.home, kit_id)
+        if loaded_kit is None or not loaded_kit.get("enabled", False):
+            return loaded_kit, None
+        outside_turn, _cmap = wall.outside_and_map(getattr(platform, "engine", None))
+        return loaded_kit, outside_turn
+
+    kit, outside_turn = await asyncio.to_thread(_load_kit_and_wall)
     if kit is None or not kit.get("enabled", False):
         return {"ok": False, "error": f"'{kit_id}' is not enabled."}
 
+    effective_allowed = (
+        set(DEFAULT_SCREEN_ASK_TOOLS) if allowed_tools is None else set(allowed_tools)
+    )
+    low_overrides = low_trust_overrides(None, deny_names(True))
     clean_args = args if isinstance(args, dict) else {}
+    ws_raw = (
+        getattr(platform.config, "workspace", None)
+        or getattr(platform.config, "project_root", None)
+        or platform.config.home
+    )
     ctx = ToolContext(
-        workspace=Path(platform.config.workspace),
+        workspace=Path(ws_raw),
         session_id=f"screen:{kit_id}",
         agent_run_id=f"screen:{kit_id}",
         config=platform.config,
@@ -180,25 +265,32 @@ async def handle_screen_ask(
         engine=platform.engine,
         cannot_ask=True,
     )
-    own_refusal = await _screen_own_check_refusal(platform, tool_name, clean_args, ctx)
-    res = await platform.registry.invoke(
-        tool_name,
-        clean_args,
-        ctx,
-        platform.permissions,
-        deny_reason=own_refusal,
-        deny_label="needs approval" if own_refusal else "permission denied",
-        allowed_names=allowed_tools,
-    )
+    with egress.local_only_scope(False), wall.turn_scope(outside_turn):
+        own_refusal = await _screen_own_check_refusal(
+            platform, tool_name, clean_args, ctx, allowed_names=effective_allowed
+        )
+        res = await platform.registry.invoke(
+            tool_name,
+            clean_args,
+            ctx,
+            platform.permissions,
+            agent_overrides=low_overrides,
+            deny_reason=own_refusal,
+            deny_label="needs approval" if own_refusal else "permission denied",
+            allowed_names=effective_allowed,
+        )
+    masked_output = redact_mask(res.output) if isinstance(res.output, str) else res.output
+    masked_error = redact_mask(res.error) if isinstance(res.error, str) else res.error
     return {
         "ok": bool(res.ok),
-        "output": res.output,
-        "error": res.error,
-        "data": res.data,
+        "output": masked_output,
+        "error": masked_error,
+        "data": _mask_screen_data(res.data),
     }
 
 
 __all__ = [
+    "DEFAULT_SCREEN_ASK_TOOLS",
     "SAVED_PAGE_CSP",
     "handle_screen_ask",
     "list_screens",

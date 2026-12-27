@@ -454,10 +454,6 @@ class OutboundWebhooks:
         if bad:
             raise ValueError(unknown_event_types_sentence(bad, known))
         assert_safe_webhook_url(url, allow_internal=self.allow_internal)
-        if secret:
-            self._secrets[slug] = secret
-        else:
-            self._secrets.pop(slug, None)
 
         persisted_secret_name = secret_name or (slug if secret else "")
 
@@ -477,6 +473,14 @@ class OutboundWebhooks:
                     )
                 )
             else:
+                # C4-A12 (P2): Refuse direction collision so registering an
+                # outbound webhook never overwrites an existing inbound row and
+                # leaves an orphaned live inbound handler in memory.
+                if row.direction != "outbound":
+                    raise ValueError(
+                        f"A receive webhook named '{slug}' already exists. "
+                        "Remove it first or choose a different name."
+                    )
                 row.direction = "outbound"
                 row.target_url = url
                 row.event_types_json = types_json
@@ -491,6 +495,10 @@ class OutboundWebhooks:
                 db.rollback()
                 _apply(db.exec(select(WebhookRecord).where(WebhookRecord.slug == slug)).first(), db)
                 db.commit()
+        if secret:
+            self._secrets[slug] = secret
+        else:
+            self._secrets.pop(slug, None)
         return slug
 
     def unregister(self, slug: str) -> bool:

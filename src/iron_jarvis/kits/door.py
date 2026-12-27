@@ -264,6 +264,28 @@ def add_from_target(
             return _safe_existing_bundle_path(bundle_root_resolved, scaf_sources[rel_path])
         return None
 
+    def _safe_read_source_bytes(candidate: Path) -> bytes:
+        """Validate *candidate* is not (and does not traverse) a symbolic link
+        or NTFS junction, and stays inside ``bundle_root_resolved`` when
+        installing from a folder or bundle manifest, BEFORE reading (C4-A6)."""
+        from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+        if is_link_or_junction(candidate):
+            raise KitLifecycleError(
+                "symlink_refused",
+                f"Source file '{candidate.name}' cannot be a symbolic link or junction.",
+            )
+        if src_path.is_file() and kind != "kit_manifest":
+            if has_link_or_junction_ancestor(candidate):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    f"Source file '{candidate.name}' cannot traverse a symbolic link or junction.",
+                )
+            resolved = candidate.resolve()
+        else:
+            resolved = _safe_existing_bundle_path(bundle_root_resolved, candidate)
+        return resolved.read_bytes()
+
     unit_files: dict[str, bytes] = {}
     side_effects: list[dict[str, Any]] = []
     custom_tool_effect_by_dir: dict[str, dict[str, Any]] = {}
@@ -289,7 +311,7 @@ def add_from_target(
                     scr_src = src_path
                 if not scr_src.is_file():
                     raise KitLifecycleError("missing_file", f"Screen file '{rel}' was not found.")
-                unit_files[rel] = scr_src.read_bytes()
+                unit_files[rel] = _safe_read_source_bytes(scr_src)
 
             elif ukind == "tool":
                 from ..core import pathcase
@@ -345,17 +367,35 @@ def add_from_target(
                 # Disambiguate colliding basenames across multiple scripts in one project_plugin.
                 dest_name = script_src.name
                 dest_script = dest_dir / dest_name
+                if is_link_or_junction(dest_script):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        "Custom script file destination cannot be a symbolic link or junction.",
+                    )
                 if dest_script.exists():
                     idx_n = 2
-                    while (dest_dir / f"{script_src.stem}_{idx_n}{script_src.suffix}").exists():
+                    while (
+                        (dest_dir / f"{script_src.stem}_{idx_n}{script_src.suffix}").exists()
+                        or is_link_or_junction(dest_dir / f"{script_src.stem}_{idx_n}{script_src.suffix}")
+                    ):
                         idx_n += 1
                     dest_name = f"{script_src.stem}_{idx_n}{script_src.suffix}"
                     dest_script = dest_dir / dest_name
+                if is_link_or_junction(dest_script):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        "Custom script file destination cannot be a symbolic link or junction.",
+                    )
                 dest_script.write_bytes(script_src.read_bytes())
                 copied_files = [str(dest_script)]
                 sidecar_src = _sidecar_path_for(script_src)
                 if sidecar_src is not None and not is_link_or_junction(sidecar_src) and sidecar_src.is_file():
                     dest_sidecar = dest_script.with_suffix(".tool.json")
+                    if is_link_or_junction(dest_sidecar):
+                        raise KitLifecycleError(
+                            "symlink_refused",
+                            "Custom script sidecar destination cannot be a symbolic link or junction.",
+                        )
                     dest_sidecar.write_bytes(sidecar_src.read_bytes())
                     copied_files.append(str(dest_sidecar))
 
@@ -427,9 +467,9 @@ def add_from_target(
                     skill_src = _safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel])
                 else:
                     skill_src = src_path if src_path.is_file() else (src_path / "SKILL.md")
-                if not skill_src.is_file():
+                if not skill_src.is_file() and not skill_src.is_symlink():
                     raise KitLifecycleError("missing_file", f"Skill file for '{uname}' was not found.")
-                raw_bytes = skill_src.read_bytes()
+                raw_bytes = _safe_read_source_bytes(skill_src)
                 unit_files[f"{rel}/SKILL.md"] = raw_bytes
                 from ..skills.loader import save_skill
 
@@ -457,9 +497,9 @@ def add_from_target(
                     wf_src = _safe_bundle_path(bundle_root_resolved, rel)
                 else:
                     wf_src = src_path
-                if not wf_src.is_file():
+                if not wf_src.is_file() and not wf_src.is_symlink():
                     raise KitLifecycleError("missing_file", f"Workflow file '{rel}' was not found.")
-                raw_wf = wf_src.read_bytes()
+                raw_wf = _safe_read_source_bytes(wf_src)
                 unit_files[rel] = raw_wf
                 wf_name, wf_desc, wf_steps = _parse_workflow_payload(raw_wf, uname, wf_src.suffix.lower())
                 if getattr(platform, "engine", None) is not None:
@@ -488,8 +528,8 @@ def add_from_target(
                         oa_path = direct
                     elif fb is not None and fb.is_file():
                         oa_path = fb
-                if oa_path is not None and oa_path.is_file():
-                    raw_svc = oa_path.read_bytes()
+                if oa_path is not None and (oa_path.is_file() or oa_path.is_symlink()):
+                    raw_svc = _safe_read_source_bytes(oa_path)
                     parsed_svc: Any = None
                     try:
                         text_svc = raw_svc.decode("utf-8", errors="replace")
@@ -864,14 +904,45 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
                 clear_all_scopes_for_item(home, "extension", ename)
                 clear_reach(home, "extension", ename)
             elif ekind == "custom_tool":
-                cdir = Path(str(eff.get("dir") or ""))
-                if cdir.is_dir():
-                    dest = trash_entry / "side_effects" / f"custom_tool_{idx}"
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(cdir), str(dest))
-                    snap["trashed_dir"] = str(dest)
-                from .script_tools import reload_custom_script_tools
+                from ..core import pathcase
+                from .script_tools import is_link_or_junction, reload_custom_script_tools
 
+                cdir = Path(str(eff.get("dir") or ""))
+                owned_files = [Path(str(f)) for f in (eff.get("files") or []) if str(f).strip()]
+                created_dir = bool(eff.get("created_dir", False))
+                if cdir.is_dir() and not is_link_or_junction(cdir):
+                    dest = trash_entry / "side_effects" / f"custom_tool_{idx}"
+                    cdir_resolved = cdir.resolve()
+                    if owned_files:
+                        # C4-A7 (P1): Move ONLY files owned by the kit, leaving
+                        # pre-existing handwritten user scripts untouched, and
+                        # remove cdir only if empty AND created_dir was true.
+                        trashed_files: list[dict[str, str]] = []
+                        for fpath in owned_files:
+                            try:
+                                if is_link_or_junction(fpath) or not fpath.is_file():
+                                    continue
+                                if not pathcase.within(fpath.resolve(), cdir_resolved):
+                                    continue
+                            except OSError:
+                                continue
+                            dest.mkdir(parents=True, exist_ok=True)
+                            target_f = dest / fpath.name
+                            shutil.move(str(fpath), str(target_f))
+                            trashed_files.append({"src": str(fpath), "trashed": str(target_f)})
+                        if trashed_files:
+                            snap["trashed_files"] = trashed_files
+                            snap["trashed_dir"] = str(dest)
+                        if created_dir:
+                            try:
+                                if not any(cdir.iterdir()):
+                                    cdir.rmdir()
+                            except OSError:
+                                pass
+                    elif created_dir:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(cdir), str(dest))
+                        snap["trashed_dir"] = str(dest)
                 reload_custom_script_tools(platform)
             elif ekind == "program" and getattr(platform, "engine", None) is not None:
                 from sqlmodel import select
@@ -941,8 +1012,18 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     staged_effects = list(meta.get("side_effects") or [])
     saved_kit_reach = dict(meta["kit_reach"]) if isinstance(meta.get("kit_reach"), dict) else None
 
-    # Move skill & custom_tool folders back only after all restore preconditions passed.
+    # Move skill & custom_tool folders/files back only after all restore preconditions passed.
     for eff in staged_effects:
+        if eff.get("kind") == "custom_tool" and isinstance(eff.get("trashed_files"), list):
+            for entry in eff["trashed_files"]:
+                if not isinstance(entry, dict):
+                    continue
+                src_f = Path(str(entry.get("trashed") or ""))
+                dest_f = Path(str(entry.get("src") or ""))
+                if src_f.is_file() and not dest_f.exists():
+                    dest_f.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(src_f), str(dest_f))
+            continue
         if eff.get("kind") in ("skill", "custom_tool") and eff.get("trashed_dir") and eff.get("dir"):
             src = Path(str(eff["trashed_dir"]))
             dest = Path(str(eff["dir"]))

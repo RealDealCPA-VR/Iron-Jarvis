@@ -1756,6 +1756,8 @@ def register(
                 payload["fix"] = str(r.get("fix") or "")
                 if "sign_in" in r:
                     payload["sign_in"] = r["sign_in"]
+                if r.get("stderr_tail"):
+                    payload["stderr_tail"] = str(r["stderr_tail"])
             return payload
 
     @app.post("/mcp/servers/{name}/tools/{tool}/trust")

@@ -984,6 +984,12 @@ def test_p0_6_passthrough_preview_acp_env_and_codex_argv(tmp_path, monkeypatch):
             "name": "plain-http",
             "transport": "http",
             "url": "https://mcp.safe.example/v1",
+            "headers": {"X-Workspace": "alpha"},
+        },
+        {
+            "name": "plain-auth-http",
+            "transport": "http",
+            "url": "https://mcp.safe.example/v2",
             "headers": {"X-Workspace": "alpha", "Authorization": f"Bearer {fake_token}"},
         },
         {
@@ -1014,13 +1020,14 @@ def test_p0_6_passthrough_preview_acp_env_and_codex_argv(tmp_path, monkeypatch):
     ]
 
     # 1. GET /plugins/passthrough-preview reports included vs skipped with reasons & zero secrets!
+    # C4-A11: servers with plaintext credential headers (plain-auth-http) are skipped whole too!
     prev = client.get("/plugins/passthrough-preview", headers=_auth_headers())
     assert prev.status_code == 200, prev.text
     pbody = prev.json()
     inc_names = [s["name"] for s in pbody["included"]]
     skip_map = {s["name"]: s["reason"] for s in pbody["skipped"]}
     assert inc_names == ["plain-stdio", "plain-http"]
-    assert set(skip_map) == {"env-sec-srv", "hdr-sec-srv", "auth-sec-srv", "oauth-srv"}
+    assert set(skip_map) == {"plain-auth-http", "env-sec-srv", "hdr-sec-srv", "auth-sec-srv", "oauth-srv"}
     assert fake_token not in json.dumps(pbody)
 
     # 2. ACP format_acp_server emits stdio env as [{"name": k, "value": v}] and gates ONLY HTTP on mcpCapabilities.http!

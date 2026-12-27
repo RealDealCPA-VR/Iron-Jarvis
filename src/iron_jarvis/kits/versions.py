@@ -30,6 +30,7 @@ from .lifecycle import (
     _safe_bundle_path,
     _safe_existing_bundle_path,
     _safe_kit_dir,
+    _write_json_atomic,
     install_kit,
 )
 
@@ -177,23 +178,100 @@ def _safe_custom_tools_dir_for_kit(home: Path | str, kit_id: str) -> Path:
     return dest
 
 
-def _snapshot_custom_tools(home: Path | str, kit_id: str, snap_dir: Path) -> None:
-    """Capture ``custom-tools/<kit_id>/`` inside ``snap_dir/.ij-snapshot-sidecar``
-    so rollback puts back the exact prior script tools too (C3-A9)."""
+def _kit_owned_custom_tools(
+    kit_state: dict[str, Any] | None,
+    kit_dir: Path | None = None,
+) -> tuple[set[str], bool]:
+    """Return ``(owned_filenames, created_dir)`` for a kit's custom script
+    tools from its recorded ``side_effects`` (falling back to installed
+    ``tools/*.json`` metadata for legacy installs without ``files``)."""
+    effects = list((kit_state or {}).get("side_effects") or [])
+    ct_effects = [
+        e for e in effects if isinstance(e, dict) and e.get("kind") == "custom_tool"
+    ]
+    owned: set[str] = set()
+    created_dir = any(bool(e.get("created_dir", False)) for e in ct_effects)
+    for eff in ct_effects:
+        for fpath in eff.get("files") or []:
+            name = Path(str(fpath)).name
+            if name:
+                owned.add(name)
+    if not owned and kit_dir is not None and kit_dir.is_dir():
+        from .script_tools import is_link_or_junction
+
+        tools_meta_dir = kit_dir / "tools"
+        if tools_meta_dir.is_dir() and not is_link_or_junction(tools_meta_dir):
+            for mf in tools_meta_dir.glob("*.json"):
+                if is_link_or_junction(mf) or not mf.is_file():
+                    continue
+                try:
+                    data = json.loads(mf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(data, dict) and isinstance(data.get("script"), str) and data["script"].strip():
+                    sname = Path(data["script"].strip()).name
+                    if sname:
+                        owned.add(sname)
+                        owned.add(Path(sname).with_suffix(".tool.json").name)
+    return owned, created_dir
+
+
+def _snapshot_custom_tools(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    kit_state: dict[str, Any] | None = None,
+    kit_dir: Path | None = None,
+) -> None:
+    """Capture ONLY kit-owned files in ``custom-tools/<kit_id>/`` inside
+    ``snap_dir/.ij-snapshot-sidecar`` so rollback puts back the exact prior
+    script tools without disturbing handwritten user scripts (C3-A9 / C4-A7)."""
+    from .script_tools import is_link_or_junction
+
     sidecar = snap_dir / _SNAP_SIDECAR_DIR
     sidecar.mkdir(parents=True, exist_ok=True)
     ct_dir = _safe_custom_tools_dir_for_kit(home, kit_id)
-    had_ct = ct_dir.is_dir()
-    if had_ct:
-        shutil.copytree(ct_dir, sidecar / "custom-tools")
+    owned_names, created_dir = _kit_owned_custom_tools(kit_state, kit_dir)
+    saved_names: list[str] = []
+    if ct_dir.is_dir() and not is_link_or_junction(ct_dir) and owned_names:
+        ct_dir_res = ct_dir.resolve()
+        dst_root = sidecar / "custom-tools"
+        for fname in sorted(owned_names):
+            src_f = ct_dir / fname
+            if is_link_or_junction(src_f) or not src_f.is_file():
+                continue
+            if not pathcase.within(src_f.resolve(), ct_dir_res):
+                continue
+            dst_root.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_root / fname)
+            saved_names.append(fname)
     (sidecar / "meta.json").write_text(
-        json.dumps({"had_custom_tools": had_ct}, indent=2) + "\n",
+        json.dumps(
+            {
+                "had_custom_tools": bool(saved_names),
+                "owned_files": saved_names,
+                "created_dir": created_dir,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
 
 
-def _restore_custom_tools_snapshot(home: Path | str, kit_id: str, snap_dir: Path) -> None:
-    """Restore ``custom-tools/<kit_id>/`` from a version snapshot sidecar (C3-A9)."""
+def _restore_custom_tools_snapshot(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    current_owned: set[str] | None = None,
+    current_created_dir: bool = False,
+) -> None:
+    """Restore ONLY kit-owned files in ``custom-tools/<kit_id>/`` from a
+    version snapshot sidecar, preserving pre-existing user scripts (C3-A9 / C4-A7)."""
+    from .script_tools import is_link_or_junction
+
     sidecar = snap_dir / _SNAP_SIDECAR_DIR
     meta_file = sidecar / "meta.json"
     if not meta_file.is_file():
@@ -204,14 +282,45 @@ def _restore_custom_tools_snapshot(home: Path | str, kit_id: str, snap_dir: Path
         return
     ct_dir = _safe_custom_tools_dir_for_kit(home, kit_id)
     saved_ct = sidecar / "custom-tools"
+    snap_owned = set(meta.get("owned_files") or [])
+    if not snap_owned and saved_ct.is_dir():
+        snap_owned = {p.name for p in saved_ct.iterdir() if p.is_file()}
+    to_remove = set(current_owned or ()) - snap_owned
+    if ct_dir.is_dir() and not is_link_or_junction(ct_dir):
+        ct_dir_res = ct_dir.resolve()
+        for fname in to_remove:
+            cand = ct_dir / fname
+            try:
+                if not is_link_or_junction(cand) and cand.is_file() and pathcase.within(cand.resolve(), ct_dir_res):
+                    cand.unlink()
+            except OSError:
+                pass
     if meta.get("had_custom_tools") and saved_ct.is_dir():
-        if ct_dir.exists():
-            shutil.rmtree(ct_dir)
-        ct_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(saved_ct, ct_dir)
-    elif not meta.get("had_custom_tools"):
-        if ct_dir.exists():
-            shutil.rmtree(ct_dir)
+        ct_dir.mkdir(parents=True, exist_ok=True)
+        ct_dir_res = ct_dir.resolve()
+        for fname in sorted(snap_owned):
+            src_f = saved_ct / fname
+            if not src_f.is_file():
+                continue
+            dst_f = ct_dir / fname
+            if is_link_or_junction(dst_f):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    "Custom script destination cannot be a symbolic link or junction.",
+                )
+            if not pathcase.within(dst_f.resolve(), ct_dir_res):
+                raise KitLifecycleError(
+                    "path_traversal",
+                    "Custom script tool destination escaped custom-tools.",
+                )
+            shutil.copy2(src_f, dst_f)
+    elif ct_dir.is_dir() and not is_link_or_junction(ct_dir):
+        if current_created_dir or bool(meta.get("created_dir", False)):
+            try:
+                if not any(ct_dir.iterdir()):
+                    ct_dir.rmdir()
+            except OSError:
+                pass
 
 
 def apply_update(
@@ -239,7 +348,7 @@ def apply_update(
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         snap_dir = snap_root / f"{prev_ver}__{stamp}"
         shutil.copytree(kit_dir, snap_dir)
-        _snapshot_custom_tools(home, kit_id, snap_dir)
+        _snapshot_custom_tools(home, kit_id, snap_dir, kit_state=cur_state, kit_dir=kit_dir)
         # Clean old files in kit_dir before installing updated files so removed files don't linger.
         # C3-A9 (P1): Restore kit_dir from snap_dir on ANY exception so a failed
         # update never permanently destroys the installed kit.
@@ -308,6 +417,13 @@ def rollback_version(
         chosen = candidates[0]
 
     with _LOCK:
+        cur_state: dict[str, Any] = {}
+        if (kit_dir / STATE_FILE).is_file():
+            try:
+                cur_state = json.loads((kit_dir / STATE_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cur_state = {}
+        cur_owned, cur_created_dir = _kit_owned_custom_tools(cur_state, kit_dir)
         if kit_dir.exists():
             shutil.rmtree(kit_dir)
         shutil.copytree(
@@ -315,7 +431,13 @@ def rollback_version(
             kit_dir,
             ignore=shutil.ignore_patterns(_SNAP_SIDECAR_DIR),
         )
-        _restore_custom_tools_snapshot(home, kit_id, chosen)
+        _restore_custom_tools_snapshot(
+            home,
+            kit_id,
+            chosen,
+            current_owned=cur_owned,
+            current_created_dir=cur_created_dir,
+        )
     manifest = json.loads((kit_dir / MANIFEST_FILE).read_text(encoding="utf-8"))
     return {
         "id": kit_id,
@@ -397,6 +519,26 @@ def _candidate_from_source_with_tools(
             return _safe_existing_bundle_path(bundle_root_resolved, scaf_sources[rel_path])
         return None
 
+    def _safe_read_source_bytes(candidate: Path) -> bytes:
+        """Refuse symlinks/junctions and bundle escapes BEFORE reading (C4-A6)."""
+        from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+        if is_link_or_junction(candidate):
+            raise KitLifecycleError(
+                "symlink_refused",
+                f"Source file '{candidate.name}' cannot be a symbolic link or junction.",
+            )
+        if src_path.is_file() and kind != "kit_manifest":
+            if has_link_or_junction_ancestor(candidate):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    f"Source file '{candidate.name}' cannot traverse a symbolic link or junction.",
+                )
+            resolved = candidate.resolve()
+        else:
+            resolved = _safe_existing_bundle_path(bundle_root_resolved, candidate)
+        return resolved.read_bytes()
+
     cand_files: dict[str, bytes] = {}
     tool_sources: list[tuple[str, Path]] = []
     used_tool_names: set[str] = set()
@@ -418,8 +560,8 @@ def _candidate_from_source_with_tools(
                 p = _fallback_unit_source(rel) or src_path
             else:
                 p = src_path
-            if p.is_file():
-                cand_files[rel] = p.read_bytes()
+            if p.is_file() or p.is_symlink():
+                cand_files[rel] = _safe_read_source_bytes(p)
         elif ukind == "skill":
             if x_src is not None:
                 p = (
@@ -435,8 +577,8 @@ def _candidate_from_source_with_tools(
                 p = _fallback_unit_source(rel) or src_path
             else:
                 p = src_path if src_path.is_file() else (src_path / "SKILL.md")
-            if p.is_file():
-                cand_files[f"{rel}/SKILL.md"] = p.read_bytes()
+            if p.is_file() or p.is_symlink():
+                cand_files[f"{rel}/SKILL.md"] = _safe_read_source_bytes(p)
         elif ukind == "workflow":
             if x_src is not None and x_src.is_file():
                 p = x_src
@@ -444,13 +586,13 @@ def _candidate_from_source_with_tools(
                 p = _safe_bundle_path(bundle_root_resolved, rel)
             else:
                 p = src_path
-            if p.is_file():
-                cand_files[rel] = p.read_bytes()
+            if p.is_file() or p.is_symlink():
+                cand_files[rel] = _safe_read_source_bytes(p)
         elif ukind in ("web_service", "extension"):
             if kind == "kit_manifest":
                 direct = _safe_bundle_path(bundle_root_resolved, rel)
-                if direct.is_file():
-                    cand_files[rel] = direct.read_bytes()
+                if direct.is_file() or direct.is_symlink():
+                    cand_files[rel] = _safe_read_source_bytes(direct)
                     continue
             existing = _safe_bundle_path(kit_dir_resolved, rel)
             if existing.is_file():
@@ -533,11 +675,31 @@ def apply_source_update(
 ) -> dict[str, Any]:
     """Snapshot the installed version and apply an approved update from its local source."""
     home = Path(platform.config.home)
+    kit_dir = _safe_kit_dir(home, kit_id)
+    prev_state: dict[str, Any] = {}
+    prev_manifest: dict[str, Any] = {}
+    if (kit_dir / STATE_FILE).is_file():
+        try:
+            prev_state = json.loads((kit_dir / STATE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev_state = {}
+    if (kit_dir / MANIFEST_FILE).is_file():
+        try:
+            prev_manifest = json.loads((kit_dir / MANIFEST_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev_manifest = {}
+    prev_owned_names, prev_created_dir = _kit_owned_custom_tools(prev_state, kit_dir)
+    had_prev_tools = bool(prev_owned_names) or any(
+        isinstance(u, dict) and u.get("kind") == "tool"
+        for u in (prev_manifest.get("units") or [])
+    )
+
     cand_manifest, cand_files, tool_sources = _candidate_from_source_with_tools(home, kit_id)
     res = apply_update(home, kit_id, cand_manifest, files=cand_files, approved=approved)
     if res.get("needs_approval"):
         return res
     # Refresh any wired skill, workflow, or custom script tool side-effects from the updated bytes.
+    expected_custom_tool_names: list[str] = []
     for unit in cand_manifest.get("units") or []:
         ukind = str(unit["kind"])
         rel = str(unit["path"])
@@ -568,50 +730,208 @@ def apply_source_update(
                 WorkflowStore(platform.engine).save(wf_name, wf_steps, description=wf_desc)
             except Exception:  # noqa: BLE001
                 pass
+        elif ukind == "tool" and rel in cand_files:
+            try:
+                tmeta = json.loads(cand_files[rel].decode("utf-8", errors="replace"))
+                for t_spec in (tmeta.get("tools") or []) if isinstance(tmeta, dict) else []:
+                    if isinstance(t_spec, dict) and t_spec.get("name"):
+                        expected_custom_tool_names.append(str(t_spec["name"]))
+            except ValueError:
+                pass
 
-    if tool_sources:
+    # C4-A7 (P1): Reconcile kit-owned custom-tools files even when tool_sources == []
+    # (e.g. v2 dropped all tool units), check dest_script/dest_sidecar symlinks,
+    # inspect reload_custom_script_tools errors, preserve pre-existing user files,
+    # and restore backed-up kit files on any failure.
+    if tool_sources or had_prev_tools:
         from .script_tools import (
             _sidecar_path_for,
             custom_tools_dir,
+            has_link_or_junction_ancestor,
             is_link_or_junction,
             reload_custom_script_tools,
         )
 
+        dest_dir: Path | None = None
+        backup_bytes: dict[str, bytes] = {}
+        written_names: set[str] = set()
+        created_dir_now = False
         try:
             ct_root = custom_tools_dir(home)
-            ct_root.mkdir(parents=True, exist_ok=True)
-            dest_dir = ct_root / kit_id
-            if is_link_or_junction(dest_dir):
-                raise KitLifecycleError(
-                    "symlink_refused",
-                    "Custom script destination cannot be a symbolic link or junction.",
-                )
+            if tool_sources:
+                ct_root.mkdir(parents=True, exist_ok=True)
+            dest_dir = _safe_custom_tools_dir_for_kit(home, kit_id)
             dest_dir_resolved = dest_dir.resolve()
-            if not pathcase.within(dest_dir_resolved, ct_root.resolve()):
-                raise KitLifecycleError(
-                    "path_traversal",
-                    "Custom script tool destination escaped custom-tools.",
-                )
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            written_names: set[str] = set()
-            for dest_name, script_src in tool_sources:
-                dest_script = dest_dir / dest_name
-                dest_script.write_bytes(script_src.read_bytes())
-                written_names.add(dest_name)
-                sidecar_src = _sidecar_path_for(script_src)
-                if sidecar_src is not None and not is_link_or_junction(sidecar_src) and sidecar_src.is_file():
-                    dest_sidecar = dest_script.with_suffix(".tool.json")
-                    dest_sidecar.write_bytes(sidecar_src.read_bytes())
-                    written_names.add(dest_sidecar.name)
-            # Remove obsolete scripts/sidecars previously installed by this kit.
-            for child in list(dest_dir.iterdir()):
-                if child.is_file() and child.name not in written_names:
+            existed_before = dest_dir.exists()
+            if existed_before and dest_dir.is_dir():
+                for fname in sorted(prev_owned_names):
+                    existing_f = dest_dir / fname
+                    if (
+                        not is_link_or_junction(existing_f)
+                        and existing_f.is_file()
+                        and pathcase.within(existing_f.resolve(), dest_dir_resolved)
+                    ):
+                        backup_bytes[fname] = existing_f.read_bytes()
+
+            written_paths: list[str] = []
+            if tool_sources:
+                if not existed_before:
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    created_dir_now = True
+                for dest_name, script_src in tool_sources:
+                    if is_link_or_junction(script_src) or has_link_or_junction_ancestor(script_src):
+                        raise KitLifecycleError(
+                            "symlink_refused",
+                            "Custom script source cannot be a symbolic link or junction.",
+                        )
+                    dest_script = dest_dir / dest_name
+                    if is_link_or_junction(dest_script):
+                        raise KitLifecycleError(
+                            "symlink_refused",
+                            "Custom script destination cannot be a symbolic link or junction.",
+                        )
+                    if not pathcase.within(dest_script.resolve(), dest_dir_resolved):
+                        raise KitLifecycleError(
+                            "path_traversal",
+                            "Custom script destination escaped custom-tools.",
+                        )
+                    if dest_script.exists() and dest_name not in prev_owned_names:
+                        raise KitLifecycleError(
+                            "file_collision",
+                            f"Custom script '{dest_name}' already exists and is not owned by '{kit_id}'.",
+                        )
+                    dest_script.write_bytes(script_src.read_bytes())
+                    written_names.add(dest_name)
+                    written_paths.append(str(dest_script))
+                    sidecar_src = _sidecar_path_for(script_src)
+                    if (
+                        sidecar_src is not None
+                        and not is_link_or_junction(sidecar_src)
+                        and sidecar_src.is_file()
+                    ):
+                        dest_sidecar = dest_script.with_suffix(".tool.json")
+                        if is_link_or_junction(dest_sidecar):
+                            raise KitLifecycleError(
+                                "symlink_refused",
+                                "Custom script sidecar destination cannot be a symbolic link or junction.",
+                            )
+                        if not pathcase.within(dest_sidecar.resolve(), dest_dir_resolved):
+                            raise KitLifecycleError(
+                                "path_traversal",
+                                "Custom script sidecar destination escaped custom-tools.",
+                            )
+                        if dest_sidecar.exists() and dest_sidecar.name not in prev_owned_names:
+                            raise KitLifecycleError(
+                                "file_collision",
+                                f"Custom script sidecar '{dest_sidecar.name}' already exists and is not owned by '{kit_id}'.",
+                            )
+                        dest_sidecar.write_bytes(sidecar_src.read_bytes())
+                        written_names.add(dest_sidecar.name)
+                        written_paths.append(str(dest_sidecar))
+
+            # Unlink ONLY obsolete files owned by this kit (never touch handwritten user scripts).
+            if dest_dir.is_dir():
+                for obsolete_name in sorted(prev_owned_names - written_names):
+                    obsolete_f = dest_dir / obsolete_name
+                    if (
+                        not is_link_or_junction(obsolete_f)
+                        and obsolete_f.is_file()
+                        and pathcase.within(obsolete_f.resolve(), dest_dir_resolved)
+                    ):
+                        try:
+                            obsolete_f.unlink()
+                        except OSError:
+                            pass
+                if not tool_sources and prev_created_dir:
                     try:
-                        child.unlink()
+                        if not any(dest_dir.iterdir()):
+                            dest_dir.rmdir()
                     except OSError:
                         pass
-            reload_custom_script_tools(platform)
+
+            # Update kit state.json custom_tool side_effects to track the new kit-owned files.
+            state_path = kit_dir / STATE_FILE
+            if state_path.is_file():
+                new_state = json.loads(state_path.read_text(encoding="utf-8"))
+                other_effects = [
+                    e
+                    for e in (new_state.get("side_effects") or [])
+                    if not (isinstance(e, dict) and e.get("kind") == "custom_tool")
+                ]
+                if written_paths:
+                    other_effects.append(
+                        {
+                            "kind": "custom_tool",
+                            "id": kit_id,
+                            "dir": str(dest_dir),
+                            "files": written_paths,
+                            "created_dir": prev_created_dir if existed_before else True,
+                        }
+                    )
+                new_state["side_effects"] = other_effects
+                _write_json_atomic(state_path, new_state)
+
+            reload_res = reload_custom_script_tools(platform)
+            if tool_sources:
+                kit_script_id = kit_id.replace("-", "_")
+                matching_errs = [
+                    e
+                    for e in (reload_res.get("errors") or [])
+                    if str(e.get("script_id") or "") in (kit_id, kit_script_id)
+                    or (
+                        e.get("path")
+                        and pathcase.within(Path(str(e["path"])).resolve(), dest_dir_resolved)
+                    )
+                ]
+                if matching_errs:
+                    ref_text = "; ".join(
+                        r for err in matching_errs for r in (err.get("refusals") or [])
+                    )
+                    raise KitLifecycleError(
+                        "tool_collision",
+                        ref_text or f"Could not register updated custom script tool(s) for '{kit_id}'.",
+                    )
+                reg = getattr(platform, "registry", None)
+                if reg is not None and expected_custom_tool_names:
+                    missing_reg = [
+                        tname
+                        for tname in expected_custom_tool_names
+                        if getattr(reg.get(tname), "script_path", None) is None
+                        or not pathcase.within(
+                            Path(reg.get(tname).script_path).resolve(), dest_dir_resolved
+                        )
+                    ]
+                    if missing_reg:
+                        raise KitLifecycleError(
+                            "tool_collision",
+                            f"Could not register updated custom script tool(s): {', '.join(missing_reg)}.",
+                        )
         except Exception:
+            # Restore backed-up kit-owned files in custom-tools/<kit_id>/ cleanly
+            # while preserving any handwritten user scripts.
+            if dest_dir is not None:
+                try:
+                    if dest_dir.is_dir() and not is_link_or_junction(dest_dir):
+                        dest_dir_res = dest_dir.resolve()
+                        for added_name in written_names - set(backup_bytes):
+                            cand = dest_dir / added_name
+                            if (
+                                not is_link_or_junction(cand)
+                                and cand.is_file()
+                                and pathcase.within(cand.resolve(), dest_dir_res)
+                            ):
+                                cand.unlink()
+                    if backup_bytes:
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        for fname, raw_b in backup_bytes.items():
+                            dst_f = dest_dir / fname
+                            if not is_link_or_junction(dst_f):
+                                dst_f.write_bytes(raw_b)
+                    elif created_dir_now and dest_dir.is_dir():
+                        if not any(dest_dir.iterdir()):
+                            dest_dir.rmdir()
+                except OSError:
+                    pass
             snap_id = res.get("snapshot_id")
             if snap_id:
                 try:
