@@ -741,6 +741,10 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
     other_wake = (tmp_path / "evil" / "wake.html").resolve()
     loading_path = (REPO_ROOT / "desktop" / "loading.html").resolve()
 
+    perm_set_start = src.index("const ALLOWED_DASHBOARD_PERMISSIONS = new Set([")
+    perm_set_end = src.index("]);", perm_set_start) + 3
+    allowed_perms_decl = src[perm_set_start:perm_set_end]
+
     out = _run_node_json(
         "\n".join(
             [
@@ -757,8 +761,8 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
                 "  setPermissionRequestHandler(fn) { reqHandler = fn; },",
                 "  setPermissionCheckHandler(fn) { checkHandler = fn; },",
                 "} };",
+                allowed_perms_decl,
                 _lift_js_block(src, "function isWakePageUrl(").replace("__dirname", "fakeDir"),
-                "const ALLOWED_DASHBOARD_PERMISSIONS = new Set(['media', 'mediaKeySystem', 'clipboard-sanitized-write']);",
                 _lift_js_block(src, "function isPermissionAllowed(").replace("__dirname", "fakeDir"),
                 _lift_js_block(src, "function installMediaPermissions("),
                 "installMediaPermissions();",
@@ -773,16 +777,17 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
                 f"const evilWakeUrl = pathToFileURL({json.dumps(str(other_wake))}).href;",
                 f"const loadingFileUrl = pathToFileURL({json.dumps(str(loading_path))}).href;",
                 "const res = {",
-                # Dashboard allowed permissions (request + check)
+                # Dashboard allowed permissions (request + check), including in-window notifications
                 "  dashMediaReq: askReq('http://localhost:8788/chat', 'media', { requestingUrl: 'http://localhost:8788/chat', isMainFrame: true }),",
                 "  dashMediaChk: askChk('http://localhost:8788/chat', 'media', 'http://localhost:8788', { isMainFrame: true }),",
                 "  dashMedia127Req: askReq('http://127.0.0.1:8788/chat', 'mediaKeySystem', { requestingUrl: 'http://127.0.0.1:8788/chat' }),",
                 "  dashClipWriteChk: askChk('http://127.0.0.1:8788/chat', 'clipboard-sanitized-write', 'http://127.0.0.1:8788', {}),",
+                "  dashNotifyReq: askReq('http://localhost:8788/chat', 'notifications', { requestingUrl: 'http://localhost:8788/chat', isMainFrame: true }),",
+                "  dashNotifyChk: askChk('http://localhost:8788/chat', 'notifications', 'http://localhost:8788', {}),",
                 # Dashboard DENIED dangerous permissions
                 "  dashGeoReq: askReq('http://localhost:8788/chat', 'geolocation', { requestingUrl: 'http://localhost:8788/chat' }),",
                 "  dashDisplayReq: askReq('http://localhost:8788/chat', 'display-capture', { requestingUrl: 'http://localhost:8788/chat' }),",
                 "  dashClipReadReq: askReq('http://localhost:8788/chat', 'clipboard-read', { requestingUrl: 'http://localhost:8788/chat' }),",
-                "  dashNotifyChk: askChk('http://localhost:8788/chat', 'notifications', 'http://localhost:8788', {}),",
                 "  dashUsbReq: askReq('http://localhost:8788/chat', 'usb', { requestingUrl: 'http://localhost:8788/chat' }),",
                 "  dashHidChk: askChk('http://localhost:8788/chat', 'hid', 'http://localhost:8788', {}),",
                 "  dashSerialReq: askReq('http://localhost:8788/chat', 'serial', { requestingUrl: 'http://localhost:8788/chat' }),",
@@ -790,18 +795,30 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
                 # Untrusted iframes inside dashboard (BrowserPreview localhost:3000 & PluginScreenFrame evil.example)
                 "  iframeDevMediaReq: askReq('http://localhost:8788/code', 'media', { requestingUrl: 'http://127.0.0.1:3000/', isMainFrame: false }),",
                 "  iframeDevMediaChk: askChk('http://localhost:8788/code', 'media', 'http://127.0.0.1:3000', { embeddingOrigin: 'http://localhost:8788', isMainFrame: false }),",
+                "  iframeDevNotifyReq: askReq('http://localhost:8788/code', 'notifications', { requestingUrl: 'http://127.0.0.1:3000/', isMainFrame: false }),",
                 "  iframePluginMediaReq: askReq('http://localhost:8788/apps', 'media', { requestingUrl: 'https://evil.example/widget', isMainFrame: false }),",
+                "  iframePluginNotifyChk: askChk('http://localhost:8788/apps', 'notifications', 'https://evil.example', { embeddingOrigin: 'http://localhost:8788', isMainFrame: false }),",
                 "  iframePluginClipChk: askChk('http://localhost:8788/apps', 'clipboard-sanitized-write', 'https://evil.example', { embeddingOrigin: 'http://localhost:8788', isMainFrame: false }),",
                 "  spoofUserinfoReq: askReq('http://localhost:8788/chat', 'media', { requestingUrl: 'http://localhost:8788@evil.example/' }),",
                 "  sandboxNullIframeChk: askChk('http://localhost:8788/chat', 'media', 'null', { isMainFrame: false }),",
-                # Hidden wake.html: media ONLY, main frame ONLY, exact file path ONLY
+                # Opaque 'null' origin bypass attempts with dashboard requestingUrl MUST be denied
+                "  opaqueNullReqOrigin: askChk('http://localhost:8788/chat', 'media', 'null', { requestingUrl: 'http://localhost:8788/chat' }),",
+                "  opaqueNullSecOrigin: askReq('http://localhost:8788/chat', 'media', { requestingUrl: 'http://localhost:8788/chat', securityOrigin: 'null' }),",
+                "  opaqueNullMixedChk: askChk('http://localhost:8788/chat', 'media', 'http://localhost:8788', { securityOrigin: 'null' }),",
+                # Hidden wake.html: media ONLY, main frame ONLY, exact file path ONLY (2-slash, 3-slash, and full file URL)
                 "  wakeMediaReq: askReq(wakeFileUrl, 'media', { requestingUrl: wakeFileUrl, isMainFrame: true }),",
-                "  wakeMediaChkOriginOnly: askChk(wakeFileUrl, 'media', 'file://', { isMainFrame: true }),",
+                "  wakeMediaChkTwoSlash: askChk(wakeFileUrl, 'media', 'file://', { isMainFrame: true }),",
+                "  wakeMediaChkThreeSlash: askChk(wakeFileUrl, 'media', 'file:///', { securityOrigin: 'file:///', isMainFrame: true }),",
+                "  wakeMediaChkFullFileUrl: askChk(wakeFileUrl, 'media', wakeFileUrl, { isMainFrame: true }),",
+                "  wakeNotifyReq: askReq(wakeFileUrl, 'notifications', { requestingUrl: wakeFileUrl, isMainFrame: true }),",
+                "  wakeNotifyChkThreeSlash: askChk(wakeFileUrl, 'notifications', 'file:///', { isMainFrame: true }),",
                 "  wakeGeoReq: askReq(wakeFileUrl, 'geolocation', { requestingUrl: wakeFileUrl, isMainFrame: true }),",
                 "  wakeClipReq: askReq(wakeFileUrl, 'clipboard-sanitized-write', { requestingUrl: wakeFileUrl, isMainFrame: true }),",
                 "  wakeSubframeReq: askReq(wakeFileUrl, 'media', { requestingUrl: wakeFileUrl, isMainFrame: false }),",
                 "  evilFileWakeReq: askReq(evilWakeUrl, 'media', { requestingUrl: evilWakeUrl, isMainFrame: true }),",
+                "  evilFileOriginOnWakeWc: askChk(wakeFileUrl, 'media', evilWakeUrl, { isMainFrame: true }),",
                 "  loadingFileReq: askReq(loadingFileUrl, 'media', { requestingUrl: loadingFileUrl, isMainFrame: true }),",
+                "  loadingFileThreeSlashChk: askChk(loadingFileUrl, 'media', 'file:///', { isMainFrame: true }),",
                 "};",
                 "console.log(JSON.stringify(res));",
             ]
@@ -813,11 +830,12 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
     assert out["dashMediaChk"] is True
     assert out["dashMedia127Req"] is True
     assert out["dashClipWriteChk"] is True
+    assert out["dashNotifyReq"] is True
+    assert out["dashNotifyChk"] is True
 
     assert out["dashGeoReq"] is False
     assert out["dashDisplayReq"] is False
     assert out["dashClipReadReq"] is False
-    assert out["dashNotifyChk"] is False
     assert out["dashUsbReq"] is False
     assert out["dashHidChk"] is False
     assert out["dashSerialReq"] is False
@@ -825,18 +843,29 @@ def test_c3_c7_electron_permissions_restricted_to_dashboard_and_wake_html(tmp_pa
 
     assert out["iframeDevMediaReq"] is False
     assert out["iframeDevMediaChk"] is False
+    assert out["iframeDevNotifyReq"] is False
     assert out["iframePluginMediaReq"] is False
+    assert out["iframePluginNotifyChk"] is False
     assert out["iframePluginClipChk"] is False
     assert out["spoofUserinfoReq"] is False
     assert out["sandboxNullIframeChk"] is False
+    assert out["opaqueNullReqOrigin"] is False
+    assert out["opaqueNullSecOrigin"] is False
+    assert out["opaqueNullMixedChk"] is False
 
     assert out["wakeMediaReq"] is True
-    assert out["wakeMediaChkOriginOnly"] is True
+    assert out["wakeMediaChkTwoSlash"] is True
+    assert out["wakeMediaChkThreeSlash"] is True
+    assert out["wakeMediaChkFullFileUrl"] is True
+    assert out["wakeNotifyReq"] is False
+    assert out["wakeNotifyChkThreeSlash"] is False
     assert out["wakeGeoReq"] is False
     assert out["wakeClipReq"] is False
     assert out["wakeSubframeReq"] is False
     assert out["evilFileWakeReq"] is False
+    assert out["evilFileOriginOnWakeWc"] is False
     assert out["loadingFileReq"] is False
+    assert out["loadingFileThreeSlashChk"] is False
 
 
 # =========================================================================== #

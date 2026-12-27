@@ -609,6 +609,7 @@ const ALLOWED_DASHBOARD_PERMISSIONS = new Set([
   "media",
   "mediaKeySystem",
   "clipboard-sanitized-write",
+  "notifications",
 ]);
 
 function isWakePageUrl(rawUrl, wakeHtmlPath) {
@@ -639,10 +640,18 @@ function isPermissionAllowed(wc, permission, requestingOrigin, details, opts = {
     try {
       const parsed = new URL(reqUrl);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        if (reqOrigin === "null" || secOrigin === "null") return false;
         if (!origins.has(parsed.origin)) return false;
         if (reqOrigin && /^https?:/i.test(reqOrigin)) {
           try {
             if (new URL(reqOrigin).origin !== parsed.origin) return false;
+          } catch {
+            return false;
+          }
+        }
+        if (secOrigin && /^https?:/i.test(secOrigin)) {
+          try {
+            if (new URL(secOrigin).origin !== parsed.origin) return false;
           } catch {
             return false;
           }
@@ -658,6 +667,13 @@ function isPermissionAllowed(wc, permission, requestingOrigin, details, opts = {
     return false;
   }
 
+  if (
+    (reqOrigin && /^https?:/i.test(reqOrigin) && secOrigin === "null") ||
+    (secOrigin && /^https?:/i.test(secOrigin) && reqOrigin === "null")
+  ) {
+    return false;
+  }
+
   const originCandidate = reqOrigin || secOrigin;
   if (originCandidate && /^https?:/i.test(originCandidate)) {
     try {
@@ -668,10 +684,20 @@ function isPermissionAllowed(wc, permission, requestingOrigin, details, opts = {
     }
   }
 
+  if (reqOrigin && /^file:/i.test(reqOrigin) && reqOrigin !== "file://" && reqOrigin !== "file:///") {
+    return perm === "media" && isMainFrame && isWakePageUrl(reqOrigin, wakeHtmlPath);
+  }
+  if (secOrigin && /^file:/i.test(secOrigin) && secOrigin !== "file://" && secOrigin !== "file:///") {
+    return perm === "media" && isMainFrame && isWakePageUrl(secOrigin, wakeHtmlPath);
+  }
+
   if (
     perm === "media" &&
     isMainFrame &&
-    (!originCandidate || originCandidate === "file://" || originCandidate === "null") &&
+    (!originCandidate ||
+      originCandidate === "file://" ||
+      originCandidate === "file:///" ||
+      originCandidate === "null") &&
     wc &&
     typeof wc.getURL === "function"
   ) {
