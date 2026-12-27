@@ -260,6 +260,52 @@ def _snapshot_custom_tools(
     )
 
 
+def _prevalidate_custom_tools_snapshot(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    current_owned: set[str] | None = None,
+) -> None:
+    """Pre-validate custom-tool restore destinations BEFORE mutating ``kit_dir``
+    or any files so a planted symlink/junction aborts rollback cleanly."""
+    from .script_tools import is_link_or_junction
+
+    sidecar = snap_dir / _SNAP_SIDECAR_DIR
+    meta_file = sidecar / "meta.json"
+    if not meta_file.is_file():
+        return
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    ct_dir = _safe_custom_tools_dir_for_kit(home, kit_id)
+    saved_ct = sidecar / "custom-tools"
+    snap_owned = set(meta.get("owned_files") or [])
+    if not snap_owned and saved_ct.is_dir():
+        snap_owned = {p.name for p in saved_ct.iterdir() if p.is_file()}
+    ct_dir_res = ct_dir.resolve()
+    for fname in sorted(snap_owned | set(current_owned or ())):
+        dst_f = ct_dir / fname
+        if is_link_or_junction(dst_f):
+            raise KitLifecycleError(
+                "symlink_refused",
+                "Custom script destination cannot be a symbolic link or junction.",
+            )
+        try:
+            dst_res = dst_f.resolve()
+        except OSError as exc:
+            raise KitLifecycleError(
+                "path_traversal",
+                "Custom script tool destination could not be verified.",
+            ) from exc
+        if not pathcase.within(dst_res, ct_dir_res):
+            raise KitLifecycleError(
+                "path_traversal",
+                "Custom script tool destination escaped custom-tools.",
+            )
+
+
 def _restore_custom_tools_snapshot(
     home: Path | str,
     kit_id: str,
@@ -402,7 +448,10 @@ def _kit_owned_workflow_names(
     return names
 
 
-def _safe_skill_dir_for_slug(home: Path | str, slug: str) -> Path | None:
+def _validate_skill_restore_target(home: Path | str, slug: str) -> Path:
+    """Validate a skill restore/removal destination strictly inside
+    ``<home>/skills/<slug>``, raising ``KitLifecycleError`` on traversal or a
+    planted symlink/NTFS junction."""
     from .script_tools import (
         has_link_or_junction_ancestor,
         is_link_or_junction,
@@ -419,18 +468,45 @@ def _safe_skill_dir_for_slug(home: Path | str, slug: str) -> Path | None:
         or ":" in clean
         or is_unsafe_path_spelling(clean)
     ):
-        return None
-    skills_root = (Path(home) / "skills").resolve()
-    cand = Path(home) / "skills" / clean
+        raise KitLifecycleError(
+            "path_traversal",
+            "Skill restore destination escaped skills directory.",
+        )
+    skills_dir = Path(home) / "skills"
+    if is_link_or_junction(skills_dir) or has_link_or_junction_ancestor(
+        skills_dir, stop_at=Path(home)
+    ):
+        raise KitLifecycleError(
+            "symlink_refused",
+            "Skill restore destination cannot be a symbolic link or junction.",
+        )
+    skills_root = skills_dir.resolve()
+    cand = skills_dir / clean
     if is_link_or_junction(cand) or has_link_or_junction_ancestor(cand, stop_at=Path(home)):
-        return None
+        raise KitLifecycleError(
+            "symlink_refused",
+            "Skill restore destination cannot be a symbolic link or junction.",
+        )
     try:
         cand_res = cand.resolve()
-    except OSError:
-        return None
+    except OSError as exc:
+        raise KitLifecycleError(
+            "path_traversal",
+            "Skill restore destination could not be verified.",
+        ) from exc
     if cand_res == skills_root or not pathcase.within(cand_res, skills_root):
-        return None
+        raise KitLifecycleError(
+            "path_traversal",
+            "Skill restore destination escaped skills directory.",
+        )
     return cand
+
+
+def _safe_skill_dir_for_slug(home: Path | str, slug: str) -> Path | None:
+    try:
+        return _validate_skill_restore_target(home, slug)
+    except KitLifecycleError:
+        return None
 
 
 def _snapshot_skills_and_workflows(
@@ -529,6 +605,32 @@ def _snapshot_skills_and_workflows(
     )
 
 
+def _prevalidate_skills_snapshot(
+    home: Path | str,
+    kit_id: str,
+    snap_dir: Path,
+    *,
+    current_state: dict[str, Any] | None = None,
+    current_manifest: dict[str, Any] | None = None,
+) -> None:
+    """Pre-validate every skill target that ``rollback_version`` would delete
+    or restore BEFORE mutating ``kit_dir``, skills, or workflows."""
+    sidecar = snap_dir / _SNAP_SIDECAR_DIR
+    skills_meta_file = sidecar / "skills_meta.json"
+    if not skills_meta_file.is_file():
+        return
+    try:
+        smeta = json.loads(skills_meta_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    slugs: set[str] = set(_kit_owned_skill_slugs(current_state, current_manifest, kit_id))
+    for entry in (smeta.get("skills") or []) if isinstance(smeta, dict) else []:
+        if isinstance(entry, dict) and entry.get("slug"):
+            slugs.add(str(entry["slug"]))
+    for slug in sorted(slugs):
+        _validate_skill_restore_target(home, slug)
+
+
 def _restore_skills_and_workflows_snapshot(
     home: Path | str,
     kit_id: str,
@@ -558,13 +660,17 @@ def _restore_skills_and_workflows_snapshot(
         for entry in (smeta.get("skills") or []) if isinstance(smeta, dict) else []:
             if isinstance(entry, dict) and entry.get("slug"):
                 snap_slugs[str(entry["slug"])] = bool(entry.get("existed", False))
-        # Remove any skill slugs that v2 introduced and that did not exist in v1.
+        # Pre-validate all targets before touching any skill directory.
         cur_slugs = set(_kit_owned_skill_slugs(current_state, current_manifest, kit_id))
+        validated_targets: dict[str, Path] = {}
+        for slug in sorted(cur_slugs | set(snap_slugs)):
+            validated_targets[slug] = _validate_skill_restore_target(home, slug)
+        # Remove any skill slugs that v2 introduced and that did not exist in v1.
         for slug in sorted(cur_slugs | {k for k, v in snap_slugs.items() if not v}):
             if snap_slugs.get(slug, False):
                 continue
-            target = _safe_skill_dir_for_slug(home, slug)
-            if target is not None and target.is_dir() and not is_link_or_junction(target):
+            target = validated_targets[slug]
+            if target.is_dir() and not is_link_or_junction(target):
                 shutil.rmtree(target, ignore_errors=True)
         # Restore snapshotted v1 skill directories byte-for-byte.
         for slug, existed in snap_slugs.items():
@@ -573,9 +679,7 @@ def _restore_skills_and_workflows_snapshot(
             src = snap_skills_root / slug
             if not src.is_dir():
                 continue
-            target = _safe_skill_dir_for_slug(home, slug)
-            if target is None:
-                continue
+            target = validated_targets[slug]
             if target.exists():
                 if is_link_or_junction(target):
                     raise KitLifecycleError(
@@ -584,7 +688,14 @@ def _restore_skills_and_workflows_snapshot(
                     )
                 shutil.rmtree(target)
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(src, target, symlinks=False)
+            shutil.copytree(
+                src,
+                target,
+                symlinks=False,
+                ignore=lambda src_d, names: [
+                    n for n in names if is_link_or_junction(Path(src_d) / n)
+                ],
+            )
         if platform is not None and hasattr(getattr(platform, "skills", None), "repopulate"):
             try:
                 platform.skills.repopulate(Path(home))
@@ -751,6 +862,22 @@ def rollback_version(
             except (OSError, ValueError):
                 cur_manifest = {}
         cur_owned, cur_created_dir = _kit_owned_custom_tools(cur_state, kit_dir)
+        # Pre-validate ALL skill and custom-tool restore destinations BEFORE
+        # mutating kit_dir, skills, workflows, or custom-tools so a planted
+        # symlink/junction never leaves a half-rolled-back kit.
+        _prevalidate_skills_snapshot(
+            home,
+            kit_id,
+            chosen,
+            current_state=cur_state,
+            current_manifest=cur_manifest,
+        )
+        _prevalidate_custom_tools_snapshot(
+            home,
+            kit_id,
+            chosen,
+            current_owned=cur_owned,
+        )
         _restore_skills_and_workflows_snapshot(
             home,
             kit_id,

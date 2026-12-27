@@ -937,8 +937,11 @@ def join_app_tools(
                 if name_ov == "deny" or pkey_ov == "deny":
                     skipped.append(name)
                     continue
-                narrowed_ask = name_ov == "ask" or pkey_ov == "ask"
                 tier = _tier(registry, name, granted_apps, bool(can_ask and asks_list is not None))
+                if not tier:
+                    skipped.append(name)
+                    continue
+                narrowed_ask = name_ov == "ask" or pkey_ov == "ask"
                 if narrowed_ask:
                     if can_ask and asks_list is not None:
                         asks_list.append(name)

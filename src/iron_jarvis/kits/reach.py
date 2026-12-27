@@ -416,9 +416,9 @@ def check_screen_reach(
                         f"'{kit_id}' is limited to its allowed folder; reading or writing outside that folder was stopped.",
                         bound_folder,
                     )
-        elif level == "sealed" and (arg_paths or tool_name in _SCREEN_FILE_TOOLS):
+        elif level in ("sealed", "may_reach") and (arg_paths or tool_name in _SCREEN_FILE_TOOLS):
             return (
-                f"'{kit_id}' is Sealed with no allowed folder; reading files from this screen was stopped.",
+                f"'{kit_id}' has no allowed folder; reading files from this screen was stopped.",
                 None,
             )
 

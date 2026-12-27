@@ -1536,25 +1536,93 @@ class ConvertDocumentTool(Tool):
                 # C-10: Word re-saves its own 1997 format FAITHFULLY — going
                 # through extracted text here would turn a letter into flat
                 # paragraphs, which is exactly the loss this pair fixes.
+                import shutil
+                import tempfile
+
                 from .legacy import convert_doc_to_docx
 
-                # v1.504.0 (4.5): a file already at the target is KEPT before overwrite.
-                replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
-                if refused:
-                    return ToolResult(ok=False, error=refused)
-                replaced = replaced_words(kept) if replacing else ""
+                # C5-A5: When the Client Wall is active, convert .doc into a
+                # temporary .docx and check its full extracted text BEFORE
+                # calling keep_before_overwrite or touching target.
+                wall_active, _wt, _wc, wall_err = await asyncio.to_thread(_wall_context, ctx)
+                if wall_err:
+                    return ToolResult(ok=False, error=wall_err)
 
-                def _convert_doc() -> "tuple[int, str, str]":
-                    convert_doc_to_docx(source, target)
-                    res_t = target.resolve()
-                    ws_res = Path(ctx.workspace).resolve()
-                    return (
-                        target.stat().st_size,
-                        str(res_t),
-                        str(res_t.relative_to(ws_res)).replace("\\", "/"),
-                    )
+                if wall_active:
+                    def _stage_and_check_doc() -> "tuple[Path, bool, str]":
+                        tmp_dir = Path(tempfile.mkdtemp(prefix=".ij-doc-wall-"))
+                        tmp_docx = tmp_dir / f"{target.stem or 'converted'}.docx"
+                        try:
+                            convert_doc_to_docx(source, tmp_docx)
+                            try:
+                                full_text = str(extract_text(tmp_docx) or "")
+                            except Exception:  # noqa: BLE001 — fail closed
+                                shutil.rmtree(tmp_dir, ignore_errors=True)
+                                return (
+                                    tmp_docx,
+                                    False,
+                                    "That document could not be verified against the Client Wall.",
+                                )
+                            wt_ok, wt_err = _wall_check_text(source, full_text, ctx)
+                            if not wt_ok:
+                                shutil.rmtree(tmp_dir, ignore_errors=True)
+                                return tmp_docx, False, wt_err
+                            return tmp_docx, True, ""
+                        except Exception:
+                            shutil.rmtree(tmp_dir, ignore_errors=True)
+                            raise
 
-                size, _abs, rel_doc = await asyncio.to_thread(_convert_doc)
+                    tmp_docx, doc_ok, doc_err = await asyncio.to_thread(_stage_and_check_doc)
+                    if not doc_ok:
+                        return ToolResult(ok=False, error=doc_err)
+                    try:
+                        # v1.504.0 (4.5): a file already at the target is KEPT before overwrite.
+                        replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
+                        if refused:
+                            return ToolResult(ok=False, error=refused)
+                        replaced = replaced_words(kept) if replacing else ""
+
+                        def _commit_staged_doc() -> "tuple[int, str, str]":
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            tmp_local = target.parent / f".{target.name}.{os.getpid()}.tmp"
+                            try:
+                                shutil.copy2(tmp_docx, tmp_local)
+                                os.replace(tmp_local, target)
+                            finally:
+                                if tmp_local.exists():
+                                    try:
+                                        tmp_local.unlink()
+                                    except OSError:
+                                        pass
+                            res_t = target.resolve()
+                            ws_res = Path(ctx.workspace).resolve()
+                            return (
+                                target.stat().st_size,
+                                str(res_t),
+                                str(res_t.relative_to(ws_res)).replace("\\", "/"),
+                            )
+
+                        size, _abs, rel_doc = await asyncio.to_thread(_commit_staged_doc)
+                    finally:
+                        await asyncio.to_thread(shutil.rmtree, tmp_docx.parent, True)
+                else:
+                    # v1.504.0 (4.5): a file already at the target is KEPT before overwrite.
+                    replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
+                    if refused:
+                        return ToolResult(ok=False, error=refused)
+                    replaced = replaced_words(kept) if replacing else ""
+
+                    def _convert_doc() -> "tuple[int, str, str]":
+                        convert_doc_to_docx(source, target)
+                        res_t = target.resolve()
+                        ws_res = Path(ctx.workspace).resolve()
+                        return (
+                            target.stat().st_size,
+                            str(res_t),
+                            str(res_t.relative_to(ws_res)).replace("\\", "/"),
+                        )
+
+                    size, _abs, rel_doc = await asyncio.to_thread(_convert_doc)
                 return ToolResult(
                     ok=True,
                     output=f"converted {source.name} -> {_abs} ({size} bytes)" + replaced,

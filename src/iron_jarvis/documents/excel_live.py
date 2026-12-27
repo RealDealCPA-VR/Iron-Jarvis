@@ -1232,16 +1232,18 @@ class ExcelLiveEditTool(Tool):
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
         # The workbook the card was shown for, not "whichever is in front now".
-        plan = await self._plan(args, self._targets.pop(self._key(args), ""))
+        target = self._targets.pop(self._key(args), "")
+        plan = await self._plan(args, target)
         # A refusal can quote the workbook's sheet names and headings: for a
         # workbook in a folder Jarvis may not read, only that is said.
-        bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
+        plan_path = str(plan.get("path") or target or "")
+        bad = await asyncio.to_thread(_read_refusal, plan_path)
         if bad:
             return self._unchanged(ctx, bad)
         w_err = await asyncio.to_thread(
             _live_wall_refusal,
             ctx,
-            path=str(plan.get("path") or ""),
+            path=plan_path,
             title=str(plan.get("workbook") or ""),
             text=json.dumps(plan, default=str),
         )

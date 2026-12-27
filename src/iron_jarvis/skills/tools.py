@@ -550,6 +550,12 @@ class SkillUpdateTool(Tool):
             # Next leaps 19-c: a client's skill outside that client's own
             # folders answers exactly as a skill that is not there.
             return "", {}, f"there is no skill named `{name}` in your skills"
+        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
+
+        if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(
+            skill_dir, stop_at=skills_root
+        ):
+            return "", {}, f"the skill `{name}` is a link, so it was not changed"
         if not (skill_dir / SKILL_FILE).is_file():
             known = None
             try:
@@ -563,8 +569,6 @@ class SkillUpdateTool(Tool):
                     "skill of your own with skill_create instead"
                 )
             return "", {}, f"there is no skill named `{name}` in your skills"
-        if skill_dir.is_symlink():
-            return "", {}, f"the skill `{name}` is a link, so it was not changed"
         given = {
             key: args.get(key)
             for key in ("description", "instructions", "append", "script")
@@ -580,6 +584,14 @@ class SkillUpdateTool(Tool):
             problem = check_code(given["script"])
             if problem:
                 return "", {}, f"nothing was changed: {problem}"
+            script_dir = skill_dir / SCRIPT_DIR
+            script_file = script_dir / SCRIPT_FILE
+            if (
+                is_link_or_junction(script_dir)
+                or is_link_or_junction(script_file)
+                or has_link_or_junction_ancestor(script_file, stop_at=skill_dir)
+            ):
+                return "", {}, "nothing was changed: the skill's scripts folder is a link"
         meta, body = read_skill_md(skill_dir)
         display = str(meta.get("name") or name)
         text = without_run_note(body)
@@ -589,8 +601,6 @@ class SkillUpdateTool(Tool):
             text = text.rstrip() + "\n\n" + given["append"].strip() + "\n"
         if not text.strip():
             return "", {}, "nothing was changed: a skill needs instructions"
-        from .saved_scripts import has_link_or_junction_ancestor, is_link_or_junction
-
         if is_link_or_junction(skill_dir) or has_link_or_junction_ancestor(skill_dir, stop_at=skills_root):
             return "", {}, "nothing was changed: that skill's folder is a link"
         # The version before the change, kept beside the skill.

@@ -1581,12 +1581,14 @@ def test_c5_a15_saved_scripts_and_skills_tools_block_ntfs_junctions(tmp_path, mo
     with pytest.raises(ValueError, match="link"):
         saved_scripts.write_script(skills_root, "junc-skill", "x = 1\n")
 
-    # SkillUpdateTool refuses updating a skill whose scripts dir is a junction without leaking or overwriting.
+    # SkillUpdateTool refuses updating a skill whose scripts dir is a junction
+    # BEFORE mutating SKILL.md or writing to the outside target.
+    orig_skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     ctx = _make_ctx(platform, tmp_path / "ws")
     res_upd = asyncio.run(
         platform.registry.invoke(
             "skill_update",
-            {"name": "junc-skill", "script": "x = 2\n"},
+            {"name": "junc-skill", "description": "Mutated description", "script": "x = 2\n"},
             ctx,
             platform.permissions,
             agent_overrides={"skill_update": "allow"},
@@ -1596,3 +1598,316 @@ def test_c5_a15_saved_scripts_and_skills_tools_block_ntfs_junctions(tmp_path, mo
     )
     assert res_upd.ok is False
     assert (outside_target / "main.py").read_text(encoding="utf-8") == "print('escaped')\n"
+    assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == orig_skill_md
+
+    # SkillUpdateTool also refuses a skill_dir that is itself an NTFS junction BEFORE read_skill_md.
+    outside_skill = tmp_path / "outside_skill_dir"
+    outside_skill.mkdir()
+    (outside_skill / "SKILL.md").write_text("---\nname: junc-root\ndescription: ext\n---\nSecret body\n", encoding="utf-8")
+    junc_root = skills_root / "junc-root"
+    root_junc_real = False
+    if os.name == "nt":
+        proc2 = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junc_root), str(outside_skill)],
+            capture_output=True,
+            text=True,
+        )
+        root_junc_real = proc2.returncode == 0 and junc_root.exists()
+    else:
+        try:
+            junc_root.symlink_to(outside_skill, target_is_directory=True)
+            root_junc_real = True
+        except OSError:
+            root_junc_real = False
+    if root_junc_real:
+        res_root = asyncio.run(
+            platform.registry.invoke(
+                "skill_update",
+                {"name": "junc-root", "description": "pwn"},
+                ctx,
+                platform.permissions,
+                agent_overrides={"skill_update": "allow"},
+                session_allow={"skill_update"},
+                allowed_names={"skill_update"},
+            )
+        )
+        assert res_root.ok is False
+        assert "link" in str(res_root.error or "").lower()
+        assert "pwn" not in (outside_skill / "SKILL.md").read_text(encoding="utf-8")
+
+
+# =========================================================================== #
+# 16. Review follow-up regressions (items 1b, 3, 4, 5, 6, 7b)
+# =========================================================================== #
+def test_c5_review_stack_plan_rule1_and_convert_doc_to_docx_wall(tmp_path, monkeypatch):
+    from docx import Document
+    from fpdf import FPDF
+
+    from iron_jarvis.documents import legacy as doc_legacy
+    from iron_jarvis.providers.adapters.base import LLMResponse
+    from iron_jarvis.providers.router import RouteResult
+
+    platform = build_platform(str(tmp_path / "home"))
+    alpha_dir = tmp_path / "Clients" / "AlphaCo"
+    beta_dir = tmp_path / "Clients" / "BetaCo"
+    downloads_dir = tmp_path / "Downloads"
+    for d in (alpha_dir, beta_dir, downloads_dir):
+        d.mkdir(parents=True)
+
+    cmap = _client_map([("cli_a", "AlphaCo", alpha_dir), ("cli_b", "BetaCo", beta_dir)])
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    # Item 1b: StackPlanTool under TurnWall(ok=False, folder_key=AlphaCo) (Rule 1)
+    # MUST allow AlphaCo's own existing PDF (not fail with is_dir=True on a file!),
+    # while still refusing a missing BetaCo path (no existence oracle).
+    own_pdf = alpha_dir / "own_scan.pdf"
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_font("Helvetica", size=12)
+    pdf.cell(40, 10, "AlphaCo invoice January 2026")
+    pdf.output(str(own_pdf))
+
+    async def _fake_complete(*_a, **_kw):
+        return RouteResult(
+            LLMResponse(
+                text=json.dumps(
+                    {
+                        "documents": [
+                            {
+                                "pages": [1],
+                                "title": "Invoice",
+                                "date": "2026-01",
+                                "sender": "Vendor",
+                                "kind": "invoice",
+                                "folder": "Invoices",
+                            }
+                        ]
+                    }
+                )
+            ),
+            "anthropic",
+            "test-model",
+        )
+
+    monkeypatch.setattr(platform.router, "complete", _fake_complete)
+    ctx_a = _make_ctx(platform, alpha_dir)
+    turn_rule1 = TurnWall(ok=False, folder_key=_fkey(alpha_dir))
+    with wm_wall.turn_scope(turn_rule1):
+        res_own = asyncio.run(
+            platform.registry.invoke(
+                "stack_plan",
+                {"path": str(own_pdf)},
+                ctx_a,
+                platform.permissions,
+                agent_overrides={"stack_plan": "allow"},
+                session_allow={"stack_plan"},
+                allowed_names={"stack_plan"},
+            )
+        )
+        assert res_own.ok is True, f"Rule 1 must allow existing PDF in turn's own folder: {res_own.error}"
+
+        res_missing_beta = asyncio.run(
+            platform.registry.invoke(
+                "stack_plan",
+                {"path": str(beta_dir / "does_not_exist")},
+                ctx_a,
+                platform.permissions,
+                agent_overrides={"stack_plan": "allow"},
+                session_allow={"stack_plan"},
+                allowed_names={"stack_plan"},
+            )
+        )
+        assert res_missing_beta.ok is False
+        assert "client" in str(res_missing_beta.error or "").lower()
+
+    # Item 3: ConvertDocumentTool .doc -> .docx stages & checks extracted text
+    # against the Client Wall BEFORE touching target!
+    src_secret_doc = downloads_dir / "memo.doc"
+    src_secret_doc.write_bytes(b"legacy-doc-bytes-secret")
+    src_clean_doc = downloads_dir / "public.doc"
+    src_clean_doc.write_bytes(b"legacy-doc-bytes-clean")
+
+    def _fake_convert_doc_to_docx(src: Path, dst: Path) -> None:
+        d = Document()
+        if src == src_secret_doc:
+            d.add_paragraph("Confidential BetaCo tax strategy 2025")
+        else:
+            d.add_paragraph("General public holiday schedule")
+        d.save(dst)
+
+    monkeypatch.setattr(doc_legacy, "convert_doc_to_docx", _fake_convert_doc_to_docx)
+    turn_a = wm_wall.turn_wall(platform.engine, str(alpha_dir), "")
+    existing_target = alpha_dir / "keep_me.docx"
+    existing_target.write_bytes(b"ORIGINAL_TARGET_BYTES")
+
+    with wm_wall.turn_scope(turn_a):
+        res_leak = asyncio.run(
+            platform.registry.invoke(
+                "convert_document",
+                {"source": str(src_secret_doc), "target": "keep_me.docx"},
+                ctx_a,
+                platform.permissions,
+                agent_overrides={"convert_document": "allow"},
+                session_allow={"convert_document"},
+                allowed_names={"convert_document"},
+            )
+        )
+        assert res_leak.ok is False
+        assert existing_target.read_bytes() == b"ORIGINAL_TARGET_BYTES"
+
+        res_clean = asyncio.run(
+            platform.registry.invoke(
+                "convert_document",
+                {"source": str(src_clean_doc), "target": "clean_out.docx"},
+                ctx_a,
+                platform.permissions,
+                agent_overrides={"convert_document": "allow"},
+                session_allow={"convert_document"},
+                allowed_names={"convert_document"},
+            )
+        )
+        assert res_clean.ok is True, res_clean.error
+        assert (alpha_dir / "clean_out.docx").is_file()
+
+
+def test_c5_review_mcp_reach_unregistered_and_may_reach_screen_and_rollback_junction_and_excel_target(
+    tmp_path, monkeypatch
+):
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    home = Path(platform.config.home)
+
+    # Item 4: mcp/reach.py:join_app_tools MUST NOT join unregistered or non-app tools
+    # even when overrides marks them "ask".
+    mcp_reach.FOUND.clear()
+    ctx_mcp = _make_ctx(platform, tmp_path / "ws_mcp")
+    ctx_mcp.turn_id = "turn-rev-a13"
+    mcp_reach.FOUND.note(mcp_reach._turn_key(ctx_mcp), ["mcp__ghost__unregistered", "calculate"])
+    armed: list[str] = []
+    auto_a: list[str] = []
+    ask_a: list[str] = []
+    specs: list[dict[str, Any]] = []
+    ov = {"mcp__ghost__unregistered": "ask", "mcp_call": "ask", "calculate": "ask"}
+    grant: set[str] = set()
+    msgs: list[Any] = []
+    joined = mcp_reach.join_app_tools(
+        SimpleNamespace(platform=platform),
+        SimpleNamespace(thread_id="th-rev"),
+        tools_used=[],
+        armed=armed,
+        auto_armed=auto_a,
+        ask_armed=ask_a,
+        tool_specs=specs,
+        overrides=ov,
+        armed_grant=grant,
+        msgs=msgs,
+        ctx=ctx_mcp,
+        can_ask=True,
+    )
+    assert joined == []
+    assert armed == []
+    assert ask_a == []
+
+    # Item 6: kits/reach.py:check_screen_reach blocks arbitrary PC reads under may_reach with no folder!
+    manifest = {
+        "contract": 1,
+        "id": "may-reach-screen",
+        "name": "May Reach Screen",
+        "version": "1.0.0",
+        "description": "Screen test",
+        "source": {"kind": "folder", "address": "may-reach-screen", "revision": "1.0.0"},
+        "reach": {"pc": "sealed"},
+        "logins": "none",
+        "units": [{"kind": "screen", "name": "main", "path": "screens/main.html"}],
+    }
+    kit_lifecycle.install_kit(home, manifest, files={"screens/main.html": b"<p>ok</p>"})
+    pc_file = tmp_path / "arbitrary_pc_file.txt"
+    pc_file.write_text("ARBITRARY_PC_DATA", encoding="utf-8")
+
+    kit_reach.set_reach(
+        home, "kit", "may-reach-screen", "may_reach", hosts=["api.example.com"], folder="", approved=True
+    )
+    r_mr = asyncio.run(
+        kit_screens.handle_screen_ask(platform, "may-reach-screen", "read_document", {"path": str(pc_file)})
+    )
+    assert r_mr["ok"] is False
+    assert "ARBITRARY_PC_DATA" not in json.dumps(r_mr)
+
+    # Item 5: kits/versions.py:rollback_version pre-validates planted skill junction
+    # BEFORE mutating kit_dir, skills, or workflows!
+    src_dir = tmp_path / "rb-junc-kit"
+    (src_dir / "skills" / "sk-one").mkdir(parents=True)
+    (src_dir / "skills" / "sk-one" / "SKILL.md").write_text("V1 skill body", encoding="utf-8")
+    v1_man = {
+        "contract": 1,
+        "id": "rb-junc-kit",
+        "name": "RB Junc Kit",
+        "version": "1.0.0",
+        "description": "Rollback junction test",
+        "source": {"kind": "folder", "address": "rb-junc-kit", "revision": "1.0.0"},
+        "reach": {"pc": "sealed"},
+        "logins": "none",
+        "units": [{"kind": "skill", "name": "sk-one", "path": "skills/sk-one"}],
+    }
+    (src_dir / "plugin.json").write_text(json.dumps(v1_man, indent=2), encoding="utf-8")
+    kit_door.add_from_target(platform, str(src_dir), approved=True)
+
+    (src_dir / "skills" / "sk-one" / "SKILL.md").write_text("V2 skill body", encoding="utf-8")
+    v2_man = {**v1_man, "version": "2.0.0"}
+    (src_dir / "plugin.json").write_text(json.dumps(v2_man, indent=2), encoding="utf-8")
+    kit_versions.apply_source_update(platform, "rb-junc-kit", approved=True)
+
+    victim_dir = tmp_path / "rb_victim_dir"
+    victim_dir.mkdir()
+    (victim_dir / "SKILL.md").write_text("VICTIM_DATA", encoding="utf-8")
+    installed_skill = home / "skills" / "sk-one"
+    import shutil as _shutil
+
+    _shutil.rmtree(installed_skill)
+    junc_made = False
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(installed_skill), str(victim_dir)],
+            capture_output=True,
+            text=True,
+        )
+        junc_made = proc.returncode == 0 and installed_skill.exists()
+    else:
+        try:
+            installed_skill.symlink_to(victim_dir, target_is_directory=True)
+            junc_made = True
+        except OSError:
+            junc_made = False
+    if junc_made:
+        with pytest.raises(kit_lifecycle.KitLifecycleError) as rb_exc:
+            kit_versions.rollback_version(home, "rb-junc-kit", platform=platform)
+        assert rb_exc.value.code == "symlink_refused"
+        assert (victim_dir / "SKILL.md").read_text(encoding="utf-8") == "VICTIM_DATA"
+        # kit_dir MUST still be cleanly at 2.0.0 (no half-rolled-back state)!
+        cur_manifest = json.loads((home / "kits" / "rb-junc-kit" / "plugin.json").read_text(encoding="utf-8"))
+        assert cur_manifest["version"] == "2.0.0"
+
+    # Item 7b: ExcelLiveEditTool falls back to cached `target` path when `plan` omits "path".
+    alpha_dir = tmp_path / "Clients" / "AlphaCo"
+    beta_dir = tmp_path / "Clients" / "AC-001"
+    alpha_dir.mkdir(parents=True)
+    beta_dir.mkdir(parents=True)
+    beta_xlsx = beta_dir / "ledger.xlsx"
+    beta_xlsx.write_bytes(b"placeholder")
+    cmap = _client_map([("cli_a", "AlphaCo", alpha_dir), ("cli_b", "BetaCo", beta_dir)])
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    async def _fake_plan_no_path(req, timeout_s):
+        return {"ok": False, "error": "SecretSheet A1 mismatch"}
+
+    monkeypatch.setattr(excel_live, "ask", _fake_plan_no_path)
+    xl_edit = excel_live.ExcelLiveEditTool()
+    edit_args = {"ops": [{"op": "set", "cell": "A1", "value": "x"}]}
+    xl_edit._targets[xl_edit._key(edit_args)] = str(beta_xlsx)
+    turn_a = wm_wall.turn_wall(platform.engine, str(alpha_dir), "")
+    ctx_a = _make_ctx(platform, alpha_dir)
+    with wm_wall.turn_scope(turn_a):
+        res_xl = asyncio.run(xl_edit.execute(edit_args, ctx_a))
+    assert res_xl.ok is False
+    assert "SecretSheet" not in str(res_xl.error or "")
+    assert "client" in str(res_xl.error or "").lower()
