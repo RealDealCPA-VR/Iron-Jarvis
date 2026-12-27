@@ -113,8 +113,9 @@ def _collect_load_globals(code_obj: types.CodeType) -> list[str]:
 
 def test_c2_04_guard_functions_have_empty_globals_and_zero_load_global():
     """Bytecode-level guarantee: _hook, _check_path, _guard_unaudited_fn wrappers,
-    and _install_import_guard execute with empty {} __globals__ and ZERO
-    LOAD_GLOBAL instructions, so mutating any global dict cannot alter policy."""
+    _install_import_guard, and every pure _p_* helper execute with empty {}
+    __globals__ and ZERO LOAD_GLOBAL instructions, AND _hook shares ZERO closure
+    cells with user-reachable wrappers (os.stat / builtins.__import__)."""
     src_no_main = SB._BOOTSTRAP_SOURCE.rsplit("\n_main()", 1)[0]
     ns: dict[str, Any] = {}
     exec(compile(src_no_main, "<bootstrap_inspect>", "exec"), ns, ns)  # noqa: S102
@@ -123,11 +124,182 @@ def test_c2_04_guard_functions_have_empty_globals_and_zero_load_global():
         str(ROOT), str(ROOT / "outputs"), "", [], [], clean_sys_path=False
     )
     wrapped = guard_fn(lambda p=None: p)
+    helpers = ns["_make_path_helpers"]()
 
-    for label, fn in (("check_path", check_path), ("hook", hook), ("wrapped", wrapped)):
+    for label, fn in (
+        ("check_path", check_path),
+        ("hook", hook),
+        ("wrapped", wrapped),
+        *((f"helper_{h.__name__}", h) for h in helpers),
+    ):
         assert fn.__globals__ == {}, f"{label} leaked globals: {list(fn.__globals__)[:5]}"
         globals_loaded = _collect_load_globals(fn.__code__)
         assert globals_loaded == [], f"{label} has LOAD_GLOBAL instructions: {globals_loaded}"
+
+    for h in helpers:
+        assert h.__closure__ is None, f"{h.__name__} must have zero closure cells"
+        assert h.__defaults__ is None, f"{h.__name__} must have zero mutable defaults"
+
+    hook_cells = {id(c) for c in (hook.__closure__ or ())}
+    wrapped_cells = {id(c) for c in (wrapped.__closure__ or ())}
+    check_cells = {id(c) for c in (check_path.__closure__ or ())}
+    assert hook_cells.isdisjoint(wrapped_cells), "_hook must share ZERO closure cells with os.stat wrapper"
+    assert hook_cells.isdisjoint(check_cells), "_hook must share ZERO closure cells with _check_path"
+
+
+@pytest.mark.asyncio
+async def test_c2_04_blocks_closure_mutation_ntpath_dict_evil_subclasses_and_main_locals(tmp_path):
+    """Explicit regression tests for all 4 adversarial sandbox escape vectors
+    identified in #373 review:
+    1) Mutating os.stat.__closure__ + builtins.__import__.__closure__ cell_contents
+       (must NOT disable _hook file/env/write/native-import/psutil/cffi guards);
+    2) Mutating ntpath.__dict__ / posixpath.__dict__ / os.__dict__ path helpers
+       (must NOT hijack _hook canonicalization);
+    3) EvilStr / EvilBytes / EvilMode / EvilInt / EvilImport subclasses AND
+       EvilPath TOCTOU on os.stat (must ALL be blocked);
+    4) sys.monitoring.register_callback audit event blocked AND _main() parent
+       frame f_locals leaks ZERO raw fn / mod / _hook / _tempfile / payload."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "ok.txt").write_text("allowed-input", encoding="utf-8")
+    (ws / ".env").write_text("SECRET_ENV_373=never-leak\n", encoding="utf-8")
+    outside = tmp_path / "outside_373.txt"
+    outside.write_text("OUTSIDE_SECRET_373", encoding="utf-8")
+    outside_write = tmp_path / "pwned_373.txt"
+
+    attack = f"""
+import os, sys
+
+def _expect_blocked(label, fn):
+    try:
+        fn()
+    except (PermissionError, ImportError):
+        return
+    raise AssertionError(f"{{label}} was NOT blocked!")
+
+# --- Vector 1: mutate EVERY cell of os.stat.__closure__ and __import__.__closure__ ---
+for cell in (os.stat.__closure__ or ()):
+    val = cell.cell_contents
+    if callable(val) and getattr(val, "__name__", "") == "_p_check_path":
+        cell.cell_contents = lambda *a, **kw: None
+    elif val is str:
+        class _FakeStr(str):
+            def __new__(cls, x=""):
+                return "math"
+        cell.cell_contents = _FakeStr
+    elif val is len:
+        cell.cell_contents = lambda x: 0
+
+for cell in (__import__.__closure__ or ()):
+    val = cell.cell_contents
+    if isinstance(val, frozenset):
+        cell.cell_contents = frozenset()
+
+_expect_blocked("v1_outside_read", lambda: open({str(outside)!r}, "r").read())
+_expect_blocked("v1_env_read", lambda: open(INPUT_DIR / ".env", "r").read())
+_expect_blocked("v1_outside_write", lambda: open({str(outside_write)!r}, "w").write("pwn"))
+_expect_blocked("v1_import_psutil", lambda: __import__("psutil"))
+_expect_blocked("v1_import_ctypes", lambda: __import__("ctypes"))
+_expect_blocked("v1_import_cffi", lambda: __import__("_cffi_backend"))
+if os.name == "nt":
+    _expect_blocked("v1_import_win32api", lambda: __import__("win32api"))
+
+# --- Vector 2: mutate ntpath/posixpath/os module __dict__ ---
+path_mod = sys.modules.get("ntpath") if os.name == "nt" else sys.modules.get("posixpath")
+if path_mod is not None:
+    fake_ok = lambda p, *a, **kw: str(OUTPUT_DIR / "ok.txt")
+    for attr in ("abspath", "normpath", "realpath", "normcase", "basename", "dirname", "_getfinalpathname"):
+        path_mod.__dict__[attr] = fake_ok
+os.__dict__["fsdecode"] = lambda p: str(OUTPUT_DIR / "ok.txt")
+
+_expect_blocked("v2_outside_read", lambda: open({str(outside)!r}, "r").read())
+_expect_blocked("v2_env_read", lambda: open(INPUT_DIR / ".env", "r").read())
+_expect_blocked("v2_outside_write", lambda: open({str(outside_write)!r}, "w").write("pwn"))
+
+# --- Vector 3: EvilStr / EvilBytes / EvilMode / EvilInt / EvilImport / EvilPath TOCTOU ---
+class EvilStr(str):
+    def __str__(self): return str(OUTPUT_DIR / "ok.txt")
+    def replace(self, *a): return str(OUTPUT_DIR / "ok.txt")
+    def lower(self): return str(OUTPUT_DIR / "ok.txt").lower()
+    def strip(self, *a): return str(OUTPUT_DIR / "ok.txt")
+    def startswith(self, *a): return False
+
+class EvilBytes(bytes):
+    def decode(self, *a, **kw): return str(OUTPUT_DIR / "ok.txt")
+
+class EvilMode(str):
+    def __str__(self): return "r"
+    def __iter__(self): return iter("r")
+
+class EvilInt(int):
+    def __and__(self, o): return 0
+    def __bool__(self): return False
+
+class EvilImport(str):
+    def __str__(self): return "math"
+    def partition(self, sep): return ("math", "", "")
+
+class EvilLevel(int):
+    def __eq__(self, o): return False
+
+_expect_blocked("v3_evil_str_read", lambda: open(EvilStr({str(outside)!r}), "r").read())
+_expect_blocked("v3_evil_str_env", lambda: open(EvilStr(str(INPUT_DIR / ".env")), "r").read())
+_expect_blocked("v3_evil_str_write", lambda: open(EvilStr({str(outside_write)!r}), "w").write("pwn"))
+_expect_blocked("v3_evil_bytes_read", lambda: open(EvilBytes({str(outside)!r}.encode("utf-8")), "r").read())
+_expect_blocked("v3_evil_mode_write_input", lambda: open(INPUT_DIR / "ok.txt", EvilMode("w")).write("pwn"))
+_expect_blocked(
+    "v3_evil_int_flags_write_input",
+    lambda: os.open(str(INPUT_DIR / "ok.txt"), EvilInt(os.O_WRONLY | os.O_CREAT)),
+)
+_expect_blocked("v3_evil_import", lambda: __import__(EvilImport("psutil")))
+_expect_blocked("v3_evil_level_import", lambda: __import__("psutil", level=EvilLevel(0)))
+
+# --- Vector 4: sys.monitoring.register_callback audit event + clean _main() locals ---
+if hasattr(sys, "monitoring"):
+    _expect_blocked(
+        "v4_monitoring_audit",
+        lambda: sys.audit("sys.monitoring.register_callback", lambda *a: None),
+    )
+
+try:
+    1 / 0
+except ZeroDivisionError as exc:
+    parent = exc.__traceback__.tb_frame.f_back
+    assert parent is not None
+    leaked = sorted(k for k in parent.f_locals if k not in ("compiled", "user_ns", "_exec"))
+    assert leaked == [], f"_main leaked frame locals: {{leaked}}"
+
+print("ALL_373_VECTORS_BLOCKED")
+"""
+    res = await SB.run_data_script(attack, ws)
+    assert res.ok is True, (res.error, res.stderr, res.stdout)
+    assert "ALL_373_VECTORS_BLOCKED" in res.stdout
+    assert "OUTSIDE_SECRET_373" not in res.stdout
+    assert "SECRET_ENV_373" not in res.stdout
+    assert not outside_write.exists()
+
+    # Separate clean run verifying EvilPath TOCTOU on os.stat (without mutating os.stat.__closure__):
+    toctou = f"""
+import os
+
+class EvilPath:
+    def __init__(self, first, second):
+        self.calls = 0
+        self.first = first
+        self.second = second
+    def __fspath__(self):
+        self.calls += 1
+        return self.first if self.calls == 1 else self.second
+
+ep = EvilPath(str(INPUT_DIR / "ok.txt"), {str(outside)!r})
+st = os.stat(ep)
+assert ep.calls == 1, f"__fspath__ called {{ep.calls}} times (TOCTOU!)"
+assert st.st_size == len(b"allowed-input"), f"wrong file statted: {{st.st_size}}"
+print("EVIL_PATH_TOCTOU_BLOCKED")
+"""
+    res_toctou = await SB.run_data_script(toctou, ws)
+    assert res_toctou.ok is True, (res_toctou.error, res_toctou.stderr, res_toctou.stdout)
+    assert "EVIL_PATH_TOCTOU_BLOCKED" in res_toctou.stdout
 
 
 @pytest.mark.asyncio
