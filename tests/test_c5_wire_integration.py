@@ -827,15 +827,36 @@ def test_c5_a4_a5_a6_b10_wire_document_confidentiality_client_wall_and_xlsx_reda
         assert "[SSN]" in str(out_wb.properties.creator)
         assert "[SSN]" in str(out_wb.properties.description)
 
-        # Falsifiability: an uneditable survivor (Table displayName) MUST fail read-back & delete dst.
-        leak_src = beta_dir / "uneditable_table_name.xlsx"
-        leak_dst = beta_dir / "uneditable_table_name.redacted.xlsx"
+        # Table displayName is actively redacted (C6-B5) and verified gone in xl/tables/table1.xml.
+        tname_src = beta_dir / "table_display_name.xlsx"
+        tname_dst = beta_dir / "table_display_name.redacted.xlsx"
+        wb_tname = openpyxl.Workbook()
+        ws_tname = wb_tname.active
+        ws_tname["A1"] = "Col1"
+        ws_tname["A2"] = "Row1"
+        ws_tname.add_table(Table(displayName="BetaCoLedger", ref="A1:A2"))
+        wb_tname.save(str(tname_src))
+
+        tname_counts, _ = redact_file(tname_src, tname_dst, style="label", only_terms=["BetaCo"])
+        assert sum(tname_counts.values()) >= 1
+        with zipfile.ZipFile(str(tname_dst)) as zf:
+            assert "betaco" not in zf.read("xl/tables/table1.xml").decode("utf-8").lower()
+
+        # Falsifiability: an uneditable XML survivor (externalLink1.xml) MUST still fail
+        # read-back & delete dst.
+        leak_src = beta_dir / "uneditable_ext_link.xlsx"
+        leak_dst = beta_dir / "uneditable_ext_link.redacted.xlsx"
         wb_leak = openpyxl.Workbook()
-        ws_leak = wb_leak.active
-        ws_leak["A1"] = "Col1"
-        ws_leak["A2"] = "Row1"
-        ws_leak.add_table(Table(displayName="BetaCoLedger", ref="A1:A2"))
+        wb_leak.active["A1"] = "Clean cell"
         wb_leak.save(str(leak_src))
+        with zipfile.ZipFile(str(leak_src), "a") as zf:
+            zf.writestr(
+                "xl/externalLinks/externalLink1.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<externalBook><sheetNames><sheetName val="BetaCo"/></sheetNames></externalBook>'
+                "</externalLink>",
+            )
 
         with pytest.raises(ValueError, match="still in the copy"):
             redact_file(leak_src, leak_dst, style="label", only_terms=["BetaCo"])
