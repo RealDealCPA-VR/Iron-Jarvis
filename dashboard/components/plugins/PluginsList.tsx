@@ -518,9 +518,20 @@ export function PluginsList() {
     setRetryingExt(row.id);
     setNote(null);
     try {
-      await post(`/mcp/servers/${encodeURIComponent(row.id)}/retry`, {});
+      const res = await post<{ ok?: boolean; tools_loaded?: number; last_error?: string; reason?: string }>(
+        `/mcp/servers/${encodeURIComponent(row.id)}/reload`,
+        {},
+      );
       if (await load()) {
-        setNote({ text: `Retried "${row.name}".`, warn: false });
+        if (res && res.ok === false) {
+          const detail = (res.reason || res.last_error || "").trim();
+          setNote({
+            text: detail ? `Could not reconnect "${row.name}": ${detail}` : `Could not reconnect "${row.name}".`,
+            warn: true,
+          });
+        } else {
+          setNote({ text: `Retried "${row.name}".`, warn: false });
+        }
       }
     } catch (err) {
       setNote({ text: err instanceof ApiError ? err.message : `Could not retry "${row.name}".`, warn: true });

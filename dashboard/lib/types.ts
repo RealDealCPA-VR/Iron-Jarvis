@@ -424,6 +424,16 @@ export interface NotifyResult {
 }
 
 /* ---- Webhooks ------------------------------------------------------------ */
+export interface WebhookLastDelivery {
+  at?: string;
+  event_type?: string;
+  ok?: boolean;
+  signed?: boolean;
+  status_code?: number | null;
+  blocked?: boolean;
+  error?: string;
+}
+
 export interface Webhook {
   slug: string;
   direction: string;
@@ -431,6 +441,7 @@ export interface Webhook {
   event_types_json: string | null;
   enabled: boolean;
   created_at?: string | null;
+  last_delivery?: WebhookLastDelivery | null;
   [k: string]: unknown;
 }
 

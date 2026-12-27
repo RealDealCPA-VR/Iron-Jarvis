@@ -201,11 +201,22 @@ export default function EverythingPage() {
         ))}
       </div>
       {tab === "status" ? (
-        <section id="status" role="tabpanel" aria-labelledby="everything-tab-status" data-testid="everything-status">
+        <section
+          id="everything-panel-status"
+          role="tabpanel"
+          aria-labelledby="everything-tab-status"
+          data-testid="everything-status"
+        >
           <StatusOverview embedded />
         </section>
       ) : (
-      <>
+      <section
+        id="everything-panel-directory"
+        role="tabpanel"
+        aria-labelledby="everything-tab-directory"
+        data-testid="everything-directory"
+        className="space-y-6"
+      >
       <Reveal>
         <div className="relative isolate max-w-md">
           <Search size={14} className="pointer-events-none absolute left-3 top-1/2 z-[1] -translate-y-1/2 text-zinc-500" aria-hidden />
@@ -292,7 +303,7 @@ export default function EverythingPage() {
           </div>
         )}
       </Reveal>
-      </>
+      </section>
       )}
     </PageShell>
   );

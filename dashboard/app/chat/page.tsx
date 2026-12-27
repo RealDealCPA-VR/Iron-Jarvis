@@ -121,6 +121,12 @@ import {
   phoneDeliverableDownloadUrl,
   type PhoneSessionDeliverablesResponse,
 } from "@/lib/v1806Client";
+import {
+  TOOL_LIST_CAP,
+  groupChatTools,
+  type ToolCategory,
+  type ToolOption,
+} from "@/lib/chatToolGroups";
 import { deleteArmedWords } from "@/lib/deleteWords";
 import {
   ARCHIVED_THREADS_PATH,
@@ -1717,12 +1723,6 @@ function slashSkills(list: SkillOption[] | undefined): SkillOption[] {
   return (list ?? []).filter((s) => s.user_invocable !== false);
 }
 
-/** One row from GET /tools — the registry sends more fields; we need these two. */
-interface ToolOption {
-  name: string;
-  description: string;
-}
-
 /** One row from GET /projects — the fields the chat's project panel needs. */
 interface ProjectOption {
   id: string;
@@ -1962,7 +1962,6 @@ const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
 // Tool-loop limits: /chat accepts at most 6 armed tools; the registry is big,
 // so the "+" menu renders at most this many rows (search narrows the rest).
 const MAX_TOOLS = 6;
-const TOOL_LIST_CAP = 100;
 // Connector toggles: /chat accepts at most this many toggled-on connectors
 // (an MCP connector arms its whole tool group server-side, additive to the
 // 6-tool cap above; a memory connector grounds the turn with its top hits).
@@ -2012,16 +2011,6 @@ const HANDOFF_CLIP = 600; // chars kept per message
 
 // "+" tool menu grouping: bucket the flat registry into a few friendly
 // categories by name/description. Heuristic — "other" catches the rest.
-type ToolCategory = "custom" | "integrations" | "files" | "web" | "media" | "documents" | "other";
-const TOOL_CATEGORY_ORDER: ToolCategory[] = [
-  "custom",
-  "integrations",
-  "files",
-  "web",
-  "media",
-  "documents",
-  "other",
-];
 const TOOL_CATEGORY_LABEL: Record<ToolCategory, string> = {
   custom: "Custom tools",
   integrations: "Extensions (MCP)",
@@ -2031,35 +2020,6 @@ const TOOL_CATEGORY_LABEL: Record<ToolCategory, string> = {
   documents: "Documents",
   other: "Other",
 };
-// Checked in order — first match wins. Custom script tools come first, then
-// Integrations (external MCP tools, named mcp__server__tool) so a connected
-// Gmail/Drive tool never lands in a generic bucket. Media/documents precede
-// the broad Files bucket so "read_pdf" / "image_convert" don't fall into it.
-const TOOL_CATEGORY_RULES: { cat: ToolCategory; rx: RegExp }[] = [
-  { cat: "custom", rx: /^custom_script:/ },
-  { cat: "integrations", rx: /^mcp__/ },
-  {
-    cat: "media",
-    rx: /(image|video|audio|media|pixio|vision|song|music|photo|picture|render|\bsfx\b|\btts\b|\bvoice\b|speech)/,
-  },
-  {
-    cat: "documents",
-    rx: /(pdf|docx|xlsx|pptx|spreadsheet|\bdocument\b|\bdoc\b|slide|presentation|\bsheet\b)/,
-  },
-  { cat: "web", rx: /(\bweb\b|http|\burl\b|fetch|browse|scrape|crawl|\bsearch\b)/ },
-  {
-    cat: "files",
-    rx: /(file|directory|folder|\bpath\b|glob|grep|\bread\b|\bwrite\b|\blist\b|\bfs\b)/,
-  },
-];
-
-function categorizeTool(t: ToolOption): ToolCategory {
-  const hay = `${t.name} ${t.description || ""}`.toLowerCase();
-  for (const { cat, rx } of TOOL_CATEGORY_RULES) {
-    if (rx.test(hay)) return cat;
-  }
-  return "other";
-}
 
 /** Compact "Conversation so far:" recap prepended to a new agent session. */
 function conversationRecap(msgs: ChatMessage[]): string {
@@ -8991,28 +8951,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   // The capped, visible matches bucketed into ordered categories for the "+"
   // menu's collapsible groups (empty categories are dropped). Custom script
-  // tools (`custom_script:*`) are placed ahead of TOOL_LIST_CAP so they never
-  // get hidden behind the 100-tool cap.
-  const toolGroups = useMemo(() => {
-    const customFirst: ToolOption[] = [];
-    const rest: ToolOption[] = [];
-    for (const t of toolMatches) {
-      if (t.name.startsWith("custom_script:")) customFirst.push(t);
-      else rest.push(t);
-    }
-    const visible = [...customFirst, ...rest.slice(0, Math.max(0, TOOL_LIST_CAP - customFirst.length))];
-    const buckets = new Map<ToolCategory, ToolOption[]>();
-    for (const t of visible) {
-      const cat = categorizeTool(t);
-      const arr = buckets.get(cat);
-      if (arr) arr.push(t);
-      else buckets.set(cat, [t]);
-    }
-    return TOOL_CATEGORY_ORDER.filter((c) => buckets.has(c)).map((c) => ({
-      cat: c,
-      tools: buckets.get(c)!,
-    }));
-  }, [toolMatches]);
+  // tools are placed ahead of TOOL_LIST_CAP so they never get hidden behind
+  // the 100-tool cap.
+  const toolGroups = useMemo(() => groupChatTools(toolMatches, TOOL_LIST_CAP), [toolMatches]);
+  const customScriptTools = useMemo(
+    () => toolGroups.find((g) => g.cat === "custom")?.tools ?? [],
+    [toolGroups],
+  );
 
   function toggleCat(cat: string) {
     setCollapsedCats((prev) => {
@@ -9310,7 +9255,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     return () => window.removeEventListener(CUSTOM_TOOLS_RELOADED_EVENT, onReloaded);
   }, []);
   useEffect(() => {
-    if (!toolsOpen || toolsFetchedRef.current) return;
+    if ((!toolsOpen && !toolMenuOpen) || toolsFetchedRef.current) return;
     toolsFetchedRef.current = true;
     setToolsError(null);
     get<{ tools: ToolOption[] }>("/tools")
@@ -9319,7 +9264,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         toolsFetchedRef.current = false; // reopening retries
         setToolsError(e instanceof ApiError ? e.message : String(e));
       });
-  }, [toolsOpen, toolsReloadSeq]);
+  }, [toolsOpen, toolMenuOpen, toolsReloadSeq]);
 
   // Keeping the highlighted skill row pinned to the top as the query changes
   // moved into SlashPicker (v1.250.0, S-05) — it is the only thing that reads
@@ -18068,6 +18013,57 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                                   })}
                                 </div>
                               )}
+                              {customScriptTools.length > 0 && (
+                                <div className="mt-1 border-t hairline pt-1" data-testid="composer-custom-tools">
+                                  <p className="px-2.5 pb-0.5 pt-1 text-[10px] uppercase tracking-wide text-zinc-500">
+                                    {TOOL_CATEGORY_LABEL.custom}
+                                  </p>
+                                  <div className="max-h-40 overflow-y-auto">
+                                    {customScriptTools.map((t) => {
+                                      const on = selectedTools.includes(t.name);
+                                      const atCap = !on && selectedTools.length >= MAX_TOOLS;
+                                      return (
+                                        <button
+                                          key={t.name}
+                                          type="button"
+                                          role="switch"
+                                          aria-checked={on}
+                                          disabled={atCap}
+                                          onClick={() => toggleTool(t.name)}
+                                          title={t.description || t.name}
+                                          data-testid={`composer-custom-tool-${t.name}`}
+                                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                                            atCap ? "opacity-40" : "hover:bg-white/[0.06]"
+                                          }`}
+                                        >
+                                          <Wrench size={12} className="shrink-0 text-zinc-400" />
+                                          <span
+                                            className={`min-w-0 flex-1 truncate text-[12px] ${
+                                              on ? "text-accent-soft" : "text-zinc-200"
+                                            }`}
+                                          >
+                                            {t.name}
+                                          </span>
+                                          <span
+                                            aria-hidden
+                                            className={`flex h-3.5 w-6 shrink-0 items-center rounded-full border px-0.5 transition-colors ${
+                                              on
+                                                ? "justify-end border-accent/60 bg-accent/25"
+                                                : "justify-start border-white/20 bg-white/[0.04]"
+                                            }`}
+                                          >
+                                            <span
+                                              className={`h-2 w-2 rounded-full ${
+                                                on ? "bg-accent-soft" : "bg-zinc-500"
+                                              }`}
+                                            />
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                               <div className="my-1 border-t hairline" />
                               <div className="relative">
                                 <button
@@ -18890,6 +18886,16 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
               </p>
             ) : deliverablesData ? (
               <>
+                {deliverablesData.local_only && (
+                  <p
+                    role="status"
+                    data-testid="phone-deliverables-local-only"
+                    className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-tone-warn"
+                  >
+                    Local only chat — files stay on your PC and can&apos;t be downloaded from your phone.
+                  </p>
+                )}
+
                 {deliverablesData.summary_line && (
                   <p
                     data-testid="phone-deliverables-summary"
@@ -18951,7 +18957,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                               </p>
                             )}
                           </div>
-                          {d.rel_path && (
+                          {d.rel_path && !deliverablesData.local_only && (
                             <a
                               href={phoneDeliverableDownloadUrl(threadId, d.rel_path, true)}
                               download
@@ -18974,29 +18980,59 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       Workspace files
                     </h3>
                     <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08]">
-                      {deliverablesData.workspace_files.map((f, idx) => (
-                        <li
-                          key={f.rel_path || `${f.name}-${idx}`}
-                          className="flex items-center justify-between gap-2 px-3 py-2"
-                        >
-                          <span className="min-w-0 truncate text-zinc-200" title={f.rel_path}>
-                            {f.rel_path || f.name}
-                          </span>
-                          {f.rel_path && (
-                            <a
-                              href={phoneDeliverableDownloadUrl(threadId, f.rel_path, true)}
-                              download
-                              data-testid={`phone-workspace-file-download-${idx}`}
-                              className="btn-ghost btn-sm inline-flex shrink-0 items-center gap-1"
-                            >
-                              <Download size={12} aria-hidden />
-                              Download
-                            </a>
-                          )}
-                        </li>
-                      ))}
+                      {deliverablesData.workspace_files.map((f, idx) => {
+                        const rawBytes = f.size_bytes ?? f.size;
+                        const sizeLabel =
+                          typeof rawBytes === "number" && Number.isFinite(rawBytes)
+                            ? rawBytes >= 1024 * 1024
+                              ? `${(rawBytes / (1024 * 1024)).toFixed(1)} MB`
+                              : rawBytes >= 1024
+                                ? `${(rawBytes / 1024).toFixed(1)} KB`
+                                : `${rawBytes} B`
+                            : "";
+                        return (
+                          <li
+                            key={f.rel_path || `${f.name}-${idx}`}
+                            className="flex items-center justify-between gap-2 px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <span className="block truncate text-zinc-200" title={f.rel_path}>
+                                {f.rel_path || f.name}
+                              </span>
+                              {sizeLabel && (
+                                <span
+                                  data-testid={`phone-workspace-file-size-${idx}`}
+                                  className="text-[11px] text-zinc-500"
+                                >
+                                  {sizeLabel}
+                                </span>
+                              )}
+                            </div>
+                            {f.rel_path && !deliverablesData.local_only && (
+                              <a
+                                href={phoneDeliverableDownloadUrl(threadId, f.rel_path, true)}
+                                download
+                                data-testid={`phone-workspace-file-download-${idx}`}
+                                className="btn-ghost btn-sm inline-flex shrink-0 items-center gap-1"
+                              >
+                                <Download size={12} aria-hidden />
+                                Download
+                              </a>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </section>
+                )}
+
+                {deliverablesData.truncated && (
+                  <p
+                    data-testid="phone-deliverables-truncated"
+                    className="text-[11px] text-zinc-500"
+                  >
+                    Showing the newest files only. Open this chat on your PC to see every file.
+                  </p>
                 )}
 
                 {!deliverablesData.summary_line &&

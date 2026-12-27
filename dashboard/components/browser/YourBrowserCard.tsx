@@ -75,6 +75,7 @@ import {
   PanelRight,
 } from "lucide-react";
 import { post, put, ApiError } from "@/lib/api";
+import { timeAgo } from "@/lib/format";
 import { useApi, usePolledApi } from "@/lib/useApi";
 import type {
   BrowserPendingPairing,
@@ -1043,20 +1044,41 @@ export function YourBrowserCard() {
                   <ul className="mt-2 space-y-1.5 border-t border-white/[0.06] pt-2 text-[11px]">
                     {entries.map((entry, idx) => {
                       const at = typeof entry.at === "string" ? entry.at : typeof entry.ts === "string" ? entry.ts : "";
+                      const atHuman = at ? timeAgo(at) : "";
                       const code = typeof entry.code === "string" ? entry.code : "";
+                      const count =
+                        typeof entry.count === "number" && Number.isFinite(entry.count) && entry.count > 1
+                          ? Math.floor(entry.count)
+                          : 1;
                       const msg =
-                        typeof entry.message === "string"
-                          ? entry.message
-                          : typeof entry.detail === "string"
-                            ? entry.detail
-                            : typeof entry.error === "string"
+                        typeof entry.detail === "string" && entry.detail
+                          ? entry.detail
+                          : typeof entry.message === "string" && entry.message
+                            ? entry.message
+                            : typeof entry.error === "string" && entry.error
                               ? entry.error
                               : "";
                       return (
                         <li key={`${at}-${code}-${idx}`} className="flex flex-wrap items-baseline gap-x-2 text-zinc-400">
-                          {at && <span className="font-mono text-[10px] text-zinc-500">{at}</span>}
+                          {at && (
+                            <span
+                              data-testid="browser-error-at"
+                              title={at}
+                              className="text-[10px] text-zinc-500"
+                            >
+                              {atHuman && atHuman !== "—" ? atHuman : at}
+                            </span>
+                          )}
                           {code && <code className="code-inline text-[10px] text-tone-warn">{code}</code>}
                           <span className="min-w-0 flex-1 break-words text-zinc-300">{msg || "Connection dropped"}</span>
+                          {count > 1 && (
+                            <span
+                              data-testid="browser-error-count"
+                              className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                            >
+                              ×{count}
+                            </span>
+                          )}
                         </li>
                       );
                     })}

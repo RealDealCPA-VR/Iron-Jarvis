@@ -340,6 +340,7 @@ export const CONTROLLED_IN_SECTION: Record<string, string> = {
   quick_ask_notice: "connections-notifications",
   // v1.807.0: walk-away phone summaries + quiet hours, drawn on BellNotices.
   walkaway_notices: "connections-notifications",
+  walkaway_local_ping: "connections-notifications",
   quiet_hours_enabled: "connections-notifications",
   quiet_hours_start: "connections-notifications",
   quiet_hours_end: "connections-notifications",

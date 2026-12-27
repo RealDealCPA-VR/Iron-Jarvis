@@ -89,14 +89,40 @@ const SNIPPET_TABS: readonly { id: SnippetClient; label: string }[] = [
   { id: "curl", label: "curl" },
 ];
 
-function buildClientSnippet(client: SnippetClient, serverUrl: string): string {
+export interface ClientSnippetMeta {
+  bridgePath?: string;
+  bridgeCommand?: string;
+  bridgeArgs?: string[];
+  launchArgv?: string[];
+}
+
+export function buildClientSnippet(
+  client: SnippetClient,
+  serverUrl: string,
+  meta?: ClientSnippetMeta,
+): string {
   if (client === "claude") {
+    let command = "ironjarvis-bridge";
+    let args: string[] = [serverUrl];
+    if (meta?.bridgeCommand && meta.bridgeCommand.trim()) {
+      command = meta.bridgeCommand.trim();
+      args = Array.isArray(meta.bridgeArgs) && meta.bridgeArgs.length > 0 ? meta.bridgeArgs : [serverUrl];
+    } else if (Array.isArray(meta?.launchArgv) && meta.launchArgv.length > 0) {
+      command = String(meta.launchArgv[0]);
+      args = meta.launchArgv.slice(1).map(String);
+    } else if (meta?.bridgePath && meta.bridgePath.trim()) {
+      command = meta.bridgePath.trim();
+      args = [serverUrl];
+    }
     return JSON.stringify(
       {
         mcpServers: {
           "iron-jarvis": {
-            url: serverUrl,
-            headers: { Authorization: "Bearer ${IRONJARVIS_LOCAL_KEY}" },
+            command,
+            args,
+            env: {
+              IRONJARVIS_MCP_TOKEN: "${IRONJARVIS_LOCAL_KEY}",
+            },
           },
         },
       },
@@ -140,7 +166,23 @@ function buildClientSnippet(client: SnippetClient, serverUrl: string): string {
       'bearer_token_env_var = "IRONJARVIS_LOCAL_KEY"',
     ].join("\n");
   }
-  return `curl -H "Authorization: Bearer $IRONJARVIS_LOCAL_KEY" "${serverUrl}"`;
+  const initBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "curl", version: "1.0" },
+    },
+  });
+  return [
+    `curl -X POST "${serverUrl}" \\`,
+    '  -H "Authorization: Bearer $IRONJARVIS_LOCAL_KEY" \\',
+    '  -H "Content-Type: application/json" \\',
+    '  -H "Accept: application/json, text/event-stream" \\',
+    `  -d '${initBody}'`,
+  ].join("\n");
 }
 
 async function copyText(value: string): Promise<boolean> {
@@ -191,6 +233,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [scriptErrors, setScriptErrors] = useState<CustomScriptToolError[]>([]);
   const [scriptNote, setScriptNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
   const [testingTool, setTestingTool] = useState<string | null>(null);
+  const [testArgsText, setTestArgsText] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, CustomToolTestResponse>>({});
 
   const [scaffoldFolder, setScaffoldFolder] = useState("");
@@ -293,9 +336,36 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   }
 
   async function handleTestTool(tool: CustomScriptToolSummary) {
+    const rawArgs = (testArgsText[tool.name] ?? "").trim();
+    let parsedArgs: Record<string, unknown> = {};
+    if (rawArgs) {
+      try {
+        const val = JSON.parse(rawArgs) as unknown;
+        if (!val || typeof val !== "object" || Array.isArray(val)) {
+          setTestResults((prev) => ({
+            ...prev,
+            [tool.name]: {
+              ok: false,
+              error: 'Arguments must be a JSON object, for example {"text": "Hello"}.',
+            },
+          }));
+          return;
+        }
+        parsedArgs = val as Record<string, unknown>;
+      } catch (err) {
+        setTestResults((prev) => ({
+          ...prev,
+          [tool.name]: {
+            ok: false,
+            error: `Invalid JSON arguments: ${err instanceof Error ? err.message : "check syntax"}.`,
+          },
+        }));
+        return;
+      }
+    }
     setTestingTool(tool.name);
     try {
-      const res = await testCustomScriptTool(tool.name, {});
+      const res = await testCustomScriptTool(tool.name, parsedArgs);
       setTestResults((prev) => ({ ...prev, [tool.name]: res }));
     } catch (err) {
       setTestResults((prev) => ({
@@ -409,6 +479,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const [keysBusy, setKeysBusy] = useState(false);
   const [tokens, setTokens] = useState<ExternalTokenSummary[]>([]);
   const [serverUrl, setServerUrl] = useState("");
+  const [bridgeMeta, setBridgeMeta] = useState<ClientSnippetMeta>({});
   const [keysNote, setKeysNote] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
 
   const [newLabel, setNewLabel] = useState("");
@@ -435,6 +506,34 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     };
   }, []);
 
+  const applyBridgeMeta = useCallback(
+    (res: {
+      bridge_path?: string;
+      bridge_command?: string;
+      bridge_args?: string[];
+      launch_argv?: string[];
+    } | null | undefined) => {
+      if (!res) return;
+      const next: ClientSnippetMeta = {};
+      if (typeof res.bridge_path === "string" && res.bridge_path.trim()) {
+        next.bridgePath = res.bridge_path.trim();
+      }
+      if (typeof res.bridge_command === "string" && res.bridge_command.trim()) {
+        next.bridgeCommand = res.bridge_command.trim();
+      }
+      if (Array.isArray(res.bridge_args) && res.bridge_args.length > 0) {
+        next.bridgeArgs = res.bridge_args.map(String);
+      }
+      if (Array.isArray(res.launch_argv) && res.launch_argv.length > 0) {
+        next.launchArgv = res.launch_argv.map(String);
+      }
+      if (Object.keys(next).length > 0) {
+        setBridgeMeta((prev) => ({ ...prev, ...next }));
+      }
+    },
+    [],
+  );
+
   const loadKeys = useCallback(async () => {
     setKeysBusy(true);
     try {
@@ -443,6 +542,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
       if (typeof tokRes?.endpoint_url === "string" && tokRes.endpoint_url.trim()) {
         setServerUrl(tokRes.endpoint_url.trim());
       }
+      applyBridgeMeta(tokRes);
       setKeysLoaded(true);
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not load local tool keys."), tone: "warn" });
@@ -450,7 +550,7 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
     } finally {
       setKeysBusy(false);
     }
-  }, []);
+  }, [applyBridgeMeta]);
 
   function toggleScope(scope: ExternalTokenScope) {
     setSelectedScopes((prev) => {
@@ -496,9 +596,11 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         endpointUrl: created.endpoint_url,
       });
       if (created.endpoint_url) setServerUrl(created.endpoint_url);
+      applyBridgeMeta(created);
       setNewLabel("");
       const fresh = await listExternalTokens();
       setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
+      applyBridgeMeta(fresh);
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not create that local tool key."), tone: "warn" });
     } finally {
@@ -520,8 +622,10 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
         endpointUrl: rotated.endpoint_url,
       });
       if (rotated.endpoint_url) setServerUrl(rotated.endpoint_url);
+      applyBridgeMeta(rotated);
       const fresh = await listExternalTokens();
       setTokens(Array.isArray(fresh?.tokens) ? fresh.tokens : []);
+      applyBridgeMeta(fresh);
     } catch (err) {
       setKeysNote({ text: errorWords(err, "Could not rotate that key."), tone: "warn" });
     } finally {
@@ -565,8 +669,8 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
   const resolvedServerUrl =
     mintedSecret?.endpointUrl || serverUrl || `${apiBase().replace(/\/$/, "") || "http://127.0.0.1:8787"}/mcp`;
   const activeSnippet = useMemo(
-    () => buildClientSnippet(snippetTab, resolvedServerUrl),
-    [snippetTab, resolvedServerUrl],
+    () => buildClientSnippet(snippetTab, resolvedServerUrl, bridgeMeta),
+    [snippetTab, resolvedServerUrl, bridgeMeta],
   );
   const scaffoldUnits = useMemo(() => detectedUnitsOf(scaffoldResult), [scaffoldResult]);
   const scaffoldWarnings = Array.isArray(scaffoldResult?.warnings) ? scaffoldResult.warnings : [];
@@ -670,10 +774,21 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                           <div className="font-medium text-zinc-100">{t.name}</div>
                           {t.description && <p className="mt-0.5 text-zinc-400">{t.description}</p>}
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[11px] text-zinc-500">
                             {t.script_file} · {t.runtime}
                           </span>
+                          <input
+                            type="text"
+                            value={testArgsText[t.name] ?? ""}
+                            onChange={(e) =>
+                              setTestArgsText((prev) => ({ ...prev, [t.name]: e.target.value }))
+                            }
+                            placeholder='{} (optional JSON)'
+                            aria-label={`Test arguments (JSON) for ${t.name}`}
+                            data-testid={`plugins-custom-tool-args-${t.name}`}
+                            className="field w-40 py-1 font-mono text-[11px]"
+                          />
                           <button
                             type="button"
                             disabled={testingTool === t.name}
@@ -937,7 +1052,12 @@ export function PluginsExtras({ onInspectTarget }: PluginsExtrasProps = {}) {
                 {passthroughPreview.included.length > 0 && (
                   <p className="text-zinc-300">
                     <span className="font-medium text-zinc-200">Shared: </span>
-                    {passthroughPreview.included.map((item) => item.name).join(", ")}
+                    {passthroughPreview.included
+                      .map((item) => {
+                        const kind = (item.type ?? item.transport ?? "").trim();
+                        return kind ? `${item.name} (${kind})` : item.name;
+                      })
+                      .join(", ")}
                   </p>
                 )}
                 {passthroughPreview.skipped.length > 0 && (

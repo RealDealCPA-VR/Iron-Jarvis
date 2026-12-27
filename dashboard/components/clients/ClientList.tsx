@@ -246,7 +246,10 @@ export function ClientList() {
         {!data.noticing && (
           <span data-testid="client-noticing-off-link" className="text-[12px] text-zinc-500">
             Client noticing is off.{" "}
-            <Link href="/settings?section=memory" className="text-accent-soft underline-offset-2 hover:underline">
+            <Link
+              href="/settings?section=memory&focus=notice_clients"
+              className="text-accent-soft underline-offset-2 hover:underline"
+            >
               Turn it on in Settings › Memory &amp; you
             </Link>
           </span>

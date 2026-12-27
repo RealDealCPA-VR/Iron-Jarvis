@@ -5,12 +5,14 @@ import {
   Webhook as WebhookIcon,
   ArrowDownLeft,
   ArrowUpRight,
+  Play,
   Plus,
   X,
 } from "lucide-react";
 import { useApi } from "@/lib/useApi";
 import { API_BASE, post, del, ApiError } from "@/lib/api";
-import type { Webhook } from "@/lib/types";
+import { timeAgo } from "@/lib/format";
+import type { Webhook, WebhookLastDelivery } from "@/lib/types";
 import {
   Card,
   Badge,
@@ -74,6 +76,17 @@ export interface WebhooksPanelProps {
   onOpenRules?: () => void;
 }
 
+interface WebhookTestFeedback {
+  ok: boolean;
+  text: string;
+}
+
+function readLastDelivery(w: Webhook): WebhookLastDelivery | null {
+  const raw = w.last_delivery;
+  if (!raw || typeof raw !== "object") return null;
+  return raw as WebhookLastDelivery;
+}
+
 export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelProps = {}) {
   const { data, error, loading, reload } = useApi<{ webhooks: Webhook[] }>("/webhooks");
   const offline = error && error.status === 0;
@@ -91,6 +104,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
   const [formError, setFormError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [testingSlug, setTestingSlug] = useState<string | null>(null);
+  const [testFeedback, setTestFeedback] = useState<Record<string, WebhookTestFeedback>>({});
 
   const EMPTY_EVENTS_HINT =
     "Pick at least one event type for an outbound webhook, for example session.completed. With none listed, nothing would ever be sent.";
@@ -102,6 +117,54 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
       reload();
     } catch (err) {
       setListError(err instanceof ApiError ? err.message : String(err));
+    }
+  }
+
+  async function testWebhook(w: Webhook) {
+    setTestingSlug(w.slug);
+    setListError(null);
+    try {
+      const res = await post<{
+        ok?: boolean;
+        direction?: string;
+        signed?: boolean;
+        blocked?: boolean;
+        status_code?: number | null;
+        error?: string;
+        handler_active?: boolean;
+        has_secret?: boolean;
+      }>(`/webhooks/${encodeURIComponent(w.slug)}/test`, {});
+      const dir = (res?.direction || w.direction || "").toLowerCase();
+      if (dir === "outbound") {
+        const statusPart = typeof res?.status_code === "number" ? ` (HTTP ${res.status_code})` : "";
+        const text = res?.ok
+          ? `Test delivered${statusPart}${res.signed ? " · signed" : ""}.`
+          : res?.blocked
+            ? `Blocked${res.error ? `: ${res.error}` : "."}`
+            : res?.error
+              ? `Test failed${statusPart}: ${res.error}`
+              : `Test failed${statusPart}.`;
+        setTestFeedback((prev) => ({ ...prev, [w.slug]: { ok: Boolean(res?.ok), text } }));
+        reload();
+      } else {
+        const ready = res?.handler_active !== false;
+        const text = !ready
+          ? "Listener inactive."
+          : res?.has_secret
+            ? "Ready (signing secret set)."
+            : "Ready (no signing secret — add one when app sign-in or remote access is on).";
+        setTestFeedback((prev) => ({
+          ...prev,
+          [w.slug]: { ok: Boolean(res?.ok) && ready, text },
+        }));
+      }
+    } catch (err) {
+      setTestFeedback((prev) => ({
+        ...prev,
+        [w.slug]: { ok: false, text: err instanceof ApiError ? err.message : String(err) },
+      }));
+    } finally {
+      setTestingSlug(null);
     }
   }
 
@@ -272,7 +335,9 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                 </div>
                 <div>
                   <label htmlFor={`${fid}-secret`} className="mb-1.5 block text-[12px] font-medium text-zinc-400">
-                    Secret name (optional)
+                    {direction === "inbound"
+                      ? "Signing secret name (required when sign-in or remote access is on)"
+                      : "Signing secret name (optional)"}
                   </label>
                   <input
                     id={`${fid}-secret`}
@@ -281,6 +346,21 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                     placeholder="name of a stored secret"
                     className="field"
                   />
+                  <div data-testid="webhooks-signing-hint" className="mt-1 text-[11px] text-zinc-500">
+                    {direction === "inbound" ? (
+                      <>
+                        Unsigned requests are rejected when app sign-in is on or another computer sends them. Send{" "}
+                        <code className="code-inline text-[10px]">X-IronJarvis-Signature</code> and{" "}
+                        <code className="code-inline text-[10px]">X-IronJarvis-Timestamp</code>.
+                      </>
+                    ) : (
+                      <>
+                        When set, Iron Jarvis signs outgoing deliveries with{" "}
+                        <code className="code-inline text-[10px]">X-IronJarvis-Signature</code> and{" "}
+                        <code className="code-inline text-[10px]">X-IronJarvis-Timestamp</code>.
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -389,12 +469,47 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                   {webhooks.map((w) => {
                     const inbound = (w.direction ?? "").toLowerCase() === "inbound";
                     const evs = eventTypes(w);
+                    const delivery = readLastDelivery(w);
+                    const feedback = testFeedback[w.slug];
                     return (
                       <tr
                         key={w.slug}
                         className="border-b border-white/[0.04] align-top last:border-0 hover:bg-white/[0.02]"
                       >
-                        <td className="px-2 py-2.5 font-mono text-zinc-100">{w.slug}</td>
+                        <td className="px-2 py-2.5 font-mono text-zinc-100">
+                          <div>{w.slug}</div>
+                          {delivery && (
+                            <div
+                              data-testid={`webhook-last-delivery-${w.slug}`}
+                              className={`mt-1 font-sans text-[11px] ${
+                                delivery.ok ? "text-tone-success" : "text-tone-warn"
+                              }`}
+                              title={delivery.error || delivery.at || undefined}
+                            >
+                              {delivery.ok
+                                ? `Last delivery: OK${typeof delivery.status_code === "number" ? ` (${delivery.status_code})` : ""}`
+                                : delivery.blocked
+                                  ? `Last delivery: Blocked${delivery.error ? ` — ${delivery.error}` : ""}`
+                                  : `Last delivery: Failed${typeof delivery.status_code === "number" ? ` (${delivery.status_code})` : ""}${delivery.error ? ` — ${delivery.error}` : ""}`}
+                              {delivery.at && (
+                                <span className="ml-1 text-zinc-500" title={delivery.at}>
+                                  · {timeAgo(delivery.at)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {feedback && (
+                            <div
+                              role="status"
+                              data-testid={`webhook-test-result-${w.slug}`}
+                              className={`mt-1 font-sans text-[11px] ${
+                                feedback.ok ? "text-tone-success" : "text-tone-warn"
+                              }`}
+                            >
+                              {feedback.text}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-2 py-2.5">
                           <span className="inline-flex items-center gap-1.5">
                             {inbound ? (
@@ -450,11 +565,24 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                           <Dot on={!!w.enabled} />
                         </td>
                         <td className="px-2 py-2.5 text-right">
-                          <ConfirmButton
-                            label="Remove"
-                            onConfirm={() => remove(w.slug)}
-                            title={`Remove webhook ${w.slug}`}
-                          />
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={testingSlug === w.slug}
+                              onClick={() => void testWebhook(w)}
+                              data-testid={`webhook-test-${w.slug}`}
+                              title={`Test webhook ${w.slug}`}
+                              className="btn-ghost btn-sm inline-flex items-center gap-1"
+                            >
+                              <Play size={11} aria-hidden />
+                              {testingSlug === w.slug ? "Testing…" : "Test"}
+                            </button>
+                            <ConfirmButton
+                              label="Remove"
+                              onConfirm={() => remove(w.slug)}
+                              title={`Remove webhook ${w.slug}`}
+                            />
+                          </div>
                         </td>
                       </tr>
                     );

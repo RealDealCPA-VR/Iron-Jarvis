@@ -141,6 +141,9 @@ export interface ExternalTokensListResponse {
   tokens: ExternalTokenSummary[];
   endpoint_url?: string;
   bridge_path?: string;
+  bridge_command?: string;
+  bridge_args?: string[];
+  launch_argv?: string[];
   scope_tools?: Record<string, string[]>;
 }
 
@@ -154,11 +157,25 @@ export interface ExternalTokenCreateResponse {
   expires_at?: string | null;
   endpoint_url?: string;
   bridge_path?: string;
+  bridge_command?: string;
+  bridge_args?: string[];
+  launch_argv?: string[];
 }
 
 export interface McpPassthroughPreviewItem {
   name: string;
+  type?: string;
   transport?: string;
+}
+
+export interface McpPassthroughPreviewParams {
+  folder?: string;
+  project?: string;
+  local_only?: boolean;
+}
+
+export function passthroughItemTransport(item: McpPassthroughPreviewItem): string {
+  return (item.type ?? item.transport ?? "").trim();
 }
 
 export interface McpPassthroughSkippedItem {
@@ -196,7 +213,14 @@ export interface PhoneWorkspaceFile {
   name: string;
   rel_path: string;
   size_bytes?: number;
+  size?: number;
   ext?: string;
+}
+
+export function workspaceFileSizeBytes(f: PhoneWorkspaceFile): number | undefined {
+  if (typeof f.size_bytes === "number" && Number.isFinite(f.size_bytes)) return f.size_bytes;
+  if (typeof f.size === "number" && Number.isFinite(f.size)) return f.size;
+  return undefined;
 }
 
 export interface PhoneSessionDeliverablesResponse {
@@ -241,7 +265,7 @@ export function testCustomScriptTool(
 ): Promise<CustomToolTestResponse> {
   return apiClient.post<CustomToolTestResponse>(
     `/plugins/custom-tools/${encodeURIComponent(name)}/test`,
-    { args },
+    { arguments: args },
   );
 }
 
@@ -291,8 +315,34 @@ export async function getMcpPassthroughSetting(): Promise<boolean> {
   return bag?.mcp_passthrough_to_harnesses === true;
 }
 
-export function getMcpPassthroughPreview(): Promise<McpPassthroughPreviewResponse> {
-  return apiClient.get<McpPassthroughPreviewResponse>("/plugins/passthrough-preview");
+export async function getMcpPassthroughPreview(
+  params?: McpPassthroughPreviewParams,
+): Promise<McpPassthroughPreviewResponse> {
+  const qs = new URLSearchParams();
+  if (params?.folder) qs.set("folder", params.folder);
+  if (params?.project) qs.set("project", params.project);
+  if (params?.local_only !== undefined) qs.set("local_only", params.local_only ? "true" : "false");
+  const query = qs.toString();
+  const raw = await apiClient.get<McpPassthroughPreviewResponse>(
+    query ? `/plugins/passthrough-preview?${query}` : "/plugins/passthrough-preview",
+  );
+  if (!raw || typeof raw !== "object") {
+    return { included: [], skipped: [] };
+  }
+  const included = Array.isArray(raw.included)
+    ? raw.included.map((item) => {
+        const resolvedType = item.type ?? item.transport;
+        return {
+          ...item,
+          ...(resolvedType !== undefined ? { type: resolvedType, transport: resolvedType } : {}),
+        };
+      })
+    : [];
+  return {
+    ...raw,
+    included,
+    skipped: Array.isArray(raw.skipped) ? raw.skipped : [],
+  };
 }
 
 export function setMcpPassthroughSetting(enabled: boolean): Promise<Record<string, unknown>> {
@@ -311,12 +361,20 @@ export function openLocalFolder(path: string): Promise<unknown> {
   return apiClient.post("/documents/open", { path });
 }
 
-export function getPhoneSessionDeliverables(
+export async function getPhoneSessionDeliverables(
   threadId: string,
 ): Promise<PhoneSessionDeliverablesResponse> {
-  return apiClient.get<PhoneSessionDeliverablesResponse>(
+  const raw = await apiClient.get<PhoneSessionDeliverablesResponse>(
     `/phone/sessions/${encodeURIComponent(threadId)}/deliverables`,
   );
+  if (!raw || typeof raw !== "object") return raw;
+  const workspace_files = Array.isArray(raw.workspace_files)
+    ? raw.workspace_files.map((f) => {
+        const bytes = workspaceFileSizeBytes(f);
+        return bytes !== undefined ? { ...f, size_bytes: bytes } : f;
+      })
+    : [];
+  return { ...raw, workspace_files };
 }
 
 export function phoneDeliverableDownloadUrl(

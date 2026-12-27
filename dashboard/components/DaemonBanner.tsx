@@ -383,7 +383,7 @@ export function DaemonBanner() {
           transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
           className="notice-warn overflow-hidden border-b backdrop-blur-sm"
         >
-          <div className="flex items-center gap-3 px-6 py-2.5 lg:px-10">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6 lg:px-10">
             <ServerCrash size={16} className="notice-warn-icon shrink-0" aria-hidden="true" />
             <div className="min-w-0 flex-1 text-sm">
               {/* v1.354.0 (G30): the app's own name, never "Daemon offline." */}
@@ -479,7 +479,7 @@ export function DaemonBanner() {
           transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
           className="overflow-hidden border-b border-rose-500/25 bg-rose-500/[0.08] backdrop-blur-sm"
         >
-          <div className="flex items-center gap-3 px-6 py-2.5 lg:px-10">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6 lg:px-10">
             <ShieldAlert size={16} className="shrink-0 text-rose-300" aria-hidden="true" />
             <div className="min-w-0 flex-1 text-sm text-rose-100/90">
               {/* v1.354.0 (G30): was "Daemon rejected your token." */}
@@ -542,7 +542,7 @@ export function DaemonBanner() {
           transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
           className="overflow-hidden border-b border-amber-500/25 bg-amber-500/[0.08] backdrop-blur-sm"
         >
-          <div className="flex items-center gap-3 px-6 py-2.5 lg:px-10">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6 lg:px-10">
             <ServerCrash size={16} className="shrink-0 text-amber-300" aria-hidden="true" />
             <div className="min-w-0 flex-1 text-sm text-amber-100/90">
               {/* v1.354.0 (G30): was "A request to the daemon failed." */}

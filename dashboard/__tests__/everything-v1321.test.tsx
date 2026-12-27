@@ -182,9 +182,11 @@ describe("Everything › Status (redesign S8: where the Overview's content lives
     window.history.replaceState({}, "", "/everything#status");
     try {
       render(<EverythingPage />);
-      expect(screen.getByRole("tab", { name: "Status" }).getAttribute("aria-selected")).toBe("true");
+      const statusTab = screen.getByRole("tab", { name: "Status" });
+      expect(statusTab.getAttribute("aria-selected")).toBe("true");
       const panel = await screen.findByTestId("everything-status");
-      expect(panel.id).toBe("status");
+      expect(panel.id).toBe("everything-panel-status");
+      expect(statusTab.getAttribute("aria-controls")).toBe(panel.id);
       expect(screen.queryByTestId("everything-grid")).toBeNull();
       // The Status view's own content has loaded (v1.334.0: the map, not a
       // second copy of the Directory's doors)…

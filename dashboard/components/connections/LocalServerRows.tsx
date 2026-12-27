@@ -42,6 +42,10 @@ export interface LocalServerRow {
   models: number;
   /** "free" | "saved" | "taken" — the one model-server slot. */
   slot: string;
+  /** Existing Model servers entry id when already added alongside another server. */
+  fleet_node_id?: string | null;
+  /** True when the single slot is taken and 1-click connect adds this as a model server. */
+  can_add_as_fleet?: boolean;
 }
 
 /** How often the rows re-read the daemon's cached answer (it never waits on
@@ -64,6 +68,9 @@ export function decodeLocalServers(raw: unknown): LocalServerRow[] {
       running: o.running === true,
       models: typeof o.models === "number" ? o.models : 0,
       slot: typeof o.slot === "string" ? o.slot : "",
+      fleet_node_id:
+        typeof o.fleet_node_id === "string" && o.fleet_node_id.trim() ? o.fleet_node_id.trim() : null,
+      can_add_as_fleet: o.can_add_as_fleet === true,
     });
   }
   return out;
@@ -92,7 +99,7 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
     }
   }
 
-  const ready = row.slot === "saved";
+  const ready = row.slot === "saved" || Boolean(row.fleet_node_id);
   return (
     <div
       data-testid={`local-server-row-${row.key}`}
@@ -109,7 +116,7 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
             <div role="status" className="mt-1 text-[11px] leading-relaxed text-tone-success">
               {done}
             </div>
-          ) : row.slot === "free" ? (
+          ) : ready ? null : row.slot === "free" ? (
             <div data-testid={`use-local-server-${row.key}`} className="mt-1 text-[11px] leading-relaxed text-zinc-500">
               Running on this PC, not connected yet.{" "}
               <button
@@ -120,6 +127,19 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
               >
                 {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden />}
                 Use {row.name} on this PC
+              </button>
+            </div>
+          ) : row.can_add_as_fleet ? (
+            <div data-testid={`add-local-server-fleet-${row.key}`} className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+              Running on this PC, not connected yet.{" "}
+              <button
+                type="button"
+                onClick={() => void connect()}
+                disabled={busy}
+                className={`-ml-1 ${CALM_ACTION}`}
+              >
+                {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden />}
+                Add {row.name} as a model server
               </button>
             </div>
           ) : row.slot === "taken" ? (
