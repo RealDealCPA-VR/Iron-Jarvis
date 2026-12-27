@@ -1762,10 +1762,11 @@ async def sync(d: Any, peer_name: "str | None" = None) -> dict[str, str]:
             await LD.refresh(d, peer)
         except Exception:  # noqa: BLE001
             log.warning("paired computers: its model library could not be read", exc_info=True)
-    try:
-        d._peer_models_last_sync_at = _sync_clock()  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        pass
+    with _SYNC_LOCK:
+        try:
+            d._peer_models_last_sync_at = _sync_clock()  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 
@@ -1777,54 +1778,129 @@ WAKE_DEBOUNCE_S = 5.0
 LAZY_RESYNC_TTL_S = 60.0
 #: Injectable monotonic clock for wake debounce and lazy re-probe (tests).
 _sync_clock = time.monotonic
+#: C3-C2: module-level lock guarding per-daemon ``peer_model_syncs``, pending
+#: cross-thread schedules, and ``_peer_models_last_sync_at`` check-and-stamp.
+#: Holds no references to any daemon/platform instance.
+_SYNC_LOCK = threading.RLock()
+
+
+def _tasks_set_locked(d: Any) -> set[asyncio.Task]:
+    tasks = getattr(d, "peer_model_syncs", None)
+    if tasks is None:
+        tasks = set()
+        try:
+            d.peer_model_syncs = tasks
+        except Exception:  # noqa: BLE001
+            pass
+    return tasks
+
+
+def _prune_done_tasks_locked(d: Any) -> set[asyncio.Task] | None:
+    tasks = getattr(d, "peer_model_syncs", None)
+    if not tasks:
+        return tasks
+    for t in [t for t in tasks if t.done()]:
+        tasks.discard(t)
+    return tasks
+
+
+def _discard_sync_task(d: Any, task: asyncio.Task) -> None:
+    with _SYNC_LOCK:
+        tasks = getattr(d, "peer_model_syncs", None)
+        if tasks is not None:
+            tasks.discard(task)
+
+
+def _has_inflight_sync_locked(d: Any) -> bool:
+    if int(getattr(d, "_peer_model_sync_pending", 0) or 0) > 0:
+        return True
+    tasks = _prune_done_tasks_locked(d)
+    return bool(tasks)
 
 
 def _has_inflight_sync(d: Any) -> bool:
-    tasks = getattr(d, "peer_model_syncs", None)
-    return bool(tasks and any(not t.done() for t in list(tasks)))
+    with _SYNC_LOCK:
+        return _has_inflight_sync_locked(d)
 
 
 async def sync_on_wake(d: Any, *, force: bool = False) -> dict[str, str]:
-    """P1-10: debounced on-demand / OS-wake peer model re-sync.
+    """P1-10 / C3-C2: debounced on-demand / OS-wake peer model re-sync.
 
     Avoids redundant storms when multiple wake signals arrive within
     :data:`WAKE_DEBOUNCE_S` (unless ``force=True``) and never overlaps an
-    in-flight sync. Never raises."""
-    now = _sync_clock()
-    last = getattr(d, "_peer_models_last_sync_at", None)
-    if not force:
-        if _has_inflight_sync(d):
+    in-flight sync (registers its task in ``d.peer_model_syncs`` under
+    :data:`_SYNC_LOCK` and coalesces overlapping ``force=True`` callers onto
+    the single in-flight task). Never raises."""
+    loop = asyncio.get_running_loop()
+    coalesce_task: asyncio.Task | None = None
+    task: asyncio.Task | None = None
+    with _SYNC_LOCK:
+        now = _sync_clock()
+        tasks = _prune_done_tasks_locked(d)
+        if _has_inflight_sync_locked(d):
+            if not force:
+                return {}
+            if tasks:
+                for t in tasks:
+                    if not t.done() and t.get_loop() is loop:
+                        coalesce_task = t
+                        break
+            if coalesce_task is None:
+                return {}
+        else:
+            last = getattr(d, "_peer_models_last_sync_at", None)
+            if not force and isinstance(last, (int, float)) and (now - float(last)) < WAKE_DEBOUNCE_S:
+                return {}
+            try:
+                d._peer_models_last_sync_at = now  # noqa: SLF001
+            except Exception:  # noqa: BLE001
+                pass
+            task = loop.create_task(sync(d), name=SYNC_TASK_NAME)
+            _tasks_set_locked(d).add(task)
+            task.add_done_callback(lambda t: _discard_sync_task(d, t))
+
+    if coalesce_task is not None:
+        try:
+            res = await asyncio.shield(coalesce_task)
+            return res if isinstance(res, dict) else {}
+        except asyncio.CancelledError:
+            if not coalesce_task.cancelled():
+                raise
             return {}
-        if isinstance(last, (int, float)) and (now - float(last)) < WAKE_DEBOUNCE_S:
+        except Exception:  # noqa: BLE001
             return {}
+
+    assert task is not None
     try:
-        d._peer_models_last_sync_at = now  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        pass
-    return await sync(d)
+        return await task
+    finally:
+        if task.done():
+            _discard_sync_task(d, task)
 
 
 def maybe_resync_later(d: Any, *, ttl_s: float = LAZY_RESYNC_TTL_S) -> bool:
-    """P1-10 / C2-49: lazy 60 s re-probe helper (for model menu open / wake).
+    """P1-10 / C2-49 / C3-C2: lazy 60 s re-probe helper (for model menu open / wake).
 
     Starts one background :func:`sync_later` call when the last sync is absent
-    or older than ``ttl_s`` and no sync is already running on ``d``. Safe to
-    call from a sync worker thread (hops onto ``d._live_rearm["loop"]``).
-    Returns ``True`` iff a new background sync was scheduled (never stamps
+    or older than ``ttl_s`` and no sync is already running or queued on ``d``.
+    Safe to call concurrently from multiple sync worker threads (guarded under
+    :data:`_SYNC_LOCK`, hops onto ``d._live_rearm["loop"]``). Returns ``True``
+    iff a new background sync was scheduled (never stamps
     ``_peer_models_last_sync_at`` when no running loop exists)."""
-    now = _sync_clock()
-    if _has_inflight_sync(d):
-        return False
-    last = getattr(d, "_peer_models_last_sync_at", None)
-    if isinstance(last, (int, float)) and (now - float(last)) < float(ttl_s):
-        return False
-    if sync_later(d) is False:
-        return False
-    try:
-        d._peer_models_last_sync_at = now  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        pass
-    return True
+    with _SYNC_LOCK:
+        now = _sync_clock()
+        if _has_inflight_sync_locked(d):
+            return False
+        last = getattr(d, "_peer_models_last_sync_at", None)
+        if isinstance(last, (int, float)) and (now - float(last)) < float(ttl_s):
+            return False
+        if sync_later(d) is False:
+            return False
+        try:
+            d._peer_models_last_sync_at = now  # noqa: SLF001
+        except Exception:  # noqa: BLE001
+            pass
+        return True
 
 
 def sync_later(d: Any, peer_name: "str | None" = None) -> bool:
@@ -1832,17 +1908,22 @@ def sync_later(d: Any, peer_name: "str | None" = None) -> bool:
     is kept on the app's own state until it ends. Safe to call either on the
     event loop or from a sync worker thread (hops onto ``d._live_rearm["loop"]``
     via ``call_soon_threadsafe``). Returns ``True`` iff a task was scheduled."""
-    def _schedule(loop: asyncio.AbstractEventLoop) -> None:
-        tasks = getattr(d, "peer_model_syncs", None)
-        if tasks is None:
-            tasks = set()
+    def _schedule(loop: asyncio.AbstractEventLoop, from_pending: bool = False) -> None:
+        with _SYNC_LOCK:
+            if from_pending:
+                try:
+                    cur = int(getattr(d, "_peer_model_sync_pending", 0) or 0)
+                    d._peer_model_sync_pending = max(0, cur - 1)  # noqa: SLF001
+                except Exception:  # noqa: BLE001
+                    pass
             try:
-                d.peer_model_syncs = tasks
-            except Exception:  # noqa: BLE001
-                pass
-        task = loop.create_task(sync(d, peer_name), name=SYNC_TASK_NAME)
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+                if not loop.is_running():
+                    return
+                task = loop.create_task(sync(d, peer_name), name=SYNC_TASK_NAME)
+                _tasks_set_locked(d).add(task)
+                task.add_done_callback(lambda t: _discard_sync_task(d, t))
+            except RuntimeError:
+                return
 
     try:
         loop = asyncio.get_running_loop()
@@ -1851,12 +1932,22 @@ def sync_later(d: Any, peer_name: "str | None" = None) -> bool:
         loop = rearm.get("loop") if isinstance(rearm, dict) else None
         if loop is None or not loop.is_running():
             return False
-        try:
-            loop.call_soon_threadsafe(_schedule, loop)
-        except RuntimeError:
-            return False
+        with _SYNC_LOCK:
+            try:
+                d._peer_model_sync_pending = int(getattr(d, "_peer_model_sync_pending", 0) or 0) + 1  # noqa: SLF001
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                loop.call_soon_threadsafe(_schedule, loop, True)
+            except RuntimeError:
+                try:
+                    cur = int(getattr(d, "_peer_model_sync_pending", 0) or 0)
+                    d._peer_model_sync_pending = max(0, cur - 1)  # noqa: SLF001
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
         return True
-    _schedule(loop)
+    _schedule(loop, False)
     return True
 
 

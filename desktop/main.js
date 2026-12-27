@@ -47,6 +47,7 @@ const fs = require("fs");
 const http = require("http");
 const net = require("net");
 const path = require("path");
+const { fileURLToPath } = require("url");
 
 // LINUX ONLY. An update that is installed on Quit starts the NEW app file once
 // with this variable set and WAITS for it to end (electron-updater's
@@ -599,23 +600,128 @@ function installAuthHeaderInjection() {
 }
 
 // --- Media (microphone) permission --------------------------------------
-// The dashboard's voice dictation calls getUserMedia. Electron auto-approves
-// permission REQUESTS by default, but with NO permission-CHECK handler a
-// synchronous media check can fail — surfacing to the page as an "audio-capture"
-// error ("No microphone found"). We serve only our own trusted, bundled
-// dashboard over loopback, so grant media (mic/camera) on both the async request
-// AND the sync check. Everything else stays at Electron's default (approved),
-// since the renderer can only ever load the local dashboard (will-navigate
-// keeps it in-origin).
+// C3-C7: session.defaultSession also embeds third-party/local-dev iframes
+// (Chat › Code BrowserPreview, PluginScreenFrame). Restrict both async
+// permission requests and sync permission checks to our own dashboard origins
+// (for the minimal allowlisted permissions) and our hidden `wake.html` page
+// (for `media` only, main frame only). Everything else is denied fail-closed.
+const ALLOWED_DASHBOARD_PERMISSIONS = new Set([
+  "media",
+  "mediaKeySystem",
+  "clipboard-sanitized-write",
+  "notifications",
+]);
+
+function isWakePageUrl(rawUrl, wakeHtmlPath) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "file:") return false;
+    const expected = path.resolve(wakeHtmlPath || path.join(__dirname, "wake.html"));
+    const actual = path.resolve(fileURLToPath(u));
+    return process.platform === "win32"
+      ? actual.toLowerCase() === expected.toLowerCase()
+      : actual === expected;
+  } catch {
+    return false;
+  }
+}
+
+function isPermissionAllowed(wc, permission, requestingOrigin, details, opts = {}) {
+  const perm = String(permission || "");
+  const origins = opts.dashboardOrigins || DASHBOARD_ORIGINS;
+  const wakeHtmlPath = opts.wakeHtmlPath || path.join(__dirname, "wake.html");
+  const det = details && typeof details === "object" ? details : {};
+  const reqUrl = typeof det.requestingUrl === "string" ? det.requestingUrl.trim() : "";
+  const reqOrigin = typeof requestingOrigin === "string" ? requestingOrigin.trim() : "";
+  const secOrigin = typeof det.securityOrigin === "string" ? det.securityOrigin.trim() : "";
+  const isMainFrame = det.isMainFrame !== false;
+
+  if (reqUrl) {
+    try {
+      const parsed = new URL(reqUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        if (reqOrigin === "null" || secOrigin === "null") return false;
+        if (!origins.has(parsed.origin)) return false;
+        if (reqOrigin && /^https?:/i.test(reqOrigin)) {
+          try {
+            if (new URL(reqOrigin).origin !== parsed.origin) return false;
+          } catch {
+            return false;
+          }
+        }
+        if (secOrigin && /^https?:/i.test(secOrigin)) {
+          try {
+            if (new URL(secOrigin).origin !== parsed.origin) return false;
+          } catch {
+            return false;
+          }
+        }
+        return ALLOWED_DASHBOARD_PERMISSIONS.has(perm);
+      }
+      if (parsed.protocol === "file:") {
+        return perm === "media" && isMainFrame && isWakePageUrl(reqUrl, wakeHtmlPath);
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  if (
+    (reqOrigin && /^https?:/i.test(reqOrigin) && secOrigin === "null") ||
+    (secOrigin && /^https?:/i.test(secOrigin) && reqOrigin === "null")
+  ) {
+    return false;
+  }
+
+  const originCandidate = reqOrigin || secOrigin;
+  if (originCandidate && /^https?:/i.test(originCandidate)) {
+    try {
+      const parsed = new URL(originCandidate);
+      return origins.has(parsed.origin) && ALLOWED_DASHBOARD_PERMISSIONS.has(perm);
+    } catch {
+      return false;
+    }
+  }
+
+  if (reqOrigin && /^file:/i.test(reqOrigin) && reqOrigin !== "file://" && reqOrigin !== "file:///") {
+    return perm === "media" && isMainFrame && isWakePageUrl(reqOrigin, wakeHtmlPath);
+  }
+  if (secOrigin && /^file:/i.test(secOrigin) && secOrigin !== "file://" && secOrigin !== "file:///") {
+    return perm === "media" && isMainFrame && isWakePageUrl(secOrigin, wakeHtmlPath);
+  }
+
+  if (
+    perm === "media" &&
+    isMainFrame &&
+    (!originCandidate ||
+      originCandidate === "file://" ||
+      originCandidate === "file:///" ||
+      originCandidate === "null") &&
+    wc &&
+    typeof wc.getURL === "function"
+  ) {
+    return isWakePageUrl(wc.getURL(), wakeHtmlPath);
+  }
+
+  return false;
+}
+
 function installMediaPermissions() {
   try {
     const ses = session.defaultSession;
-    // Approve permission REQUESTS (matches Electron's default) AND — the piece
-    // that was missing — the synchronous permission CHECK, which getUserMedia
-    // consults; without it a media check can be denied and the page reports
-    // "No microphone found".
-    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(true));
-    ses.setPermissionCheckHandler(() => true);
+    ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const allowed = isPermissionAllowed(
+        wc,
+        permission,
+        details && details.securityOrigin,
+        details
+      );
+      callback(allowed);
+    });
+    ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) =>
+      isPermissionAllowed(wc, permission, requestingOrigin, details)
+    );
   } catch (err) {
     desktopLog("error", "[permissions] media handler unavailable:", err && err.message);
   }
@@ -1850,9 +1956,9 @@ function startService(label, spawnFn) {
   const child = spawnFn();
   if (label === "daemon") {
     daemonProc = child;
-    if (process.platform === "linux" && child && child.pid && typeof writeLinuxDaemonPid === "function") {
-      writeLinuxDaemonPid(child.pid);
-    }
+    // C3-C8: do NOT write daemon-pid.json on spawn; wait until readiness is
+    // confirmed (recordReadyLinuxDaemonPid) so an exit-75 child never clobbers
+    // a live adopted AppImage daemon's recorded PID.
   } else if (label === "dashboard") {
     dashboardProc = child;
     armDashboardReload(); // a window on the error page gets this spawn's answer (audit D1)
@@ -2470,9 +2576,9 @@ function shutdown(reason) {
   if (process.platform === "linux" && linuxPids.length > 0 && typeof waitAndKillLinuxPidsSync === "function") {
     waitAndKillLinuxPidsSync(linuxPids);
   }
-  if (process.platform === "linux" && typeof clearLinuxDaemonPid === "function") {
-    clearLinuxDaemonPid();
-  }
+  // C3-C8: do NOT clear daemon-pid.json here; sweepOwnDaemonOnQuit() and
+  // sweepOrphanDaemons() run AFTER shutdown() during quit/update and need the
+  // recorded PID/root to locate AppImage orphans. They clear it once done.
 }
 
 // Ask the daemon to exit cleanly (POST /shutdown -> uvicorn SIGTERM -> lifespan
@@ -2862,6 +2968,7 @@ function daemonWatchdogTick() {
     if (health) {
       _dwMissed = 0;
       _dwBooting = false;
+      if (typeof recordReadyLinuxDaemonPid === "function") recordReadyLinuxDaemonPid();
       markTrayHealthy("daemon"); // audit D4: the next healthy /health says so on the tray
       // v1.312.0: it recovered on its own — no longer "stalled", and the
       // tray's Restart item goes (the breaker itself stays as it was).
@@ -3199,6 +3306,8 @@ function linuxDaemonPidPath() {
     : "";
 }
 
+let _recordedLinuxDaemonPid = 0;
+
 function writeLinuxDaemonPid(pid) {
   try {
     const file = linuxDaemonPidPath();
@@ -3227,12 +3336,77 @@ function readLinuxDaemonPid() {
 }
 
 function clearLinuxDaemonPid() {
+  if (typeof _recordedLinuxDaemonPid !== "undefined") _recordedLinuxDaemonPid = 0;
   try {
     const file = linuxDaemonPidPath();
     if (file) fs.unlinkSync(file);
   } catch {
     /* already absent */
   }
+}
+
+// C3-C8: true when daemon-pid.json already names a different, still-live Iron
+// Jarvis daemon (e.g. a prior AppImage daemon our newly spawned child is about
+// to adopt on exit 75). Never clobber that record before exit-75 is ruled out.
+function isExistingRecordedLinuxDaemonLive(prev, ownPid, procDir = "/proc") {
+  if (!prev || !Number.isInteger(prev.pid) || prev.pid <= 0) return false;
+  if (prev.pid === ownPid || prev.pid === process.pid) return false;
+  if (typeof isLinuxZombiePid === "function" && isLinuxZombiePid(prev.pid, procDir)) {
+    return false;
+  }
+  try {
+    process.kill(prev.pid, 0);
+  } catch (err) {
+    if (!err || err.code !== "EPERM") return false;
+  }
+  if (typeof listLinuxDaemonProcesses === "function" && typeof pickLinuxOwnDaemonPids === "function") {
+    const rows = listLinuxDaemonProcesses(procDir);
+    if (rows) {
+      const dirs = typeof ownDaemonDirs === "function" ? ownDaemonDirs() : [];
+      const dataDir =
+        (typeof linuxDaemonRootDir === "function" ? linuxDaemonRootDir() : "") ||
+        prev.root ||
+        "";
+      const matched = pickLinuxOwnDaemonPids(rows, dirs, 0, process.pid, {
+        dataDir,
+        recordedPid: prev.pid,
+      });
+      return matched.includes(prev.pid);
+    }
+  }
+  return true;
+}
+
+// C3-C8: persist daemon-pid.json only once our spawned daemon passes readiness
+// and is confirmed live (not adopted on exit 75 and not racing an existing live
+// recorded daemon).
+function recordReadyLinuxDaemonPid(procDir = "/proc") {
+  if (process.platform !== "linux") return false;
+  const rec = typeof _services !== "undefined" && _services ? _services.daemon : null;
+  if (rec && rec.adopted) return false;
+  if (
+    typeof daemonProc === "undefined" ||
+    !daemonProc ||
+    daemonProc.exitCode !== null ||
+    daemonProc.signalCode !== null ||
+    !Number.isInteger(daemonProc.pid) ||
+    daemonProc.pid <= 0
+  ) {
+    return false;
+  }
+  if (typeof _recordedLinuxDaemonPid !== "undefined" && _recordedLinuxDaemonPid === daemonProc.pid) {
+    return true;
+  }
+  const prev = typeof readLinuxDaemonPid === "function" ? readLinuxDaemonPid() : null;
+  if (isExistingRecordedLinuxDaemonLive(prev, daemonProc.pid, procDir)) {
+    return false;
+  }
+  if (typeof writeLinuxDaemonPid === "function") {
+    writeLinuxDaemonPid(daemonProc.pid);
+    if (typeof _recordedLinuxDaemonPid !== "undefined") _recordedLinuxDaemonPid = daemonProc.pid;
+    return true;
+  }
+  return false;
 }
 
 // C2-27: parse /proc/<pid>/stat safely (comm may contain spaces/parens, so
@@ -3403,111 +3577,119 @@ function waitAndKillLinuxPidsSync(pids, procDir = "/proc") {
 function sweepLinuxOrphanDaemons(opts = {}) {
   const procDir = (opts && typeof opts.procDir === "string" && opts.procDir) || "/proc";
   const spare = opts.spareCodeHost ? (codeHostRecord(codeHostHome()) || {}).pid : 0;
-  const rows = listLinuxDaemonProcesses(procDir);
-  const rec = typeof readLinuxDaemonPid === "function" ? readLinuxDaemonPid() : null;
-  const dataDir =
-    (opts && typeof opts.dataDir === "string" && opts.dataDir) ||
-    (typeof linuxDaemonRootDir === "function" ? linuxDaemonRootDir() : "") ||
-    (rec && rec.root) ||
-    "";
-  const recordedPid =
-    opts && Number.isInteger(opts.recordedPid) && opts.recordedPid > 0
-      ? opts.recordedPid
-      : rec && Number.isInteger(rec.pid)
-        ? rec.pid
-        : 0;
-  let pids;
-  if (rows) {
-    pids = pickLinuxOwnDaemonPids(rows, ownDaemonDirs(), spare, process.pid, {
-      dataDir,
-      recordedPid,
-    });
-  } else {
-    pids = knownDaemonPids().filter((pid) => pid !== spare);
-    desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
-  }
-  // C2-27: include detached dashboardProc during quit/update teardown so a
-  // stalled Next.js server cannot outlive Electron holding port 8788.
-  const wantDashboard =
-    !!(opts && opts.includeDashboard) ||
-    (!opts.spareCodeHost &&
-      ((typeof isQuitting !== "undefined" && isQuitting) ||
-        (typeof shuttingDown !== "undefined" && shuttingDown)));
-  if (
-    wantDashboard &&
-    typeof dashboardProc !== "undefined" &&
-    dashboardProc &&
-    dashboardProc.exitCode === null &&
-    dashboardProc.signalCode === null &&
-    Number.isInteger(dashboardProc.pid) &&
-    dashboardProc.pid > 0 &&
-    dashboardProc.pid !== process.pid &&
-    !pids.includes(dashboardProc.pid)
-  ) {
-    pids.push(dashboardProc.pid);
-  }
-  if (!pids.length) return;
-  const remaining = [];
-  for (const pid of pids) {
-    let sent = false;
-    try {
-      process.kill(-pid, "SIGTERM");
-      sent = true;
-    } catch {
+  const isTeardownSweep =
+    !opts.spareCodeHost &&
+    ((typeof isQuitting !== "undefined" && isQuitting) ||
+      (typeof shuttingDown !== "undefined" && shuttingDown));
+  try {
+    const rows = listLinuxDaemonProcesses(procDir);
+    const rec = typeof readLinuxDaemonPid === "function" ? readLinuxDaemonPid() : null;
+    const dataDir =
+      (opts && typeof opts.dataDir === "string" && opts.dataDir) ||
+      (typeof linuxDaemonRootDir === "function" ? linuxDaemonRootDir() : "") ||
+      (rec && rec.root) ||
+      "";
+    const recordedPid =
+      opts && Number.isInteger(opts.recordedPid) && opts.recordedPid > 0
+        ? opts.recordedPid
+        : rec && Number.isInteger(rec.pid)
+          ? rec.pid
+          : 0;
+    let pids;
+    if (rows) {
+      pids = pickLinuxOwnDaemonPids(rows, ownDaemonDirs(), spare, process.pid, {
+        dataDir,
+        recordedPid,
+      });
+    } else {
+      pids = knownDaemonPids().filter((pid) => pid !== spare);
+      desktopLog("warn", `[daemon] could not read /proc — sweeping only the daemon this app started (${pids.join(", ") || "none"})`);
+    }
+    // C2-27: include detached dashboardProc during quit/update teardown so a
+    // stalled Next.js server cannot outlive Electron holding port 8788.
+    const wantDashboard = !!(opts && opts.includeDashboard) || isTeardownSweep;
+    if (
+      wantDashboard &&
+      typeof dashboardProc !== "undefined" &&
+      dashboardProc &&
+      dashboardProc.exitCode === null &&
+      dashboardProc.signalCode === null &&
+      Number.isInteger(dashboardProc.pid) &&
+      dashboardProc.pid > 0 &&
+      dashboardProc.pid !== process.pid &&
+      !pids.includes(dashboardProc.pid)
+    ) {
+      pids.push(dashboardProc.pid);
+    }
+    if (!pids.length) return;
+    const remaining = [];
+    for (const pid of pids) {
+      let sent = false;
       try {
-        process.kill(pid, "SIGTERM");
+        process.kill(-pid, "SIGTERM");
         sent = true;
       } catch {
-        /* already gone */
+        try {
+          process.kill(pid, "SIGTERM");
+          sent = true;
+        } catch {
+          /* already gone */
+        }
       }
+      if (sent) remaining.push(pid);
     }
-    if (sent) remaining.push(pid);
-  }
-  if (!remaining.length) return;
-  if (typeof waitAndKillLinuxPidsSync === "function") {
-    waitAndKillLinuxPidsSync(remaining, procDir);
-    return;
-  }
-  // Isolated-eval fallback (when sweepLinuxOrphanDaemons is lifted alone):
-  // still checks /proc/<pid>/stat Z/X state to avoid the 1000ms zombie spin.
-  const isZombie = (pid) => {
-    try {
-      if (typeof fs.readFileSync !== "function") return false;
-      const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
-      const closeIdx = statText.lastIndexOf(")");
-      if (closeIdx === -1) return false;
-      const st = statText.slice(closeIdx + 1).trim().charAt(0);
-      return st === "Z" || st === "X";
-    } catch {
-      return false;
+    if (!remaining.length) return;
+    if (typeof waitAndKillLinuxPidsSync === "function") {
+      waitAndKillLinuxPidsSync(remaining, procDir);
+      return;
     }
-  };
-  const deadline = Date.now() + LINUX_SWEEP_WAIT_MS;
-  let alive = remaining;
-  while (alive.length > 0) {
-    const nextAlive = [];
-    for (const pid of alive) {
-      if (isZombie(pid)) continue;
+    // Isolated-eval fallback (when sweepLinuxOrphanDaemons is lifted alone):
+    // still checks /proc/<pid>/stat Z/X state to avoid the 1000ms zombie spin.
+    const isZombie = (pid) => {
       try {
-        process.kill(pid, 0);
-        if (!isZombie(pid)) nextAlive.push(pid);
-      } catch (err) {
-        if (err && err.code === "EPERM") nextAlive.push(pid);
-      }
-    }
-    alive = nextAlive;
-    if (!alive.length || Date.now() >= deadline) break;
-    _sleepSyncMs(Math.min(LINUX_SWEEP_POLL_MS, Math.max(1, deadline - Date.now())));
-  }
-  for (const pid of alive) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(pid, "SIGKILL");
+        if (typeof fs.readFileSync !== "function") return false;
+        const statText = fs.readFileSync(path.join(procDir, String(pid), "stat"), "utf8");
+        const closeIdx = statText.lastIndexOf(")");
+        if (closeIdx === -1) return false;
+        const st = statText.slice(closeIdx + 1).trim().charAt(0);
+        return st === "Z" || st === "X";
       } catch {
-        /* already exited */
+        return false;
       }
+    };
+    const deadline = Date.now() + LINUX_SWEEP_WAIT_MS;
+    let alive = remaining;
+    while (alive.length > 0) {
+      const nextAlive = [];
+      for (const pid of alive) {
+        if (isZombie(pid)) continue;
+        try {
+          process.kill(pid, 0);
+          if (!isZombie(pid)) nextAlive.push(pid);
+        } catch (err) {
+          if (err && err.code === "EPERM") nextAlive.push(pid);
+        }
+      }
+      alive = nextAlive;
+      if (!alive.length || Date.now() >= deadline) break;
+      _sleepSyncMs(Math.min(LINUX_SWEEP_POLL_MS, Math.max(1, deadline - Date.now())));
+    }
+    for (const pid of alive) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already exited */
+        }
+      }
+    }
+  } finally {
+    // C3-C8: clear daemon-pid.json AFTER sweeping finishes on quit/update so
+    // the sweep reads rec.pid/rec.root before unlinking it.
+    if (isTeardownSweep && typeof clearLinuxDaemonPid === "function") {
+      clearLinuxDaemonPid();
     }
   }
 }
@@ -3960,6 +4142,12 @@ function kickPeerSyncOnResume(opts = {}) {
 function handlePowerSuspend() {
   _systemSuspended = true;
   _dwMissed = 0;
+  // C3-C10: also reset renderer watchdog counters & cancel pending unresponsive timer.
+  if (typeof _wdMissed !== "undefined") _wdMissed = 0;
+  if (typeof _wdUnresponsiveTimer !== "undefined" && _wdUnresponsiveTimer) {
+    clearTimeout(_wdUnresponsiveTimer);
+    _wdUnresponsiveTimer = null;
+  }
   if (typeof kickPeerSyncOnResume === "function") {
     if (kickPeerSyncOnResume._resumeTimer) {
       clearTimeout(kickPeerSyncOnResume._resumeTimer);
@@ -3970,13 +4158,19 @@ function handlePowerSuspend() {
       kickPeerSyncOnResume._retryTimer = null;
     }
   }
-  desktopLog("warn", "[power] system suspended — pausing daemon watchdog");
+  desktopLog("warn", "[power] system suspended — pausing daemon and renderer watchdogs");
 }
 
 function handlePowerResume() {
   _systemSuspended = false;
   _resumeGraceUntil = Date.now() + RESUME_WATCHDOG_GRACE_MS;
   _dwMissed = 0;
+  // C3-C10: also reset renderer watchdog state for the post-resume grace window.
+  if (typeof _wdMissed !== "undefined") _wdMissed = 0;
+  if (typeof _wdUnresponsiveTimer !== "undefined" && _wdUnresponsiveTimer) {
+    clearTimeout(_wdUnresponsiveTimer);
+    _wdUnresponsiveTimer = null;
+  }
   desktopLog("warn", "[power] system resumed — 15s watchdog grace, reconnecting events and scheduling peer sync");
   reconnectDaemonEvents();
   notifyAllWindowsDaemonReady({ reason: "resume" });
@@ -4457,12 +4651,16 @@ function _connectDaemonEvents() {
     if (t && typeof t.unref === "function") t.unref();
     ws._ijStaleTimer = t;
   };
+  // C3-C11: arm stale timer immediately so a stalled HTTP Upgrade handshake
+  // (stuck in CONNECTING) is bounded by DAEMON_EVENTS_STALE_MS.
+  armStale();
   ws.onopen = () => {
     if (ws !== _daemonEventsWs) return;
     const reconnected = _daemonEventsAttempts > 0 || _daemonEventsForceReconnected;
     _daemonEventsForceReconnected = false;
     _daemonEventsAttempts = 0;
     _daemonEventsConnected = true;
+    if (typeof recordReadyLinuxDaemonPid === "function") recordReadyLinuxDaemonPid();
     armStale();
     if (reconnected) {
       for (const fn of _daemonEventConnectListeners) {
@@ -10509,6 +10707,9 @@ async function applyPendingUpdate() {
   // resources/daemon, so sweep by image name too.
   shutdown("update");
   sweepOrphanDaemons();
+  if (process.platform === "linux" && typeof clearLinuxDaemonPid === "function") {
+    clearLinuxDaemonPid();
+  }
 }
 
 // A ready update installs only when the USER asks (tray item, notification
@@ -11565,6 +11766,9 @@ async function startup() {
     return;
   }
 
+  // C3-C8: record daemon-pid.json only after readiness passes (never clobbering
+  // an existing live adopted daemon on exit 75).
+  recordReadyLinuxDaemonPid();
   clearUpdatePending(); // a clean, healthy boot means the current version is good
   bootComplete = true;
   // showWindowWhenReady: a second launch arrived DURING this boot with no
@@ -12044,15 +12248,29 @@ function installWatchdogPong() {
 function installRendererWatchdog(win) {
   installWatchdogPong();
   const wc = win.webContents;
+  // C3-C10: pause renderer watchdog ticks & unresponsive recovery while the
+  // system is suspended or inside the post-resume grace window.
+  const isPowerPaused = () =>
+    (typeof _systemSuspended !== "undefined" && _systemSuspended) ||
+    (typeof _resumeGraceUntil !== "undefined" && Date.now() < _resumeGraceUntil);
 
   // Chromium's own hang detector. Give it a short grace ('responsive' often
   // follows a momentary stall, e.g. the OS paging under memory pressure) —
   // only a hang that OUTLIVES the grace gets recovered.
   wc.on("unresponsive", () => {
+    if (isPowerPaused()) {
+      rendererLog("[watchdog] renderer reported unresponsive during suspend/resume grace — ignoring");
+      if (_wdUnresponsiveTimer) {
+        clearTimeout(_wdUnresponsiveTimer);
+        _wdUnresponsiveTimer = null;
+      }
+      return;
+    }
     rendererLog("[watchdog] renderer reported unresponsive");
     if (_wdUnresponsiveTimer) clearTimeout(_wdUnresponsiveTimer);
     _wdUnresponsiveTimer = setTimeout(() => {
       _wdUnresponsiveTimer = null;
+      if (isPowerPaused()) return;
       recoverRenderer("unresponsive");
     }, 5000);
   });
@@ -12115,6 +12333,10 @@ function installRendererWatchdog(win) {
   _wdMissed = 0;
   _wdTimer = setInterval(() => {
     if (!mainWin || mainWin.isDestroyed()) return;
+    if (isPowerPaused()) {
+      _wdMissed = 0;
+      return;
+    }
     if (!mainWin.isVisible() || mainWin.isMinimized()) {
       _wdMissed = 0;
       return;
@@ -12774,6 +12996,9 @@ async function verifyPendingUpdateBeforeQuit() {
               if (pendingUpdateInfo) {
                 markUpdatePending(pendingUpdateInfo.version);
                 sweepOrphanDaemons();
+              }
+              if (process.platform === "linux" && typeof clearLinuxDaemonPid === "function") {
+                clearLinuxDaemonPid();
               }
               app.quit(); // re-enters before-quit; falls through this time
             });

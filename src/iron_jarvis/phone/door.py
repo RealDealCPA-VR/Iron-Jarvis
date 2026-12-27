@@ -232,11 +232,33 @@ def _scheme(scope: dict[str, Any], secure: bool = False) -> str:
 
 def own_origin(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> str:
     """The door's own origin as the phone reached it: scheme and Host
-    (https when the request came through the secure address, ``secure``)."""
-    host = headers.get("host", "").strip()
+    (https when the request came through the secure address, ``secure``).
+    C3-C9: strips trailing DNS dot and default port (``:443`` for https,
+    ``:80`` for http) so ``origin_ok`` matches what browsers send in ``Origin``."""
+    scheme = _scheme(scope, secure)
+    host = headers.get("host", "").strip().lower()
     if not host:
         return ""
-    return f"{_scheme(scope, secure)}://{host}".lower()
+    default_port = "443" if scheme == "https" else "80"
+    if host.startswith("["):
+        end = host.find("]")
+        if end != -1:
+            addr = host[: end + 1]
+            rest = host[end + 1 :]
+            if rest == f":{default_port}":
+                host = addr
+    else:
+        if host.count(":") == 1:
+            name, port = host.rsplit(":", 1)
+            name = name.rstrip(".")
+            if not name:
+                return ""
+            host = name if port == default_port else f"{name}:{port}"
+        else:
+            host = host.rstrip(".")
+            if not host:
+                return ""
+    return f"{scheme}://{host}"
 
 
 def origin_ok(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> bool:
