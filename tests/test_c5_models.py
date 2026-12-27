@@ -48,7 +48,7 @@ from iron_jarvis.core.events import EventBus
 from iron_jarvis.core.models import ChatThreadRecord
 from iron_jarvis.scheduling.models import ScheduledTaskRecord
 from iron_jarvis.documents import data_sandbox as SB
-from iron_jarvis.documents.redact import redact_file
+from iron_jarvis.documents.redact import _check_xlsx_output, redact_file
 from iron_jarvis.fleet.anthropic_compat import AnthropicFleetAdapter
 from iron_jarvis.fleet.models import FleetNode
 from iron_jarvis.providers import claude_models, egress
@@ -562,6 +562,30 @@ def test_c5_b3_auth_results_blocks_quoted_semicolon_nested_comment_and_missing_h
         "mx.example.com; dmarc=pass (p=REJECT (verified)) header.from=acme.com",
     )
     assert chmod.sender_proof(em_legit, "boss@acme.com") == (True, "dmarc")
+
+    # 7. Adversarial quote-boundary & duplicate-property spoofing bypasses (RFC 8601 §2.2)
+    spoof_headers = [
+        'mx.ex.com; dkim=pass header.d=evil.com reason="ok header.d=acme.com "',
+        'mx.ex.com; dmarc=pass header.from=evil.com reason="ok header.from=acme.com "',
+        'mx.ex.com; dmarc=pass reason="ok header.from=acme.com "',
+        'mx.ex.com; spf=pass smtp.mailfrom=evil.com reason="ok smtp.mailfrom=acme.com "',
+        'mx.ex.com; dmarc=pass header.from=evil.com x.y=a"b header.from=acme.com "',
+        'mx.ex.com; dmarc=pass header.from=evil.com reason="unclosed header.from=acme.com',
+        r'mx.ex.com; dmarc=pass reason="escaped \" header.from=acme.com"',
+        "mx.ex.com; dmarc=pass header.from=evil.com header.from=acme.com",
+        "mx.ex.com; dkim=pass header.d=evil.com header.d=acme.com header.i=@acme.com",
+        "mx.ex.com; spf=pass smtp.mailfrom=evil.com smtp.mailfrom=acme.com",
+    ]
+    for hdr in spoof_headers:
+        em_spoof = _build_email(["boss@acme.com"], hdr)
+        assert chmod.sender_proof(em_spoof, "boss@acme.com")[0] is False, f"spoof passed: {hdr}"
+
+    # Quoted local-part with legitimate aligned domain still passes.
+    em_quoted_ok = _build_email(
+        ["boss@acme.com"],
+        'mx.ex.com; spf=pass smtp.mailfrom="a; b"@acme.com',
+    )
+    assert chmod.sender_proof(em_quoted_ok, "boss@acme.com") == (True, "spf")
 
 
 def test_c5_b3_email_poll_and_sender_proof_reject_duplicate_and_multi_address_from(monkeypatch):
@@ -1262,6 +1286,83 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
         redact_file(src_tab, dst_tab, style="label")
     assert not dst_tab.exists()
 
+    # Excel Table column headers (xl/tables/table1.xml) are scrubbed cleanly alongside header cells.
+    from openpyxl.worksheet.table import Table
+
+    src_tbl = tmp_path / "table_book.xlsx"
+    dst_tbl = tmp_path / "table_book.redacted.xlsx"
+    wb_tbl = openpyxl.Workbook()
+    ws_tbl = wb_tbl.active
+    ws_tbl["A1"] = ssn
+    ws_tbl["A2"] = "value"
+    ws_tbl.add_table(Table(displayName="ClientTable", ref="A1:A2"))
+    wb_tbl.save(str(src_tbl))
+
+    tbl_counts, tbl_note = redact_file(src_tbl, dst_tbl, style="label")
+    assert tbl_counts.get("ssn", 0) >= 2
+    assert "read-back" in tbl_note
+    with zipfile.ZipFile(str(dst_tbl)) as zf:
+        tbl_xml = zf.read("xl/tables/table1.xml").decode("utf-8")
+        assert ssn not in tbl_xml
+        assert "[SSN]" in tbl_xml
+
+    # Table displayName carrying uneditable confirmed term is refused on read-back (never certified clean).
+    src_tname = tmp_path / "table_name_leak.xlsx"
+    dst_tname = tmp_path / "table_name_leak.redacted.xlsx"
+    wb_tname = openpyxl.Workbook()
+    ws_tname = wb_tname.active
+    ws_tname["A1"] = "Header"
+    ws_tname["A2"] = "Row"
+    ws_tname.add_table(Table(displayName="SmithTable", ref="A1:A2"))
+    wb_tname.save(str(src_tname))
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(src_tname, dst_tname, style="label", only_terms=["Smith"])
+    assert not dst_tname.exists()
+
+    # <6-char confirmed term ("Smith") in xl/threadedComments/threadedComment1.xml fails read-back.
+    src_tc = tmp_path / "threaded_comment.xlsx"
+    dst_tc = tmp_path / "threaded_comment.redacted.xlsx"
+    wb_tc = openpyxl.Workbook()
+    wb_tc.active["A1"] = "Clean cell"
+    wb_tc.save(str(src_tc))
+    with zipfile.ZipFile(str(src_tc), "a") as zf:
+        zf.writestr(
+            "xl/threadedComments/threadedComment1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">'
+            '<threadedComment ref="A1" id="{1}"><text>Ask Smith</text></threadedComment>'
+            "</ThreadedComments>",
+        )
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(src_tc, dst_tc, style="label", only_terms=["Smith"])
+    assert not dst_tc.exists()
+
+    # Split-run rich text (<si><r><t>123-</t></r><r><t>45-6789</t></r></si> and
+    # <text><r><t>123-</t></r><r><t>45-6789</t></r></text>) caught by _check_xlsx_output read-back.
+    for part_name, xml_body in (
+        (
+            "xl/sharedStrings.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">'
+            "<si><r><t>123-</t></r><r><t>45-6789</t></r></si></sst>",
+        ),
+        (
+            "xl/comments1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<authors><author>Reviewer</author></authors>"
+            '<commentList><comment ref="A1" authorId="0">'
+            "<text><r><t>123-</t></r><r><t>45-6789</t></r></text>"
+            "</comment></commentList></comments>",
+        ),
+    ):
+        split_dst = tmp_path / f"split_{Path(part_name).stem}.xlsx"
+        with zipfile.ZipFile(str(split_dst), "w") as zf:
+            zf.writestr(part_name, xml_body)
+        with pytest.raises(ValueError, match="still in the copy"):
+            _check_xlsx_output(split_dst, {ssn: ("ssn", "[SSN]")}, None)
+        assert not split_dst.exists()
+
 
 # =========================================================================== #
 # 11. C5-B11 (P2): Channel._post scrubs Telegram/Discord/Slack tokens & URLs
@@ -1358,3 +1459,52 @@ def test_c5_b11_channel_post_scrubs_tokens_from_http_errors_and_exceptions():
     res_trunc = dummy.send("hi")
     assert res_trunc["ok"] is False
     assert "FAKE_DIS" not in res_trunc["detail"]
+
+    # 6. Telegram post-colon secret echoed standalone is scrubbed
+    tg_post_only = TelegramChannel(
+        {"token_secret": "tg_tok", "chat_id": 42},
+        secret_resolver=lambda k: tg_tok if k == "tg_tok" else None,
+        http_post=lambda url, payload: types.SimpleNamespace(
+            status_code=403,
+            text="Rejected credential FAKE_TG_BOT_TOKEN_C5",
+        ),
+    )
+    res_tg_post = tg_post_only.send("hi")
+    assert res_tg_post["ok"] is False
+    assert "FAKE_TG_BOT_TOKEN_C5" not in res_tg_post["detail"]
+
+    # 7. Discord webhook with trailing /messages/<id> path still scrubs segs[1] token standalone
+    discord_msg_url = f"https://discord.com/api/webhooks/111/{discord_tok}/messages/999"
+
+    class _DiscordMsgChannel(Channel):
+        name = "discord"
+
+        def send(self, message: str, **kw: Any) -> dict[str, Any]:
+            return self._post(discord_msg_url, {"content": message})
+
+    dc_msg = _DiscordMsgChannel(
+        http_post=lambda url, payload: types.SimpleNamespace(
+            status_code=400,
+            text=f"bad token {discord_tok} on message 999",
+        )
+    )
+    res_dc_msg = dc_msg.send("hi")
+    assert res_dc_msg["ok"] is False
+    assert discord_tok not in res_dc_msg["detail"]
+
+    # 8. Unrelated /bottom/page path on non-Telegram URL is NOT mangled
+    class _PlainChannel(Channel):
+        name = "plain"
+
+        def send(self, message: str, **kw: Any) -> dict[str, Any]:
+            return self._post("https://example.com/bottom/page", {"text": message})
+
+    plain_ch = _PlainChannel(
+        http_post=lambda url, payload: types.SimpleNamespace(
+            status_code=404,
+            text="Not Found: /bottom/page",
+        )
+    )
+    res_plain = plain_ch.send("hi")
+    assert res_plain["ok"] is False
+    assert "/bottom/page" in res_plain["detail"]

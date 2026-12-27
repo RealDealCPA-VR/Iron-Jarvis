@@ -766,7 +766,7 @@ def interpret_response(resp: Any) -> tuple[bool, str]:
 
 
 _URL_SECRET_PATTERNS = (
-    re.compile(r"(/bot)[^/\s\"'<>?&#]+", re.IGNORECASE),
+    re.compile(r"(/bot)\d+:[^/\s\"'<>?&#]+", re.IGNORECASE),
     re.compile(r"(/webhooks/)[^\s\"'<>?&#]+", re.IGNORECASE),
     re.compile(r"(/services/)[^\s\"'<>?&#]+", re.IGNORECASE),
 )
@@ -798,29 +798,48 @@ def _scrub_post_detail(
         try:
             parts = urlsplit(raw_url)
             path = parts.path or ""
-            path_low = path.lower()
-            has_secret_path = (
-                "/bot" in path_low
-                or "/webhooks/" in path_low
-                or "/services/" in path_low
-            )
+            host_low = (parts.hostname or "").lower()
+            bot_match = re.search(r"/bot(\d+:[^/?#]+)", path, re.IGNORECASE)
+            if bot_match is None and (host_low == "telegram.org" or host_low.endswith(".telegram.org")):
+                bot_match = re.search(r"/bot([^/?#]+)", path, re.IGNORECASE)
+            wh_match = re.search(r"/webhooks/([^?#]+)", path, re.IGNORECASE)
+            svc_match = re.search(r"/services/([^?#]+)", path, re.IGNORECASE)
+            has_secret_path = bool(bot_match or wh_match or svc_match)
             if has_secret_path or parts.query or parts.password:
                 secrets.add(raw_url)
             if has_secret_path and path:
                 secrets.add(path)
-                for pat in (
-                    r"/bot([^/?#]+)",
-                    r"/webhooks/([^?#]+)",
-                    r"/services/([^?#]+)",
-                ):
-                    m = re.search(pat, path, re.IGNORECASE)
-                    if m:
-                        tail = m.group(1).strip("/")
-                        if tail:
-                            secrets.add(tail)
-                            segs = [s for s in tail.split("/") if s]
-                            if len(segs) >= 2:
-                                secrets.add(segs[-1])
+            if bot_match:
+                tail = bot_match.group(1).strip("/")
+                if tail:
+                    # Scrub the request URL's own /bot<token> path segment even
+                    # for non-numeric test tokens, without mangling unrelated
+                    # /bottom/... paths on non-Telegram channels.
+                    text = text.replace(f"/bot{tail}", "/bot***")
+                    secrets.add(tail)
+                    if ":" in tail:
+                        post_colon = tail.split(":", 1)[1].strip()
+                        if post_colon:
+                            secrets.add(post_colon)
+            if wh_match:
+                tail = wh_match.group(1).strip("/")
+                if tail:
+                    secrets.add(tail)
+                    segs = [s for s in tail.split("/") if s]
+                    if len(segs) >= 2:
+                        # Discord webhooks carry the token at segs[1] even when
+                        # trailing paths like /messages/<id> are appended.
+                        secrets.add(segs[1])
+                        secrets.add(segs[-1])
+            if svc_match:
+                tail = svc_match.group(1).strip("/")
+                if tail:
+                    secrets.add(tail)
+                    segs = [s for s in tail.split("/") if s]
+                    if len(segs) >= 3:
+                        secrets.add(segs[2])
+                    if len(segs) >= 2:
+                        secrets.add(segs[-1])
             if parts.query:
                 secrets.add(parts.query)
             if parts.password:

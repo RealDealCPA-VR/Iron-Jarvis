@@ -1189,10 +1189,7 @@ def _aligned(domain: str, from_domain: str) -> bool:
 
 
 _RESULT_RE = re.compile(r"^\s*([a-z0-9-]+)\s*=\s*([a-z]+)", re.IGNORECASE)
-_PROP_RE = re.compile(
-    r'([a-z0-9-]+\.[a-z0-9-]+)\s*=\s*("(?:\\.|[^"\\])*"(?:[^\s;]*)?|[^\s;]+)',
-    re.IGNORECASE,
-)
+_PROP_KEY_RE = re.compile(r"^[a-z0-9-]+\.[a-z0-9-]+$", re.IGNORECASE)
 
 
 def _split_auth_results_parts(header: str) -> list[str]:
@@ -1240,6 +1237,103 @@ def _split_auth_results_parts(header: str) -> list[str]:
     return parts
 
 
+def _consume_quoted(text: str, i: int) -> tuple[str, int, bool]:
+    """Consume a double-quoted span starting at ``text[i] == '"'``.
+    Returns ``(decoded_chars, next_index, closed)``."""
+    n = len(text)
+    i += 1  # skip opening '"'
+    out: list[str] = []
+    esc = False
+    while i < n:
+        ch = text[i]
+        i += 1
+        if esc:
+            out.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == '"':
+            return "".join(out), i, True
+        else:
+            out.append(ch)
+    return "".join(out), i, False
+
+
+def _parse_auth_props(rest: str) -> dict[str, str]:
+    """Quote-aware RFC 8601 §2.2 property scanner for the tail of one
+    Authentication-Results clause.
+
+    Consumes EVERY token/property — including non-dotted properties such as
+    ``reason="..."`` or ``action=none``, mid-token quotes, escaped quotes, and
+    unclosed quotes (extending to end-of-part) — so property pairs inside
+    quotes are never extracted. Conflicting duplicate values for the same
+    dotted property key fail closed (recorded as ``""`` so downstream domain
+    checks reject rather than letting a later token overwrite an earlier one).
+    """
+    props: dict[str, str] = {}
+    conflicts: set[str] = set()
+    n = len(rest)
+    i = 0
+    while i < n:
+        while i < n and rest[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if rest[i] == '"':
+            _, i, _ = _consume_quoted(rest, i)
+            while i < n and not rest[i].isspace():
+                if rest[i] == '"':
+                    _, i, _ = _consume_quoted(rest, i)
+                else:
+                    i += 1
+            continue
+        kstart = i
+        saw_quote_in_key = False
+        while i < n and not rest[i].isspace() and rest[i] != "=":
+            if rest[i] == '"':
+                saw_quote_in_key = True
+                _, i, _ = _consume_quoted(rest, i)
+            else:
+                i += 1
+        key = rest[kstart:i]
+        j = i
+        while j < n and rest[j].isspace():
+            j += 1
+        if saw_quote_in_key or not key or j >= n or rest[j] != "=":
+            if i == kstart:
+                i += 1  # bare '=': advance to guarantee progress
+            continue
+        i = j + 1
+        while i < n and rest[i].isspace():
+            i += 1
+        val_parts: list[str] = []
+        closed = True
+        while i < n and not rest[i].isspace():
+            if rest[i] == '"':
+                chunk, i, closed = _consume_quoted(rest, i)
+                val_parts.append(chunk)
+                if not closed:
+                    break
+            else:
+                val_parts.append(rest[i])
+                i += 1
+        if not closed:
+            break
+        val = "".join(val_parts)
+        key_low = key.lower()
+        if not _PROP_KEY_RE.match(key_low):
+            continue
+        if key_low in conflicts:
+            continue
+        if key_low in props:
+            if props[key_low].lower() != val.lower():
+                conflicts.add(key_low)
+                props[key_low] = ""
+        else:
+            props[key_low] = val
+    return props
+
+
 def _auth_results(header: str) -> list[tuple[str, str, dict[str, str]]]:
     """``[(method, result, {property: value})]`` from one Authentication-Results
     header (RFC 8601; Microsoft's form without an authserv-id is read too)."""
@@ -1248,7 +1342,7 @@ def _auth_results(header: str) -> list[tuple[str, str, dict[str, str]]]:
         m = _RESULT_RE.match(part)
         if not m:
             continue  # the authserv-id, or noise
-        props = {k.lower(): v.strip('"') for k, v in _PROP_RE.findall(part[m.end():])}
+        props = _parse_auth_props(part[m.end():])
         out.append((m.group(1).lower(), m.group(2).lower(), props))
     return out
 
@@ -1288,7 +1382,11 @@ def sender_proof(em: Any, sender: str) -> tuple[bool, str]:
             if result != "pass":
                 continue
             if method == "dkim":
-                signer = props.get("header.d") or _domain_of(props.get("header.i", ""))
+                signer = (
+                    props["header.d"]
+                    if "header.d" in props
+                    else _domain_of(props.get("header.i", ""))
+                )
                 if _aligned(_domain_of(signer), from_domain):
                     return True, "dkim"
             elif method == "dmarc":

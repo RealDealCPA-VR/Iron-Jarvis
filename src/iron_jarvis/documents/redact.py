@@ -855,6 +855,12 @@ def _part_label(name: str) -> str:
         return "the worksheet text"
     if n.startswith("xl/worksheets/"):
         return "a worksheet"
+    if n.startswith("xl/tables/"):
+        return "a table"
+    if n.startswith("xl/threadedcomments/"):
+        return "the comments"
+    if n.startswith("xl/persons/"):
+        return "the document properties"
     if n == "xl/workbook.xml":
         return "the workbook structure"
     return "another part of the file"
@@ -1151,6 +1157,33 @@ _XLSX_HF_NAMES = (
 )
 
 
+_XLSX_RICH_CONTAINERS = frozenset({"si", "text", "is", "rph"})
+_XLSX_PLAIN_TEXT_TAGS = frozenset({"t", "author", "text", "definedname", "comment"})
+_XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
+    "sheet": ("name",),
+    "definedname": ("name",),
+    "tablecolumn": ("name", "totalsrowlabel"),
+    "table": ("name", "displayname"),
+    "person": ("displayname", "userid", "providerid"),
+    "threadedcomment": ("personid",),
+    "comment": ("author",),
+}
+
+
+def _xlsx_joined_runs(el: Any) -> str:
+    """Concatenate descendant ``<t>`` run text inside a SpreadsheetML rich-text
+    container (``<si>``, ``<text>``, ``<is>``, ``<rPh>``) so split-run PII
+    such as ``<r><t>123-</t></r><r><t>45-6789</t></r>`` is seen whole."""
+    from lxml import etree
+
+    chunks: list[str] = []
+    for desc in el.iter():
+        if isinstance(desc.tag, str) and etree.QName(desc).localname.lower() == "t":
+            if desc.text:
+                chunks.append(desc.text)
+    return "".join(chunks)
+
+
 def _xlsx_worksheet_texts(root: Any) -> list[str]:
     """Text in a worksheet XML part outside formulas (``<f>``) and numeric /
     shared-string-index / formula-cached ``<v>`` cells (numeric cells and
@@ -1161,19 +1194,23 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
-        local = etree.QName(el).localname
+        local = etree.QName(el).localname.lower()
         if local == "f":
             continue
         if local == "v":
             parent = el.getparent()
-            if parent is not None and isinstance(parent.tag, str) and etree.QName(parent).localname == "c":
+            if parent is not None and isinstance(parent.tag, str) and etree.QName(parent).localname.lower() == "c":
                 has_formula = any(
-                    isinstance(ch.tag, str) and etree.QName(ch).localname == "f"
+                    isinstance(ch.tag, str) and etree.QName(ch).localname.lower() == "f"
                     for ch in parent
                 )
                 cell_type = parent.get("t") or ""
                 if has_formula or cell_type != "inlineStr":
                     continue
+        if local in _XLSX_RICH_CONTAINERS:
+            joined = _xlsx_joined_runs(el)
+            if joined:
+                out.append(joined)
         if el.text and el.text.strip():
             out.append(el.text)
         for key in _text_attr_keys(el):
@@ -1183,18 +1220,50 @@ def _xlsx_worksheet_texts(root: Any) -> list[str]:
     return out
 
 
+def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
+    """Extract ``(plain, coded)`` text from a non-worksheet XML part of an
+    ``.xlsx`` workbook.
+
+    Unlike :func:`_xml_texts` (designed for Word/PowerPoint), SpreadsheetML
+    text elements (``<t>``, ``<author>``, ``<text>``, ``<definedName>``),
+    joined rich-text containers (``<si>``, ``<text>``, ``<is>``), and
+    SpreadsheetML name/identity attributes (``sheet/@name``,
+    ``tableColumn/@name``, ``table/@name``, ``table/@displayName``,
+    ``person/@displayName``, ``person/@userId``, ``definedName/@name``) go
+    directly into ``plain`` so even short (<6-char) confirmed terms and
+    split-run values are verified honestly on read-back.
+    """
+    from lxml import etree
+
+    plain, coded = _xml_texts(root, part_name)
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        local = etree.QName(el).localname.lower()
+        if local in _XLSX_RICH_CONTAINERS:
+            joined = _xlsx_joined_runs(el)
+            if joined:
+                plain.append(joined)
+        if local in _XLSX_PLAIN_TEXT_TAGS and el.text and el.text.strip():
+            plain.append(el.text)
+        for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
+            for raw_k, raw_v in el.attrib.items():
+                if raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
+                    plain.append(raw_v)
+    return plain, coded
+
+
 def _check_xlsx_output(
     dst: Path,
     removed: dict[str, tuple[str, str]],
     confirmed: list[str] | None,
 ) -> None:
     """THE READ-BACK for ``.xlsx``: inspect every non-formula XML part of *dst*
-    (shared strings, comments, headers/footers, workbook properties, charts,
-    drawings, custom XML). If any removed or confirmed value survives, delete
-    *dst* and refuse in plain words (matching :func:`_check_office_output`)."""
+    (shared strings, comments, threaded comments, tables, persons,
+    headers/footers, workbook properties/structure, charts, drawings, custom
+    XML). If any removed or confirmed value survives, delete *dst* and refuse
+    in plain words (matching :func:`_check_office_output`)."""
     import zipfile
-
-    from lxml import etree
 
     needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
     for term in confirmed or []:
@@ -1225,13 +1294,7 @@ def _check_xlsx_output(
                     hay = [h.lower() for h in _xlsx_worksheet_texts(root)]
                     coded: list[str] = []
                 else:
-                    plain, enc = _xml_texts(root, name)
-                    if low == "xl/workbook.xml":
-                        for el in root.iter():
-                            if isinstance(el.tag, str) and etree.QName(el).localname == "sheet":
-                                sname = el.get("name") or ""
-                                if sname:
-                                    plain.append(sname)
+                    plain, enc = _xlsx_part_texts(root, name)
                     hay = [h.lower() for h in plain]
                     coded = [h.lower() for h in enc]
                 for v in needles:
@@ -1328,6 +1391,31 @@ def _redact_xlsx(
                         if part:
                             side.text = masked
                             _merge_counts(counts, part)
+            tables = getattr(ws, "tables", None)
+            if tables:
+                for tbl in list(tables.values()):
+                    cols = getattr(tbl, "tableColumns", None) or []
+                    seen_names: set[str] = set()
+                    for idx, col in enumerate(cols, start=1):
+                        cname = getattr(col, "name", None)
+                        if isinstance(cname, str) and cname:
+                            masked, part = _apply_spans(cname, fn(cname))
+                            if part:
+                                cand = masked if masked.strip() else f"Column{getattr(col, 'id', None) or idx}"
+                                base_cand = cand
+                                suffix_n = 2
+                                while cand.lower() in seen_names:
+                                    cand = f"{base_cand} {suffix_n}"
+                                    suffix_n += 1
+                                col.name = cand
+                                _merge_counts(counts, part)
+                            seen_names.add(str(col.name or "").lower())
+                        tlabel = getattr(col, "totalsRowLabel", None)
+                        if isinstance(tlabel, str) and tlabel:
+                            masked_t, part_t = _apply_spans(tlabel, fn(tlabel))
+                            if part_t:
+                                col.totalsRowLabel = masked_t
+                                _merge_counts(counts, part_t)
         props = getattr(wb, "properties", None)
         if props is not None:
             for attr in _XLSX_PROP_ATTRS:
