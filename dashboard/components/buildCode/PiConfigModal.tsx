@@ -1026,7 +1026,7 @@ export function PiConfigModal({ open, onClose, onSaved }: PiConfigModalProps) {
                   <span>
                     <span className="block text-[13px] text-zinc-200">Automatic compaction</span>
                     <span className="block text-[12px] text-zinc-500">
-                      Let Pi summarize older turns automatically when a long conversation nears the context window.
+                      Let Pi summarize older turns automatically when a long conversation nears its limit.
                     </span>
                   </span>
                 </label>

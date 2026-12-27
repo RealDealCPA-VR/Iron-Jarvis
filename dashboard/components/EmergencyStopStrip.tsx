@@ -336,8 +336,7 @@ export function EmergencyStopStrip() {
         <p className="min-w-0 flex-1 text-[13px] leading-snug text-rose-100/90">
           <span className="font-semibold text-rose-200">{EMERGENCY_STOP_ON_WORDS}</span>
           <span className="text-rose-100/60">
-            {" "}
-            — schedules, goals, rules and phone tasks are skipped on this computer. Chat and work you start
+            . Schedules, goals, rules and phone tasks are skipped on this computer. Chat and work you start
             still run.
           </span>
         </p>

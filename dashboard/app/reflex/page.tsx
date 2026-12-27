@@ -44,6 +44,7 @@ import {
   type Tone,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageShell, Reveal } from "@/components/motion";
 import { ViewSwitch } from "@/components/ViewSwitch";
 import { WatchersPanel } from "@/components/reflex/WatchersPanel";
@@ -1725,6 +1726,8 @@ export default function ReflexPage() {
           )}
           {loading && !data ? (
             <SkeletonRows rows={4} />
+          ) : error && !data ? (
+            <LoadFailedLine thing="Rules" error={error} onRetry={reload} />
           ) : rules.length === 0 ? (
             // v1.314.0: on a fresh install the page explanation lives in the (i)
             // popover (v1.214.1), so this empty state is the one place a new

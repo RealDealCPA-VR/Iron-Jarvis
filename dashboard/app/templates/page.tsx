@@ -35,6 +35,7 @@ import {
   Field,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageShell, Reveal } from "@/components/motion";
 import { timeAgo } from "@/lib/format";
 import { PageGrid } from "@/components/PageGrid";
@@ -550,6 +551,8 @@ export default function TemplatesPage() {
             >
               {loading && !data ? (
                 <SkeletonRows rows={5} />
+              ) : error && !data ? (
+                <LoadFailedLine thing="Saved templates" error={error} onRetry={reload} />
               ) : templates.length === 0 ? (
                 <Empty icon={<BookMarked size={24} />}>
                   No templates yet. Save a prompt you reuse and start sessions from

@@ -132,6 +132,16 @@ function readNewChatsLocal(): Promise<boolean> {
 /** The panel itself (mounted only while open and allowed on this page). */
 export function ChatBesidePanel() {
   const stream = useChatStream();
+  const mountedRef = useRef(true);
+  const streamRef = useRef(stream);
+  streamRef.current = stream;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      streamRef.current.abort();
+    };
+  }, []);
   const [messages, setMessages] = useState<Msg[]>([]);
   const messagesRef = useRef<Msg[]>([]);
   messagesRef.current = messages;
@@ -246,7 +256,7 @@ export function ChatBesidePanel() {
         });
         target.id = res.id;
         writeBesideThread(res.id);
-        if (saveTarget.current === target) setThreadId(res.id);
+        if (mountedRef.current && saveTarget.current === target) setThreadId(res.id);
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
           target.id = null;
@@ -275,9 +285,10 @@ export function ChatBesidePanel() {
       // new-chat rule. A kept chat that could not be read stays with the
       // daemon, which reads its saved setup itself.
       const kept = await keptLocalOnly.current;
-      localOnlyRef.current =
-        kept ??
-        (saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal()));
+      if (!mountedRef.current) return;
+      const newLocal = saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
+      if (!mountedRef.current) return;
+      localOnlyRef.current = kept ?? newLocal;
     }
     const history: Msg[] = [
       ...messagesRef.current,
@@ -309,6 +320,7 @@ export function ChatBesidePanel() {
           localOnly: localOnlyRef.current === true,
         }),
       );
+      if (!mountedRef.current) return;
       const reply: Msg = {
         role: "assistant",
         content: res.reply,
@@ -322,6 +334,7 @@ export function ChatBesidePanel() {
       setMessages(full);
       queueSave(full);
     } catch (e) {
+      if (!mountedRef.current) return;
       const partial = e instanceof StreamError ? e.partial : "";
       const full: Msg[] = partial
         ? [...history, { role: "assistant", content: partial, interrupted: true, turnId }]
@@ -331,7 +344,7 @@ export function ChatBesidePanel() {
       setError(turnErrorText(e));
     } finally {
       turnRef.current = "";
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 

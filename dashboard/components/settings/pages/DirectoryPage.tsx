@@ -31,6 +31,7 @@ import {
   ConfirmButton,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageShell, Reveal } from "@/components/motion";
 import { BrandGlyph } from "@/components/BrandGlyph";
 import { SourcesDoor } from "@/components/tools/AddPack";
@@ -1678,7 +1679,11 @@ export default function MarketplacePage() {
             ))}
           </div>
         </Reveal>
-      ) : offline ? null : mainVisible.length === 0 && extrasVisible.length === 0 ? (
+      ) : offline ? null : error && !data ? (
+        <Reveal>
+          <LoadFailedLine thing="Directory" error={error} onRetry={reload} />
+        </Reveal>
+      ) : mainVisible.length === 0 && extrasVisible.length === 0 ? (
         <Reveal>
           <Empty icon={<Search size={24} />}>
             {/* v1.358.0 review: the filter keeps WORKING cards only, so with

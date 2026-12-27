@@ -32,6 +32,7 @@
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { hasOpenModal } from "@/components/Modal";
 
 /** A field where Escape is the field's own key (cancel an edit), not ours. */
 export function isTextEntry(t: EventTarget | null): boolean {
@@ -129,6 +130,7 @@ export function ProjectDrawer({
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (hasOpenModal()) return;
       const t = e.target as Node | null;
       const inside = !!t && (boxRef.current?.contains(t) ?? false);
       // A text field inside the drawer owns its Escape (cancel the edit),

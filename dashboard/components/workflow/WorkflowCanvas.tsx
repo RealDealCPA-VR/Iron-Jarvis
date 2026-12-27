@@ -1650,6 +1650,9 @@ function Canvas() {
                inherits the pin by name — the pre-v1.170.0 behavior. */
           });
       }
+      stopPolling();
+      setBusy(false);
+      setCancelling(false);
       setSelectedId(null);
       setLoadOpen(false);
       setResult(null);
@@ -1669,7 +1672,7 @@ function Canvas() {
       }
       setTimeout(() => fitView({ padding: 0.22, duration: 480 }), 80);
     },
-    [setNodes, setEdges, fitView],
+    [setNodes, setEdges, fitView, stopPolling],
   );
 
   /* ---- Save: serialize the graph and upsert it server-side --------------- */
@@ -1815,14 +1818,26 @@ function Canvas() {
       const res = await post<{ id: string; status: string }>(
         `/workflows/runs/${encodeURIComponent(id)}/cancel`,
       );
-      // Reflect "cancelling" immediately; the poll loop lands the final state.
-      setActiveRun((r) => (r ? { ...r, status: res.status } : r));
+      // Reflect the returned status only if this run is still active; if already
+      // terminal (e.g. a waiting_until run that cancelled synchronously), settle
+      // polling/busy only when no newer run has replaced it.
+      setActiveRun((r) => (r && String(r.id) === id ? { ...r, status: res.status } : r));
+      if (
+        WORKFLOW_RUN_TERMINAL.has(String(res.status ?? "")) &&
+        (pollRunRef.current === id || pollRunRef.current === null)
+      ) {
+        stopPolling();
+        setBusy(false);
+        setCancelling(false);
+      }
     } catch (err) {
-      // 409 = the run already finished; surface it and stop the spinner.
-      setCancelling(false);
-      setError(err instanceof ApiError ? err.message : String(err));
+      // 409 = the run already finished; surface it and stop the spinner unless a newer run owns polling.
+      if (pollRunRef.current === id || pollRunRef.current === null) {
+        setCancelling(false);
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     }
-  }, [activeRun]);
+  }, [activeRun, stopPolling]);
 
   /* ---- Delete a saved workflow from the Load list ------------------------ */
 

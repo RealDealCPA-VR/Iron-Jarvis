@@ -7,7 +7,7 @@
 // .html page. Nothing is published anywhere: sharing = your clipboard,
 // your files, your apps.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlignLeft,
   Check,
@@ -74,28 +74,64 @@ export function ShareChatDialog({
 }) {
   const [mode, setMode] = useState<ShareMode>("full");
   const [results, setResults] = useState<Partial<Record<ShareMode, ShareResult>>>({});
+  const resultsRef = useRef<Partial<Record<ShareMode, ShareResult>>>({});
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [htmlBusy, setHtmlBusy] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    resultsRef.current = {};
+    setResults({});
+    setError(null);
+  }, [threadId]);
+
   const load = useCallback(
     async (m: ShareMode, force = false) => {
-      if (!force && results[m]) return;
-      setLoading(true);
+      abortRef.current?.abort();
+      abortRef.current = null;
+      const seq = ++reqSeqRef.current;
       setError(null);
+      if (!force && resultsRef.current[m]) {
+        setLoading(false);
+        return;
+      }
+      const ctl = new AbortController();
+      abortRef.current = ctl;
+      setLoading(true);
       try {
-        const r = await post<ShareResult>(`/chat/threads/${threadId}/share`, {
-          mode: m,
-        });
-        setResults((prev) => ({ ...prev, [m]: r }));
+        const r = await post<ShareResult>(
+          `/chat/threads/${threadId}/share`,
+          { mode: m },
+          { signal: ctl.signal },
+        );
+        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        const next = { ...resultsRef.current, [m]: r };
+        resultsRef.current = next;
+        setResults(next);
       } catch (e) {
+        if (!mountedRef.current || reqSeqRef.current !== seq) return;
+        if (e instanceof ApiError && e.cancelled) return;
         setError(e instanceof ApiError ? e.message : String(e));
       } finally {
-        setLoading(false);
+        if (abortRef.current === ctl) abortRef.current = null;
+        if (mountedRef.current && reqSeqRef.current === seq) setLoading(false);
       }
     },
-    [threadId, results],
+    [threadId],
   );
 
   useEffect(() => {
@@ -109,10 +145,15 @@ export function ShareChatDialog({
     if (!content) return;
     try {
       await navigator.clipboard.writeText(content);
+      if (!mountedRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setTimeout(() => {
+        if (mountedRef.current) setCopied(false);
+      }, 1500);
     } catch {
-      setError("couldn't reach the clipboard — select the preview and copy manually");
+      if (mountedRef.current) {
+        setError("Couldn't reach the clipboard. Select the preview and copy manually.");
+      }
     }
   }
 
@@ -130,19 +171,22 @@ export function ShareChatDialog({
         mode,
         format: "html",
       });
+      if (!mountedRef.current) return;
       const suffix = mode === "compact" ? "-compacted" : "";
       downloadText(`${slugify(title)}${suffix}.html`, r.content, "text/html");
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      setHtmlBusy(false);
+      if (mountedRef.current) setHtmlBusy(false);
     }
   }
 
   const enc = encodeURIComponent;
   const mailtoOk = content.length > 0 && content.length <= MAILTO_MAX;
   const whatsOk = content.length > 0 && content.length <= WHATSAPP_MAX;
-  const tooLong = "too long for this channel — use Copy or a download instead";
+  const tooLong = "Too long for this channel. Use Copy or a download instead.";
 
   return (
     // PORTALLED (v1.216.1) — same class as the Projects folder picker this
@@ -183,10 +227,13 @@ export function ShareChatDialog({
           >
             <button
               type="button"
-              onClick={() => setMode("full")}
+              onClick={() => {
+                if (!htmlBusy) setMode("full");
+              }}
+              disabled={htmlBusy}
               aria-pressed={mode === "full"}
               title="The complete conversation, word for word"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors disabled:opacity-50 ${
                 mode === "full"
                   ? "bg-accent/15 text-accent-soft"
                   : "text-zinc-400 hover:text-zinc-200"
@@ -196,10 +243,13 @@ export function ShareChatDialog({
             </button>
             <button
               type="button"
-              onClick={() => setMode("compact")}
+              onClick={() => {
+                if (!htmlBusy) setMode("compact");
+              }}
+              disabled={htmlBusy}
               aria-pressed={mode === "compact"}
               title="A short digest of the conversation, written by your model"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors disabled:opacity-50 ${
                 mode === "compact"
                   ? "bg-accent/15 text-accent-soft"
                   : "text-zinc-400 hover:text-zinc-200"
@@ -218,7 +268,7 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => void load("compact", true)}
-              disabled={loading}
+              disabled={loading || htmlBusy}
               title="Write the digest again"
               className="btn-ghost ml-auto px-2 py-1 text-[12px]"
             >
@@ -235,8 +285,19 @@ export function ShareChatDialog({
               {mode === "compact" ? "compacting the conversation…" : "loading…"}
             </div>
           ) : error ? (
-            <div className="rounded-xl border border-tone-danger/30 bg-tone-danger/[0.06] px-3 py-2.5 text-[13px] leading-relaxed text-tone-danger">
-              {error}
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-tone-danger/30 bg-tone-danger/[0.06] px-3 py-2.5 text-[13px] leading-relaxed text-tone-danger"
+            >
+              <span className="min-w-0 flex-1">{error}</span>
+              <button
+                type="button"
+                onClick={() => void load(mode, true)}
+                disabled={loading || htmlBusy}
+                className="btn-ghost shrink-0 px-2.5 py-1 text-[12px] text-zinc-200"
+              >
+                <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Retry
+              </button>
             </div>
           ) : (
             <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-zinc-300">
@@ -305,7 +366,7 @@ export function ShareChatDialog({
           </div>
           {mode === "compact" && (
             <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
-              The digest is written by your model from this conversation — give it a
+              The digest is written by your model from this conversation. Give it a
               quick read before sending.
             </p>
           )}

@@ -1210,7 +1210,7 @@ export default function FleetPage() {
             <SkeletonRows rows={4} />
           </Card>
         </Reveal>
-      ) : roots.length === 0 ? (
+      ) : error && !data ? null : roots.length === 0 ? (
         <Reveal>
           <Card title="Your model servers" icon={<Server size={15} />}>
             {/* v1.314.0 (UX wave 2): the primary way forward is the place a

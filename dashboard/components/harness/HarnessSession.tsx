@@ -2228,6 +2228,7 @@ export function HarnessSession({
           Boolean(errorRef.current) ||
           Boolean(viewRef.current?.running))
       ) {
+        const wasNeedsWake = needsWakeProbeRef.current;
         void loadRef.current().then((v) => {
           if (leavingRef.current || threadIdRef.current !== curTid || inFlightRef.current) return;
           if (!v) return;
@@ -2237,6 +2238,10 @@ export function HarnessSession({
             setError(null);
             setErrorTech(null);
             void runTurnRef.current(null, runningId);
+          } else if (wasNeedsWake && !runningId) {
+            setError(null);
+            setErrorTech(null);
+            setPending(null);
           }
         });
       }

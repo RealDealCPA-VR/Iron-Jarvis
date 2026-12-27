@@ -1016,6 +1016,8 @@ export default function ComputerUsePage() {
           </p>
           {approvalsState.loading && !approvalsState.data ? (
             <SkeletonRows rows={2} />
+          ) : approvalsState.error && !approvalsState.data ? (
+            <LoadFailedLine thing="Pending approvals" error={approvalsState.error} onRetry={approvalsState.reload} />
           ) : approvals.length === 0 ? (
             <Empty icon={<Inbox size={28} />}>No actions awaiting your approval.</Empty>
           ) : (

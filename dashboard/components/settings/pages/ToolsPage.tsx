@@ -53,6 +53,7 @@ import {
 } from "@/components/ui";
 import { addedButNotStarted, editedButNotStarted, packDidNotStart } from "@/lib/packStartWords";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { AllConnectionsLink } from "@/components/connections/AllConnectionsLink";
 import { PageShell, Reveal } from "@/components/motion";
 import { timeAgo } from "@/lib/format";
@@ -986,8 +987,8 @@ export default function ToolsPage() {
       });
       setMcpOk(
         res.note
-          ? `Auto-approve ${next ? "on" : "off"} — ${res.note}.`
-          : `Auto-approve ${next ? "on" : "off"} — saved.`,
+          ? `Run without asking ${next ? "on" : "off"}: ${res.note}.`
+          : `Run without asking ${next ? "on" : "off"}. Saved.`,
       );
       reloadServers();
     } catch (err) {
@@ -1722,7 +1723,7 @@ export default function ToolsPage() {
         // it did. Keep the dialog open and say exactly what happened.
         reloadServers();
         setPendingError(
-          `Connected, but auto-approve could not be saved: ${
+          `Connected, but run without asking could not be saved: ${
             e instanceof ApiError ? e.message : String(e)
           }`,
         );
@@ -2949,6 +2950,8 @@ export default function ToolsPage() {
           </p>
           {loading && !data ? (
             <SkeletonRows rows={4} />
+          ) : error && !data ? (
+            <LoadFailedLine thing="Your tools" error={error} onRetry={reload} />
           ) : tools.length === 0 ? (
             <Empty icon={<Wrench size={24} />}>
               You haven&apos;t taught Iron Jarvis any commands yet. Describe one above

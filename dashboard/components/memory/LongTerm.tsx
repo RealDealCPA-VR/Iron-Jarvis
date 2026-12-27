@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { get, post, del, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { useFocusRef } from "@/lib/useFocusRef";
 import type { LtmResult, LtmSource } from "@/lib/types";
 import { BASE_CATALOG, EFFORT_TONE } from "./baseCatalog";
@@ -217,6 +218,7 @@ export function LongTerm() {
 
   const {
     data: sourcesData,
+    error: sourcesError,
     reload: reloadSources,
   } = useApi<{
     sources: LtmSource[];
@@ -1398,7 +1400,9 @@ export function LongTerm() {
                 title={`Custom memory bases${customSources.length ? ` · ${customSources.length}` : ""}`}
                 icon={<Layers size={15} />}
               >
-                {customSources.length === 0 ? (
+                {sourcesError && !sourcesData ? (
+                  <LoadFailedLine thing="Custom memory bases" error={sourcesError} onRetry={reloadSources} />
+                ) : customSources.length === 0 ? (
                   <Empty icon={<Layers size={22} />}>
                     No custom memory bases yet. Add a local folder, Obsidian vault, or
                     Notion database using the form.

@@ -588,6 +588,11 @@ export class PaneHost {
     return this.disposed;
   }
 
+  /** True once start() (or reconnectNow()) has opened a socket for this host. */
+  get isStarted(): boolean {
+    return this.started;
+  }
+
   /** Parked by a still-mounted pane (the rail): off-screen, view kept. */
   get isParked(): boolean {
     return this.paneParked;
@@ -828,6 +833,7 @@ export class PaneHost {
     this.owner = null;
     this.keyHandler = null;
     if (hosts.get(this.id) === this) hosts.delete(this.id);
+    cleanupRecoveryListenersIfEmpty();
   }
 
   private setConn(state: ConnState, lostLink: boolean): void {
@@ -1108,6 +1114,49 @@ const building = new Map<string, Promise<PaneHost>>();
 /** Closed while still being built — disposed the moment the build lands. */
 const doomed = new Set<string>();
 
+let removeRecoveryListeners: (() => void) | null = null;
+
+function ensureRecoveryListeners(): void {
+  if (removeRecoveryListeners || typeof window === "undefined") return;
+  const onTokenChanged = () => {
+    for (const host of Array.from(hosts.values())) {
+      if (host.isDisposed || host.hasExited || !host.isStarted) continue;
+      if (host.lostLink || host.state !== "open") host.reconnectNow();
+    }
+  };
+  const onPowerResume = () => {
+    for (const host of Array.from(hosts.values())) {
+      if (host.isDisposed || host.hasExited || !host.isStarted) continue;
+      host.reconnectNow();
+    }
+  };
+  const onServiceReady = (ev: Event) => {
+    const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+    const force = reason === "resume";
+    for (const host of Array.from(hosts.values())) {
+      if (host.isDisposed || host.hasExited || !host.isStarted) continue;
+      if (!force && host.isReconnectDeferred && pageHidden()) continue;
+      if (force || host.lostLink || host.state !== "open") host.reconnectNow();
+    }
+  };
+  window.addEventListener("ij-token-changed", onTokenChanged);
+  window.addEventListener("ij-power-resume", onPowerResume);
+  window.addEventListener("ij-service-ready", onServiceReady);
+  removeRecoveryListeners = () => {
+    window.removeEventListener("ij-token-changed", onTokenChanged);
+    window.removeEventListener("ij-power-resume", onPowerResume);
+    window.removeEventListener("ij-service-ready", onServiceReady);
+  };
+}
+
+function cleanupRecoveryListenersIfEmpty(): void {
+  if (hosts.size === 0 && removeRecoveryListeners) {
+    const undo = removeRecoveryListeners;
+    removeRecoveryListeners = null;
+    undo();
+  }
+}
+
 export interface AcquireDeps {
   createTerminal?: TerminalFactory;
   openSocket?: SocketFactory;
@@ -1150,6 +1199,7 @@ export function acquirePaneHost(id: string, deps: AcquireDeps = {}): Promise<Pan
         throw new Error(`terminal ${id} was closed`);
       }
       hosts.set(id, host);
+      ensureRecoveryListeners();
       return host;
     },
     (err: unknown) => {
@@ -1193,4 +1243,5 @@ export function resetPaneHostsForTests(): void {
   building.clear();
   doomed.clear();
   gpuPool.clear();
+  cleanupRecoveryListenersIfEmpty();
 }

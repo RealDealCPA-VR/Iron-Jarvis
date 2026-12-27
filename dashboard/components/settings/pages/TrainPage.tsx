@@ -32,6 +32,7 @@ import { useApi } from "@/lib/useApi";
 import { post, put, del, ApiError } from "@/lib/api";
 import { PageShell, Reveal } from "@/components/motion";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Card, ConfirmButton, ErrorNote, SuccessNote, Empty, SectionLabel } from "@/components/ui";
 
 interface TrainingStatus {
@@ -347,9 +348,11 @@ export default function TrainPage() {
                 </div>
               </div>
             )}
-            {rows.length === 0 && !proposal && (
+            {samples.error && !samples.data ? (
+              <LoadFailedLine thing="Writing samples" error={samples.error} onRetry={samples.reload} />
+            ) : rows.length === 0 && !proposal ? (
               <Empty>No samples yet — paste one above.</Empty>
-            )}
+            ) : null}
           </div>
         </Step>
       </Reveal>

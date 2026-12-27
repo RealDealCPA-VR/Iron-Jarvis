@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import type { Integration, IntegrationTestResult } from "@/lib/types";
 import {
   Card,
@@ -109,7 +110,7 @@ function IntegrationCard({
       <div className="flex items-start justify-between gap-3">
         {/* v1.314.0 (UX wave 2): the integration id (and its kind) are a
             record, not a heading — they moved into this title. */}
-        <div className="min-w-0" title={`Integration id: ${integ.id} · kind: ${integ.kind}`}>
+        <div className="min-w-0" title={`Connection id: ${integ.id} · kind: ${integ.kind}`}>
           <div className="flex items-center gap-2">
             <Dot on={integ.enabled && integ.configured} />
             <h3 className="truncate text-sm font-semibold text-zinc-100">
@@ -579,6 +580,8 @@ export function RestHookups() {
 
       {loading && !data ? (
         <SkeletonRows rows={3} />
+      ) : error && !data ? (
+        <LoadFailedLine thing="Other connections" error={error} onRetry={reload} />
       ) : integrations.length === 0 ? (
         <Empty icon={<Plug size={22} />}>
           Nothing here yet. Most people never need this, because the tiles above cover the

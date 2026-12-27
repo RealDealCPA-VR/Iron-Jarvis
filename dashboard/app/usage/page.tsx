@@ -694,6 +694,7 @@ export default function UsagePage() {
 
       {/* Cost / Tokens over time (v1.316.0: one bar per calendar day, a real
           scale, and Tokens when nothing in the window was billed). */}
+      {!(error && !data) && (
       <Reveal>
         <Card
           title={metric === "cost" ? "Cost over time" : "Tokens over time"}
@@ -814,6 +815,7 @@ export default function UsagePage() {
           )}
         </Card>
       </Reveal>
+      )}
 
       {/* Next leaps 46-a: what it cost, by folder, client, automation or
           agent — pay per use, your plan and free kept apart. */}
@@ -822,6 +824,7 @@ export default function UsagePage() {
       </Reveal>
 
       {/* By model */}
+      {!(error && !data) && (
       <Reveal>
         <Card title="By model" icon={<Cpu size={15} />}>
           {loading && !data ? (
@@ -887,6 +890,7 @@ export default function UsagePage() {
           )}
         </Card>
       </Reveal>
+      )}
     </PageShell>
   );
 }

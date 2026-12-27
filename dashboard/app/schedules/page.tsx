@@ -44,6 +44,7 @@ import { usePolledApi, useApi } from "@/lib/useApi";
 import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { HeldOks } from "@/components/workflow/HeldOks";
 import { RecordedTaskRow } from "@/components/schedules/RecordedTaskRow";
 import { DesktopTaskRow } from "@/components/schedules/DesktopTaskRow";
@@ -1156,6 +1157,8 @@ export default function SchedulesPage() {
               )}
               {loading && !data ? (
                 <SkeletonRows rows={5} />
+              ) : error && !data ? (
+                <LoadFailedLine thing="Schedules" error={error} onRetry={reload} />
               ) : schedules.length === 0 ? (
                 // v1.314.0: teach, and wire the button to the REAL preset —
                 // applyTemplate fills the existing form, then focus moves into

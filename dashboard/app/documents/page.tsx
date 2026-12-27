@@ -44,6 +44,7 @@ import {
   type Tone,
 } from "@/components/ui";
 import { PageHeader } from "@/components/PageHeader";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { PageShell, Reveal } from "@/components/motion";
 import { VoiceInput, appendDictation } from "@/components/VoiceInput";
 import { FilePickerModal } from "@/components/FilePickerModal";
@@ -1447,6 +1448,8 @@ export default function DocumentsPage() {
               {liveActionError && <ErrorNote>{liveActionError}</ErrorNote>}
               {live.loading && !live.data ? (
                 <SkeletonRows rows={3} />
+              ) : live.error && !live.data ? (
+                <LoadFailedLine thing="Living documents" error={live.error} onRetry={live.reload} />
               ) : liveDocs.length === 0 ? (
                 <Empty icon={<RefreshCw size={22} />}>
                   No living documents yet. Create one above and it keeps itself

@@ -112,7 +112,7 @@ import {
 } from "lucide-react";
 import { get, post, put, del, ApiError, API_BASE, ijToken } from "@/lib/api";
 import { onPhoneDoor } from "@/lib/phoneDoor";
-import { Modal } from "@/components/Modal";
+import { Modal, hasOpenModal } from "@/components/Modal";
 import {
   CUSTOM_TOOLS_RELOADED_EVENT,
   decodeOfficeAudit,
@@ -4743,6 +4743,52 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // v1.278.0: the running turn's name (so a steer can reach it) and the notes
   // sent to it so far — shown under the live reply until the turn ends.
   const turnIdRef = useRef("");
+  // C6-D1: active in-flight chat turn metadata (for OS sleep/wake abort + rejoin)
+  // and last unreachable turn (when lookupTurn could not reach Iron Jarvis so
+  // online / ij-service-ready retries lookup without losing or duplicating the turn).
+  const activeTurnRef = useRef<{
+    turnId: string;
+    history: ChatMessage[];
+    atts: UploadedFile[];
+    opts: {
+      choice?: string;
+      cloudOnce?: string;
+      rejoin?: string;
+      afterSilence?: boolean;
+      quietly?: ChatMessage[];
+    };
+  } | null>(null);
+  const unreachableTurnRef = useRef<{
+    conv: number;
+    turnId: string;
+    history: ChatMessage[];
+    atts: UploadedFile[];
+    opts: {
+      choice?: string;
+      cloudOnce?: string;
+      rejoin?: string;
+      afterSilence?: boolean;
+      quietly?: ChatMessage[];
+    };
+  } | null>(null);
+  const wakeProbeRef = useRef(false);
+  const wakeMountedRef = useRef(true);
+  const queueSaveWakeRef = useRef<(msgs: ChatMessage[]) => void>(() => {});
+  const restoreDraftWakeRef = useRef<(history: ChatMessage[]) => boolean>(() => false);
+  const completeChatRef = useRef<
+    | ((
+        history: ChatMessage[],
+        atts: UploadedFile[],
+        opts?: {
+          choice?: string;
+          cloudOnce?: string;
+          rejoin?: string;
+          afterSilence?: boolean;
+          quietly?: ChatMessage[];
+        },
+      ) => Promise<void>)
+    | null
+  >(null);
   // 36-c: the turn this page named last, for Quick Ask's answer window to
   // tell the desktop (lib/quickAnswer.useQuickTurnReport). Set before the
   // reply starts (completeChat), so the first word already names it.
@@ -5484,6 +5530,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // its own Escape listener.
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
       e.stopPropagation();
       close();
     };
@@ -9315,6 +9362,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (!toolsOpen && !toolMenuOpen && !projMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal()) return;
       if (surfaceHiddenRef.current) return;
       const active = document.activeElement;
       const inPlus = Boolean(toolsOpen && active && toolsPopRef.current?.contains(active));
@@ -11064,6 +11112,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     if (turnRefs.length) body.thread_refs = turnRefs;
     body.turn_id = turnId; // named above (v1.278.0, v1.336.0)
     turnIdRef.current = turnId;
+    unreachableTurnRef.current = null;
+    activeTurnRef.current = { turnId, history, atts, opts };
     setPendingSteers([]);
     setSteerBack(false);
     // A quiet rebuild reads out nothing: the reply was already there.
@@ -11376,6 +11426,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         return; // streamed successfully
       } catch (e) {
         turnIdRef.current = ""; // v1.278.0: nothing to steer any more
+        activeTurnRef.current = null;
         if (chatGenRef.current !== gen) return; // torn down — no fallback
         // Third plan point 3: a quiet rebuild that failed changes nothing —
         // the daemon's plain reply stays, and nothing is said.
@@ -11383,12 +11434,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
           setMessages(opts.quietly);
           return;
         }
-        // Third plan CS3 (decision G8): NOTHING came back for a minute. That
-        // is not a stop — the turn is the daemon's and may still be running —
-        // so the daemon is asked before anything is said or saved.
+        // Third plan CS3 (decision G8) + C6-D1: silence (60s stall) OR a
+        // mid-turn transport drop (`StreamError.offline`) does not mean the
+        // turn stopped — the daemon owns the turn and may still be running or
+        // may have just finished, so ask Iron Jarvis before declaring failure.
         let silenceGone = false; // the daemon says the reply is not running
         let silenceUnanswered = false; // ...or could not be asked at all
-        if (e instanceof StreamError && e.stalled) {
+        if (e instanceof StreamError && (e.stalled || e.offline)) {
           const found = await lookupTurn(get, turnId);
           if (chatGenRef.current !== gen) return;
           const st = found.known ? (found.turn.status ?? "") : "";
@@ -11417,8 +11469,18 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
             setNotice(running ? STILL_WORKING_AWAY_WORDS : ENDED_AWAY_WORDS);
             return;
           }
-          if (found.known || found.reachable) silenceGone = true;
-          else silenceUnanswered = true;
+          if (found.known || found.reachable) {
+            if (e.stalled) silenceGone = true;
+          } else {
+            silenceUnanswered = true;
+            unreachableTurnRef.current = {
+              conv: convGenRef.current,
+              turnId,
+              history,
+              atts,
+              opts: { ...opts, afterSilence: false },
+            };
+          }
         }
 
         // A non-streaming re-POST re-runs the WHOLE turn from round 0. When the
@@ -11757,15 +11819,177 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         ...(restoreComposerDraft(history) ? { draftBack: true } : {}),
       };
     } finally {
-      sendingRef.current = false;
-      turnChoiceRef.current = null;
       if (chatGenRef.current === gen) {
+        sendingRef.current = false;
+        turnChoiceRef.current = null;
+        activeTurnRef.current = null;
+        busyRef.current = false;
         setChatBusy(false);
         // Return focus so the next message is type-ready without a click.
         inputRef.current?.focus();
       }
     }
   }
+  const streamWakeRef = useRef(stream);
+  streamWakeRef.current = stream;
+  completeChatRef.current = completeChat;
+  queueSaveWakeRef.current = queueSave;
+  restoreDraftWakeRef.current = restoreComposerDraft;
+
+  // C6-D1: OS sleep/wake and network-return recovery for Main Chat.
+  // On sleep/wake (`ij-power-resume` or `ij-service-ready` with `reason:"resume"`),
+  // abort a half-open live stream immediately and probe `lookupTurn` to rejoin
+  // `turnIdRef.current` instead of hanging up to 60s on STREAM_STALL_MS.
+  // On `online` / `ij-service-ready`, retry `lookupTurn` for any previously
+  // unreachable turn so a turn that finished or kept running while offline
+  // rejoins automatically instead of forcing a duplicate Retry.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    wakeMountedRef.current = true;
+    const recover = (forceReopen: boolean) => {
+      if (!wakeMountedRef.current) return;
+      const liveId = turnIdRef.current;
+      const active = activeTurnRef.current;
+      if (forceReopen && liveId && active && active.turnId === liveId && !active.opts.quietly) {
+        const conv = convGenRef.current;
+        chatGenRef.current += 1;
+        const wakeGen = chatGenRef.current;
+        turnIdRef.current = "";
+        activeTurnRef.current = null;
+        const liveStream = streamWakeRef.current;
+        const partial = (liveStream.textStore?.get() ?? liveStream.text).trim();
+        liveStream.abort();
+        void lookupTurn(get, liveId).then((found) => {
+          if (!wakeMountedRef.current || chatGenRef.current !== wakeGen || convGenRef.current !== conv) return;
+          const st = found.known ? (found.turn.status ?? "") : "";
+          const running = found.known && (found.turn.running === true || st === "running");
+          const ended =
+            found.known &&
+            !running &&
+            (st === "done" || st === "stopped" || st === "error" || st === "interrupted");
+          if (running || ended) {
+            setOffline(false);
+            setError(null);
+            setFailedTurn(null);
+            if (running) setNotice(LOST_CONTACT_WORDS);
+            sendingRef.current = true;
+            void completeChatRef.current?.(active.history, active.atts, {
+              ...active.opts,
+              rejoin: liveId,
+              afterSilence: true,
+            })?.finally(() => {
+              if (wakeMountedRef.current) {
+                setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              }
+            });
+            return;
+          }
+          if (!found.known && !found.reachable) {
+            unreachableTurnRef.current = {
+              conv,
+              turnId: liveId,
+              history: active.history,
+              atts: active.atts,
+              opts: { ...active.opts, afterSilence: false },
+            };
+            sendingRef.current = false;
+            busyRef.current = false;
+            setChatBusy(false);
+            setOffline(true);
+            setFailedTurn({ history: active.history, atts: active.atts });
+            return;
+          }
+          const withPartial: ChatMessage[] = partial
+            ? [
+                ...active.history,
+                { role: "assistant", content: partial, interrupted: true, turnId: liveId },
+              ]
+            : active.history;
+          if (partial) setMessages(withPartial);
+          queueSaveWakeRef.current(withPartial);
+          const draftBack = restoreDraftWakeRef.current(active.history);
+          errorTechRef.current = {
+            text: SILENCE_GONE_WORDS,
+            technical: "",
+            ...(draftBack ? { draftBack: true } : {}),
+          };
+          sendingRef.current = false;
+          busyRef.current = false;
+          setChatBusy(false);
+          setFailedTurn({ history: active.history, atts: active.atts });
+          setError(SILENCE_GONE_WORDS);
+        });
+        return;
+      }
+      const pending = unreachableTurnRef.current;
+      if (!pending || turnIdRef.current || busyRef.current || sendingRef.current || wakeProbeRef.current) {
+        return;
+      }
+      if (pending.conv !== convGenRef.current) {
+        unreachableTurnRef.current = null;
+        return;
+      }
+      const probeGen = chatGenRef.current;
+      wakeProbeRef.current = true;
+      void lookupTurn(get, pending.turnId)
+        .then((found) => {
+          if (
+            !wakeMountedRef.current ||
+            unreachableTurnRef.current !== pending ||
+            chatGenRef.current !== probeGen ||
+            convGenRef.current !== pending.conv ||
+            busyRef.current ||
+            sendingRef.current
+          ) {
+            return;
+          }
+          if (!found.known && !found.reachable) return;
+          unreachableTurnRef.current = null;
+          const st = found.known ? (found.turn.status ?? "") : "";
+          const running = found.known && (found.turn.running === true || st === "running");
+          const ended =
+            found.known &&
+            !running &&
+            (st === "done" || st === "stopped" || st === "error" || st === "interrupted");
+          if (running || ended) {
+            setOffline(false);
+            setError(null);
+            setFailedTurn(null);
+            if (running) setNotice(LOST_CONTACT_WORDS);
+            sendingRef.current = true;
+            void completeChatRef.current?.(pending.history, pending.atts, {
+              ...pending.opts,
+              rejoin: pending.turnId,
+              afterSilence: true,
+            })?.finally(() => {
+              if (wakeMountedRef.current) {
+                setNotice((n) => (n === LOST_CONTACT_WORDS ? null : n));
+              }
+            });
+            return;
+          }
+          setOffline(false);
+        })
+        .finally(() => {
+          wakeProbeRef.current = false;
+        });
+    };
+    const onPowerResume = () => recover(true);
+    const onServiceReady = (ev?: Event) => {
+      const reason = (ev as CustomEvent<{ reason?: unknown }> | undefined)?.detail?.reason;
+      recover(reason === "resume");
+    };
+    const onOnline = () => recover(false);
+    window.addEventListener("ij-power-resume", onPowerResume);
+    window.addEventListener("ij-service-ready", onServiceReady);
+    window.addEventListener("online", onOnline);
+    return () => {
+      wakeMountedRef.current = false;
+      window.removeEventListener("ij-power-resume", onPowerResume);
+      window.removeEventListener("ij-service-ready", onServiceReady);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
 
   /** MESSAGING (daemon-owned) thread reply: the desktop composer posts through
    *  POST /comm/threads/{id}/send — the daemon persists BOTH sides itself and
@@ -13164,6 +13388,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // summary) and checks Stop between steps — dropping the fetch alone
       // left that work running for nobody.
       const stopId = turnIdRef.current;
+      turnIdRef.current = "";
+      activeTurnRef.current = null;
+      unreachableTurnRef.current = null;
       const toolsAtStop = stream.tools;
       stream.abort();
       tts.cancel(); // stop reading a reply the user just cut off
@@ -13310,6 +13537,8 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     saveDraftNow();
     setFollowups(null);
     convGenRef.current += 1;
+    activeTurnRef.current = null;
+    unreachableTurnRef.current = null;
     // 48-a: the earlier messages belong to the conversation being left.
     resetOlder();
     // v1.345.0: an @-round still airborne belongs to the conversation being

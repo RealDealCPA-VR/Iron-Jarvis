@@ -185,6 +185,10 @@ export default function ArtifactsPage() {
                 />
               ))}
             </div>
+          ) : list.error && !list.data ? (
+            <Card title="Saved scripts" icon={<Code2 size={15} />}>
+              <LoadFailedLine thing="Saved scripts" error={list.error} onRetry={list.reload} />
+            </Card>
           ) : items.length === 0 ? (
             // v1.314.0 (UX wave 2): no internal tool id in front of a user,
             // and the card says what it holds instead of "Scripts · 0".

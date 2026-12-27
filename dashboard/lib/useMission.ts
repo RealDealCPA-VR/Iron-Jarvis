@@ -33,7 +33,8 @@
 //   not hand every card a new object.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { get, sseUrl } from "./api";
+import { ApiError, get, sseUrl } from "./api";
+import { useDaemonEpoch } from "./daemonEpoch";
 import { MISSION_TERMINAL, decodeMission, type MissionView } from "./mission";
 import { useVisibleInterval } from "./useVisibleInterval";
 
@@ -114,8 +115,10 @@ export interface UseMission {
   view: MissionView | null;
   /** True until the first answer (or error) for this id. */
   loading: boolean;
-  /** The last load failed (offline, 5xx). The previous view stays shown. */
+  /** The last load failed (offline, 5xx, 401/403). The previous view stays shown. */
   error: string | null;
+  /** Structured ApiError (preserving HTTP status) for honest error UI & recovery. */
+  apiError: ApiError | null;
   /** The daemon answered `found: false` — the mission is gone. */
   missing: boolean;
   /** The live text. Subscribe with `useMissionLive` where it is SHOWN. */
@@ -136,6 +139,8 @@ export function useMission(id: string | null): UseMission {
   const [viewForId, setViewForId] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(id));
   const [error, setError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<ApiError | null>(null);
+  const errorStatusRef = useRef<number | null>(null);
   const [missing, setMissing] = useState(false);
   const storeRef = useRef<WritableLiveStore | null>(null);
   if (storeRef.current === null) storeRef.current = createLiveStore();
@@ -161,6 +166,8 @@ export function useMission(id: string | null): UseMission {
         key = "";
       }
       if (key && key === lastRawRef.current) {
+        errorStatusRef.current = null;
+        setApiError(null);
         setError(null);
         return;
       }
@@ -173,10 +180,22 @@ export function useMission(id: string | null): UseMission {
       } else {
         setViewForId(null);
       }
+      errorStatusRef.current = null;
+      setApiError(null);
       setError(null);
     } catch (e) {
       if (idRef.current !== want) return;
-      setError(e instanceof Error ? e.message : "could not load the objective");
+      const rawStatus = (e as { status?: unknown } | null)?.status;
+      const errObj =
+        e instanceof ApiError
+          ? e
+          : new ApiError(
+              e instanceof Error ? e.message : "could not load the objective",
+              typeof rawStatus === "number" && Number.isFinite(rawStatus) ? rawStatus : 0,
+            );
+      errorStatusRef.current = errObj.status;
+      setApiError(errObj);
+      setError(errObj.message);
     } finally {
       if (idRef.current === want) setLoading(false);
     }
@@ -187,6 +206,8 @@ export function useMission(id: string | null): UseMission {
     setView(null);
     setViewForId(null);
     setMissing(false);
+    errorStatusRef.current = null;
+    setApiError(null);
     setError(null);
     setLoading(Boolean(id));
     lastRawRef.current = "";
@@ -195,6 +216,26 @@ export function useMission(id: string | null): UseMission {
     store.publish(EMPTY_LIVE);
     if (id) void load();
   }, [id, load, store]);
+
+  // C6-D5: recover automatically when the daemon returns (status 0) or when
+  // the access token changes (401/403), even while `view === null`.
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (idRef.current && errorStatusRef.current === 0) void load();
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      const st = errorStatusRef.current;
+      if (idRef.current && (st === 401 || st === 403)) void load();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [load]);
 
   const status = view?.session.status ?? "";
   const running = Boolean(id && view && viewForId === id) && !MISSION_TERMINAL.has(status) && !missing;
@@ -416,5 +457,5 @@ export function useMission(id: string | null): UseMission {
   // `load` is stable, so `reload` is too — a memoised card handed it as a
   // prop must not re-render because the screen did.
   const reload = useCallback(() => void load(), [load]);
-  return { view, loading, error, missing, liveStore: store, running, reload };
+  return { view, loading, error, apiError, missing, liveStore: store, running, reload };
 }

@@ -23,6 +23,7 @@
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { get, patch, put } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { PLUGINS_HREF, PLUGINS_LABEL } from "@/lib/pluginWords";
 import { getMcpPassthroughSetting } from "@/lib/v1806Client";
 import {
@@ -85,7 +86,10 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        if (hasOpenModal()) return;
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -108,7 +112,7 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
         const later = appliedNextWords(raw);
         if (later) onInfo(later);
       } catch {
-        setError("That did not save — the session keeps the tools it had.");
+        setError("That did not save. The session keeps the tools it had.");
       } finally {
         setBusy(null);
       }

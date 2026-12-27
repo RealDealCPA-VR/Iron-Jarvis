@@ -26,6 +26,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { get } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { ContextBreakdown } from "@/components/harness/ContextBreakdown";
 import {
   FILLING_CLOSE,
@@ -112,6 +113,7 @@ export function ChatFilling({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal()) return;
       e.preventDefault();
       e.stopPropagation();
       onClose();

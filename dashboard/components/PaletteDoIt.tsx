@@ -112,6 +112,16 @@ export function PaletteDoIt({
   onOpenChat: (href: string) => void;
 }) {
   const stream = useChatStream();
+  const mountedRef = useRef(true);
+  const streamRef = useRef(stream);
+  streamRef.current = stream;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      streamRef.current.abort();
+    };
+  }, []);
   const [busy, setBusy] = useState(true);
   const [reply, setReply] = useState<Msg | null>(null);
   const [error, setError] = useState("");
@@ -154,7 +164,7 @@ export function PaletteDoIt({
             });
             chat.id = res.id;
             writeFromSearch({ id: res.id, day: chat.day });
-            setChatId(res.id);
+            if (mountedRef.current) setChatId(res.id);
             // The turn started before its chat had an id: name it now.
             void post(`/chat/turns/${encodeURIComponent(turnId)}/thread`, { thread_id: res.id }).catch(() => {});
             return;
@@ -194,10 +204,12 @@ export function PaletteDoIt({
     try {
       const today = dayKey(new Date());
       const newLocal = newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
+      if (!mountedRef.current) return;
       const kept = readFromSearch();
       let thread: ThreadRead | null = null;
       if (kept && kept.day === today) {
         thread = await get<ThreadRead>(`/chat/threads/${encodeURIComponent(kept.id)}`).catch(() => null);
+        if (!mountedRef.current) return;
       }
       const pick = pickFromSearch(kept, today, thread, newLocal);
       chatRef.current = { id: pick.reuse && kept ? kept.id : null, day: today, local: pick.local };
@@ -219,6 +231,7 @@ export function PaletteDoIt({
           localOnly: chatRef.current.local,
         }),
       );
+      if (!mountedRef.current) return;
       const cards = res.configCards ?? [];
       const done: Msg = {
         role: "assistant",
@@ -230,6 +243,7 @@ export function PaletteDoIt({
       setReply(done);
       queueSave();
     } catch (e) {
+      if (!mountedRef.current) return;
       const partial = e instanceof StreamError ? e.partial : "";
       if (partial) {
         const cut: Msg = { role: "assistant", content: partial, interrupted: true, turnId };
@@ -240,7 +254,7 @@ export function PaletteDoIt({
       setError(turnErrorText(e));
     } finally {
       turnRef.current = "";
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
