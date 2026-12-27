@@ -237,7 +237,7 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
       } else {
         setOutcome({
           kind: "declined",
-          reason: res?.reason || "Nothing changed — a model was already chosen for answers.",
+          reason: res?.reason || "Nothing changed. A model was already chosen for answers.",
         });
       }
       // The checklist's "Connect your AI" row and the card itself read the
@@ -304,7 +304,7 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
             // Named by what the user PRESSED; the model id rides along
             // only when it is one (never the bare word "subscription").
             <p role="status" className="text-zinc-200">
-              Done — {answeredBy(outcome)} now answers your questions
+              Done: {answeredBy(outcome)} now answers your questions
               {isRealModelId(outcome.model) && outcome.label && (
                 <>
                   {" "}
@@ -319,10 +319,10 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
             </p>
           ) : offers.length > 0 ? (
             <p className="text-zinc-200">
-              Replies are {DEMO_REPLIES} — no model has been chosen to answer yet.{" "}
+              Replies are {DEMO_REPLIES}. No model has been chosen to answer yet.{" "}
               {offers.length === 1
                 ? `${offers[0].label} is ready to answer.`
-                : "These are ready — choose the one that should answer:"}
+                : "These are ready. Choose the one that should answer:"}
             </p>
           ) : (
             <p className="text-zinc-200">
@@ -515,7 +515,7 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
                         saying it a second time. The daemon's own sentence is
                         kept for every other state. */}
                     {leadsToChoices
-                      ? "Your choices are just above — pick the one that should answer you."
+                      ? "Your choices are just above. Pick the one that should answer you."
                       : step.detail}
                   </p>
                   {/* v1.420.0 (C6.12): tools Claude, Codex, Cursor or VS Code
@@ -554,7 +554,7 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
                   <TriangleAlert size={13} className="mt-0.5 shrink-0 text-amber-300" />
                   <div className="min-w-0">
                     <span className="font-medium text-amber-100/90">{c.label || c.name}</span>
-                    <span className="text-zinc-500"> — {c.detail}</span>
+                    <span className="text-zinc-500">: {c.detail}</span>
                     {c.fix && <div className="mt-0.5 text-zinc-500">{c.fix}</div>}
                   </div>
                 </li>
@@ -586,7 +586,7 @@ export function OnboardingWelcome({ state }: { state?: ApiState<Onboarding> } = 
                 {extras.map((c) => (
                   <li key={c.name} className="text-xs">
                     <span className="text-zinc-300">{c.label || c.name}</span>
-                    <span className="text-zinc-500"> — {c.detail}</span>
+                    <span className="text-zinc-500">: {c.detail}</span>
                     {c.fix && <div className="mt-0.5 text-zinc-500">{c.fix}</div>}
                   </li>
                 ))}

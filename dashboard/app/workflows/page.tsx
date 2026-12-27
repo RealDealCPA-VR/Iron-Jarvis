@@ -22,6 +22,7 @@ import {
   type StarterWorkflow,
 } from "@/components/workflow/starters";
 import { Badge, Empty, SkeletonRows } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { statusWords } from "@/lib/statusWords";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -822,10 +823,19 @@ function RunHistory() {
     <CalmSection title={`Run history${runs.length ? ` · ${runs.length}` : ""}`}>
       {loading && !data ? (
         <SkeletonRows rows={4} />
-      ) : offline ? (
-        <Empty icon={<History size={22} />}>
-          {couldntLoad("Run history", null)}
-        </Empty>
+      ) : error && !data ? (
+        <div className="flex flex-wrap items-center gap-2 py-2">
+          <LoadFailedLine thing="Run history" error={error} onRetry={reload} className="text-sm text-zinc-500" />
+          {offline && (
+            <button
+              type="button"
+              onClick={reload}
+              className="rounded text-sm text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+            >
+              Try again
+            </button>
+          )}
+        </div>
       ) : ordered.length === 0 ? (
         <Empty icon={<History size={22} />}>
           No workflow runs yet. Run a workflow above to see it here.

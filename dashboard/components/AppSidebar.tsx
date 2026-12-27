@@ -479,7 +479,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
         {phoneDoor ? (
           <div
             data-testid="sidebar-status"
-            title={online ? "Iron Jarvis is up" : "Not running — reopen Iron Jarvis on your PC"}
+            title={online ? "Iron Jarvis is up" : "Not running. Reopen Iron Jarvis on your PC"}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px]"
           >
             {statusContent}
@@ -493,7 +493,7 @@ function SidebarFooter({ onNavigate, phoneDoor = false }: { onNavigate?: () => v
               onNavigate?.();
             }}
             data-testid="sidebar-status"
-            title={online ? "Iron Jarvis is up — open Status" : "Not running — reopen Iron Jarvis"}
+            title={online ? "Iron Jarvis is up. Open Status" : "Not running. Reopen Iron Jarvis"}
             // px-2: the dot stands under the dock's first icon (one left edge).
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-white/[0.04]"
           >
@@ -738,7 +738,7 @@ export function SidebarBody({
                     <div
                       key={s.href}
                       data-testid={`sidebar-pc-item-${s.href.slice(1)}`}
-                      title={`${s.label} — Open this on your PC`}
+                      title={`${s.label}: Open this on your PC`}
                       className="flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-[13px] text-zinc-500"
                     >
                       <Icon size={15} strokeWidth={2} className="shrink-0 text-zinc-600" aria-hidden />

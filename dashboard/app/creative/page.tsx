@@ -4133,7 +4133,7 @@ export default function CreativePage() {
           <Reveal>
             {loading && !data ? (
               <SkeletonGrid />
-            ) : items.length === 0 ? (
+            ) : error && !data ? null : items.length === 0 ? (
               <Card>
                 {/* v1.314.0 (UX wave 2): the empty gallery used to send the user
                     away to Chat while the page's own Create studio sat right

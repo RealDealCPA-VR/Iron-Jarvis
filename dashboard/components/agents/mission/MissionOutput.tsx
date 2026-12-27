@@ -732,7 +732,7 @@ export function MissionOutput({
               )}
             </div>
           ) : (
-            <EmptyOutput running={running} failed={view?.session.status === "failed"} />
+            <EmptyOutput loading={view === null} running={running} failed={view?.session.status === "failed"} />
           ))}
         {tab === "markdown" &&
           (out.text ? (
@@ -743,7 +743,7 @@ export function MissionOutput({
               {out.text}
             </pre>
           ) : (
-            <EmptyOutput running={running} failed={view?.session.status === "failed"} />
+            <EmptyOutput loading={view === null} running={running} failed={view?.session.status === "failed"} />
           ))}
         {tab === "preview" &&
           (docs.length === 0 ? (
@@ -814,15 +814,17 @@ export function MissionOutput({
   );
 }
 
-function EmptyOutput({ running, failed }: { running: boolean; failed: boolean }) {
+function EmptyOutput({ loading, running, failed }: { loading?: boolean; running: boolean; failed: boolean }) {
   return (
     <div data-testid="mission-output-empty" className="flex h-full min-h-[14rem] items-center justify-center">
       <p className="max-w-sm text-center text-[13px] text-zinc-500">
-        {running
-          ? "Your result appears here as the team writes it. Watch the work underneath."
-          : failed
-            ? "The team could not finish this objective. The activity below says where it stopped."
-            : "No result was written."}
+        {loading
+          ? "Loading the objective…"
+          : running
+            ? "Your result appears here as the team writes it. Watch the work underneath."
+            : failed
+              ? "The team could not finish this objective. The activity below says where it stopped."
+              : "No result was written."}
       </p>
     </div>
   );

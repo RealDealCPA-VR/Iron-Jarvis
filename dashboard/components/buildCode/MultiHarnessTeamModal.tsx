@@ -577,7 +577,7 @@ export function MultiHarnessTeamModal({
   }
 
   async function handleStart() {
-    if (busy || isRunning) return;
+    if (busy || isRunning || statusUnavailable) return;
     setError(null);
     setStatus(null);
     const validation = validateTeamStart(

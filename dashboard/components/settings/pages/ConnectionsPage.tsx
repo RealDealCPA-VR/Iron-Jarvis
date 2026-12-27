@@ -34,6 +34,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { get, post, put, del, ApiError } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { AntigravityRow } from "@/components/connections/AntigravityRow";
 import { LocalServerRows } from "@/components/connections/LocalServerRows";
 import { ModelServersPanel, type EndpointNodeDump } from "@/components/fleet/ModelServersPanel";
@@ -1860,7 +1861,10 @@ export default function ConnectionsPage() {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") {
+        if (hasOpenModal()) return;
+        setMenuOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);

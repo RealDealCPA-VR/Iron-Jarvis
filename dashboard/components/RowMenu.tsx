@@ -16,6 +16,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
+import { hasOpenModal } from "@/components/Modal";
 
 export interface RowMenuItem {
   label: ReactNode;
@@ -76,7 +77,10 @@ export function RowMenu({ label, items, testId }: { label: string; items: RowMen
       close();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") {
+        if (hasOpenModal()) return;
+        close();
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);

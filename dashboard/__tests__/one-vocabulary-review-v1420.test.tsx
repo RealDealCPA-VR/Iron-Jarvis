@@ -90,6 +90,8 @@ describe("the daemon's scans never read the on-screen-only words (review 2)", ()
       "proposal",
       // v1.663.0 (next leaps 11-a, moved on purpose): one name, "paired phone".
       "phone app",
+      // Cycle 6D (C6-D10, moved on purpose): "Auto-approve" retired in favor of "Run without asking".
+      "auto-approve",
     ]);
   });
 });

@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArchiveRestore, ClipboardCopy, FolderOpen, HardDrive } from "lucide-react";
 import { get, post, put, ApiError } from "@/lib/api";
 import { requestTidyRestart } from "@/lib/desktopShell";
+import { hasOpenModal } from "@/components/Modal";
 import { ErrorNote, LoaderInline, SectionLabel } from "@/components/ui";
 
 type OpenLogsResult = { ok: boolean; path: string; error?: string } | null;
@@ -661,6 +662,19 @@ export function MaintenanceTools({
   const [confirming, setConfirming] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreErr, setRestoreErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirming) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal() || restoreBusy) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setConfirming(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirming, restoreBusy]);
 
   const loadBackups = useCallback(async () => {
     setBackupsErr(null);

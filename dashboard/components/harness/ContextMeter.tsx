@@ -20,6 +20,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Layers, Loader2, X } from "lucide-react";
 import { meterTitle, type TurnContext } from "@/lib/buildContext";
+import { hasOpenModal } from "@/components/Modal";
 import { COMPACTION_OFFER_BUTTON } from "@/lib/chatControlWords";
 import { ContextBreakdown } from "@/components/harness/ContextBreakdown";
 import type { ContextReading } from "@/lib/contextBreakdown";
@@ -79,6 +80,7 @@ function MeterPopover({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal()) return;
       e.preventDefault();
       e.stopPropagation();
       onClose();

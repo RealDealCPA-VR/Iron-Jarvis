@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { del, post, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import type { Lesson } from "@/lib/types";
 import {
   Card,
@@ -520,6 +521,8 @@ export function Lessons() {
           )}
           {loading && !data ? (
             <SkeletonRows rows={4} />
+          ) : error && !data ? (
+            <LoadFailedLine thing="Lessons" error={error} onRetry={reload} />
           ) : lessons.length === 0 ? (
             <Empty icon={<GraduationCap size={24} />}>
               Nothing yet — give a session a 👍/👎 and I&apos;ll start learning.

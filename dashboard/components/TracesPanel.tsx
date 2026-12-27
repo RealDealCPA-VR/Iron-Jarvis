@@ -6,10 +6,11 @@ import { m } from "framer-motion"; // v1.250.0 (S-08)
 import { useApi } from "@/lib/useApi";
 import type { Trace } from "@/lib/types";
 import { Card, Spinner, Empty } from "./ui";
+import { LoadFailedLine } from "./LoadFailedLine";
 import { clockTime } from "@/lib/format";
 
 export function TracesPanel({ sessionId }: { sessionId: string }) {
-  const { data, error, loading } = useApi<{ traces: Trace[] }>(`/sessions/${sessionId}/traces`);
+  const { data, error, loading, reload } = useApi<{ traces: Trace[] }>(`/sessions/${sessionId}/traces`);
   const [open, setOpen] = useState<number | null>(null);
   const traces = data?.traces ?? [];
 
@@ -20,7 +21,7 @@ export function TracesPanel({ sessionId }: { sessionId: string }) {
       {loading && !data ? (
         <Spinner />
       ) : error ? (
-        <Empty>Model calls unavailable.</Empty>
+        <LoadFailedLine thing="Model calls" error={error} onRetry={reload} />
       ) : traces.length === 0 ? (
         <Empty icon={<Activity size={22} />}>No model calls recorded.</Empty>
       ) : (

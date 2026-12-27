@@ -536,6 +536,8 @@ export default function SkillsPage() {
               )}
               {loading && !data ? (
                 <SkeletonRows rows={5} />
+              ) : error && !data ? (
+                <LoadFailedLine thing="Skills" error={error} onRetry={reload} />
               ) : skills.length === 0 ? (
                 needle ? (
                   <p className="py-3 text-center text-xs text-zinc-500">

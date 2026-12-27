@@ -275,7 +275,7 @@ describe("sessions/[id] — the low-trust banner", () => {
     // away too ("can't run code it writes") - moved on purpose.
     // Next leaps 35-a: and other programs' windows - moved on purpose.
     expect(banner).toHaveTextContent(
-      `This run is in low trust — ${REASON}. This run can't change settings, schedules, rules, connections, memory, projects, agents or skills, can't type into your terminals, can't start programs that keep running, can't run code it writes, can't call your web services, can't take screenshots of pages, can't use pages in its own browser, can't rename, move or copy downloaded files, can't read other programs' windows and can't spend credits. It can still read, search and answer.`,
+      `This run is in low trust: ${REASON}. This run can't change settings, schedules, rules, connections, memory, projects, agents or skills, can't type into your terminals, can't start programs that keep running, can't run code it writes, can't call your web services, can't take screenshots of pages, can't use pages in its own browser, can't rename, move or copy downloaded files, can't read other programs' windows and can't spend credits. It can still read, search and answer.`,
     );
     expect(screen.getAllByTestId("trust-banner")).toHaveLength(1);
     // The header chip rides along too.

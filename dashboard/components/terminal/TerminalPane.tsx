@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, get, patch, post } from "@/lib/api";
+import { Modal, hasOpenModal } from "@/components/Modal";
 import { waitForStableSize } from "@/lib/layout";
 import {
   CLI_IMAGE_BUDGET_BYTES,
@@ -393,6 +394,21 @@ export function LaunchToolsDialog({
   const [accessFailed, setAccessFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal() || busyRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   // The install's browser setting, read when the boxes are shown (the
   // Capabilities popover's rule): an unknown setting is not a live box.
   useEffect(() => {
@@ -477,8 +493,9 @@ export function LaunchToolsDialog({
       <div className="mt-3 flex justify-end gap-2">
         <button
           type="button"
+          disabled={busy}
           onClick={onCancel}
-          className="rounded-md px-2 py-1 text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+          className="rounded-md px-2 py-1 text-[12px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
         >
           Cancel
         </button>
@@ -1138,6 +1155,7 @@ export function TerminalPane({
     initial?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (hasOpenModal()) return;
         e.preventDefault();
         e.stopPropagation();
         closeModelMenu(true);
@@ -2895,22 +2913,34 @@ export function TerminalPane({
           const shown = snips.find((s) => s.id === expandedSnip && s.url);
           if (!shown) return null;
           return (
-            <div
-              role="dialog"
-              aria-label={`Snippet ${shown.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setExpandedSnip(null);
-              }}
-              className="absolute inset-0 z-50 grid cursor-zoom-out place-items-center bg-black/85 p-3 backdrop-blur-sm"
+            <Modal
+              label={`Snippet ${shown.name}`}
+              onClose={() => setExpandedSnip(null)}
+              className="w-auto max-w-[90vw]"
+              z={70}
+              testId="terminal-snippet-preview"
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={shown.url}
-                alt={shown.name}
-                className="max-h-full max-w-full rounded-lg border border-white/10 object-contain"
-              />
-            </div>
+              <header className="flex shrink-0 items-center justify-between gap-3 border-b hairline px-4 py-2.5">
+                <span className="truncate text-[13px] font-medium text-zinc-200">{shown.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setExpandedSnip(null)}
+                  aria-label="Close"
+                  title="Close"
+                  className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+                >
+                  <X size={14} />
+                </button>
+              </header>
+              <div className="grid place-items-center overflow-auto bg-black/40 p-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={shown.url}
+                  alt={shown.name}
+                  className="max-h-[75vh] max-w-full rounded-lg border border-white/10 object-contain"
+                />
+              </div>
+            </Modal>
           );
         })()}
       </div>

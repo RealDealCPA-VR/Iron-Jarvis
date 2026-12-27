@@ -136,7 +136,7 @@ const LiveRunText = memo(function LiveRunText({ stream }: { stream: UseRunStream
   if (!text) {
     return (
       <div className="text-xs text-zinc-500">
-        Started — waiting for its first words…
+        Started. Waiting for its first words…
       </div>
     );
   }
@@ -626,7 +626,7 @@ export default function SessionDetailPage({
                 <ShieldAlert size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
                 <span>
                   This run is in low trust
-                  {session.trust_reason?.trim() ? ` — ${session.trust_reason.trim()}` : ""}.
+                  {session.trust_reason?.trim() ? `: ${session.trust_reason.trim()}` : ""}.
                   {/* v1.356.0 integrate (G77): the chip's own words (lib/trustWords). */}
                   {" "}
                   {LOW_TRUST_CANNOT}
@@ -646,8 +646,8 @@ export default function SessionDetailPage({
                       onClick={tts.toggle}
                       title={
                         tts.enabled
-                          ? "Voice on — Iron Jarvis reads replies aloud"
-                          : "Voice off — click to hear replies"
+                          ? "Voice on: Iron Jarvis reads replies aloud"
+                          : "Voice off: click to hear replies"
                       }
                       aria-pressed={tts.enabled}
                       className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-colors ${
@@ -1030,7 +1030,7 @@ export default function SessionDetailPage({
                         continueSession();
                       }
                     }}
-                    placeholder="Send a follow-up — reuses this workspace…"
+                    placeholder="Send a follow-up (reuses this workspace)…"
                     className="min-w-[200px] flex-1 rounded-lg border border-white/[0.08] bg-ink-900/80 px-3 py-1.5 text-sm text-zinc-100 outline-none transition-colors placeholder:text-zinc-600 focus:border-accent/60"
                   />
                   <button
@@ -1074,7 +1074,7 @@ export default function SessionDetailPage({
                   runStream.phase ? (
                     <span data-testid="live-run-phase" className="text-[11px] text-accent-soft/80">
                       {runStream.phase.detail
-                        ? `${phaseLabel(runStream.phase.phase).replace(/…$/, "")} — ${runStream.phase.detail}`
+                        ? `${phaseLabel(runStream.phase.phase).replace(/…$/, "")}: ${runStream.phase.detail}`
                         : phaseLabel(runStream.phase.phase)}
                     </span>
                   ) : (
@@ -1132,7 +1132,7 @@ export default function SessionDetailPage({
                   </Empty>
                 ) : (
                   <p className="text-xs text-zinc-500">
-                    This run has finished — every step it took is in the Full record below.
+                    This run has finished. Every step it took is in the Full record below.
                   </p>
                 )
               ) : (
@@ -1184,8 +1184,8 @@ export default function SessionDetailPage({
 
           {/* THE FULL RECORD (v1.354.0, G20). Everything above is the receipt:
               what was asked, what it said, what it made, how long it took.
-              The raw record — every action (Time-travel, with its undo), the
-              evaluation, the agent-run and tool tables, the model calls — is
+              The raw record (every action in Time-travel with its undo, the
+              evaluation, the agent-run and tool tables, and the model calls) is
               one quiet chevron below it, closed until asked for. The cards
               are the same cards; only the fold is new. */}
           <Reveal>
@@ -1216,7 +1216,7 @@ export default function SessionDetailPage({
                 icon={<History size={15} />}
                 right={
                   <span className="text-[11px] text-zinc-500">
-                    every action this run took, newest first — undo what allows it
+                    every action this run took, newest first (undo what allows it)
                   </span>
                 }
               >

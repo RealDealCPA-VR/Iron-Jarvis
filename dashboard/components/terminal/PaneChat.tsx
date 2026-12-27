@@ -948,12 +948,17 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     if (!busy || textStore) return;
     paceTailReport();
   }, [tail, busy, textStore, paceTailReport]);
-  // Hygiene: an unmounted chat is not working on anything — never leave a
-  // stale "working"/"approval" badge (or peek line) behind. (The page never
-  // unmounts an opened PaneChat (v1.206.0); this covers pane close and
-  // future callers.) The pending trailing report dies with the component.
-  useEffect(
-    () => () => {
+  // Hygiene: an unmounted chat is not working on anything — abort any live
+  // stream so HTTP reader & 60s stall timer tear down immediately, and never
+  // leave a stale "working"/"approval" badge (or peek line) behind.
+  const mountedRef = useRef(true);
+  const streamRef = useRef(stream);
+  streamRef.current = stream;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      streamRef.current.abort();
       if (tailTimerRef.current !== null) clearTimeout(tailTimerRef.current);
       onStatusRef.current?.({
         streaming: false,
@@ -961,9 +966,8 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         tool: "",
         textTail: "",
       });
-    },
-    [],
-  );
+    };
+  }, []);
 
   async function send() {
     const text = input.trim();
@@ -1043,6 +1047,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         } catch {
           /* the last known setup stands */
         }
+        if (!mountedRef.current) return;
       }
       const res = await stream.run(
         buildTurnBody({
@@ -1079,6 +1084,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
         undefined,
         rejoin ? { rejoin } : undefined,
       );
+      if (!mountedRef.current) return;
       const reply: PaneMessage = {
         role: "assistant",
         content: res.reply,
@@ -1120,6 +1126,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       setMessages(full);
       queueSave(full);
     } catch (e) {
+      if (!mountedRef.current) return;
       // HONEST failure: the error renders as an error; a streamed partial is
       // kept and marked interrupted (never presented as a complete answer);
       // the failed turn still saves so nothing is lost to a pane close.
@@ -1151,7 +1158,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       if (asked) setInput((cur) => (cur.trim() ? cur : asked.content));
     } finally {
       notePaneTurn(paneId, null);
-      setSending(false);
+      if (mountedRef.current) setSending(false);
     }
   }
 

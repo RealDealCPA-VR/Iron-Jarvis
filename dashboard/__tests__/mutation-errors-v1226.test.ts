@@ -48,7 +48,7 @@ describe("Lessons forget() reloads on failure and surfaces non-0 (F-F-5)", () =>
 describe("tools: auto-approve grant failure keeps the dialog open (F-F-8)", () => {
   const src = read("components/settings/pages/ToolsPage.tsx");
   it("sets the pending error and returns before setPending(null)", () => {
-    const at = src.indexOf("Connected, but auto-approve could not be saved:");
+    const at = src.indexOf("Connected, but run without asking could not be saved:");
     expect(at).toBeGreaterThan(-1);
     const after = src.slice(at, at + 400);
     // The early return comes BEFORE the dialog would be closed.

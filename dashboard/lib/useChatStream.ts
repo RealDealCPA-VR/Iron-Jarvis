@@ -1256,7 +1256,7 @@ export const STREAM_PREP_MS = 10 * 60_000;
 export function stallDetail(ms: number): string {
   return (
     `Nothing came back from Iron Jarvis for ${Math.round(ms / 1000)} s, so this ` +
-    "turn was stopped. Anything it already finished is kept — press Retry to " +
+    "turn was stopped. Anything it already finished is kept. Press Retry to " +
     "run it again."
   );
 }

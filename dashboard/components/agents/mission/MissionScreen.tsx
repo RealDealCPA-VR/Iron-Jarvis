@@ -51,6 +51,8 @@ import { useApi, usePolledApi } from "@/lib/useApi";
 import { useMission } from "@/lib/useMission";
 import { MISSION_TERMINAL, statusWord } from "@/lib/mission";
 import { OFFLINE_TITLE } from "@/lib/offlineWords";
+import { failureDetail, noAnswer } from "@/lib/loadFailed";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import type { WorldDetail } from "@/lib/agentWorlds";
 import { AgentCards, ProgressBar } from "./AgentCards";
 import { LiveActivity } from "./LiveActivity";
@@ -237,6 +239,11 @@ export function MissionScreen({
             </p>
           ) : !missionId ? (
             <div className="space-y-8">
+              {projectId && world.error && world.error.status !== 404 && !world.data && (
+                <div role="alert" data-testid="mission-project-error" className="px-1">
+                  <LoadFailedLine thing="This project" error={world.error} onRetry={world.reload} />
+                </div>
+              )}
               <MissionComposer
                 onStarted={onOpen}
                 onOpen={onOpen}
@@ -262,13 +269,51 @@ export function MissionScreen({
                 Start a new one
               </button>
             </p>
+          ) : m.error && !view ? (
+            <div
+              role="alert"
+              data-testid="mission-load-error"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-4"
+            >
+              <LoadFailedLine
+                thing="This objective"
+                error={m.apiError ?? { status: 0, message: m.error }}
+                onRetry={m.reload}
+                className="text-sm text-zinc-400"
+              />
+              {noAnswer(m.apiError) && (
+                <button
+                  type="button"
+                  onClick={m.reload}
+                  className="btn-ghost px-2.5 py-1 text-xs"
+                >
+                  Try again
+                </button>
+              )}
+            </div>
           ) : (
             <MissionOutput view={view} liveStore={m.liveStore} objective="" onChanged={m.reload} onOpen={onOpen} />
           )}
-          {m.error && missionId && (
-            <p className="text-[12px] text-tone-warn">
-              {OFFLINE_TITLE} Showing the last known state.
-            </p>
+          {m.error && view && missionId && (
+            <div
+              role="alert"
+              data-testid="mission-refresh-error"
+              title={failureDetail(m.apiError)}
+              className="flex flex-wrap items-center gap-2 text-[12px] text-tone-warn"
+            >
+              <span>
+                {noAnswer(m.apiError)
+                  ? `${OFFLINE_TITLE} Showing the last known state.`
+                  : "Couldn't refresh this objective. Showing the last known state."}
+              </span>
+              <button
+                type="button"
+                onClick={m.reload}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+            </div>
           )}
         </div>
 
@@ -329,13 +374,13 @@ export function MissionScreen({
                 )}
                 <AgentCards members={view.members} onChanged={m.reload} />
               </>
-            ) : (
+            ) : m.missing || m.error ? null : (
               <p className="px-1 text-[12px] text-zinc-500">Loading the team…</p>
             )}
           </div>
         </aside>
 
-        {missionId && !m.missing && (
+        {missionId && !m.missing && !(m.error && !view) && (
           <div className="min-w-0 lg:col-span-2">
             <LiveActivity lines={view?.activity ?? []} running={running || (m.loading && !view)} />
           </div>

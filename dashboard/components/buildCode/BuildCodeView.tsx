@@ -1404,6 +1404,9 @@ function SessionPane({
       if (forceReopen && ctl) {
         abortRef.current = null;
         ctl.abort();
+        cancelFrameRef.current?.();
+        cancelFrameRef.current = null;
+        pendingRef.current = [];
         setFollowing(false);
         markLost(true);
         void loadRef.current({ follow: true });
@@ -1725,7 +1728,7 @@ function SessionPane({
       }
       restoreComposer({ text: words, mode: "ifEmpty", files: picks, uploads });
       restoreComments(key, noted);
-      setNote(errorWords(e, "Your message could not wait for the reply — send it again once it ends."));
+      setNote(errorWords(e, "Your message could not wait for the reply. Send it again once it ends."));
     }
   }, [session]);
 

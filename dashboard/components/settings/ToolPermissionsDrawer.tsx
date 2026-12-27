@@ -10,9 +10,10 @@
  * every change is journaled with Undo.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RotateCcw, Search, ShieldAlert, X } from "lucide-react";
 import { put } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { ErrorNote, SuccessNote } from "@/components/ui";
 
 export interface ToolPermissionRow {
@@ -58,6 +59,22 @@ export function ToolPermissionsDrawer({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [localModes, setLocalModes] = useState<Record<string, string>>({});
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const busyToolRef = useRef(busyTool);
+  busyToolRef.current = busyTool;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal() || busyToolRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   // Clear optimistic edits whenever live facts refresh (e.g. Undo or chat edit).
   useEffect(() => {

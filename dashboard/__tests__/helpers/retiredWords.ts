@@ -133,6 +133,9 @@ export const RETIRED_ON_SCREEN: readonly Retired[] = [
   // (VOCABULARY.md "paired phone"). Dashboard-only: a user's own words ("is my
   // phone app connected?") are still read by the daemon's matchers.
   onScreen("phone app", /\bphone (?:app|access)\b/i, "paired phone (Settings › Connections › Your phone)"),
+  // Cycle 6D (C6-D10): VOCABULARY.md retired "Auto-approve" in favor of
+  // "Run without asking" (or the approval level names).
+  onScreen("auto-approve", /\bauto[- ]approve\b/i, "Run without asking"),
 ];
 
 /** A retired word read on SOME dashboard surfaces only (see RETIRED_ON_SURFACES). */

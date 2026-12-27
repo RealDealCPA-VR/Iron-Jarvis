@@ -37,6 +37,7 @@ import { quietWindow } from "@/lib/desktopShell";
 import type { ComputerUseStatus, IJEvent, WorkflowRun } from "@/lib/types";
 import { clockTime, formatTokens } from "@/lib/format";
 import { InterruptedJobRow, useInterruptedJobs } from "@/components/InterruptedJobs";
+import { hasOpenModal } from "@/components/Modal";
 import { agentsPath, missionPath } from "@/lib/mission";
 import { MISSION_ORIGIN, sessionHref } from "@/lib/missionLinks";
 import {
@@ -3369,6 +3370,7 @@ export function NotificationBell() {
     }
     function onKey(ev: KeyboardEvent) {
       if (ev.key === "Escape") {
+        if (hasOpenModal()) return;
         setOpen(false);
         triggerRef.current?.focus({ preventScroll: true });
       }
