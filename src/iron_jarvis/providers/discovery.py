@@ -55,8 +55,14 @@ _TIMEOUT = httpx.Timeout(4.0, connect=1.5)
 
 def _get_json(url: str, headers: dict[str, str]) -> Any:
     from ..core import http as _http
+    from . import egress as _egress
 
-    resp = _http.get(url, headers=headers, timeout=_TIMEOUT)
+    kw: dict[str, Any] = {"headers": headers, "timeout": _TIMEOUT}
+    # C7-B1: never route local/LAN/loopback/Tailscale or Local-only discovery
+    # probes (or local gateway keys) through ambient HTTP_PROXY/HTTPS_PROXY.
+    if _egress.local_only_now() or _egress.private_host(url):
+        kw["trust_env"] = False
+    resp = _http.get(url, **kw)
     resp.raise_for_status()
     return resp.json()
 
@@ -233,7 +239,8 @@ def _xai_models(key: str) -> list[str]:
 
 
 def _ollama_models(base_url: str) -> list[str]:
-    data = _get_json(f"{base_url.rstrip('/')}/api/tags", {})
+    root = _ollama_host(base_url)
+    data = _get_json(f"{root}/api/tags", {})
     return [str(m.get("name")) for m in data.get("models", []) if m.get("name")]
 
 
@@ -342,10 +349,18 @@ def ollama_fallback_allowed(exc: BaseException, ollama_ok: bool | None) -> bool:
 
 def _ollama_host(base_url: str) -> str:
     host = (base_url or "").strip().rstrip("/")
-    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1"):
+    for suffix in (
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/chat/completions",
+        "/embeddings",
+        "/api/tags",
+        "/api/embed",
+        "/api/embeddings",
+        "/v1",
+    ):
         if host.endswith(suffix):
             host = host[: -len(suffix)].rstrip("/")
-            break
     return host
 
 

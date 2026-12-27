@@ -2166,11 +2166,16 @@ class OpenAIAdapter(LLMAdapter):
                 for _, slot in sorted(tool_accum.items())
             ]
         if finish_reason is None:
-            # v1.387.0 review: the stream ENDED without the server saying why
-            # (a dropped connection). A call whose arguments stop before their
-            # JSON closes was being WRITTEN when it ended: never run (the
-            # lenient ladder could otherwise run part of it), and not an
-            # output-limit cut either — an interrupted answer, said plainly.
+            # v1.387.0 review & C7-B4: the stream ENDED without the server
+            # saying why (a dropped connection). A call whose arguments stop
+            # before their JSON closes was being WRITTEN when it ended: never
+            # run (the lenient ladder could otherwise run part of it). Likewise,
+            # when no `[DONE]` sentinel arrived either, a tool-call header whose
+            # argument payload never arrived (`""` or empty `{}`) or lacks a
+            # complete JSON object is a premature SSE EOF — raise instead of
+            # silently executing the aborted call with empty `{}` arguments.
+            # (Servers that omit finish_reason/[DONE] but deliver complete,
+            # non-empty closed JSON arguments still arrive unchanged.)
             open_calls = [
                 slot["name"] or "tool" for _, slot in sorted(tool_accum.items())
                 if unterminated_arguments(slot["args"])
@@ -2183,12 +2188,36 @@ class OpenAIAdapter(LLMAdapter):
                     f"{', '.join(dict.fromkeys(open_calls))} call before the server said it "
                     "was done, so nothing from that call was run"
                 )
-            if not saw_done and not tool_accum:
-                import httpx
+            if not saw_done:
+                if not tool_accum:
+                    import httpx
 
-                raise httpx.RemoteProtocolError(
-                    f"{self.provider}: stream ended before the server reported done"
-                )
+                    raise httpx.RemoteProtocolError(
+                        f"{self.provider}: stream ended before the server reported done"
+                    )
+                from ...core.jsonish import loads_object
+
+                incomplete_calls: list[str] = []
+                for _, slot in sorted(tool_accum.items()):
+                    raw_args = (slot["args"] or "").strip()
+                    name = (slot["name"] or "").strip()
+                    parsed_args = loads_object(raw_args) if raw_args else None
+                    if (
+                        not name
+                        or not raw_args
+                        or not (raw_args.startswith("{") and raw_args.endswith("}"))
+                        or not isinstance(parsed_args, dict)
+                        or not parsed_args
+                    ):
+                        incomplete_calls.append(name or "tool")
+                if incomplete_calls:
+                    import httpx
+
+                    raise httpx.RemoteProtocolError(
+                        f"{self.provider}: stream ended before the server reported done "
+                        f"for {', '.join(dict.fromkeys(incomplete_calls))} call, "
+                        "so nothing from that call was run"
+                    )
             finish_reason = "tool_calls" if tool_accum else "stop"
         data: dict[str, Any] = {
             "choices": [{"message": message, "finish_reason": finish_reason}],

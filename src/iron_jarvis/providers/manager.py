@@ -1159,9 +1159,23 @@ class ProviderManager:
             if p != "mock" and p not in ordered and may_pick_by_itself(p):
                 ordered.append(p)
         if self._prefer_local_on():
-            locals_first = [p for p in ordered if is_local_provider(p)]
-            others = [p for p in ordered if not is_local_provider(p)]
-            ordered = locals_first + others
+            from .local import is_local_candidate
+
+            # C7-B7: evaluate availability FIRST (populating cold caches such as
+            # _opencode_cache before locality check), then prefer genuinely local
+            # hardware, then hosted cloud providers, then cloud-routed local-kind
+            # wrappers last so a :cloud-only OpenCode or public-URL custom slot
+            # never jumps ahead of genuine local hardware or a connected cloud API.
+            avail = [p for p in ordered if self.available(p)]
+            if not avail:
+                return ("mock", None)
+            locals_first = [p for p in avail if is_local_candidate(p, "", self)]
+            if locals_first:
+                return (locals_first[0], None)
+            non_local_kind = [p for p in avail if not is_local_provider(p)]
+            if non_local_kind:
+                return (non_local_kind[0], None)
+            return (avail[0], None)
         for p in ordered:
             if self.available(p):
                 return (p, None)  # the provider's own default model

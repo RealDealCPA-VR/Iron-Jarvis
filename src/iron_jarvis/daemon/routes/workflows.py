@@ -78,24 +78,31 @@ def _workflow_references(d, name: str) -> list[dict[str, Any]]:
 def register(app: FastAPI, d) -> None:
     """Attach these routes to *app*; ``d`` is the create_app deps object."""
 
-    def _spawn_run_or_interrupt(rec_id: str, coro) -> None:
+    async def _spawn_run_or_interrupt(rec_id: str, coro) -> None:
         """Spawn a workflow-run coroutine, honestly. During daemon drain the
         governor refuses new background work and returns None (closing the
         coroutine) — the record would then sit 'running'/'resuming' as a
         zombie until the next boot's reconcile. Mark it 'interrupted' NOW so
-        every surface tells the truth immediately (v1.170.0 coordinator)."""
+        every surface tells the truth immediately (v1.170.0 coordinator).
+
+        C7-B10: offload the fallback SQLite update onto a worker thread so an
+        ``async def`` route never blocks the event loop under DB contention.
+        """
         if d._spawn_bg(rec_id, coro) is not None:
             return
         from ...core.ids import utcnow
         from ...workflows.models import WorkflowRunRecord
 
-        with session_scope(d.platform.engine) as db:
-            rec = db.get(WorkflowRunRecord, rec_id)
-            if rec is not None and rec.status in ("running", "resuming"):
-                rec.status = "interrupted"
-                rec.finished_at = rec.finished_at or utcnow()
-                db.add(rec)
-                db.commit()
+        def _mark_interrupted() -> None:
+            with session_scope(d.platform.engine) as db:
+                rec = db.get(WorkflowRunRecord, rec_id)
+                if rec is not None and rec.status in ("running", "resuming"):
+                    rec.status = "interrupted"
+                    rec.finished_at = rec.finished_at or utcnow()
+                    db.add(rec)
+                    db.commit()
+
+        await asyncio.to_thread(_mark_interrupted)
 
     @app.post("/workflows/run")
     async def workflow_run(body: WorkflowRunBody) -> dict[str, Any]:
@@ -124,16 +131,44 @@ def register(app: FastAPI, d) -> None:
             except UnknownStepKind as exc:
                 raise _refused(exc)
         elif body.name and body.steps is not None:
-            # Project pin: an explicit body.project_id wins ("" = force
-            # unpinned); otherwise a run of a SAVED def inherits its pin.
-            pid = body.project_id
-            if pid is None:
-                from ...workflows.store import WorkflowStore
+            # Project pin + C7-B2 saved Local-only/folder inheritance: an
+            # explicit body.project_id wins ("" = force unpinned); otherwise a
+            # run of a SAVED def inherits its pin, folder, and local_only flag.
+            # C7-B10: offload SQLite reads off the asyncio event loop.
+            from ...workflows.store import WorkflowStore
 
-                pid = WorkflowStore(d.platform.engine).get_project_id(body.name)
+            def _saved_run_meta() -> tuple[str | None, str, bool]:
+                store = WorkflowStore(d.platform.engine)
+                saved_pid = (
+                    store.get_project_id(body.name)
+                    if body.project_id is None
+                    else body.project_id
+                )
+                saved_rec = store.get(body.name)
+                saved_folder = (
+                    str(getattr(saved_rec, "folder", "") or "")
+                    if saved_rec is not None
+                    else ""
+                )
+                saved_local_only = (
+                    getattr(saved_rec, "local_only", False) is True
+                    if saved_rec is not None
+                    else False
+                )
+                return saved_pid, saved_folder, saved_local_only
+
+            pid, saved_folder, saved_local_only = await asyncio.to_thread(
+                _saved_run_meta
+            )
             try:
                 wf = load_workflow(
-                    {"name": body.name, "steps": body.steps, "project_id": pid}
+                    {
+                        "name": body.name,
+                        "steps": body.steps,
+                        "project_id": pid,
+                        "folder": saved_folder,
+                        "local_only": saved_local_only,
+                    }
                 )
             except ValueError as exc:
                 raise _refused(exc)
@@ -142,10 +177,13 @@ def register(app: FastAPI, d) -> None:
             # project pin resolve server-side via load_def (the ONE composition
             # point), so every caller — chat's workflow_run tool, the "+" menu,
             # a curl — picks the pin up for free instead of re-posting steps.
+            # C7-B10: offload SQLite read off the asyncio event loop.
             from ...workflows.store import WorkflowStore
 
             try:
-                wf = WorkflowStore(d.platform.engine).load_def(body.name)
+                wf = await asyncio.to_thread(
+                    lambda: WorkflowStore(d.platform.engine).load_def(body.name)
+                )
             except UnknownStepKind as exc:
                 raise _refused(exc)
             if wf is None:
@@ -187,7 +225,7 @@ def register(app: FastAPI, d) -> None:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=plain_failure("That workflow could not start.", exc))
-        _spawn_run_or_interrupt(rec.id, engine.run_record(rec, wf, **run_kwargs))
+        await _spawn_run_or_interrupt(rec.id, engine.run_record(rec, wf, **run_kwargs))
         return rec.model_dump()
 
     @app.get("/workflows/runs")
@@ -452,7 +490,7 @@ def register(app: FastAPI, d) -> None:
 
         rec = await asyncio.to_thread(_claim)
         engine = WorkflowEngine(d.platform, d.orchestrator)
-        _spawn_run_or_interrupt(rec.id, engine.resume_after_answer(rec, answer))
+        await _spawn_run_or_interrupt(rec.id, engine.resume_after_answer(rec, answer))
         return {"id": run_id, "status": "running", "answered": True}
 
     @app.post("/workflows/runs/{run_id}/resume")
@@ -519,7 +557,7 @@ def register(app: FastAPI, d) -> None:
                 return rec, rec.model_dump()
 
         rec, out = await asyncio.to_thread(_claim)
-        _spawn_run_or_interrupt(rec.id, engine.resume_interrupted(rec))
+        await _spawn_run_or_interrupt(rec.id, engine.resume_interrupted(rec))
         return out
 
     # Saved workflow definitions (agents author these; the editor loads/saves them).

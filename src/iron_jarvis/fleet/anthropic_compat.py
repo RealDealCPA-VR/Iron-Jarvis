@@ -132,12 +132,16 @@ def _stream_error(event: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _new_client() -> Any:
-    """The HTTP client: 60 s, and redirects NOT followed (the key stays with
-    the host the user typed). A module function so a test can hand in a fake
-    transport without touching the network."""
+    """The HTTP client: 60 s, redirects NOT followed (the key stays with
+    the host the user typed), and ``trust_env=False`` so local/LAN gateway
+    requests and keys never route through ambient ``HTTP_PROXY``/``HTTPS_PROXY``
+    env vars (C7-B1). A module function so a test can hand in a fake transport
+    without touching the network."""
     import httpx
 
-    return httpx.AsyncClient(timeout=_TIMEOUT_S, follow_redirects=False)
+    return httpx.AsyncClient(
+        timeout=_TIMEOUT_S, follow_redirects=False, trust_env=False
+    )
 
 
 def messages_base(base_url: str) -> str:

@@ -375,6 +375,115 @@ def proxy_routes_to_cloud(provider: str, model: str = "", manager: Any = None) -
         return True
 
 
+#: Hosted / cloud provider prefixes that OpenCode itself can target even if
+#: misconfigured in an allowlist (C7-B3).
+_HOSTED_OPENCODE_PROVIDERS: frozenset[str] = frozenset({
+    "opencode",
+    "openai",
+    "anthropic",
+    "google",
+    "xai",
+    "openrouter",
+    "groq",
+    "deepseek",
+    "together",
+    "togetherai",
+    "mistral",
+    "cohere",
+    "perplexity",
+    "fireworks",
+    "bedrock",
+    "amazon-bedrock",
+    "vertex",
+    "google-vertex",
+    "azure",
+    "github-copilot",
+    "huggingface",
+    "replicate",
+    "cerebras",
+    "sambanova",
+    "deepinfra",
+    "cloudflare",
+    "vercel",
+    "moonshotai",
+    "zhipu",
+    "dashscope",
+    "minimax",
+})
+
+
+def is_cloud_model_name(model: str) -> bool:
+    """True when *model* is an Ollama cloud-backed tag (``:cloud`` / ``-cloud``).
+
+    Single intra-package wrapper around ``fleet.library.is_cloud_name`` so
+    other modules inside ``providers/`` do not add extra cross-package edges.
+    Never raises.
+    """
+    try:
+        from ..fleet.library import is_cloud_name
+
+        return bool(is_cloud_name(model))
+    except Exception:  # noqa: BLE001 — fail closed on unexpected error
+        return True
+
+
+def _opencode_entry_is_cloud(entry: str) -> bool:
+    s = str(entry or "").strip()
+    if not s:
+        return True
+    if is_cloud_model_name(s):
+        return True
+    prov, sep, model = s.partition("/")
+    if sep:
+        if prov.strip().lower() in _HOSTED_OPENCODE_PROVIDERS:
+            return True
+        if is_cloud_model_name(model):
+            return True
+    return False
+
+
+def opencode_model_is_local(
+    manager: Any = None, config: Any = None, model: str = ""
+) -> bool:
+    """True when an ``opencode-cli`` call (for *model*, or default when blank)
+    stays strictly on the user's own hardware (C7-B3)."""
+    target = (model or "").strip() or default_model_of("opencode-cli", manager)
+    if manager is None and config is None:
+        # Bare name-level check with no target model remains True;
+        # an explicit target model with no allowlist cannot be verified.
+        return not target
+    allowed: list[str] | None = None
+    if manager is not None:
+        if hasattr(manager, "_opencode_cache"):
+            cached = getattr(manager, "_opencode_cache", None)
+            if isinstance(cached, list):
+                allowed = list(cached)
+        else:
+            # Lightweight manager double without _opencode_cache: ask
+            # its adapter's injected _allowed() callback.
+            try:
+                inner = _innermost(manager.get("opencode-cli"))
+                resolver = getattr(inner, "_allowed", None)
+                if callable(resolver):
+                    allowed = list(resolver() or ())
+            except Exception:  # noqa: BLE001
+                allowed = None
+    if allowed is None and config is not None:
+        raw = str(getattr(config, "opencode_local_models", "") or "").strip()
+        if raw:
+            allowed = [m.strip() for m in raw.split(",") if m.strip()]
+    if not allowed:
+        return False
+    if target:
+        if _opencode_entry_is_cloud(target):
+            return False
+        return target in allowed
+    # C7-B3: empty default model resolves to allowed[0] in
+    # OpencodeCliAdapter._resolve_model(); require every candidate in
+    # the active allowlist (including allowed[0]) to be non-cloud.
+    return all(not _opencode_entry_is_cloud(m) for m in allowed)
+
+
 def stays_on_this_network(
     provider: str, manager: Any = None, config: Any = None, model: str = ""
 ) -> bool:
@@ -383,8 +492,11 @@ def stays_on_this_network(
 
     * a provider ``is_local_provider`` does not name → False (every cloud API
       and every subscription CLI: their inference is someone else's);
-    * ``opencode-cli`` → True (this daemon offers it local-only by
-      construction — ``config.opencode_local_models``);
+    * ``opencode-cli`` → when *manager* or *config* is supplied, requires a
+      non-empty local allowlist and verifies the requested (or default
+      resolved) model is in it and is not cloud/hosted (C7-B3); bare
+      ``stays_on_this_network("opencode-cli")`` with no manager/config/model
+      stays True for name-level classification;
     * an Ollama cloud model (``…:cloud`` / ``…-cloud``, next leaps 42-a) →
       False whatever the address: it runs on Ollama's servers;
     * ``ollama`` / ``custom`` / ``fleet-*`` → True only when the endpoint's
@@ -406,28 +518,10 @@ def stays_on_this_network(
         # Next leaps 42-a review: an Ollama CLOUD model (``…:cloud`` /
         # ``…-cloud``) is served through a local Ollama but RUNS on Ollama's
         # servers, under that Ollama's sign-in: never on this network.
-        from ..fleet.library import is_cloud_name
-
         if p == "opencode-cli":
-            target = (model or "").strip() or default_model_of(p, manager)
-            if target:
-                if is_cloud_name(target):
-                    return False
-                allowed: list[str] | None = None
-                if manager is not None:
-                    cached = getattr(manager, "_opencode_cache", None)
-                    if isinstance(cached, list):
-                        allowed = list(cached)
-                if allowed is None and config is not None:
-                    raw = str(getattr(config, "opencode_local_models", "") or "").strip()
-                    if raw:
-                        allowed = [m.strip() for m in raw.split(",") if m.strip()]
-                if allowed is None:
-                    return False
-                return target in allowed
-            return True
+            return opencode_model_is_local(manager, config, model)
 
-        if is_cloud_name((model or "").strip() or default_model_of(p, manager)):
+        if is_cloud_model_name((model or "").strip() or default_model_of(p, manager)):
             return False
         url = endpoint_url(p, manager, config)
         if not (url and private_host(url)):

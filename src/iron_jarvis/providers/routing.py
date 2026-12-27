@@ -203,6 +203,8 @@ def connected_real_models(provider_manager: Any, config: Any) -> list[dict]:
     seen: set[tuple[str, str]] = set()
 
     def _add(provider: str, model: str) -> None:
+        from .local import is_local_candidate
+
         p = str(provider or "").strip()
         mm = str(model or "").strip()
         if not p or p == "mock" or not may_pick_by_itself(p):
@@ -211,7 +213,13 @@ def connected_real_models(provider_manager: Any, config: Any) -> list[dict]:
         if key in seen:
             return
         seen.add(key)
-        out.append({"provider": p, "model": mm})
+        out.append(
+            {
+                "provider": p,
+                "model": mm,
+                "local": is_local_candidate(p, mm, provider_manager, config),
+            }
+        )
 
     def _avail(provider: str) -> bool:
         try:
@@ -331,6 +339,8 @@ def derive_tiers(
     connected: Iterable[Any],
     latency: Callable[[str, str], "float | None"] | None = None,
     local_first: bool = False,
+    *,
+    is_local: Callable[[str, str], bool] | None = None,
 ) -> dict[str, tuple[str, str]]:
     """A light/standard/heavy mapping over the connected models: light = cheapest,
     heavy = most capable, standard = something in between (falling back to the
@@ -346,7 +356,11 @@ def derive_tiers(
     LOCAL-FIRST (v1.148.0, opt-in via ``config.prefer_local_when_capable``):
     when local models are connected, ALL THREE tiers are drawn from them,
     ordered by parameter size — the 14B takes light, the 120B takes heavy. The
-    request never starts at a cloud model.
+    request never starts at a cloud model. C7-B7: honors per-entry ``"local"``
+    metadata stamped by :func:`connected_real_models` (or an explicit
+    ``is_local`` predicate) and excludes Ollama ``:cloud``/``-cloud`` names so
+    cloud-routed ``custom``/``fleet-*``/``ollama`` entries are never picked as
+    local rungs.
 
     Cloud is then reached only by ESCALATION, which is what the brief asked for:
     a capability the local model lacks (the router's tools/vision reroute), a
@@ -357,7 +371,8 @@ def derive_tiers(
     local-first user turned this on to avoid. With no local model connected this
     falls through to the ordinary mapping.
     """
-    reals = _real(connected)
+    raw_entries = list(connected)
+    reals = _real(raw_entries)
     if not reals:
         return {}
 
@@ -368,9 +383,22 @@ def derive_tiers(
         return float(val) if val is not None else float("inf")
 
     if local_first:
+        from .egress import is_cloud_model_name
         from .local import is_local_provider, model_size_b
 
-        locals_only = [pm for pm in reals if is_local_provider(pm[0])]
+        locals_only: list[tuple[str, str]] = []
+        for entry in raw_entries:
+            pm = _pm(entry)
+            if not pm or pm[0] == "mock":
+                continue
+            if is_local is not None:
+                ok = bool(is_local(pm[0], pm[1]))
+            elif isinstance(entry, dict) and "local" in entry:
+                ok = bool(entry["local"]) and not is_cloud_model_name(pm[1])
+            else:
+                ok = is_local_provider(pm[0]) and not is_cloud_model_name(pm[1])
+            if ok:
+                locals_only.append(pm)
         if locals_only:
             # Smallest first; an unstated size sorts last rather than being
             # guessed at (see providers.local.model_size_b). Among equal-size

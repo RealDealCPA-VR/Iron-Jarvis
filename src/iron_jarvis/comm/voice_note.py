@@ -293,13 +293,22 @@ async def transcribe_note(
             f"on this PC and no speech service is chosen in Settings. {keep}"))
     from ..daemon.routes import voice as voice_routes
 
-    if local_only and _off_network(voice_routes, svc.label, svc.url):
+    plat = getattr(deps, "platform", None)
+    cfg = getattr(plat, "config", None)
+    stt_model = (
+        (getattr(cfg, "voice_transcribe_model", "") or "").strip()
+        if cfg is not None
+        else ""
+    )
+    if local_only and _off_network(
+        voice_routes, svc.label, svc.url, platform=plat, model=stt_model
+    ):
         # LOCAL ONLY: the real transcribe_clip refuses a service off this
         # network before anything is read or sent, whatever was answered
         # before; nobody is asked about a service that could not be used.
         return await _by_service(deps, voice_routes, path, who=svc.who, local_only=True,
                                  keep=keep, mime=mime)
-    consent = _consent(getattr(getattr(deps, "platform", None), "config", None), svc.key)
+    consent = _consent(cfg, svc.key)
     if consent == "no":
         return Heard(problem=(
             "I could not turn your voice note into words on this PC, and phone voice notes "
@@ -310,9 +319,18 @@ async def transcribe_note(
                              keep=keep, mime=mime)
 
 
-def _off_network(voice_routes: Any, label: str, url: str) -> bool:
+def _off_network(
+    voice_routes: Any,
+    label: str,
+    url: str,
+    *,
+    platform: Any = None,
+    model: str = "",
+) -> bool:
     try:
-        voice_routes._refuse_off_network(label, url)
+        voice_routes._refuse_off_network(
+            label, url, platform=platform, model=model
+        )
         return False
     except voice_routes.SpeechKeptHere:
         return True

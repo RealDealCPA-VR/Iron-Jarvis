@@ -3079,7 +3079,13 @@ class ModelRouter:
                 retry_after = getattr(exc, "retry_after", None) if isinstance(
                     exc, ProviderError
                 ) else None
-                wait = max(delay, retry_after or 0.0) * random.uniform(0.5, 1.5)
+                # C7-B13: never jitter below a server-mandated Retry-After floor;
+                # apply ±50% jitter to exponential backoff and positive [0%, +15%]
+                # jitter above retry_after.
+                ra = float(retry_after) if retry_after is not None and retry_after > 0 else 0.0
+                base_wait = delay * random.uniform(0.5, 1.5)
+                floor_wait = ra * max(1.0, random.uniform(1.0, 1.15)) if ra > 0.0 else 0.0
+                wait = max(base_wait, floor_wait, ra)
                 if self._clock() + wait >= deadline:
                     raise  # retrying would exceed the budget → fail over now
                 attempt += 1
@@ -3640,7 +3646,13 @@ class ModelRouter:
                 retry_after = getattr(exc, "retry_after", None) if isinstance(
                     exc, ProviderError
                 ) else None
-                wait = max(delay, retry_after or 0.0) * random.uniform(0.5, 1.5)
+                # C7-B13: never jitter below a server-mandated Retry-After floor;
+                # apply ±50% jitter to exponential backoff and positive [0%, +15%]
+                # jitter above retry_after.
+                ra = float(retry_after) if retry_after is not None and retry_after > 0 else 0.0
+                base_wait = delay * random.uniform(0.5, 1.5)
+                floor_wait = ra * max(1.0, random.uniform(1.0, 1.15)) if ra > 0.0 else 0.0
+                wait = max(base_wait, floor_wait, ra)
                 if self._clock() + wait >= deadline:
                     raise  # retrying would exceed the budget → fail over now
                 attempt += 1

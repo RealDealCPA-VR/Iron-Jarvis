@@ -520,8 +520,41 @@ class LLMAdapter(ABC):
     #: reader (it also asks ``capabilities()`` for native tools and vision).
     takes_tool_pictures: bool = False
 
+    def _should_trust_env(self) -> bool:
+        """Whether this adapter's HTTP client may inherit proxy env vars
+        (``HTTP_PROXY`` / ``HTTPS_PROXY`` / ``ALL_PROXY``).
+
+        C7-B1: local/LAN/loopback/Tailscale endpoints, ``ollama`` / ``fleet-*``
+        adapters, and any request inside ``local_only_scope(True)`` MUST disable
+        ``trust_env`` so ambient corporate/VPN proxy settings never exfiltrate
+        local prompts or local gateway credentials off-network.
+        """
+        prov = str(getattr(self, "provider", "") or "").strip().lower()
+        if prov == "ollama" or prov.startswith("fleet-"):
+            return False
+        try:
+            from ..egress import local_only_now, private_host
+
+            if local_only_now():
+                return False
+            node = getattr(self, "node", None)
+            ep = (
+                str(getattr(node, "base_url", "") or "")
+                if node is not None
+                else ""
+            ) or str(getattr(self, "_endpoint", "") or getattr(self, "_base", "") or "")
+            if ep and private_host(ep):
+                return False
+        except Exception:  # noqa: BLE001 — fail closed to no proxy env
+            return False
+        return True
+
     def _loop_http_client(
-        self, *, timeout: float = 60.0, follow_redirects: bool = False
+        self,
+        *,
+        timeout: float = 60.0,
+        follow_redirects: bool = False,
+        trust_env: bool | None = None,
     ) -> Any:
         """Return an ``httpx.AsyncClient`` scoped to the running event loop and
         backed by ``core.http.async_client`` (shared TLS context,
@@ -531,6 +564,9 @@ class LLMAdapter(ABC):
         * preserves injected ``self._http`` test doubles verbatim;
         * never shares one client across distinct event loops (background
           ``asyncio.run`` threads);
+        * separates ``trust_env=False`` (local/LAN/Local-only) from
+          ``trust_env=True`` (cloud outside Local-only) so a cached client never
+          leaks local traffic through ambient proxy env vars (C7-B1);
         * prunes dead/closed loops without calling ``aclose()`` on cross-loop
           or in-flight clients;
         * falls back cleanly when called outside a running event loop.
@@ -540,6 +576,16 @@ class LLMAdapter(ABC):
             return injected
         from ...core.http import async_client
 
+        eff_trust_env = (
+            bool(trust_env) if trust_env is not None else self._should_trust_env()
+        )
+        client_kw: dict[str, Any] = {
+            "timeout": timeout,
+            "follow_redirects": follow_redirects,
+        }
+        if not eff_trust_env:
+            client_kw["trust_env"] = False
+
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -547,12 +593,14 @@ class LLMAdapter(ABC):
             # so would make every future async call across all event loops
             # bypass loop-scoping via `if injected is not None`.
             with _LOOP_HTTP_INIT_LOCK:
-                sync_http = self.__dict__.get("_sync_http")
+                by_env = self.__dict__.get("_sync_http_by_env")
+                if by_env is None:
+                    by_env = {}
+                    self._sync_http_by_env = by_env
+                sync_http = by_env.get(eff_trust_env)
                 if sync_http is None:
-                    sync_http = async_client(
-                        timeout=timeout, follow_redirects=follow_redirects
-                    )
-                    self._sync_http = sync_http
+                    sync_http = async_client(**client_kw)
+                    by_env[eff_trust_env] = sync_http
                 return sync_http
 
         lock = self.__dict__.get("_loop_http_lock")
@@ -568,16 +616,17 @@ class LLMAdapter(ABC):
                     clients = {}
                     self._loop_http_clients = clients
 
+        cache_key = (id(loop), eff_trust_env)
         with lock:
-            for lid, (ref, _c) in list(clients.items()):
+            for ckey, (ref, _c) in list(clients.items()):
                 held = ref()
                 if held is None or held.is_closed():
-                    del clients[lid]
-            hit = clients.get(id(loop))
+                    del clients[ckey]
+            hit = clients.get(cache_key)
             if hit is not None and hit[0]() is loop:
                 return hit[1]
-            client = async_client(timeout=timeout, follow_redirects=follow_redirects)
-            clients[id(loop)] = (weakref.ref(loop), client)
+            client = async_client(**client_kw)
+            clients[cache_key] = (weakref.ref(loop), client)
             return client
 
     @abstractmethod

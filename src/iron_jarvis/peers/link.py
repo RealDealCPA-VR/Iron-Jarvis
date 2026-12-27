@@ -60,7 +60,9 @@ def _client() -> Any:
 
     if CLIENT is not None:
         return CLIENT()
-    return httpx.AsyncClient(timeout=PAIR_TIMEOUT_S, follow_redirects=False)
+    return httpx.AsyncClient(
+        timeout=PAIR_TIMEOUT_S, follow_redirects=False, trust_env=False
+    )
 
 
 class LinkFailed(Exception):

@@ -383,8 +383,25 @@ class OpenAICompatEmbedder:
                 raise EmbedderError("the search model's server sent an answer it could not read") from exc
             if not isinstance(rows, list) or len(rows) != len(chunk):
                 raise EmbedderError("the search model's server sent an unexpected batch size")
-            rows = sorted(rows, key=lambda r: int(r.get("index", 0)))
+
+            def _row_idx(pos_row: tuple[int, Any]) -> int:
+                pos, row = pos_row
+                if not isinstance(row, dict):
+                    return pos
+                idx = row.get("index")
+                if isinstance(idx, bool) or idx is None:
+                    return pos
+                if isinstance(idx, int):
+                    return idx
+                try:
+                    return int(idx)
+                except (TypeError, ValueError):
+                    return pos
+
+            rows = [r for _, r in sorted(enumerate(rows), key=_row_idx)]
             for row in rows:
+                if not isinstance(row, dict):
+                    raise EmbedderError("the search model's server sent an answer it could not read")
                 vec = row.get("embedding")
                 if not isinstance(vec, list) or not vec:
                     raise EmbedderError("the search model's server sent no vector")
@@ -397,13 +414,30 @@ class OpenAICompatEmbedder:
         return out
 
 
-def _openai_root(base_url: str) -> str:
-    """The server root with a trailing ``/v1`` taken off (the embeddings path
-    adds it back), so a chat address (``…/v1``) and a bare one both work."""
+def _strip_endpoint_root(base_url: str) -> str:
+    """Strip common OpenAI/Ollama path suffixes so ``/v1``, ``/v1/chat/completions``,
+    ``/v1/embeddings``, ``/chat/completions``, ``/embeddings``, ``/api/embed``,
+    and ``/api/embeddings`` all normalize to the same server root (C7-B11)."""
     u = (base_url or "").strip().rstrip("/")
-    if u.endswith("/v1"):
-        u = u[: -len("/v1")]
-    return u.rstrip("/")
+    for suffix in (
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/chat/completions",
+        "/embeddings",
+        "/api/embed",
+        "/api/embeddings",
+        "/v1",
+    ):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)].rstrip("/")
+    return u
+
+
+def _openai_root(base_url: str) -> str:
+    """The server root with trailing API paths taken off (the embeddings path
+    adds ``/v1/embeddings`` back), so a chat address (``…/v1`` or
+    ``…/v1/chat/completions``) and a bare one both work."""
+    return _strip_endpoint_root(base_url)
 
 
 class SwitchableEmbedder:
@@ -429,6 +463,7 @@ class SwitchableEmbedder:
 
         self._lock = threading.Lock()
         self._base: Embedder = base
+        self._gen: int = 0
         self._upstream_place: Any = None
         self.held = held
         self.held_why = held_why if held else ""
@@ -445,6 +480,11 @@ class SwitchableEmbedder:
         with self._lock:
             return self._base
 
+    def current_with_gen(self) -> tuple[Embedder, int]:
+        """Atomically read the active base embedder and its switch generation."""
+        with self._lock:
+            return self._base, self._gen
+
     def switch(self, base: Embedder, *, held: str = "", held_why: str = "") -> Embedder:
         """Make *base* the one every consumer uses; returns the old one."""
         with self._lock:
@@ -455,6 +495,7 @@ class SwitchableEmbedder:
             ):
                 base._upstream_place = self._upstream_place  # type: ignore[attr-defined]
             old, self._base = self._base, base
+            self._gen += 1
             self.held = held
             self.held_why = held_why if held else ""
         return old
@@ -584,14 +625,22 @@ class CachingEmbedder:
         self._model = model or ""
         self.store = EmbeddingStore(engine)
         self._q_lock = threading.Lock()
-        self._q_cache: OrderedDict[tuple[str, str], tuple[float, ...]] = OrderedDict()
-        # In-flight coalescing is scoped by (model, text, local_only_on) so a
-        # LOCAL_ONLY refusal never poisons a concurrent non-local caller.
-        self._q_inflight: dict[tuple[str, str, bool], _InFlightQuery] = {}
+        self._q_cache: OrderedDict[tuple[str, str, tuple[int, int, str]], tuple[float, ...]] = OrderedDict()
+        # In-flight coalescing is scoped by (model, text, backend_token, local_only_on)
+        # so a LOCAL_ONLY refusal or a SwitchableEmbedder.switch() to a different
+        # backend sharing the same model alias never poisons cached query vectors (C7-B11).
+        self._q_inflight: dict[tuple[str, str, tuple[int, int, str], bool], _InFlightQuery] = {}
+
+    def _base_and_gen(self) -> tuple[Embedder, int]:
+        cwg = getattr(self.base, "current_with_gen", None)
+        if callable(cwg):
+            return cwg()
+        current = getattr(self.base, "current", None)
+        base = current() if callable(current) else self.base
+        return base, int(getattr(self.base, "_gen", 0))
 
     def _base_now(self) -> Embedder:
-        current = getattr(self.base, "current", None)
-        return current() if callable(current) else self.base
+        return self._base_and_gen()[0]
 
     @property
     def model(self) -> str:
@@ -662,17 +711,19 @@ class CachingEmbedder:
 
         Never writes ephemeral queries to SQLite ``EmbeddingRecord``, preventing
         durable file/doc/vault vectors from being evicted. Concurrent threads
-        asking for the same ``(model, text)`` coalesce onto ONE embedder call."""
-        base = self._base_now()
+        asking for the same ``(model, text, backend_token)`` coalesce onto ONE
+        embedder call."""
+        base, gen = self._base_and_gen()
         model = self._model or str(getattr(base, "model", "mock") or "mock")
+        backend_token = (gen, id(base), str(getattr(base, "base_url", "") or ""))
         from ..providers import egress as _egress
 
         try:
             local_only_on = bool(_egress.current_scope().on)
         except Exception:  # noqa: BLE001
             local_only_on = False
-        key = (model, text)
-        inflight_key = (model, text, local_only_on)
+        key = (model, text, backend_token)
+        inflight_key = (model, text, backend_token, local_only_on)
         waiter: _InFlightQuery | None = None
         leader: _InFlightQuery | None = None
         with self._q_lock:
@@ -714,13 +765,10 @@ class CachingEmbedder:
 
 
 def _ollama_host_root(base_url: str) -> str:
-    """The Ollama host root, with a trailing ``/v1`` (the OpenAI-compat chat path)
-    stripped, so the native ``/api/embeddings`` endpoint resolves correctly even
-    when the chat ``ollama_base_url`` is reused."""
-    u = (base_url or "").rstrip("/")
-    if u.endswith("/v1"):
-        u = u[: -len("/v1")]
-    return u.rstrip("/")
+    """The Ollama host root, with trailing OpenAI-compat or native API paths
+    stripped (``/v1``, ``/v1/chat/completions``, ``/v1/embeddings``, etc.), so
+    ``/api/embed`` resolves correctly even when a chat URL is reused."""
+    return _strip_endpoint_root(base_url)
 
 
 def _ollama_embed_ok(

@@ -489,7 +489,9 @@ def _client() -> Any:
     timeout = httpx.Timeout(READ_S, connect=CONNECT_S, write=60.0, pool=CONNECT_S)
     if CLIENT is not None:
         return CLIENT(timeout=timeout, follow_redirects=False)
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    return httpx.AsyncClient(
+        timeout=timeout, follow_redirects=False, trust_env=False
+    )
 
 
 #: peer id -> how many times "Use my models" went off for it (a running relay
