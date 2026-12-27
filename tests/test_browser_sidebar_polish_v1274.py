@@ -182,7 +182,8 @@ def test_the_sidebar_offers_the_grant_itself():
     html = _src(ADDON / "sidepanel" / "sidepanel.html")
     assert re.search(r'<button class="primary" id="grant"[^>]*hidden[^>]*>Grant site access</button>', html)
     ts = _src(ADDON / "sidepanel" / "sidepanel.ts")
-    assert 'el.grant.hidden = !(status.state === "connected" && !status.hostPermission);' in ts
+    assert "const isActive = status.active !== false;" in ts
+    assert 'el.grant.hidden = !(status.state === "connected" && isActive && !status.hostPermission);' in ts
     assert re.search(r'el\.grant\?\.addEventListener\("click"[\s\S]{0,200}kind: "request_host_permission"', ts)
     assert "Open Jarvis and press Grant site access" not in ts, "the panel still sends the user to another app"
     # The worker's path it presses is the one that already exists.

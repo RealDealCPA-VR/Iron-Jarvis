@@ -346,6 +346,9 @@ def test_a_retry_pressed_while_starting_wins_over_the_late_boot_load(tmp_path, m
             gate.set()
             finished = _wait_for(lambda: _loaded(platform))
             final = platform.registry.get(full)
+            assert len(built) == 2, [t.label for t in built]
+            boot_closed_live = built[0].closed
+            again_closed_live = built[1].closed
     finally:
         gate.set()
 
@@ -357,8 +360,10 @@ def test_a_retry_pressed_while_starting_wins_over_the_late_boot_load(tmp_path, m
     assert final is not None and final.client.transport is again, (
         "the late boot load replaced the tools a Retry had already registered"
     )
-    assert boot.closed >= 1, "the superseded boot load's client was never closed"
-    assert again.closed == 0, "the Retry's live client was closed"
+    assert boot_closed_live >= 1, "the superseded boot load's client was never closed"
+    assert again_closed_live == 0, "the Retry's live client was closed while the daemon was running"
+    # C2-12: exiting TestClient shuts down the daemon, which closes remaining live MCP clients.
+    assert again.closed == 1, "daemon shutdown must close remaining live MCP clients exactly once"
 
 
 def test_terminal_panes_are_restored_concurrently_with_one_snapshot(tmp_path, monkeypatch):

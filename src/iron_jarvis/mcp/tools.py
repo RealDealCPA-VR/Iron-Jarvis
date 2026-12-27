@@ -2046,16 +2046,16 @@ def forget_live_client(name: str) -> None:
         _LIVE_CLIENTS.pop(name, None)
 
 
-def close_live_client(name: str) -> int:
+def close_live_client(name: str, *, exclude: "set[int] | None" = None) -> int:
     """Pop and close every live client tracked for pack ``name`` (C2-12:
     covers 0-tool packs whose prompts/resources client has no registered
     tools). Never raises. Returns how many distinct clients were closed."""
     with _LIVE_LOCK:
         clients = list(_LIVE_CLIENTS.pop(name, ()))
-    seen: set[int] = set()
+    seen: set[int] = set(exclude) if exclude else set()
     closed = 0
     for client in clients:
-        if client is None or id(client) in seen:
+        if client is None or id(client) in seen or _is_closed(client):
             continue
         seen.add(id(client))
         try:
@@ -2076,7 +2076,7 @@ def close_all_live_clients() -> int:
     seen: set[int] = set()
     closed = 0
     for client in clients:
-        if client is None or id(client) in seen:
+        if client is None or id(client) in seen or _is_closed(client):
             continue
         seen.add(id(client))
         try:
@@ -2125,17 +2125,29 @@ def close_tools_clients(tools: "list[Any] | None") -> None:
     Retry/DELETE routes AND the services (connectors reconnect/disconnect,
     the chat ``app_*`` records) share ONE closer. A service must not import a
     route module, and ``platform`` imports this module, so this is the one
-    place that can hold it."""
+    place that can hold it.
+
+    C2-12: also prunes closed client objects from ``_LIVE_CLIENTS`` by identity
+    so a subsequent :func:`close_live_client` call never double-closes the same
+    client."""
     seen: set[int] = set()
     for tool in tools or []:
         client = getattr(tool, "client", None)
-        if client is None or id(client) in seen:
+        if client is None or id(client) in seen or _is_closed(client):
             continue
         seen.add(id(client))
         try:
             client.close()
         except Exception:  # noqa: BLE001
             pass
+    if seen:
+        with _LIVE_LOCK:
+            for pack_name in list(_LIVE_CLIENTS):
+                remaining = [c for c in _LIVE_CLIENTS[pack_name] if id(c) not in seen and not _is_closed(c)]
+                if remaining:
+                    _LIVE_CLIENTS[pack_name] = remaining
+                else:
+                    _LIVE_CLIENTS.pop(pack_name, None)
 
 
 def unload_pack_tools(registry: Any, name: str) -> int:

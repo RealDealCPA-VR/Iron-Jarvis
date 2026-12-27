@@ -448,6 +448,22 @@ def _tier(registry: Any, name: str, granted_apps: set, can_ask: bool) -> str:
     return "ask" if can_ask else ""
 
 
+def _offered_for_chat(body: Any, app: str) -> bool:
+    """True iff *app* is in ``OFFERED`` state for this chat (Next leaps 20-b):
+    an extension whose chat switch is off after "Allow for this chat" transitions
+    ``YES -> OFFERED`` in ``USE.switched()`` so a direct follow-up call still
+    shows the "Use <extension>?" card in every approval mode."""
+    if not app or body is None:
+        return False
+    try:
+        from ..capability_search.extensions import OFFERED, USE, chat_key
+
+        key = chat_key(body=body)
+        return bool(key) and USE.state(key, app) == OFFERED
+    except Exception:  # noqa: BLE001 — fail closed (do not inject)
+        return False
+
+
 def widen(
     d: Any,
     body: Any,
@@ -497,9 +513,24 @@ def widen(
         # C2-08 (P1): Only continue tools whose extension is STILL part of this
         # reply (`server_of(name) in apps`) so switched-off extensions never
         # re-inject tools or `app_tools_find` on the next turn.
+        # Next leaps 20-b: when an extension's chat switch went off after
+        # "Allow for this chat", `USE.switched()` marks it `OFFERED`; continue
+        # its recently-used tool strictly in `ask_armed` (never `armed`, never
+        # pulling in `app_tools_find`) so a direct call still surfaces the
+        # "Use <extension>?" card in every approval setting.
         for name in RECENT.get(thread_of(body), home=_home_of(d)):
-            if server_of(name) in apps:
+            app = server_of(name)
+            if app in apps:
                 _add(name)
+            elif (
+                can_ask
+                and _offered_for_chat(body, app)
+                and name not in new_armed
+                and name not in new_ask
+                and _registered(registry, name)
+                and (tool_ceiling is None or name in tool_ceiling)
+            ):
+                new_ask.append(name)
         # Release 7 (``daemon/chat_prefix``): an app tool the chat's last
         # reply was SENT stays in the next one (saved with the chat, so a
         # restart keeps it), only while its app is part of THIS reply and at
@@ -523,7 +554,7 @@ def widen(
             _add(name)
         # THE FINDER: only while an app of the reply has tools it does not
         # hold, and only where the reply can take what it finds.
-        reach = {server_of(n) for n in (*new_armed, *new_ask) if server_of(n)}
+        reach = {server_of(n) for n in (*new_armed, *new_ask) if server_of(n) in apps}
         held_now = set(new_armed) | set(new_ask)
         more = any(
             n not in held_now for app in reach for n in registry.mcp_names(app)

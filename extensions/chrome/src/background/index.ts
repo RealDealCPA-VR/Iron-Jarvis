@@ -691,7 +691,7 @@ chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, respond) =
       case "open_jarvis": {
         // C2-25: focus an existing Iron Jarvis tab or open the loopback
         // dashboard page once (v1.277.0) without leaking blank custom-scheme tabs.
-        const opened = await openJarvis();
+        const opened = await focusOrOpen(JARVIS_URL, sitePattern(JARVIS_URL));
         respond({ opened: true, reused: opened.reused });
         return;
       }

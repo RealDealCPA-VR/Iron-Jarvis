@@ -18892,7 +18892,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                     data-testid="phone-deliverables-local-only"
                     className="rounded-lg border border-tone-warn/30 bg-tone-warn/10 px-3 py-2 text-tone-warn"
                   >
-                    Local only chat — files stay on your PC and can&apos;t be downloaded from your phone.
+                    Local only chat. Files stay on your PC and can&apos;t be downloaded from your phone.
                   </p>
                 )}
 

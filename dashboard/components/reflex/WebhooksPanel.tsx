@@ -336,8 +336,8 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                 <div>
                   <label htmlFor={`${fid}-secret`} className="mb-1.5 block text-[12px] font-medium text-zinc-400">
                     {direction === "inbound"
-                      ? "Signing secret name (required when sign-in or remote access is on)"
-                      : "Signing secret name (optional)"}
+                      ? "Secret name (required when sign-in or remote access is on)"
+                      : "Secret name (optional)"}
                   </label>
                   <input
                     id={`${fid}-secret`}
