@@ -491,6 +491,7 @@ export function PluginsList() {
       const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
         approved: true,
       });
+      notifyCustomToolsReloaded();
       setUpdateChecks((prev) => {
         const next = { ...prev };
         delete next[kit.id];

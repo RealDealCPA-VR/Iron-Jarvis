@@ -133,6 +133,7 @@ function displayFromAgent(agent: string): string {
 
 export function useMission(id: string | null): UseMission {
   const [view, setView] = useState<MissionView | null>(null);
+  const [viewForId, setViewForId] = useState<string | null>(null);
   const [loading, setLoading] = useState(Boolean(id));
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -166,7 +167,12 @@ export function useMission(id: string | null): UseMission {
       lastRawRef.current = key;
       const v = decodeMission(raw);
       setMissing(v === null);
-      if (v) setView(v);
+      if (v) {
+        setView(v);
+        setViewForId(want);
+      } else {
+        setViewForId(null);
+      }
       setError(null);
     } catch (e) {
       if (idRef.current !== want) return;
@@ -179,6 +185,7 @@ export function useMission(id: string | null): UseMission {
   // A new id: reset everything and load once.
   useEffect(() => {
     setView(null);
+    setViewForId(null);
     setMissing(false);
     setError(null);
     setLoading(Boolean(id));
@@ -190,7 +197,7 @@ export function useMission(id: string | null): UseMission {
   }, [id, load, store]);
 
   const status = view?.session.status ?? "";
-  const running = Boolean(id && view) && !MISSION_TERMINAL.has(status) && !missing;
+  const running = Boolean(id && view && viewForId === id) && !MISSION_TERMINAL.has(status) && !missing;
   useVisibleInterval(() => void load(), MISSION_POLL_MS, running);
 
   // The live stream — only while the mission runs, and only where the browser

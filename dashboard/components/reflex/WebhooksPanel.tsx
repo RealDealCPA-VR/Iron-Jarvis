@@ -150,7 +150,7 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
       } else {
         const ready = res?.handler_active !== false;
         const secretMissing = Boolean(res?.secret_missing);
-        const failed = res?.ok === false || secretMissing;
+        const failed = !res?.ok || secretMissing;
         const text = failed
           ? res?.error?.trim() ||
             (secretMissing

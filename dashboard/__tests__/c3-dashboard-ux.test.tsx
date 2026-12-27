@@ -432,6 +432,18 @@ describe("C3-D1 & C3-D2 (P1): WebhooksPanel secret_missing handling and outbound
     await waitFor(() => expect(screen.getByTestId("webhook-test-result-gh-in").textContent).toBe("Vault entry missing."));
     expect(screen.getByTestId("webhook-test-result-gh-in").className).toContain("text-tone-warn");
 
+    // Omitted ok alongside error must surface res.error in warning tone (never "Ready")
+    H.webhookTestResponse = {
+      direction: "inbound",
+      error: "Vault unavailable.",
+    };
+    fireEvent.click(screen.getByTestId("webhook-test-gh-in"));
+    await waitFor(() =>
+      expect(screen.getByTestId("webhook-test-result-gh-in").textContent).toBe("Vault unavailable."),
+    );
+    expect(screen.getByTestId("webhook-test-result-gh-in").textContent).not.toContain("Ready");
+    expect(screen.getByTestId("webhook-test-result-gh-in").className).toContain("text-tone-warn");
+
     // Anti-vacuity: healthy inbound secret reports green Ready.
     H.webhookTestResponse = {
       ok: true,
@@ -765,6 +777,25 @@ describe("C3-D6 (P1): useMission gates premature EventSource and recovers on CLO
     });
     expect(sources).toHaveLength(beforeResume + 1);
     expect(sources[beforeResume - 1].closed).toBe(true);
+  });
+
+  it("switching id from a running mission to a completed mission never opens a premature EventSource for the completed id", async () => {
+    const sources = installMissionEventSource();
+    H.missionHandler = async (path: string) =>
+      path.includes("m_done") ? missionPayload("completed") : missionPayload("running");
+
+    const { result, rerender } = renderHook(({ id }: { id: string }) => useMission(id), {
+      initialProps: { id: "m_live" },
+    });
+    await waitFor(() => expect(result.current.running).toBe(true));
+    expect(sources.map((s) => s.url)).toEqual(["http://127.0.0.1:8787/sessions/m_live/stream"]);
+
+    rerender({ id: "m_done" });
+    await waitFor(() => expect(result.current.view?.session.status).toBe("completed"));
+    expect(result.current.running).toBe(false);
+    // Zero EventSources were ever opened for m_done (not even on Render 1 before reset effect ran)
+    expect(sources.some((s) => s.url.includes("m_done"))).toBe(false);
+    expect(sources[0].closed).toBe(true);
   });
 });
 
