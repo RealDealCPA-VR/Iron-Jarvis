@@ -86,10 +86,23 @@ let projectsLoadFailed: FailureLike | null = null;
 const subs = new Set<() => void>();
 let threadsFlight: Promise<void> | null = null;
 let projectsFlight: Promise<void> | null = null;
+let threadsFlightTag: string | null = null;
+let projectsFlightTag: string | null = null;
 let threadsReadAt = 0;
 let projectsReadAt = 0;
 /** A forced read was asked for while one was on its way. */
 let threadsAgain = false;
+let projectsAgain = false;
+const tokenEventIds = new WeakMap<Event, number>();
+let nextTokenEventId = 0;
+function tokenRecoveryTag(ev: Event): string {
+  let id = tokenEventIds.get(ev);
+  if (id === undefined) {
+    id = ++nextTokenEventId;
+    tokenEventIds.set(ev, id);
+  }
+  return `token:${id}`;
+}
 // The apiCache payloads this store last took its lists from. The chat page
 // writes the same "/chat/threads" entry after every save; a NEWER payload
 // there (another object) is taken over on the next read of the store.
@@ -138,13 +151,14 @@ function set(next: Partial<ChatListState>): void {
  * `loadFailed` holds why, so the sidebar can say so — v1.449.0: in words,
  * "Your chats couldn't load. Try again.", never the empty-list words).
  */
-export function refreshChatList(maxAgeMs = 0): Promise<void> {
+export function refreshChatList(maxAgeMs = 0, flightTag?: string): Promise<void> {
   if (threadsFlight) {
-    if (maxAgeMs === 0) threadsAgain = true;
+    if (maxAgeMs === 0 && (!flightTag || flightTag !== threadsFlightTag)) threadsAgain = true;
     return threadsFlight;
   }
   if (maxAgeMs > 0 && Date.now() - threadsReadAt < maxAgeMs) return Promise.resolve();
   threadsReadAt = Date.now();
+  threadsFlightTag = flightTag ?? null;
   threadsFlight = (async () => {
     try {
       const d = await get<{ threads?: ChatListThread[] }>(CHAT_LIST_PATH);
@@ -162,6 +176,7 @@ export function refreshChatList(maxAgeMs = 0): Promise<void> {
       set(state.threads === null ? { threads: [] } : {});
     } finally {
       threadsFlight = null;
+      threadsFlightTag = null;
     }
     if (threadsAgain) {
       threadsAgain = false;
@@ -173,8 +188,11 @@ export function refreshChatList(maxAgeMs = 0): Promise<void> {
 
 /** Re-read the project list (single-flight, like the chats; `maxAgeMs` as
  *  there). */
-export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
-  if (projectsFlight) return projectsFlight;
+export function refreshChatProjects(maxAgeMs = 0, flightTag?: string): Promise<void> {
+  if (projectsFlight) {
+    if (maxAgeMs === 0 && (!flightTag || flightTag !== projectsFlightTag)) projectsAgain = true;
+    return projectsFlight;
+  }
   if (
     maxAgeMs > 0 &&
     !projectsLoadFailed &&
@@ -184,6 +202,7 @@ export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
     return Promise.resolve();
   }
   projectsReadAt = Date.now();
+  projectsFlightTag = flightTag ?? null;
   projectsFlight = (async () => {
     try {
       const d = await get<{ projects?: ChatListProject[] }>(PROJECTS_PATH);
@@ -198,19 +217,22 @@ export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
       set({});
     } finally {
       projectsFlight = null;
+      projectsFlightTag = null;
+    }
+    if (projectsAgain) {
+      projectsAgain = false;
+      await refreshChatProjects();
     }
   })();
   return projectsFlight;
 }
 
-function recoverChatList(): Promise<void> {
-  if (threadsFlight) return threadsFlight;
-  return refreshChatList(0);
+function recoverChatList(tag: string): Promise<void> {
+  return refreshChatList(0, tag);
 }
 
-function recoverChatProjects(): Promise<void> {
-  if (projectsFlight) return projectsFlight;
-  return refreshChatProjects(0);
+function recoverChatProjects(tag: string): Promise<void> {
+  return refreshChatProjects(0, tag);
 }
 
 function subscribe(f: () => void): () => void {
@@ -250,9 +272,12 @@ export function __resetChatList(): void {
   adoptedProjects = null;
   threadsFlight = null;
   projectsFlight = null;
+  threadsFlightTag = null;
+  projectsFlightTag = null;
   threadsReadAt = 0;
   projectsReadAt = 0;
   threadsAgain = false;
+  projectsAgain = false;
 }
 
 /** v1.446.0: read the next older page of the sidebar's list (single-flight).
@@ -316,15 +341,17 @@ export function useChatList(): ChatList {
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
     seenEpochRef.current = epoch;
-    void recoverChatList();
-    void recoverChatProjects();
+    const tag = `epoch:${epoch}`;
+    void recoverChatList(tag);
+    void recoverChatProjects(tag);
   }, [epoch]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onTokenChanged = () => {
-      void recoverChatList();
-      void recoverChatProjects();
+    const onTokenChanged = (ev: Event) => {
+      const tag = tokenRecoveryTag(ev);
+      void recoverChatList(tag);
+      void recoverChatProjects(tag);
     };
     window.addEventListener("ij-token-changed", onTokenChanged);
     return () => window.removeEventListener("ij-token-changed", onTokenChanged);
@@ -375,12 +402,12 @@ export function useChatProjects(): ChatListProject[] | null {
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
     seenEpochRef.current = epoch;
-    void recoverChatProjects();
+    void recoverChatProjects(`epoch:${epoch}`);
   }, [epoch]);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onTokenChanged = () => {
-      void recoverChatProjects();
+    const onTokenChanged = (ev: Event) => {
+      void recoverChatProjects(tokenRecoveryTag(ev));
     };
     window.addEventListener("ij-token-changed", onTokenChanged);
     return () => window.removeEventListener("ij-token-changed", onTokenChanged);

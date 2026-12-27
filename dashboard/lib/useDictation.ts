@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post, wsUrl, ApiError } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { withFreshGet } from "@/lib/getCoalesce";
 import { useSpeechRecognition } from "@/lib/useSpeechRecognition";
 
 /** Resample Float32 mic audio → 16 kHz mono PCM16 (little-endian) for Vosk. A
@@ -178,20 +179,32 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const langRef = useRef(lang);
   langRef.current = lang;
 
-  const probeServer = useCallback(async (): Promise<boolean> => {
+  const probeServer = useCallback(async (): Promise<{
+    ready: boolean;
+    reason: string | null;
+    stale: boolean;
+  }> => {
     const seq = ++probeSeqRef.current;
     try {
-      const s = await get<VoiceStatus>("/voice/status");
-      if (!mountedRef.current || seq !== probeSeqRef.current) return false;
+      const s = await withFreshGet("/voice/status", () => get<VoiceStatus>("/voice/status"));
+      if (!mountedRef.current || seq !== probeSeqRef.current) {
+        return { ready: false, reason: null, stale: true };
+      }
+      const nextReason = s.available ? null : s.hint || "No speech-to-text backend connected.";
+      reasonRef.current = nextReason;
       setServerReady(s.available);
       modeRef.current = s.mode === "stream" ? "stream" : "clip";
-      setReason(s.available ? null : s.hint || "No speech-to-text backend connected.");
-      return s.available;
+      setReason(nextReason);
+      return { ready: s.available, reason: nextReason, stale: false };
     } catch {
-      if (!mountedRef.current || seq !== probeSeqRef.current) return false;
+      if (!mountedRef.current || seq !== probeSeqRef.current) {
+        return { ready: false, reason: null, stale: true };
+      }
+      const nextReason = "Voice needs Iron Jarvis running, and it isn't responding.";
+      reasonRef.current = nextReason;
       setServerReady(false);
-      setReason("Voice needs Iron Jarvis running, and it isn't responding.");
-      return false;
+      setReason(nextReason);
+      return { ready: false, reason: nextReason, stale: false };
     }
   }, []);
 
@@ -646,12 +659,12 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
     }
     if (engine === "server") {
       const gen = ++sessionGenRef.current;
-      void probeServer().then((ready) => {
-        if (!mountedRef.current || gen !== sessionGenRef.current) return;
-        if (ready) {
+      void probeServer().then((res) => {
+        if (!mountedRef.current || gen !== sessionGenRef.current || res.stale) return;
+        if (res.ready) {
           void (modeRef.current === "stream" ? startStream() : startServer());
         } else {
-          setError(reasonRef.current || "Voice backend not connected.");
+          setError(res.reason || "Voice backend not connected.");
         }
       });
     }

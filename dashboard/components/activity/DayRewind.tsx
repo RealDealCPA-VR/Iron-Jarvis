@@ -534,7 +534,7 @@ export function DayRewind({
       {failed && <ErrorNote>Nothing was undone: {failed}</ErrorNote>}
       {error && (
         <ErrorNote>
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex flex-wrap items-center justify-between gap-2">
             <span>This day could not be read: {error}</span>
             <button
               type="button"
@@ -546,7 +546,7 @@ export function DayRewind({
             >
               Try again
             </button>
-          </div>
+          </span>
         </ErrorNote>
       )}
       {!day && !error && <SkeletonRows rows={4} />}

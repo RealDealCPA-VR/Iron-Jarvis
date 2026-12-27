@@ -599,7 +599,7 @@ export function ModelLibrary() {
     return (
       <Card title="Models" icon={<HardDrive size={15} />}>
         <ErrorNote>
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex flex-wrap items-center justify-between gap-2">
             <span>{loadErr}</span>
             <button
               type="button"
@@ -608,7 +608,7 @@ export function ModelLibrary() {
             >
               Try again
             </button>
-          </div>
+          </span>
         </ErrorNote>
       </Card>
     );
@@ -652,7 +652,7 @@ export function ModelLibrary() {
         <div className="space-y-3">
           {loadErr && (
             <ErrorNote>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex flex-wrap items-center justify-between gap-2">
                 <span>{loadErr}</span>
                 <button
                   type="button"
@@ -661,7 +661,7 @@ export function ModelLibrary() {
                 >
                   Try again
                 </button>
-              </div>
+              </span>
             </ErrorNote>
           )}
           {view.error && <ErrorNote>{view.error}</ErrorNote>}

@@ -559,6 +559,58 @@ describe("C7-D2 (P0): useDictation cold-start recovery, stream timeout safety, c
     expect(transcribePosts).toBe(0);
     expect(screen.getByTestId("d-transcript").textContent).toBe("");
   });
+
+  it("start() re-probe surfaces fresh hint immediately (no stale reasonRef) and ignores superseded probes", async () => {
+    (window as unknown as { ironjarvis?: unknown }).ironjarvis = {};
+    let call = 0;
+    const supersededProbe = deferred<Response>();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const p = new URL(String(url), "http://127.0.0.1:8787").pathname;
+      if (p === "/voice/status") {
+        call += 1;
+        // 1: initial cold-start failure -> reason = "Voice needs Iron Jarvis running..."
+        if (call === 1) return Promise.resolve(jsonRes({ detail: "down" }, 503));
+        // 2: start() re-probe -> daemon is up, but backend missing with fresh hint
+        if (call === 2) {
+          return Promise.resolve(
+            jsonRes({ available: false, backend: null, mode: "clip", hint: "Install Vosk" }),
+          );
+        }
+        // 3: second start() re-probe (will be superseded by ij-service-ready #4)
+        if (call === 3) return supersededProbe.promise;
+        // 4: ij-service-ready probe succeeds with available=true
+        return Promise.resolve(jsonRes({ available: true, backend: "vosk", mode: "stream", hint: "" }));
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    let latest!: UseDictation;
+    render(<DictationProbe onState={(s) => (latest = s)} />);
+    await waitFor(() => expect(latest.reason).toMatch(/isn't responding/i));
+
+    // Repro A: start() re-probes and gets fresh hint "Install Vosk" (must NOT show stale offline reason).
+    act(() => latest.start());
+    await waitFor(() => expect(screen.getByTestId("d-error").textContent).toBe("Install Vosk"));
+
+    // Clear error and run Repro B: start() launches probe #3, ij-service-ready launches probe #4 (succeeds).
+    act(() => latest.reset());
+    act(() => latest.start());
+    await waitFor(() => expect(call).toBe(3));
+
+    act(() => {
+      window.dispatchEvent(new Event("ij-service-ready"));
+    });
+    await waitFor(() => expect(screen.getByTestId("d-supported").textContent).toBe("true"));
+
+    // Now resolve the superseded probe #3 with available: false -> MUST be ignored (no bogus error!).
+    await act(async () => {
+      supersededProbe.resolve(jsonRes({ available: false, backend: null, hint: "Stale failure" }));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("d-supported").textContent).toBe("true");
+    expect(screen.getByTestId("d-error").textContent).toBe("");
+  });
 });
 
 /* ========================================================================== */
@@ -761,6 +813,55 @@ describe("C7-D4 (P1): useChatList and useChatProjects auto-recover and never cac
       expect(screen.getByTestId("cl-threads").textContent).toBe("Tax Review");
       expect(screen.getByTestId("cl-projects").textContent).toBe("Hartleys 2026");
     });
+  });
+
+  it("queues trailing recovery when ij-token-changed fires while doomed pre-token flights are still in flight", async () => {
+    const doomedThreads = deferred<Response>();
+    const doomedProjects = deferred<Response>();
+    let threadCalls = 0;
+    let projectCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const p = new URL(String(url), "http://127.0.0.1:8787").pathname;
+      if (p === "/chat/threads") {
+        threadCalls += 1;
+        if (threadCalls === 1) return doomedThreads.promise;
+        return Promise.resolve(
+          jsonRes({ threads: [{ id: "t2", title: "Post-Token Chat", updated_at: "2026-12-27T01:00:00Z" }] }),
+        );
+      }
+      if (p === "/projects") {
+        projectCalls += 1;
+        if (projectCalls === 1) return doomedProjects.promise;
+        return Promise.resolve(jsonRes({ projects: [{ id: "p2", name: "Post-Token Project", status: "active" }] }));
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    render(<SidebarStoreProbe />);
+    await waitFor(() => {
+      expect(threadCalls).toBe(1);
+      expect(projectCalls).toBe(1);
+    });
+
+    // Token updates MID-FLIGHT while initial doomed requests are still pending.
+    act(() => {
+      window.dispatchEvent(new Event("ij-token-changed"));
+    });
+
+    // Now the doomed pre-token flights fail with 401 -> trailing retries MUST fire automatically!
+    await act(async () => {
+      doomedThreads.resolve(jsonRes({ detail: "unauthorized" }, 401));
+      doomedProjects.resolve(jsonRes({ detail: "unauthorized" }, 401));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("cl-failed").textContent).toBe("none");
+      expect(screen.getByTestId("cl-threads").textContent).toBe("Post-Token Chat");
+      expect(screen.getByTestId("cl-projects").textContent).toBe("Post-Token Project");
+    });
+    expect(threadCalls).toBe(2);
+    expect(projectCalls).toBe(2);
   });
 });
 
@@ -1300,6 +1401,40 @@ describe("C7-D8 (P1): MemoryGraph never shows false empty state on error/offline
     const findInput = screen.getByLabelText("Find a node");
     fireEvent.change(findInput, { target: { value: "Tax" } });
     expect(await screen.findByText("Tax deadline rule")).toBeInTheDocument();
+  });
+
+  it("never flashes false Nothing remembered yet while a deferred Retry or epoch recovery is in flight", async () => {
+    const pendingRetry = deferred<Response>();
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const p = new URL(String(url), "http://127.0.0.1:8787").pathname;
+      if (p === "/memory/graph") {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(jsonRes({ detail: "graph down" }, 500));
+        return pendingRetry.promise;
+      }
+      return Promise.resolve(jsonRes({}));
+    });
+
+    render(<MemoryGraph />);
+    expect(await screen.findByTestId("memory-graph-load-error")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing remembered yet/i)).toBeNull();
+
+    // Click Try again while retry is still pending -> MUST show loading spinner, NEVER "Nothing remembered yet"!
+    fireEvent.click(screen.getByRole("button", { name: /Try again/i }));
+    await waitFor(() => expect(calls).toBe(2));
+    expect(screen.getByText(/Mapping memory/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing remembered yet/i)).toBeNull();
+
+    await act(async () => {
+      pendingRetry.resolve(
+        jsonRes({
+          nodes: [{ id: "lesson:2", group: "lesson", label: "Recovered node", snippet: "Body" }],
+          edges: [],
+        }),
+      );
+    });
+    expect(screen.queryByText(/Nothing remembered yet/i)).toBeNull();
   });
 
   it("does not clear MemoryGraph selection on Escape when a Modal is open above it", async () => {
@@ -2079,5 +2214,16 @@ describe("C7-D14 (P2): Zero spaced em/en dashes in user-visible copy across all 
     render(<UpdatesPage />);
     expect(await screen.findByRole("button", { name: /Paused — local changes/i })).toBeInTheDocument();
     expect(screen.getByTestId("page-subtitle").textContent).not.toMatch(/ [—–] /);
+
+    // Verify no block <div> is nested inside inline <ErrorNote> spans across our Retry panels.
+    for (const rel of [
+      "components/settings/SettingsHome.tsx",
+      "components/TimeTravelFeed.tsx",
+      "components/activity/DayRewind.tsx",
+      "components/fleet/ModelLibrary.tsx",
+    ]) {
+      const src = readDash(rel);
+      expect(src, `${rel} must not nest <div> inside <ErrorNote>`).not.toMatch(/<ErrorNote>\s*<div\b/);
+    }
   });
 });

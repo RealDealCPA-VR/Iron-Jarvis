@@ -537,7 +537,7 @@ export function TimeTravelFeed({
         </Empty>
       ) : error ? (
         <ErrorNote>
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex flex-wrap items-center justify-between gap-2">
             <span title={`HTTP ${error.status}: ${error.message}`}>{couldntLoad("The timeline", error)}</span>
             <button
               type="button"
@@ -546,7 +546,7 @@ export function TimeTravelFeed({
             >
               Try again
             </button>
-          </div>
+          </span>
         </ErrorNote>
       ) : loading && entries.length === 0 ? (
         <SkeletonRows rows={6} />

@@ -834,7 +834,7 @@ export function SettingsHome() {
       {loadError && (
         <Reveal>
           <ErrorNote>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex flex-wrap items-center justify-between gap-2">
               <span>{loadError}</span>
               <button
                 type="button"
@@ -843,7 +843,7 @@ export function SettingsHome() {
               >
                 Try again
               </button>
-            </div>
+            </span>
           </ErrorNote>
         </Reveal>
       )}

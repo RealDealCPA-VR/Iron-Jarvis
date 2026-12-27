@@ -139,6 +139,7 @@ export default function MemoryGraph() {
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    if (!dtoRef.current) setLoading(true);
     setError(null);
     setLoadFailure(null);
     setOffline(false);
@@ -319,6 +320,10 @@ export default function MemoryGraph() {
                   onRetry={() => void load()}
                   testId="memory-graph-load-error"
                 />
+              </div>
+            ) : !dto ? (
+              <div className="grid h-full place-items-center">
+                <LoaderInline label="Mapping memory…" />
               </div>
             ) : data.nodes.length === 0 ? (
               <div className="grid h-full place-items-center px-6">
