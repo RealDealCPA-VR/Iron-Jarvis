@@ -230,14 +230,28 @@ def told(
                     if cmap is None:
                         out.append(False)
                         continue
+                    scope_id = getattr(r, "scope_id", None)
+                    origin_folder = str(getattr(r, "origin_folder", "") or "")
+                    scope_folder = (
+                        scope_id[len(FOLDER_SCOPE) :]
+                        if isinstance(scope_id, str) and scope_id.startswith(FOLDER_SCOPE)
+                        else ""
+                    )
+                    key = str(getattr(r, "key", "") or "")
+                    full_text = str(getattr(r, "text", "") or "")
+                    if scope_folder and not wall.may_tell(
+                        turn, cmap, folder=scope_folder, title=key
+                    ):
+                        out.append(False)
+                        continue
                     out.append(
                         _may_tell_chunked(
                             wall,
                             turn,
                             cmap,
-                            folder="",
-                            title=str(getattr(r, "key", "") or ""),
-                            text=str(getattr(r, "text", "") or ""),
+                            folder=origin_folder,
+                            title=key,
+                            text=full_text,
                         )
                     )
                     continue

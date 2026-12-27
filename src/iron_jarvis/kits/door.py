@@ -801,11 +801,36 @@ def add_from_target(
 def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
     """Remove an installed kit via reversible move, archiving all registered
     side-effects so Undo puts every part back byte-for-byte."""
-    from .lifecycle import get_installed_kit
+    from .lifecycle import _safe_kit_dir, get_installed_kit
+    from .script_tools import is_link_or_junction
 
     home = Path(platform.config.home)
     installed = get_installed_kit(home, kit_id)
     effects: list[dict[str, Any]] = list((installed or {}).get("side_effects") or [])
+
+    # C4-A7: For legacy pre-v1.809.0 installs whose custom_tool side_effect
+    # lacks `files`, collect kit-owned script filenames from `<kit_dir>/tools/*.json`
+    # BEFORE `remove_kit` moves `kit_dir` to trash so removal cleanly removes
+    # and deregisters kit tools while preserving handwritten user scripts.
+    legacy_custom_tool_names: set[str] = set()
+    try:
+        kit_dir_pre = _safe_kit_dir(home, kit_id)
+        tools_meta_dir = kit_dir_pre / "tools"
+        if tools_meta_dir.is_dir() and not is_link_or_junction(tools_meta_dir):
+            for mf in tools_meta_dir.glob("*.json"):
+                if is_link_or_junction(mf) or not mf.is_file():
+                    continue
+                try:
+                    mdata = json.loads(mf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(mdata, dict) and isinstance(mdata.get("script"), str) and mdata["script"].strip():
+                    sname = Path(mdata["script"].strip()).name
+                    if sname:
+                        legacy_custom_tool_names.add(sname)
+                        legacy_custom_tool_names.add(Path(sname).with_suffix(".tool.json").name)
+    except KitLifecycleError:
+        pass
 
     # C2-09: snapshot extension configs (preserving original `enabled` state
     # BEFORE remove_kit disables platform components!) and per-unit reach
@@ -909,6 +934,8 @@ def remove_and_stage_undo(platform: Any, kit_id: str) -> dict[str, Any]:
 
                 cdir = Path(str(eff.get("dir") or ""))
                 owned_files = [Path(str(f)) for f in (eff.get("files") or []) if str(f).strip()]
+                if not owned_files and legacy_custom_tool_names:
+                    owned_files = [cdir / fname for fname in sorted(legacy_custom_tool_names)]
                 created_dir = bool(eff.get("created_dir", False))
                 if cdir.is_dir() and not is_link_or_junction(cdir):
                     dest = trash_entry / "side_effects" / f"custom_tool_{idx}"
@@ -1013,6 +1040,39 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
     saved_kit_reach = dict(meta["kit_reach"]) if isinstance(meta.get("kit_reach"), dict) else None
 
     # Move skill & custom_tool folders/files back only after all restore preconditions passed.
+    from .script_tools import has_link_or_junction_ancestor, is_link_or_junction
+
+    # Pre-validate custom_tool restore targets are not symlinks/junctions before
+    # mutating trash or restoring kit_dir (C4-A7).
+    for eff in staged_effects:
+        if eff.get("kind") == "custom_tool" and isinstance(eff.get("trashed_files"), list):
+            for entry in eff["trashed_files"]:
+                if not isinstance(entry, dict):
+                    continue
+                dest_f = Path(str(entry.get("src") or ""))
+                if not str(dest_f).strip():
+                    continue
+                if (
+                    is_link_or_junction(dest_f)
+                    or is_link_or_junction(dest_f.parent)
+                    or has_link_or_junction_ancestor(dest_f.parent, stop_at=home)
+                ):
+                    raise KitLifecycleError(
+                        "symlink_refused",
+                        "Custom script restore destination cannot be a symbolic link or junction.",
+                    )
+        elif eff.get("kind") == "custom_tool" and eff.get("trashed_dir") and eff.get("dir"):
+            dest_ct = Path(str(eff["dir"]))
+            if (
+                is_link_or_junction(dest_ct)
+                or is_link_or_junction(dest_ct.parent)
+                or has_link_or_junction_ancestor(dest_ct.parent, stop_at=home)
+            ):
+                raise KitLifecycleError(
+                    "symlink_refused",
+                    "Custom script restore destination cannot be a symbolic link or junction.",
+                )
+
     for eff in staged_effects:
         if eff.get("kind") == "custom_tool" and isinstance(eff.get("trashed_files"), list):
             for entry in eff["trashed_files"]:
@@ -1020,14 +1080,14 @@ def undo_remove(platform: Any, undo_id: str) -> dict[str, Any]:
                     continue
                 src_f = Path(str(entry.get("trashed") or ""))
                 dest_f = Path(str(entry.get("src") or ""))
-                if src_f.is_file() and not dest_f.exists():
+                if src_f.is_file() and not dest_f.exists() and not is_link_or_junction(dest_f):
                     dest_f.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(src_f), str(dest_f))
             continue
         if eff.get("kind") in ("skill", "custom_tool") and eff.get("trashed_dir") and eff.get("dir"):
             src = Path(str(eff["trashed_dir"]))
             dest = Path(str(eff["dir"]))
-            if src.is_dir() and not dest.exists():
+            if src.is_dir() and not dest.exists() and not is_link_or_junction(dest):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), str(dest))
 

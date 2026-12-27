@@ -211,7 +211,8 @@ def export_bundle(
             raise ValueError("Skill name must not be empty.")
         raw_path = Path(raw_sname)
         if (
-            "/" in raw_sname
+            raw_sname in (".", "..")
+            or "/" in raw_sname
             or "\\" in raw_sname
             or ".." in raw_sname
             or ":" in raw_sname

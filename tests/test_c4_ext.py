@@ -376,27 +376,43 @@ def test_c4_a2_memory_origin_blocks_unstamped_client_b_memory_under_owner_or_clo
             key="appendix",
             text=("x " * 2500) + " BetaHoldings late appendix mention.",
         ),
+        SimpleNamespace(
+            origin_session=None,
+            origin_folder=None,
+            layer="project",
+            scope_id=f"folder:{_folder_key(dir_b)}",
+            key="b-scoped-neutral",
+            text="Revenue was $9M, filing due Friday.",
+        ),
+        SimpleNamespace(
+            origin_session=None,
+            origin_folder=_folder_key(dir_b),
+            layer="user",
+            scope_id=None,
+            key="b-origin-neutral",
+            text="Quarterly margin review scheduled.",
+        ),
     ]
 
     # Build pane opened in Client A's folder: owner="client:cli_alpha", outside=False!
     turn_a, _ = wm_wall.turn_and_map(object(), dir_a, "")
     assert turn_a.outside is False and turn_a.owner == "client:cli_alpha"
     with wm_wall.turn_scope(turn_a):
-        assert mem_origin.told(object(), rows) == [False, True, True, False]
+        assert mem_origin.told(object(), rows) == [False, True, True, False, False, False]
 
     # Failed-closed turn (turn.ok=False): unstamped rows must fail closed too!
     with wm_wall.turn_scope(TurnWall(ok=False)):
-        assert mem_origin.told(object(), rows) == [False, False, False, False]
+        assert mem_origin.told(object(), rows) == [False, False, False, False, False, False]
 
     # Unreadable client map (cmap is None) under owner turn: fail closed!
     monkeypatch.setattr(wm_store, "load_map", lambda _e: (_ for _ in ()).throw(RuntimeError("db err")))
     with wm_wall.turn_scope(turn_a):
-        assert mem_origin.told(object(), rows) == [False, False, False, False]
+        assert mem_origin.told(object(), rows) == [False, False, False, False, False, False]
 
     # Owner screen bypasses wall as designed.
     monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
     with wm_wall.turn_scope(turn_a), wm_wall.owner_screen():
-        assert mem_origin.told(object(), rows) == [True, True, True, True]
+        assert mem_origin.told(object(), rows) == [True, True, True, True, True, True]
 
 
 # =========================================================================== #
@@ -551,8 +567,9 @@ def test_c4_a5_export_bundle_rejects_skill_path_traversal_and_links(tmp_path):
     outside.mkdir()
     (outside / "SKILL.md").write_text("TOP SECRET OUTSIDE SKILL DATA\n", encoding="utf-8")
 
-    # 1) Relative traversal & absolute path & slash/backslash names MUST all raise ValueError.
-    for bad_name in ("../../outside_secret", str(outside), "sub/nested", r"sub\nested", "..", "C:evil"):
+    # 1) Relative traversal, dot, absolute path & slash/backslash names MUST all raise ValueError.
+    (skills_root / "SKILL.md").write_text("TOP SECRET ROOT SKILL\n", encoding="utf-8")
+    for bad_name in (".", "..", "../../outside_secret", str(outside), "sub/nested", r"sub\nested", "C:evil"):
         with pytest.raises(ValueError):
             kit_bundle.export_bundle(
                 platform, "Bad Pack", "desc", tmp_path / "out-bad", skills=[bad_name]
@@ -752,6 +769,43 @@ def test_c4_a7_custom_tools_drop_user_script_preservation_and_reload_rollback(tm
             kit_versions.apply_source_update(platform, "my-kit", approved=True)
         assert exc_sym.value.code == "symlink_refused"
         assert target_outside.read_text(encoding="utf-8") == "# sentinel\n"
+        (user_dir / "greet.py").unlink()
+    (user_dir / "greet.py").write_text(
+        '@jarvis_tool(name="c4_kit_greet", description="v1 greet")\n'
+        "def c4_kit_greet() -> str:\n"
+        '    return "hello v1"\n',
+        encoding="utf-8",
+    )
+    script_tools.reload_custom_script_tools(platform)
+
+    # Subtest E: Legacy pre-v1.809.0 kit whose state.json custom_tool entry lacks
+    # `files` and `created_dir` still removes & deregisters its script via tools/*.json
+    # while preserving handwritten user scripts, AND undo_remove refuses symlinked targets!
+    state_path = home / "kits" / "my-kit" / "state.json"
+    st = json.loads(state_path.read_text(encoding="utf-8"))
+    for eff in st.get("side_effects") or []:
+        if eff.get("kind") == "custom_tool":
+            eff.pop("files", None)
+            eff.pop("created_dir", None)
+    state_path.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+
+    rem_legacy = kit_door.remove_and_stage_undo(platform, "my-kit")
+    assert rem_legacy["removed"] is True
+    assert not (user_dir / "greet.py").exists(), "Legacy kit script must be removed!"
+    assert platform.registry.get("c4_kit_greet") is None, "Legacy kit tool must be deregistered!"
+    assert handwritten.is_file(), "Legacy kit removal must preserve handwritten user script!"
+
+    # Planting a symlink at dest_f before undo_remove MUST be refused without clobbering target!
+    if _try_file_symlink(user_dir / "greet.py", target_outside):
+        with pytest.raises(kit_lifecycle.KitLifecycleError) as exc_undo_sym:
+            kit_door.undo_remove(platform, rem_legacy["undo_id"])
+        assert exc_undo_sym.value.code == "symlink_refused"
+        assert target_outside.read_text(encoding="utf-8") == "# sentinel\n"
+        (user_dir / "greet.py").unlink()
+    kit_door.undo_remove(platform, rem_legacy["undo_id"])
+    assert (user_dir / "greet.py").is_file()
+    assert handwritten.is_file()
+    assert platform.registry.get("c4_kit_greet") is not None
 
 
 # =========================================================================== #
