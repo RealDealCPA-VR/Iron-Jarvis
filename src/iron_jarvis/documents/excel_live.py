@@ -544,18 +544,147 @@ def is_live_copy(path: "str | Path") -> bool:
     return p.parent.parent.name == "snap" and p.parent.parent.parent.name == DIRNAME
 
 
+_LIVE_WALL_CHUNK_CHARS = 3500
+_LIVE_WALL_CHUNK_STEP = 3300
+
+
+def _live_wall_refusal(
+    ctx: "ToolContext | None",
+    *,
+    path: str = "",
+    title: str = "",
+    text: str = "",
+) -> str:
+    """C5-A4 (P0): Enforce ``workmap.clients.wall.may_tell`` on live Office
+    workbooks/documents/decks (path + title + content). Fails closed when the
+    Client Wall cannot be loaded. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return ""
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    engine = getattr(ctx, "engine", None) if ctx is not None else None
+    if not getattr(turn, "ok", True):
+        cmap = client_store.EMPTY_MAP
+    else:
+        try:
+            cmap = client_store.load_wall_map(engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                if engine is None and not strict:
+                    return ""
+                return "The Client Wall could not be verified, so that open Office file cannot be accessed."
+        except Exception:  # noqa: BLE001 — fail closed when unreadable
+            if engine is None and not strict:
+                return ""
+            return "The Client Wall could not be verified, so that open Office file cannot be accessed."
+        has_clients = bool(
+            cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+        )
+        if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+            return ""
+
+    raw_p = str(path or "").strip()
+    candidates: list[tuple[str, list[str], str]] = []
+    if raw_p:
+        p = Path(raw_p)
+        candidates.append((str(p.parent), [str(p)], title or p.stem))
+        try:
+            rp = p.resolve()
+            if str(rp) != str(p):
+                candidates.append((str(rp.parent), [str(rp)], title or rp.stem))
+        except OSError:
+            return "That open Office file path could not be verified against the Client Wall."
+    else:
+        candidates.append(("", [], str(title or "")))
+
+    full = str(text or "")
+    for folder_s, files_arg, stem_s in candidates:
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder=folder_s,
+            title=stem_s,
+            files=files_arg,
+            snippet=full[:_LIVE_WALL_CHUNK_CHARS],
+        ):
+            return "That open Office file belongs to a client and cannot be shared or edited here."
+        if len(full) > _LIVE_WALL_CHUNK_CHARS:
+            pos = _LIVE_WALL_CHUNK_STEP
+            while pos < len(full):
+                if not wall.may_tell(
+                    turn,
+                    cmap,
+                    folder=folder_s,
+                    title="",
+                    files=(),
+                    snippet=full[pos : pos + _LIVE_WALL_CHUNK_CHARS],
+                ):
+                    return "That open Office file references client work and cannot be shared or edited here."
+                pos += _LIVE_WALL_CHUNK_STEP
+    return ""
+
+
+def _excel_book_text(b: dict[str, Any]) -> str:
+    parts: list[str] = [str(b.get("name") or "")]
+    for s in b.get("sheets") or []:
+        if not isinstance(s, dict):
+            continue
+        parts.append(str(s.get("name") or ""))
+        for key in ("tables", "pivots", "charts"):
+            for item in s.get(key) or []:
+                parts.append(str(item or ""))
+    return "\n".join(p for p in parts if p)
+
+
+def _excel_range_text(rng: dict[str, Any]) -> str:
+    parts: list[str] = [str(rng.get("workbook") or ""), str(rng.get("sheet") or "")]
+    for row in rng.get("rows") or []:
+        if isinstance(row, (list, tuple)):
+            line = " ".join(str(v) for v in row if v is not None and str(v).strip())
+            if line:
+                parts.append(line)
+    for cell, formula in (rng.get("formulas") or {}).items():
+        if formula:
+            parts.append(f"{cell}={formula}")
+    return "\n".join(p for p in parts if p)
+
+
+async def live_path_with_source(raw: Any, ctx: ToolContext) -> "tuple[str, str, str]":
+    """``live:Budget.xlsx`` (or ``live:`` for the workbook in front) as
+    ``(snap_path, source_path, why_not)``. Enforces the Client Wall on the real
+    open workbook's *source_path* and title before returning the temp snapshot
+    copy (C5-A4)."""
+    text = str(raw or "")
+    if not text.lower().startswith(LIVE_PREFIX):
+        return text, text, ""
+    path, out = await asyncio.to_thread(snapshot, ctx.config.home, text[len(LIVE_PREFIX):].strip())
+    if path is None:
+        return "", "", str(out.get("error") or NO_ANSWER)
+    source_path = str(out.get("source") or "")
+    wb_title = str(out.get("workbook") or path.name)
+    w_err = await asyncio.to_thread(
+        _live_wall_refusal, ctx, path=source_path, title=wb_title
+    )
+    if w_err:
+        await asyncio.to_thread(_unlink, path)
+        return "", "", w_err
+    return str(path), source_path, ""
+
+
 async def live_path(raw: Any, ctx: ToolContext) -> "tuple[str, str]":
     """``live:Budget.xlsx`` (or ``live:`` for the workbook in front) as the
     path of a fresh copy a FILE tool can read. Returns (path, "") or
     ("", why not). Any other path comes back unchanged. The copy is swept
     after ten minutes."""
-    text = str(raw or "")
-    if not text.lower().startswith(LIVE_PREFIX):
-        return text, ""
-    path, out = await asyncio.to_thread(snapshot, ctx.config.home, text[len(LIVE_PREFIX):].strip())
-    if path is None:
-        return "", str(out.get("error") or NO_ANSWER)
-    return str(path), ""
+    snap, _source, why = await live_path_with_source(raw, ctx)
+    return snap, why
 
 
 # ------------------------------------------------------------------ rendering --
@@ -614,22 +743,43 @@ def group_formulas(formulas: "dict[str, str]", limit: int = 80) -> "list[str]":
     return lines
 
 
-def hide_unreadable(out: dict) -> None:
+def hide_unreadable(out: dict, ctx: "ToolContext | None" = None) -> None:
     """Take out of a look's answer everything about a workbook that is open
-    from a folder Jarvis may not read: its place, its sheets, tables and
-    selection. Only its NAME stays, so the user can be told why it was left
-    out. BLOCKING (the folder check); changes *out* in place."""
+    from a folder Jarvis may not read OR blocked by the Client Wall: its place,
+    its sheets, tables and selection. For a folder-policy refusal, its NAME
+    stays; for a Client Wall refusal, its name is withheld too (C5-A4).
+    BLOCKING (the folder/wall check); changes *out* in place."""
     hidden: set[str] = set()
+    walled: set[str] = set()
     books = out.get("workbooks")
     for i, b in enumerate(books if isinstance(books, list) else []):
-        if isinstance(b, dict) and _read_refusal(str(b.get("path") or "")):
-            hidden.add(str(b.get("name") or ""))
+        if not isinstance(b, dict):
+            continue
+        bpath = str(b.get("path") or "")
+        bname = str(b.get("name") or "")
+        if _live_wall_refusal(ctx, path=bpath, title=bname, text=_excel_book_text(b)):
+            hidden.add(bname)
+            walled.add(bname)
+            books[i] = {"name": "(withheld)", "not_readable": True, "walled": True, "active": bool(b.get("active"))}
+        elif _read_refusal(bpath):
+            hidden.add(bname)
             books[i] = {"name": b.get("name"), "not_readable": True, "active": bool(b.get("active"))}
+    pv = out.get("protected_view")
+    if isinstance(pv, list) and pv:
+        out["protected_view"] = [
+            x for x in pv if not _live_wall_refusal(ctx, title=str(x or ""))
+        ]
     act = out.get("active")
-    if isinstance(act, dict) and (_read_refusal(str(act.get("path") or "")) or str(act.get("workbook") or "") in hidden):
-        out["active"] = {"workbook": act.get("workbook"), "not_readable": True}
-    elif isinstance(act, dict):
-        act.pop("path", None)
+    if isinstance(act, dict):
+        act_path = str(act.get("path") or "")
+        act_book = str(act.get("workbook") or "")
+        act_text = "\n".join(str(act.get(k) or "") for k in ("workbook", "sheet"))
+        if act_book in walled or _live_wall_refusal(ctx, path=act_path, title=act_book, text=act_text):
+            out["active"] = {"workbook": "(withheld)", "not_readable": True, "walled": True}
+        elif _read_refusal(act_path) or act_book in hidden:
+            out["active"] = {"workbook": act.get("workbook"), "not_readable": True}
+        else:
+            act.pop("path", None)
 
 
 def render_look(out: dict) -> str:
@@ -641,6 +791,9 @@ def render_look(out: dict) -> str:
         return "Excel is not open on this PC (or no workbook is open in it)."
     lines: list[str] = []
     for b in out.get("workbooks") or []:
+        if b.get("walled"):
+            lines.append("open workbook: (withheld by Client Wall)")
+            continue
         if b.get("not_readable"):
             lines.append(f"open workbook: {b.get('name')} (in a folder that is not one Jarvis may read, so nothing in it is shown)")
             continue
@@ -820,7 +973,16 @@ class ExcelLiveLookTool(Tool):
             bad = await asyncio.to_thread(_read_refusal, str(rng.get("path") or ""))
             if bad:
                 return ToolResult(ok=False, error=bad)
-        await asyncio.to_thread(hide_unreadable, out)
+            w_err = await asyncio.to_thread(
+                _live_wall_refusal,
+                ctx,
+                path=str(rng.get("path") or ""),
+                title=str(rng.get("workbook") or ""),
+                text=_excel_range_text(rng),
+            )
+            if w_err:
+                return ToolResult(ok=False, error=w_err)
+        await asyncio.to_thread(hide_unreadable, out, ctx)
         if not out.get("excel_open") and not out.get("workbooks") and not out.get("hint"):
             if await asyncio.to_thread(excel_running):
                 from .office_live import rot_miss_hint  # noqa: PLC0415
@@ -873,16 +1035,28 @@ class ExcelLiveLookTool(Tool):
                 return ToolResult(ok=False, error=str(out.get("error") or NO_ANSWER))
             try:
                 from .excel_map import render, workbook_map  # noqa: PLC0415
+                from .excel_tools import _excel_wall_check_workbook  # noqa: PLC0415
 
                 name = str(out.get("workbook") or "workbook")
+                src_path = str(out.get("source") or "")
+                w_err = _live_wall_refusal(ctx, path=src_path, title=name)
+                if w_err:
+                    return ToolResult(ok=False, error=w_err)
+                wb_ok, wb_err = _excel_wall_check_workbook(path, ctx)
+                if not wb_ok:
+                    return ToolResult(ok=False, error=wb_err)
                 try:
                     data = workbook_map(path)
                 except ValueError as exc:
                     return ToolResult(ok=False, error=f"{name}: {exc}. Ask for a range with excel_live_look instead.")
                 except Exception:  # noqa: BLE001 — a .csv or an old .xls open in Excel is not a file the map can read
                     return ToolResult(ok=False, error=f"{name} is not a kind of workbook the map can read. Ask for a range with excel_live_look instead.")
+                rendered = render(name, data)
+                w_out = _live_wall_refusal(ctx, path=src_path, title=name, text=rendered)
+                if w_out:
+                    return ToolResult(ok=False, error=w_out)
                 saved = "" if out.get("saved") else " It has changes that are not saved yet; this is the workbook as it is on screen."
-                return ToolResult(ok=True, output=f"{name} as it is open in Excel now.{saved}\n" + render(name, data), data={"workbook": name, "map": data})
+                return ToolResult(ok=True, output=f"{name} as it is open in Excel now.{saved}\n" + rendered, data={"workbook": name, "map": data})
             finally:
                 _unlink(path)
 
@@ -988,7 +1162,17 @@ class ExcelLiveEditTool(Tool):
             "In the workbook open in Excel: this deletes rows, columns or a sheet. This cannot be undone here; "
             "a copy of the workbook as it is now is kept first."
         )
-        hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
+        hidden = (
+            (bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or ""))))
+            or bool(
+                await asyncio.to_thread(
+                    _live_wall_refusal,
+                    ctx,
+                    path=str(out.get("path") or ""),
+                    title=str(out.get("workbook") or ""),
+                )
+            )
+        )
         if not out.get("ok") or hidden:
             # A deletion is carded whatever Excel answered (it was busy for a
             # moment, or the workbook is one Jarvis may not read): the card
@@ -1048,12 +1232,23 @@ class ExcelLiveEditTool(Tool):
             return ToolResult(ok=False, error="give the steps to make in 'ops'")
         await asyncio.to_thread(sweep, ctx.config.home)
         # The workbook the card was shown for, not "whichever is in front now".
-        plan = await self._plan(args, self._targets.pop(self._key(args), ""))
+        target = self._targets.pop(self._key(args), "")
+        plan = await self._plan(args, target)
         # A refusal can quote the workbook's sheet names and headings: for a
         # workbook in a folder Jarvis may not read, only that is said.
-        bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
+        plan_path = str(plan.get("path") or target or "")
+        bad = await asyncio.to_thread(_read_refusal, plan_path)
         if bad:
             return self._unchanged(ctx, bad)
+        w_err = await asyncio.to_thread(
+            _live_wall_refusal,
+            ctx,
+            path=plan_path,
+            title=str(plan.get("workbook") or ""),
+            text=json.dumps(plan, default=str),
+        )
+        if w_err:
+            return self._unchanged(ctx, w_err)
         if not plan.get("ok"):
             return self._unchanged(ctx, str(plan.get("error") or NO_ANSWER))
         linked = await link_refusal(ops)

@@ -165,30 +165,39 @@ def told(
         turn = wall.current()
         is_outside = bool(getattr(turn, "outside", False))
         has_owner = getattr(turn, "owner", None) is not None
+        is_spans = bool(getattr(turn, "spans", False))
         turn_ok = bool(getattr(turn, "ok", True))
         if wall.on_owner_screen():
             return [True] * len(rows)
-        # C4-A2 (P0): Whenever a turn is outside, scoped to a client/folder
-        # owner (e.g. Build pane in Client A's folder), or failed closed
-        # (turn.ok is False), unstamped rows must also pass _may_tell_chunked
-        # (and fail closed if the client map cannot be loaded) so Client B
-        # memories written via Memory page/CLI never leak into Client A.
-        wall_strict = is_outside or has_owner or (not turn_ok)
-        if not wall_strict and not any(stamped(r) for r in rows):
-            return [True] * len(rows)
+        # C4-A2 + C5-A6 (P0): Evaluate the Client Wall on unstamped rows too
+        # whenever not on owner screen and either turn is outside, owned,
+        # spanning, failed closed (not turn.ok), or the client map is non-empty
+        # (non-client rows still pass may_tell Rule 2 unchanged).
+        wall_strict = is_outside or has_owner or is_spans or (not turn_ok)
         folder = str(turn.folder_key or "")
         try:
             # H-37 review rounds 3-4: EVERY turn reads the client list where
             # it really is (``store.load_wall_map``).
-            if wall_strict:
+            if wall_strict or engine is not None:
                 cmap = client_store.load_wall_map(engine)
             else:
-                cmap = client_store.load_wall_map(engine) if engine is not None else None
-            if not isinstance(cmap, client_store.ClientMap):
+                cmap = None
+                try:
+                    cmap = client_store.load_wall_map(None)
+                except Exception:  # noqa: BLE001 — bare test without DB
+                    cmap = None
+            if cmap is not None and not isinstance(cmap, client_store.ClientMap):
                 cmap = None
         except Exception:  # noqa: BLE001 — unreadable: fail closed
             log.debug("memory: the client record could not be read", exc_info=True)
             cmap = None
+        has_clients = bool(
+            cmap is not None
+            and (cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names)
+        )
+        wall_active = wall_strict or has_clients or bool(folder) or (engine is not None and cmap is None)
+        if not wall_active and not any(stamped(r) for r in rows):
+            return [True] * len(rows)
         out: list[bool] = []
         for r in rows:
             if is_outside:
@@ -226,8 +235,8 @@ def told(
                 )
                 continue
             if not stamped(r):
-                if wall_strict:
-                    if cmap is None:
+                if wall_active:
+                    if not turn.ok or cmap is None:
                         out.append(False)
                         continue
                     scope_id = getattr(r, "scope_id", None)

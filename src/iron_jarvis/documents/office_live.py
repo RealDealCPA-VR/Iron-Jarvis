@@ -508,19 +508,82 @@ def _read_refusal(path: str) -> str:
     return judge(path)
 
 
-def hide_unreadable(out: dict) -> None:
+def _live_wall_refusal(
+    ctx: "ToolContext | None",
+    *,
+    path: str = "",
+    title: str = "",
+    text: str = "",
+) -> str:
+    from .excel_live import _live_wall_refusal as judge  # noqa: PLC0415
+
+    return judge(ctx, path=path, title=title, text=text)
+
+
+def _word_selection_text(sel: dict[str, Any]) -> str:
+    parts: list[str] = [str(sel.get("document") or ""), str(sel.get("text") or "")]
+    for p in sel.get("paragraphs") or []:
+        if isinstance(p, dict) and p.get("text"):
+            parts.append(str(p["text"]))
+    tbl = sel.get("table")
+    if isinstance(tbl, dict):
+        for c in tbl.get("cells") or []:
+            if isinstance(c, dict) and c.get("text"):
+                parts.append(str(c["text"]))
+    return "\n".join(p for p in parts if p)
+
+
+def _deck_text(deck: dict[str, Any]) -> str:
+    parts: list[str] = [str(deck.get("presentation") or "")]
+    sel = deck.get("selection")
+    if isinstance(sel, dict) and sel.get("text"):
+        parts.append(str(sel["text"]))
+    for s in deck.get("slides") or []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("title"):
+            parts.append(str(s["title"]))
+        if s.get("notes"):
+            parts.append(str(s["notes"]))
+        for sh in s.get("shapes") or []:
+            if isinstance(sh, dict) and sh.get("text"):
+                parts.append(str(sh["text"]))
+    return "\n".join(p for p in parts if p)
+
+
+def hide_unreadable(out: dict, ctx: "ToolContext | None" = None) -> None:
     """Take out of a look's answer everything about a document open from a
-    folder Jarvis may not read: its place, its selection and its words. Only
-    its NAME stays, so the user can be told why. BLOCKING; changes *out*."""
+    folder Jarvis may not read OR blocked by the Client Wall: its place, its
+    selection and its words. For a folder-policy refusal, its NAME stays; for a
+    Client Wall refusal, its name is withheld too (C5-A4). BLOCKING; changes *out*."""
     hidden: set[str] = set()
+    walled: set[str] = set()
     docs = out.get("documents")
     for i, d in enumerate(docs if isinstance(docs, list) else []):
-        if isinstance(d, dict) and _read_refusal(str(d.get("path") or "")):
-            hidden.add(str(d.get("name") or ""))
+        if not isinstance(d, dict):
+            continue
+        dpath = str(d.get("path") or "")
+        dname = str(d.get("name") or "")
+        if _live_wall_refusal(ctx, path=dpath, title=dname):
+            hidden.add(dname)
+            walled.add(dname)
+            docs[i] = {"name": "(withheld)", "not_readable": True, "walled": True, "active": bool(d.get("active"))}
+        elif _read_refusal(dpath):
+            hidden.add(dname)
             docs[i] = {"name": d.get("name"), "not_readable": True, "active": bool(d.get("active"))}
+    pv = out.get("protected_view")
+    if isinstance(pv, list) and pv:
+        out["protected_view"] = [
+            x for x in pv if not _live_wall_refusal(ctx, title=str(x or ""))
+        ]
     sel = out.get("selection")
-    if isinstance(sel, dict) and (_read_refusal(str(sel.get("path") or "")) or str(sel.get("document") or "") in hidden):
-        out["selection"] = {"document": sel.get("document"), "not_readable": True}
+    if isinstance(sel, dict):
+        spath = str(sel.get("path") or "")
+        sdoc = str(sel.get("document") or "")
+        if sdoc in walled or _live_wall_refusal(ctx, path=spath, title=sdoc, text=_word_selection_text(sel)):
+            out["selection"] = {"document": "(withheld)", "not_readable": True, "walled": True}
+        elif _read_refusal(spath) or sdoc in hidden:
+            out["selection"] = {"document": sel.get("document"), "not_readable": True}
 
 
 # ------------------------------------------------------------------ rendering --
@@ -544,6 +607,9 @@ def render_look(out: dict) -> str:
                          else "Word is open, but no document is open in it that Jarvis can work in.")
         return "\n".join(lines)
     for d in docs:
+        if d.get("walled"):
+            lines.append("open document: (withheld by Client Wall)")
+            continue
         if d.get("not_readable"):
             lines.append(f"open document: {d.get('name')} (in a folder that is not one Jarvis may read, so nothing in it is shown)")
             continue
@@ -827,10 +893,19 @@ class WordLiveLookTool(Tool):
             return ToolResult(ok=False, error=str(out.get("error") or NO_ANSWER))
         sel = out.get("selection")
         if isinstance(sel, dict):
+            w_err = await asyncio.to_thread(
+                _live_wall_refusal,
+                ctx,
+                path=str(sel.get("path") or ""),
+                title=str(sel.get("document") or ""),
+                text=_word_selection_text(sel),
+            )
+            if w_err:
+                return ToolResult(ok=False, error=w_err)
             # H-23: the document this look read is the one a change lands on.
             note_look(ctx, _LOOKS, path=str(sel.get("path") or ""), name=str(sel.get("document") or ""),
                       front=args.get("document") in (None, ""))
-        await asyncio.to_thread(hide_unreadable, out)
+        await asyncio.to_thread(hide_unreadable, out, ctx)
         if not out.get("documents") and not out.get("word_open") and not out.get("hint"):
             running = await asyncio.to_thread(apps_running)
             if running.get("word"):
@@ -927,17 +1002,24 @@ class WordLiveEditTool(Tool):
         _keep_check(self._looked, args, looked)
         if looked is None:
             return None  # execute refuses it, whatever is looked at meanwhile
-        check = await self._card(args, looked)
+        check = await self._card(args, looked, ctx)
         if check is not None and check.ask:
             _keep_check(self._looked, args, looked, carded=True)
         return check
 
-    async def _card(self, args: dict[str, Any], looked: dict[str, Any]) -> "SpendCheck | None":
+    async def _card(self, args: dict[str, Any], looked: dict[str, Any], ctx: "ToolContext | None" = None) -> "SpendCheck | None":
         """The card for a change to ``looked``, or None."""
         out = await self._plan(args, looked)
         if not out.get("ok") or other_document(out, looked, program="Word", thing="document"):
             return None  # execute says why
         if await asyncio.to_thread(_read_refusal, str(out.get("path") or "")):
+            return None
+        if await asyncio.to_thread(
+            _live_wall_refusal,
+            ctx,
+            path=str(out.get("path") or looked.get("path") or ""),
+            title=str(out.get("document") or looked.get("name") or ""),
+        ):
             return None
         n = int(out.get("paragraphs") or 0)
         if n > PARAGRAPHS_CARD:
@@ -994,6 +1076,15 @@ class WordLiveEditTool(Tool):
         bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
         if bad:
             return self._unchanged(ctx, bad)
+        w_err = await asyncio.to_thread(
+            _live_wall_refusal,
+            ctx,
+            path=str(plan.get("path") or looked.get("path") or ""),
+            title=str(plan.get("document") or looked.get("name") or ""),
+            text=json.dumps(plan, default=str),
+        )
+        if w_err:
+            return self._unchanged(ctx, w_err)
         if not plan.get("ok"):
             return self._unchanged(ctx, str(plan.get("error") or NO_ANSWER))
         other = other_document(plan, looked, program="Word", thing="document")
@@ -1280,19 +1371,39 @@ def _removed_words(ops: Any) -> str:
     return "slides " + ", ".join(nums[:-1]) + f" and {nums[-1]}"
 
 
-def hide_unreadable_deck(out: dict) -> None:
+def hide_unreadable_deck(out: dict, ctx: "ToolContext | None" = None) -> None:
     """Take out of a look's answer everything about a deck open from a folder
-    Jarvis may not read: its place, its slides and its words. Only its NAME
-    stays. BLOCKING; changes *out*."""
+    Jarvis may not read OR blocked by the Client Wall: its place, its slides
+    and its words. For a folder-policy refusal, its NAME stays; for a Client
+    Wall refusal, its name is withheld too (C5-A4). BLOCKING; changes *out*."""
     hidden: set[str] = set()
+    walled: set[str] = set()
     decks = out.get("presentations")
     for i, d in enumerate(decks if isinstance(decks, list) else []):
-        if isinstance(d, dict) and _read_refusal(str(d.get("path") or "")):
-            hidden.add(str(d.get("name") or ""))
+        if not isinstance(d, dict):
+            continue
+        dpath = str(d.get("path") or "")
+        dname = str(d.get("name") or "")
+        if _live_wall_refusal(ctx, path=dpath, title=dname):
+            hidden.add(dname)
+            walled.add(dname)
+            decks[i] = {"name": "(withheld)", "not_readable": True, "walled": True, "active": bool(d.get("active"))}
+        elif _read_refusal(dpath):
+            hidden.add(dname)
             decks[i] = {"name": d.get("name"), "not_readable": True, "active": bool(d.get("active"))}
+    pv = out.get("protected_view")
+    if isinstance(pv, list) and pv:
+        out["protected_view"] = [
+            x for x in pv if not _live_wall_refusal(ctx, title=str(x or ""))
+        ]
     deck = out.get("deck")
-    if isinstance(deck, dict) and (_read_refusal(str(deck.get("path") or "")) or str(deck.get("presentation") or "") in hidden):
-        out["deck"] = {"presentation": deck.get("presentation"), "not_readable": True}
+    if isinstance(deck, dict):
+        dk_path = str(deck.get("path") or "")
+        dk_name = str(deck.get("presentation") or "")
+        if dk_name in walled or _live_wall_refusal(ctx, path=dk_path, title=dk_name, text=_deck_text(deck)):
+            out["deck"] = {"presentation": "(withheld)", "not_readable": True, "walled": True}
+        elif _read_refusal(dk_path) or dk_name in hidden:
+            out["deck"] = {"presentation": deck.get("presentation"), "not_readable": True}
 
 
 def _block(text: Any) -> "list[str]":
@@ -1312,6 +1423,9 @@ def render_slides_look(out: dict) -> str:
                          else "PowerPoint is open, but no presentation is open in it that Jarvis can work in.")
         return "\n".join(lines)
     for d in decks:
+        if d.get("walled"):
+            lines.append("open presentation: (withheld by Client Wall)")
+            continue
         if d.get("not_readable"):
             lines.append(f"open presentation: {d.get('name')} (in a folder that is not one Jarvis may read, so nothing in it is shown)")
             continue
@@ -1482,10 +1596,19 @@ class SlidesLiveLookTool(Tool):
             return ToolResult(ok=False, error=str(out.get("error") or PPT_NO_ANSWER))
         deck = out.get("deck")
         if isinstance(deck, dict):
+            w_err = await asyncio.to_thread(
+                _live_wall_refusal,
+                ctx,
+                path=str(deck.get("path") or ""),
+                title=str(deck.get("presentation") or ""),
+                text=_deck_text(deck),
+            )
+            if w_err:
+                return ToolResult(ok=False, error=w_err)
             # H-23: the deck this look read is the one a change lands on.
             note_look(ctx, _DECK_LOOKS, path=str(deck.get("path") or ""), name=str(deck.get("presentation") or ""),
                       front=args.get("presentation") in (None, ""))
-        await asyncio.to_thread(hide_unreadable_deck, out)
+        await asyncio.to_thread(hide_unreadable_deck, out, ctx)
         if not out.get("presentations") and not out.get("powerpoint_open") and not out.get("hint"):
             running = await asyncio.to_thread(apps_running)
             if running.get("powerpoint"):
@@ -1590,17 +1713,27 @@ class SlidesLiveEditTool(Tool):
         _keep_check(self._looked, args, looked)
         if looked is None:
             return None  # execute refuses it, whatever is looked at meanwhile
-        check = await self._card(args, looked)
+        check = await self._card(args, looked, ctx)
         if check is not None and check.ask:
             _keep_check(self._looked, args, looked, carded=True)
         return check
 
-    async def _card(self, args: dict[str, Any], looked: dict[str, Any]) -> "SpendCheck | None":
+    async def _card(self, args: dict[str, Any], looked: dict[str, Any], ctx: "ToolContext | None" = None) -> "SpendCheck | None":
         """The card for a change to ``looked``, or None."""
         out = await self._plan(args, looked)
         if other_document(out, looked, program="PowerPoint", thing="deck"):
             return None
-        hidden = bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or "")))
+        hidden = (
+            (bool(out.get("path")) and bool(await asyncio.to_thread(_read_refusal, str(out.get("path") or ""))))
+            or bool(
+                await asyncio.to_thread(
+                    _live_wall_refusal,
+                    ctx,
+                    path=str(out.get("path") or looked.get("path") or ""),
+                    title=str(out.get("presentation") or looked.get("name") or ""),
+                )
+            )
+        )
         if is_removal(args["ops"]) and ((not out.get("ok") and out.get("code") in _NO_REMOVAL_CARD) or (out.get("ok") and hidden)):
             # Refused for the steps themselves (a removal mixed with other
             # steps, one without its slide's id, two on one slide), for the
@@ -1670,6 +1803,15 @@ class SlidesLiveEditTool(Tool):
         bad = await asyncio.to_thread(_read_refusal, str(plan.get("path") or ""))
         if bad:
             return self._unchanged(ctx, bad)
+        w_err = await asyncio.to_thread(
+            _live_wall_refusal,
+            ctx,
+            path=str(plan.get("path") or looked.get("path") or ""),
+            title=str(plan.get("presentation") or looked.get("name") or ""),
+            text=json.dumps(plan, default=str),
+        )
+        if w_err:
+            return self._unchanged(ctx, w_err)
         if not plan.get("ok"):
             return self._unchanged(ctx, str(plan.get("error") or PPT_NO_ANSWER))
         other = other_document(plan, looked, program="PowerPoint", thing="deck")

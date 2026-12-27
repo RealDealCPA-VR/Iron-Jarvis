@@ -327,8 +327,16 @@ class DocxEditTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        from .tools import _wall_check_full_file, _wall_check_path
+
+        w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such document: {args.get('path')}")
+        wf_ok, wf_err = await asyncio.to_thread(_wall_check_full_file, source, ctx)
+        if not wf_ok:
+            return ToolResult(ok=False, error=wf_err)
         if args.get("scope_blocks"):
             return await self._scoped(args, ctx, source, target, operations)
         if source.suffix.lower() != ".docx":
@@ -686,6 +694,11 @@ class PptxEditTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        from .tools import _wall_check_full_file, _wall_check_path
+
+        w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such deck: {args.get('path')}")
         if source.suffix.lower() not in SUFFIXES:
@@ -697,6 +710,9 @@ class PptxEditTool(Tool):
             )
             return ToolResult(ok=False, error=f"only a PowerPoint deck saved as .pptx is changed here, not "
                                               f"{source.suffix or source.name}{extra}")
+        wf_ok, wf_err = await asyncio.to_thread(_wall_check_full_file, source, ctx)
+        if not wf_ok:
+            return ToolResult(ok=False, error=wf_err)
         if target.suffix.lower() != ".pptx":
             # A deck's bytes under another kind's name would open as nothing.
             return ToolResult(ok=False, error="the copy's name must end in .pptx")
@@ -996,10 +1012,18 @@ class PdfFormFillTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        from .tools import _wall_check_full_file, _wall_check_path
+
+        w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such file: {args.get('path')}")
         if source.suffix.lower() != ".pdf":
             return ToolResult(ok=False, error=f"pdf_form_fill only fills PDFs, not {source.suffix or source.name}")
+        wf_ok, wf_err = await asyncio.to_thread(_wall_check_full_file, source, ctx)
+        if not wf_ok:
+            return ToolResult(ok=False, error=wf_err)
         if target.suffix.lower() != ".pdf":
             return ToolResult(ok=False, error="the output name must end in .pdf")
         try:

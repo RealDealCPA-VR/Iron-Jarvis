@@ -757,6 +757,10 @@ def asks_when_found(registry: Any, name: str, platform: Any = None) -> bool:
         if tool is None:
             return True
         if _index.is_custom_script_tool(tool):
+            from ..providers import egress
+
+            if egress.current_scope().on:
+                return True
             return not _index.custom_script_is_readonly(tool)
         if not _reads(tool, name):
             return True
@@ -1245,7 +1249,10 @@ def join_found(
                     continue
                 if local_only and (
                     name in internet
-                    or (is_custom_script and bool(getattr(tool, "reach_hosts", ()) or ()))
+                    or (
+                        is_custom_script
+                        and (not can_ask or bool(getattr(tool, "reach_hosts", ()) or ()))
+                    )
                 ):
                     skipped[name] = WHY_LOCAL
                     continue
@@ -1259,6 +1266,8 @@ def join_found(
                         skipped[name] = WHY_BUDGET
                         continue
                 must_ask = asks_when_found(registry, name, d.platform)
+                if local_only and is_custom_script:
+                    must_ask = True
                 mode = str(getattr(perms.mode_for(pkey if group_ready else name, overrides), "value", "ask") or "ask")
                 # Release 4 (one rule for one tool): what the user's own words
                 # would bring ready to use comes ready to use from the step.
@@ -1270,6 +1279,7 @@ def join_found(
                 )
                 custom_readonly_ready = (
                     is_custom_script
+                    and not local_only
                     and not must_ask
                     and custom_explicit not in ("ask", "deny")
                     and turn_rule != "ask"

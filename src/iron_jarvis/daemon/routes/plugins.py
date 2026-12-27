@@ -205,6 +205,8 @@ def register(app: FastAPI, d) -> None:
 
         try:
             html, csp = await asyncio.to_thread(read_saved_screen, d.platform.config.home, kit_id, name)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=plain_failure("That plug-in is disabled.", exc))
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=plain_failure("That screen was not found.", exc))
         except ValueError as exc:
@@ -296,7 +298,7 @@ def register(app: FastAPI, d) -> None:
         from ...kits.versions import rollback_version
 
         def _do_rollback() -> dict[str, Any]:
-            res = rollback_version(d.platform.config.home, kit_id)
+            res = rollback_version(d.platform.config.home, kit_id, platform=d.platform)
             reload_custom_script_tools(d.platform)
             return res
 

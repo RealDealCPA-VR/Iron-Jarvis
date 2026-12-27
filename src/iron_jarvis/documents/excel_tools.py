@@ -43,6 +43,15 @@ _WALL_CHUNK_CHARS = 3500
 _WALL_CHUNK_STEP = 3300
 
 
+def _cmap_non_empty(cmap: Any) -> bool:
+    return bool(
+        getattr(cmap, "confirmed", None)
+        or getattr(cmap, "waiting", None)
+        or getattr(cmap, "names", None)
+        or getattr(cmap, "waiting_names", None)
+    )
+
+
 def _excel_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
     from ..workmap.clients import store as client_store
     from ..workmap.clients import wall
@@ -50,20 +59,27 @@ def _excel_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
     if wall.on_owner_screen():
         return False, None, None, ""
     turn = wall.current()
-    if not (
+    strict = bool(
         getattr(turn, "outside", False)
         or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
         or not getattr(turn, "ok", True)
-    ):
-        return False, turn, None, ""
-    if not turn.ok:
+    )
+    if not getattr(turn, "ok", True):
         return True, turn, client_store.EMPTY_MAP, ""
+    engine = getattr(ctx, "engine", None)
     try:
-        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        cmap = client_store.load_wall_map(engine)
         if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
             return True, turn, None, "The Client Wall could not be verified, so this workbook was not read."
     except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, ""
         return True, turn, None, "The Client Wall could not be verified, so this workbook was not read."
+    if not (strict or _cmap_non_empty(cmap) or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
     return True, turn, cmap, ""
 
 
@@ -249,14 +265,23 @@ async def _read_target(raw: str, ctx: ToolContext, tool: str = "") -> "tuple[Pat
     if raw.strip().lower().startswith("live:"):
         if tool and tool in (getattr(ctx, "stayed_only", None) or ()):
             return Path(raw), False, STAYED_NO_LIVE
-        from .excel_live import live_path
+        from .excel_live import _unlink, live_path_with_source
 
-        got, why = await live_path(raw.strip(), ctx)
+        got, source_raw, why = await live_path_with_source(raw.strip(), ctx)
         if not got:
             return Path(raw), False, why
         live_p = Path(got)
-        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_path, live_p, ctx)
+
+        def _check_live_wall() -> tuple[bool, str]:
+            if source_raw:
+                ok_src, err_src = _excel_wall_check_path(Path(source_raw), ctx)
+                if not ok_src:
+                    return False, err_src
+            return _excel_wall_check_path(live_p, ctx)
+
+        w_ok, w_err = await asyncio.to_thread(_check_live_wall)
         if not w_ok:
+            await asyncio.to_thread(_unlink, live_p)
             return live_p, False, w_err
         return live_p, True, ""
 

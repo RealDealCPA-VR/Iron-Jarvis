@@ -896,7 +896,29 @@ def join_app_tools(
             _say(msgs, LOW_NOTE)
             return []
         registry = d.platform.registry
-        granted_apps = {server_of(n) for n in armed if server_of(n)}
+
+        # C5-A13 (P1): Derive granted_apps ONLY from armed tools that are
+        # actually allowed in overrides/armed_grant (never narrowed to
+        # "deny"/"ask" by _harness.narrow or folder/plugin rules).
+        def _is_effectively_granted(tname: str) -> bool:
+            t = registry.get(tname)
+            pk = t.perm_key() if t is not None else tname
+            nov = str(overrides.get(tname) or "").lower()
+            pov = str(overrides.get(pk) or "").lower()
+            if nov in ("deny", "ask") or pov in ("deny", "ask"):
+                return False
+            return (
+                nov == "allow"
+                or pov == "allow"
+                or tname in armed_grant
+                or pk in armed_grant
+            )
+
+        granted_apps = {
+            server_of(n)
+            for n in armed
+            if server_of(n) and _is_effectively_granted(n)
+        }
         joined: list[str] = []
         asks: list[str] = []
         skipped: list[str] = []
@@ -907,15 +929,37 @@ def join_app_tools(
                     continue
                 if tool_ceiling is not None and name not in tool_ceiling:
                     continue
+                tool = registry.get(name)
+                pkey = tool.perm_key() if tool is not None else name
+                name_ov = str(overrides.get(name) or "").lower()
+                pkey_ov = str(overrides.get(pkey) or "").lower()
+                # Never lift a folder/plugin "deny" rule on the tool or its perm_key.
+                if name_ov == "deny" or pkey_ov == "deny":
+                    skipped.append(name)
+                    continue
                 tier = _tier(registry, name, granted_apps, bool(can_ask and asks_list is not None))
-                if tier == "armed":
-                    tool = registry.get(name)
+                if not tier:
+                    skipped.append(name)
+                    continue
+                narrowed_ask = name_ov == "ask" or pkey_ov == "ask"
+                if narrowed_ask:
+                    if can_ask and asks_list is not None:
+                        asks_list.append(name)
+                        asks.append(name)
+                    else:
+                        skipped.append(name)
+                        continue
+                elif tier == "armed":
                     armed.append(name)
-                    overrides[name] = "allow"
-                    armed_grant.add(name)
-                    pkey = tool.perm_key() if tool is not None else name
-                    if granted_apps & {server_of(name)}:
-                        # As the switch arms an app's tools (both keys).
+                    if str(overrides.get(name) or "").lower() not in ("deny", "ask"):
+                        overrides[name] = "allow"
+                        armed_grant.add(name)
+                    if (
+                        granted_apps & {server_of(name)}
+                        and str(overrides.get(pkey) or "").lower() not in ("deny", "ask")
+                    ):
+                        # As the switch arms an app's tools (both keys),
+                        # without ever overwriting an existing deny/ask rule.
                         overrides[pkey] = "allow"
                         armed_grant.add(pkey)
                 elif tier == "ask" and asks_list is not None:

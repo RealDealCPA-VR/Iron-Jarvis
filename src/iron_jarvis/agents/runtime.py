@@ -41,6 +41,7 @@ from ..core.trust import (
     TRUST_LOW,
     deny_names,
     effective_trust,
+    is_custom_host_tool,
     low_trust_overrides,
     low_trust_refusal,
     remote_run_keeps,
@@ -2669,12 +2670,13 @@ class AgentRuntime:
     def _low_trust_keys(
         self, tainted: bool = False, remote: bool = False, asks: bool = False
     ) -> frozenset[str]:
-        """``LOW_TRUST_DENY`` (plus the web tools once the run is TAINTED,
+        """``LOW_TRUST_DENY`` (plus registered custom host tools and their
+        permission keys, C5-A1; plus the web tools once the run is TAINTED,
         and the cross-computer readers for a run another computer's task
         started, ``core.trust.deny_names``) and each listed tool's permission
         KEY — the engine authorises on ``perm_key()``, so a grouped tool's key
         must be denied beside its name."""
-        names = deny_names(tainted, remote)
+        names = deny_names(tainted, remote, registry=self.p.registry)
         keys = set(names)
         for name in names:
             tool = self.p.registry.get(name)
@@ -2954,9 +2956,12 @@ class AgentRuntime:
             return remote_run_refusal(name)
         if self._effective_trust(session) != TRUST_LOW:
             return ""
-        names = deny_names(self._has_read_flagged(session))
-        if name in names or perm in names:
-            return low_trust_refusal(name, bool(self._tainted.get(session.id)))
+        names = deny_names(self._has_read_flagged(session), registry=self.p.registry)
+        custom = is_custom_host_tool(name, tool, self.p.registry)
+        if name in names or perm in names or custom:
+            return low_trust_refusal(
+                name, bool(self._tainted.get(session.id)), is_custom=custom
+            )
         return ""
 
     # ------------------------------------------------------------------ #

@@ -37,7 +37,48 @@ REACH_LEVELS: tuple[str, ...] = ("sealed", "may_reach", "this_pc")
 REACH_KINDS: frozenset[str] = frozenset({"extension", "web_service", "kit"})
 _LEVEL_RANK: dict[str, int] = {"sealed": 0, "may_reach": 1, "this_pc": 2}
 _URL_RX = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
-_PATH_ARG_KEYS = frozenset({"path", "file", "file_path", "filepath", "dir", "directory", "folder", "root", "target", "src", "dst"})
+_PATH_ARG_KEYS = frozenset(
+    {
+        "path",
+        "path_a",
+        "path_b",
+        "file",
+        "file_path",
+        "filepath",
+        "dir",
+        "directory",
+        "folder",
+        "root",
+        "target",
+        "src",
+        "dst",
+        "source",
+        "original",
+        "revised",
+        "base",
+        "other",
+    }
+)
+_SCREEN_FILE_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_document",
+        "list_folder",
+        "excel_read",
+        "excel_profile",
+        "excel_query",
+        "excel_formula_check",
+        "excel_accounts_diff",
+        "excel_sheet_spec",
+        "excel_trace",
+        "compare_documents",
+        "pdf_form_fields",
+        "document_versions",
+        "read_file",
+        "list_files",
+        "glob",
+        "grep",
+    }
+)
 
 _LOCK = threading.RLock()
 _CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, Any]]] = {}
@@ -243,10 +284,145 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
     if not isinstance(args, dict):
         return []
     paths: list[str] = []
-    for k, v in args.items():
-        if str(k).lower() in _PATH_ARG_KEYS and isinstance(v, str) and v.strip():
-            paths.append(v.strip())
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if kl in _PATH_ARG_KEYS:
+                    if isinstance(v, str) and v.strip():
+                        paths.append(v.strip())
+                    elif isinstance(v, list):
+                        for item in v:
+                            if isinstance(item, str) and item.strip():
+                                paths.append(item.strip())
+                            elif isinstance(item, dict):
+                                _walk(item)
+                elif kl in ("files", "inputs") and isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, str) and item.strip():
+                            paths.append(item.strip())
+                        elif isinstance(item, dict):
+                            _walk(item)
+                elif isinstance(v, (dict, list)):
+                    _walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                if isinstance(item, (dict, list)):
+                    _walk(item)
+
+    _walk(args)
     return paths
+
+
+def check_screen_reach(
+    home: Path | str | None,
+    kit_id: str,
+    tool_name: str,
+    args: dict[str, Any] | None,
+    *,
+    manifest_reach: dict[str, Any] | None = None,
+) -> tuple[str | None, Path | None]:
+    """C5-A9 (P1): Enforce kit-level P6 reach policy (network hosts and folder
+    confinement) for ``handle_screen_ask`` calls.
+
+    Returns ``(refusal_or_none, bound_folder_or_none)``.
+    * When a kit has a bound ``folder`` under ``sealed`` / ``may_reach``, every
+      path argument must stay strictly inside that folder (and callers bind
+      ``ctx.workspace`` to it).
+    * When a kit is ``sealed`` with NO bound folder, file/folder reads from
+      the screen are refused.
+    """
+    from .script_tools import (
+        has_link_or_junction_ancestor,
+        is_link_or_junction,
+        is_unsafe_path_spelling,
+    )
+
+    pol = get_reach(home, "kit", kit_id) if home else None
+    if pol is None:
+        raw_pc = str((manifest_reach or {}).get("pc") or "sealed").strip().lower()
+        level = raw_pc if raw_pc in REACH_LEVELS else "sealed"
+        pol = {"level": level, "hosts": [], "folder": ""}
+
+    level = str(pol.get("level") or "sealed")
+    allowed_hosts = {str(h).lower() for h in (pol.get("hosts") or [])}
+    bound_raw = str(pol.get("folder") or "").strip()
+    bound_folder: Path | None = None
+    if bound_raw:
+        if (
+            is_unsafe_path_spelling(bound_raw)
+            or is_link_or_junction(Path(bound_raw))
+            or has_link_or_junction_ancestor(Path(bound_raw))
+        ):
+            return (
+                f"'{kit_id}' has an invalid allowed folder, so file access from its screen was stopped.",
+                None,
+            )
+        try:
+            bound_folder = Path(bound_raw).resolve()
+        except OSError:
+            return (
+                f"'{kit_id}' has an unreadable allowed folder, so file access from its screen was stopped.",
+                None,
+            )
+
+    arg_hosts = _extract_hosts(args)
+    if level == "sealed" and arg_hosts:
+        return (
+            f"'{kit_id}' is Sealed (no network access), so reaching {arg_hosts[0]} was stopped.",
+            bound_folder,
+        )
+    if level == "may_reach" and arg_hosts:
+        disallowed = [h for h in arg_hosts if h not in allowed_hosts]
+        if disallowed:
+            return (
+                f"'{kit_id}' may only reach {', '.join(sorted(allowed_hosts))}; "
+                f"reaching {disallowed[0]} was stopped.",
+                bound_folder,
+            )
+
+    arg_paths = _extract_paths(args)
+    if level in ("sealed", "may_reach"):
+        if bound_folder is not None:
+            for raw_p in arg_paths:
+                if is_unsafe_path_spelling(raw_p):
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; unsafe path was stopped.",
+                        bound_folder,
+                    )
+                cand = Path(raw_p)
+                if not cand.is_absolute():
+                    cand = bound_folder / cand
+                if is_link_or_junction(cand) or has_link_or_junction_ancestor(
+                    cand, stop_at=bound_folder
+                ):
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; symlink or junction path was stopped.",
+                        bound_folder,
+                    )
+                try:
+                    cand_res = cand.resolve()
+                except OSError:
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; path could not be verified.",
+                        bound_folder,
+                    )
+                if not (
+                    pathcase.same(cand_res, bound_folder)
+                    or pathcase.within(cand_res, bound_folder)
+                ):
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; reading or writing outside that folder was stopped.",
+                        bound_folder,
+                    )
+        elif level in ("sealed", "may_reach") and (arg_paths or tool_name in _SCREEN_FILE_TOOLS):
+            return (
+                f"'{kit_id}' has no allowed folder; reading files from this screen was stopped.",
+                None,
+            )
+
+    return None, bound_folder
 
 
 def _kit_id_for_unit(home: Path | str, kind: str, item_id: str, kit_ids: list[str]) -> str | None:
@@ -401,6 +577,7 @@ def check_tool_reach(
 
 __all__ = [
     "REACH_LEVELS",
+    "check_screen_reach",
     "check_tool_reach",
     "clear_reach",
     "get_reach",

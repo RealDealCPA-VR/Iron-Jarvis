@@ -23,17 +23,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..core import pathcase
+from ..core.fs_policy import is_protected_path
+from ..detections.redact import mask as redact_mask
 from .contract import CONTRACT, _ID_RX, validate_manifest
 from .script_tools import (
     has_link_or_junction_ancestor,
     is_link_or_junction,
     is_unsafe_path_spelling,
 )
+
+_REDACT_SENTINEL = "***IJ_REDACTED_PLACEHOLDER***"
 
 _WIN_PATH_RX = re.compile(r"[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
 _POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
@@ -144,6 +151,16 @@ def scrub_text(
 
     out = _SECRET_ASSIGN_RX.sub(_mask_assign, out)
 
+    # 2b. C5-A11: Apply detections.redact.mask so AWS AKIA/ASIA keys,
+    # user:pass@host URLs, JWTs, GitLab/npm/Entra tokens, etc. are caught too.
+    # Shield already-scrubbed <REDACTED_SECRET> placeholders with a *** prefix
+    # so redact.mask's (?![*]{3}) rule does not double-mask them.
+    probe = out.replace("<REDACTED_SECRET>", _REDACT_SENTINEL)
+    masked = redact_mask(probe)
+    if masked != probe:
+        counts["secrets"] += 1
+        out = masked.replace(_REDACT_SENTINEL, "<REDACTED_SECRET>")
+
     # 3. Confirmed client names (case-insensitive whole-phrase replacement).
     for cname in sorted(set(c.strip() for c in client_names if c and len(c.strip()) >= 3), key=len, reverse=True):
         rx = re.compile(r"\b" + re.escape(cname) + r"\b", re.IGNORECASE)
@@ -172,10 +189,19 @@ def export_bundle(
 ) -> dict[str, Any]:
     """Export selected skills, workflows, and extension definitions into one
     clean, portable plug-in folder at *out_dir*."""
+    raw_out = str(out_dir or "").strip()
+    if not raw_out or is_unsafe_path_spelling(raw_out):
+        raise ValueError("Invalid export folder path.")
+    raw_out_path = Path(raw_out)
+    if is_link_or_junction(raw_out_path) or has_link_or_junction_ancestor(raw_out_path):
+        raise ValueError("Export folder cannot use a symbolic link or junction.")
+    if is_protected_path(raw_out_path):
+        raise ValueError("Export folder cannot target a protected system or Iron Jarvis folder.")
     kit_id = _safe_id(name)
     home = Path(platform.config.home)
-    dest = Path(out_dir).resolve()
-    dest.mkdir(parents=True, exist_ok=True)
+    dest = raw_out_path.resolve()
+    if is_protected_path(dest):
+        raise ValueError("Export folder cannot target a protected system or Iron Jarvis folder.")
 
     secret_values = [*_collect_vault_values(platform), *extra_secret_values]
     client_names = [*_collect_client_names(platform), *extra_client_names]
@@ -190,178 +216,205 @@ def export_bundle(
     units: list[dict[str, str]] = []
     written_files: list[str] = []
 
-    # 1. Skills
-    skills_root = home / "skills"
-    skills_root_resolved = skills_root.resolve()
-
-    def _safe_skill_file(cand: Path) -> Path | None:
-        if has_link_or_junction_ancestor(cand, stop_at=skills_root):
-            raise ValueError("Refused symbolic link or junction in skill path.")
-        try:
-            cand_res = cand.resolve()
-        except OSError as exc:
-            raise ValueError("Skill path could not be resolved safely.") from exc
-        if not pathcase.within(cand_res, skills_root_resolved):
-            raise ValueError("Skill path escaped the skills folder.")
-        return cand_res if cand_res.is_file() else None
-
-    for sname in skills:
-        raw_sname = str(sname or "").strip()
-        if not raw_sname:
-            raise ValueError("Skill name must not be empty.")
-        raw_path = Path(raw_sname)
-        if (
-            raw_sname in (".", "..")
-            or "/" in raw_sname
-            or "\\" in raw_sname
-            or ".." in raw_sname
-            or ":" in raw_sname
-            or raw_path.is_absolute()
-            or bool(raw_path.drive)
-            or bool(raw_path.root)
-            or bool(is_unsafe_path_spelling(raw_sname))
-        ):
-            raise ValueError(f"Invalid skill name '{raw_sname}': path traversal is not allowed.")
-        slug = _safe_id(raw_sname)
-        candidates = [
-            skills_root / raw_sname / "SKILL.md",
-            skills_root / slug / "SKILL.md",
-        ]
-        found: Path | None = None
-        for cand in candidates:
-            if (
-                cand.exists()
-                or is_link_or_junction(cand)
-                or is_link_or_junction(cand.parent)
-            ):
-                found = _safe_skill_file(cand)
-                if found is not None:
-                    break
-        if found is None and skills_root.is_dir():
-            for child in skills_root.iterdir():
-                if child.name.lower() == raw_sname.lower():
-                    cand = child / "SKILL.md"
-                    if is_link_or_junction(child) or is_link_or_junction(cand) or cand.is_file():
-                        found = _safe_skill_file(cand)
-                        if found is not None:
-                            break
-        if found is None:
-            continue
-        rel_dir = f"skills/{slug}"
-        target = dest / rel_dir / "SKILL.md"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_clean(found.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
-        units.append({"kind": "skill", "name": slug, "path": rel_dir})
-        written_files.append(f"{rel_dir}/SKILL.md")
-
-    # 2. Workflows (SQLite WorkflowStore first, mock platform.workflows fallback)
-    all_workflows: list[dict[str, Any]] = []
-    engine = getattr(platform, "engine", None)
-    if engine is not None:
-        try:
-            from ..workflows.store import WorkflowStore
-
-            for rec in WorkflowStore(engine).list():
-                try:
-                    steps = json.loads(rec.steps_json or "[]")
-                except ValueError:
-                    steps = []
-                all_workflows.append({
-                    "name": rec.name,
-                    "description": rec.description or "",
-                    "steps": steps,
-                })
-        except Exception:  # noqa: BLE001
-            pass
-    wf_store = getattr(platform, "workflows", None)
-    if not all_workflows and wf_store is not None and hasattr(wf_store, "list_workflows"):
-        for item in wf_store.list_workflows():
-            if isinstance(item, dict):
-                all_workflows.append(dict(item))
-            elif hasattr(item, "model_dump"):
-                all_workflows.append(item.model_dump())
-            else:
-                all_workflows.append({"name": str(getattr(item, "name", "") or "")})
-    for wname in workflows:
-        wf_obj: dict[str, Any] | None = None
-        for item in all_workflows:
-            if str(item.get("name") or "").lower() == str(wname).lower():
-                wf_obj = item
-                break
-        if wf_obj is None:
-            continue
-        slug = _safe_id(wname)
-        rel = f"workflows/{slug}.json"
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_clean(json.dumps(wf_obj, indent=2, default=str)), encoding="utf-8")
-        units.append({"kind": "workflow", "name": slug, "path": rel})
-        written_files.append(rel)
-
-    # 3. Extensions (never exporting secret values or local env tokens!)
-    mcp_servers = list(getattr(platform.config, "mcp_servers", None) or [])
-    for ename in extensions:
-        srv = next((s for s in mcp_servers if str(s.get("name") or "").lower() == str(ename).lower()), None)
-        if srv is None:
-            continue
-        slug = _safe_id(ename)
-        safe_srv = {
-            "name": str(srv.get("name") or slug),
-            "transport": str(srv.get("transport") or "stdio"),
-            "command": str(srv.get("command") or ""),
-            "args": [str(a) for a in (srv.get("args") or [])],
-            "url": str(srv.get("url") or ""),
-            "required_env_keys": sorted(set(list((srv.get("env") or {}).keys()) + list((srv.get("env_secrets") or {}).keys()))),
-        }
-        rel = f"extensions/{slug}.json"
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_clean(json.dumps(safe_srv, indent=2)), encoding="utf-8")
-        units.append({"kind": "extension", "name": slug, "path": rel})
-        written_files.append(rel)
-
-    if not units:
-        raise ValueError("No matching skills, workflows, or extensions were found to include in this bundle.")
-
-    clean_name = _clean(name)[:80]
-    clean_desc = _clean(description or f"Exported bundle: {clean_name}")[:400]
-    bundle_hash = hashlib.sha256(
-        b"".join((dest / f).read_bytes() for f in sorted(written_files))
-    ).hexdigest()
-
-    manifest: dict[str, Any] = {
-        "contract": CONTRACT,
-        "id": kit_id,
-        "name": clean_name,
-        "version": "1.0.0",
-        "description": clean_desc,
-        "source": {"kind": "folder", "address": dest.name, "revision": bundle_hash[:12]},
-        "reach": {"pc": "sealed"},
-        "logins": "vault" if any(u["kind"] == "extension" for u in units) else "none",
-        "units": units,
-    }
-    refusals = validate_manifest(manifest)
-    if refusals:
-        raise ValueError(f"Generated bundle manifest failed validation: {refusals[0].code}")
-
-    manifest_path = dest / "plugin.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    written_files.append("plugin.json")
-
-    # Post-export privacy audit: verify zero secrets, client names, or local PC paths remain.
-    leaks = _audit_exported_files(
-        dest,
-        written_files,
-        secret_values=secret_values,
-        client_names=client_names,
+    # C5-A11 (P1): Stage every exported file into an isolated temporary folder
+    # and run the full privacy audit BEFORE atomically replacing into *dest*,
+    # so an aborted export never touches or deletes existing files at *dest*.
+    stage_parent = dest if dest.is_dir() else (dest.parent if dest.parent.is_dir() else None)
+    stage_dir = Path(
+        tempfile.mkdtemp(
+            prefix=".ij-bundle-stage-",
+            dir=str(stage_parent) if stage_parent is not None else None,
+        )
     )
-    if leaks:
-        for rel in written_files:
+    try:
+        # 1. Skills
+        skills_root = home / "skills"
+        skills_root_resolved = skills_root.resolve()
+
+        def _safe_skill_file(cand: Path) -> Path | None:
+            if has_link_or_junction_ancestor(cand, stop_at=skills_root):
+                raise ValueError("Refused symbolic link or junction in skill path.")
             try:
-                (dest / rel).unlink(missing_ok=True)
-            except OSError:
+                cand_res = cand.resolve()
+            except OSError as exc:
+                raise ValueError("Skill path could not be resolved safely.") from exc
+            if not pathcase.within(cand_res, skills_root_resolved):
+                raise ValueError("Skill path escaped the skills folder.")
+            return cand_res if cand_res.is_file() else None
+
+        for sname in skills:
+            raw_sname = str(sname or "").strip()
+            if not raw_sname:
+                raise ValueError("Skill name must not be empty.")
+            raw_path = Path(raw_sname)
+            if (
+                raw_sname in (".", "..")
+                or "/" in raw_sname
+                or "\\" in raw_sname
+                or ".." in raw_sname
+                or ":" in raw_sname
+                or raw_path.is_absolute()
+                or bool(raw_path.drive)
+                or bool(raw_path.root)
+                or bool(is_unsafe_path_spelling(raw_sname))
+            ):
+                raise ValueError(f"Invalid skill name '{raw_sname}': path traversal is not allowed.")
+            slug = _safe_id(raw_sname)
+            candidates = [
+                skills_root / raw_sname / "SKILL.md",
+                skills_root / slug / "SKILL.md",
+            ]
+            found: Path | None = None
+            for cand in candidates:
+                if (
+                    cand.exists()
+                    or is_link_or_junction(cand)
+                    or is_link_or_junction(cand.parent)
+                ):
+                    found = _safe_skill_file(cand)
+                    if found is not None:
+                        break
+            if found is None and skills_root.is_dir():
+                for child in skills_root.iterdir():
+                    if child.name.lower() == raw_sname.lower():
+                        cand = child / "SKILL.md"
+                        if is_link_or_junction(child) or is_link_or_junction(cand) or cand.is_file():
+                            found = _safe_skill_file(cand)
+                            if found is not None:
+                                break
+            if found is None:
+                continue
+            rel_dir = f"skills/{slug}"
+            target = stage_dir / rel_dir / "SKILL.md"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_clean(found.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+            units.append({"kind": "skill", "name": slug, "path": rel_dir})
+            written_files.append(f"{rel_dir}/SKILL.md")
+
+        # 2. Workflows (SQLite WorkflowStore first, mock platform.workflows fallback)
+        all_workflows: list[dict[str, Any]] = []
+        engine = getattr(platform, "engine", None)
+        if engine is not None:
+            try:
+                from ..workflows.store import WorkflowStore
+
+                for rec in WorkflowStore(engine).list():
+                    try:
+                        steps = json.loads(rec.steps_json or "[]")
+                    except ValueError:
+                        steps = []
+                    all_workflows.append({
+                        "name": rec.name,
+                        "description": rec.description or "",
+                        "steps": steps,
+                    })
+            except Exception:  # noqa: BLE001
                 pass
-        raise ValueError(f"Export aborted: privacy audit found unredacted data ({', '.join(leaks[:3])}).")
+        wf_store = getattr(platform, "workflows", None)
+        if not all_workflows and wf_store is not None and hasattr(wf_store, "list_workflows"):
+            for item in wf_store.list_workflows():
+                if isinstance(item, dict):
+                    all_workflows.append(dict(item))
+                elif hasattr(item, "model_dump"):
+                    all_workflows.append(item.model_dump())
+                else:
+                    all_workflows.append({"name": str(getattr(item, "name", "") or "")})
+        for wname in workflows:
+            wf_obj: dict[str, Any] | None = None
+            for item in all_workflows:
+                if str(item.get("name") or "").lower() == str(wname).lower():
+                    wf_obj = item
+                    break
+            if wf_obj is None:
+                continue
+            slug = _safe_id(wname)
+            rel = f"workflows/{slug}.json"
+            target = stage_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_clean(json.dumps(wf_obj, indent=2, default=str)), encoding="utf-8")
+            units.append({"kind": "workflow", "name": slug, "path": rel})
+            written_files.append(rel)
+
+        # 3. Extensions (never exporting secret values or local env tokens!)
+        mcp_servers = list(getattr(platform.config, "mcp_servers", None) or [])
+        for ename in extensions:
+            srv = next((s for s in mcp_servers if str(s.get("name") or "").lower() == str(ename).lower()), None)
+            if srv is None:
+                continue
+            slug = _safe_id(ename)
+            safe_srv = {
+                "name": str(srv.get("name") or slug),
+                "transport": str(srv.get("transport") or "stdio"),
+                "command": str(srv.get("command") or ""),
+                "args": [str(a) for a in (srv.get("args") or [])],
+                "url": str(srv.get("url") or ""),
+                "required_env_keys": sorted(set(list((srv.get("env") or {}).keys()) + list((srv.get("env_secrets") or {}).keys()))),
+            }
+            rel = f"extensions/{slug}.json"
+            target = stage_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_clean(json.dumps(safe_srv, indent=2)), encoding="utf-8")
+            units.append({"kind": "extension", "name": slug, "path": rel})
+            written_files.append(rel)
+
+        if not units:
+            raise ValueError("No matching skills, workflows, or extensions were found to include in this bundle.")
+
+        clean_name = _clean(name)[:80]
+        clean_desc = _clean(description or f"Exported bundle: {clean_name}")[:400]
+        bundle_hash = hashlib.sha256(
+            b"".join((stage_dir / f).read_bytes() for f in sorted(written_files))
+        ).hexdigest()
+
+        manifest: dict[str, Any] = {
+            "contract": CONTRACT,
+            "id": kit_id,
+            "name": clean_name,
+            "version": "1.0.0",
+            "description": clean_desc,
+            "source": {"kind": "folder", "address": dest.name, "revision": bundle_hash[:12]},
+            "reach": {"pc": "sealed"},
+            "logins": "vault" if any(u["kind"] == "extension" for u in units) else "none",
+            "units": units,
+        }
+        refusals = validate_manifest(manifest)
+        if refusals:
+            raise ValueError(f"Generated bundle manifest failed validation: {refusals[0].code}")
+
+        manifest_path = stage_dir / "plugin.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        written_files.append("plugin.json")
+
+        # Post-export privacy audit on the staged directory BEFORE touching dest.
+        leaks = _audit_exported_files(
+            stage_dir,
+            written_files,
+            secret_values=secret_values,
+            client_names=client_names,
+        )
+        if leaks:
+            raise ValueError(f"Export aborted: privacy audit found unredacted data ({', '.join(leaks[:3])}).")
+
+        # Commit staged files to dest via atomic os.replace (verifying no link targets).
+        dest.mkdir(parents=True, exist_ok=True)
+        for rel in sorted(written_files):
+            src_f = stage_dir / rel
+            dst_f = dest / rel
+            if is_link_or_junction(dst_f) or has_link_or_junction_ancestor(dst_f, stop_at=dest):
+                raise ValueError(f"Export destination '{rel}' cannot use a symbolic link or junction.")
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            tmp_dst = dst_f.parent / f".{dst_f.name}.{os.getpid()}.tmp"
+            try:
+                shutil.copy2(src_f, tmp_dst)
+                os.replace(tmp_dst, dst_f)
+            finally:
+                if tmp_dst.exists():
+                    try:
+                        tmp_dst.unlink()
+                    except OSError:
+                        pass
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
     return {
         "id": kit_id,
@@ -397,6 +450,9 @@ def _audit_exported_files(
                 break
         if _SECRET_TOKEN_RX.search(content):
             leaks.append(f"token pattern in {rel}")
+        probe = content.replace("<REDACTED_SECRET>", _REDACT_SENTINEL)
+        if redact_mask(probe) != probe:
+            leaks.append(f"secret pattern in {rel}")
         for _cname, rx in client_rxs:
             if rx.search(content):
                 leaks.append(f"client name in {rel}")

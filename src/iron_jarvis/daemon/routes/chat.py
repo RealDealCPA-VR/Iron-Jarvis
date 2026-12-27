@@ -5692,7 +5692,8 @@ async def chat_stream(
             from ...harness.mode import CODING_TOOLS as _CODING
 
             _trust_state["kept"] = kept_away(
-                [n for n in _CODING if d.platform.registry.get(n) is not None]
+                [n for n in _CODING if d.platform.registry.get(n) is not None],
+                registry=d.platform.registry,
             )
         tool_specs = _harness.specs(d.platform.registry)
         # v1.415.0: what fills the conversation, part by part — the coding
@@ -6031,7 +6032,7 @@ async def chat_stream(
         # the code tools (`CODE_DENY`), refused at the call — so the model is
         # not shown them and the receipt counts them (lock-step: chat_turn).
         if _trust_state["low"]:
-            _kept_now = deny_names(False)
+            _kept_now = deny_names(False, registry=d.platform.registry)
             _trust_state["kept"] = [t for t in [*armed, *ask_armed] if t in _kept_now]
             armed = [t for t in armed if t not in _kept_now]
             auto_armed = [t for t in auto_armed if t not in _kept_now]
@@ -6216,7 +6217,12 @@ async def chat_stream(
     # one prompt sentence — lock-step with chat_turn. In place, because the
     # loop in ``gen()`` closes over this dict and a taint narrows it later.
     if _trust_state["low"]:
-        overrides.update(low_trust_overrides(overrides))
+        overrides.update(
+            low_trust_overrides(
+                overrides,
+                deny_names(False, registry=d.platform.registry),
+            )
+        )
         _prompt.low_trust()
     # v1.420.0 (C3.7): the query-dependent sections LAST. Release 7: for a
     # plain chat reply they no longer join the system prompt at all
@@ -9062,7 +9068,7 @@ async def chat_stream(
                     # reaches every writer after them. A human's refusal
                     # keeps its own words. MIRROR NOTE (lock-step):
                     # chat_turn passes the same kwargs.
-                    _low_kw = _low_trust_invoke_kwargs(_trust_state, tc.name)
+                    _low_kw = _low_trust_invoke_kwargs(_trust_state, tc.name, d.platform.registry)
                     _deny_reason = _p["card_deny"] or _low_kw.get("deny_reason", "")
                     _deny_label = (_p.get("card_deny_label", "") if _p["card_deny"] else "") or (
                         _low_kw.get("deny_label", "") if _low_kw else ""

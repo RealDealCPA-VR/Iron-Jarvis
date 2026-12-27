@@ -46,9 +46,19 @@ _WALL_CHUNK_CHARS = 3500
 _WALL_CHUNK_STEP = 3300
 
 
+def _cmap_non_empty(cmap: Any) -> bool:
+    return bool(
+        getattr(cmap, "confirmed", None)
+        or getattr(cmap, "waiting", None)
+        or getattr(cmap, "names", None)
+        or getattr(cmap, "waiting_names", None)
+    )
+
+
 def _wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
-    """Return ``(active, turn, cmap, err)`` for Client Wall checks when
-    ``turn.outside`` or ``turn.owner`` is active (or ``not turn.ok``).
+    """Return ``(active, turn, cmap, err)`` for Client Wall checks whenever
+    ``not wall.on_owner_screen()`` and either ``not turn.ok`` or a client wall
+    rule can apply (outside, owner, spans, non-empty client map, or folder_key).
     Fails closed when the Client Wall cannot be loaded. BLOCKING."""
     from ..workmap.clients import store as client_store
     from ..workmap.clients import wall
@@ -56,20 +66,27 @@ def _wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
     if wall.on_owner_screen():
         return False, None, None, ""
     turn = wall.current()
-    if not (
+    strict = bool(
         getattr(turn, "outside", False)
         or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
         or not getattr(turn, "ok", True)
-    ):
-        return False, turn, None, ""
-    if not turn.ok:
+    )
+    if not getattr(turn, "ok", True):
         return True, turn, client_store.EMPTY_MAP, ""
+    engine = getattr(ctx, "engine", None)
     try:
-        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        cmap = client_store.load_wall_map(engine)
         if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
             return True, turn, None, "The Client Wall could not be verified, so this file was not read."
     except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, ""
         return True, turn, None, "The Client Wall could not be verified, so this file was not read."
+    if not (strict or _cmap_non_empty(cmap) or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
     return True, turn, cmap, ""
 
 
@@ -946,12 +963,18 @@ def _place_charts(content: Any, target: Path, kind: Any, ctx: ToolContext) -> "t
         ok, why = fs_read_ok(str(p))
         if not ok:
             raise ChartPlaceRefused(f"the chart {raw} may not be read ({why})")
+        w_ok, w_err = _wall_check_path(p, ctx, is_dir=False)
+        if not w_ok:
+            raise ChartPlaceRefused(f"the chart {raw} may not be read ({w_err})")
         try:
             chart = read_chart(p)
         except FileNotFoundError:
             raise ChartPlaceRefused(f"there is no chart {raw}") from None
         except (ChartRefused, OSError) as exc:
             raise ChartPlaceRefused(f"the chart {raw} could not be read: {exc}") from None
+        wt_ok, wt_err = _wall_check_text(p, json.dumps(chart, default=str), ctx)
+        if not wt_ok:
+            raise ChartPlaceRefused(f"the chart {raw} may not be read ({wt_err})")
         title = m.group(1).strip() or title_of(chart)
         entry = {"name": p.name, "title": title, "chart": chart, "token": _CHART_TOKEN.format(n=len(wanted) + 1)}
         if fmt == "docx":
@@ -1488,6 +1511,9 @@ class ConvertDocumentTool(Tool):
             ok, why = fs_read_ok(src)
             if not ok:
                 return why
+            w_ok, w_err = _wall_check_path(src, ctx, is_dir=False)
+            if not w_ok:
+                return w_err
             try:
                 tgt = safe_path(ctx.workspace, args["target"])
             except Exception as exc:
@@ -1505,30 +1531,98 @@ class ConvertDocumentTool(Tool):
             return ToolResult(ok=False, error=resolved)
         source, src_suffix, target, tgt_suffix, existed = resolved
         note = ""
-        # v1.504.0 (4.5): a file already at the target is KEPT (a copy in the
-        # app's trash) before it is written over; if it cannot be, nothing is.
-        replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
-        if refused:
-            return ToolResult(ok=False, error=refused)
-        replaced = replaced_words(kept) if replacing else ""
         try:
             if src_suffix == ".doc" and tgt_suffix == ".docx":
                 # C-10: Word re-saves its own 1997 format FAITHFULLY — going
                 # through extracted text here would turn a letter into flat
                 # paragraphs, which is exactly the loss this pair fixes.
+                import shutil
+                import tempfile
+
                 from .legacy import convert_doc_to_docx
 
-                def _convert_doc() -> "tuple[int, str, str]":
-                    convert_doc_to_docx(source, target)
-                    res_t = target.resolve()
-                    ws_res = Path(ctx.workspace).resolve()
-                    return (
-                        target.stat().st_size,
-                        str(res_t),
-                        str(res_t.relative_to(ws_res)).replace("\\", "/"),
-                    )
+                # C5-A5: When the Client Wall is active, convert .doc into a
+                # temporary .docx and check its full extracted text BEFORE
+                # calling keep_before_overwrite or touching target.
+                wall_active, _wt, _wc, wall_err = await asyncio.to_thread(_wall_context, ctx)
+                if wall_err:
+                    return ToolResult(ok=False, error=wall_err)
 
-                size, _abs, rel_doc = await asyncio.to_thread(_convert_doc)
+                if wall_active:
+                    def _stage_and_check_doc() -> "tuple[Path, bool, str]":
+                        tmp_dir = Path(tempfile.mkdtemp(prefix=".ij-doc-wall-"))
+                        tmp_docx = tmp_dir / f"{target.stem or 'converted'}.docx"
+                        try:
+                            convert_doc_to_docx(source, tmp_docx)
+                            try:
+                                full_text = str(extract_text(tmp_docx) or "")
+                            except Exception:  # noqa: BLE001 — fail closed
+                                shutil.rmtree(tmp_dir, ignore_errors=True)
+                                return (
+                                    tmp_docx,
+                                    False,
+                                    "That document could not be verified against the Client Wall.",
+                                )
+                            wt_ok, wt_err = _wall_check_text(source, full_text, ctx)
+                            if not wt_ok:
+                                shutil.rmtree(tmp_dir, ignore_errors=True)
+                                return tmp_docx, False, wt_err
+                            return tmp_docx, True, ""
+                        except Exception:
+                            shutil.rmtree(tmp_dir, ignore_errors=True)
+                            raise
+
+                    tmp_docx, doc_ok, doc_err = await asyncio.to_thread(_stage_and_check_doc)
+                    if not doc_ok:
+                        return ToolResult(ok=False, error=doc_err)
+                    try:
+                        # v1.504.0 (4.5): a file already at the target is KEPT before overwrite.
+                        replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
+                        if refused:
+                            return ToolResult(ok=False, error=refused)
+                        replaced = replaced_words(kept) if replacing else ""
+
+                        def _commit_staged_doc() -> "tuple[int, str, str]":
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            tmp_local = target.parent / f".{target.name}.{os.getpid()}.tmp"
+                            try:
+                                shutil.copy2(tmp_docx, tmp_local)
+                                os.replace(tmp_local, target)
+                            finally:
+                                if tmp_local.exists():
+                                    try:
+                                        tmp_local.unlink()
+                                    except OSError:
+                                        pass
+                            res_t = target.resolve()
+                            ws_res = Path(ctx.workspace).resolve()
+                            return (
+                                target.stat().st_size,
+                                str(res_t),
+                                str(res_t.relative_to(ws_res)).replace("\\", "/"),
+                            )
+
+                        size, _abs, rel_doc = await asyncio.to_thread(_commit_staged_doc)
+                    finally:
+                        await asyncio.to_thread(shutil.rmtree, tmp_docx.parent, True)
+                else:
+                    # v1.504.0 (4.5): a file already at the target is KEPT before overwrite.
+                    replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
+                    if refused:
+                        return ToolResult(ok=False, error=refused)
+                    replaced = replaced_words(kept) if replacing else ""
+
+                    def _convert_doc() -> "tuple[int, str, str]":
+                        convert_doc_to_docx(source, target)
+                        res_t = target.resolve()
+                        ws_res = Path(ctx.workspace).resolve()
+                        return (
+                            target.stat().st_size,
+                            str(res_t),
+                            str(res_t.relative_to(ws_res)).replace("\\", "/"),
+                        )
+
+                    size, _abs, rel_doc = await asyncio.to_thread(_convert_doc)
                 return ToolResult(
                     ok=True,
                     output=f"converted {source.name} -> {_abs} ({size} bytes)" + replaced,
@@ -1544,12 +1638,32 @@ class ConvertDocumentTool(Tool):
             content = await asyncio.to_thread(  # CPU-bound parse off the loop
                 _load_for_conversion, source, src_suffix, tgt_suffix
             )
+            content_for_wall = (
+                content if isinstance(content, str) else json.dumps(content, default=str)
+            )
+            wt_ok, wt_err = await asyncio.to_thread(
+                _wall_check_text, source, content_for_wall, ctx
+            )
+            if not wt_ok:
+                return ToolResult(ok=False, error=wt_err)
             # A scanned source converts to an EMPTY document unless its text is
             # recovered first — the tabular paths return rows and are untouched.
             if isinstance(content, str):
                 content, note = await _with_ocr(
                     source, content, self._router_resolver, ctx
                 )
+                wt2_ok, wt2_err = await asyncio.to_thread(
+                    _wall_check_text, source, content, ctx
+                )
+                if not wt2_ok:
+                    return ToolResult(ok=False, error=wt2_err)
+
+            # v1.504.0 (4.5): a file already at the target is KEPT (a copy in the
+            # app's trash) before it is written over; if it cannot be, nothing is.
+            replacing, kept, refused = await keep_before_overwrite(ctx, target, self.name)
+            if refused:
+                return ToolResult(ok=False, error=refused)
+            replaced = replaced_words(kept) if replacing else ""
 
             def _write_and_stat() -> "tuple[str, int, str]":
                 o = write_document(target, content)
@@ -1906,6 +2020,9 @@ class RedactPiiTool(Tool):
             ok, why = fs_read_ok(str(source))
             if not ok:
                 return f"read denied: {why}"
+            w_ok, w_err = _wall_check_path(source, ctx, is_dir=False)
+            if not w_ok:
+                return w_err
             if not source.is_file():
                 from ..tools.builtins import unreadable_reason
 
@@ -1952,8 +2069,15 @@ class RedactPiiTool(Tool):
             raw_text = await asyncio.to_thread(
                 extract_text, source, use_ocr_cache=False
             )
+            wt_ok, wt_err = await asyncio.to_thread(_wall_check_text, source, raw_text, ctx)
+            if not wt_ok:
+                return ToolResult(ok=False, error=wt_err)
             scanned = await asyncio.to_thread(_no_text_layer, source, raw_text)
         except Exception:  # noqa: BLE001 — an unreadable file falls through to
+            # C5-A5: fail closed when Client Wall is active and file text could not be read.
+            wf_ok, wf_err = await asyncio.to_thread(_wall_check_full_file, source, ctx)
+            if not wf_ok:
+                return ToolResult(ok=False, error=wf_err)
             scanned = False  # the redactor's own, already-honest error
         if scanned:
             hint = await asyncio.to_thread(self._known_pii_hint, source)
@@ -2072,10 +2196,13 @@ def _sweep_recursive(
     include_images: bool = False,
     max_walk: int = _BATCH_MAX_WALK,
     max_depth: int = _BATCH_MAX_DEPTH,
+    recurse: bool = True,
+    ctx: "ToolContext | None" = None,
 ) -> tuple[list[Path], list[dict[str, str]]]:
     """Recursively list supported documents under *folder*, pruning hidden and
-    system directories, honouring :func:`fs_read_ok`, enforcing root containment
-    and walk/depth limits, and recording every exclusion honestly. BLOCKING."""
+    system directories, honouring :func:`fs_read_ok` and the Client Wall,
+    enforcing root containment and walk/depth limits, and recording every
+    exclusion honestly. BLOCKING."""
     from . import batch as _batch
 
     root = folder.resolve()
@@ -2097,23 +2224,28 @@ def _sweep_recursive(
 
         # Deterministically sort and prune hidden/system/denied/deep subdirs.
         kept_dirs: list[str] = []
-        for d in sorted(dirnames, key=lambda n: (n.casefold(), n)):
-            if _is_batch_ignored_dir(d):
-                continue
-            sub = cur / d
-            if depth >= max_depth:
-                skipped.append(
-                    {
-                        "file": str(sub),
-                        "reason": f"subfolder past max depth ({max_depth}) — not descended",
-                    }
-                )
-                continue
-            ok, reason = fs_read_ok(str(sub))
-            if not ok:
-                skipped.append({"file": str(sub), "reason": f"read denied: {reason}"})
-                continue
-            kept_dirs.append(d)
+        if recurse:
+            for d in sorted(dirnames, key=lambda n: (n.casefold(), n)):
+                if _is_batch_ignored_dir(d):
+                    continue
+                sub = cur / d
+                if depth >= max_depth:
+                    skipped.append(
+                        {
+                            "file": str(sub),
+                            "reason": f"subfolder past max depth ({max_depth}) — not descended",
+                        }
+                    )
+                    continue
+                ok, reason = fs_read_ok(str(sub))
+                if not ok:
+                    skipped.append({"file": str(sub), "reason": f"read denied: {reason}"})
+                    continue
+                if ctx is not None:
+                    w_ok, _w_err = _wall_check_path(sub, ctx, is_dir=True)
+                    if not w_ok:
+                        continue
+                kept_dirs.append(d)
         dirnames[:] = kept_dirs
 
         for fn in sorted(filenames, key=lambda n: (n.casefold(), n)):
@@ -2146,6 +2278,13 @@ def _sweep_recursive(
             if not ok:
                 skipped.append({"file": str(p), "reason": f"read denied: {reason}"})
                 continue
+            if ctx is not None:
+                wp_ok, _wp_err = _wall_check_path(p, ctx, is_dir=False)
+                if not wp_ok:
+                    continue
+                wf_ok, _wf_err = _wall_check_full_file(p, ctx)
+                if not wf_ok:
+                    continue
             files.append(p)
         if capped:
             break
@@ -2192,6 +2331,8 @@ async def _run_batch_recursive(
     max_files: int = 25,
     config: Any = None,
     on_file: Any = None,
+    recurse: bool = True,
+    ctx: "ToolContext | None" = None,
 ) -> dict[str, Any]:
     """Recursive twin of ``documents.batch.run_batch`` for nested client
     folders (e.g. ``2025/K-1s/``, ``2025/Bank Statements/``), reusing the
@@ -2220,7 +2361,7 @@ async def _run_batch_recursive(
     ocr_on, _ocr_pages = ocr_settings(config)
     root = folder.resolve()
     files, skipped = await asyncio.to_thread(
-        _sweep_recursive, folder, max_files, include_images=ocr_on
+        _sweep_recursive, folder, max_files, include_images=ocr_on, recurse=recurse, ctx=ctx
     )
     ext_dir = out_dir / "extractions"
     await asyncio.to_thread(ext_dir.mkdir, parents=True, exist_ok=True)
@@ -2418,12 +2559,22 @@ class BatchDocumentsTool(Tool):
         self._router_resolver = router_resolver
 
     @staticmethod
-    def _folder_problem(folder: Path, args: dict[str, Any], *, state: bool = True) -> str:
+    def _folder_problem(
+        folder: Path,
+        args: dict[str, Any],
+        *,
+        state: bool = True,
+        ctx: "ToolContext | None" = None,
+    ) -> str:
         """Why ``execute`` would refuse this folder or output, or "".
         ``state``: also test that the folder is there. BLOCKING."""
         ok, reason = fs_read_ok(str(folder))
         if not ok:
             return f"read denied: {reason}"
+        if ctx is not None:
+            w_ok, w_err = _wall_check_path(folder, ctx, is_dir=True)
+            if not w_ok:
+                return w_err
         if state and not folder.is_dir():
             return f"not a folder: {folder}"
         output = str(args.get("output") or "both").strip().lower()
@@ -2443,7 +2594,7 @@ class BatchDocumentsTool(Tool):
 
         try:
             folder = _resolve_read_path(str(args.get("folder", "")), ctx)
-            problem = self._folder_problem(folder, args, state=not after_held)
+            problem = self._folder_problem(folder, args, state=not after_held, ctx=ctx)
             if problem:
                 return problem
             safe_path(ctx.workspace, f"batch/{_batch.slug_for(folder)}")
@@ -2459,9 +2610,9 @@ class BatchDocumentsTool(Tool):
                 ok=False,
                 error="batch_documents needs a model router and none is wired",
             )
-        def _gate_batch() -> "tuple[Path, Path, bool] | str":
+        def _gate_batch() -> "tuple[Path, Path, bool, bool] | str":
             fld = _resolve_read_path(str(args.get("folder", "")), ctx)
-            prob = self._folder_problem(fld, args)
+            prob = self._folder_problem(fld, args, ctx=ctx)
             if prob:
                 return prob
             try:
@@ -2469,12 +2620,15 @@ class BatchDocumentsTool(Tool):
             except Exception as exc:
                 return f"{type(exc).__name__}: {exc}"
             rec = True if args.get("recursive") is None else bool(args.get("recursive"))
-            return fld, od, (rec and _has_batch_subfolders(fld))
+            wall_on, _t, _c, wall_err = _wall_context(ctx)
+            if wall_on and wall_err:
+                return wall_err
+            return fld, od, (rec and _has_batch_subfolders(fld)), wall_on
 
         gated_batch = await asyncio.to_thread(_gate_batch)
         if isinstance(gated_batch, str):
             return ToolResult(ok=False, error=gated_batch)
-        folder, out_dir, use_recursive = gated_batch
+        folder, out_dir, use_recursive, wall_on = gated_batch
         output = str(args.get("output") or "both").strip().lower()
         # 0/omitted falls to the default — the same `or`-default convention as
         # list_folder's `limit` (a 0-document batch is never what was meant).
@@ -2508,7 +2662,7 @@ class BatchDocumentsTool(Tool):
                 pass
 
         try:
-            if use_recursive:
+            if use_recursive or wall_on:
                 result = await _run_batch_recursive(
                     folder,
                     out_dir,
@@ -2518,6 +2672,8 @@ class BatchDocumentsTool(Tool):
                     max_files=max_files,
                     on_file=_on_file,
                     config=ctx.config,
+                    recurse=use_recursive,
+                    ctx=ctx,
                 )
             else:
                 result = await _batch.run_batch(

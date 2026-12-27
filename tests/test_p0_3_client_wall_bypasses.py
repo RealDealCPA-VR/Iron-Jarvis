@@ -325,10 +325,20 @@ def test_memory_fabric_knowledge_enforces_client_wall(wall_env, monkeypatch):
         span_hits = fabric.recall("preferences style", k=10, project_id=pid_shared, sources=["knowledge"])
         assert {h.title for h in span_hits} == {"General Style"}
 
-    # Un-walled non-client turn (NO_CLIENT) preserves existing project knowledge behavior.
+    # Non-client turn without naming a client (C5-A6): withholds client-named items, keeps plain.
     with wall.turn_scope(wall_env["turn_plain"]):
         plain_hits = fabric.recall("preferences style", k=10, project_id=pid_shared, sources=["knowledge"])
-        assert len(plain_hits) == 3
+        assert {h.title for h in plain_hits} == {"General Style"}
+
+    # Non-client turn naming Smith: sees Smith + plain, never Hartleys.
+    with wall.turn_scope(wall_env["turn_plain_named_smith"]):
+        smith_named_hits = fabric.recall("preferences style", k=10, project_id=pid_shared, sources=["knowledge"])
+        assert {h.title for h in smith_named_hits} == {"Smith Preferences", "General Style"}
+
+    # Owner screen sees all 3 items.
+    with wall.turn_scope(wall_env["turn_plain"]), wall.owner_screen():
+        owner_hits = fabric.recall("preferences style", k=10, project_id=pid_shared, sources=["knowledge"])
+        assert len(owner_hits) == 3
 
     # Fail closed on TurnWall(ok=False) or unreadable client store under a client turn.
     with wall.turn_scope(TurnWall(ok=False)):

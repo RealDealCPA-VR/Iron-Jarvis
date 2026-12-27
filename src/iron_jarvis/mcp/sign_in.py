@@ -363,15 +363,26 @@ def _buildable(url: str) -> bool:
     return True
 
 
-def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+def _is_blocked_ip(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_loopback: bool = False,
+) -> bool:
     """Mirror ``webhooks.validate._is_blocked_ip`` (pure stdlib ``ipaddress``
     so ``mcp`` adds no cross-package dependency on ``webhooks``): True for any
     non-global, private, loopback, link-local, reserved, multicast, unspecified,
-    or IPv4-mapped internal address."""
+    or IPv4-mapped internal address.
+
+    C5-A7 (P0): When *allow_loopback* is True (local loopback MCP server),
+    exempt ONLY genuine loopback addresses (``ip.is_loopback``) while keeping
+    link-local/IMDS, RFC1918 private, CGNAT, multicast, reserved, and
+    unspecified addresses blocked."""
     if isinstance(ip, ipaddress.IPv6Address):
         mapped = ip.ipv4_mapped
-        if mapped is not None and _is_blocked_ip(mapped):
-            return True
+        if mapped is not None:
+            return _is_blocked_ip(mapped, allow_loopback=allow_loopback)
+    if allow_loopback and ip.is_loopback:
+        return False
     return (
         not ip.is_global
         or ip.is_private
@@ -387,9 +398,10 @@ def _check_url(url: str, *, allow_http: bool) -> str:
     """*url* when it is one Iron Jarvis may fetch for a sign-in: ``https``, or
     ``http`` to this PC's own loopback when *allow_http* (an extension that is
     itself on this PC), with no name or password in it, one a request can be
-    built to (:func:`_buildable`), and — when ``not allow_http`` — never a
-    non-global/private/loopback/link-local/reserved IP literal or localhost
-    host (C4-A8 SSRF defense); else :class:`SignInError`."""
+    built to (:func:`_buildable`), and never a link-local/IMDS, private
+    RFC1918, CGNAT, multicast, reserved, or unspecified IP literal (even when
+    ``allow_http=True``, C5-A7); loopback hosts/IPs are exempt ONLY when
+    ``allow_http=True``; else :class:`SignInError`."""
     try:
         p = urlparse(str(url))
         host = p.hostname or ""
@@ -403,32 +415,35 @@ def _check_url(url: str, *, allow_http: bool) -> str:
         raise SignInError(NOT_SAFE.format(host=host))
     if not _buildable(url):
         raise SignInError(UNREADABLE_ADDRESS)
+    low_host = host.strip("[]").lower().rstrip(".")
     if not allow_http:
-        low_host = host.strip("[]").lower().rstrip(".")
         if _is_loopback_host(low_host) or low_host.endswith(".localhost"):
             raise SignInError(NOT_SAFE.format(host=host))
-        try:
-            ip = ipaddress.ip_address(low_host)
-        except ValueError:
-            ip = None
-        if ip is not None and _is_blocked_ip(ip):
-            raise SignInError(NOT_SAFE.format(host=host))
+    try:
+        ip = ipaddress.ip_address(low_host)
+    except ValueError:
+        ip = None
+    if ip is not None and _is_blocked_ip(ip, allow_loopback=allow_http):
+        raise SignInError(NOT_SAFE.format(host=host))
     return str(url)
 
 
 def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
-    """Validate resolved DNS IPs for *url* before connecting when
-    ``not allow_http`` so OAuth metadata on a remote MCP server cannot steer
-    server-side fetches to loopback, LAN, CGNAT, or cloud metadata IPs
-    (C4-A8 SSRF defense)."""
-    if allow_http:
-        return
+    """Validate resolved DNS IPs for *url* before connecting so OAuth metadata
+    on either a remote OR loopback MCP server cannot steer server-side fetches
+    to LAN, CGNAT, multicast, reserved, unspecified, or cloud metadata IPs
+    (C4-A8 + C5-A7 SSRF defense). When ``allow_http=True``, ONLY loopback
+    hosts resolving to loopback IPs are exempt."""
     import socket
 
     p = urlparse(str(url))
     host = (p.hostname or "").strip("[]")
     if not host:
         raise SignInError(NOT_SAFE.format(host="an unreadable address"))
+    low_host = host.lower().rstrip(".")
+    allow_lb = bool(
+        allow_http and (_is_loopback_host(low_host) or low_host.endswith(".localhost"))
+    )
     port = p.port or (443 if p.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
@@ -442,7 +457,7 @@ def _check_resolved_ips(url: str, *, allow_http: bool) -> None:
             ip = ipaddress.ip_address(raw_ip)
         except ValueError:
             raise SignInError(NOT_SAFE.format(host=host)) from None
-        if _is_blocked_ip(ip):
+        if _is_blocked_ip(ip, allow_loopback=allow_lb):
             raise SignInError(NOT_SAFE.format(host=host))
 
 

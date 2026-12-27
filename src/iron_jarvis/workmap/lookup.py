@@ -368,9 +368,14 @@ class Reader:
         if wm is None:
             return None
         wm.refresh(budget=TURN_REBUILD)
+        # C5-A14 (P1): Honour ``turn.outside`` (e.g. external API tokens ext:*)
+        # alongside explicit ``outside=True`` so kept-recap open counts,
+        # internal dashboard decision hrefs, and Local-only/kept-home rows are
+        # always withheld from outside apps.
+        is_outside = bool(outside or getattr(turn, "outside", False))
         # Another app's model and the phone's messaging service are never on
         # this network: Local only and kept-home work is always withheld.
-        if outside or phone:
+        if is_outside or phone:
             withhold = True
         elif withhold is None:
             withhold = withhold_local_only()
@@ -380,8 +385,11 @@ class Reader:
             turn, cmap = wall.turn_and_map(engine, folder, query)
         elif cmap is None:
             turn, cmap = _load_map(engine, turn)
+        is_outside = bool(is_outside or getattr(turn, "outside", False))
+        if is_outside:
+            withhold = True
         return cls(wm=wm, engine=engine, turn=turn, cmap=cmap, withhold=bool(withhold),
-                   outside=outside, phone=phone)
+                   outside=is_outside, phone=phone)
 
     # -- the three questions ------------------------------------------------
     def allowed(self, r: dict[str, Any]) -> bool:

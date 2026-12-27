@@ -149,24 +149,108 @@ class StackPlanTool(Tool):
         if not raw:
             return ToolResult(ok=False, error="Say which PDF to sort.")
 
-        def _gate() -> "tuple[Path, tuple[bool, str], bool, bool]":
-            p = _resolve_read_path(raw, ctx)
-            return p, fs_read_ok(p), p.is_file(), p.is_dir()
-
-        path, (allowed, reason), exists, is_dir = await asyncio.to_thread(_gate)
-        if not allowed:
-            return ToolResult(ok=False, error=reason)
         from .files_move import rule_of_run
 
         # Idea 31-c: a RULE's run (a watched folder sorting what arrives) has
         # nobody to show a card to; read from the run's own row, with the
         # files whose arrival started it (never from the model's words).
         own_rule = await asyncio.to_thread(rule_of_run, ctx)
+
+        def _wall_mode() -> "tuple[bool, bool, bool]":
+            """Return ``(owner_screen, strict_turn, scoped_in_ws)`` for Client
+            Wall enforcement on ``StackPlanTool``.
+
+            * ``strict_turn`` (``turn.owner is not None`` | ``turn.outside`` |
+              ``not turn.ok``): always enforce path + text checks everywhere.
+            * Non-strict turn: always enforce path + text checks on targets
+              outside ``ctx.workspace``; inside ``ctx.workspace``, enforce path
+              checks on owned client subfolders when ``own_rule is None`` and
+              ``turn.spans`` or ``turn.folder_key`` is set, while letting
+              unowned Intake files (and bare ``NO_CLIENT`` / ``own_rule``
+              sorting) reach ``sort_memory.Clients``.
+            """
+            from ..workmap.clients import wall as _wm_wall
+
+            if _wm_wall.on_owner_screen():
+                return True, False, False
+            turn = _wm_wall.current()
+            strict = bool(
+                getattr(turn, "owner", None) is not None
+                or getattr(turn, "outside", False)
+                or not getattr(turn, "ok", True)
+            )
+            scoped_in_ws = bool(
+                own_rule is None
+                and (
+                    getattr(turn, "spans", False)
+                    or bool(getattr(turn, "folder_key", ""))
+                )
+            )
+            return False, strict, scoped_in_ws
+
+        def _is_in_workspace(candidate: Path) -> bool:
+            from ..core import pathcase
+
+            try:
+                ws_res = Path(ctx.workspace).resolve()
+                cand_res = candidate.resolve()
+                return pathcase.same(cand_res, ws_res) or pathcase.within(cand_res, ws_res)
+            except OSError:
+                return False
+
+        def _gate() -> "tuple[Path, tuple[bool, str], bool, bool]":
+            from .tools import _wall_check_path
+
+            p = _resolve_read_path(raw, ctx)
+            ok, why = fs_read_ok(p)
+            if not ok:
+                return p, (False, why), False, False
+            owner_screen, strict, scoped_in_ws = _wall_mode()
+            is_d = p.is_dir()
+            is_f = p.is_file()
+            in_ws = _is_in_workspace(p)
+            check_path = (not owner_screen) and (strict or not in_ws or scoped_in_ws)
+            if check_path:
+                # C5-A5: check Client Wall BEFORE inspecting existence so client
+                # files/folders never leak via existence oracles.
+                w_ok, w_err = _wall_check_path(p, ctx, is_dir=is_d)
+                if not w_ok:
+                    return p, (False, w_err), False, False
+                # Missing-folder existence-oracle guard only for non-existent
+                # paths (never run is_dir=True on an existing file, which would
+                # break Client Wall Rule 1 under not turn.ok).
+                if not is_d and not is_f:
+                    wd_ok, wd_err = _wall_check_path(p, ctx, is_dir=True)
+                    if not wd_ok:
+                        return p, (False, wd_err), False, False
+            return p, (True, ""), is_f, is_d
+
+        path, (allowed, reason), exists, is_dir = await asyncio.to_thread(_gate)
+        if not allowed:
+            return ToolResult(ok=False, error=reason)
         raw_files = args.get("files")
         only: "list[str] | None" = None
         if isinstance(raw_files, list) and raw_files:
             only = [str(_resolve_read_path(str(x), ctx)) for x in raw_files[:500]
                     if isinstance(x, str) and x.strip()]
+            from .tools import _wall_check_path
+
+            def _gate_only() -> str:
+                owner_screen, strict, scoped_in_ws = _wall_mode()
+                for item in only or ():
+                    ip = Path(item)
+                    ok_i, why_i = fs_read_ok(ip)
+                    if not ok_i:
+                        return why_i
+                    if (not owner_screen) and (strict or not _is_in_workspace(ip) or scoped_in_ws):
+                        w_ok_i, w_err_i = _wall_check_path(ip, ctx, is_dir=False)
+                        if not w_ok_i:
+                            return w_err_i
+                return ""
+
+            only_err = await asyncio.to_thread(_gate_only)
+            if only_err:
+                return ToolResult(ok=False, error=only_err)
         if own_rule is not None:
             # A rule's run plans ONLY the files whose arrival started it: a
             # folder with none named plans those; a file that did not arrive
@@ -200,6 +284,20 @@ class StackPlanTool(Tool):
             pages = await asyncio.to_thread(
                 lambda: S.read_pages(path, ctx.config, home=getattr(ctx.config, "home", None), digest=sha)
             )
+            from .tools import _wall_check_text
+
+            def _check_pdf_pages_wall() -> "tuple[bool, str]":
+                owner_screen, strict, _scoped_in_ws = _wall_mode()
+                if owner_screen:
+                    return True, ""
+                if not strict and _is_in_workspace(path):
+                    return True, ""
+                page_text_str = "\n".join(str(getattr(pg, "text", "") or "") for pg in pages)
+                return _wall_check_text(path, page_text_str, ctx)
+
+            wt_ok, wt_err = await asyncio.to_thread(_check_pdf_pages_wall)
+            if not wt_ok:
+                return ToolResult(ok=False, error=wt_err)
             readable = [pg for pg in pages if pg.how in (S.HOW_TEXT, S.HOW_THIS_PC, S.HOW_VISION)]
             if readable:
                 docs = await S.plan_pages_async(pages, source_name=path.name, router=router, config=ctx.config)
@@ -319,6 +417,43 @@ class StackPlanTool(Tool):
             prep = await asyncio.to_thread(
                 lambda: F.prepare(root, ctx.config, home=getattr(ctx.config, "home", None), only=rels)
             )
+            from ..workmap.clients import wall as _wm_wall
+            from .tools import _wall_check_path, _wall_check_text
+
+            def _wall_check_prep() -> str:
+                if _wm_wall.on_owner_screen():
+                    return ""
+                turn = _wm_wall.current()
+                strict = bool(
+                    getattr(turn, "owner", None) is not None
+                    or getattr(turn, "outside", False)
+                    or not getattr(turn, "ok", True)
+                )
+                scoped_path = bool(
+                    own_rule is None
+                    and (
+                        getattr(turn, "spans", False)
+                        or bool(getattr(turn, "folder_key", ""))
+                    )
+                )
+                if not strict and not scoped_path:
+                    return ""
+                for entry in getattr(prep, "entries", ()) or ():
+                    ep = Path(getattr(entry, "path", root / str(getattr(entry, "rel", ""))))
+                    wp_ok, wp_err = _wall_check_path(ep, ctx, is_dir=False)
+                    if not wp_ok:
+                        return wp_err
+                    if strict:
+                        head = getattr(entry, "head", None)
+                        htext = str(getattr(head, "text", "") or "")
+                        wt_ok, wt_err = _wall_check_text(ep, htext, ctx)
+                        if not wt_ok:
+                            return wt_err
+                return ""
+
+            prep_wall_err = await asyncio.to_thread(_wall_check_prep)
+            if prep_wall_err:
+                return ToolResult(ok=False, error=prep_wall_err)
             if not prep.entries:
                 left = "; ".join(f"{s['rel']}: {s['reason']}" for s in prep.skipped[:5])
                 # Files named (a rule's arrivals): gone, or left alone.

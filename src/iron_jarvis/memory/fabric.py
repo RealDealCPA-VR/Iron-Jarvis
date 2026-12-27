@@ -1033,6 +1033,7 @@ class MemoryFabric:
         if not hits:
             return hits
         try:
+            from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
             if wall.on_owner_screen():
@@ -1045,16 +1046,30 @@ class MemoryFabric:
                 return [h for h in hits if gate.text(h.title, h.snippet)]
             if not turn.ok:
                 return []
-            if turn.owner is None and not turn.spans:
-                return hits
+            strict = bool(
+                getattr(turn, "owner", None) is not None
+                or getattr(turn, "spans", False)
+            )
             if self.engine is None:
+                if not strict:
+                    try:
+                        cmap = client_store.load_wall_map(None)
+                    except Exception:  # noqa: BLE001 — bare unit test without DB
+                        return hits
+                else:
+                    cmap = client_store.load_wall_map(None)
+            else:
+                cmap = client_store.load_wall_map(self.engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                return []
+            has_clients = bool(
+                cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+            )
+            if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
                 return hits
-            from ..workmap.clients import store as client_store
-
-            cmap = client_store.load_wall_map(self.engine)
             pid = project_id or str((hits[0].extra or {}).get("project_id") or "")
             project_root = ""
-            if pid:
+            if pid and self.engine is not None:
                 from ..core.models import Project
 
                 with session_scope(self.engine) as db:
@@ -1062,17 +1077,25 @@ class MemoryFabric:
                     project_root = str(getattr(proj, "root", "") or "").strip()
             if project_root and not wall.may_tell(turn, cmap, folder=project_root):
                 return []
-            return [
-                h
-                for h in hits
-                if wall.may_tell(
-                    turn,
-                    cmap,
-                    folder="",
-                    title=h.title or "",
-                    snippet=h.snippet or "",
-                )
-            ]
+
+            def _hit_ok(h: FabricHit) -> bool:
+                full = str(h.snippet or "")
+                title = str(h.title or "")
+                if not wall.may_tell(
+                    turn, cmap, folder=project_root, title=title, snippet=full[:3500]
+                ):
+                    return False
+                if len(full) > 3500:
+                    pos = 3300
+                    while pos < len(full):
+                        if not wall.may_tell(
+                            turn, cmap, folder=project_root, title="", snippet=full[pos : pos + 3500]
+                        ):
+                            return False
+                        pos += 3300
+                return True
+
+            return [h for h in hits if _hit_ok(h)]
         except Exception:  # noqa: BLE001 — unsure: no project knowledge
             log.debug("memory fabric: project knowledge could not be judged for the client wall", exc_info=True)
             return []
@@ -1170,15 +1193,82 @@ class MemoryFabric:
             return None
 
     def _walled_lessons(self, lessons: list) -> list:
-        """THE CLIENT WALL over lessons (v1.501.0, north-star 1.1): the
-        lessons in ``lessons`` the turn in flight may be told. A lesson whose
-        evidence links a source (:func:`_lesson_sources`: a run, a chat) is
-        told only when EVERY source passes ``_walled``; when the wall cannot
-        be read, no sourced lesson is. A lesson with no source is told as
-        before. Never raises."""
+        """THE CLIENT WALL over lessons (v1.501.0 + C5-A6): the lessons in
+        ``lessons`` the turn in flight may be told.
+
+        * A lesson whose evidence links a source (:func:`_lesson_sources`: a
+          run, a chat) is told only when EVERY source passes ``_walled`` AND
+          its full text passes ``may_tell``.
+        * An unsourced lesson (C5-A6) is checked through ``may_tell`` against
+          its full text (chunked) whenever ``not wall.on_owner_screen()`` and
+          either ``not turn.ok``, ``turn.outside``, ``turn.owner``, ``turn.spans``,
+          or the client map is non-empty — non-client lessons still pass Rule 2
+          unchanged, while unsourced lessons naming another client are withheld
+          and fail closed when ``not turn.ok`` or the client record is unreadable.
+        Never raises."""
+        if not lessons:
+            return lessons
+        try:
+            from ..workmap.clients import store as client_store
+            from ..workmap.clients import wall
+
+            if wall.on_owner_screen():
+                return lessons
+            turn = wall.current()
+        except Exception:  # noqa: BLE001 — fail closed
+            return []
+
+        strict = bool(
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+            or not getattr(turn, "ok", True)
+        )
+        cmap: Any = None
+        cmap_unreadable = False
+        if not getattr(turn, "ok", True):
+            cmap_unreadable = True
+        else:
+            try:
+                loaded = client_store.load_wall_map(self.engine)
+                if isinstance(loaded, client_store.ClientMap):
+                    cmap = loaded
+                else:
+                    cmap_unreadable = True
+            except Exception:  # noqa: BLE001 — unreadable
+                if self.engine is not None or strict:
+                    cmap_unreadable = True
+
+        has_clients = bool(
+            cmap is not None
+            and (cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names)
+        )
+        check_unsourced = strict or has_clients or cmap_unreadable
+
+        def _text_allowed(text: str) -> bool:
+            if not check_unsourced:
+                return True
+            if not getattr(turn, "ok", True) or cmap_unreadable or cmap is None:
+                return False
+            full = str(text or "")
+            if not wall.may_tell(turn, cmap, folder="", title="", snippet=full[:3500]):
+                return False
+            if len(full) > 3500:
+                pos = 3300
+                while pos < len(full):
+                    if not wall.may_tell(
+                        turn, cmap, folder="", title="", snippet=full[pos : pos + 3500]
+                    ):
+                        return False
+                    pos += 3300
+            return True
+
         sources = [_lesson_sources(les) for les in lessons]
         if not any(sources):
-            return lessons
+            if not check_unsourced:
+                return lessons
+            return [les for les in lessons if _text_allowed(str(getattr(les, "text", "") or ""))]
+
         passages = [
             (kind, ref, "", str(getattr(les, "text", "") or ""))
             for les, refs in zip(lessons, sources) for kind, ref in refs
@@ -1187,12 +1277,14 @@ class MemoryFabric:
         out: list = []
         at = 0
         for les, refs in zip(lessons, sources):
+            les_text = str(getattr(les, "text", "") or "")
             if not refs:
-                out.append(les)
+                if _text_allowed(les_text):
+                    out.append(les)
                 continue
             mine = verdicts[at : at + len(refs)] if verdicts is not None else []
             at += len(refs)
-            if verdicts is not None and all(mine):
+            if verdicts is not None and all(mine) and _text_allowed(les_text):
                 out.append(les)
         return out
 

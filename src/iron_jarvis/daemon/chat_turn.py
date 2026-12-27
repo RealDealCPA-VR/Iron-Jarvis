@@ -81,6 +81,7 @@ from ..core.trust import (
     TRUST_FULL,
     TRUST_LOW,
     deny_names,
+    is_custom_host_tool,
     kept_away,
     low_trust_note,
     low_trust_overrides,
@@ -3552,17 +3553,32 @@ async def _fence_tool_output(
 # --------------------------------------------------------------------------- #
 
 
-def _low_trust_invoke_kwargs(state: dict[str, Any], name: str) -> dict[str, Any]:
+def _low_trust_invoke_kwargs(
+    state: dict[str, Any], name: str, registry: Any = None
+) -> dict[str, Any]:
     """``{"deny_reason", "deny_label"}`` for a kept-away call under low trust
     (from the door or after a taint), else ``{}`` — so the common path's
     invoke stays byte-identical and older doubles take no new keyword."""
     if not (state.get("low") or state.get("tainted")):
         return {}
-    # v1.502.0 (D4): a TAINTED turn loses the web tools too.
-    if name not in deny_names(bool(state.get("tainted"))):
+    tainted = bool(state.get("tainted"))
+    # v1.502.0 (D4) + C5-A1: a TAINTED turn loses the web tools too, and EVERY
+    # low-trust turn blocks custom host-executing tools (custom:* / custom_script:*).
+    names = deny_names(tainted, registry=registry)
+    tool = None
+    perm = name
+    if registry is not None:
+        try:
+            tool = registry.get(name)
+            if tool is not None:
+                perm = tool.perm_key()
+        except Exception:  # noqa: BLE001
+            tool = None
+    custom = is_custom_host_tool(name, tool, registry)
+    if name not in names and perm not in names and not custom:
         return {}
     return {
-        "deny_reason": low_trust_refusal(name, bool(state.get("tainted"))),
+        "deny_reason": low_trust_refusal(name, tainted, is_custom=custom),
         "deny_label": "low trust",
     }
 
@@ -3673,7 +3689,11 @@ def _can_always(platform: Any, scopes: list[tuple[str, str]], state: dict[str, A
     but the rule is stated where the payload is built)."""
     if _grant_store(platform) is None or _pick_scope(scopes) is None:
         return False
-    if (state.get("low") or state.get("tainted")) and name in deny_names(bool(state.get("tainted"))):
+    reg = getattr(platform, "registry", None)
+    if (state.get("low") or state.get("tainted")) and (
+        name in deny_names(bool(state.get("tainted")), registry=reg)
+        or is_custom_host_tool(name, registry=reg)
+    ):
         return False
     if _held(platform, name):
         return False  # a standing grant could not lift it anyway (review fix)
@@ -3795,8 +3815,10 @@ async def _taint_chat_turn(
         return
     state["tainted"] = True
     state["reason"] = taint_reason(tool, str(inj.get("category") or ""))
-    # v1.502.0 (D4): the web tools join the kept-away names from here on.
-    overrides.update(low_trust_overrides(overrides, deny_names(True)))
+    # v1.502.0 (D4) + C5-A1: the web tools and custom host tools join the
+    # kept-away names (and their permission keys) from here on.
+    reg = getattr(getattr(d, "platform", None), "registry", None)
+    overrides.update(low_trust_overrides(overrides, deny_names(True, registry=reg)))
     # v1.398.0 review (night shift N1): a NIGHT task's record keeps it at
     # once — every later turn of that task (a carry-on after a restart,
     # Resume when ready) starts at low trust from it (``routes/build.
@@ -9664,11 +9686,11 @@ def apply_team_unlock(harness_turn: Any, platform: Any, *, armed: list, ask_arme
     if team is None or not team.take_unlock():
         return False
     gained_armed, gained_ask = harness_turn.unlock_lead()
-    _kept = deny_names(bool(trust_state.get("tainted")))
+    registry = getattr(platform, "registry", None)
+    _kept = deny_names(bool(trust_state.get("tainted")), registry=registry)
     if trust_state.get("low") or trust_state.get("tainted"):
         gained_armed = [n for n in gained_armed if n not in _kept]
         gained_ask = [n for n in gained_ask if n not in _kept]
-    registry = getattr(platform, "registry", None)
     for name in gained_armed:
         if name not in armed:
             armed.append(name)
@@ -15093,7 +15115,8 @@ async def run_chat_turn(
             from ..harness.mode import CODING_TOOLS as _CODING
 
             _trust_state["kept"] = kept_away(
-                [n for n in _CODING if d.platform.registry.get(n) is not None]
+                [n for n in _CODING if d.platform.registry.get(n) is not None],
+                registry=d.platform.registry,
             )
         tool_specs = _harness.specs(d.platform.registry)
         # v1.415.0: what fills the conversation, part by part (additive).
@@ -15173,7 +15196,7 @@ async def run_chat_turn(
             kept=_stable.kept_app_tools(),  # release 7 (lock-step)
         )
         if _trust_state["low"]:
-            _kept_now = deny_names(False)
+            _kept_now = deny_names(False, registry=d.platform.registry)
             _trust_state["kept"] = [t for t in armed if t in _kept_now]
             armed = [t for t in armed if t not in _kept_now]
             auto_armed = [t for t in auto_armed if t not in _kept_now]
@@ -15366,7 +15389,12 @@ async def run_chat_turn(
     # taint path below can narrow the same dict mid-turn without rebinding.
     # MIRROR NOTE (lock-step): routes/chat.py — edit both or neither.
     if _trust_state["low"]:
-        overrides.update(low_trust_overrides(overrides))
+        overrides.update(
+            low_trust_overrides(
+                overrides,
+                deny_names(False, registry=d.platform.registry),
+            )
+        )
         _prompt.low_trust()
     # v1.420.0 (C3.7): the query-dependent sections go LAST — after the tool
     # list and everything else that stays the same from one message to the
@@ -16413,7 +16441,7 @@ async def run_chat_turn(
                     # + the reply footnote). The low-trust refusal, when
                     # both apply, names the deeper cause and wins. POST lane
                     # only — the stream lane cards the same verdict.
-                    _low_kw = _low_trust_invoke_kwargs(_trust_state, tc.name)
+                    _low_kw = _low_trust_invoke_kwargs(_trust_state, tc.name, d.platform.registry)
                     _deny_kw = _low_kw or spend_not_asked_invoke_kwargs(_spend.get(id(tc)))
                     if not _deny_kw and i in _held_refuse:
                         # PG1: a held-back app tool would card, and this
@@ -16431,6 +16459,17 @@ async def run_chat_turn(
                         # Second review L7: "Ask before every action" would
                         # card this call, and this lane cannot show one.
                         _deny_kw = _strict_refuse[i]
+                    if not _deny_kw and _egress.asks_first(d.platform.registry, tc.name):
+                        # C5-A2 (P0): defense-in-depth Local-only egress check
+                        # in headless POST /chat so no outside-reaching tool
+                        # (e.g. a mid-turn joined ScriptTool) can run without a card.
+                        _deny_kw = {
+                            "deny_reason": (
+                                f"Local only is on and {tc.name} can reach outside this "
+                                "computer, which requires your approval on a card before running"
+                            ),
+                            "deny_label": "Local only",
+                        }
                     # v1.790.0 (F5): deduplicate identical succeeding read-only
                     # calls across later rounds while workspace is unchanged.
                     # MIRROR NOTE (lock-step): routes/chat.py.
