@@ -479,7 +479,7 @@ def test_the_calling_in_line_is_what_the_door_and_the_desktop_do():
 
     assert not _is_exempt("/webhooks/zap") and not _is_exempt("/webhooks/anything")
     main = _read("desktop/main.js")
-    assert 'if (!on || ips.length === 0) return { host: "127.0.0.1", env: {}, lan: [] };' in main
+    assert 'if (!on) return { host: "127.0.0.1", env: {}, lan: [] };' in main
     from iron_jarvis.settings import schema
 
     lan = {s.key: s.label for s in schema.SETTINGS}["lan_access"]
