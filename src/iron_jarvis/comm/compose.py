@@ -381,10 +381,22 @@ def save_draft(channel: Any, msg: EmailMessage) -> dict[str, Any]:
                 pass
 
 
+def _accepts_kwarg(fn: Any, name: str, *, default: bool = False) -> bool:
+    """True if *fn* accepts keyword argument *name* explicitly or via ``**kwargs``."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return default
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
     """Send ``msg`` over the account's SMTP server. A partial refusal is
     reported by address; a total refusal raises inside smtplib → failure."""
-    import inspect
     import ssl
 
     cfg = channel.config
@@ -411,20 +423,12 @@ def send_mail(channel: Any, msg: EmailMessage) -> dict[str, Any]:
         ssl_mode = str(cfg.get("ssl_mode") or "").strip().lower()
         use_ssl = port == 465 or ssl_mode == "ssl"
         connect_kw: dict[str, Any] = {}
-        if use_ssl:
-            try:
-                if "use_ssl" in inspect.signature(_smtp_connect).parameters:
-                    connect_kw["use_ssl"] = True
-            except (TypeError, ValueError):
-                pass
+        if use_ssl and _accepts_kwarg(_smtp_connect, "use_ssl", default=False):
+            connect_kw["use_ssl"] = True
         with _smtp_connect(host, port, **connect_kw) as smtp:
             if not use_ssl and cfg.get("use_tls", True):
                 tls_context = ssl.create_default_context()
-                try:
-                    takes_ctx = "context" in inspect.signature(smtp.starttls).parameters
-                except (TypeError, ValueError):
-                    takes_ctx = False
-                if takes_ctx:
+                if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
                 else:
                     smtp.starttls()

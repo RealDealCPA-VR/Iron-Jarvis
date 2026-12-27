@@ -373,6 +373,123 @@ def test_c3_b3_posix_simulation_blocks_dir_fd_and_int_fd_directory_ops():
         hook("open", ("/tmp/ws", None, 0x10000))
 
 
+def test_c3_b3_posix_c_path_blocks_dir_and_symlink_dir_with_no_outside_oracle():
+    """Verify use_c_path=True POSIX _hook("open", ...) resolves symlinks via
+    _p_check_path BEFORE checking S_IFDIR so:
+      1) direct directory /rt/lib is blocked as directory FD;
+      2) symlink-to-directory /rt/lib64 -> /rt/lib is ALSO blocked as directory FD;
+      3) outside /etc and /etc/passwd both fail with "Reads outside INPUT_DIR"
+         (never exposing a host directory-existence oracle);
+      4) regular file /rt/lib/os.py remains allowed."""
+    import stat
+
+    src_no_main = SB._BOOTSTRAP_SOURCE.rsplit("\n_main()", 1)[0]
+    ns: dict[str, Any] = {}
+    exec(compile(src_no_main, "<bootstrap_b3_cpath>", "exec"), ns, ns)  # noqa: S102
+
+    fs_modes = {
+        "/tmp/ws": stat.S_IFDIR | 0o755,
+        "/tmp/ws/outputs": stat.S_IFDIR | 0o755,
+        "/rt": stat.S_IFDIR | 0o755,
+        "/rt/lib": stat.S_IFDIR | 0o755,
+        "/rt/lib64": stat.S_IFLNK | 0o777,
+        "/rt/lib/os.py": stat.S_IFREG | 0o644,
+        "/etc": stat.S_IFDIR | 0o755,
+        "/etc/passwd": stat.S_IFREG | 0o644,
+    }
+    links = {"/rt/lib64": "lib"}
+    lstat_calls: list[str] = []
+
+    def _fake_lstat(p: str):
+        lstat_calls.append(p)
+        mode = fs_modes.get(p)
+        if mode is None:
+            raise FileNotFoundError(p)
+        return types.SimpleNamespace(st_mode=mode)
+
+    def _fake_readlink(p: str) -> str:
+        if p in links:
+            return links[p]
+        raise OSError(p)
+
+    # Keep use_c_path=True by leaving _ORIG_OS/_ORIG_REAL_* matched while
+    # overriding _C_LSTAT/_C_READLINK/_C_GETCWD and simulating os.name="posix".
+    fake_os = types.SimpleNamespace(
+        name="posix",
+        sep="/",
+        O_WRONLY=1,
+        O_RDWR=2,
+        O_APPEND=8,
+        O_CREAT=64,
+        O_TRUNC=512,
+        fspath=os.fspath,
+        fsdecode=os.fsdecode,
+        path=types.SimpleNamespace(
+            normcase=lambda p: p,
+            basename=lambda p: p.rpartition("/")[2],
+            dirname=lambda p: p.rpartition("/")[0] or "/",
+            join=lambda *a: "/".join(a),
+            islink=lambda p: p in links,
+        ),
+    )
+    import posixpath
+
+    def _posix_abs(p: str) -> str:
+        s = str(p)
+        return posixpath.normpath(s if s.startswith("/") else "/tmp/ws/" + s)
+
+    ns["os"] = fake_os
+    ns["_ORIG_OS"] = fake_os
+    ns["_REAL_ABSPATH"] = _posix_abs
+    ns["_REAL_REALPATH"] = _posix_abs
+    ns["_ORIG_REAL_ABSPATH"] = _posix_abs
+    ns["_ORIG_REAL_REALPATH"] = _posix_abs
+    ns["_C_LSTAT"] = _fake_lstat
+    ns["_C_READLINK"] = _fake_readlink
+    ns["_C_GETCWD"] = lambda: "/tmp/ws"
+    ns["_C_GETFULLPATHNAME"] = None
+    ns["_C_GETFINALPATHNAME"] = None
+    ns["sys"] = types.SimpleNamespace(
+        version_info=types.SimpleNamespace(major=3, minor=12),
+        prefix="/rt",
+        base_prefix="/rt",
+        exec_prefix="/rt",
+        base_exec_prefix="/rt",
+        executable="/rt/bin/python",
+        path=["/rt/lib"],
+        stdlib_module_names=frozenset({"os", "sys"}),
+        modules={},
+    )
+
+    _check_path, hook, _guard, rt_roots, _dyn = ns["_build_guards"](
+        "/tmp/ws",
+        "/tmp/ws/outputs",
+        "",
+        [],
+        [],
+        clean_sys_path=False,
+    )
+    assert "/rt" in rt_roots
+
+    # 1. Direct directory in rt_roots -> blocked as directory FD.
+    with pytest.raises(PermissionError, match="Opening directory file descriptors is disabled"):
+        hook("open", ("/rt/lib", None, 0))
+
+    # 2. Symlink to directory in rt_roots (/rt/lib64 -> lib) -> ALSO blocked as directory FD!
+    with pytest.raises(PermissionError, match="Opening directory file descriptors is disabled"):
+        hook("open", ("/rt/lib64", None, 0))
+
+    # 3. Outside directory (/etc) and outside file (/etc/passwd) both fail with the
+    #    EXACT same outside-read error (zero host directory-existence oracle).
+    with pytest.raises(PermissionError, match="Reads outside INPUT_DIR are blocked"):
+        hook("open", ("/etc", None, 0))
+    with pytest.raises(PermissionError, match="Reads outside INPUT_DIR are blocked"):
+        hook("open", ("/etc/passwd", None, 0))
+
+    # 4. Regular file inside rt_roots remains allowed.
+    hook("open", ("/rt/lib/os.py", None, 0))
+
+
 @pytest.mark.asyncio
 async def test_c3_b3_live_sandbox_blocks_os_open_dir_fd_fchdir_and_int_fd_listdir(tmp_path):
     ws = tmp_path / "ws"
@@ -598,6 +715,54 @@ def test_c3_b5_compose_starttls_verified_ssl_mode_and_missing_password(monkeypat
     assert isinstance(ssl_calls[0]["context"], ssl.SSLContext)
     assert ssl_calls[0]["context"].verify_mode == ssl.CERT_REQUIRED
 
+    # 4. **kwargs wrappers and MagicMock still receive context= and use_ssl= (VAR_KEYWORD guard).
+    from unittest.mock import MagicMock
+
+    kw_starttls_seen: list[dict[str, Any]] = []
+
+    class _KwargsSMTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def starttls(self, *args: Any, **kwargs: Any) -> None:
+            kw_starttls_seen.append(dict(kwargs))
+
+        def login(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def send_message(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+    connect_mock = MagicMock(return_value=_KwargsSMTP())
+    monkeypatch.setattr(compose_mod, "_smtp_connect", connect_mock)
+    ch_kw = EmailChannel(
+        {
+            "host": "smtp.firm.example",
+            "port": 587,
+            "username": "sender@firm.example",
+            "password_secret": "mail_pw",
+            "from_addr": "sender@firm.example",
+        },
+        secret_resolver=lambda n: "unit_mail_pw_val" if n == "mail_pw" else None,
+    )
+    assert compose_mod.send_mail(ch_kw, msg)["ok"] is True
+    assert len(kw_starttls_seen) == 1 and isinstance(kw_starttls_seen[0].get("context"), ssl.SSLContext)
+
+    # MagicMock _smtp_connect receives use_ssl=True when ssl_mode="ssl".
+    ssl_connect_mock = MagicMock(return_value=_KwargsSMTP())
+    monkeypatch.setattr(compose_mod, "_smtp_connect", ssl_connect_mock)
+    assert compose_mod.send_mail(ch_ssl, msg)["ok"] is True
+    assert ssl_connect_mock.call_args.kwargs.get("use_ssl") is True
+
+    # EmailChannel._smtp_send also passes context= to **kwargs starttls doubles.
+    kw_starttls_seen.clear()
+    monkeypatch.setattr(smtplib, "SMTP", lambda *a, **kw: _KwargsSMTP())
+    ch_kw._smtp_send(msg)
+    assert len(kw_starttls_seen) == 1 and isinstance(kw_starttls_seen[0].get("context"), ssl.SSLContext)
+
 
 # =========================================================================== #
 # 6. C3-B6 (P1): IMAP timeout=15 + EmailChannel chat_id reply routing
@@ -620,6 +785,14 @@ def test_c3_b6_imap_connect_passes_timeout_and_email_replies_route_to_chat_id(tm
     assert imap_seen[0]["timeout"] == 15
     assert isinstance(imap_seen[0]["ssl_context"], ssl.SSLContext)
     assert imap_seen[0]["ssl_context"].verify_mode == ssl.CERT_REQUIRED
+
+    # **kwargs / MagicMock IMAP4_SSL wrapper ALSO receives timeout=15!
+    from unittest.mock import MagicMock
+
+    imap_mock = MagicMock()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_mock)
+    channels_mod._imap_connect("imap.firm.example", 993)
+    assert imap_mock.call_args.kwargs.get("timeout") == 15
 
     # 2. EmailChannel.send() and send_files() reply to valid chat_id email instead of to_addr.
     sent: list[EmailMessage] = []
@@ -644,21 +817,34 @@ def test_c3_b6_imap_connect_passes_timeout_and_email_replies_route_to_chat_id(tm
     assert r2["ok"] is True
     assert sent[-1]["To"] == "carol@firm.example"
 
-    # Non-email or header-injected chat_id safely falls back to cfg["to_addr"].
-    r3 = ec.send("Numeric id", chat_id="123456")
-    assert r3["ok"] is True
-    assert sent[-1]["To"] == "alice@firm.example"
+    # Non-email, multi-recipient comma/semicolon, malformed @, angle-bracket, or
+    # header-injected chat_id values ALL fall back safely to cfg["to_addr"].
+    for bad_chat_id in (
+        "123456",
+        "bob@firm.example, eve@evil.example",
+        "bob@firm.example;eve@evil.example",
+        "@",
+        "bob@",
+        "@firm.example",
+        "not an email @ all",
+        "a@b@firm.example",
+        "Bob <bob@firm.example>",
+        "bob@firm.example\r\nBcc: eve@bad.example",
+        "bob@firm.example\x00",
+    ):
+        rb = ec.send("Rejected target", chat_id=bad_chat_id)
+        assert rb["ok"] is True
+        assert sent[-1]["To"] == "alice@firm.example", (bad_chat_id, sent[-1]["To"])
 
-    r4 = ec.send("Injected", chat_id="bob@firm.example\r\nBcc: eve@bad.example")
-    assert r4["ok"] is True
-    assert sent[-1]["To"] == "alice@firm.example"
-
-    # send_files() also routes to chat_id when it is an email address.
+    # send_files() also routes to valid chat_id and rejects multi-recipient injection.
     f = tmp_path / "report.txt"
     f.write_text("summary", encoding="utf-8", newline="\n")
     rf = ec.send_files([str(f)], chat_id="bob@firm.example", caption="Your file")
     assert rf[0]["ok"] is True
     assert sent[-1]["To"] == "bob@firm.example"
+    rf_bad = ec.send_files([str(f)], chat_id="bob@firm.example, eve@evil.example", caption="Your file")
+    assert rf_bad[0]["ok"] is True
+    assert sent[-1]["To"] == "alice@firm.example"
 
 
 # =========================================================================== #
@@ -1058,6 +1244,26 @@ async def test_c3_b11_capture_auto_local_only_resolves_agent_run_and_local_auto_
     res_b = await capture_skill_from_turn(platform, thread_id="thr_auto_no_run")
     assert res_b["ok"] is True
     assert local_ad.calls == 2 and cloud_ad.calls == 0
+
+    # Case C: Offline routing_local_ladder rungs while live local ollama is connected
+    # (plus model="auto" normalization) still succeeds on local ollama instead of 409!
+    platform.config.routing_local_ladder = ["fleet-offline:llama3"]
+    with session_scope(platform.engine) as db:
+        db.add(
+            ChatThreadRecord(
+                id="thr_auto_offline_ladder",
+                title="Offline ladder local summary",
+                messages_json=json.dumps([
+                    {"role": "user", "content": "Summarize local invoice counts."},
+                    {"role": "assistant", "content": "Invoice counts written to outputs/invoices.csv."},
+                ]),
+                setup_json=json.dumps({"provider": "auto", "model": "auto", "local_only": True}),
+            )
+        )
+        db.commit()
+    res_c = await capture_skill_from_turn(platform, thread_id="thr_auto_offline_ladder")
+    assert res_c["ok"] is True
+    assert local_ad.calls == 3 and cloud_ad.calls == 0
 
     # _resolve_real_adapter ran off the asyncio event loop thread via asyncio.to_thread!
     assert resolve_tids and all(tid != loop_tid for tid in resolve_tids)

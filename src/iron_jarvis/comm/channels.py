@@ -797,6 +797,19 @@ class ConsoleChannel(Channel):
         return {"ok": True, "detail": "printed"}
 
 
+def _accepts_kwarg(fn: Any, name: str, *, default: bool = False) -> bool:
+    """True if *fn* accepts keyword argument *name* explicitly or via ``**kwargs``."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return default
+    return name in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def _imap_connect(host: str, port: int) -> Any:
     """Open an ``IMAP4_SSL`` connection to ``host:port`` (the inbound seam).
 
@@ -806,24 +819,29 @@ def _imap_connect(host: str, port: int) -> Any:
     so the comm package still imports where they're unavailable.
     """
     import imaplib
-    import inspect
     import ssl
 
     kw: dict[str, Any] = {"ssl_context": ssl.create_default_context()}
-    try:
-        if "timeout" in inspect.signature(imaplib.IMAP4_SSL).parameters:
-            kw["timeout"] = 15
-    except (TypeError, ValueError):
+    if _accepts_kwarg(imaplib.IMAP4_SSL, "timeout", default=True):
         kw["timeout"] = 15
     return imaplib.IMAP4_SSL(host, port, **kw)
 
 
 def _email_chat_target(chat_id: Any) -> str | None:
-    """Extract a valid single email reply address from ``chat_id``, or None."""
+    """Extract a single bare ``local@domain`` email reply address from ``chat_id``,
+    or None. Rejects multi-recipient delimiters, whitespace/control chars,
+    angle-bracket forms, and malformed ``@`` values."""
     if not isinstance(chat_id, str):
         return None
     addr = chat_id.strip()
-    if not addr or "@" not in addr or "\r" in addr or "\n" in addr:
+    if not addr:
+        return None
+    if any(ch.isspace() or ch in (",", ";", "<", ">", "\x00") for ch in addr):
+        return None
+    if addr.count("@") != 1:
+        return None
+    local, domain = addr.split("@", 1)
+    if not local or not domain:
         return None
     return addr
 
@@ -1317,11 +1335,7 @@ class EmailChannel(Channel):
             smtp_kw["context"] = tls_context
         with smtp_cls(cfg.get("host"), port, **smtp_kw) as smtp:
             if not use_ssl and cfg.get("use_tls", True):
-                try:
-                    takes_ctx = "context" in inspect.signature(smtp.starttls).parameters
-                except (TypeError, ValueError):
-                    takes_ctx = False
-                if takes_ctx:
+                if _accepts_kwarg(smtp.starttls, "context", default=False):
                     smtp.starttls(context=tls_context)
                 else:
                     smtp.starttls()

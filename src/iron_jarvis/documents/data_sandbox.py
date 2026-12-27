@@ -1469,9 +1469,9 @@ def _make_path_helpers():
                 raise perm_err(
                     f"Writes outside OUTPUT_DIR are blocked inside run_data_script: {target}"
                 )
-            return
+            return canonical
         if in_runtime:
-            return
+            return canonical
         if not (
             within_fn(canonical, input_root, os_sep)
             or within_fn(canonical, output_root, os_sep)
@@ -1480,6 +1480,7 @@ def _make_path_helpers():
             raise perm_err(
                 f"Reads outside INPUT_DIR are blocked inside run_data_script: {target}"
             )
+        return canonical
 
     return (
         _isolate_fn(_p_normcase),
@@ -1652,18 +1653,7 @@ def _make_audit_hook(
             if os_name != "nt" and mode is None:
                 if o_directory and _isinstance(flags, _int) and _int_bool(_int_and(flags, o_directory)):
                     raise _PermissionError("Opening directory file descriptors is disabled inside run_data_script")
-                if path is not None and use_c_path and c_lstat is not None:
-                    try:
-                        st_open = c_lstat(path)
-                        if (st_open.st_mode & s_ifmt) == s_ifdir:
-                            raise _PermissionError(
-                                "Opening directory file descriptors is disabled inside run_data_script"
-                            )
-                    except _PermissionError:
-                        raise
-                    except _Exception:
-                        pass
-            _p_check_path(
+            canonical = _p_check_path(
                 path,
                 writing,
                 None,
@@ -1705,6 +1695,17 @@ def _make_audit_hook(
                 _p_is_sensitive_path,
                 _p_is_stdlib_secrets,
             )
+            if os_name != "nt" and mode is None and canonical is not None and use_c_path and c_lstat is not None:
+                try:
+                    st_open = c_lstat(canonical)
+                    if (st_open.st_mode & s_ifmt) == s_ifdir:
+                        raise _PermissionError(
+                            "Opening directory file descriptors is disabled inside run_data_script"
+                        )
+                except _PermissionError:
+                    raise
+                except _Exception:
+                    pass
             return
         if ev in write_events:
             if ev in dir_fd_args:
