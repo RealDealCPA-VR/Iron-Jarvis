@@ -455,27 +455,40 @@ class AcpDriver(Driver):
         return caps
 
     def acp_servers(self, caps: dict[str, Any]) -> list[dict[str, Any]]:
-        """v1.414.0 / v1.807.0 (P0-6): MCP servers for THIS session, given the
-        ACP way — gate ONLY HTTP entries on ``mcpCapabilities.http`` so stdio
-        servers still pass on ACP harnesses, and ensure stdio ``env`` is
-        emitted as ``[{"name": k, "value": v}]``."""
+        """v1.414.0 / v1.807.0 (P0-6) / C2-15: MCP servers for THIS session,
+        given the ACP way — gate Streamable HTTP entries on
+        ``mcpCapabilities.http`` and legacy SSE entries on
+        ``mcpCapabilities.sse`` so stdio servers still pass on ACP harnesses,
+        and ensure stdio ``env`` is emitted as ``[{"name": k, "value": v}]``."""
         from . import jarvis_tools as _JT
 
         mcp_caps = caps.get("mcpCapabilities") if isinstance(caps.get("mcpCapabilities"), dict) else {}
         takes_http = bool(mcp_caps.get("http"))
+        takes_sse = bool(mcp_caps.get("sse"))
         servers: list[dict[str, Any]] = []
         dropped_http = False
+        dropped_sse: list[str] = []
         for srv in self.mcp_servers:
             if not isinstance(srv, dict):
                 continue
             stype = str(srv.get("type") or ("http" if srv.get("url") else "stdio")).strip().lower()
-            is_http = stype in ("http", "sse")
-            if is_http and not takes_http:
+            if stype == "http" and not takes_http:
                 dropped_http = True
+                continue
+            if stype == "sse" and not takes_sse:
+                dropped_sse.append(str(srv.get("name") or "extension"))
                 continue
             servers.append(_JT.format_acp_server(srv))
         if dropped_http:
             self.emit(make("notice", text=JARVIS_TOOLS_NOT_TAKEN.format(label=self.LABEL)))
+        if dropped_sse:
+            names_str = ", ".join(dropped_sse)
+            self.emit(
+                make(
+                    "notice",
+                    text=f"{self.LABEL} does not support legacy SSE extensions, so {names_str} was skipped.",
+                )
+            )
         return servers
 
     # -- the user's side ----------------------------------------------------------

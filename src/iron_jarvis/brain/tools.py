@@ -96,6 +96,83 @@ class _BrainTool(Tool):
         return bool(egress.current_scope().on) and not egress.ltm_connector_is_local(conn)
 
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    files: list[str] | tuple[str, ...] = (),
+    text: str = "",
+) -> bool:
+    full = str(text or "")
+    if not wall.may_tell(
+        turn, cmap, folder=folder, title=title, files=files, snippet=full[:_WALL_CHUNK_CHARS]
+    ):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn, cmap, folder=folder, title="", files=(), snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _wall_load_if_active(engine: Any) -> tuple[bool, Any, Any, str]:
+    """Return ``(active, turn, cmap, err)`` for ``brain_search`` / ``brain_read``.
+    Fails closed when ``turn.outside`` or ``turn.owner`` is active (or
+    ``not turn.ok``) and the client map cannot be read. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    if not (
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or not getattr(turn, "ok", True)
+    ):
+        return False, turn, None, ""
+    if not turn.ok:
+        return True, turn, client_store.EMPTY_MAP, ""
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            return True, turn, None, "The Client Wall could not be verified, so notes were withheld."
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        return True, turn, None, "The Client Wall could not be verified, so notes were withheld."
+    return True, turn, cmap, ""
+
+
+def _note_path_and_folder(conn: Any, ref: str, wall: Any) -> tuple[str, str]:
+    from pathlib import Path
+
+    conn_dir = str(getattr(conn, "dir", "") or "")
+    note_path = ""
+    if ref:
+        if Path(ref).is_absolute():
+            note_path = ref
+        elif conn is not None and hasattr(conn, "_note_path"):
+            try:
+                note_path = str(conn._note_path(ref))
+            except Exception:  # noqa: BLE001
+                note_path = str(Path(conn_dir) / ref) if conn_dir else ""
+        elif conn_dir:
+            note_path = str(Path(conn_dir) / ref)
+    folder = wall.parent_folder(note_path) if note_path else conn_dir
+    return note_path, folder
+
+
 class BrainSearchTool(_BrainTool):
     name = "brain_search"
     permission_key = "brain_search"
@@ -133,6 +210,50 @@ class BrainSearchTool(_BrainTool):
             hits = await asyncio.to_thread(self.platform.ltm.search, str(args["query"]), k, active.base)
         except Exception as exc:  # noqa: BLE001 — an unreachable brain is SAID
             return ToolResult(ok=False, error=f"{label} could not be searched: {str(exc)[:300]}")
+
+        engine = getattr(self.platform, "engine", None) or getattr(ctx, "engine", None)
+
+        def _filter_hits() -> tuple[bool, list[dict[str, Any]], str]:
+            from ..workmap.clients import wall
+
+            wall_on, turn, cmap, err = _wall_load_if_active(engine)
+            if not wall_on:
+                return True, list(hits or []), ""
+            if err:
+                return False, [], err
+            conn_dir = str(getattr(conn, "dir", "") or "")
+            if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir):
+                return True, [], ""
+            kept: list[dict[str, Any]] = []
+            for h in hits or []:
+                if not isinstance(h, dict):
+                    continue
+                ref = str(h.get("ref") or h.get("path") or "")
+                note_path, hit_folder = _note_path_and_folder(conn, ref, wall)
+                files = [note_path] if note_path else []
+                title = str(h.get("title") or "")
+                snippet = str(h.get("snippet") or "")
+                if not _may_tell_chunked(
+                    wall, turn, cmap, folder=hit_folder, title=title, files=files, text=snippet
+                ):
+                    continue
+                if ref and callable(getattr(conn, "read", None)):
+                    try:
+                        full_note = conn.read(ref)
+                    except NoteOpUnsupported:
+                        full_note = None
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable note
+                        continue
+                    if full_note is not None and not _may_tell_chunked(
+                        wall, turn, cmap, folder=hit_folder, title=title, files=files, text=str(full_note)
+                    ):
+                        continue
+                kept.append(h)
+            return True, kept, ""
+
+        wall_ok, hits, wall_err = await asyncio.to_thread(_filter_hits)
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
         if not hits:
             return ToolResult(ok=True, output=f"No notes in {label} matched.", data={"results": [], "count": 0})
         out = "\n".join(f"- {h.get('title')} (ref: {h.get('ref')}): {h.get('snippet')}" for h in hits)
@@ -164,10 +285,36 @@ class BrainReadTool(_BrainTool):
             return ToolResult(ok=False, error=f"{label} is not set up as a memory base any more.")
         if self._blocked_by_local_only(conn):
             return ToolResult(ok=False, error=_local_refusal(label, "read"))
-        try:
-            text = await asyncio.to_thread(conn.read, str(args["ref"]))
-        except Exception as exc:  # noqa: BLE001
-            return ToolResult(ok=False, error=f"Could not read that note from {label}: {str(exc)[:300]}")
+        ref = str(args["ref"])
+        engine = getattr(self.platform, "engine", None) or getattr(ctx, "engine", None)
+
+        def _precheck_and_read() -> tuple[bool, str, str]:
+            from ..workmap.clients import wall
+
+            wall_on, turn, cmap, err = _wall_load_if_active(engine)
+            if wall_on and err:
+                return False, "", err
+            note_path, note_folder = _note_path_and_folder(conn, ref, wall)
+            files = [note_path] if note_path else []
+            if wall_on:
+                conn_dir = str(getattr(conn, "dir", "") or "")
+                if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir, title=ref, files=files):
+                    return False, "", "That note belongs to a client and cannot be shared here."
+                if not wall.may_tell(turn, cmap, folder=note_folder, title=ref, files=files):
+                    return False, "", "That note belongs to a client and cannot be shared here."
+            try:
+                text = conn.read(ref)
+            except Exception as exc:  # noqa: BLE001
+                return False, "", f"Could not read that note from {label}: {str(exc)[:300]}"
+            if wall_on and not _may_tell_chunked(
+                wall, turn, cmap, folder=note_folder, title=ref, files=files, text=str(text)
+            ):
+                return False, "", "That note references client work and cannot be shared here."
+            return True, str(text), ""
+
+        ok, text, err = await asyncio.to_thread(_precheck_and_read)
+        if not ok:
+            return ToolResult(ok=False, error=err)
         cut = len(text) > READ_CAP
         body = text[:READ_CAP] + ("\n[… the rest of the note was cut]" if cut else "")
         return ToolResult(ok=True, output=body, data={"ref": args["ref"], "base": label, "cut": cut})

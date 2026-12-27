@@ -39,6 +39,187 @@ from ..tools.base import (
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
 
 _MAX_CELLS = 4000  # structured-read cap: keeps a huge sheet from flooding context
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _excel_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str]:
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    turn = wall.current()
+    if not (
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or not getattr(turn, "ok", True)
+    ):
+        return False, turn, None, ""
+    if not turn.ok:
+        return True, turn, client_store.EMPTY_MAP, ""
+    try:
+        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        if not isinstance(cmap, client_store.ClientMap):
+            return True, turn, None, "The Client Wall could not be verified, so this workbook was not read."
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        return True, turn, None, "The Client Wall could not be verified, so this workbook was not read."
+    return True, turn, cmap, ""
+
+
+def _excel_wall_check_path(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _excel_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        return False, "That workbook path could not be verified against the Client Wall."
+    for cand in candidates:
+        if not wall.may_tell(turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]):
+            return False, "That workbook belongs to a client and cannot be shared here."
+    return True, ""
+
+
+def _excel_wall_check_text(path: Path, text: str, ctx: ToolContext) -> tuple[bool, str]:
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _excel_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    full = str(text or "")
+    if not wall.may_tell(
+        turn,
+        cmap,
+        folder=str(path.parent),
+        title=path.stem,
+        files=[str(path)],
+        snippet=full[:_WALL_CHUNK_CHARS],
+    ):
+        return False, "That workbook references client work and cannot be shared here."
+    if len(full) > _WALL_CHUNK_CHARS:
+        pos = _WALL_CHUNK_STEP
+        while pos < len(full):
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder=str(path.parent),
+                title="",
+                files=(),
+                snippet=full[pos : pos + _WALL_CHUNK_CHARS],
+            ):
+                return False, "That workbook references client work and cannot be shared here."
+            pos += _WALL_CHUNK_STEP
+    return True, ""
+
+
+def _excel_wall_check_workbook(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    """When the Client Wall is active, scan ALL sheet names, cell values, and
+    formula text in *path* (chunked via ``wall.may_tell``) before returning
+    any slice, formula result, profile, spec, or diff — preventing a non-client
+    folder workbook from leaking numeric slices of a client sheet. Fails closed
+    if the workbook cannot be read for verification. BLOCKING."""
+    from ..workmap.clients import wall
+
+    active, turn, cmap, err = _excel_wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    p_ok, p_err = _excel_wall_check_path(path, ctx)
+    if not p_ok:
+        return False, p_err
+
+    folder_s = str(path.parent)
+    stem_s = path.stem
+    files_arg = [str(path)]
+    buf = ""
+    first_chunk = True
+
+    def _flush_piece(piece: str) -> bool:
+        nonlocal buf, first_chunk
+        if not piece:
+            return True
+        buf = f"{buf}\n{piece}" if buf else piece
+        while len(buf) >= _WALL_CHUNK_CHARS:
+            chunk = buf[:_WALL_CHUNK_CHARS]
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder=folder_s,
+                title=stem_s if first_chunk else "",
+                files=files_arg if first_chunk else (),
+                snippet=chunk,
+            ):
+                return False
+            first_chunk = False
+            buf = buf[_WALL_CHUNK_STEP:]
+        return True
+
+    def _finish() -> bool:
+        if buf or first_chunk:
+            return wall.may_tell(
+                turn,
+                cmap,
+                folder=folder_s,
+                title=stem_s if first_chunk else "",
+                files=files_arg if first_chunk else (),
+                snippet=buf[:_WALL_CHUNK_CHARS],
+            )
+        return True
+
+    try:
+        suffix = path.suffix.lower()
+        if suffix == ".xls":
+            from .legacy import read_xls_sheets
+
+            sheets = read_xls_sheets(path)
+            for sname, srows in sheets.items():
+                if not _flush_piece(str(sname)):
+                    return False, "That workbook references client work and cannot be shared here."
+                for row in srows:
+                    line = " ".join(str(v) for v in row if v is not None and str(v).strip())
+                    if line and not _flush_piece(line):
+                        return False, "That workbook references client work and cannot be shared here."
+        elif suffix in (".xlsx", ".xlsm"):
+            from openpyxl import load_workbook
+
+            for data_only in (True, False):
+                wb = load_workbook(str(path), read_only=True, data_only=data_only)
+                try:
+                    for ws in wb.worksheets:
+                        if data_only and not _flush_piece(str(ws.title)):
+                            return False, "That workbook references client work and cannot be shared here."
+                        for row in ws.iter_rows(values_only=True):
+                            parts: list[str] = []
+                            for v in row:
+                                if v is None:
+                                    continue
+                                if not data_only and not (isinstance(v, str) and v.startswith("=")):
+                                    continue
+                                s = str(v).strip()
+                                if s:
+                                    parts.append(s)
+                            if parts and not _flush_piece(" ".join(parts)):
+                                return False, "That workbook references client work and cannot be shared here."
+                finally:
+                    wb.close()
+        else:
+            return False, "That workbook could not be verified against the Client Wall."
+        if not _finish():
+            return False, "That workbook references client work and cannot be shared here."
+    except Exception:  # noqa: BLE001 — fail closed when workbook cannot be scanned
+        return False, "That workbook could not be verified against the Client Wall."
+    return True, ""
 
 
 def _resolve_read_path(raw: str, ctx: ToolContext) -> Path:
@@ -71,10 +252,25 @@ async def _read_target(raw: str, ctx: ToolContext, tool: str = "") -> "tuple[Pat
         from .excel_live import live_path
 
         got, why = await live_path(raw.strip(), ctx)
-        return (Path(got), True, "") if got else (Path(raw), False, why)
-    path = _resolve_read_path(raw, ctx)
-    ok, reason = fs_read_ok(str(path))
-    return path, ok, reason
+        if not got:
+            return Path(raw), False, why
+        live_p = Path(got)
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_path, live_p, ctx)
+        if not w_ok:
+            return live_p, False, w_err
+        return live_p, True, ""
+
+    def _gate_excel() -> "tuple[Path, bool, str]":
+        p = _resolve_read_path(raw, ctx)
+        ok, reason = fs_read_ok(str(p))
+        if not ok:
+            return p, False, reason
+        w_ok, w_err = _excel_wall_check_path(p, ctx)
+        if not w_ok:
+            return p, False, w_err
+        return p, True, ""
+
+    return await asyncio.to_thread(_gate_excel)
 
 
 def _open_error(exc: Exception, path: Path) -> str:
@@ -211,6 +407,9 @@ class ExcelReadTool(Tool):
             return ToolResult(ok=False, error=f"read denied: {reason}")
         if path.suffix.lower() not in (".xlsx", ".xlsm", ".xls"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {path.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, path, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
         try:
             if path.suffix.lower() == ".xls":
                 # C-10: a legacy workbook reads through xlrd. Values only —
@@ -231,6 +430,9 @@ class ExcelReadTool(Tool):
         import json
 
         output = json.dumps(data, ensure_ascii=False)
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, output, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         # v1.549.0 (30-a): where each figure of the block sits, AFTER the
         # answer is written (the model's answer is unchanged).
         if path.suffix.lower() != ".xls" and data.get("rows") and not args.get("include_formulas"):
@@ -997,6 +1199,9 @@ class ExcelProfileTool(Tool):
             return ToolResult(ok=False, error=f"read denied: {reason}")
         if path.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {path.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, path, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
 
         def _profile() -> dict[str, Any]:
             from openpyxl import load_workbook
@@ -1028,7 +1233,11 @@ class ExcelProfileTool(Tool):
         except Exception:  # noqa: BLE001 - the quick profile is the fallback
             mapped = None
         if mapped is not None:
-            return ToolResult(ok=True, output=render(path.name, mapped), data=mapped)
+            rendered = render(path.name, mapped)
+            w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, rendered, ctx)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
+            return ToolResult(ok=True, output=rendered, data=mapped)
         try:
             data = await asyncio.to_thread(_profile)
         except Exception as exc:  # noqa: BLE001 — real files must not crash the runtime
@@ -1039,7 +1248,11 @@ class ExcelProfileTool(Tool):
         for s in data["sheets"]:
             heads = ", ".join(h for h in s["headers"] if h) or "(no header row)"
             lines.append(f"- {s['sheet']}: {s['rows']}x{s['cols']} | headers: {heads}")
-        return ToolResult(ok=True, output="\n".join(lines), data=data)
+        quick_out = "\n".join(lines)
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, quick_out, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
+        return ToolResult(ok=True, output=quick_out, data=data)
 
 
 @marks_its_failures
@@ -1094,12 +1307,31 @@ class ExcelQueryTool(Tool):
             return ToolResult(ok=False, error=f"read denied: {reason}")
         if path.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {path.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, path, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
         op = str(args.get("op", "")).lower()
         limit = max(1, min(int(args.get("limit") or 20), 200))
         try:
             title, headers, rows, truncated, recalc = await asyncio.to_thread(
                 _load_table_computed, path, args.get("sheet")
             )
+            # C2-02: validate loaded sheet title, headers, and cell text against
+            # the Client Wall BEFORE computing aggregates so a numeric SUM over
+            # a client's rows can never leak even when the output string omits
+            # the client name column.
+            def _sheet_wall_ok() -> tuple[bool, str]:
+                active, _t, _cm, _e = _excel_wall_context(ctx)
+                if not active:
+                    return True, ""
+                parts = [str(title), " ".join(str(h) for h in headers)]
+                for r in rows:
+                    parts.append(" ".join(_cell_str(v) for v in r if v is not None))
+                return _excel_wall_check_text(path, "\n".join(parts), ctx)
+
+            w_tbl_ok, w_tbl_err = await asyncio.to_thread(_sheet_wall_ok)
+            if not w_tbl_ok:
+                return ToolResult(ok=False, error=w_tbl_err)
             # v1.465.0: formulas with no saved result are worked out before
             # anything is added up; only the ones that could not be are missing.
             missing = (len(recalc.failed) + recalc.skipped) if recalc else 0
@@ -1129,6 +1361,9 @@ class ExcelQueryTool(Tool):
                 placed = await asyncio.to_thread(
                     _query_cells, path, title, headers, list(zip(row_nos, shown)),
                 )
+                w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, out, ctx)
+                if not w_ok:
+                    return ToolResult(ok=False, error=w_err)
                 return ToolResult(ok=True, output=out, data={
                     "sheet": title, "matches": len(rows), "headers": headers,
                     "rows": [[_cell_str(v) for v in r] for r in shown],
@@ -1216,6 +1451,9 @@ class ExcelQueryTool(Tool):
                     out += FORMULAS_WORKED_OUT_NOTE.format(n=worked)
                 if missing:
                     out += FORMULAS_LEFT_OUT_NOTE.format(n=missing)
+                w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, out, ctx)
+                if not w_ok:
+                    return ToolResult(ok=False, error=w_err)
                 return ToolResult(ok=True, output=out, data={
                     "sheet": title, "groups": result, "rows_scanned": len(rows),
                     "groups_total": all_groups,
@@ -1282,6 +1520,9 @@ class ExcelQueryTool(Tool):
                     }])
 
                 placed = await asyncio.to_thread(total_calc)
+            w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, out, ctx)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
             return ToolResult(ok=True, output=out, data={
                 "sheet": title, "op": op, "column": args.get("column"),
                 "value": value, "rows_considered": len(rows),
@@ -1346,6 +1587,9 @@ class ExcelFormulaCheckTool(Tool):
             return ToolResult(ok=False, error=f"read denied: {reason}")
         if path.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {path.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, path, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
 
         def _check() -> dict[str, Any]:
             grid = Grid(path)
@@ -1421,6 +1665,9 @@ class ExcelFormulaCheckTool(Tool):
             out = f"{data['formula']} on {data['sheet']} = {comp_s}"
             if data.get("note"):
                 out += f" ({data['note']})"
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, path, out, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         return ToolResult(ok=True, output=out, data=data)
 
 
@@ -1467,6 +1714,9 @@ class ExcelSheetSpecTool(Tool):
             return ToolResult(ok=False, error=f"read denied: {reason}")
         if path.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {path.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, path, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
 
         def _capture() -> dict[str, Any]:
             from openpyxl import load_workbook
@@ -1539,6 +1789,13 @@ class ExcelSheetSpecTool(Tool):
             f"{len(spec['merges'])} merge(s)"
             + (" [cell capture capped at 400]" if spec["truncated"] else "")
         )
+        import json as _json
+
+        w_ok, w_err = await asyncio.to_thread(
+            _excel_wall_check_text, path, _json.dumps(spec, ensure_ascii=False), ctx
+        )
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         return ToolResult(ok=True, output=out, data=spec)
 
 
@@ -1827,14 +2084,27 @@ class ExcelAccountsDiffTool(Tool):
     }
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        pa = _resolve_read_path(str(args.get("path_a", "")), ctx)
-        pb = _resolve_read_path(str(args.get("path_b") or args.get("path_a", "")), ctx)
-        for p in (pa, pb):
-            ok, reason = fs_read_ok(str(p))
-            if not ok:
-                return ToolResult(ok=False, error=f"read denied: {reason}")
-            if p.suffix.lower() not in (".xlsx", ".xlsm"):
-                return ToolResult(ok=False, error=f"not an Excel workbook: {p.name}")
+        def _gate_diff() -> "tuple[Path, Path, bool, str]":
+            p_a = _resolve_read_path(str(args.get("path_a", "")), ctx)
+            p_b = _resolve_read_path(str(args.get("path_b") or args.get("path_a", "")), ctx)
+            for p in (p_a, p_b):
+                ok, reason = fs_read_ok(str(p))
+                if not ok:
+                    return p_a, p_b, False, f"read denied: {reason}"
+                w_ok, w_err = _excel_wall_check_path(p, ctx)
+                if not w_ok:
+                    return p_a, p_b, False, w_err
+                if p.suffix.lower() not in (".xlsx", ".xlsm"):
+                    return p_a, p_b, False, f"not an Excel workbook: {p.name}"
+            return p_a, p_b, True, ""
+
+        pa, pb, diff_ok, diff_err = await asyncio.to_thread(_gate_diff)
+        if not diff_ok:
+            return ToolResult(ok=False, error=diff_err)
+        for p in (pa, pb) if pb != pa else (pa,):
+            wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, p, ctx)
+            if not wb_ok:
+                return ToolResult(ok=False, error=wb_err)
 
         def _labels(path: Path, sheet: "str | None") -> dict[str, int]:
             from openpyxl import load_workbook
@@ -1881,7 +2151,12 @@ class ExcelAccountsDiffTool(Tool):
                 "Update label-anchored ranges to the NEW rows, then prove the "
                 "updated formula with excel_formula_check before writing it."
             )
-        return ToolResult(ok=True, output="\n".join(lines), data={
+        diff_out = "\n".join(lines)
+        for p in (pa, pb):
+            w_ok, w_err = await asyncio.to_thread(_excel_wall_check_text, p, diff_out, ctx)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
+        return ToolResult(ok=True, output=diff_out, data={
             "added": [{"label": lbl, "row": r} for lbl, r in added],
             "removed": [{"label": lbl, "row": r} for lbl, r in removed],
             "moved": [{"label": lbl, "from": r1, "to": r2} for lbl, r1, r2 in moved],

@@ -28,7 +28,7 @@ from sqlmodel import select
 
 from ..core.db import session_scope
 from .models import WebhookRecord
-from .security import canonical_bytes, verify, verify_signed
+from .security import canonical_bytes, normalize_signature, verify, verify_signed
 
 # A handler may return a dict directly or a coroutine resolving to one.
 Handler = Callable[[dict], Union[dict, Awaitable[dict]]]
@@ -246,13 +246,14 @@ class InboundWebhooks:
         if secret:
             payload = raw if raw is not None else canonical_bytes(body)
             if timestamp is not None:
-                if not verify_signed(timestamp, payload, secret, signature):
+                norm_sig = normalize_signature(signature)
+                if not verify_signed(timestamp, payload, secret, norm_sig):
                     return {
                         "ok": False,
                         "error": "invalid webhook signature",
                         "rejected": "bad_signature",
                     }
-                if self._seen_recently(f"{slug}:{signature}"):
+                if self._seen_recently(f"{slug}:{norm_sig}"):
                     return {
                         "ok": False,
                         "error": "replayed webhook signature",

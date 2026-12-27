@@ -291,12 +291,16 @@ def mcp_test(
     )
     if as_json:
         _emit_json(data)
+        if not data.get("ok"):
+            raise typer.Exit(code=1)
         return
     ok = data.get("ok")
     tool_count = data.get("count", data.get("tools_count", len(data.get("tools") or [])))
     console.print(f"{name}: {'OK' if ok else 'FAILED'} ({tool_count} tools)")
     if data.get("reason") or data.get("error"):
         console.print(f"Reason: {data.get('reason') or data.get('error')}")
+    if not ok:
+        raise typer.Exit(code=1)
 
 
 @mcp_app.command("reload")
@@ -317,8 +321,26 @@ def mcp_reload(
     )
     if as_json:
         _emit_json(data)
+        if not data.get("ok"):
+            raise typer.Exit(code=1)
         return
-    console.print(f"Reloaded '{name}'.")
+    ok = bool(data.get("ok"))
+    tools_loaded = int(data.get("tools_loaded") or 0)
+    if ok:
+        console.print(f"Reloaded '{name}' ({tools_loaded} tool(s) loaded).")
+        return
+    err_console.print(f"Reload failed for '{name}' ({tools_loaded} tool(s) loaded).")
+    sign_in = data.get("sign_in")
+    if isinstance(sign_in, dict) and sign_in.get("needed"):
+        company = str(sign_in.get("company") or name)
+        err_console.print(f"Sign-in needed: sign in with {company} to finish connecting '{name}'.")
+    reason = str(data.get("reason") or "").strip()
+    last_error = str(data.get("last_error") or "").strip()
+    if reason:
+        err_console.print(f"Reason: {reason}")
+    if last_error and last_error != reason:
+        err_console.print(f"Error: {last_error}")
+    raise typer.Exit(code=1)
 
 
 @mcp_app.command("remove")
@@ -449,6 +471,8 @@ def custom_tools_test(
     )
     if as_json:
         _emit_json(data)
+        if not data.get("ok"):
+            raise typer.Exit(code=1)
         return
     status_str = "[green]OK[/green]" if data.get("ok") else "[red]FAILED[/red]"
     console.print(f"{name}: {status_str} ({data.get('duration_ms', 0)} ms)")
@@ -460,6 +484,8 @@ def custom_tools_test(
         err_console.print(f"[red]error:[/red] {data['error']}")
     if data.get("traceback"):
         err_console.print(f"[dim]{data['traceback']}[/dim]")
+    if not data.get("ok"):
+        raise typer.Exit(code=1)
 
 
 # --------------------------------------------------------------------------- #

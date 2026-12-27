@@ -108,7 +108,18 @@ def register_tools_and_skills(app: FastAPI, d) -> None:
     """Attach ``/tools`` and ``/skills*`` routes in original ``routes/agents.py`` order."""
     @app.get("/tools")
     def tools() -> dict[str, Any]:
-        return {"tools": d.platform.registry.specs()}
+        from ...kits.script_tools import _is_script_tool
+
+        reg = d.platform.registry
+        out: list[dict[str, Any]] = []
+        for spec in reg.specs():
+            entry = dict(spec)
+            tool_obj = reg.get(str(entry.get("name") or ""))
+            if tool_obj is not None and _is_script_tool(tool_obj):
+                entry["source"] = "custom_script"
+                entry["permission_key"] = tool_obj.perm_key()
+            out.append(entry)
+        return {"tools": out}
 
     @app.post("/skills/{name}/apply")
     async def apply_skill(name: str, body: SkillApplyBody) -> dict[str, Any]:

@@ -2040,10 +2040,51 @@ def forget_load_record(name: str) -> None:
 
 def forget_live_client(name: str) -> None:
     """Drop a pack's live client(s) (its pack was removed or failed to load).
-    Never raises; does NOT close them — whoever unloads the pack's tools owns
-    that."""
+    Never raises; does NOT close them — call :func:`close_live_client` to
+    close and drop."""
     with _LIVE_LOCK:
         _LIVE_CLIENTS.pop(name, None)
+
+
+def close_live_client(name: str) -> int:
+    """Pop and close every live client tracked for pack ``name`` (C2-12:
+    covers 0-tool packs whose prompts/resources client has no registered
+    tools). Never raises. Returns how many distinct clients were closed."""
+    with _LIVE_LOCK:
+        clients = list(_LIVE_CLIENTS.pop(name, ()))
+    seen: set[int] = set()
+    closed = 0
+    for client in clients:
+        if client is None or id(client) in seen:
+            continue
+        seen.add(id(client))
+        try:
+            client.close()
+            closed += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return closed
+
+
+def close_all_live_clients() -> int:
+    """Pop and close every live MCP client across all packs (C2-12: wired into
+    daemon shutdown so stdio child trees and SSE threads never survive exit).
+    Never raises. Returns how many distinct clients were closed."""
+    with _LIVE_LOCK:
+        clients = [c for stack in _LIVE_CLIENTS.values() for c in stack]
+        _LIVE_CLIENTS.clear()
+    seen: set[int] = set()
+    closed = 0
+    for client in clients:
+        if client is None or id(client) in seen:
+            continue
+        seen.add(id(client))
+        try:
+            client.close()
+            closed += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return closed
 
 
 def _newest_open(name: str) -> MCPClient | None:
@@ -2116,6 +2157,7 @@ def unload_pack_tools(registry: Any, name: str) -> int:
             if live is not None:
                 removed.append(live)
     close_tools_clients(removed)
+    close_live_client(name)
     return count
 
 
@@ -2127,16 +2169,16 @@ def switch_off_pack(registry: Any, name: str) -> int:
     the config row, the vault rows or the manifest (switching it back on must
     not ask for the token again, and its tools are the ones it had): its
     registered tools are unregistered AND their client closed
-    (:func:`unload_pack_tools`), its live client is forgotten (its prompts and
-    resources go too), and its load record is dropped, so no surface reads
-    "failed", "failing" or "starting" for a pack the user turned off.
-    Never raises."""
+    (:func:`unload_pack_tools`), its live client is closed and forgotten (even
+    for 0-tool packs; its prompts and resources go too), and its load record
+    is dropped, so no surface reads "failed", "failing" or "starting" for a
+    pack the user turned off. Never raises."""
     unloaded = 0
     try:
         unloaded = unload_pack_tools(registry, name)
     except Exception as exc:  # noqa: BLE001 — the switch still lands
         log.warning("switching off MCP pack %r: tools not unloaded: %s", name, type(exc).__name__)
-    forget_live_client(name)
+    close_live_client(name)
     forget_load_record(name)
     with _STATUS_LOCK:
         _ANNOUNCED.discard(name)
@@ -2210,8 +2252,10 @@ def reload_pack(
     # v1.311.0 review: the tools this Retry replaces had a live client (a
     # stdio child); unregistering them alone orphaned it — and with packs
     # now loading after boot, a Retry pressed in that window replaces the
-    # boot load's tools. Close what is replaced, never what is kept.
+    # boot load's tools. Close what is replaced (including any 0-tool live
+    # client), never what is kept.
     close_tools_clients(replaced)
+    close_live_client(name)
     loaded = 0
     errs: dict[str, dict[str, Any]] = {}
     # Next leaps 45-a: while it may yet turn out to sign in through the

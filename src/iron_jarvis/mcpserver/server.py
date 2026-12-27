@@ -710,6 +710,8 @@ def permitted_tool_names(d, grant) -> list[str]:
     caps = granted_capabilities(grant)
     if not caps:
         return []
+    if CAPABILITY_WORKMAP in caps:
+        _ensure_workmap_tools(getattr(d, "platform", None))
     names: list[str] = []
     if registry is not None:
         families = [CAPABILITY_TOOLS[name] for name in caps]
@@ -743,6 +745,10 @@ def permitted_tool_names(d, grant) -> list[str]:
                 if n in WORKMAP_READ_TOOLS or not egress.reaches_outside(registry.get(n), registry)
             ]
     return filtered
+
+
+#: MCP spec standard error code for a missing or unshareable resource.
+RESOURCE_NOT_FOUND = -32002
 
 
 def _workmap_tool_specs() -> list[dict[str, Any]]:
@@ -791,6 +797,51 @@ def _workmap_tool_specs() -> list[dict[str, Any]]:
             },
         },
     ]
+
+
+def _build_workmap_read_tools(platform: Any) -> list[Any]:
+    """Build registered read-only ``Tool`` instances for ``workmap_summary``
+    and ``workmap_search`` so calls pass through ``ToolRegistry.invoke``
+    (permissions, ``ToolInvocation`` ledger row, and ``tool.executed`` event)."""
+    from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
+
+    specs_by_name = {s["name"]: s for s in _workmap_tool_specs()}
+
+    class _WorkmapReadTool(Tool):
+        reversibility = Reversibility.READONLY
+        risk_class = RiskClass.READ
+        returns_untrusted_content = True
+        permission_key = "work_search"
+
+        def __init__(self, tool_name: str, plat: Any) -> None:
+            spec = specs_by_name[tool_name]
+            self.name = tool_name
+            self.description = str(spec["description"])
+            self.input_schema = dict(spec["inputSchema"])
+            self._platform = plat
+
+        async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+            ok, raw_text = await asyncio.to_thread(
+                _execute_workmap_read_tool_sync, self._platform, self.name, dict(args or {})
+            )
+            if ok:
+                return ToolResult(ok=True, output=str(raw_text))
+            return ToolResult(ok=False, error=str(raw_text))
+
+    return [_WorkmapReadTool(n, platform) for n in sorted(WORKMAP_READ_TOOLS)]
+
+
+def _ensure_workmap_tools(platform: Any) -> None:
+    """Lazily register ``workmap_summary`` and ``workmap_search`` on
+    ``platform.registry`` when MCP serves ``CAPABILITY_WORKMAP``."""
+    registry = getattr(platform, "registry", None)
+    if registry is None:
+        return
+    if all(registry.get(n) is not None for n in WORKMAP_READ_TOOLS):
+        return
+    for tool_obj in _build_workmap_read_tools(platform):
+        if registry.get(tool_obj.name) is None:
+            registry.register(tool_obj)
 
 
 def _execute_workmap_read_tool_sync(
@@ -927,8 +978,10 @@ def tool_specs(d, grant) -> list[dict[str, Any]]:
     names = permitted_tool_names(d, grant)
     if not names:
         return []
+    if any(n in WORKMAP_READ_TOOLS for n in names):
+        _ensure_workmap_tools(getattr(d, "platform", None))
     out: list[dict[str, Any]] = []
-    virtual_names = set(_DELEGATE_TOOLS) | set(WORKMAP_READ_TOOLS)
+    virtual_names = set(_DELEGATE_TOOLS)
     reg_names = [n for n in names if n not in virtual_names]
     if registry is not None and reg_names:
         for spec in registry.specs(reg_names):
@@ -946,7 +999,8 @@ def tool_specs(d, grant) -> list[dict[str, Any]]:
         from ..hosted.multi_team import delegate_tool_specs
 
         out.extend(spec for spec in delegate_tool_specs() if spec.get("name") in names)
-    if any(n in WORKMAP_READ_TOOLS for n in names):
+    # Fallback only if platform has no registry (pure unit stub without registry).
+    if registry is None and any(n in WORKMAP_READ_TOOLS for n in names):
         out.extend(spec for spec in _workmap_tool_specs() if spec.get("name") in names)
     return out
 
@@ -1701,18 +1755,6 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     target facts into the sentence it returns, and a screenshot's payload would
     otherwise cross the wire twice.
     """
-    if name in WORKMAP_READ_TOOLS:
-        platform_ref = getattr(d, "platform", None)
-        if platform_ref is None:
-            raise JsonRpcError(INTERNAL_ERROR, "the platform is not available")
-        ok, raw_text = await asyncio.to_thread(
-            _execute_workmap_read_tool_sync, platform_ref, name, dict(arguments or {})
-        )
-        if ok:
-            from ..computeruse.safety import wrap_untrusted
-
-            raw_text = wrap_untrusted(str(raw_text))
-        return {"content": [{"type": "text", "text": str(raw_text)}], "isError": not ok}
     if name in _DELEGATE_TOOLS:
         from ..hosted.multi_team import execute_delegate_tool
 
@@ -1746,6 +1788,8 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     platform = getattr(d, "platform", None)
     if registry is None or platform is None:
         raise JsonRpcError(INTERNAL_ERROR, "the tool registry is not available")
+    if name in WORKMAP_READ_TOOLS:
+        _ensure_workmap_tools(platform)
     from ..tools.permissions import PermissionMode
 
     allowed = set(permitted_tool_names(d, grant))
@@ -1809,11 +1853,13 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     door = await asyncio.to_thread(door_of, d, grant.pane_id)
     ext_wall_cm: Any = contextlib.nullcontext()
     ext_egress_cm: Any = contextlib.nullcontext()
+    outside_turn: Any = None
+    outside_cmap: Any = None
     if is_ext:
         from ..providers import egress as _egress_mod
         from ..workmap.clients import wall as _client_wall
 
-        outside_turn, _outside_cmap = await asyncio.to_thread(
+        outside_turn, outside_cmap = await asyncio.to_thread(
             _client_wall.outside_and_map, getattr(platform, "engine", None)
         )
         ext_wall_cm = _client_wall.turn_scope(outside_turn)
@@ -1825,6 +1871,20 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             # Enforce Local only for all other ext:* tool calls (ltm_search,
             # brain_search, brain_read, etc.) so remote cloud connectors stay blocked.
             ext_egress_cm = _egress_mod.local_only_scope(True)
+        # C2-02 defense-in-depth: gate ALL OFFICE_READ_TOOLS target path arguments
+        # against the outside-app Client Wall BEFORE execution (covers tools in
+        # documents/office_tools.py and documents/excel_trace.py too).
+        if not deny_reason and CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name):
+            _office_wall_err = await asyncio.to_thread(
+                _office_args_wall_refusal,
+                outside_turn,
+                outside_cmap,
+                dict(arguments or {}),
+                str(getattr(ctx, "workspace", "") or ""),
+                tool_name=name,
+            )
+            if _office_wall_err:
+                deny_reason = _office_wall_err
     with ext_egress_cm, ext_wall_cm, (door_scope(door) if door is not None else contextlib.nullcontext()):
         result = await registry.invoke(
             name,
@@ -1845,6 +1905,26 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             **({"deny_label": "low trust"} if low_refused else {}),
         )
     text = (result.output if result.ok else (result.error or "error")) or ""
+    if (
+        is_ext
+        and result.ok
+        and outside_turn is not None
+        and CAPABILITY_TOOLS[CAPABILITY_OFFICE].admits(name)
+    ):
+        _full_check = str(getattr(result, "whole", None) or text)
+        _out_allowed = await asyncio.to_thread(
+            _text_allowed_by_wall_full, outside_turn, outside_cmap, text=_full_check
+        )
+        if not _out_allowed:
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "That document references client work and cannot be shared with an external API token.",
+                    }
+                ],
+                "isError": True,
+            }
     if name in _SCANNED_HERE:
         # H-34 part B (H-31's open item): what a helper wrote crosses this
         # server SCANNED, as the chat lanes and the agent runtime scan the
@@ -1896,6 +1976,162 @@ _MAX_RESOURCE_CHARS = 32_000
 _MAX_ARTIFACT_BYTES = 256 * 1024
 _WALL_CHUNK_CHARS = 3500
 _WALL_CHUNK_STEP = 3300
+
+
+_OFFICE_PATH_KEYS = frozenset(
+    {"path", "path_a", "path_b", "file", "file_a", "file_b", "source", "target", "folder", "a", "b"}
+)
+#: OFFICE_READ_TOOLS implemented outside documents/{tools,excel_tools}.py whose
+#: output (e.g. a diff or precedent trace) may omit unchanged client headers.
+_EXTERNAL_OFFICE_CONTENT_TOOLS = frozenset(
+    {"compare_documents", "pdf_form_fields", "document_versions", "excel_trace"}
+)
+
+
+def _text_allowed_by_wall_full(
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    files: list[str] | tuple[str, ...] = (),
+    text: str = "",
+) -> bool:
+    """Check the ENTIRE *text* (no 32k cap) against ``wall.may_tell`` in
+    overlapping chunks."""
+    from ..workmap.clients import wall
+
+    full = str(text or "")
+    if not wall.may_tell(
+        turn, cmap, folder=folder, title=title, files=files, snippet=full[:_WALL_CHUNK_CHARS]
+    ):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn, cmap, folder=folder, title="", files=(), snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _check_office_file_content_wall(turn: Any, cmap: Any, path: Path) -> str:
+    """Scan the full readable content of *path* against the outside-app Client
+    Wall (fail closed if unreadable). Covers unchanged headers in
+    ``compare_documents`` and non-sliced cells in ``excel_trace``. BLOCKING."""
+    from ..core.fs_policy import fs_read_ok
+
+    ok_fs, _reason = fs_read_ok(str(path))
+    if not ok_fs:
+        return ""  # Let the tool's own fs_read_ok refusal handle denied paths cleanly.
+    if not path.is_file():
+        return ""
+    suffix = path.suffix.lower()
+    folder_s = str(path.parent)
+    stem_s = path.stem
+    files_arg = [str(path)]
+    try:
+        if suffix in (".xlsx", ".xlsm", ".xls"):
+            pieces: list[str] = []
+            if suffix == ".xls":
+                from ..documents.legacy import read_xls_sheets
+
+                for sname, srows in read_xls_sheets(path).items():
+                    pieces.append(str(sname))
+                    for row in srows:
+                        line = " ".join(str(v) for v in row if v is not None and str(v).strip())
+                        if line:
+                            pieces.append(line)
+            else:
+                from openpyxl import load_workbook
+
+                for data_only in (True, False):
+                    wb = load_workbook(str(path), read_only=True, data_only=data_only)
+                    try:
+                        for ws in wb.worksheets:
+                            if data_only:
+                                pieces.append(str(ws.title))
+                            for row in ws.iter_rows(values_only=True):
+                                parts = [
+                                    str(v).strip()
+                                    for v in row
+                                    if v is not None
+                                    and (data_only or (isinstance(v, str) and v.startswith("=")))
+                                    and str(v).strip()
+                                ]
+                                if parts:
+                                    pieces.append(" ".join(parts))
+                    finally:
+                        wb.close()
+            full_text = "\n".join(pieces)
+        else:
+            from ..documents.readers import extract_text
+
+            full_text = str(extract_text(path) or "")
+    except Exception:  # noqa: BLE001 — fail closed when content cannot be read for verification
+        return "That document could not be verified against the Client Wall."
+    if not _text_allowed_by_wall_full(
+        turn, cmap, folder=folder_s, title=stem_s, files=files_arg, text=full_text
+    ):
+        return "That document references client work and cannot be shared with an external API token."
+    return ""
+
+
+def _office_args_wall_refusal(
+    turn: Any,
+    cmap: Any,
+    arguments: dict[str, Any],
+    workspace: str,
+    *,
+    tool_name: str = "",
+) -> str:
+    """Validate path arguments (and full input file contents for tools outside
+    ``documents/{tools,excel_tools}.py``) of an ``OFFICE_READ_TOOLS`` call
+    against the outside-app Client Wall before execution (fail closed).
+    BLOCKING."""
+    from ..core.model_cwd import remap as _remap_cwd
+    from ..workmap.clients import wall
+
+    if not getattr(turn, "ok", False):
+        return "The Client Wall could not be verified, so this document tool call was withheld."
+    check_content = tool_name in _EXTERNAL_OFFICE_CONTENT_TOOLS
+    for key, val in (arguments or {}).items():
+        if key not in _OFFICE_PATH_KEYS or not isinstance(val, str) or not val.strip():
+            continue
+        raw = val.strip()
+        if raw.lower().startswith("live:"):
+            return "Live Excel workbooks on this PC cannot be shared with an external API token."
+        remapped = _remap_cwd(raw, workspace) if workspace else raw
+        p = Path(remapped)
+        if not p.is_absolute() and workspace:
+            p = Path(workspace) / remapped
+        try:
+            rp = p.resolve()
+        except OSError:
+            return "That path could not be verified against the Client Wall."
+        candidates = [p] if str(rp) == str(p) else [p, rp]
+        for cand in candidates:
+            is_dir = False
+            try:
+                is_dir = cand.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                    return "That folder belongs to a client and cannot be shared with an external API token."
+            else:
+                if not wall.may_tell(
+                    turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+                ):
+                    return "That path belongs to a client and cannot be shared with an external API token."
+        if check_content:
+            content_err = _check_office_file_content_wall(turn, cmap, rp)
+            if content_err:
+                return content_err
+    return ""
 
 
 def _text_allowed_by_wall(
@@ -2118,6 +2354,10 @@ def _artifact_allowed_and_text(
                         )
                     ).all()
                 )
+                # C2-39: fail closed when an artifact file on disk has no
+                # recorded provenance row in the database.
+                if not recs:
+                    return False, ""
                 checked_projects: set[str] = set()
                 checked_sessions: set[str] = set()
 
@@ -2143,10 +2383,17 @@ def _artifact_allowed_and_text(
                     sid = getattr(rec, "session_id", None)
                     if pid and not _check_project(str(pid)):
                         return False, ""
-                    if sid and sid != "chat" and sid not in checked_sessions:
+                    if sid and sid not in checked_sessions:
                         checked_sessions.add(sid)
+                        # C2-39: bare "chat" carries no thread id so its
+                        # ChatThreadRecord (local_only / client folder) cannot
+                        # be verified — fail closed.
+                        if sid == "chat":
+                            return False, ""
                         if sid.startswith("chat:"):
-                            tid = sid[len("chat:"):]
+                            tid = sid[len("chat:"):].strip()
+                            if not tid:
+                                return False, ""
                             ct = db.get(ChatThreadRecord, tid)
                             if ct is None:
                                 return False, ""
@@ -2496,9 +2743,11 @@ async def dispatch(
             )
         got_prompt = await asyncio.to_thread(_get_prompt_sync, platform_ref, pname, pargs)
         if got_prompt is None:
+            # C2-03 (P0): HTTP 404 on POST /mcp means "session expired" per MCP
+            # Streamable HTTP spec; return HTTP 200 with JSON-RPC error instead.
             return McpReply(
                 payload=error_response(request.id, INVALID_PARAMS, f"unknown skill prompt '{pname}'"),
-                status_code=404,
+                status_code=200,
             )
         return McpReply(payload=result_response(request.id, got_prompt))
 
@@ -2531,9 +2780,11 @@ async def dispatch(
             )
         got_res = await asyncio.to_thread(_read_resource_sync, platform_ref, uri, outside=outside_mode)
         if got_res is None:
+            # C2-03 (P0): Reserve HTTP 404 strictly for invalid/expired
+            # Mcp-Session-Id; return HTTP 200 + MCP -32002 Resource not found.
             return McpReply(
-                payload=error_response(request.id, INVALID_PARAMS, f"resource not found or not shareable: '{uri}'"),
-                status_code=404,
+                payload=error_response(request.id, RESOURCE_NOT_FOUND, f"resource not found or not shareable: '{uri}'"),
+                status_code=200,
             )
         return McpReply(payload=result_response(request.id, got_res))
 

@@ -5998,6 +5998,13 @@ async def chat_stream(
         # granted). Before the ceiling and the low-trust / Local only filters
         # below, which apply to them as to every name. MIRROR NOTE
         # (lock-step): chat_turn.run_chat_turn (can_ask=False there).
+        # C2-08: preload persisted MCP reach continuity off the event loop
+        # before widen_app_reach runs synchronously.
+        from ...mcp import reach as _mcp_reach
+
+        _reach_home = getattr(getattr(d.platform, "config", None), "home", None)
+        if _reach_home and not _mcp_reach.RECENT.is_loaded(_reach_home):
+            await asyncio.to_thread(_mcp_reach.RECENT.load, _reach_home)
         armed, auto_armed, ask_armed = _chat_turn.widen_app_reach(
             d, body, armed, auto_armed, ask_armed, can_ask=True,
             low_trust=bool(_trust_state["low"]), tool_ceiling=tool_ceiling,

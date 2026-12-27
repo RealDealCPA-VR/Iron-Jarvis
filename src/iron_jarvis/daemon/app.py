@@ -2870,6 +2870,16 @@ def create_app(project_root: str | None = None) -> FastAPI:
         if _profile_share is not None:
             _profile_share.poke()
 
+        # C2-08: preload persisted MCP reach continuity off the event loop at
+        # boot so chat turns never do sync disk I/O on the loop.
+        try:
+            from ..mcp import reach as _mcp_reach_boot
+
+            if getattr(getattr(platform, "config", None), "home", None):
+                await asyncio.to_thread(_mcp_reach_boot.RECENT.load, platform.config.home)
+        except Exception:  # noqa: BLE001 — boot never fails on continuity preload
+            log.debug("mcp reach preload failed", exc_info=True)
+
         # Expose the arm functions + this loop to put_settings (threadpool).
         _live_rearm["loop"] = asyncio.get_running_loop()
 
@@ -3475,6 +3485,31 @@ def create_app(project_root: str | None = None) -> FastAPI:
                         log.debug("active swarm shutdown failed", exc_info=True)
 
             _teardowns.append(_stop_active_swarms())
+            async def _stop_mcp_clients() -> None:
+                _mcp_tools_mod = sys.modules.get("iron_jarvis.mcp.tools")
+                if _mcp_tools_mod is not None and callable(
+                    getattr(_mcp_tools_mod, "close_all_live_clients", None)
+                ):
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(_mcp_tools_mod.close_all_live_clients),
+                            timeout=5.0,
+                        )
+                    except Exception:  # noqa: BLE001 — shutdown never raises
+                        log.debug("closing live MCP clients at shutdown failed", exc_info=True)
+                _mcp_reach_mod = sys.modules.get("iron_jarvis.mcp.reach")
+                if _mcp_reach_mod is not None and callable(
+                    getattr(getattr(_mcp_reach_mod, "RECENT", None), "flush", None)
+                ):
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(_mcp_reach_mod.RECENT.flush, 2.0),
+                            timeout=3.0,
+                        )
+                    except Exception:  # noqa: BLE001 — shutdown never raises
+                        log.debug("flushing mcp reach at shutdown failed", exc_info=True)
+
+            _teardowns.append(_stop_mcp_clients())
             _repl = getattr(platform, "repl", None)
             if _repl is not None and callable(getattr(_repl, "dispose_all", None)):
                 _teardowns.append(_safe_stop(_repl.dispose_all(), 10.0, "repl dispose"))

@@ -105,6 +105,41 @@ def _in_scope(record: Any, *, session: str | None, project_id: str | None, folde
     return True
 
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    text: str = "",
+) -> bool:
+    """Check *folder*, *title*, and the ENTIRE *text* against ``wall.may_tell``
+    in overlapping chunks (never capped at 4,000 chars so late client names
+    cannot slip past ``wall.TEXT_MAX``)."""
+    full = str(text or "")
+    if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=full[:_WALL_CHUNK_CHARS]):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder=folder,
+            title="",
+            snippet=full[pos : pos + _WALL_CHUNK_CHARS],
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
 def told(
     engine: Any,
     records: Iterable[Any],
@@ -115,31 +150,72 @@ def told(
     """One verdict per record, in order: may the turn in flight be told it?
     (module docstring, "THE TELLING"). ``session`` / ``project_id`` are the
     turn's own (a ``session`` / ``project`` row outside them is not told).
-    Never raises (an error tells no stamped row)."""
+    When ``turn.outside`` is True (e.g. external MCP tokens), unstamped rows
+    are also checked with chunked ``wall.may_tell`` across ``key`` + full
+    ``text`` and fail closed on any exception. Never raises."""
     rows = list(records or ())
     if not rows:
         return []
+    is_outside = False
     try:
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
+        turn = wall.current()
+        is_outside = bool(getattr(turn, "outside", False))
         if wall.on_owner_screen():
             return [True] * len(rows)
-        if not any(stamped(r) for r in rows):
+        if not is_outside and not any(stamped(r) for r in rows):
             return [True] * len(rows)
-        turn = wall.current()
         folder = str(turn.folder_key or "")
         try:
             # H-37 review rounds 3-4: EVERY turn reads the client list where
             # it really is (``store.load_wall_map``).
-            cmap = client_store.load_wall_map(engine) if engine is not None else None
+            if is_outside:
+                cmap = client_store.load_wall_map(engine)
+            else:
+                cmap = client_store.load_wall_map(engine) if engine is not None else None
             if not isinstance(cmap, client_store.ClientMap):
                 cmap = None
-        except Exception:  # noqa: BLE001 — unreadable: no stamped row (fail closed)
+        except Exception:  # noqa: BLE001 — unreadable: fail closed
             log.debug("memory: the client record could not be read", exc_info=True)
             cmap = None
         out: list[bool] = []
         for r in rows:
+            if is_outside:
+                if bool(getattr(r, "local_only", False)):
+                    out.append(False)
+                    continue
+                if cmap is None or not turn.ok:
+                    out.append(False)
+                    continue
+                layer = str(getattr(r, "layer", "") or "").strip().lower()
+                scope_id = getattr(r, "scope_id", None)
+                if layer in ("project", "session") and scope_id is not None:
+                    out.append(False)
+                    continue
+                origin_folder = str(getattr(r, "origin_folder", "") or "")
+                scope_folder = (
+                    scope_id[len(FOLDER_SCOPE) :]
+                    if isinstance(scope_id, str) and scope_id.startswith(FOLDER_SCOPE)
+                    else ""
+                )
+                key = str(getattr(r, "key", "") or "")
+                full_text = str(getattr(r, "text", "") or "")
+                if scope_folder and not wall.may_tell(turn, cmap, folder=scope_folder, title=key):
+                    out.append(False)
+                    continue
+                out.append(
+                    _may_tell_chunked(
+                        wall,
+                        turn,
+                        cmap,
+                        folder=origin_folder,
+                        title=key,
+                        text=full_text,
+                    )
+                )
+                continue
             if not stamped(r):
                 out.append(True)
                 continue
@@ -151,12 +227,21 @@ def told(
             ):
                 out.append(False)
                 continue
-            out.append(wall.may_tell(turn, cmap or client_store.EMPTY_MAP,
-                                     folder=getattr(r, "origin_folder", "") or "",
-                                     snippet=str(getattr(r, "text", "") or "")))
+            out.append(
+                _may_tell_chunked(
+                    wall,
+                    turn,
+                    cmap or client_store.EMPTY_MAP,
+                    folder=str(getattr(r, "origin_folder", "") or ""),
+                    title=str(getattr(r, "key", "") or ""),
+                    text=str(getattr(r, "text", "") or ""),
+                )
+            )
         return out
-    except Exception:  # noqa: BLE001 — unsure: only rows with no origin
+    except Exception:  # noqa: BLE001 — fail closed for outside turns; unstamped only for owner
         log.debug("memory: the client wall could not be read", exc_info=True)
+        if is_outside:
+            return [False] * len(rows)
         return [not stamped(r) for r in rows]
 
 
