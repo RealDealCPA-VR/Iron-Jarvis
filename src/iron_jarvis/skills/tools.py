@@ -653,9 +653,10 @@ class SkillUpdateTool(Tool):
         skills_root = self._config.home / "skills"
         skill_dir = skills_root / slugify(name)
         from ..providers import egress as _egress
-        from ..workmap.clients import wall as _wall
+        from ..workmap.clients import CLIENT_ID_RE, wall as _wall
         from .client_only import hidden_dir
 
+        client_owner_id: str | None = None
         if not _wall.on_owner_screen():
             turn = _wall.current()
             if not getattr(turn, "ok", True):
@@ -664,6 +665,19 @@ class SkillUpdateTool(Tool):
                 return "", {}, "nothing was changed: skills cannot be changed from another app's turn."
             if getattr(turn, "spans", False):
                 return "", {}, "nothing was changed: this folder spans multiple clients."
+            owner = getattr(turn, "owner", None)
+            if owner is not None:
+                raw_owner = str(owner)
+                if raw_owner.startswith("client:"):
+                    cid = raw_owner[len("client:") :]
+                    if not CLIENT_ID_RE.match(cid):
+                        return "", {}, "nothing was changed: the active client owner could not be verified."
+                    client_owner_id = cid
+                else:
+                    return "", {}, (
+                        "nothing was changed: this folder belongs to an unconfirmed client, "
+                        "so skills cannot be changed until the client is confirmed."
+                    )
 
         if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
             # Next leaps 19-c + C7-A9: a client's skill outside that client's
@@ -713,6 +727,14 @@ class SkillUpdateTool(Tool):
             ):
                 return "", {}, "nothing was changed: the skill's scripts folder is a link"
         meta, body = read_skill_md(skill_dir)
+        if client_owner_id is not None:
+            existing_client = str(meta.get("client") or "").strip()
+            if existing_client != client_owner_id:
+                return "", {}, (
+                    f"nothing was changed: `{name}` is a shared skill and cannot be edited "
+                    "from inside a client's folder. Create a client-specific skill with "
+                    "skill_create instead."
+                )
         display = str(meta.get("name") or name)
         text = without_run_note(body)
         if "instructions" in given:

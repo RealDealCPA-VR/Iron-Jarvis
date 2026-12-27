@@ -763,7 +763,7 @@ class MemoryProposalStore:
                     detail += (
                         ". Part of this was already done: "
                         + "; ".join(changed)
-                        + " — undo those from Time travel if you don't want them."
+                        + "; undo those from Time travel if you don't want them."
                     )
                 return ApplyResult(
                     ok=False,
@@ -792,7 +792,7 @@ class MemoryProposalStore:
                     detail += (
                         ". Part of this was already done: "
                         + "; ".join(changed)
-                        + " — undo those from Time travel if you don't want them."
+                        + "; undo those from Time travel if you don't want them."
                     )
                 return ApplyResult(
                     ok=False,

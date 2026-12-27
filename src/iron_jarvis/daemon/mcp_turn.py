@@ -726,6 +726,7 @@ def check_pack_access(
     workspace: Any = None,
     local_only: bool | None = None,
     prompt_name: str = "",
+    prompt_arguments: dict[str, Any] | None = None,
     client: Any = None,
 ) -> tuple[str, bool]:
     """C7-A6 (P0): Enforce locked/Local-only app guards, ``kits/scope``, and P6
@@ -790,13 +791,27 @@ def check_pack_access(
             raw_uri = str(uri).strip()
             if raw_uri.lower().startswith("file://"):
                 parsed_uri = urlparse(raw_uri)
+                uri_netloc = unquote(parsed_uri.netloc or "").strip()
                 uri_path = unquote(parsed_uri.path or "")
+                if uri_netloc and uri_netloc.lower() != "localhost":
+                    # C7-A6 review fix: never strip a remote host from file://
+                    # URIs (on POSIX urlparse drops netloc into parsed.netloc,
+                    # which would turn file://evil-server/allowed/x into
+                    # /allowed/x). Refuse remote-host file:// URIs outright.
+                    return (
+                        f"Remote file URI is not allowed for '{app_name}'.",
+                        is_local_only_pack,
+                    )
                 if os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
                     uri_path = uri_path[1:]
                 if uri_path:
                     reach_args["path"] = uri_path
         if prompt_name:
             reach_args["prompt"] = prompt_name
+        if isinstance(prompt_arguments, dict) and prompt_arguments:
+            # C7-A6 review fix: include prompt arguments in P6 kits/reach
+            # inspection so path/url arguments cannot bypass folder/host bounds.
+            reach_args["arguments"] = dict(prompt_arguments)
         tool_name = (
             "mcp_read_resource"
             if uri

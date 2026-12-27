@@ -1648,7 +1648,7 @@ def plan_is_local_only(engine: Any, plan: dict[str, Any] | None) -> bool:
             cid = thread or ref
             if not cid or cid in kept_home:
                 return True
-        elif not thread:
+        else:
             return True
 
     if session_refs:

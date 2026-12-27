@@ -15120,14 +15120,22 @@ async def run_chat_turn(
         # tools (a harness turn never escalates). MIRROR NOTE (lock-step):
         # routes/chat.py's stream lane takes the same plan.
         armed, auto_armed = list(_harness.plan.armed), []
-        if _trust_state["low"]:
+        if _trust_state["low"] or _trust_state["tainted"]:
             from ..harness.mode import CODING_TOOLS as _CODING
 
-            _trust_state["kept"] = kept_away(
+            _kept_now = deny_names(bool(_trust_state["tainted"]), registry=d.platform.registry)
+            _kept_coding = kept_away(
                 [n for n in _CODING if d.platform.registry.get(n) is not None],
                 registry=d.platform.registry,
             )
-        tool_specs = _harness.specs(d.platform.registry)
+            _kept_extra = [t for t in armed if t in _kept_now and t not in _kept_coding]
+            _trust_state["kept"] = _kept_coding + _kept_extra
+            armed = [t for t in armed if t not in _kept_now]
+            tool_specs = [
+                s for s in _harness.specs(d.platform.registry) if s.get("name") not in _kept_now
+            ]
+        else:
+            tool_specs = _harness.specs(d.platform.registry)
         # v1.415.0: what fills the conversation, part by part (additive).
         # MIRROR NOTE (lock-step): routes/chat.py calls it at the same seam.
         await asyncio.to_thread(
@@ -15201,11 +15209,12 @@ async def run_chat_turn(
         # granted ones only: this lane asks nobody. MIRROR NOTE (lock-step):
         # routes/chat.py (can_ask=True there).
         armed, auto_armed, _no_ask = widen_app_reach(
-            d, body, armed, auto_armed, [], can_ask=False, low_trust=bool(_trust_state["low"]),
+            d, body, armed, auto_armed, [], can_ask=False,
+            low_trust=bool(_trust_state["low"] or _trust_state["tainted"]),
             kept=_stable.kept_app_tools(),  # release 7 (lock-step)
         )
-        if _trust_state["low"]:
-            _kept_now = deny_names(False, registry=d.platform.registry)
+        if _trust_state["low"] or _trust_state["tainted"]:
+            _kept_now = deny_names(bool(_trust_state["tainted"]), registry=d.platform.registry)
             _trust_state["kept"] = [t for t in armed if t in _kept_now]
             armed = [t for t in armed if t not in _kept_now]
             auto_armed = [t for t in auto_armed if t not in _kept_now]
@@ -16296,7 +16305,7 @@ async def run_chat_turn(
                     _auto_cands.append((_ai, _atc, _t))
                 if _auto_cands:
                     _auto_ws = getattr(ctx, "workspace", None)
-                    _auto_low = bool(_trust_state["low"])
+                    _auto_low = bool(_trust_state["low"] or _trust_state["tainted"])
 
                     def _auto_rules():
                         out = []

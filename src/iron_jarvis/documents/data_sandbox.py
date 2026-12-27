@@ -3435,14 +3435,55 @@ def _sandbox_wall_preflight(
                         cmap,
                     )
 
-    # Also check shallow subdirectories (e.g. Documents/Clients/<provisional>) so
-    # an unconfirmed provisional client subtree inside a spanning folder cannot
-    # be opened even if turn.spans was False.
-    try:
-        for entry in os.scandir(ws_real):
-            if not entry.is_dir(follow_symlinks=False):
+    # Also walk subdirectories (bounded BFS, follow_symlinks=False) so nested
+    # provisional client subtrees (e.g. WorkPlain/2026/Clients/AcmeProv) cannot
+    # be opened by run_data_script even if turn.spans was False.
+    from collections import deque
+
+    _SKIP_WALL_DIRS = frozenset({
+        ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", "dist", "build",
+    })
+    _MAX_WALL_DEPTH = 6
+    _MAX_WALL_DIRS = 2000
+    queue: deque[tuple[Path, int]] = deque([(ws_real, 0)])
+    visited = 0
+    while queue:
+        cur, depth = queue.popleft()
+        if depth >= _MAX_WALL_DEPTH:
+            continue
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not name or name.startswith(".") or name in _SKIP_WALL_DIRS:
+                continue
+            try:
+                is_link = entry.is_symlink()
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
                 continue
             ep = Path(entry.path)
+            if is_link:
+                try:
+                    resolved_ep = ep.resolve()
+                except OSError:
+                    resolved_ep = ep
+                if not wall.may_tell(turn, cmap, folder=str(resolved_ep), title=resolved_ep.name):
+                    return (
+                        False,
+                        [],
+                        "This folder contains a linked client folder that cannot be accessed by a data script here.",
+                        turn,
+                        cmap,
+                    )
+                continue
+            if not is_dir:
+                continue
+            visited += 1
             if not wall.may_tell(turn, cmap, folder=str(ep), title=ep.name):
                 return (
                     False,
@@ -3451,7 +3492,7 @@ def _sandbox_wall_preflight(
                     turn,
                     cmap,
                 )
-            # Check one level below a Clients-type folder (e.g. Documents/Clients/probe).
+            # Check one level below a Clients-type folder (e.g. 2026/Clients/probe).
             if not wall.may_tell(turn, cmap, folder=str(ep / "probe"), title="probe"):
                 return (
                     False,
@@ -3460,8 +3501,11 @@ def _sandbox_wall_preflight(
                     turn,
                     cmap,
                 )
-    except OSError:
-        pass
+            if visited >= _MAX_WALL_DIRS:
+                break
+            queue.append((ep, depth + 1))
+        if visited >= _MAX_WALL_DIRS:
+            break
 
     return True, extra_deny, "", turn, cmap
 

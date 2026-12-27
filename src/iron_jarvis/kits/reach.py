@@ -298,7 +298,7 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
                                 paths.append(item.strip())
                             elif isinstance(item, dict):
                                 _walk(item)
-                elif kl in ("files", "inputs") and isinstance(v, list):
+                elif kl in ("files", "inputs", "paths") and isinstance(v, list):
                     for item in v:
                         if isinstance(item, str) and item.strip():
                             paths.append(item.strip())

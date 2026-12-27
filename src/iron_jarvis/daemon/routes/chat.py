@@ -5695,14 +5695,23 @@ async def chat_stream(
         yield _sse("phase", {"phase": "choosing_tools"})
         armed, auto_armed = list(_harness.plan.armed), []
         ask_armed = list(_harness.plan.ask)
-        if _trust_state["low"]:
+        if _trust_state["low"] or _trust_state["tainted"]:
             from ...harness.mode import CODING_TOOLS as _CODING
 
-            _trust_state["kept"] = kept_away(
+            _kept_now = deny_names(bool(_trust_state["tainted"]), registry=d.platform.registry)
+            _kept_coding = kept_away(
                 [n for n in _CODING if d.platform.registry.get(n) is not None],
                 registry=d.platform.registry,
             )
-        tool_specs = _harness.specs(d.platform.registry)
+            _kept_extra = [t for t in [*armed, *ask_armed] if t in _kept_now and t not in _kept_coding]
+            _trust_state["kept"] = _kept_coding + _kept_extra
+            armed = [t for t in armed if t not in _kept_now]
+            ask_armed = [t for t in ask_armed if t not in _kept_now]
+            tool_specs = [
+                s for s in _harness.specs(d.platform.registry) if s.get("name") not in _kept_now
+            ]
+        else:
+            tool_specs = _harness.specs(d.platform.registry)
         # v1.415.0: what fills the conversation, part by part — the coding
         # session's Context drop-down (additive; MIRROR NOTE, lock-step:
         # chat_turn.run_chat_turn).
@@ -5904,7 +5913,7 @@ async def chat_stream(
             # than the room has the ones the message asks about armed.
             _app_ask, _app_drop = _chat_turn.named_app_ask_tools(
                 _grounding, _last_user_text(body.messages), armed, ask_armed,
-                low_trust=_trust_state["low"],
+                low_trust=bool(_trust_state["low"] or _trust_state["tainted"]),
                 local_only=_egress.current_scope().on,
                 registry=d.platform.registry,
             )
@@ -5921,7 +5930,7 @@ async def chat_stream(
 
             ask_armed += named_hookup_ask_tools(
                 d.platform, _last_user_text(body.messages), armed, ask_armed,
-                low_trust=_trust_state["low"],
+                low_trust=bool(_trust_state["low"] or _trust_state["tainted"]),
                 local_only=_egress.current_scope().on,
             )
             # WORKSPACE ASK (v1.210.0): a chat BOUND to a folder (the
@@ -6015,7 +6024,8 @@ async def chat_stream(
             await asyncio.to_thread(_mcp_reach.RECENT.load, _reach_home)
         armed, auto_armed, ask_armed = _chat_turn.widen_app_reach(
             d, body, armed, auto_armed, ask_armed, can_ask=True,
-            low_trust=bool(_trust_state["low"]), tool_ceiling=tool_ceiling,
+            low_trust=bool(_trust_state["low"] or _trust_state["tainted"]),
+            tool_ceiling=tool_ceiling,
             kept=_stable.kept_app_tools(),  # release 7 (lock-step)
         )
         if tool_ceiling is not None:
@@ -6038,8 +6048,8 @@ async def chat_stream(
         # Third fix plan (PG3 leftover): `deny_names` — the door's list AND
         # the code tools (`CODE_DENY`), refused at the call — so the model is
         # not shown them and the receipt counts them (lock-step: chat_turn).
-        if _trust_state["low"]:
-            _kept_now = deny_names(False, registry=d.platform.registry)
+        if _trust_state["low"] or _trust_state["tainted"]:
+            _kept_now = deny_names(bool(_trust_state["tainted"]), registry=d.platform.registry)
             _trust_state["kept"] = [t for t in [*armed, *ask_armed] if t in _kept_now]
             armed = [t for t in armed if t not in _kept_now]
             auto_armed = [t for t in auto_armed if t not in _kept_now]
@@ -6360,7 +6370,9 @@ async def chat_stream(
     # same `_stop` the approval wait does; the turn's end resolves whatever
     # is left as "stopped". POST /chat builds none (packs get decline / -1).
     _ti = TurnInteractions(
-        d, stop=_stop, low_trust=lambda: bool(_trust_state["low"]), poll_s=_ASK_POLL_S,
+        d, stop=_stop,
+        low_trust=lambda: bool(_trust_state["low"] or _trust_state["tainted"]),
+        poll_s=_ASK_POLL_S,
         # v1.367.0: the conversation the ask_user answer route checks.
         owner=str(getattr(body, "thread_id", "") or ""),
         # v1.367.0 (Phase 4 review): the question channel exists only for a
@@ -8092,7 +8104,7 @@ async def chat_stream(
                         ))
                     if _auto_cands:
                         _auto_ws = getattr(ctx, "workspace", None)
-                        _auto_low = bool(_trust_state["low"])
+                        _auto_low = bool(_trust_state["low"] or _trust_state["tainted"])
 
                         def _auto_rules():
                             return [

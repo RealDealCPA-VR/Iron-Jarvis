@@ -347,6 +347,7 @@ def register(app: FastAPI, d) -> None:
             workspace=body.workspace_dir,
             local_only=body.local_only,
             prompt_name=name,
+            prompt_arguments=dict(body.arguments or {}),
             client=client,
         )
         if deny:

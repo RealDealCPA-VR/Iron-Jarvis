@@ -1154,15 +1154,19 @@ class MemoryFabric:
             def _hit_ok(h: FabricHit) -> bool:
                 full = str(h.snippet or "")
                 title = str(h.title or "")
+                # Pass folder="" because project_root/project_name were already
+                # gated above; keeping folder=project_root would cause
+                # wall._row_owners() to short-circuit on turn.owner and skip
+                # named attribution across title/snippet (C7-A2 review fix).
                 if not wall.may_tell(
-                    turn, cmap, folder=project_root, title=title, snippet=full[:3500]
+                    turn, cmap, folder="", title=title, snippet=full[:3500]
                 ):
                     return False
                 if len(full) > 3500:
                     pos = 3300
                     while pos < len(full):
                         if not wall.may_tell(
-                            turn, cmap, folder=project_root, title="", snippet=full[pos : pos + 3500]
+                            turn, cmap, folder="", title="", snippet=full[pos : pos + 3500]
                         ):
                             return False
                         pos += 3300
@@ -1186,7 +1190,7 @@ class MemoryFabric:
             kept_home: "frozenset[str] | None" = (
                 _egress.local_only_thread_ids(self.engine)
                 if self.engine is not None
-                else frozenset()
+                else None
             )
             sources = [_lesson_sources(les) for les in lessons]
             run_ids = sorted({
@@ -1195,7 +1199,7 @@ class MemoryFabric:
                 for kind, ref in refs
                 if kind == PASSAGE_RUN and ref
             })
-            run_local: "dict[str, bool] | None" = {}
+            run_local: "dict[str, bool] | None" = {} if self.engine is not None else None
             if run_ids and self.engine is not None:
                 try:
                     from sqlmodel import select
@@ -1221,7 +1225,7 @@ class MemoryFabric:
                             blocked = True
                             break
                     elif kind == PASSAGE_RUN:
-                        if run_local is None or run_local.get(ref, False):
+                        if run_local is None or run_local.get(ref, True):
                             blocked = True
                             break
                 if not blocked:
