@@ -411,20 +411,35 @@ def vscode_config_path() -> Path:
 
 
 def opencode_config_path() -> Path:
-    """OpenCode's global ``opencode.json`` (reusing ``mcp/import_sources.py``)."""
+    """OpenCode's global ``opencode.jsonc`` or ``opencode.json`` (reusing ``mcp/import_sources.py``)."""
     if TEST_ROOT:
-        return Path(TEST_ROOT) / "opencode" / "opencode.json"
+        test_dir = Path(TEST_ROOT) / "opencode"
+        for name in ("opencode.jsonc", "opencode.json"):
+            cand = test_dir / name
+            try:
+                if cand.is_file():
+                    return cand
+            except OSError:
+                continue
+        return test_dir / "opencode.json"
     from ..mcp import import_sources as _imp
 
-    candidates = [p for p in _imp._opencode_global_files() if p.suffix.lower() == ".json"]
-    for p in candidates:
+    all_files = [
+        p for p in _imp._opencode_global_files()
+        if p.suffix.lower() in (".jsonc", ".json")
+    ]
+    for p in all_files:
         try:
             if p.is_file():
                 return p
         except OSError:
             continue
-    if candidates:
-        return candidates[0]
+    json_defaults = [p for p in all_files if p.name.lower() == "opencode.json"]
+    if json_defaults:
+        return json_defaults[0]
+    json_fallback = [p for p in all_files if p.suffix.lower() == ".json"]
+    if json_fallback:
+        return json_fallback[0]
     base = _imp.app_data_dir() or (Path.home() / ".config")
     return base / "opencode" / "opencode.json"
 

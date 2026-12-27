@@ -333,15 +333,28 @@ def register_webhooks(app: FastAPI, d) -> None:
                 "error": redact_mask(str(delivery.get("error") or "")),
             }
 
-        secret_expected, _ = await asyncio.to_thread(
+        secret_expected, live_secret = await asyncio.to_thread(
             d.platform.inbound_webhooks._resolve_secret, slug
         )
+        handler_active = slug in getattr(d.platform.inbound_webhooks, "_handlers", {})
+        if secret_expected and not live_secret:
+            return {
+                "ok": False,
+                "slug": slug,
+                "direction": "inbound",
+                "handler_active": handler_active,
+                "has_secret": False,
+                "secret_missing": True,
+                "error": f"Stored secret '{row.secret_name}' was not found in Vault.",
+                "endpoint": f"/webhooks/{slug}",
+            }
         return {
             "ok": True,
             "slug": slug,
             "direction": "inbound",
-            "handler_active": slug in getattr(d.platform.inbound_webhooks, "_handlers", {}),
+            "handler_active": handler_active,
             "has_secret": bool(secret_expected),
+            "secret_missing": False,
             "endpoint": f"/webhooks/{slug}",
         }
 

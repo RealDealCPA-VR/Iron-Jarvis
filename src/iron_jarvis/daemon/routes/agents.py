@@ -236,7 +236,16 @@ def _register_reload_mcp_route(app: FastAPI, d) -> None:
             )
         except KeyError:
             raise HTTPException(status_code=404, detail="no such server")
-        return {"ok": r["ok"], "tools_loaded": r["tools_loaded"], "last_error": r["last_error"]}
+        payload: dict[str, Any] = {
+            "ok": r["ok"],
+            "tools_loaded": r["tools_loaded"],
+            "last_error": r["last_error"],
+            "reason": str(r.get("reason") or ""),
+            "fix": str(r.get("fix") or ""),
+        }
+        if "sign_in" in r:
+            payload["sign_in"] = r["sign_in"]
+        return payload
 
 
 def _json_list(text: Any) -> list[Any]:

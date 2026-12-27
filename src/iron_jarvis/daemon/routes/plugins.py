@@ -292,10 +292,16 @@ def register(app: FastAPI, d) -> None:
     @app.post("/plugins/{kit_id}/rollback")
     async def plugins_rollback(kit_id: str) -> dict[str, Any]:
         from ...kits.lifecycle import KitLifecycleError
+        from ...kits.script_tools import reload_custom_script_tools
         from ...kits.versions import rollback_version
 
+        def _do_rollback() -> dict[str, Any]:
+            res = rollback_version(d.platform.config.home, kit_id)
+            reload_custom_script_tools(d.platform)
+            return res
+
         try:
-            return await asyncio.to_thread(rollback_version, d.platform.config.home, kit_id)
+            return await asyncio.to_thread(_do_rollback)
         except KitLifecycleError as exc:
             status = 404 if exc.code in ("not_found", "no_previous_version") else 400
             raise HTTPException(
@@ -468,6 +474,7 @@ def register(app: FastAPI, d) -> None:
         folder: str = Query(default=""),
         project: str | None = Query(default=None),
         local_only: bool = Query(default=False),
+        harness: str = Query(default=""),
     ) -> dict[str, Any]:
         from ...hosted.jarvis_tools import passthrough_preview
 
@@ -477,6 +484,7 @@ def register(app: FastAPI, d) -> None:
             folder=folder,
             project_id=project,
             local_only=local_only,
+            harness=harness,
         )
 
     @app.post("/plugins/scaffold")

@@ -37,7 +37,12 @@ from ..tools.base import (
 )
 from ..tools.undo import make_file_descriptor, revert_workspace_file, sha256_bytes
 from . import doc_links as _doc_links
-from .tools import _resolve_read_path
+from .tools import (
+    _resolve_read_path,
+    _wall_check_full_file,
+    _wall_check_path,
+    _wall_check_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -801,6 +806,7 @@ class CompareDocumentsTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .compare import CompareError, compare_documents, render_report
+        from .excel_tools import _excel_wall_check_workbook
 
         paths: list[Path] = []
         for key in ("path_a", "path_b"):
@@ -811,6 +817,23 @@ class CompareDocumentsTool(Tool):
             if not p.is_file():
                 return ToolResult(ok=False, error=f"no such document: {args.get(key)}")
             paths.append(p)
+
+        def _wall_check_inputs() -> tuple[bool, str]:
+            for p in paths:
+                w_ok, w_err = _wall_check_path(p, ctx)
+                if not w_ok:
+                    return False, w_err
+                if p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+                    c_ok, c_err = _excel_wall_check_workbook(p, ctx)
+                else:
+                    c_ok, c_err = _wall_check_full_file(p, ctx)
+                if not c_ok:
+                    return False, c_err
+            return True, ""
+
+        wall_ok, wall_err = await asyncio.to_thread(_wall_check_inputs)
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
         try:
             result = await asyncio.to_thread(
                 compare_documents, paths[0], paths[1],
@@ -821,7 +844,11 @@ class CompareDocumentsTool(Tool):
             return ToolResult(ok=False, error=str(exc))
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        return ToolResult(ok=True, output=render_report(result), data=result)
+        report = render_report(result)
+        rep_ok, rep_err = await asyncio.to_thread(_wall_check_text, paths[0], report, ctx)
+        if not rep_ok:
+            return ToolResult(ok=False, error=rep_err)
+        return ToolResult(ok=True, output=report, data=result)
 
 
 @marks_its_failures
@@ -851,6 +878,16 @@ class PdfFormFieldsTool(Tool):
             return ToolResult(ok=False, error=reason)
         if not path.is_file():
             return ToolResult(ok=False, error=f"no such file: {args.get('path')}")
+
+        def _wall_check_pdf() -> tuple[bool, str]:
+            w_ok, w_err = _wall_check_path(path, ctx)
+            if not w_ok:
+                return False, w_err
+            return _wall_check_full_file(path, ctx)
+
+        wall_ok, wall_err = await asyncio.to_thread(_wall_check_pdf)
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
         try:
             fields = await asyncio.to_thread(list_fields, path)
         except FormError as exc:
@@ -872,7 +909,11 @@ class PdfFormFieldsTool(Tool):
             opts = f" [{', '.join(f['options'])}]" if f.get("options") else ""
             value = f" = {f['value']}" if f.get("value") else ""
             lines.append(f"- {f['name']} ({f['type']}){opts}{value}")
-        return ToolResult(ok=True, output="\n".join(lines), data={"path": str(path), "fields": fields})
+        rendered = "\n".join(lines)
+        f_ok, f_err = await asyncio.to_thread(_wall_check_text, path, rendered, ctx)
+        if not f_ok:
+            return ToolResult(ok=False, error=f_err)
+        return ToolResult(ok=True, output=rendered, data={"path": str(path), "fields": fields})
 
 
 @marks_its_failures
@@ -1050,11 +1091,29 @@ class DocumentVersionsTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from . import versions
+        from .excel_tools import _excel_wall_check_workbook
 
         source = _resolve_read_path(str(args.get("path") or ""), ctx)
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+
+        def _wall_check_source_and_copy(p: Path) -> tuple[bool, str]:
+            if p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+                return _excel_wall_check_workbook(p, ctx)
+            return _wall_check_full_file(p, ctx)
+
+        def _wall_check_initial() -> tuple[bool, str]:
+            w_ok, w_err = _wall_check_path(source, ctx)
+            if not w_ok:
+                return False, w_err
+            if source.is_file():
+                return _wall_check_source_and_copy(source)
+            return True, ""
+
+        wall_ok, wall_err = await asyncio.to_thread(_wall_check_initial)
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
         try:
             got = await asyncio.to_thread(versions.listing, ctx.engine, source)
         except Exception as exc:  # noqa: BLE001 — a lookup never crashes the runtime
@@ -1082,6 +1141,29 @@ class DocumentVersionsTool(Tool):
                 n = int(args.get("compare"))
             except (TypeError, ValueError):
                 return ToolResult(ok=False, error="say which version to compare, as a number (1, 2, 3...)")
+            # Also verify the stored version copy files (matching versions.compare:
+            # recs[idx] and recs[idx - 1], even when version numbers are non-contiguous)
+            # so truncated or unchanged client headers cannot leak.
+            def _wall_check_compared_copies() -> tuple[bool, str]:
+                recs = versions.versions_of(ctx.engine, source)
+                idx = next((i for i, r in enumerate(recs) if int(r.n) == n), None)
+                if idx is None:
+                    return True, ""
+                targets = [recs[idx]]
+                if idx > 0:
+                    targets.append(recs[idx - 1])
+                for rec in targets:
+                    if rec.copy_path:
+                        cp = Path(rec.copy_path)
+                        if cp.is_file():
+                            c_ok, c_err = _wall_check_source_and_copy(cp)
+                            if not c_ok:
+                                return False, c_err
+                return True, ""
+
+            cp_ok, cp_err = await asyncio.to_thread(_wall_check_compared_copies)
+            if not cp_ok:
+                return ToolResult(ok=False, error=cp_err)
             try:
                 diff = await asyncio.to_thread(versions.compare, ctx.engine, source, n)
             except LookupError as exc:
@@ -1127,7 +1209,11 @@ class DocumentVersionsTool(Tool):
                 if diff["more"]:
                     lines.append(f"(and {diff['more']} more changed lines)")
             data["compare"] = {k: diff[k] for k in ("n", "before", "removed", "added", "more", "cut")}
-        return ToolResult(ok=True, output="\n".join(lines), data=data)
+        rendered = "\n".join(lines)
+        out_ok, out_err = await asyncio.to_thread(_wall_check_text, source, rendered, ctx)
+        if not out_ok:
+            return ToolResult(ok=False, error=out_err)
+        return ToolResult(ok=True, output=rendered, data=data)
 
 
 class RestoreDocumentVersionTool(Tool):

@@ -13,6 +13,107 @@ from typing import Any
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 from .framework import SkillRegistry
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _is_mcp_session(ctx: ToolContext) -> bool:
+    return str(getattr(ctx, "session_id", "") or "").startswith("mcp:")
+
+
+def _is_ext_mcp_session(ctx: ToolContext) -> bool:
+    return str(getattr(ctx, "session_id", "") or "").startswith("mcp:ext:")
+
+
+def _wall_may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str = "",
+    title: str = "",
+    text: str = "",
+) -> bool:
+    full = str(text or "")
+    if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=full[:_WALL_CHUNK_CHARS]):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn, cmap, folder=folder, title="", snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def skill_allowed_by_wall(sk: Any, turn: Any, cmap: Any) -> bool:
+    """True iff *sk* may be listed or loaded under Client Wall ``(turn, cmap)``.
+
+    Enforces ``archived_at``, ``model_invocable``, ``client_only.may_offer``,
+    and chunked ``wall.may_tell`` across the skill's folder, slug, name,
+    description, ``when_to_use``, and full instructions (blocking client-named
+    skills even when they lack explicit ``client:`` frontmatter). Fails closed
+    when ``not turn.ok``.
+    """
+    from ..workmap.clients import wall
+    from .client_only import may_offer
+
+    if getattr(sk, "archived_at", None):
+        return False
+    if not getattr(sk, "model_invocable", True):
+        return False
+    if not getattr(turn, "ok", False):
+        return False
+    if not may_offer(sk, turn):
+        return False
+    raw_slug = str(getattr(sk, "slug", "") or "").strip()
+    raw_name = str(getattr(sk, "name", "") or "").strip()
+    title = raw_slug or raw_name
+    if not title:
+        return False
+    folder = str(getattr(sk, "dir", "") or "").strip()
+    desc = str(getattr(sk, "description", "") or "")
+    when_to_use = str(getattr(sk, "when_to_use", "") or "")
+    body = str(getattr(sk, "instructions", "") or "")
+    combined = "\n".join(p for p in (raw_slug, raw_name, desc, when_to_use, body) if p)
+    return _wall_may_tell_chunked(wall, turn, cmap, folder=folder, title=title, text=combined)
+
+
+def _skill_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, bool]:
+    """Return ``(active, turn, cmap, failed_closed)`` for skill tools.
+
+    Active whenever ``turn.outside``, ``turn.owner`` is set, ``not turn.ok``,
+    or the call originates over ``/mcp``. Fails closed if the Client Wall map
+    cannot be read. BLOCKING.
+    """
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, False
+    turn = wall.current()
+    is_mcp = _is_mcp_session(ctx)
+    active = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or not getattr(turn, "ok", True)
+        or is_mcp
+    )
+    if not active:
+        return False, turn, None, False
+    if not getattr(turn, "ok", False):
+        return True, turn, client_store.EMPTY_MAP, True
+    try:
+        cmap = client_store.load_wall_map(getattr(ctx, "engine", None))
+        if not isinstance(cmap, client_store.ClientMap):
+            return True, turn, None, True
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        return True, turn, None, True
+    return True, turn, cmap, False
+
 
 class SkillSearchTool(Tool):
     """Find skills relevant to a query (§23)."""
@@ -38,13 +139,33 @@ class SkillSearchTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         query = str(args.get("query", ""))
         k = int(args.get("k", 5))
+        is_mcp = _is_mcp_session(ctx)
+        is_ext = _is_ext_mcp_session(ctx)
+        wall_active, turn, cmap, failed_closed = await asyncio.to_thread(_skill_wall_context, ctx)
+        if wall_active and failed_closed:
+            return ToolResult(ok=True, output="(no matching skills)", data={"skills": []})
+
         # Next leaps 19-c: a client's skill is found only inside that
         # client's own folders (``client_only.may_offer``, the turn's wall);
         # looked past, so the ones left out never shorten the answer.
         from .client_only import offered as _offered
 
-        hits = _offered(self._registry.search(query, k + 8))[:k]
-        folder = str(getattr(ctx, "workspace", "") or "")
+        if wall_active:
+            if hasattr(self._registry, "list") and callable(self._registry.list):
+                all_count = len(self._registry.list() or ())
+            elif hasattr(self._registry, "all") and callable(self._registry.all):
+                all_count = len(self._registry.all() or ())
+            else:
+                all_count = k + 20
+            pool = self._registry.search(query, max(k + 8, all_count))
+            hits = [s for s in pool if skill_allowed_by_wall(s, turn, cmap)][:k]
+        else:
+            hits = _offered(self._registry.search(query, k + 8))[:k]
+
+        # C3-A2: Never expose workspace project-skill discovery to ext:* tokens
+        # or outside-app walls.
+        skip_project_discovery = is_ext or bool(getattr(turn, "outside", False))
+        folder = "" if skip_project_discovery else str(getattr(ctx, "workspace", "") or "")
         if folder and len(hits) < k:
             # v1.417.0: the session folder's own skills (``skills/native``)
             # are found too — after the library's, never in its place.
@@ -55,7 +176,15 @@ class SkillSearchTool(Tool):
             for s in await asyncio.to_thread(native.project_skills, folder):
                 if self._registry.get(s.name) is None:
                     local._skills[s.name] = s
-            hits = hits + _offered(local.search(query, k - len(hits)))
+            if wall_active:
+                local_count = len(local.list()) if hasattr(local, "list") else 20
+                local_hits = [
+                    s for s in local.search(query, max(k - len(hits) + 8, local_count))
+                    if skill_allowed_by_wall(s, turn, cmap)
+                ][: max(0, k - len(hits))]
+            else:
+                local_hits = _offered(local.search(query, k - len(hits)))
+            hits = hits + local_hits
         # Review (v1.417.0): what the model reads of each hit is the list's
         # own (``native.shown_entry``) — a description from another program's
         # folder or the session folder's own is SCANNED, a flagged name left
@@ -65,6 +194,10 @@ class SkillSearchTool(Tool):
         shown = await asyncio.to_thread(
             lambda: [e for e in (_native.shown_entry(s) for s in hits) if e is not None]
         )
+        if is_mcp or bool(getattr(turn, "outside", False)):
+            from ..detections.redact import mask as redact_mask
+
+            shown = [(n, str(redact_mask(desc))) for n, desc in shown]
         if not shown:
             return ToolResult(ok=True, output="(no matching skills)", data={"skills": []})
         lines = [f"{n}: {desc}" for n, desc in shown]
@@ -103,11 +236,20 @@ class SkillLoadTool(Tool):
         from . import native
 
         name = str(args.get("name", "")).strip()
+        is_mcp = _is_mcp_session(ctx)
+        is_ext = _is_ext_mcp_session(ctx)
+        wall_active, turn, cmap, failed_closed = await asyncio.to_thread(_skill_wall_context, ctx)
+        if wall_active and failed_closed:
+            return ToolResult(ok=False, error=f"unknown skill '{name}'")
+
         # v1.417.0 (skill parity): the registry's skill, else the session
         # FOLDER's own (``.claude/skills``, ``.agents/skills`` … from its
         # folder up to the repository root — ``skills/native``), else a
         # plugin skill asked for by Claude Code's ``<plugin>:<skill>`` name.
-        folder = str(getattr(ctx, "workspace", "") or "")
+        # C3-A2: Never expose workspace project-skill discovery to ext:* tokens
+        # or outside-app walls.
+        skip_project_discovery = is_ext or bool(getattr(turn, "outside", False))
+        folder = "" if skip_project_discovery else str(getattr(ctx, "workspace", "") or "")
         skill = self._registry.get(name) or await asyncio.to_thread(
             native.find, self._registry, name, folder,
         )
@@ -128,6 +270,9 @@ class SkillLoadTool(Tool):
                     f"(they type /{skill.name}); it cannot be loaded by a model."
                 ),
             )
+        if wall_active and not skill_allowed_by_wall(skill, turn, cmap):
+            return ToolResult(ok=False, error=f"unknown skill '{name}'")
+
         # v1.372.0: the ONE rule ``inject`` and the "/skill" playbook follow
         # (``framework.guarded_instructions``): a skill that did not come from
         # the user (another program's skill folder, a plugin, an agent-made
@@ -138,19 +283,47 @@ class SkillLoadTool(Tool):
         # arguments (``args``) and ``${CLAUDE_SKILL_DIR}`` filled. The skill's
         # ``allowed-tools`` grants nothing: every call it leads to is asked
         # for under Iron Jarvis's own rules.
-        text = await asyncio.to_thread(
-            native.invocation_text, skill, str(args.get("args") or ""),
-            event_bus=getattr(ctx, "event_bus", None),
-            session_id=getattr(ctx, "session_id", None),
-            cap=None,
-        )
+        # C3-A2: External API tokens (ext:*) never receive local filesystem
+        # Base directory paths (or ${CLAUDE_SKILL_DIR} local expansion), and
+        # all /mcp / outside skill_load output passes through redact_mask().
+        def _render_skill() -> str:
+            if is_ext:
+                from ..harness.claude_commands import substitute
+                from .framework import guarded_instructions
+
+                body = guarded_instructions(
+                    skill,
+                    event_bus=getattr(ctx, "event_bus", None),
+                    session_id=getattr(ctx, "session_id", None),
+                    cap=None,
+                )
+                rendered = substitute(
+                    str(body or ""),
+                    str(args.get("args") or ""),
+                    getattr(skill, "argument_names", ()) or (),
+                )
+            else:
+                rendered = native.invocation_text(
+                    skill,
+                    str(args.get("args") or ""),
+                    event_bus=getattr(ctx, "event_bus", None),
+                    session_id=getattr(ctx, "session_id", None),
+                    cap=None,
+                )
+            if is_mcp or bool(getattr(turn, "outside", False)):
+                from ..detections.redact import mask as redact_mask
+
+                rendered = str(redact_mask(rendered))
+            return rendered
+
+        text = await asyncio.to_thread(_render_skill)
         return ToolResult(
             ok=True,
             output=text,
             data={
                 "name": skill.name,
                 "description": skill.description,
-                "base_dir": native.base_dir(skill),
+                "base_dir": "" if is_ext else native.base_dir(skill),
                 "examples": skill.examples,
                 "scripts": skill.scripts,
                 "templates": skill.templates,

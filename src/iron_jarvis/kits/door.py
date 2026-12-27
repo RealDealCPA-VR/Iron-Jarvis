@@ -23,6 +23,8 @@ from .lifecycle import (
     TRASH_DIR,
     UNDO_META_FILE,
     KitLifecycleError,
+    _safe_bundle_path,
+    _safe_existing_bundle_path,
     install_kit,
     remove_kit,
     restore_kit,
@@ -127,8 +129,27 @@ def _rollback_side_effects(platform: Any, home: Path, effects: list[dict[str, An
                 remove_pack(platform, str(eff.get("name") or ""))
             elif kind == "custom_tool":
                 cdir = Path(str(eff.get("dir") or ""))
+                written_files = list(eff.get("files") or [])
+                created_dir = bool(eff.get("created_dir", False))
+                for fpath in written_files:
+                    p = Path(str(fpath))
+                    try:
+                        if p.is_file() or p.is_symlink():
+                            p.unlink()
+                    except OSError:
+                        pass
                 if cdir.is_dir():
-                    shutil.rmtree(cdir, ignore_errors=True)
+                    try:
+                        remaining = list(cdir.iterdir())
+                    except OSError:
+                        remaining = [cdir]
+                    if not remaining:
+                        try:
+                            cdir.rmdir()
+                        except OSError:
+                            pass
+                    elif created_dir and not written_files:
+                        shutil.rmtree(cdir, ignore_errors=True)
                 from .script_tools import reload_custom_script_tools
 
                 reload_custom_script_tools(platform)
@@ -233,31 +254,14 @@ def add_from_target(
         raw_x = unit_obj.get("x-source")
         if not isinstance(raw_x, str) or not raw_x.strip():
             return None
-        from ..core import pathcase
-        from .script_tools import has_link_or_junction_ancestor, is_unsafe_path_spelling
-
-        x_clean = raw_x.strip()
-        if x_clean == ".":
-            return bundle_root_resolved
-        if x_clean.startswith(("/", "\\")) or ":" in x_clean or ".." in x_clean.replace("\\", "/").split("/"):
-            raise KitLifecycleError("path_traversal", f"Unit x-source '{x_clean}' must be a safe project-relative path.")
-        why = is_unsafe_path_spelling(x_clean)
-        if why:
-            raise KitLifecycleError("path_traversal", why)
-        cand = bundle_root / Path(*x_clean.replace("\\", "/").split("/"))
-        if has_link_or_junction_ancestor(cand, stop_at=bundle_root):
-            raise KitLifecycleError("symlink_refused", f"Unit source '{x_clean}' cannot traverse a symbolic link or junction.")
-        resolved = cand.resolve()
-        if not pathcase.within(resolved, bundle_root_resolved):
-            raise KitLifecycleError("path_traversal", f"Unit x-source '{x_clean}' escapes the project folder.")
-        return resolved
+        return _safe_bundle_path(bundle_root_resolved, raw_x.strip(), allow_root=True)
 
     def _fallback_unit_source(rel_path: str) -> Path | None:
         if rel_path in unit_sources:
-            return Path(unit_sources[rel_path])
+            return _safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel_path])
         scaf_sources = (_lazy_scaffold().get("unit_sources") or {})
         if rel_path in scaf_sources:
-            return Path(scaf_sources[rel_path])
+            return _safe_existing_bundle_path(bundle_root_resolved, scaf_sources[rel_path])
         return None
 
     unit_files: dict[str, bytes] = {}
@@ -276,11 +280,11 @@ def add_from_target(
                 if x_src is not None and x_src.is_file():
                     scr_src = x_src
                 elif kind == "kit_manifest":
-                    direct = bundle_root / Path(*rel.split("/"))
+                    direct = _safe_bundle_path(bundle_root_resolved, rel)
                     fb = _fallback_unit_source(rel)
                     scr_src = direct if direct.is_file() else (fb if fb is not None else direct)
                 elif kind == "project_plugin" and rel in unit_sources:
-                    scr_src = Path(unit_sources[rel])
+                    scr_src = _safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel])
                 else:
                     scr_src = src_path
                 if not scr_src.is_file():
@@ -302,10 +306,10 @@ def add_from_target(
                 elif x_src is not None and x_src.is_file():
                     script_src_raw = str(x_src)
                 elif kind == "project_plugin" and rel in unit_sources:
-                    script_src_raw = str(unit_sources[rel])
+                    script_src_raw = str(_safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel]))
                 elif kind == "kit_manifest":
+                    direct = _safe_bundle_path(bundle_root_resolved, rel)
                     fb = _fallback_unit_source(rel)
-                    direct = bundle_root / Path(*rel.split("/"))
                     if fb is not None and fb.is_file():
                         script_src_raw = str(fb)
                     elif direct.is_file() and direct.suffix.lower() != ".json":
@@ -335,6 +339,7 @@ def add_from_target(
                 dest_dir_resolved = dest_dir.resolve()
                 if not pathcase.within(dest_dir_resolved, ct_root.resolve()):
                     raise KitLifecycleError("path_traversal", "Custom script tool destination escaped custom-tools.")
+                existed_before = dest_dir.exists()
                 dest_dir.mkdir(parents=True, exist_ok=True)
 
                 # Disambiguate colliding basenames across multiple scripts in one project_plugin.
@@ -375,6 +380,7 @@ def add_from_target(
                         "id": str(manifest["id"]),
                         "dir": dir_key,
                         "files": copied_files,
+                        "created_dir": not existed_before,
                     }
                     custom_tool_effect_by_dir[dir_key] = eff_entry
                     side_effects.append(eff_entry)
@@ -408,13 +414,17 @@ def add_from_target(
 
             elif ukind == "skill":
                 if x_src is not None:
-                    skill_src = x_src if x_src.is_file() else (x_src / "SKILL.md")
+                    skill_src = (
+                        x_src
+                        if x_src.is_file()
+                        else _safe_existing_bundle_path(bundle_root_resolved, x_src / "SKILL.md")
+                    )
                 elif kind == "kit_manifest":
-                    direct = bundle_root / Path(*rel.split("/")) / "SKILL.md"
+                    direct = _safe_bundle_path(bundle_root_resolved, f"{rel}/SKILL.md")
                     fb = _fallback_unit_source(rel)
                     skill_src = direct if direct.is_file() else (fb if fb is not None else direct)
                 elif kind == "project_plugin" and rel in unit_sources:
-                    skill_src = Path(unit_sources[rel])
+                    skill_src = _safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel])
                 else:
                     skill_src = src_path if src_path.is_file() else (src_path / "SKILL.md")
                 if not skill_src.is_file():
@@ -443,8 +453,10 @@ def add_from_target(
             elif ukind == "workflow":
                 if x_src is not None and x_src.is_file():
                     wf_src = x_src
+                elif kind == "kit_manifest":
+                    wf_src = _safe_bundle_path(bundle_root_resolved, rel)
                 else:
-                    wf_src = (bundle_root / Path(*rel.split("/"))) if kind == "kit_manifest" else src_path
+                    wf_src = src_path
                 if not wf_src.is_file():
                     raise KitLifecycleError("missing_file", f"Workflow file '{rel}' was not found.")
                 raw_wf = wf_src.read_bytes()
@@ -468,9 +480,9 @@ def add_from_target(
                 if x_src is not None and x_src.is_file():
                     oa_path = x_src
                 elif kind == "project_plugin" and rel in unit_sources:
-                    oa_path = Path(unit_sources[rel])
+                    oa_path = _safe_existing_bundle_path(bundle_root_resolved, unit_sources[rel])
                 elif kind == "kit_manifest":
-                    direct = bundle_root / Path(*rel.split("/"))
+                    direct = _safe_bundle_path(bundle_root_resolved, rel)
                     fb = _fallback_unit_source(rel)
                     if direct.is_file():
                         oa_path = direct
@@ -546,7 +558,7 @@ def add_from_target(
                 from ..mcp.pack_door import PackDoorError, add_pack
 
                 if kind == "kit_manifest":
-                    ext_src = bundle_root / Path(*rel.split("/"))
+                    ext_src = _safe_bundle_path(bundle_root_resolved, rel)
                     if ext_src.is_file():
                         raw_ext = ext_src.read_bytes()
                         unit_files[rel] = raw_ext
@@ -626,7 +638,7 @@ def add_from_target(
                         src_cfg_raw = str(match_mcp.get("source_file") or "").strip()
                         if src_cfg_raw:
                             try:
-                                cfg_p = Path(src_cfg_raw)
+                                cfg_p = _safe_existing_bundle_path(bundle_root_resolved, src_cfg_raw)
                                 if cfg_p.is_file():
                                     raw_cfg = json.loads(cfg_p.read_text(encoding="utf-8", errors="replace"))
                                     srv_map = raw_cfg.get("mcpServers") or raw_cfg.get("servers") or {}

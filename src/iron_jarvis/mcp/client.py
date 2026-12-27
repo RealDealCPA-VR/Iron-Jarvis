@@ -427,6 +427,15 @@ def _http_404(exc: BaseException) -> bool:
     return getattr(response, "status_code", None) == 404
 
 
+def _http_404_or_410(exc: BaseException) -> bool:
+    """True when *exc* is an HTTP 404 or 410 answer (expired/gone SSE session)."""
+    try:
+        response = getattr(exc, "response", None)
+    except Exception:  # noqa: BLE001
+        response = None
+    return getattr(response, "status_code", None) in (404, 410)
+
+
 #: An address inside free text: ``scheme://`` up to whitespace, a quote or a
 #: bracket (httpx quotes it: ``for url 'https://host/mcp?key=…'``). Trailing
 #: sentence punctuation (``) , ] . ; : ! ?``) is split off by
@@ -2864,6 +2873,50 @@ class HttpTransport:
 # --------------------------------------------------------------------------- #
 # LegacySseTransport — MCP 2024-11-05 HTTP+SSE transport (P0-7).
 # --------------------------------------------------------------------------- #
+_SSE_PROGRESS = object()
+_SSE_KEEPALIVE_MAX_S = 3600.0
+#: Idempotent MCP protocol reads safe to retry once after an expired legacy SSE
+#: session (HTTP 404/410) is reset. ``tools/call`` is intentionally omitted so
+#: writes are never blindly retried (C2 / C3-A8).
+_SSE_READ_RETRY_METHODS: frozenset[str] = frozenset({
+    "ping",
+    "tools/list",
+    "prompts/list",
+    "prompts/get",
+    "resources/list",
+    "resources/read",
+    "resources/templates/list",
+    "completion/complete",
+})
+
+
+class _SseWaiter:
+    """One legacy-SSE request in flight, capturing caller contextvars so
+    ``MCP_SCOPE`` survives across the background SSE reader thread (C3-A8)."""
+
+    __slots__ = ("q", "token", "keepalive", "ctx", "gen")
+
+    def __init__(
+        self,
+        q: "queue.Queue[Any]",
+        token: "str | None",
+        keepalive: "Callable[[], None] | None",
+        ctx: contextvars.Context,
+        gen: int,
+    ) -> None:
+        self.q = q
+        self.token = token
+        self.keepalive = keepalive
+        self.ctx = ctx
+        self.gen = gen
+
+    def has_scope(self) -> bool:
+        try:
+            return self.ctx.get(MCP_SCOPE) is not None
+        except Exception:  # noqa: BLE001 — never raises
+            return False
+
+
 class LegacySseTransport(HttpTransport):
     """Bounded MCP legacy HTTP+SSE transport (selected when ``transport == "sse"``).
 
@@ -2909,9 +2962,10 @@ class LegacySseTransport(HttpTransport):
         self._stream_closed = threading.Event()
         self._closing = False
         self._fallback_streamable_http = False
+        self._stream_gen: int = 0
         self._waiters_lock = threading.Lock()
-        #: request_id -> (result_queue, progress_token, keepalive_cb)
-        self._waiters: dict[Any, tuple[queue.Queue[Any], str | None, Callable[[], None] | None]] = {}
+        #: request_id -> _SseWaiter
+        self._waiters: dict[Any, _SseWaiter] = {}
 
     def _scrub(self, text: Any) -> str:
         out = super()._scrub(text)
@@ -2925,30 +2979,67 @@ class LegacySseTransport(HttpTransport):
                 pass
         return out
 
-    def _fail_all_waiters(self, exc: BaseException, *, mark_closed: bool = False) -> None:
+    def _fail_all_waiters(
+        self,
+        exc: BaseException,
+        *,
+        mark_closed: bool = False,
+        gen: int | None = None,
+    ) -> None:
         with self._waiters_lock:
+            if gen is not None and self._stream_gen != gen:
+                return
             if mark_closed:
                 self._stream_closed.set()
                 if self._stream_error is None:
                     self._stream_error = exc
-            waiters = list(self._waiters.values())
-        for q, _tok, _ka in waiters:
+            waiters = [
+                w for w in self._waiters.values()
+                if gen is None or w.gen == gen
+            ]
+        for w in waiters:
             try:
-                q.put_nowait(exc)
+                w.q.put_nowait(exc)
             except queue.Full:
                 pass
 
-    def _deliver_message(self, msg: Any, bearer: str) -> None:
+    def _deliver_message(self, msg: Any, bearer: str, gen: int | None = None) -> None:
         if not isinstance(msg, dict):
+            return
+        if gen is not None and self._stream_gen != gen:
             return
         if "method" in msg:
             if msg.get("id") is not None:
-                # Server -> client request: answer asynchronously so reader never stalls.
+                # Server -> client request: pick owning waiter (mirroring
+                # StdioTransport._owner_for_request) and answer asynchronously
+                # inside a copy of that waiter's contextvars so MCP_SCOPE works.
+                with self._waiters_lock:
+                    live = [
+                        w for w in self._waiters.values()
+                        if gen is None or w.gen == gen
+                    ]
+                owner: _SseWaiter | None = None
+                for w in live:
+                    if w.has_scope():
+                        owner = w
+                        break
+                if owner is None and live:
+                    owner = live[0]
+                post_target = self._post_url
+
                 def _reply() -> None:
-                    post_target = self._post_url
-                    if not post_target:
+                    if not post_target or (gen is not None and self._stream_gen != gen):
                         return
-                    reply_body = serve_server_request(self._pack(), msg, None)
+                    if owner is not None:
+                        reply_body = owner.ctx.copy().run(
+                            serve_server_request, self._pack(), msg, None
+                        )
+                    else:
+                        reply_body = contextvars.Context().run(
+                            serve_server_request, self._pack(), msg, None
+                        )
+                    if gen is not None and self._stream_gen != gen:
+                        return
                     try:
                         source = self.token_source
                         if source is not None:
@@ -2974,17 +3065,42 @@ class LegacySseTransport(HttpTransport):
                 t = threading.Thread(target=_reply, name=f"mcp-sse-reply-{self._pack()}", daemon=True)
                 t.start()
                 return
-            # Notification
-            handle_notification(self._pack(), msg)
+            # Notification: match progress waiter, wake it to extend deadline,
+            # run handle_notification inside waiter's contextvars (MCP_SCOPE).
             note_tok = _note_token(msg)
-            if note_tok is not None:
-                with self._waiters_lock:
-                    callbacks = [ka for _q, tok, ka in self._waiters.values() if ka is not None and tok == note_tok]
-                for ka in callbacks:
+            matched: list[_SseWaiter] = []
+            owner = None
+            with self._waiters_lock:
+                live = [
+                    w for w in self._waiters.values()
+                    if gen is None or w.gen == gen
+                ]
+                if note_tok is not None:
+                    matched = [w for w in live if w.token == note_tok]
+                if matched:
+                    owner = matched[0]
+                else:
+                    for w in live:
+                        if w.has_scope():
+                            owner = w
+                            break
+            for w in matched:
+                try:
+                    w.q.put_nowait(_SSE_PROGRESS)
+                except queue.Full:
+                    pass
+                if w.keepalive is not None:
                     try:
-                        ka()
+                        w.keepalive()
                     except Exception:  # noqa: BLE001
                         pass
+            try:
+                if owner is not None:
+                    owner.ctx.copy().run(handle_notification, self._pack(), msg)
+                else:
+                    contextvars.Context().run(handle_notification, self._pack(), msg)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("%s: legacy SSE notification handler failed: %s", self.label, exc)
             sink = self.notification_sink
             if callable(sink):
                 try:
@@ -3003,14 +3119,13 @@ class LegacySseTransport(HttpTransport):
                     if str(k) == rid:
                         entry = v
                         break
-        if entry is not None:
-            q, _tok, _ka = entry
+        if entry is not None and (gen is None or entry.gen == gen):
             try:
-                q.put_nowait(msg)
+                entry.q.put_nowait(msg)
             except queue.Full:
                 pass
 
-    def _sse_reader(self, stream_client: Any, bearer: str) -> None:
+    def _sse_reader(self, stream_client: Any, bearer: str, gen: int) -> None:
         from urllib.parse import urljoin, urlsplit
 
         max_event_chars = 16 * 1024 * 1024
@@ -3024,6 +3139,9 @@ class LegacySseTransport(HttpTransport):
 
         def _dispatch_event(ev_type: str, data_lines: list[str]) -> bool:
             """Process one completed SSE event. Returns False to terminate stream."""
+            with self._waiters_lock:
+                if self._stream_gen != gen:
+                    return False
             if not data_lines:
                 return True
             if ev_type == "endpoint":
@@ -3032,25 +3150,31 @@ class LegacySseTransport(HttpTransport):
                     return True
                 ep_parts = urlsplit(raw_ep)
                 if ep_parts.username is not None or ep_parts.password is not None:
-                    self._stream_error = MCPError(
-                        f"{self.label} advertised an SSE endpoint with embedded credentials (refused for security)"
-                    )
-                    self._endpoint_ready.set()
+                    with self._waiters_lock:
+                        if self._stream_gen == gen:
+                            self._stream_error = MCPError(
+                                f"{self.label} advertised an SSE endpoint with embedded credentials (refused for security)"
+                            )
+                            self._endpoint_ready.set()
                     return False
                 resolved = urljoin(self.url, raw_ep)
                 expected_origin = self._origin(self.url)
                 got_origin = self._origin(resolved)
                 if not expected_origin or got_origin != expected_origin:
-                    self._stream_error = MCPError(
-                        f"{self.label} advertised a cross-origin SSE endpoint (refused for security)"
-                    )
-                    self._endpoint_ready.set()
+                    with self._waiters_lock:
+                        if self._stream_gen == gen:
+                            self._stream_error = MCPError(
+                                f"{self.label} advertised a cross-origin SSE endpoint (refused for security)"
+                            )
+                            self._endpoint_ready.set()
                     return False
-                self._post_url = resolved
-                self._endpoint_ready.set()
+                with self._waiters_lock:
+                    if self._stream_gen == gen:
+                        self._post_url = resolved
+                        self._endpoint_ready.set()
                 return True
             for msg in _decode_sse_event(data_lines):
-                self._deliver_message(msg, bearer)
+                self._deliver_message(msg, bearer, gen=gen)
             return True
 
         try:
@@ -3058,22 +3182,28 @@ class LegacySseTransport(HttpTransport):
 
             stream_timeout = httpx.Timeout(None, connect=self.connect_timeout)
             with stream_client.stream("GET", self.url, headers=sse_headers, timeout=stream_timeout) as response:
-                self._stream_response = response
+                with self._waiters_lock:
+                    if self._stream_gen != gen:
+                        return
+                    self._stream_response = response
                 status = getattr(response, "status_code", 200)
                 if isinstance(status, int) and status in (405, 501):
                     # Endpoint explicitly refuses GET (Streamable HTTP server
                     # configured as legacy transport="sse"); degrade cleanly to
                     # Streamable HTTP instead of failing.
-                    self._fallback_streamable_http = True
-                    self._endpoint_ready.set()
+                    with self._waiters_lock:
+                        if self._stream_gen == gen:
+                            self._fallback_streamable_http = True
+                            self._endpoint_ready.set()
                     return
                 self._check_status(response)
                 event_type = ""
                 data_lines: list[str] = []
                 event_chars = 0
                 for raw in response.iter_lines():
-                    if self._closing:
-                        break
+                    with self._waiters_lock:
+                        if self._closing or self._stream_gen != gen:
+                            break
                     line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).rstrip("\r\n")
                     if not line:
                         if not _dispatch_event(event_type, data_lines):
@@ -3091,27 +3221,38 @@ class LegacySseTransport(HttpTransport):
                         piece = chunk[1:] if chunk.startswith(" ") else chunk
                         event_chars += len(piece)
                         if event_chars > max_event_chars:
-                            self._stream_error = MCPError(
-                                f"{self.label} sent an oversized SSE event (>16 MB)"
-                            )
+                            with self._waiters_lock:
+                                if self._stream_gen == gen:
+                                    self._stream_error = MCPError(
+                                        f"{self.label} sent an oversized SSE event (>16 MB)"
+                                    )
                             break
                         data_lines.append(piece)
-                if data_lines and not self._closing:
-                    _dispatch_event(event_type, data_lines)
+                if data_lines:
+                    with self._waiters_lock:
+                        active = (not self._closing) and (self._stream_gen == gen)
+                    if active:
+                        _dispatch_event(event_type, data_lines)
         except Exception as exc:  # noqa: BLE001
-            if not self._closing:
-                rebuilt = self._outward(exc, self.connect_timeout)
-                self._stream_error = rebuilt if rebuilt is not None else exc
+            rebuilt = self._outward(exc, self.connect_timeout)
+            err_to_keep = rebuilt if rebuilt is not None else exc
+            with self._waiters_lock:
+                if not self._closing and self._stream_gen == gen:
+                    self._stream_error = err_to_keep
         finally:
-            self._stream_response = None
-            if not self._endpoint_ready.is_set():
-                if self._stream_error is None:
-                    self._stream_error = MCPError(
-                        f"{self.label} closed its SSE stream before sending an endpoint event"
-                    )
-                self._endpoint_ready.set()
-            end_err = self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
-            self._fail_all_waiters(end_err, mark_closed=True)
+            end_err: BaseException | None = None
+            with self._waiters_lock:
+                if self._stream_gen == gen:
+                    self._stream_response = None
+                    if not self._endpoint_ready.is_set():
+                        if self._stream_error is None:
+                            self._stream_error = MCPError(
+                                f"{self.label} closed its SSE stream before sending an endpoint event"
+                            )
+                        self._endpoint_ready.set()
+                    end_err = self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
+            if end_err is not None:
+                self._fail_all_waiters(end_err, mark_closed=True, gen=gen)
             closer = getattr(stream_client, "close", None)
             if callable(closer):
                 try:
@@ -3121,8 +3262,11 @@ class LegacySseTransport(HttpTransport):
 
     def _reset_stream_locked(self, *, keep_fallback: bool = False) -> None:
         """Reset SSE stream state. Caller MUST hold ``self._lock``."""
-        self._closing = True
-        resp = self._stream_response
+        with self._waiters_lock:
+            self._closing = True
+            self._stream_gen += 1
+            resp = self._stream_response
+            self._stream_response = None
         if resp is not None:
             closer = getattr(resp, "close", None)
             if callable(closer):
@@ -3130,7 +3274,6 @@ class LegacySseTransport(HttpTransport):
                     closer()
                 except Exception:  # noqa: BLE001
                     pass
-            self._stream_response = None
         sc = self._stream_client
         if sc is not None:
             closer = getattr(sc, "close", None)
@@ -3144,14 +3287,15 @@ class LegacySseTransport(HttpTransport):
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=1.0)
         self._reader_thread = None
-        self._post_url = None
         self._initialized = False
-        self._stream_error = None
-        if not keep_fallback:
-            self._fallback_streamable_http = False
-        self._endpoint_ready.clear()
-        self._stream_closed.clear()
-        self._closing = False
+        with self._waiters_lock:
+            self._post_url = None
+            self._stream_error = None
+            if not keep_fallback:
+                self._fallback_streamable_http = False
+            self._endpoint_ready.clear()
+            self._stream_closed.clear()
+            self._closing = False
 
     def _reset_stream(self, *, keep_fallback: bool = False) -> None:
         with self._lock:
@@ -3184,13 +3328,16 @@ class LegacySseTransport(HttpTransport):
                 timeout=httpx.Timeout(None, connect=self.connect_timeout),
                 follow_redirects=False,
             )
-        self._stream_client = stream_client
-        self._endpoint_ready.clear()
-        self._stream_closed.clear()
-        self._stream_error = None
+        with self._waiters_lock:
+            self._stream_gen += 1
+            gen = self._stream_gen
+            self._stream_client = stream_client
+            self._endpoint_ready.clear()
+            self._stream_closed.clear()
+            self._stream_error = None
         reader = threading.Thread(
             target=self._sse_reader,
-            args=(stream_client, bearer),
+            args=(stream_client, bearer, gen),
             name=f"mcp-sse-reader-{self._pack()}",
             daemon=True,
         )
@@ -3223,15 +3370,20 @@ class LegacySseTransport(HttpTransport):
         *,
         bearer: str = "",
         keepalive: Callable[[], None] | None = None,
+        gen: int | None = None,
     ) -> dict[str, Any]:
         rid = payload["id"]
-        q: queue.Queue[Any] = queue.Queue(maxsize=4)
+        q: queue.Queue[Any] = queue.Queue()
         token = _progress_token(payload.get("params"))
-        deadline = (time.monotonic() + float(read)) if read is not None else None
+        ctx = contextvars.copy_context()
+        start = time.monotonic()
+        deadline = (start + float(read)) if read is not None else None
+        max_deadline = (start + max(float(read), _SSE_KEEPALIVE_MAX_S)) if read is not None else None
         with self._waiters_lock:
-            if self._stream_closed.is_set() or self._closing:
+            active_gen = self._stream_gen if gen is None else gen
+            if self._stream_closed.is_set() or self._closing or self._stream_gen != active_gen:
                 raise self._stream_error or MCPError(f"{self.label} closed its SSE event stream")
-            self._waiters[rid] = (q, token, keepalive)
+            self._waiters[rid] = _SseWaiter(q, token, keepalive, ctx, active_gen)
         try:
             post_budget = None if deadline is None else max(0.05, deadline - time.monotonic())
             headers = self._base_headers(bearer, session_id=None)
@@ -3257,29 +3409,32 @@ class LegacySseTransport(HttpTransport):
                         return inline
                 except Exception:  # noqa: BLE001 — fall through to GET SSE waiter
                     pass
-            if deadline is None:
-                wait_budget: float | None = None
-            else:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    try:
-                        item = q.get_nowait()
-                    except queue.Empty:
-                        raise MCPError(
-                            f"{self.label} did not respond within {float(read):g} s over SSE"
-                        ) from None
-                    if isinstance(item, BaseException):
-                        raise item
-                    return item
-                wait_budget = rem
-            try:
-                item = q.get(timeout=wait_budget)
-            except queue.Empty:
-                bound = "" if read is None else f" within {float(read):g} s"
-                raise MCPError(f"{self.label} did not respond{bound} over SSE") from None
-            if isinstance(item, BaseException):
-                raise item
-            return item
+            while True:
+                if deadline is None:
+                    item = q.get()
+                else:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        try:
+                            item = q.get_nowait()
+                        except queue.Empty:
+                            raise MCPError(
+                                f"{self.label} did not respond within {float(read):g} s over SSE"
+                            ) from None
+                    else:
+                        try:
+                            item = q.get(timeout=rem)
+                        except queue.Empty:
+                            raise MCPError(
+                                f"{self.label} did not respond within {float(read):g} s over SSE"
+                            ) from None
+                if item is _SSE_PROGRESS:
+                    if deadline is not None and max_deadline is not None:
+                        deadline = min(max_deadline, time.monotonic() + float(read))
+                    continue
+                if isinstance(item, BaseException):
+                    raise item
+                return item
         finally:
             with self._waiters_lock:
                 self._waiters.pop(rid, None)
@@ -3303,7 +3458,15 @@ class LegacySseTransport(HttpTransport):
             pass
         self._initialized = True
 
-    def _handshake_sse(self, client: Any, post_url: str, read: float | None, bearer: str) -> None:
+    def _handshake_sse(
+        self,
+        client: Any,
+        post_url: str,
+        read: float | None,
+        bearer: str,
+        *,
+        gen: int | None = None,
+    ) -> None:
         self._id += 1
         payload = _envelope(
             self._id,
@@ -3314,7 +3477,7 @@ class LegacySseTransport(HttpTransport):
                 "clientInfo": {"name": "iron-jarvis", "version": "1.0"},
             },
         )
-        msg = self._post_and_wait(client, post_url, payload, read, bearer=bearer)
+        msg = self._post_and_wait(client, post_url, payload, read, bearer=bearer, gen=gen)
         result = _extract_result(msg)
         self._finish_initialize_sse(client, post_url, result, bearer)
 
@@ -3332,8 +3495,11 @@ class LegacySseTransport(HttpTransport):
         client = self._ensure_client()
         source = self.token_source
         auth_retried = False
+        session_retried = False
         while True:
             bearer = str(source.current()) if source is not None else ""
+            sent_gen: int | None = None
+            request_sent = False
             try:
                 use_http_fallback = False
                 with self._lock:
@@ -3344,10 +3510,12 @@ class LegacySseTransport(HttpTransport):
                         if self._fallback_streamable_http or not post_url:
                             use_http_fallback = True
                         else:
+                            sent_gen = self._stream_gen
                             if not self._initialized and method != "initialize":
-                                self._handshake_sse(client, post_url, read, bearer)
+                                self._handshake_sse(client, post_url, read, bearer, gen=sent_gen)
                             self._id += 1
                             payload = _envelope(self._id, method, params)
+                            request_sent = True
                 if use_http_fallback:
                     return super().request(method, params, timeout=timeout, keepalive=keepalive)
                 result = _extract_result(
@@ -3358,15 +3526,34 @@ class LegacySseTransport(HttpTransport):
                         read,
                         bearer=bearer,
                         keepalive=keepalive,
+                        gen=sent_gen,
                     )
                 )
                 if method == "initialize":
                     with self._lock:
-                        self._finish_initialize_sse(client, post_url, result, bearer)
+                        if sent_gen is None or self._stream_gen == sent_gen:
+                            self._finish_initialize_sse(client, post_url, result, bearer)
                 return result
             except SignInNeeded:
                 raise
             except Exception as exc:
+                # C3-A8: Reset expired/gone SSE session on POST HTTP 404/410 so
+                # the transport never wedges permanently. Retry once ONLY for
+                # safe reads, explicit initialize, or handshake failures before
+                # the request itself was sent (never retry tools/call writes).
+                if _http_404_or_410(exc):
+                    with self._lock:
+                        if sent_gen is None or self._stream_gen == sent_gen:
+                            self._reset_stream_locked()
+                    can_retry = not session_retried and (
+                        not request_sent
+                        or method == "initialize"
+                        or method in _SSE_READ_RETRY_METHODS
+                    )
+                    if can_retry:
+                        session_retried = True
+                        continue
+                    raise
                 refused, challenge = _http_401(exc)
                 if not refused:
                     raise

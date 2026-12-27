@@ -1552,7 +1552,10 @@ def build_platform(
             return client
 
     def _outbound_webhook_post(url: str, payload: dict, headers: dict):
-        return _get_webhook_http().post(url, json=payload, headers=headers)
+        from .webhooks.security import canonical_bytes
+
+        merged = {**dict(headers or {}), "Content-Type": "application/json"}
+        return _get_webhook_http().post(url, content=canonical_bytes(payload), headers=merged)
 
     inbound_webhooks = InboundWebhooks(engine, secret_resolver=secrets.get)
     outbound_webhooks = OutboundWebhooks(
