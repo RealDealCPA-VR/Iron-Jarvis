@@ -644,6 +644,7 @@ class TranscribeRecordingTool(Tool):
         # 33-c (D-33.2): a card is drawn for it (no phone's answer, no run
         # nobody watches), so the large speech model may be offered on it.
         state["speech_offer_ok"] = not phone
+        J.capture_wall_into_state(state)
         await asyncio.to_thread(J.save_state, env.home, state)
         if desc is not None:
             desc["pre_inline"] = json.dumps({

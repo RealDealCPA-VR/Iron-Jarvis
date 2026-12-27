@@ -610,6 +610,28 @@ class SpawnAgentTool(Tool):
             origin = _helpers.HELPER_ORIGIN
             _helper_options = _hp.options()
 
+        # C6-A2 (P0): Plain chat turns (and any turn running under
+        # ``turn_trust_scope`` without a parent Session row or HelperParent)
+        # MUST propagate low trust and taint down into spawned child sessions.
+        from ..core.ids import utcnow as _utcnow
+        from ..core.trust import (
+            TRUST_LOW as _TRUST_LOW,
+            current_turn_trust as _current_turn_trust,
+            current_turn_trust_reason as _current_turn_trust_reason,
+        )
+
+        _chat_low, _chat_tainted = _current_turn_trust()
+        if _chat_low or _chat_tainted:
+            _trust = _TRUST_LOW
+            if not _trust_reason:
+                _trust_reason = _current_turn_trust_reason() or (
+                    "inherited from a tainted chat turn"
+                    if _chat_tainted
+                    else "inherited from a low-trust chat turn"
+                )
+            if _chat_tainted and _tainted_at is None:
+                _tainted_at = _utcnow()
+
         # BOUNDED FAN-OUT (v1.193.0), the same cap `delegate` takes — spawn is
         # the other door onto the identical hazard. Deliberately NOT
         # `spawn_managed`: this caller is blocked awaiting the child, so parking

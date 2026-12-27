@@ -841,6 +841,28 @@ class DelegateTool(Tool):
             origin = _helpers.HELPER_ORIGIN
             _helper_options = _hp.options()
 
+        # C6-A2 (P0): Plain chat turns (and any turn running under
+        # ``turn_trust_scope`` without a parent Session row or HelperParent)
+        # MUST propagate low trust and taint down into child sessions.
+        from ..core.ids import utcnow as _utcnow
+        from ..core.trust import (
+            TRUST_LOW as _TRUST_LOW,
+            current_turn_trust as _current_turn_trust,
+            current_turn_trust_reason as _current_turn_trust_reason,
+        )
+
+        _chat_low, _chat_tainted = _current_turn_trust()
+        if _chat_low or _chat_tainted:
+            _trust = _TRUST_LOW
+            if not _trust_reason:
+                _trust_reason = _current_turn_trust_reason() or (
+                    "inherited from a tainted chat turn"
+                    if _chat_tainted
+                    else "inherited from a low-trust chat turn"
+                )
+            if _chat_tainted and _tainted_at is None:
+                _tainted_at = _utcnow()
+
         # BOUNDED FAN-OUT (v1.193.0). A coordinator emitting 8 delegate calls in
         # ONE assistant turn used to start 8 concurrent child runs — these calls
         # go straight to AgentRuntime.run and never touch the orchestrator's
@@ -1274,6 +1296,10 @@ class DelegateTool(Tool):
         from ..harness import helpers as _helpers
         from ..tools.registry import current_call_scope
         from .runtime import run_is_remote
+
+        # 0. Active remote-origin ContextVar (blocks regardless of ctx.session_id)
+        if run_is_remote(None):
+            return remote_run_refusal("delegate_remote")
 
         # 1. Harness HelperParent (coding session / build turn)
         hp = _helpers.parent_for(ctx) if ctx is not None else None

@@ -2318,7 +2318,7 @@ def _memory_row_allowed(
     orig = str(getattr(row, "origin_session", "") or "").strip()
     if orig and orig != "chat" and engine is not None:
         if orig.startswith(("chat:", "build:")):
-            tid = orig.split(":", 1)[1].strip()
+            tid = orig.split(":", 1)[1].split("~", 1)[0].strip()
             if tid:
                 try:
                     lo_threads = _egress.local_only_thread_ids(engine)

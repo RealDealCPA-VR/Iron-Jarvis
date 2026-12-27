@@ -1140,9 +1140,19 @@ def make_worker_step_runner(
                 if local_only:
                     stack.enter_context(_egress.local_only_scope(True))
                 if client_wall is not None:
+                    from ..workmap.clients import TurnWall as _TurnWall
                     from ..workmap.clients import wall as _client_wall
 
-                    stack.enter_context(_client_wall.turn_scope(client_wall))
+                    _cw_turn = (
+                        client_wall[0]
+                        if isinstance(client_wall, tuple) and len(client_wall) >= 1
+                        else client_wall
+                    )
+                    stack.enter_context(
+                        _client_wall.turn_scope(
+                            _cw_turn if isinstance(_cw_turn, _TurnWall) else _TurnWall(ok=False)
+                        )
+                    )
 
                 for r_idx in range(max_rounds):
                     plan = plan_agent_transcript(
@@ -1236,14 +1246,62 @@ def make_worker_step_runner(
                             and _egress.reaches_outside(t_obj, platform.registry)
                         )
                         raw_args = tc.arguments or {}
-                        # C6-A3 (P0): Under low trust / taint, shell MUST isolate
-                        # (set AFTER model args so the model cannot unset it) and
-                        # newly denied tools (TAINTED_DENY / custom host tools)
-                        # are refused even mid-round.
-                        effective_low_now = bool(low_trust or tainted or swarm_taint_state["tainted"])
-                        effective_tainted_now = bool(tainted or swarm_taint_state["tainted"])
+                        # C6-A3 (P0): Under low trust / taint (including live
+                        # mid-step Lead taint via low_trust_fn / tainted_fn),
+                        # shell MUST isolate (set AFTER model args so the model
+                        # cannot unset it) and newly denied tools (TAINTED_DENY /
+                        # custom host tools) are refused immediately mid-round.
+                        live_tainted = bool(tainted_fn() if tainted_fn is not None else False)
+                        live_low = bool(low_trust_fn())
+                        effective_tainted_now = bool(
+                            tainted or swarm_taint_state["tainted"] or live_tainted
+                        )
+                        effective_low_now = bool(low_trust or live_low or effective_tainted_now)
                         if effective_low_now:
                             denied_now = _deny_names(effective_tainted_now, registry=platform.registry)
+                            if (
+                                (effective_tainted_now and not tainted)
+                                or (effective_low_now and not low_trust)
+                            ):
+                                if effective_tainted_now:
+                                    tainted = True
+                                    swarm_taint_state["tainted"] = True
+                                    worker_trust_state["tainted"] = True
+                                low_trust = True
+                                worker_trust_state["low"] = True
+                                worker_overrides.update(
+                                    _low_trust_overrides(
+                                        worker_overrides,
+                                        denied_now,
+                                        registry=platform.registry,
+                                    )
+                                )
+                                keep_allow = set(SWARM_WORKER_TOOLS) | set(card_grants)
+                                base_session_allow.intersection_update(keep_allow)
+                                base_session_allow.difference_update(denied_now)
+                                call_allow.intersection_update(keep_allow)
+                                call_allow.difference_update(denied_now)
+                                allowed_list = [
+                                    an
+                                    for an in allowed_list
+                                    if an not in denied_now
+                                    and not _is_custom_host_tool(
+                                        an, platform.registry.get(an), platform.registry
+                                    )
+                                ]
+                                allowed_set = set(allowed_list)
+                                tool_specs = (
+                                    platform.registry.specs(
+                                        allowed_list,
+                                        project_id=worker_ctx.project_id,
+                                        workspace=req.workspace,
+                                        home=getattr(
+                                            getattr(platform, "config", None), "home", None
+                                        ),
+                                    )
+                                    if allowed_list
+                                    else []
+                                )
                             is_cust = _is_custom_host_tool(tc.name, t_obj, platform.registry)
                             if tc.name in denied_now or pk in denied_now or is_cust:
                                 deny_kw["deny_reason"] = _low_trust_refusal(

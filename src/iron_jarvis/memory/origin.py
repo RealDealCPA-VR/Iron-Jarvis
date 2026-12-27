@@ -159,11 +159,11 @@ def local_only_flags(engine: Any, rows: Iterable[Any]) -> list[bool]:
         if not orig or orig == "chat":
             continue
         if orig.startswith("chat:"):
-            tid = orig[len("chat:") :].strip()
+            tid = orig[len("chat:") :].split("~", 1)[0].strip()
             if tid:
                 thread_refs[idx] = tid
         elif orig.startswith("build:"):
-            tid = orig[len("build:") :].strip()
+            tid = orig[len("build:") :].split("~", 1)[0].strip()
             if tid:
                 thread_refs[idx] = tid
         else:

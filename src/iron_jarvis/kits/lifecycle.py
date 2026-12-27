@@ -393,6 +393,9 @@ def _toggle_platform_components(
 
         # Unregister any live ScriptTool owned by this kit when disabling/removing
         # (covers remove_kit where state.json may still say enabled=True prior to move).
+        # Never call reload_custom_script_tools when enabled=False — during remove_kit
+        # state.json is still enabled=True until shutil.move, so reloading would
+        # immediately re-register the tools we just unregistered.
         removed_live: set[str] = set()
         if not enabled and kit_id:
             for tname in list(registry.names()):
@@ -400,18 +403,21 @@ def _toggle_platform_components(
                 if _is_script_tool(cur) and kit_id_for_script_tool(home, cur) == kit_id:
                     registry.unregister(tname)
                     removed_live.add(tname)
-        if tool_names or removed_live:
-            reload_res = reload_custom_script_tools(platform)
-            reported_ids: set[str] = set(removed_live)
-            if enabled:
-                reported_ids.update(reload_res.get("registered") or ())
+        if enabled:
+            has_kit_scripts = bool(
+                tool_names or (kit_id and (Path(home) / "custom-tools" / kit_id).is_dir())
+            )
+            if has_kit_scripts:
+                reload_res = reload_custom_script_tools(platform)
+                reported_ids: set[str] = set(reload_res.get("registered") or ())
                 reported_ids.update(reload_res.get("updated") or ())
                 reported_ids.update(tool_names)
-            else:
-                reported_ids.update(reload_res.get("removed") or ())
-                reported_ids.update(tool_names)
+                for tid in sorted(reported_ids):
+                    toggled.append({"kind": "tool", "id": tid, "enabled": True})
+        elif tool_names or removed_live:
+            reported_ids = set(removed_live) | set(tool_names)
             for tid in sorted(reported_ids):
-                toggled.append({"kind": "tool", "id": tid, "enabled": enabled})
+                toggled.append({"kind": "tool", "id": tid, "enabled": False})
 
     return toggled
 

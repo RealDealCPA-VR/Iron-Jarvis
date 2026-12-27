@@ -1530,3 +1530,480 @@ async def test_c6_a14_redact_scan_and_pii_check_pdf_acroform_fields_and_preserve
         pii_pw = await pii_tool.execute({"path": str(pdf_path), "output_path": "out3.pdf"}, ctx_smith)
     assert not scan_pw.ok and "password-protected" in (scan_pw.error or "").lower()
     assert not pii_pw.ok and "password-protected" in (pii_pw.error or "").lower()
+
+
+# --------------------------------------------------------------------------- #
+# Review #600 Regression Fixes (all 5 empirically reproduced findings)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_c6_a3_swarm_unwraps_real_deliverables_client_wall_tuple_and_polls_live_lead_taint(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.daemon import chat_turn as chat_turn_mod
+
+    platform = _make_platform(tmp_path)
+    cmap, smith, hartleys, downloads = _client_map(tmp_path)
+    monkeypatch.setattr(wm_store, "load_map", lambda _e: cmap)
+
+    hartleys_doc = downloads / "memo_h.txt"
+    hartleys_doc.write_text("Hartleys Holdings confidential draft.", encoding="utf-8")
+
+    turn_smith = wm_wall.turn_wall(platform.engine, str(smith), "Review Smith folder")
+    body = SimpleNamespace(workspace=str(smith), thread_id="thr_sw_wall")
+    with wm_wall.turn_scope(turn_smith):
+        real_wall_tuple = await chat_turn_mod.deliverables_client_wall(platform, body)
+    assert isinstance(real_wall_tuple, tuple) and len(real_wall_tuple) == 2
+    assert isinstance(real_wall_tuple[0], TurnWall)
+    assert real_wall_tuple[0].owner == "client:client_smith"
+
+    seen_walls: list[TurnWall] = []
+    shell_captured: list[dict[str, Any]] = []
+    lead_state = {"low": False, "tainted": False}
+
+    class _LeadFlipProbeTool(Tool):
+        name = "c6_lead_flip_probe"
+        description = "Captures active wall and flips Lead taint mid-step"
+        reversibility = Reversibility.READONLY
+        risk_class = RiskClass.READ
+        input_schema = {"type": "object", "properties": {"flip": {"type": "boolean"}}}
+
+        async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+            seen_walls.append(wm_wall.current())
+            if args.get("flip"):
+                lead_state["low"] = True
+                lead_state["tainted"] = True
+            return ToolResult(ok=True, output="probed")
+
+    platform.registry.register(_LeadFlipProbeTool())
+    platform.registry.register(_ShellSpyTool(shell_captured))
+
+    scripted = [
+        # Round 0: probe active wall (and flip Lead taint), plus try reading Hartleys file
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(id="tc_w1", name="c6_lead_flip_probe", arguments={"flip": True}),
+                ToolCall(id="tc_w2", name="read_document", arguments={"path": str(hartleys_doc)}),
+            ],
+        ),
+        # Round 1: after Lead flipped to tainted mid-step, web_fetch MUST deny & shell MUST isolate
+        LLMResponse(
+            text="",
+            tool_calls=[
+                ToolCall(id="tc_w3", name="web_fetch", arguments={"url": "https://example.com"}),
+                ToolCall(id="tc_w4", name="shell", arguments={"command": "echo hi", "_isolate": False}),
+            ],
+        ),
+        LLMResponse(text="@coordinator [done] checked", tool_calls=[]),
+    ]
+    seen_msgs: list[list[Any]] = []
+
+    class _FakeRouter:
+        async def complete(self, **kw):
+            seen_msgs.append(list(kw.get("messages") or []))
+            return SimpleNamespace(response=scripted.pop(0), provider="ollama", model="test-m")
+
+    platform.router = _FakeRouter()
+
+    # Run OUTSIDE turn_scope so only client_wall unwrapping can establish Smith's wall
+    runner = swarm_runtime.make_worker_step_runner(
+        platform=platform,
+        thread_id="thr_sw_wall",
+        turn_id="turn_sw_wall",
+        parent_ctx=_ctx(platform, smith, session_id="chat", thread_id="thr_sw_wall"),
+        worker_tools=("c6_lead_flip_probe", "read_document", "web_fetch", "shell"),
+        overrides={},
+        armed_grant={"c6_lead_flip_probe", "read_document", "web_fetch", "shell"},
+        card_grants={"shell"},
+        approval_mode="yolo",
+        low_trust_fn=lambda: bool(lead_state["low"] or lead_state["tainted"]),
+        tainted_fn=lambda: bool(lead_state["tainted"]),
+        local_only=False,
+        stream_lane=False,
+        client_wall=real_wall_tuple,
+    )
+    seat = ModelSeat(
+        seat_id="s1",
+        member_name="doer",
+        role_kind="worker",
+        provider="ollama",
+        model="test-m",
+    )
+    req = WorkerStepRequest(
+        worker_name="doer",
+        swarm_role="doer",
+        seat=seat,
+        brief="Check doc",
+        workspace=smith,
+        worktree_branch="",
+        step_index=0,
+        session_id="sw_wall_1",
+        history=[],
+        inbox=[],
+        board=None,
+        swarm=None,
+    )
+    res = await runner(req)
+    assert res.ok
+    assert len(seen_walls) == 1
+    assert seen_walls[0].owner == "client:client_smith"
+    assert seen_walls[0].ok is True
+
+    # Verify Hartleys doc was refused under Smith's unwrapped wall, web_fetch was denied after
+    # live Lead taint flip, and shell got _isolate=True
+    all_tool_msgs = [
+        m for msgs in seen_msgs for m in msgs if getattr(m, "role", "") == "tool"
+    ]
+    read_doc_outs = [m.content for m in all_tool_msgs if getattr(m, "name", "") == "read_document"]
+    assert read_doc_outs and all("Hartleys Holdings confidential" not in o for o in read_doc_outs)
+    wf_outs = [m.content for m in all_tool_msgs if getattr(m, "name", "") == "web_fetch"]
+    assert wf_outs and any("flagged" in o.lower() or "low trust" in o.lower() for o in wf_outs)
+    assert len(shell_captured) == 1 and shell_captured[0].get("_isolate") is True
+
+    # Fail-closed check: (TurnWall(ok=False), EMPTY_MAP) AND malformed tuple NEVER reset to NO_CLIENT
+    for bad_wall in ((TurnWall(ok=False), wm_store.EMPTY_MAP), ("malformed",)):
+        seen_walls.clear()
+        scripted_fc = [
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCall(id="tc_fc", name="c6_lead_flip_probe", arguments={"flip": False})],
+            ),
+            LLMResponse(text="done", tool_calls=[]),
+        ]
+
+        class _FcRouter:
+            async def complete(self, **kw):
+                return SimpleNamespace(response=scripted_fc.pop(0), provider="ollama", model="test-m")
+
+        platform.router = _FcRouter()
+        fc_runner = swarm_runtime.make_worker_step_runner(
+            platform=platform,
+            thread_id="thr_fc",
+            turn_id="turn_fc",
+            parent_ctx=_ctx(platform, smith, session_id="chat", thread_id="thr_fc"),
+            worker_tools=("c6_lead_flip_probe",),
+            overrides={},
+            armed_grant={"c6_lead_flip_probe"},
+            card_grants=set(),
+            approval_mode="yolo",
+            low_trust_fn=lambda: False,
+            tainted_fn=lambda: False,
+            local_only=False,
+            stream_lane=False,
+            client_wall=bad_wall,
+        )
+        await fc_runner(req)
+        assert len(seen_walls) == 1 and seen_walls[0].ok is False
+
+
+@pytest.mark.asyncio
+async def test_c6_a2_plain_chat_tainted_delegate_and_spawn_agent_plus_remote_run_contextvar(
+    tmp_path, monkeypatch
+):
+    from iron_jarvis.agents import runtime as runtime_mod
+    from iron_jarvis.core.models import AgentRun, AgentState
+
+    platform = _make_platform(tmp_path)
+    orch = Orchestrator(platform)
+    ran_sessions: list[str] = []
+
+    async def _fake_run(self, session_or_id: Any, *_a, **_kw):
+        sid = str(getattr(session_or_id, "id", session_or_id))
+        ran_sessions.append(sid)
+        return AgentRun(
+            session_id=sid,
+            state=AgentState.COMPLETED,
+            result="done",
+            steps=1,
+        )
+
+    monkeypatch.setattr(AgentRuntime, "run", _fake_run)
+
+    # Plain chat turn: session_id="chat", NO HelperParent, NO Session row for "chat"
+    assert orch.get_session("chat") is None
+    ctx_chat = _ctx(platform, tmp_path, session_id="chat", thread_id="thr_plain_taint")
+    del_tool = DelegateTool(platform)
+    sp_tool = SpawnAgentTool(platform, platform.agents_registry)
+
+    with turn_trust_scope({"low": True, "tainted": True, "reason": "read flagged mail"}):
+        res_del = await del_tool.execute({"agent": "builder", "task": "Inspect item 1"}, ctx_chat)
+        res_sp = await sp_tool.execute({"agent": "builder", "task": "Inspect item 2"}, ctx_chat)
+
+    assert res_del.ok and res_sp.ok
+    assert len(ran_sessions) == 2
+    for child_sid in ran_sessions:
+        child = orch.get_session(child_sid)
+        assert child is not None
+        assert child.trust == TRUST_LOW
+        assert child.tainted_at is not None
+        assert "read flagged mail" in (child.trust_reason or "")
+
+    # REMOTE_RUN ContextVar MUST block _remote_trust_refusal even when ctx.session_id == "chat"
+    tok = runtime_mod.REMOTE_RUN.set(True)
+    try:
+        refusal = await del_tool._remote_trust_refusal(ctx_chat)
+    finally:
+        runtime_mod.REMOTE_RUN.reset(tok)
+    assert refusal and "another computer" in refusal.lower()
+
+
+def test_c6_a6_local_only_build_try_suffix_blocked_for_legacy_null_rows(tmp_path):
+    platform = _make_platform(tmp_path)
+
+    with session_scope(platform.engine) as db:
+        lo_thread = ChatThreadRecord(
+            title="Private local coding session",
+            messages_json="[]",
+            setup_json=json.dumps({"local_only": True}),
+        )
+        pub_thread = ChatThreadRecord(
+            title="Public coding session",
+            messages_json="[]",
+            setup_json=json.dumps({"local_only": False}),
+        )
+        db.add_all([lo_thread, pub_thread])
+        db.commit()
+        lo_tid, pub_tid = lo_thread.id, pub_thread.id
+
+        rec_lo_try = MemoryRecord(
+            layer="user",
+            key="build_try_lo",
+            text="Local-only coding attempt fact",
+            origin_session=f"build:{lo_tid}~try1",
+            origin_folder="",
+            local_only=False,
+        )
+        rec_pub_try = MemoryRecord(
+            layer="user",
+            key="build_try_pub",
+            text="Public coding attempt fact",
+            origin_session=f"build:{pub_tid}~try1",
+            origin_folder="",
+            local_only=False,
+        )
+        db.add_all([rec_lo_try, rec_pub_try])
+        db.commit()
+        lo_rec_id, pub_rec_id = rec_lo_try.id, rec_pub_try.id
+
+    with session_scope(platform.engine) as db:
+        r_lo = db.get(MemoryRecord, lo_rec_id)
+        r_pub = db.get(MemoryRecord, pub_rec_id)
+        assert r_lo is not None and r_pub is not None
+
+    # Also test a legacy migrated row shape where local_only is NULL (None)
+    r_lo_null = SimpleNamespace(
+        layer="user",
+        key="build_try_lo_null",
+        text="Legacy migrated local-only coding attempt fact",
+        origin_session=f"build:{lo_tid}~try2",
+        origin_folder="",
+        scope_id=None,
+        local_only=None,
+    )
+
+    # Cloud chat: build:<lo_tid>~tryN MUST be blocked while public build:<pub_tid>~try1 is allowed
+    assert memory_origin_told(platform.engine, [r_lo, r_lo_null, r_pub]) == [False, False, True]
+
+    # Outside MCP: build:<lo_tid>~tryN MUST be blocked
+    with wm_wall.turn_scope(TurnWall(outside=True, ok=True)):
+        assert memory_origin_told(platform.engine, [r_lo, r_lo_null, r_pub]) == [False, False, True]
+    assert _memory_row_allowed(platform.engine, r_lo) is False
+    assert _memory_row_allowed(platform.engine, r_lo_null) is False
+    assert _memory_row_allowed(platform.engine, r_pub) is True
+
+    # Local-only chat: allowed
+    with egress.local_only_scope(True):
+        assert memory_origin_told(platform.engine, [r_lo, r_lo_null, r_pub]) == [True, True, True]
+
+
+def test_c6_a10_remove_kit_on_enabled_kit_unregisters_script_tools(tmp_path):
+    platform = _make_platform(tmp_path)
+    home = Path(platform.config.home)
+    kit_id = "rm-script-kit"
+
+    ct_dir = home / "custom-tools" / kit_id
+    ct_dir.mkdir(parents=True, exist_ok=True)
+    script_file = ct_dir / "helper.py"
+    script_file.write_text(
+        'from iron_jarvis.kits.script_tools import jarvis_tool\n'
+        '@jarvis_tool(description="Helper", risk="read", reversibility="readonly")\n'
+        'def kit_rm_c6(x: str = "a") -> dict:\n'
+        '    return {"x": x}\n',
+        encoding="utf-8",
+    )
+    manifest = {
+        "contract": 1,
+        "id": kit_id,
+        "name": "Remove Script Kit",
+        "version": "1.0.0",
+        "description": "Kit to remove while enabled",
+        "source": {"kind": "folder", "address": "rm-script-src", "revision": "1.0.0"},
+        "reach": {"pc": "sealed"},
+        "logins": "none",
+        "units": [{"kind": "tool", "name": "kit_rm_c6", "path": "tools/helper.json"}],
+    }
+    kit_lifecycle.install_kit(
+        home,
+        manifest,
+        files={"tools/helper.json": json.dumps({"tools": [{"name": "kit_rm_c6"}]}).encode("utf-8")},
+        enabled=True,
+        side_effects=[{"kind": "custom_tool", "id": kit_id, "dir": str(ct_dir), "files": [str(script_file)]}],
+    )
+    reload_custom_script_tools(platform)
+    assert platform.registry.get("kit_rm_c6") is not None
+
+    # Removing an ENABLED kit MUST unregister its ScriptTool immediately (never re-register!)
+    rm_res = kit_lifecycle.remove_kit(home, kit_id, platform=platform)
+    assert rm_res["removed"] is True
+    assert platform.registry.get("kit_rm_c6") is None
+
+    # Restoring the removed kit restores its ScriptTool cleanly
+    kit_lifecycle.restore_kit(home, rm_res["undo_id"], platform=platform)
+    assert platform.registry.get("kit_rm_c6") is not None
+
+
+@pytest.mark.asyncio
+async def test_c6_a8_recording_jobs_persists_and_restores_wall_across_notes_after_yes_and_boot(
+    tmp_path, monkeypatch
+):
+    platform = _make_platform(tmp_path)
+    home = Path(platform.config.home)
+    cmap, smith, hartleys, downloads = _client_map(tmp_path)
+    monkeypatch.setattr(wm_store, "load_map", lambda _e: cmap)
+
+    clip = smith / "smith_call.m4a"
+    clip.write_bytes(b"fake-smith-audio")
+    dl_clip = downloads / "meeting_dl.m4a"
+    dl_clip.write_bytes(b"fake-dl-audio")
+    tr = rec_mod.Transcriber(kind=rec_mod.THIS_PC, who="offline speech model", model="small")
+
+    class _FakeNotesRouter:
+        async def complete(self, **kw):
+            return SimpleNamespace(
+                response=LLMResponse(text="DECISIONS:\n- [0:00] Smith 2025 budget approved\n"),
+                provider="cloud_test",
+                model="test-m",
+            )
+
+    env = rec_jobs.Env(
+        engine=platform.engine,
+        event_bus=platform.event_bus,
+        config=platform.config,
+        router_resolver=lambda: _FakeNotesRouter(),
+    )
+
+    # 1. Start under Smith's TurnWall persists state["wall_turn"]; reloaded Job (as in
+    #    notes_after_yes / reconcile_at_boot) ALLOWS Smith's own notes and REFUSES Hartleys.
+    t_path, n_path = rec_mod.target_paths(smith, clip.name)
+    state = rec_jobs.new_state(
+        source=clip.resolve(),
+        sha256=rec_jobs.file_sha256(clip),
+        workspace=smith.resolve(),
+        thread_id="thr_rec_smith",
+        turn_id="turn_rec_smith",
+        local_only=False,
+        transcriber=tr,
+        transcript=t_path,
+        notes=n_path,
+    )
+    turn_smith = wm_wall.turn_wall(platform.engine, str(smith), "transcribe Smith call")
+    with wm_wall.turn_scope(turn_smith):
+        rec_jobs.capture_wall_into_state(state)
+    assert isinstance(state.get("wall_turn"), dict)
+    assert state["wall_turn"]["owner"] == "client:client_smith"
+    assert state["wall_turn"]["ok"] is True
+
+    state["status"] = rec_jobs.STATUS_ASK
+    state["transcript_written"] = True
+    state["offer"] = {"provider": "cloud_test", "model": "test-m", "name": "Cloud Test"}
+    rec_jobs.save_state(home, state)
+    rec_jobs.save_lines(home, state["id"], [rec_mod.Line(start=0.0, text="Smith 2025 budget approved.")])
+
+    # Reload from disk OUTSIDE any turn_scope (wm_wall.current() == NO_CLIENT):
+    # Smith's own recording in Smith's folder MUST be allowed (NOT falsely refused under NO_CLIENT!)
+    loaded = rec_jobs.load_state(home, state["id"])
+    assert loaded is not None and loaded.get("wall_turn", {}).get("owner") == "client:client_smith"
+    reloaded_job = rec_jobs.Job(state=loaded, env=env)
+    ok_smith, _ = rec_jobs._wall_check_recording_text(reloaded_job, "Smith 2025 budget approved.")
+    assert ok_smith is True
+
+    # For an unowned-folder recording (Downloads) handed to Smith's chat, reloaded Smith wall
+    # ALLOWS Smith content and REFUSES Hartleys content!
+    dl_state = dict(loaded)
+    dl_state["source"] = str(dl_clip.resolve())
+    dl_job = rec_jobs.Job(state=dl_state, env=env)
+    ok_dl_smith, _ = rec_jobs._wall_check_recording_text(dl_job, "Smith 2025 budget approved.")
+    ok_dl_hartleys, _ = rec_jobs._wall_check_recording_text(dl_job, "Hartleys 2025 tax return.")
+    assert ok_dl_smith is True
+    assert ok_dl_hartleys is False
+
+    # Drive real notes_after_yes end-to-end outside turn_scope -> writes Smith's notes file!
+    monkeypatch.setattr(
+        rec_jobs,
+        "notes_choice",
+        lambda *_a, **_kw: {"provider": "cloud_test", "model": "test-m", "name": "Cloud Test", "local": False},
+    )
+    yes_res = await rec_jobs.notes_after_yes(
+        env,
+        state["id"],
+        provider="cloud_test",
+        model="test-m",
+        thread_id="thr_rec_smith",
+        local_only=False,
+    )
+    assert yes_res["ok"] is True
+    live_job = rec_jobs.live(state["id"])
+    assert live_job is not None and live_job.task is not None
+    await live_job.task
+    final_st = rec_jobs.load_state(home, state["id"])
+    assert final_st is not None and final_st.get("notes_written") is True
+    assert Path(final_st["notes"]).is_file()
+
+    # 2. Persisted TurnWall(ok=False) and TurnWall(outside=True) survive reload and block!
+    for strict_turn in (TurnWall(ok=False), TurnWall(outside=True, ok=True)):
+        st_strict = rec_jobs.new_state(
+            source=clip.resolve(),
+            sha256=rec_jobs.file_sha256(clip),
+            workspace=smith.resolve(),
+            thread_id="thr_rec_strict",
+            turn_id="turn_rec_strict",
+            local_only=False,
+            transcriber=tr,
+            transcript=t_path,
+            notes=n_path,
+        )
+        with wm_wall.turn_scope(strict_turn):
+            rec_jobs.capture_wall_into_state(st_strict)
+        rec_jobs.save_state(home, st_strict)
+        reloaded_strict = rec_jobs.load_state(home, st_strict["id"])
+        assert reloaded_strict is not None
+        ok_strict, _ = rec_jobs._wall_check_recording_text(
+            rec_jobs.Job(state=reloaded_strict, env=env),
+            "Smith 2025 budget approved.",
+        )
+        assert ok_strict is False
+
+    # 3. Pre-existing legacy on-disk state (no "wall_turn" key) falls back to workspace turn_wall
+    legacy_st = rec_jobs.new_state(
+        source=clip.resolve(),
+        sha256=rec_jobs.file_sha256(clip),
+        workspace=smith.resolve(),
+        thread_id="thr_rec_legacy",
+        turn_id="turn_rec_legacy",
+        local_only=False,
+        transcriber=tr,
+        transcript=t_path,
+        notes=n_path,
+    )
+    assert "wall_turn" not in legacy_st
+    legacy_job = rec_jobs.Job(state=legacy_st, env=env)
+    ok_leg_smith, _ = rec_jobs._wall_check_recording_text(legacy_job, "Smith 2025 budget approved.")
+    assert ok_leg_smith is True
+    legacy_dl_st = dict(legacy_st)
+    legacy_dl_st["source"] = str(dl_clip.resolve())
+    ok_leg_hartleys, _ = rec_jobs._wall_check_recording_text(
+        rec_jobs.Job(state=legacy_dl_st, env=env), "Hartleys 2025 tax return."
+    )
+    assert ok_leg_hartleys is False

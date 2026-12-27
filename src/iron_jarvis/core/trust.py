@@ -58,6 +58,14 @@ def current_turn_trust() -> tuple[bool, bool]:
     low = bool(st.get("low")) or tainted
     return low, tainted
 
+
+def current_turn_trust_reason() -> str:
+    """Return the recorded low-trust/taint reason on the current chat turn, or ``""``."""
+    st = _TURN_TRUST_STATE.get()
+    if not isinstance(st, Mapping):
+        return ""
+    return str(st.get("reason") or "").strip()
+
 #: Tools a LOW-trust run may never call: each one writes state that outlives
 #: the run and is read by a LATER run or by the user as if it were theirs.
 #: Every name here is a registered tool (``tests/test_trust_posture_v1298``
