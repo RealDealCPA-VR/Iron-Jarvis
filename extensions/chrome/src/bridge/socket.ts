@@ -519,10 +519,10 @@ export class BridgeSocket {
       case FRAME_COMMAND:
         // Deliberately not awaited: concurrent in-flight commands are required, so
         // a slow read must not hold the read loop and delay the next command.
-        void this.answerCommand(frame as unknown as CommandFrame);
+        void this.answerCommand(ws, frame as unknown as CommandFrame);
         return;
       case FRAME_DIRECTIVE:
-        void this.answerDirective(frame as unknown as DirectiveFrame);
+        void this.answerDirective(ws, frame as unknown as DirectiveFrame);
         return;
       case FRAME_PING:
         // THE HEARTBEAT (v1.268.0). Answered at once, so both directions carry
@@ -615,27 +615,42 @@ export class BridgeSocket {
     this.setState("replaced");
   }
 
-  private async answerCommand(frame: CommandFrame): Promise<void> {
+  private async answerCommand(ws: WebSocket, frame: CommandFrame): Promise<void> {
     const response = await this.opts.dispatcher.dispatch(frame);
-    this.sendResponse(response, String(frame.method ?? ""));
+    // C4-4C-4: never send an in-flight command's response onto a newer socket
+    // after reconnect (daemon restart resets request IDs to req_1).
+    if (ws !== this.ws) {
+      return;
+    }
+    this.sendResponse(ws, response, String(frame.method ?? ""));
   }
 
-  private async answerDirective(frame: DirectiveFrame): Promise<void> {
+  private async answerDirective(ws: WebSocket, frame: DirectiveFrame): Promise<void> {
     const id = String(frame.id ?? "");
     const action = String(frame.action ?? "");
     try {
       const result = await this.opts.onDirective(action, { ...(frame.params ?? {}) });
-      this.sendResponse({ id, type: FRAME_RESPONSE, success: true, result }, action);
+      if (ws !== this.ws) {
+        return;
+      }
+      this.sendResponse(ws, { id, type: FRAME_RESPONSE, success: true, result }, action);
     } catch (err) {
+      if (ws !== this.ws) {
+        return;
+      }
       const detail = err instanceof Error ? err.message : String(err);
       this.sendResponse(
+        ws,
         { id, type: FRAME_RESPONSE, success: false, error: browserError("EXTENSION_ERROR", { detail }) },
         action,
       );
     }
   }
 
-  private sendResponse(response: ResponseFrame, label: string): void {
+  private sendResponse(ws: WebSocket, response: ResponseFrame, label: string): void {
+    if (ws !== this.ws) {
+      return;
+    }
     const body = JSON.stringify(response);
     const size = byteLength(body);
     if (size > MAX_FRAME_BYTES) {

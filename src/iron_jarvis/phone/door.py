@@ -1028,32 +1028,35 @@ class PhoneDoor:
         if not phone_id:
             await _refuse(scope, receive, send, 403, why_words(why))
             return
-        await asyncio.to_thread(lambda: self.store().touch(phone_id, address))
-        # 11-b: the phone's name for the socket's own work. Its sign-in is
-        # never "under a day old" here: a socket can stay open for hours, past
-        # the phone's day (D-11.2), and no card is answered on one (a card is
-        # answered by a POST, which reads the sign-in with its own cookie
-        # check). Fails closed.
-        seen = await asyncio.to_thread(lambda: self.store().who(cookie))
-
-        async def _receive() -> dict[str, Any]:
-            if killed.is_set():
-                return {"type": "websocket.disconnect", "code": 1008}
-            got = asyncio.ensure_future(receive())
-            stop = asyncio.ensure_future(killed.wait())
-            try:
-                done, _ = await asyncio.wait({got, stop}, return_when=asyncio.FIRST_COMPLETED)
-            except asyncio.CancelledError:
-                got.cancel()
-                stop.cancel()
-                raise
-            if got in done:
-                stop.cancel()
-                return got.result()
-            got.cancel()
-            return {"type": "websocket.disconnect", "code": 1008}
-
+        # C4-4C-8: guard touch(), who(), and self.app(...) under the same
+        # try/finally so any error or cancellation after admit_socket drops
+        # the registered closer from row.sockets.
         try:
+            await asyncio.to_thread(lambda: self.store().touch(phone_id, address))
+            # 11-b: the phone's name for the socket's own work. Its sign-in is
+            # never "under a day old" here: a socket can stay open for hours, past
+            # the phone's day (D-11.2), and no card is answered on one (a card is
+            # answered by a POST, which reads the sign-in with its own cookie
+            # check). Fails closed.
+            seen = await asyncio.to_thread(lambda: self.store().who(cookie))
+
+            async def _receive() -> dict[str, Any]:
+                if killed.is_set():
+                    return {"type": "websocket.disconnect", "code": 1008}
+                got = asyncio.ensure_future(receive())
+                stop = asyncio.ensure_future(killed.wait())
+                try:
+                    done, _ = await asyncio.wait({got, stop}, return_when=asyncio.FIRST_COMPLETED)
+                except asyncio.CancelledError:
+                    got.cancel()
+                    stop.cancel()
+                    raise
+                if got in done:
+                    stop.cancel()
+                    return got.result()
+                got.cancel()
+                return {"type": "websocket.disconnect", "code": 1008}
+
             with as_phone(phone_id, seen.name if seen.id == phone_id else "", False):
                 await self.app(self._inner_scope(scope, inner, phone_id), _receive, _send)
         finally:

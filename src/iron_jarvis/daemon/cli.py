@@ -42,52 +42,12 @@ def _agent_type(name: str) -> AgentType:
         return AgentType.BUILDER
 
 
-def _port_in_use(host: str, port: int) -> bool:
-    """True if something is already listening on host:port (a running daemon)."""
-    import socket
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        try:
-            return s.connect_ex((host, port)) == 0
-        except OSError:
-            return False
-
-
-def _is_loopback_host(host: str) -> bool:
-    """True when *host* is this PC's own loopback: ``localhost``, 127.0.0.0/8
-    or ``::1`` (v1.502.0, north-star 2.15). A wildcard (``0.0.0.0``, ``::``,
-    ``""``), any other address and any other name are not."""
-    h = (host or "").strip().lower().strip("[]")
-    if h == "localhost":
-        return True
-    try:
-        import ipaddress
-
-        ip = ipaddress.ip_address(h)
-    except ValueError:
-        return False
-    mapped = getattr(ip, "ipv4_mapped", None)
-    return bool((mapped or ip).is_loopback)
-
-
-def _is_ironjarvis_daemon(host: str, port: int) -> bool:
-    """True only if the listener on host:port is actually an Iron Jarvis daemon
-    (probes the auth-exempt /health). Distinguishes 'already running' from an
-    UNRELATED program squatting on the baked port — which must fail loudly rather
-    than be mistaken for us (the packaged client is hard-wired to this port)."""
-    import json
-    import urllib.request
-
-    try:
-        req = urllib.request.Request(f"http://{host}:{port}/health")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
-            if resp.status != 200:
-                return False
-            data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
-        return isinstance(data, dict) and data.get("status") == "ok" and "version" in data
-    except Exception:  # noqa: BLE001 — any failure = not our daemon
-        return False
+from .serve_fast import (
+    _is_ironjarvis_daemon,
+    _is_loopback_host,
+    _port_in_use,
+    run_serve as _run_serve,
+)
 
 
 def _home_for(root: str) -> Path:
@@ -649,99 +609,21 @@ def serve(
     ),
 ) -> None:
     """Start the daemon (FastAPI) for the dashboard and HTTP clients."""
-    import uvicorn
-
-    # v1.502.0 (north-star 2.15): never an open Iron Jarvis on the network.
-    # With no token every route is open (local development), which is safe
-    # only while it listens on this PC's own loopback. The packaged app
-    # always has a token, so its "other computers" start is unchanged.
-    from .auth import auth_enabled
-
-    if not _is_loopback_host(host) and not auth_enabled():
-        print(
-            f"Iron Jarvis did not start: it would listen on {host or 'every address'}, "
-            "where other computers can reach it, and no token is set, so anyone "
-            "there could use it. Set IRONJARVIS_TOKEN to a long random value "
-            "first (PowerShell: $env:IRONJARVIS_TOKEN = \"<your value>\"), or "
-            "start it on this PC only with --host 127.0.0.1.",
-            file=sys.stderr,
-            flush=True,
-        )
-        raise typer.Exit(code=2)
-
-    # Pre-flight: if something is already listening on host:port, don't run the
-    # whole lifespan startup (auto-backup, rehydration) only to die on bind with a
-    # raw WinError 10048. Tell the user plainly and exit cleanly.
-    # v1.358.0 (G61): with "Let other computers on my network reach this Iron
-    # Jarvis" on, the desktop starts serve with --host 0.0.0.0; a wildcard is
-    # not an address to dial (connect_ex(("0.0.0.0", p)) misses a listener on
-    # Windows), so the preflight probes loopback for it.
-    probe = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
-    if _port_in_use(probe, port):
-        if _is_ironjarvis_daemon(probe, port):
-            console.print(
-                f"[yellow]Iron Jarvis is already running[/yellow] on http://{probe}:{port} "
-                "— not starting a second instance."
-            )
-            # v1.226.0 (contract C2): 75, not 0. Exit 0 read as "my child died
-            # cleanly" to the desktop shell, which restarted it every 60s
-            # forever while the UI talked to a daemon it did not own.
-            raise typer.Exit(code=75)
-        # A FOREIGN program holds the port — the packaged client is hard-wired to
-        # it, so this is a real failure, not a benign "already running". Exit
-        # non-zero so the desktop shell surfaces a clear error instead of assuming
-        # a healthy daemon came up.
-        console.print(
-            f"[red]Port {port} on {host} is in use by another program.[/red] Iron Jarvis "
-            "needs this port — close the other program (or set IJ_DAEMON_PORT) and retry."
-        )
-        raise typer.Exit(code=1)
-
-    resolved_root = str(Path(root).resolve())
-    os.environ["IRONJARVIS_ROOT"] = resolved_root
-    # Make the state location obvious: starting `serve` from a different directory
-    # uses a DIFFERENT home (DB/secrets/sessions), which otherwise looks like
-    # "everything disappeared". Print where state ACTUALLY lives (honors
-    # IRONJARVIS_HOME — the shared brain — not the project-local path).
-    home = _home_for(resolved_root)
-    fresh = not home.exists() or not any(home.iterdir())
-    console.print(f"[cyan]State home[/cyan] {home}" + ("  [dim](new/empty)[/dim]" if fresh else ""))
-    # v1.335.0: ONE daemon per home. The port probe above only catches a
-    # second copy on the SAME port. Plain print, not rich: a wrapped line
-    # would split the words the desktop's startup classifier looks for.
-    from ..core.home_lock import HomeLockHeld, acquire as _acquire_home
-
-    try:
-        _acquire_home(home, port=port)
-    except HomeLockHeld as exc:
-        print(str(exc), file=sys.stderr, flush=True)
-        raise typer.Exit(code=1)
-    if git_native:
-        os.environ["IRONJARVIS_GIT_NATIVE"] = "1"
-    from .app import create_app
-
-    # v1.226.0: bound the drain. Without it uvicorn waits FOREVER for an open
-    # SSE stream (a running session's live view) to end, so POST /shutdown never
-    # reached the lifespan finally and Electron force-killed at 2s — terminal
-    # snapshot skipped, scheduler never stopped, no WAL checkpoint.
-    # v1.229.0 (audit Wave 3, OBS4): quiet the proactor reset-on-close
-    # traceback and the dashboard's green polls/preflights; timestamp uvicorn's
-    # own lines. Installed HERE, at the uvicorn seam, so the filters survive its
-    # dictConfig (which replaces handlers, never logger filters).
-    from ..core.logging import install_noise_filters, uvicorn_log_config
-
-    install_noise_filters()
-    uvicorn.run(
-        create_app(resolved_root),
+    # C4-4C-2: share the dual-stack IPv6+IPv4 preflight, home-lock, and bind
+    # implementation with `packaging/ironjarvis_entry.py` via `serve_fast.run_serve`,
+    # while forwarding module-level hook seams so existing monkeypatch tests stay intact.
+    code = _run_serve(
         host=host,
         port=port,
-        timeout_graceful_shutdown=1.0,
-        log_config=uvicorn_log_config(),
-        # v1.245.0: no per-message deflate. Every terminal burst was being
-        # zlib-compressed on the daemon's ONE event loop and inflated again in
-        # the renderer — pure cost on a loopback socket.
-        ws_per_message_deflate=False,
+        root=root,
+        git_native=git_native,
+        port_in_use=_port_in_use,
+        is_loopback_host=_is_loopback_host,
+        is_ironjarvis_daemon=_is_ironjarvis_daemon,
+        home_for=_home_for,
     )
+    if code != 0:
+        raise typer.Exit(code=code)
 
 
 # The packaged daemon requires a bearer token. DaemonClient discovers it

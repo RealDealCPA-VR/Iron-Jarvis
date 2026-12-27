@@ -135,9 +135,16 @@ def test_serve_refuses_a_home_another_daemon_holds(tmp_path, monkeypatch):
 
 def test_only_serve_takes_the_lock():
     """The one-shot CLI commands read a home the daemon is running in on
-    purpose (doctor, sessions, backup); only `serve` may take it."""
+    purpose (doctor, sessions, backup); only `serve` (via `serve_fast.run_serve`)
+    may take it."""
     import inspect
 
-    src = inspect.getsource(cli_mod)
-    assert src.count("_acquire_home(") == 1
-    assert "_acquire_home(" in inspect.getsource(cli_mod.serve)
+    from iron_jarvis.daemon import serve_fast
+
+    cli_src = inspect.getsource(cli_mod)
+    assert cli_src.count("_acquire_home(") == 0
+    assert cli_src.count("_run_serve(") == 1
+    assert "_run_serve(" in inspect.getsource(cli_mod.serve)
+    sf_src = inspect.getsource(serve_fast)
+    assert sf_src.count("_acquire_home(") == 1
+    assert "_acquire_home(" in inspect.getsource(serve_fast.run_serve)

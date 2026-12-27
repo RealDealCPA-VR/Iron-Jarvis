@@ -169,15 +169,28 @@ def run_serve(
     port: int = 8787,
     root: str = ".",
     git_native: bool = False,
+    port_in_use: object = None,
+    is_loopback_host: object = None,
+    is_ironjarvis_daemon: object = None,
+    home_for: object = None,
 ) -> int:
     """Execute the daemon ``serve`` lifecycle and return the process exit code."""
     import uvicorn
 
     from .auth import auth_enabled
 
-    if not _is_loopback_host(host) and not auth_enabled():
+    # C4-4C-7: normalize bracketed IPv6 host literals (e.g. "[::]" -> "::",
+    # "[::1]" -> "::1") once so wildcard preflight, dual-stack bind, and
+    # uvicorn.run all behave identically.
+    norm_host = (host or "").strip().strip("[]")
+    _loopback = is_loopback_host if callable(is_loopback_host) else _is_loopback_host
+    _in_use = port_in_use if callable(port_in_use) else _port_in_use
+    _is_ours = is_ironjarvis_daemon if callable(is_ironjarvis_daemon) else _is_ironjarvis_daemon
+    _resolve_home = home_for if callable(home_for) else _home_for
+
+    if not _loopback(norm_host) and not auth_enabled():
         print(
-            f"Iron Jarvis did not start: it would listen on {host or 'every address'}, "
+            f"Iron Jarvis did not start: it would listen on {norm_host or 'every address'}, "
             "where other computers can reach it, and no token is set, so anyone "
             "there could use it. Set IRONJARVIS_TOKEN to a long random value "
             "first (PowerShell: $env:IRONJARVIS_TOKEN = \"<your value>\"), or "
@@ -187,13 +200,13 @@ def run_serve(
         )
         return 2
 
-    if host in ("0.0.0.0", "", "::"):
+    if norm_host in ("0.0.0.0", "", "::"):
         probes = ["127.0.0.1", "::1"] if socket.has_ipv6 else ["127.0.0.1"]
     else:
-        probes = [host]
+        probes = [norm_host]
     for probe in probes:
-        if _port_in_use(probe, port):
-            if _is_ironjarvis_daemon(probe, port):
+        if _in_use(probe, port):
+            if _is_ours(probe, port):
                 url_host = f"[{probe.strip('[]')}]" if ":" in probe else probe
                 print(
                     f"Iron Jarvis is already running on http://{url_host}:{port} "
@@ -202,7 +215,7 @@ def run_serve(
                 )
                 return 75
             print(
-                f"Port {port} on {host} is in use by another program. Iron Jarvis "
+                f"Port {port} on {norm_host} is in use by another program. Iron Jarvis "
                 "needs this port — close the other program (or set IJ_DAEMON_PORT) and retry.",
                 flush=True,
             )
@@ -210,7 +223,7 @@ def run_serve(
 
     resolved_root = str(Path(root).resolve())
     os.environ["IRONJARVIS_ROOT"] = resolved_root
-    home = _home_for(resolved_root)
+    home = _resolve_home(resolved_root)
     fresh = not home.exists() or not any(home.iterdir())
     print(f"State home {home}" + ("  (new/empty)" if fresh else ""), flush=True)
 
@@ -230,12 +243,12 @@ def run_serve(
 
     install_noise_filters()
     app = create_app(resolved_root)
-    if host in ("0.0.0.0", "::", ""):
+    if norm_host in ("0.0.0.0", "::", ""):
         sock = _bind_dual_stack(port)
         try:
             config = uvicorn.Config(
                 app,
-                host=host or "0.0.0.0",
+                host=norm_host or "0.0.0.0",
                 port=port,
                 timeout_graceful_shutdown=1.0,
                 log_config=uvicorn_log_config(),
@@ -250,7 +263,7 @@ def run_serve(
     else:
         uvicorn.run(
             app,
-            host=host,
+            host=norm_host,
             port=port,
             timeout_graceful_shutdown=1.0,
             log_config=uvicorn_log_config(),

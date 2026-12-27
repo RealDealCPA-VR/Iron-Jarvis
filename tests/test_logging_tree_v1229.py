@@ -332,9 +332,16 @@ def test_uvicorn_log_config_stamps_its_own_lines():
 
 def test_cli_installs_the_filters_at_every_uvicorn_seam():
     """The CALL SITE is the feature: a filter nobody installs filters nothing."""
-    from iron_jarvis.daemon import cli
+    from iron_jarvis.daemon import cli, serve_fast
 
-    src = inspect.getsource(cli)
-    assert src.count("uvicorn.run(") == 2
-    assert src.count("install_noise_filters()") == 2
-    assert src.count("log_config=uvicorn_log_config()") == 2
+    cli_src = inspect.getsource(cli)
+    sf_src = inspect.getsource(serve_fast)
+    # `cli.up` runs uvicorn directly; `cli.serve` delegates to `serve_fast.run_serve`
+    # which launches uvicorn via either dual-stack `uvicorn.Config` or `uvicorn.run`.
+    assert cli_src.count("uvicorn.run(") == 1
+    assert cli_src.count("install_noise_filters()") == 1
+    assert cli_src.count("log_config=uvicorn_log_config()") == 1
+    assert sf_src.count("install_noise_filters()") == 1
+    assert sf_src.count("uvicorn.Config(") == 1
+    assert sf_src.count("uvicorn.run(") == 1
+    assert sf_src.count("log_config=uvicorn_log_config()") == 2
