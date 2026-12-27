@@ -1212,3 +1212,406 @@ def test_c2_30_and_c2_31_plugins_extension_status_and_tools_custom_script_source
     assert panel_entry["description"]
     # Built-in tool remains unaffected (no fake custom_script source).
     assert tools_by_name["read_file"].get("source") != "custom_script"
+
+
+# =========================================================================== #
+# Review #372 Regression Tests (5 targeted security & concurrency fixes)
+# =========================================================================== #
+def test_c2_02_list_folder_blocks_symlinks_into_client_folder_and_resolve_oserror(tmp_path, monkeypatch):
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    platform = app.state.platform
+    home = Path(platform.config.home)
+    client = TestClient(app)
+
+    cmap, acme_dir, _wait_dir, public_dir = _client_map(tmp_path)
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    acme_txt = acme_dir / "tax_return.txt"
+    acme_txt.write_text("AcmeCorp private numbers.", encoding="utf-8")
+    (public_dir / "safe.txt").write_text("Public note.", encoding="utf-8")
+
+    # Test real OS symlinks when permitted by OS privileges.
+    real_symlink_file = public_dir / "innocent_note.txt"
+    real_symlink_dir = public_dir / "innocent_dir"
+    symlink_supported = False
+    try:
+        os.symlink(acme_txt, real_symlink_file)
+        os.symlink(acme_dir, real_symlink_dir, target_is_directory=True)
+        symlink_supported = True
+    except OSError:
+        symlink_supported = False
+
+    tok = external_tokens.create_external_token(
+        home, label="SymWall", capabilities=["office"], local_only=False
+    )["token"]
+    init = _mcp_post(
+        client,
+        "initialize",
+        token=tok,
+        params={"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "c2-sym", "version": "1"}},
+    )
+    sid = init.headers[SESSION_HEADER]
+
+    def _call(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        resp = _mcp_post(client, "tools/call", token=tok, session_id=sid, params={"name": tool_name, "arguments": args})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["result"]
+
+    if symlink_supported:
+        res = _call("list_folder", {"path": str(public_dir)})
+        assert res["isError"] is False
+        txt = res["content"][0]["text"]
+        assert "safe.txt" in txt
+        assert "innocent_note.txt" not in txt
+        assert "innocent_dir" not in txt
+
+    # Deterministic check (works even without OS symlink privileges):
+    # Path.resolve() resolving an entry into acme_dir OR raising OSError MUST hide it!
+    alias_file = public_dir / "alias_via_resolve.txt"
+    alias_file.write_text("placeholder", encoding="utf-8")
+    broken_file = public_dir / "unresolvable_entry.txt"
+    broken_file.write_text("placeholder", encoding="utf-8")
+    orig_resolve = Path.resolve
+
+    def _fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "alias_via_resolve.txt":
+            return acme_txt
+        if self.name == "unresolvable_entry.txt":
+            raise OSError("broken symlink loop")
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _fake_resolve)
+    res_det = _call("list_folder", {"path": str(public_dir)})
+    assert res_det["isError"] is False
+    txt_det = res_det["content"][0]["text"]
+    assert "safe.txt" in txt_det
+    assert "alias_via_resolve.txt" not in txt_det
+    assert "unresolvable_entry.txt" not in txt_det
+
+    # Direct read on unresolvable path MUST also fail closed!
+    assert _call("read_document", {"path": str(broken_file)})["isError"] is True
+
+
+def test_c2_02_excel_slices_formulas_profile_spec_and_diff_block_client_workbooks(tmp_path, monkeypatch):
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    home = Path(app.state.platform.config.home)
+    client = TestClient(app)
+
+    cmap, _acme_dir, _wait_dir, public_dir = _client_map(tmp_path)
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    # Workbook in a NON-client folder: Sheet1 has AcmeCorp in A2, numbers in B2, formula in C2;
+    # Sheet2 has only clean numbers!
+    tracker = public_dir / "tracker.xlsx"
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "Sheet1"
+    ws1["A1"] = "Client"
+    ws1["B1"] = "Amount"
+    ws1["C1"] = "Double"
+    ws1["A2"] = "AcmeCorp"
+    ws1["B2"] = 50000
+    ws1["C2"] = "=B2*2"
+    ws2 = wb.create_sheet("Sheet2")
+    ws2["A1"] = "Metric"
+    ws2["B1"] = "Value"
+    ws2["A2"] = "Total"
+    ws2["B2"] = 999
+    wb.save(str(tracker))
+    wb.close()
+
+    # Workbook where client name ONLY appears inside a formula string!
+    formula_only = public_dir / "formula_only.xlsx"
+    wb_f = openpyxl.Workbook()
+    ws_f = wb_f.active
+    ws_f["A1"] = "Amount"
+    ws_f["A2"] = '=IF(1=1, 42000, "WaitCo")'
+    wb_f.save(str(formula_only))
+    wb_f.close()
+
+    # Completely clean public workbook.
+    clean_wb = public_dir / "clean_tracker.xlsx"
+    wb_c = openpyxl.Workbook()
+    ws_c = wb_c.active
+    ws_c.title = "Sheet1"
+    ws_c["A1"] = "Item"
+    ws_c["B1"] = "Amount"
+    ws_c["C1"] = "Double"
+    ws_c["A2"] = "Stationery"
+    ws_c["B2"] = 100
+    ws_c["C2"] = "=B2*2"
+    wb_c.save(str(clean_wb))
+    wb_c.close()
+
+    tok = external_tokens.create_external_token(
+        home, label="ExcelSliceWall", capabilities=["office"], local_only=False
+    )["token"]
+    init = _mcp_post(
+        client,
+        "initialize",
+        token=tok,
+        params={"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "c2-xl", "version": "1"}},
+    )
+    sid = init.headers[SESSION_HEADER]
+
+    def _call(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        resp = _mcp_post(client, "tools/call", token=tok, session_id=sid, params={"name": tool_name, "arguments": args})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["result"]
+
+    # Every Excel read/analysis tool MUST refuse the client workbook with a Client Wall error
+    # even on clean slices/sheets!
+    for label, res in (
+        ("excel_read slice", _call("excel_read", {"path": str(tracker), "sheet": "Sheet1", "range": "B2:B2"})),
+        ("excel_read Sheet2", _call("excel_read", {"path": str(tracker), "sheet": "Sheet2"})),
+        ("excel_formula_check", _call("excel_formula_check", {"path": str(tracker), "sheet": "Sheet1", "cell": "C2"})),
+        ("excel_profile", _call("excel_profile", {"path": str(tracker)})),
+        ("excel_sheet_spec", _call("excel_sheet_spec", {"path": str(tracker), "sheet": "Sheet2"})),
+        ("excel_accounts_diff", _call("excel_accounts_diff", {"path_a": str(tracker), "path_b": str(clean_wb)})),
+        ("formula_only", _call("excel_read", {"path": str(formula_only), "sheet": "Sheet", "range": "A1:A2"})),
+        ("read_document Sheet2", _call("read_document", {"path": str(tracker), "sheet": "Sheet2"})),
+    ):
+        assert res["isError"] is True, (label, res)
+        err_txt = res["content"][0]["text"].lower()
+        assert "client" in err_txt, f"{label} failed for wrong reason (not Client Wall): {err_txt}"
+
+    # Clean workbook STILL works cleanly across all of those tools!
+    r_clean_slice = _call("excel_read", {"path": str(clean_wb), "sheet": "Sheet1", "range": "B2:B2"})
+    assert r_clean_slice["isError"] is False and "100" in r_clean_slice["content"][0]["text"]
+    r_clean_fc = _call("excel_formula_check", {"path": str(clean_wb), "sheet": "Sheet1", "cell": "C2"})
+    assert r_clean_fc["isError"] is False and "200" in r_clean_fc["content"][0]["text"]
+    assert _call("excel_profile", {"path": str(clean_wb)})["isError"] is False
+    assert _call("excel_sheet_spec", {"path": str(clean_wb), "sheet": "Sheet1"})["isError"] is False
+
+
+def test_c2_02_compare_documents_unchanged_header_remap_and_live_excel_blocked(tmp_path, monkeypatch):
+    from iron_jarvis.mcpserver import server as mcp_srv
+
+    monkeypatch.setenv(INSTALL_TOKEN_ENV, INSTALL_TOKEN)
+    app = create_app(str(tmp_path / "home"))
+    home = Path(app.state.platform.config.home)
+    client = TestClient(app)
+
+    cmap, acme_dir, _wait_dir, public_dir = _client_map(tmp_path)
+    monkeypatch.setattr(wm_store, "load_map", lambda _engine: cmap)
+
+    # Non-client folder files with identical client header line and different tax figures!
+    v1 = public_dir / "v1.txt"
+    v2 = public_dir / "v2.txt"
+    v1.write_text("AcmeCorp 2025 Tax Return\nIncome: 100000\nTax Due: 20000\n", encoding="utf-8")
+    v2.write_text("AcmeCorp 2025 Tax Return\nIncome: 100000\nTax Due: 25000\n", encoding="utf-8")
+
+    clean_a = public_dir / "clean_a.txt"
+    clean_b = public_dir / "clean_b.txt"
+    clean_a.write_text("Public Spec v1\nBudget: 100\n", encoding="utf-8")
+    clean_b.write_text("Public Spec v2\nBudget: 120\n", encoding="utf-8")
+
+    tok = external_tokens.create_external_token(
+        home, label="CompareWall", capabilities=["office"], local_only=False
+    )["token"]
+    init = _mcp_post(
+        client,
+        "initialize",
+        token=tok,
+        params={"protocolVersion": CLIENT_PROTOCOL_VERSION, "clientInfo": {"name": "c2-cmp", "version": "1"}},
+    )
+    sid = init.headers[SESSION_HEADER]
+
+    def _call(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        resp = _mcp_post(client, "tools/call", token=tok, session_id=sid, params={"name": tool_name, "arguments": args})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["result"]
+
+    # Unchanged client header MUST still cause compare_documents to refuse (no 20000 -> 25000 leak)!
+    r_cmp_blocked = _call("compare_documents", {"path_a": str(v1), "path_b": str(v2)})
+    assert r_cmp_blocked["isError"] is True
+    assert "25000" not in r_cmp_blocked["content"][0]["text"]
+
+    # Clean public files STILL compare cleanly!
+    r_cmp_ok = _call("compare_documents", {"path_a": str(clean_a), "path_b": str(clean_b)})
+    assert r_cmp_ok["isError"] is False
+
+    # live: Excel paths are refused for external tokens!
+    assert _call("excel_trace", {"path": "live:AcmeCorp.xlsx", "cell": "Sheet1!A1"})["isError"] is True
+    assert _call("excel_trace", {"path": "live:", "cell": "Sheet1!A1"})["isError"] is True
+
+    # _office_args_wall_refusal applies model_cwd.remap (ironjarvis-claude-cwd/...) and fails closed on OSError!
+    import tempfile
+    from iron_jarvis.core.model_cwd import SCRATCH_PREFIX
+
+    outside_turn = TurnWall(ok=True, outside=True, folder_key="")
+    acme_file = acme_dir / "return.txt"
+    acme_file.write_text("Private.", encoding="utf-8")
+    scratch_alias = str(Path(tempfile.gettempdir()) / SCRATCH_PREFIX / "return.txt")
+    err_remap = mcp_srv._office_args_wall_refusal(
+        outside_turn, cmap, {"path": scratch_alias}, str(acme_dir), tool_name="read_document"
+    )
+    assert err_remap, "Expected scratch-folder path remapped into AcmeCorp workspace to be refused!"
+
+    orig_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: (_ for _ in ()).throw(OSError("denied")))
+    try:
+        err_os = mcp_srv._office_args_wall_refusal(
+            outside_turn, cmap, {"path": str(clean_a)}, str(public_dir), tool_name="read_document"
+        )
+        assert err_os, "Expected OSError on resolve() to fail closed!"
+    finally:
+        monkeypatch.setattr(Path, "resolve", orig_resolve)
+
+
+def test_c2_13_legacy_sse_reply_handles_sign_in_needed_and_none_token(monkeypatch):
+    SignInNeeded = mcp_client.SignInNeeded
+
+    posted_headers: list[dict[str, str]] = []
+    replied_ev = threading.Event()
+    unhandled: list[Any] = []
+    spawned_threads: list[threading.Thread] = []
+
+    orig_thread_start = threading.Thread.start
+
+    def _capture_start(self: threading.Thread) -> None:
+        if self.name.startswith("mcp-sse-reply"):
+            spawned_threads.append(self)
+        orig_thread_start(self)
+
+    orig_hook = threading.excepthook
+    threading.excepthook = lambda args: unhandled.append(args.exc_value)
+    monkeypatch.setattr(threading.Thread, "start", _capture_start)
+
+    class _FakeHttpClient:
+        def post(self, _url, json=None, headers=None, timeout=None):
+            posted_headers.append(dict(headers or {}))
+            replied_ev.set()
+            return SimpleNamespace(status_code=202, text="")
+
+        def close(self):
+            pass
+
+    class _FlakySource:
+        def __init__(self) -> None:
+            self.mode = "raise"
+
+        def current(self) -> Any:
+            if self.mode == "raise":
+                raise SignInNeeded("oauth expired")
+            return None
+
+    src = _FlakySource()
+    tr = mcp_client.LegacySseTransport(
+        "http://127.0.0.1:9999/sse",
+        name="sse-err",
+        client_factory=_FakeHttpClient,
+        token_source=src,
+    )
+    try:
+        tr._post_url = "http://127.0.0.1:9999/messages?sid=1"
+
+        # (a) SignInNeeded inside token_source.current() MUST be caught cleanly, no unhandled thread crash!
+        tr._deliver_message({"jsonrpc": "2.0", "id": 11, "method": "ping", "params": {}}, "old-bearer")
+        assert spawned_threads, "Expected reply thread to start"
+        spawned_threads[-1].join(timeout=2.0)
+        assert not unhandled, f"Reply thread raised unhandled exception: {unhandled}"
+        assert not posted_headers, "Should not POST when token_source.current() raises SignInNeeded"
+
+        # (b) token_source.current() returning None MUST NOT send "Authorization: Bearer None"!
+        src.mode = "none"
+        tr._deliver_message({"jsonrpc": "2.0", "id": 12, "method": "ping", "params": {}}, "old-bearer")
+        assert replied_ev.wait(timeout=2.0)
+        spawned_threads[-1].join(timeout=2.0)
+        assert not unhandled
+        assert posted_headers and "Authorization" not in posted_headers[-1], posted_headers[-1]
+    finally:
+        threading.excepthook = orig_hook
+        tr.close()
+
+
+def test_c2_08_recent_no_path_resolve_on_event_loop_and_locked_executor(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    home_loop = tmp_path / "home_no_resolve"
+    home_loop.mkdir()
+    rec = mcp_reach._Recent()
+
+    resolve_threads: list[int] = []
+    io_threads: list[int] = []
+    orig_resolve = Path.resolve
+    orig_read_text = Path.read_text
+    orig_write_bytes = Path.write_bytes
+    orig_replace = os.replace
+
+    def _track_resolve(self: Path, strict: bool = False) -> Path:
+        if "home_no_resolve" in str(self):
+            resolve_threads.append(threading.get_ident())
+        return orig_resolve(self, strict=strict)
+
+    def _track_read(self: Path, *a: Any, **kw: Any) -> str:
+        if mcp_reach.RECENT_FILENAME in str(self):
+            io_threads.append(threading.get_ident())
+        return orig_read_text(self, *a, **kw)
+
+    def _track_write(self: Path, *a: Any, **kw: Any) -> int:
+        if mcp_reach.RECENT_FILENAME in str(self):
+            io_threads.append(threading.get_ident())
+        return orig_write_bytes(self, *a, **kw)
+
+    def _track_replace(src: Any, dst: Any) -> None:
+        if mcp_reach.RECENT_FILENAME in str(dst):
+            io_threads.append(threading.get_ident())
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(Path, "resolve", _track_resolve)
+    monkeypatch.setattr(Path, "read_text", _track_read)
+    monkeypatch.setattr(Path, "write_bytes", _track_write)
+    monkeypatch.setattr(os, "replace", _track_replace)
+
+    async def _exercise_on_loop() -> int:
+        loop_tid = threading.get_ident()
+        rec.set_state_dir(home_loop)
+        _ = rec.get("t-loop", home=home_loop)
+        _ = rec.is_loaded(home_loop)
+        rec.note("t-loop", ["mcp__foo__search"], home=home_loop)
+        return loop_tid
+
+    loop_tid = asyncio.run(_exercise_on_loop())
+    rec.flush(timeout_s=3.0)
+    assert loop_tid not in resolve_threads, "RECENT called sync Path.resolve() directly on the asyncio event loop!"
+    assert loop_tid not in io_threads, "RECENT called sync disk I/O directly on the asyncio event loop!"
+    assert rec.get("t-loop", home=home_loop) == ["mcp__foo__search"]
+    assert (home_loop / "mcp" / mcp_reach.RECENT_FILENAME).is_file()
+
+    # Concurrent _submit_bg calls from multiple threads MUST only instantiate ONE ThreadPoolExecutor!
+    rec_race = mcp_reach._Recent()
+    created_count = 0
+    orig_tpe = concurrent.futures.ThreadPoolExecutor
+
+    def _counting_tpe(*a: Any, **kw: Any) -> concurrent.futures.ThreadPoolExecutor:
+        nonlocal created_count
+        created_count += 1
+        return orig_tpe(*a, **kw)
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _counting_tpe)
+    barrier = threading.Barrier(8)
+    ran = threading.Event()
+    counter = [0]
+    counter_lock = threading.Lock()
+
+    def _task() -> None:
+        with counter_lock:
+            counter[0] += 1
+            if counter[0] == 8:
+                ran.set()
+
+    def _worker() -> None:
+        barrier.wait()
+        rec_race._submit_bg(_task)
+
+    threads = [threading.Thread(target=_worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.0)
+    rec_race.flush(timeout_s=3.0)
+    assert ran.is_set()
+    assert created_count == 1, f"Expected single ThreadPoolExecutor under lock, got {created_count}"

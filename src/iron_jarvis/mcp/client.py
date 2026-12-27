@@ -2949,9 +2949,13 @@ class LegacySseTransport(HttpTransport):
                     if not post_target:
                         return
                     reply_body = serve_server_request(self._pack(), msg, None)
-                    source = self.token_source
-                    fresh_bearer = str(source.current()) if source is not None else bearer
                     try:
+                        source = self.token_source
+                        if source is not None:
+                            tok = source.current()
+                            fresh_bearer = str(tok) if tok else ""
+                        else:
+                            fresh_bearer = str(bearer) if bearer else ""
                         client = self._ensure_client()
                         client.post(
                             post_target,

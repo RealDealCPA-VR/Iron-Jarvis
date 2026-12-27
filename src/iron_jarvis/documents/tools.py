@@ -116,7 +116,7 @@ def _wall_check_path(path: Path, ctx: ToolContext, *, is_dir: bool = False) -> t
         if str(resolved) != str(path):
             candidates.append(resolved)
     except OSError:
-        pass
+        return False, "That path could not be verified against the Client Wall."
     for cand in candidates:
         if is_dir:
             if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
@@ -150,6 +150,23 @@ def _wall_check_text(path: Path, text: str, ctx: ToolContext) -> tuple[bool, str
     ):
         return False, "That document references client work and cannot be shared here."
     return True, ""
+
+
+def _wall_check_full_file(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    """When the Client Wall is active and a reader was asked for a page/sheet
+    slice, verify the ENTIRE file's text so a client header on page 1 or sheet 1
+    cannot be bypassed by slicing page 2 / sheet 2. Fail closed on read errors.
+    BLOCKING."""
+    active, _turn, _cmap, err = _wall_context(ctx)
+    if not active:
+        return True, ""
+    if err:
+        return False, err
+    try:
+        full_text = str(extract_text(path) or "")
+    except Exception:  # noqa: BLE001 — fail closed when whole document cannot be checked
+        return False, "That document could not be verified against the Client Wall."
+    return _wall_check_text(path, full_text, ctx)
 
 
 def _resolve_read_path(raw: str, ctx: ToolContext) -> Path:
@@ -381,14 +398,30 @@ class ListFolderTool(Tool):
                         st = p.stat()
                         is_dir = p.is_dir()
                         if wall_active:
-                            if is_dir:
-                                if not wall.may_tell(turn, cmap, folder=str(p), title=p.name):
-                                    continue
-                            else:
-                                if not wall.may_tell(
-                                    turn, cmap, folder=str(folder), title=p.stem, files=[str(p)]
-                                ):
-                                    continue
+                            try:
+                                rp = p.resolve()
+                            except OSError:
+                                continue
+                            cands = [p] if str(rp) == str(p) else [p, rp]
+                            blocked = False
+                            for cand in cands:
+                                cand_is_dir = is_dir if cand is p else cand.is_dir()
+                                if cand_is_dir:
+                                    if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                                        blocked = True
+                                        break
+                                else:
+                                    if not wall.may_tell(
+                                        turn,
+                                        cmap,
+                                        folder=str(cand.parent),
+                                        title=cand.stem,
+                                        files=[str(cand)],
+                                    ):
+                                        blocked = True
+                                        break
+                            if blocked:
+                                continue
                         # A folder's own size is 0 on Windows and one disk block
                         # (4,096) on Linux and macOS, which sorted it above the files.
                         out.append((p.name, is_dir, 0 if is_dir else st.st_size, st.st_mtime))
@@ -520,6 +553,10 @@ class ReadDocumentTool(Tool):
         w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
         if not w_text_ok:
             return ToolResult(ok=False, error=w_text_err)
+        if args.get("page_range") is not None or args.get("sheet") is not None:
+            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
+            if not w_full_ok:
+                return ToolResult(ok=False, error=w_full_err)
         if not note and path.suffix.lower() == ".csv" and chr(9) in text:
             # v1.473.0: the reader shows a CSV's cells with TABS between them.
             # Seen live twice: the model took the file for tab-separated,
@@ -1287,6 +1324,10 @@ class ExtractPdfTool(Tool):
         w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
         if not w_text_ok:
             return ToolResult(ok=False, error=w_text_err)
+        if args.get("page_range") is not None:
+            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
+            if not w_full_ok:
+                return ToolResult(ok=False, error=w_full_err)
         out, lead, truncated, whole = _answer(text, note)
         return ToolResult(
             ok=True,

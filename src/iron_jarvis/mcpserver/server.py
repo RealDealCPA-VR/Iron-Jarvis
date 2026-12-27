@@ -1881,6 +1881,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                 outside_cmap,
                 dict(arguments or {}),
                 str(getattr(ctx, "workspace", "") or ""),
+                tool_name=name,
             )
             if _office_wall_err:
                 deny_reason = _office_wall_err
@@ -1980,6 +1981,11 @@ _WALL_CHUNK_STEP = 3300
 _OFFICE_PATH_KEYS = frozenset(
     {"path", "path_a", "path_b", "file", "file_a", "file_b", "source", "target", "folder", "a", "b"}
 )
+#: OFFICE_READ_TOOLS implemented outside documents/{tools,excel_tools}.py whose
+#: output (e.g. a diff or precedent trace) may omit unchanged client headers.
+_EXTERNAL_OFFICE_CONTENT_TOOLS = frozenset(
+    {"compare_documents", "pdf_form_fields", "document_versions", "excel_trace"}
+)
 
 
 def _text_allowed_by_wall_full(
@@ -1988,6 +1994,7 @@ def _text_allowed_by_wall_full(
     *,
     folder: str = "",
     title: str = "",
+    files: list[str] | tuple[str, ...] = (),
     text: str = "",
 ) -> bool:
     """Check the ENTIRE *text* (no 32k cap) against ``wall.may_tell`` in
@@ -1995,48 +2002,117 @@ def _text_allowed_by_wall_full(
     from ..workmap.clients import wall
 
     full = str(text or "")
-    if not wall.may_tell(turn, cmap, folder=folder, title=title, snippet=full[:_WALL_CHUNK_CHARS]):
+    if not wall.may_tell(
+        turn, cmap, folder=folder, title=title, files=files, snippet=full[:_WALL_CHUNK_CHARS]
+    ):
         return False
     if len(full) <= _WALL_CHUNK_CHARS:
         return True
     pos = _WALL_CHUNK_STEP
     while pos < len(full):
         if not wall.may_tell(
-            turn, cmap, folder=folder, title="", snippet=full[pos : pos + _WALL_CHUNK_CHARS]
+            turn, cmap, folder=folder, title="", files=(), snippet=full[pos : pos + _WALL_CHUNK_CHARS]
         ):
             return False
         pos += _WALL_CHUNK_STEP
     return True
 
 
+def _check_office_file_content_wall(turn: Any, cmap: Any, path: Path) -> str:
+    """Scan the full readable content of *path* against the outside-app Client
+    Wall (fail closed if unreadable). Covers unchanged headers in
+    ``compare_documents`` and non-sliced cells in ``excel_trace``. BLOCKING."""
+    from ..core.fs_policy import fs_read_ok
+
+    ok_fs, _reason = fs_read_ok(str(path))
+    if not ok_fs:
+        return ""  # Let the tool's own fs_read_ok refusal handle denied paths cleanly.
+    if not path.is_file():
+        return ""
+    suffix = path.suffix.lower()
+    folder_s = str(path.parent)
+    stem_s = path.stem
+    files_arg = [str(path)]
+    try:
+        if suffix in (".xlsx", ".xlsm", ".xls"):
+            pieces: list[str] = []
+            if suffix == ".xls":
+                from ..documents.legacy import read_xls_sheets
+
+                for sname, srows in read_xls_sheets(path).items():
+                    pieces.append(str(sname))
+                    for row in srows:
+                        line = " ".join(str(v) for v in row if v is not None and str(v).strip())
+                        if line:
+                            pieces.append(line)
+            else:
+                from openpyxl import load_workbook
+
+                for data_only in (True, False):
+                    wb = load_workbook(str(path), read_only=True, data_only=data_only)
+                    try:
+                        for ws in wb.worksheets:
+                            if data_only:
+                                pieces.append(str(ws.title))
+                            for row in ws.iter_rows(values_only=True):
+                                parts = [
+                                    str(v).strip()
+                                    for v in row
+                                    if v is not None
+                                    and (data_only or (isinstance(v, str) and v.startswith("=")))
+                                    and str(v).strip()
+                                ]
+                                if parts:
+                                    pieces.append(" ".join(parts))
+                    finally:
+                        wb.close()
+            full_text = "\n".join(pieces)
+        else:
+            from ..documents.readers import extract_text
+
+            full_text = str(extract_text(path) or "")
+    except Exception:  # noqa: BLE001 — fail closed when content cannot be read for verification
+        return "That document could not be verified against the Client Wall."
+    if not _text_allowed_by_wall_full(
+        turn, cmap, folder=folder_s, title=stem_s, files=files_arg, text=full_text
+    ):
+        return "That document references client work and cannot be shared with an external API token."
+    return ""
+
+
 def _office_args_wall_refusal(
-    turn: Any, cmap: Any, arguments: dict[str, Any], workspace: str
+    turn: Any,
+    cmap: Any,
+    arguments: dict[str, Any],
+    workspace: str,
+    *,
+    tool_name: str = "",
 ) -> str:
-    """Validate path arguments of an ``OFFICE_READ_TOOLS`` call against the
-    outside-app Client Wall before execution (fail closed). BLOCKING."""
+    """Validate path arguments (and full input file contents for tools outside
+    ``documents/{tools,excel_tools}.py``) of an ``OFFICE_READ_TOOLS`` call
+    against the outside-app Client Wall before execution (fail closed).
+    BLOCKING."""
+    from ..core.model_cwd import remap as _remap_cwd
     from ..workmap.clients import wall
 
     if not getattr(turn, "ok", False):
         return "The Client Wall could not be verified, so this document tool call was withheld."
+    check_content = tool_name in _EXTERNAL_OFFICE_CONTENT_TOOLS
     for key, val in (arguments or {}).items():
         if key not in _OFFICE_PATH_KEYS or not isinstance(val, str) or not val.strip():
             continue
         raw = val.strip()
         if raw.lower().startswith("live:"):
-            live_name = raw[5:].strip()
-            if not wall.may_tell(turn, cmap, folder="", title=live_name, snippet=live_name):
-                return "That workbook belongs to a client and cannot be shared with an external API token."
-            continue
-        p = Path(raw)
+            return "Live Excel workbooks on this PC cannot be shared with an external API token."
+        remapped = _remap_cwd(raw, workspace) if workspace else raw
+        p = Path(remapped)
         if not p.is_absolute() and workspace:
-            p = Path(workspace) / raw
-        candidates = [p]
+            p = Path(workspace) / remapped
         try:
             rp = p.resolve()
-            if str(rp) != str(p):
-                candidates.append(rp)
         except OSError:
-            pass
+            return "That path could not be verified against the Client Wall."
+        candidates = [p] if str(rp) == str(p) else [p, rp]
         for cand in candidates:
             is_dir = False
             try:
@@ -2051,6 +2127,10 @@ def _office_args_wall_refusal(
                     turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
                 ):
                     return "That path belongs to a client and cannot be shared with an external API token."
+        if check_content:
+            content_err = _check_office_file_content_wall(turn, cmap, rp)
+            if content_err:
+                return content_err
     return ""
 
 

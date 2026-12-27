@@ -110,6 +110,9 @@ class _Recent:
         self._io_lock = threading.Lock()
         #: resolved home key (or "" for unscoped in-memory) -> OrderedDict[thread_id, [tool_names]]
         self._by_home: dict[str, "OrderedDict[str, list[str]]"] = {}
+        #: raw/pure path string -> resolved canonical key (populated off-loop so
+        #: on-loop calls never invoke sync Path.resolve() syscalls).
+        self._home_key_cache: dict[str, str] = {}
         self._state_dir: Path | None = None
         self._last_home: str = ""
         self._loaded_homes: set[str] = set()
@@ -118,19 +121,66 @@ class _Recent:
         self._pending_futures: list[concurrent.futures.Future[Any]] = []
 
     @staticmethod
-    def _home_key(home: Path | str | None) -> str:
+    def _pure_home_key(raw: str) -> str:
+        """Pure string path normalization (ZERO filesystem syscalls for absolute paths)."""
+        norm = os.path.normpath(raw)
+        if not os.path.isabs(norm):
+            norm = os.path.abspath(norm)
+        return os.path.normcase(norm)
+
+    def _home_key(self, home: Path | str | None, *, on_loop: bool | None = None) -> str:
         if not home:
             return ""
+        raw = str(home)
+        pure = self._pure_home_key(raw)
+        with self._lock:
+            cached = self._home_key_cache.get(raw)
+            if cached is not None:
+                return cached
+            cached_pure = self._home_key_cache.get(pure)
+            if cached_pure is not None:
+                self._home_key_cache[raw] = cached_pure
+                return cached_pure
+        if on_loop is None:
+            on_loop = _on_event_loop()
+        if on_loop:
+            # Never call sync Path.resolve() on a running asyncio event loop.
+            return pure
         try:
-            return str(Path(home).resolve())
+            resolved = os.path.normcase(str(Path(raw).resolve()))
         except OSError:
-            return str(Path(home))
+            resolved = pure
+        with self._lock:
+            self._home_key_cache[raw] = resolved
+            self._home_key_cache[pure] = resolved
+            self._home_key_cache[resolved] = resolved
+            if pure != resolved and pure in self._by_home:
+                # Merge any entries recorded on-loop under pure key before resolve ran.
+                stale_bucket = self._by_home.pop(pure)
+                target = self._by_home.setdefault(resolved, OrderedDict())
+                for tid, used in stale_bucket.items():
+                    target[tid] = used
+                    target.move_to_end(tid)
+                while len(target) > MAX_THREADS:
+                    target.popitem(last=False)
+                if self._last_home == pure:
+                    self._last_home = resolved
+            if pure != resolved:
+                if pure in self._loaded_homes:
+                    self._loaded_homes.discard(pure)
+                    self._loaded_homes.add(resolved)
+                if pure in self._loading_homes:
+                    self._loading_homes.discard(pure)
+                    self._loading_homes.add(resolved)
+        return resolved
 
     @staticmethod
     def _file_for(home: Path | str) -> Path:
         return Path(home) / "mcp" / RECENT_FILENAME
 
-    def _bg_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+    def _bg_executor_locked(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Return (or lazily create) the single-worker background executor.
+        Caller MUST hold ``self._lock``."""
         if self._executor is None:
             self._executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="ij-mcp-reach"
@@ -138,8 +188,8 @@ class _Recent:
         return self._executor
 
     def _submit_bg(self, fn: Any, *args: Any) -> None:
-        fut = self._bg_executor().submit(fn, *args)
         with self._lock:
+            fut = self._bg_executor_locked().submit(fn, *args)
             self._pending_futures = [f for f in self._pending_futures if not f.done()]
             self._pending_futures.append(fut)
 
@@ -151,12 +201,14 @@ class _Recent:
             return hkey in self._loaded_homes
 
     def set_state_dir(self, home: Path | str | None) -> None:
+        on_loop = _on_event_loop()
+        hkey = self._home_key(home, on_loop=on_loop) if home else ""
         with self._lock:
             self._state_dir = Path(home) if home else None
-            if home:
-                self._last_home = self._home_key(home)
+            if hkey:
+                self._last_home = hkey
         if home:
-            if _on_event_loop():
+            if on_loop:
                 self._schedule_load(home)
             else:
                 self.load(home)
@@ -197,17 +249,25 @@ class _Recent:
             self._loading_homes.discard(hkey)
 
     def _load_sync(self, home: Path | str) -> None:
-        hkey = self._home_key(home)
+        pure = self._pure_home_key(str(home))
+        hkey = self._home_key(home, on_loop=False)
         with self._lock:
             self._last_home = hkey
             if hkey in self._loaded_homes:
+                self._loading_homes.discard(hkey)
+                self._loading_homes.discard(pure)
                 return
-        with self._io_lock:
-            entries = self._read_disk_entries(home)
-        self._merge_loaded_entries(hkey, entries)
+        try:
+            with self._io_lock:
+                entries = self._read_disk_entries(home)
+            self._merge_loaded_entries(hkey, entries)
+        finally:
+            with self._lock:
+                self._loading_homes.discard(hkey)
+                self._loading_homes.discard(pure)
 
     def _schedule_load(self, home: Path | str) -> None:
-        hkey = self._home_key(home)
+        hkey = self._home_key(home, on_loop=True)
         with self._lock:
             if hkey in self._loaded_homes or hkey in self._loading_homes:
                 return
@@ -236,7 +296,7 @@ class _Recent:
                         pass
 
     def _persist_bg(self, home: Path | str) -> None:
-        hkey = self._home_key(home)
+        hkey = self._home_key(home, on_loop=False)
         if not self.is_loaded(home):
             self._load_sync(home)
         with self._lock:
@@ -252,7 +312,7 @@ class _Recent:
     def save(self, home: Path | str) -> None:
         if not home:
             return
-        hkey = self._home_key(home)
+        hkey = self._home_key(home, on_loop=False)
         with self._lock:
             bucket = self._by_home.get(hkey)
             items = [(tid, list(names)) for tid, names in bucket.items()] if bucket else []
@@ -272,8 +332,8 @@ class _Recent:
         if not thread or not used:
             return
         target_home = Path(home) if home else self._state_dir
-        hkey = self._home_key(target_home)
         on_loop = _on_event_loop()
+        hkey = self._home_key(target_home, on_loop=on_loop)
         if target_home is not None and not on_loop and not self.is_loaded(target_home):
             self._load_sync(target_home)
         with self._lock:
@@ -295,18 +355,19 @@ class _Recent:
         tid = str(thread or "").strip()
         if not tid:
             return []
+        on_loop = _on_event_loop()
         if home is not None:
             target_home: Path | None = Path(home)
-            hkey = self._home_key(target_home)
+            hkey = self._home_key(target_home, on_loop=on_loop)
         elif self._state_dir is not None:
             target_home = self._state_dir
-            hkey = self._home_key(target_home)
+            hkey = self._home_key(target_home, on_loop=on_loop)
         else:
             target_home = None
             hkey = self._last_home
 
         if target_home is not None and not self.is_loaded(target_home):
-            if _on_event_loop():
+            if on_loop:
                 self._schedule_load(target_home)
             else:
                 self._load_sync(target_home)
@@ -327,6 +388,7 @@ class _Recent:
         self.flush(timeout_s=1.0)
         with self._lock:
             self._by_home.clear()
+            self._home_key_cache.clear()
             self._loaded_homes.clear()
             self._loading_homes.clear()
             self._state_dir = None
