@@ -58,7 +58,7 @@ import iron_jarvis.maintenance as maintenance_mod
 import iron_jarvis.terminals.backend as backend_mod
 from iron_jarvis.core.db import (
     _EVENT_BATCHER_ATTR,
-    _INLINE_EVENTS_INFO_KEY,
+    _INLINE_TX_STATE,
     flush_events,
     init_db,
     make_engine,
@@ -401,13 +401,13 @@ def test_c5_c1_unrelated_rollback_and_savepoint_rollback_preserve_buffered_event
         ev5 = Event(type="tool.executed", payload={"n": 5}, session_id="commit-ok")
         persist_event(engine, ev5)
         with session_scope(engine) as db:
-            conn_info = db.connection().info
+            conn = db.connection()
             db.add(IJSession(id="commit-ok-session", task="ok"))
             db.flush()
             db.exec(select(EventRecord)).all()
-            assert _INLINE_EVENTS_INFO_KEY in conn_info
+            assert conn in _INLINE_TX_STATE
             db.commit()
-            assert _INLINE_EVENTS_INFO_KEY not in conn_info
+            assert conn not in _INLINE_TX_STATE
         assert not batcher.has_pending()
         with session_scope(engine) as db:
             ids_final = [r.id for r in db.exec(select(EventRecord)).all()]
@@ -420,6 +420,7 @@ def test_c5_c1_unrelated_rollback_and_savepoint_rollback_preserve_buffered_event
     # that none of the commit/rollback/savepoint listeners pin Engine against GC.
     del batcher
     del engine
+    del conn
 
     def _make_and_exercise_gc() -> weakref.ref:
         eng = make_engine(tmp_path / "rollback_gc.db")
@@ -445,6 +446,206 @@ def test_c5_c1_unrelated_rollback_and_savepoint_rollback_preserve_buffered_event
     gc.collect()
     gc.collect()
     assert gc_ref() is None, "event batcher transaction listeners pinned SQLAlchemy Engine against GC"
+
+
+def test_c5_c1_invalidated_connection_does_not_crash_and_preserves_inline_events(tmp_path):
+    """Invalidating a Connection mid-transaction after an inline flush must NOT
+    crash `rollback()`/`close()` with `PendingRollbackError`, and must preserve
+    the inline-flushed events on both `connect()+invalidate()+rollback()` AND
+    `begin()+invalidate()` paths."""
+    from sqlalchemy.exc import PendingRollbackError
+
+    engine = make_engine(tmp_path / "invalidated.db")
+    init_db(engine)
+    try:
+        ev0 = Event(type="session.created", payload={"k": 0}, session_id="s0")
+        persist_event(engine, ev0)
+        flush_events(engine)
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR)
+        batcher.flush_interval_s = 10.0
+
+        # (a) engine.connect() -> write -> inline flush -> invalidate() -> rollback()
+        ev1 = Event(type="tool.executed", payload={"k": 1}, session_id="inv-a")
+        persist_event(engine, ev1)
+        with engine.connect() as conn:
+            conn.execute(IJSession.__table__.insert(), [row_values(IJSession, id="s-inv-a")])
+            seen = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+            assert ev1.id in seen
+            conn.invalidate()
+            # Must NOT raise PendingRollbackError (previously caused by touching conn.info)
+            conn.rollback()
+        assert batcher.has_pending() is True
+        # No double-requeue: exactly one pending copy of ev1
+        assert [r["id"] for r in batcher._pending].count(ev1.id) == 1
+        flush_events(engine)
+
+        # (b) engine.begin() -> write -> inline flush -> invalidate() -> PendingRollbackError on exit
+        ev2 = Event(type="tool.executed", payload={"k": 2}, session_id="inv-b")
+        persist_event(engine, ev2)
+        with pytest.raises(PendingRollbackError):
+            with engine.begin() as conn:
+                conn.execute(IJSession.__table__.insert(), [row_values(IJSession, id="s-inv-b")])
+                seen2 = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+                assert ev2.id in seen2
+                conn.invalidate()
+        assert batcher.has_pending() is True
+        assert [r["id"] for r in batcher._pending].count(ev2.id) == 1
+        flush_events(engine)
+
+        with engine.connect() as conn:
+            ids = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+        assert {ev0.id, ev1.id, ev2.id} <= ids
+    finally:
+        shutdown_event_batcher(engine)
+        engine.dispose()
+
+
+def test_c5_c1_nested_core_savepoint_outer_rollback_preserves_both_levels(tmp_path):
+    """Rolling back an outer Core savepoint (`sp1.rollback()`, skipping `sp2`)
+    while the enclosing transaction commits must re-enqueue inline-flushed
+    events from BOTH `sp1` and nested `sp2` (never leaving `sp1` misaligned)."""
+    engine = make_engine(tmp_path / "nested_sp.db")
+    init_db(engine)
+    try:
+        ev0 = Event(type="session.created", payload={"k": 0}, session_id="sp0")
+        persist_event(engine, ev0)
+        flush_events(engine)
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR)
+        batcher.flush_interval_s = 10.0
+
+        ev1 = Event(type="tool.executed", payload={"sp": 1}, session_id="sp1")
+        ev2 = Event(type="tool.executed", payload={"sp": 2}, session_id="sp2")
+        ev_outer = Event(type="tool.executed", payload={"sp": 0}, session_id="sp-outer")
+
+        with engine.begin() as conn:
+            conn.execute(IJSession.__table__.insert(), [row_values(IJSession, id="outer-row")])
+            persist_event(engine, ev_outer)
+            assert ev_outer.id in {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+
+            sp1 = conn.begin_nested()
+            persist_event(engine, ev1)
+            assert ev1.id in {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+
+            _sp2 = conn.begin_nested()
+            persist_event(engine, ev2)
+            assert ev2.id in {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+
+            # Roll back outer sp1 directly (skipping _sp2.rollback()!)
+            sp1.rollback()
+            # Outer transaction commits cleanly
+
+        assert batcher.has_pending() is True
+        pending_ids = {r["id"] for r in batcher._pending}
+        assert {ev1.id, ev2.id} <= pending_ids
+        assert ev_outer.id not in pending_ids
+
+        with engine.connect() as conn:
+            ids = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+            outer_present = conn.execute(text("SELECT id FROM session WHERE id = 'outer-row'")).first()
+        assert outer_present is not None
+        assert {ev0.id, ev_outer.id, ev1.id, ev2.id} <= ids
+    finally:
+        shutdown_event_batcher(engine)
+        engine.dispose()
+
+
+def test_c5_c1_shutdown_race_with_inflight_flush_failure_and_post_shutdown_rollback(tmp_path, monkeypatch):
+    """(a) If `shutdown()` sets `_closed = True` and waits on `_flush_lock`
+    while an in-flight flush hits `OperationalError`, the failed batch MUST be
+    restored to `_pending` so `shutdown()` drains it durably.
+    (b) If an uncommitted inline tx rolls back AFTER `shutdown_event_batcher()`,
+    its events are flushed directly while the engine is still open."""
+    from sqlalchemy.exc import OperationalError
+
+    engine = make_engine(tmp_path / "shutdown_race.db")
+    init_db(engine)
+    try:
+        ev_seed = Event(type="session.created", payload={"k": "seed"}, session_id="sr0")
+        persist_event(engine, ev_seed)
+        flush_events(engine)
+        batcher = getattr(engine, _EVENT_BATCHER_ATTR)
+        batcher.flush_interval_s = 10.0
+
+        # --- (a) In-flight flush fails AFTER shutdown() sets _closed = True ---
+        ev_c = Event(type="tool.executed", payload={"k": "race"}, session_id="sr-c")
+        persist_event(engine, ev_c)
+
+        entered_write = threading.Event()
+        release_fail = threading.Event()
+        real_write = db_mod._write_event_rows
+        failed_once = {"done": False}
+
+        def _fail_first_external(eng, batch, *, conn=None, max_attempts=5):
+            if conn is None and not failed_once["done"]:
+                failed_once["done"] = True
+                entered_write.set()
+                assert release_fail.wait(timeout=3.0)
+                raise OperationalError("INSERT", {}, Exception("database is locked"))
+            return real_write(eng, batch, conn=conn, max_attempts=max_attempts)
+
+        monkeypatch.setattr(db_mod, "_write_event_rows", _fail_first_external)
+
+        bg_thread = threading.Thread(
+            target=lambda: batcher.flush(raise_on_error=False, max_attempts=1),
+            daemon=True,
+        )
+        bg_thread.start()
+        assert entered_write.wait(timeout=2.0), "in-flight flush never entered _write_event_rows"
+
+        # Start shutdown() on another thread while bg_thread holds _flush_lock
+        shut_done = threading.Event()
+        shut_count: list[int] = []
+
+        def _do_shutdown():
+            shut_count.append(batcher.shutdown())
+            shut_done.set()
+
+        shut_thread = threading.Thread(target=_do_shutdown, daemon=True)
+        shut_thread.start()
+        # Wait until shutdown() has set _closed = True and is blocked on _flush_lock
+        assert _wait_until(lambda: batcher._closed is True, timeout_s=2.0)
+        time.sleep(0.03)
+
+        # Now let bg_thread fail with OperationalError -> must re-queue ev_c for shutdown()!
+        release_fail.set()
+        bg_thread.join(timeout=3.0)
+        assert shut_done.wait(timeout=3.0), "shutdown() did not complete"
+        assert shut_count == [1], f"shutdown() should have drained ev_c, got {shut_count}"
+
+        with engine.connect() as conn:
+            ids_a = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+        assert ev_c.id in ids_a
+
+        # --- (b) Inline rollback AFTER shutdown_event_batcher() still persists ev_d ---
+        monkeypatch.undo()
+        engine2 = make_engine(tmp_path / "post_shutdown_rb.db")
+        init_db(engine2)
+        try:
+            ev_s2 = Event(type="session.created", payload={}, session_id="ps0")
+            persist_event(engine2, ev_s2)
+            flush_events(engine2)
+            b2 = getattr(engine2, _EVENT_BATCHER_ATTR)
+            b2.flush_interval_s = 10.0
+
+            ev_d = Event(type="tool.executed", payload={"k": "post-shut"}, session_id="ps-d")
+            persist_event(engine2, ev_d)
+            with engine2.connect() as conn:
+                conn.execute(IJSession.__table__.insert(), [row_values(IJSession, id="ps-tx")])
+                assert ev_d.id in {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+                # Shutdown batcher BEFORE this uncommitted transaction rolls back!
+                shutdown_event_batcher(engine2)
+                t0 = time.monotonic()
+                conn.rollback()
+                assert time.monotonic() - t0 < 1.0, "post-shutdown rollback must not self-deadlock on SQLite lock"
+
+            assert _wait_until(lambda: not b2.has_pending(), timeout_s=2.0)
+            with engine2.connect() as conn:
+                ids_b = {r[0] for r in conn.execute(text("SELECT id FROM eventrecord")).all()}
+            assert ev_d.id in ids_b
+        finally:
+            engine2.dispose()
+    finally:
+        engine.dispose()
 
 
 # =========================================================================== #
@@ -816,9 +1017,14 @@ def test_c5_c2_and_c5_c5_chrome_addon_source_contracts():
     assert "private socketGen = 0;" in socket_src
     assert "isCurrent: () => ws === this.ws" in socket_src
 
-    # C5-C5: paintStatus resets voiceState & recording.saving on disconnect/inactive + onaudioprocess !sent
+    # C5-C5: paintStatus resets voiceState & recording.saving on disconnect/inactive + onaudioprocess !sent + voiceGen/saveGen
     assert "recording?.onConnectionLost(inactive);" in panel_src
-    assert "if (!sent && voiceState === \"listening\")" in panel_src
+    assert 'if (!sent && gen === voiceGen && voiceState === "listening")' in panel_src
+    assert "let voiceGen = 0;" in panel_src
     assert "onConnectionLost(inactive = false): boolean" in rec_src
+    assert "private saveGen = 0;" in rec_src
+    # No spaced em-dash in RecordingPanel.onConnectionLost user-visible strings
+    on_lost = rec_src[rec_src.index("onConnectionLost(") : rec_src.index("private paintRows(")]
+    assert " \u2014 " not in on_lost
 
     assert "C5-C2" in vitest_c5 and "C5-C5" in vitest_c5

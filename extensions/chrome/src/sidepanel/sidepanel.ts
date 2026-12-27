@@ -1536,6 +1536,9 @@ el.deny?.addEventListener("click", () => {
 
 type VoiceState = "idle" | "listening" | "transcribing";
 let voiceState: VoiceState = "idle";
+/** C5-C5: monotonic dictation session token so stale async post() callbacks
+ *  cannot emit duplicate errors or reset a newer dictation session. */
+let voiceGen = 0;
 let voiceAvailable = false;
 let voiceHint = "";
 /** What the box held when dictation began; the transcript is appended to it. */
@@ -1580,6 +1583,7 @@ function setVoiceState(state: VoiceState): void {
 }
 
 function resetVoice(): void {
+  voiceGen += 1;
   teardownAudio();
   resetDictationText();
   setVoiceState("idle");
@@ -1676,29 +1680,31 @@ async function startDictation(): Promise<void> {
   } catch {
     ctx = new Ctor();
   }
+  const gen = ++voiceGen;
   voiceStream = stream;
   voiceCtx = ctx;
   beginDictationText();
   setVoiceState("listening");
   const started = await post(PANEL_ACTION_VOICE, { op: "start" });
+  if (gen !== voiceGen) {
+    // Connection dropped, dictation was reset, or a newer session started while
+    // `start` was in flight: never emit a duplicate error or clobber the live one.
+    return;
+  }
   if (!started) {
     resetVoice();
     say("error", "That did not reach Iron Jarvis — this browser is not connected.");
-    return;
-  }
-  if ((voiceState as VoiceState) !== "listening" || voiceStream !== stream || voiceCtx !== ctx) {
-    // Connection dropped or dictation was reset while `start` was in flight.
     return;
   }
   const source = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
   voiceProc = proc;
   proc.onaudioprocess = (e) => {
-    if (voiceState !== "listening") return;
+    if (gen !== voiceGen || voiceState !== "listening") return;
     const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
     if (pcm.byteLength) {
       void post(PANEL_ACTION_VOICE, { op: "chunk", pcm_b64: base64Of(pcm) }).then((sent) => {
-        if (!sent && voiceState === "listening") {
+        if (!sent && gen === voiceGen && voiceState === "listening") {
           resetVoice();
           say("error", "Dictation stopped because Iron Jarvis is not connected.");
         }
@@ -1711,10 +1717,11 @@ async function startDictation(): Promise<void> {
 
 function stopDictation(): void {
   if (voiceState !== "listening") return;
+  const gen = voiceGen;
   teardownAudio();
   setVoiceState("transcribing");
   void post(PANEL_ACTION_VOICE, { op: "stop" }).then((sent) => {
-    if (!sent && voiceState !== "idle") {
+    if (!sent && gen === voiceGen && voiceState === "transcribing") {
       resetVoice();
       say("error", "That did not reach Iron Jarvis — this browser is not connected.");
     }
@@ -1806,9 +1813,7 @@ function applyTranscript(payload: Record<string, unknown>): void {
     // panel was still listening: the microphone is released and the line
     // says why. A dictation the person stopped already released it.
     const endedHere = voiceState === "listening";
-    teardownAudio();
-    resetDictationText();
-    setVoiceState("idle");
+    resetVoice();
     if (endedHere) say("tool", payload["limit"] === true ? DICTATION_LIMIT_WORDS : DICTATION_ENDED_WORDS);
     el.ask?.focus();
   } else {

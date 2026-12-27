@@ -212,6 +212,9 @@ export class RecordingPanel {
   private rows: ReviewRow[] = [];
   private proof: ProofRow[] = [];
   private saving = false;
+  /** C5-C5: monotonic save token so a stale `deps.save()` resolving false
+   *  cannot clobber a newer retry save or a closed review. */
+  private saveGen = 0;
 
   constructor(private readonly deps: RecordingDeps) {
     $("record")?.addEventListener("click", () => {
@@ -403,6 +406,7 @@ export class RecordingPanel {
   }
 
   closeReview(): void {
+    this.saveGen += 1;
     this.saving = false;
     this.rows = [];
     const review = $("review");
@@ -419,11 +423,12 @@ export class RecordingPanel {
    */
   onConnectionLost(inactive = false): boolean {
     if (!this.saving) return false;
+    this.saveGen += 1;
     this.saving = false;
     this.note(
       inactive
-        ? "Browser access was turned off before the save finished. Your steps are still here — turn it back on and press Save again."
-        : "Connection to Iron Jarvis was lost before the save finished. Your steps are still here — press Save again once reconnected.",
+        ? "Browser access was turned off before the save finished. Your steps are still here. Turn it back on and press Save again."
+        : "Connection to Iron Jarvis was lost before the save finished. Your steps are still here. Press Save again once reconnected.",
       "error",
     );
     return true;
@@ -503,6 +508,7 @@ export class RecordingPanel {
 
   /** The `recorded` event: saved, or why not. */
   onRecorded(payload: Record<string, unknown>): void {
+    this.saveGen += 1;
     this.saving = false;
     const text = typeof payload["text"] === "string" ? (payload["text"] as string) : "";
     if (payload["ok"] === true) {
@@ -525,6 +531,7 @@ export class RecordingPanel {
       return;
     }
     const description = (($("review-description") as HTMLInputElement | null)?.value ?? "").trim();
+    const gen = ++this.saveGen;
     this.saving = true;
     this.note("Saving…");
     const sent = await this.deps.save({
@@ -533,6 +540,9 @@ export class RecordingPanel {
       steps: saveSteps(this.rows),
       proof: proofChecks(this.proof),
     });
+    if (gen !== this.saveGen) {
+      return;
+    }
     if (!sent) {
       this.saving = false;
       this.note("Iron Jarvis is not connected, so nothing was saved. Your steps are still here.", "error");

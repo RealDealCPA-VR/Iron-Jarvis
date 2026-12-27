@@ -368,6 +368,8 @@ interface PanelHarness {
   emit: (event: string, payload?: Record<string, unknown>) => void;
   restatus: () => Promise<void>;
   answer?: (message: Message) => unknown;
+  /** Optional custom async handler for `panel_action` messages (e.g. deferred Promises for race tests). */
+  onPanelAction?: (action: string, params: Record<string, unknown>) => Promise<boolean> | boolean;
 }
 
 const CONNECTED_STATUS: Record<string, unknown> = {
@@ -429,7 +431,16 @@ function mountBuiltPanel(over: Record<string, unknown> = {}): PanelHarness {
       sendMessage: async (message: Message) => {
         harness.sent.push(message);
         if (message["kind"] === "status") return harness.status;
-        if (message["kind"] === "panel_action") return { sent: harness.delivered };
+        if (message["kind"] === "panel_action") {
+          if (harness.onPanelAction) {
+            const ok = await harness.onPanelAction(
+              String(message["action"] ?? ""),
+              (message["params"] ?? {}) as Record<string, unknown>,
+            );
+            return { sent: ok };
+          }
+          return { sent: harness.delivered };
+        }
         const ans = harness.answer?.(message);
         return ans === undefined ? {} : ans;
       },
@@ -703,6 +714,7 @@ describe("Cycle 5 built Chrome sidepanel disconnect/inactive recovery (C5-C5)", 
     await waitFor(() => expect(el("review-note").dataset.tone).toBe("error"));
     expect(el("review-note").textContent).toContain("Connection to Iron Jarvis was lost before the save finished");
     expect(el("review-note").textContent).toContain("Your steps are still here");
+    expect(el("review-note").textContent).not.toContain(" — ");
 
     // 2. Reconnect and press Save again -> MUST NOT wedge; sends a fresh record_save!
     h.status = { ...CONNECTED_STATUS, state: "connected", active: true };
@@ -732,5 +744,157 @@ describe("Cycle 5 built Chrome sidepanel disconnect/inactive recovery (C5-C5)", 
     h.emit("recorded", { ok: true, text: 'Saved the skill "Create invoice" (2 steps).' });
     await waitFor(() => expect(document.body.dataset.reviewing).toBe("off"));
     expect(transcriptText()).toContain("Create invoice");
+  });
+
+  it("C5-C5: stale async start/chunk/stop/save callbacks never clobber a newer live session", async () => {
+    const audio = installAudioRig();
+    try {
+      const h = await readyConnectedPanel();
+      const sendBtn = el("send") as HTMLButtonElement;
+      const ask = el("ask") as HTMLTextAreaElement;
+      ask.value = "";
+      ask.dispatchEvent(new Event("input"));
+
+      // Deferred resolvers for each voice/save op under test
+      let resolveStart1!: (ok: boolean) => void;
+      let resolveChunk1!: (ok: boolean) => void;
+      let resolveStop2!: (ok: boolean) => void;
+      let resolveSave1!: (ok: boolean) => void;
+      let startCalls = 0;
+      let chunkCalls = 0;
+      let stopCalls = 0;
+      let saveCalls = 0;
+
+      h.onPanelAction = (action, params) => {
+        if (action === "voice") {
+          const op = String(params["op"] ?? "");
+          if (op === "start") {
+            startCalls += 1;
+            if (startCalls === 1) return new Promise<boolean>((r) => { resolveStart1 = r; });
+            return true;
+          }
+          if (op === "chunk") {
+            chunkCalls += 1;
+            if (chunkCalls === 1) return new Promise<boolean>((r) => { resolveChunk1 = r; });
+            return true;
+          }
+          if (op === "stop") {
+            stopCalls += 1;
+            if (stopCalls === 1) return new Promise<boolean>((r) => { resolveStop2 = r; });
+            return true;
+          }
+        }
+        if (action === "record_save") {
+          saveCalls += 1;
+          if (saveCalls === 1) return new Promise<boolean>((r) => { resolveSave1 = r; });
+          return true;
+        }
+        return true;
+      };
+
+      // 1. Stale `start` #1 resolves false AFTER disconnect -> reconnect -> dictation #2 is listening
+      sendBtn.click();
+      await waitFor(() => expect(startCalls).toBe(1));
+      expect(document.body.dataset.voice).toBe("listening");
+
+      h.status = { ...CONNECTED_STATUS, state: "offline" };
+      await h.restatus();
+      await waitFor(() => expect(document.body.dataset.voice).toBe("idle"));
+
+      h.status = { ...CONNECTED_STATUS, state: "connected", active: true };
+      await h.restatus();
+      sendBtn.click();
+      await waitFor(() => expect(startCalls).toBe(2));
+      await waitFor(() => expect(audio.lastProc?.onaudioprocess).toBeTypeOf("function"));
+      expect(document.body.dataset.voice).toBe("listening");
+      const errorsBeforeStaleStart = errorTurns().length;
+      const tracksBeforeStaleStart = audio.stoppedTracks;
+
+      // Late start #1 resolves false -> MUST NOT emit duplicate error or kill dictation #2!
+      resolveStart1(false);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.body.dataset.voice).toBe("listening");
+      expect(audio.stoppedTracks).toBe(tracksBeforeStaleStart);
+      expect(errorTurns()).toHaveLength(errorsBeforeStaleStart);
+
+      // 2. Stale `chunk` #1 AND stale `stop` #1 resolve false AFTER dictation #3 is listening
+      audio.fireAudioChunk(); // chunkCalls === 1 (pending!)
+      await waitFor(() => expect(chunkCalls).toBe(1));
+
+      // Click stop -> enters transcribing with stopCalls === 1 (pending!)
+      sendBtn.click();
+      await waitFor(() => expect(stopCalls).toBe(1));
+      expect(document.body.dataset.voice).toBe("transcribing");
+
+      // Disconnect -> reconnect -> start dictation #3
+      h.status = { ...CONNECTED_STATUS, state: "offline" };
+      await h.restatus();
+      await waitFor(() => expect(document.body.dataset.voice).toBe("idle"));
+      h.status = { ...CONNECTED_STATUS, state: "connected", active: true };
+      await h.restatus();
+      sendBtn.click();
+      await waitFor(() => expect(startCalls).toBe(3));
+      expect(document.body.dataset.voice).toBe("listening");
+
+      const errorsBeforeStaleStop = errorTurns().length;
+      const tracksBeforeStaleStop = audio.stoppedTracks;
+      resolveChunk1(false);
+      resolveStop2(false);
+      await new Promise((r) => setTimeout(r, 20));
+      // Dictation #3 MUST still be live and listening with zero spurious errors!
+      expect(document.body.dataset.voice).toBe("listening");
+      expect(audio.stoppedTracks).toBe(tracksBeforeStaleStop);
+      expect(errorTurns()).toHaveLength(errorsBeforeStaleStop);
+
+      // 3. Stale `RecordingPanel.save()` #1 resolves false AFTER disconnect -> reconnect -> retry Save #2
+      const steps = [
+        { kind: "navigate", url: "https://books.example.com/invoices" },
+        {
+          kind: "click",
+          target: { role: "button", name: "New invoice", tag: "button", text: "", input_type: "", css: "", unique_name: true },
+        },
+      ];
+      h.answer = (msg) => {
+        if (msg["kind"] === "record_start") return { started: true, count: 0 };
+        if (msg["kind"] === "record_stop") return { found: true, steps, dropped: 0 };
+        return {};
+      };
+      (el("record") as HTMLButtonElement).click();
+      await waitFor(() => expect(document.body.dataset.recording).toBe("on"));
+      (el("record-stop") as HTMLButtonElement).click();
+      await waitFor(() => expect(document.body.dataset.reviewing).toBe("on"));
+      (el("review-name") as HTMLInputElement).value = "Retryable invoice";
+
+      // Click Save #1 -> pending
+      (el("review-save") as HTMLButtonElement).click();
+      await waitFor(() => expect(saveCalls).toBe(1));
+      expect(el("review-note").textContent).toBe("Saving…");
+
+      // Disconnect clears saving, reconnect, click Save #2 -> resolves true ("Saving…")
+      h.status = { ...CONNECTED_STATUS, state: "offline" };
+      await h.restatus();
+      await waitFor(() => expect(el("review-note").dataset.tone).toBe("error"));
+
+      h.status = { ...CONNECTED_STATUS, state: "connected", active: true };
+      await h.restatus();
+      (el("review-save") as HTMLButtonElement).click();
+      await waitFor(() => expect(saveCalls).toBe(2));
+      expect(el("review-note").textContent).toBe("Saving…");
+
+      // Stale Save #1 finally resolves false -> MUST NOT clobber Save #2's "Saving…" state!
+      resolveSave1(false);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(el("review-note").textContent).toBe("Saving…");
+      // Save #2 is still in flight (`saving === true`), so another click does NOT fire save #3
+      (el("review-save") as HTMLButtonElement).click();
+      await new Promise((r) => setTimeout(r, 15));
+      expect(saveCalls).toBe(2);
+
+      // Final `recorded` event completes Save #2 cleanly
+      h.emit("recorded", { ok: true, text: 'Saved the skill "Retryable invoice".' });
+      await waitFor(() => expect(document.body.dataset.reviewing).toBe("off"));
+    } finally {
+      audio.restore();
+    }
   });
 });

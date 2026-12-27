@@ -318,8 +318,9 @@ class PosixPtyBackend:
     def _close_fd(self) -> None:
         """Idempotently close the master PTY file descriptor once (C5-C3)."""
         with self._fd_lock:
-            fd, self._fd = self._fd, None
             self._closed = True
+            fd = self._fd
+            self._fd = None
         if fd is not None:
             try:
                 os.close(fd)
