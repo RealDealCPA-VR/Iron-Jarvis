@@ -138,7 +138,7 @@ def read_saved_screen(home: Path | str, kit_id: str, screen_name: str | None = N
     if kit is None:
         raise FileNotFoundError(f"No installed kit named '{kit_id}'.")
     if not kit.get("enabled", True):
-        raise PermissionError(f"Plug-in '{kit_id}' is disabled.")
+        raise PermissionError(f"Kit '{kit_id}' is disabled.")
     kit_units = kit.get("units") or (kit.get("manifest") or {}).get("units") or []
     units = [u for u in kit_units if u.get("kind") == "screen"]
     if not units:

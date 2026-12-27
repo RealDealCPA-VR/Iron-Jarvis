@@ -206,7 +206,7 @@ def register(app: FastAPI, d) -> None:
         try:
             html, csp = await asyncio.to_thread(read_saved_screen, d.platform.config.home, kit_id, name)
         except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=plain_failure("That plug-in is disabled.", exc))
+            raise HTTPException(status_code=403, detail=plain_failure("That item is disabled.", exc))
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=plain_failure("That screen was not found.", exc))
         except ValueError as exc:
