@@ -92,6 +92,7 @@ class NetworkGuard:
         self.attempts: list[str] = []
         #: False (H-8): a connection to this machine is refused as well.
         self.loopback = loopback
+        self._active = True
         self._lock = threading.Lock()
         self.real: dict[str, Callable[..., Any]] = {
             "getaddrinfo": socket.getaddrinfo,
@@ -101,6 +102,10 @@ class NetworkGuard:
             "connect_ex": socket.socket.connect_ex,
         }
         self.real.update(real or {})
+
+    def disarm(self) -> None:
+        """Stop refusing or recording calls (defense-in-depth on fixture teardown)."""
+        self._active = False
 
     # -- the record ------------------------------------------------------------
     def _refuse(self, what: str) -> NetworkRefused:
@@ -122,6 +127,8 @@ class NetworkGuard:
 
     # -- the doors -------------------------------------------------------------
     def _check_address(self, family: Any, address: Any, how: str, *, self_pipe: bool = False) -> None:
+        if not self._active:
+            return
         if family == getattr(socket, "AF_UNIX", object()):
             return
         if isinstance(address, tuple) and address:
@@ -136,30 +143,32 @@ class NetworkGuard:
         real = self.real
 
         def getaddrinfo(host, port, *args, **kwargs):
-            if host is not None and not is_local_host(host) and not _is_numeric(host):
+            if guard._active and host is not None and not is_local_host(host) and not _is_numeric(host):
                 raise guard._refuse(f"a DNS lookup of {_strip(host)} (port {port})")
             return real["getaddrinfo"](host, port, *args, **kwargs)
 
         def gethostbyname(host):
-            if not is_local_host(host) and not _is_numeric(host):
+            if guard._active and not is_local_host(host) and not _is_numeric(host):
                 raise guard._refuse(f"a DNS lookup of {_strip(host)}")
             return real["gethostbyname"](host)
 
         def gethostbyname_ex(host):
-            if not is_local_host(host) and not _is_numeric(host):
+            if guard._active and not is_local_host(host) and not _is_numeric(host):
                 raise guard._refuse(f"a DNS lookup of {_strip(host)}")
             return real["gethostbyname_ex"](host)
 
         pair = getattr(getattr(socket, "_fallback_socketpair", None), "__code__", None)
 
         def connect(sock, address):
-            guard._check_address(sock.family, address, "a connection to",
-                                 self_pipe=pair is not None and sys._getframe(1).f_code is pair)
+            if guard._active:
+                guard._check_address(sock.family, address, "a connection to",
+                                     self_pipe=pair is not None and sys._getframe(1).f_code is pair)
             return real["connect"](sock, address)
 
         def connect_ex(sock, address):
-            guard._check_address(sock.family, address, "a connection to",
-                                 self_pipe=pair is not None and sys._getframe(1).f_code is pair)
+            if guard._active:
+                guard._check_address(sock.family, address, "a connection to",
+                                     self_pipe=pair is not None and sys._getframe(1).f_code is pair)
             return real["connect_ex"](sock, address)
 
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
@@ -177,7 +186,8 @@ class NetworkGuard:
 
             def make(orig):
                 async def sock_connect(loop, sock, address):
-                    guard._check_address(sock.family, address, "a connection to")
+                    if guard._active:
+                        guard._check_address(sock.family, address, "a connection to")
                     return await orig(loop, sock, address)
 
                 return sock_connect

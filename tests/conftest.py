@@ -1263,7 +1263,7 @@ _ACTIVE_NETWORK_GUARD: list = []
 
 
 @pytest.fixture
-def no_network():
+def no_network(monkeypatch):
     """Refuse every connection that is not to this machine, and every DNS
     lookup of a name that is not local, for the test — and FAIL it at
     teardown naming each host it tried to reach, even when the code under
@@ -1272,26 +1272,29 @@ def no_network():
     Opt-in per module (``pytestmark = pytest.mark.usefixtures("no_network")``)
     because a session-wide default could only be proven safe by a full-suite
     run; set ``IJ_TEST_NO_NETWORK=1`` to put it on EVERY test of a run (that
-    run is the proof the default can flip)."""
+    run is the proof the default can flip).
+
+    Shares pytest's ``monkeypatch`` fixture so a test that also calls
+    ``monkeypatch.setattr(socket, ...)`` unwinds in strict LIFO order and never
+    leaves a dead guard wrapper behind."""
     from tests._fakes.no_network import NetworkGuard
 
     if _ACTIVE_NETWORK_GUARD:  # already on (the session switch): one guard
         yield _ACTIVE_NETWORK_GUARD[-1]
         return
-    mp = pytest.MonkeyPatch()
-    guard = NetworkGuard().install(mp)
+    guard = NetworkGuard().install(monkeypatch)
     _ACTIVE_NETWORK_GUARD.append(guard)
     try:
         yield guard
     finally:
+        guard.disarm()
         _ACTIVE_NETWORK_GUARD.remove(guard)
-        mp.undo()
     if guard.attempts:
         pytest.fail(guard.report(), pytrace=False)
 
 
 @pytest.fixture
-def no_server():
+def no_server(monkeypatch):
     """H-8: ``no_network`` and MORE: a connection to THIS machine is refused
     too (``NetworkGuard(loopback=False)``; only an event loop's own socket
     pair still connects), so a test whose stand-ins are all in process proves
@@ -1300,12 +1303,11 @@ def no_server():
     Opt-in per module (``pytestmark = pytest.mark.usefixtures("no_server")``)."""
     from tests._fakes.no_network import NetworkGuard
 
-    mp = pytest.MonkeyPatch()
-    guard = NetworkGuard(loopback=False).install(mp)
+    guard = NetworkGuard(loopback=False).install(monkeypatch)
     try:
         yield guard
     finally:
-        mp.undo()
+        guard.disarm()
     if guard.attempts:
         pytest.fail(guard.report(), pytrace=False)
 

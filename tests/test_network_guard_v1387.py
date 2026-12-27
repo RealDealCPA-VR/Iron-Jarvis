@@ -282,16 +282,20 @@ def test_the_fixture_fails_a_test_that_reached_out():
     if os.environ.get("IJ_TEST_NO_NETWORK") == "1":
         pytest.skip("the session guard is on: it would hold this test's own lookup")
     true_gai = socket.getaddrinfo
-    gen = conftest.no_network.__wrapped__()
-    guard = next(gen)
+    mp = pytest.MonkeyPatch()
+    gen = conftest.no_network.__wrapped__(mp)
     try:
-        socket.getaddrinfo("api.githubcopilot.com", 443)
-    except OSError:
-        pass  # the code under test swallowed it
-    with pytest.raises(pytest.fail.Exception) as failed:
-        next(gen)
-    assert "api.githubcopilot.com" in str(failed.value), failed.value
-    assert guard.attempts
+        guard = next(gen)
+        try:
+            socket.getaddrinfo("api.githubcopilot.com", 443)
+        except OSError:
+            pass  # the code under test swallowed it
+        with pytest.raises(pytest.fail.Exception) as failed:
+            next(gen)
+        assert "api.githubcopilot.com" in str(failed.value), failed.value
+        assert guard.attempts
+    finally:
+        mp.undo()
     # The guard is gone after it: the next test starts clean.
     assert socket.getaddrinfo is true_gai
 
@@ -358,3 +362,99 @@ def test_the_bench_files_reach_no_server():
     for name in ("bench_team_v1396.py", "bench_tonight_v1396.py"):
         src = (root / "_fakes" / name).read_text(encoding="utf-8")
         assert "HTTPServer" not in src and "serve_forever" not in src, name
+
+
+@pytest.fixture(scope="class")
+def _true_socket_hooks():
+    """Capture true socket callables outside function-scoped fixtures so
+    teardown verifies BOTH `no_network`/`no_server` AND `monkeypatch` unwound
+    cleanly without leaving a dead NetworkGuard wrapper behind."""
+    orig = {
+        "getaddrinfo": socket.getaddrinfo,
+        "gethostbyname": socket.gethostbyname,
+        "gethostbyname_ex": socket.gethostbyname_ex,
+        "connect": socket.socket.connect,
+        "connect_ex": socket.socket.connect_ex,
+    }
+    yield orig
+    assert socket.getaddrinfo is orig["getaddrinfo"], (
+        f"socket.getaddrinfo leaked after teardown: {socket.getaddrinfo!r}"
+    )
+    assert socket.gethostbyname is orig["gethostbyname"]
+    assert socket.gethostbyname_ex is orig["gethostbyname_ex"]
+    assert socket.socket.connect is orig["connect"]
+    assert socket.socket.connect_ex is orig["connect_ex"]
+
+
+class TestNoNetworkMonkeypatchTeardown:
+    """Cycle 4 v1.810.1: `usefixtures('no_network')` + `monkeypatch.setattr(socket, ...)`
+    must unwind LIFO and restore the true socket functions cleanly."""
+
+    @pytest.mark.usefixtures("no_network")
+    def test_monkeypatch_socket_under_no_network_restores_cleanly(
+        self, _true_socket_hooks, monkeypatch
+    ):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **k: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+            ],
+        )
+        assert socket.getaddrinfo("api.example.com", 443)[0][4][0] == "93.184.216.34"
+
+
+class TestNoServerMonkeypatchTeardown:
+    """Cycle 4 v1.810.1: `usefixtures('no_server')` + `monkeypatch.setattr(socket, ...)`
+    must unwind LIFO and restore the true socket functions cleanly."""
+
+    @pytest.mark.usefixtures("no_server")
+    def test_monkeypatch_socket_under_no_server_restores_cleanly(
+        self, _true_socket_hooks, monkeypatch
+    ):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **k: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+            ],
+        )
+        assert socket.getaddrinfo("api.example.com", 443)[0][4][0] == "93.184.216.34"
+
+
+def test_network_guard_disarm_stops_blocking_and_recording():
+    """Defense-in-depth: once disarmed, a NetworkGuard wrapper delegates straight
+    to its underlying `real` callable without refusing or recording attempts."""
+    seen: list[tuple[str, str]] = []
+    mp = pytest.MonkeyPatch()
+    try:
+        guard = NetworkGuard(
+            real={
+                "getaddrinfo": lambda host, port, *a, **k: (
+                    seen.append(("getaddrinfo", host))
+                    or [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+                ),
+                "gethostbyname": lambda host: (seen.append(("gethostbyname", host)) or "93.184.216.34"),
+                "gethostbyname_ex": lambda host: (
+                    seen.append(("gethostbyname_ex", host)) or (host, [], ["93.184.216.34"])
+                ),
+            }
+        ).install(mp)
+
+        with pytest.raises(NetworkRefused):
+            socket.getaddrinfo("api.example.com", 443)
+        assert len(guard.attempts) == 1
+
+        guard.disarm()
+        got = socket.getaddrinfo("api.example.com", 443)
+        assert got[0][4][0] == "93.184.216.34"
+        assert socket.gethostbyname("api.example.com") == "93.184.216.34"
+        assert socket.gethostbyname_ex("api.example.com") == ("api.example.com", [], ["93.184.216.34"])
+        assert seen == [
+            ("getaddrinfo", "api.example.com"),
+            ("gethostbyname", "api.example.com"),
+            ("gethostbyname_ex", "api.example.com"),
+        ]
+        assert len(guard.attempts) == 1
+    finally:
+        mp.undo()
