@@ -612,6 +612,11 @@ def test_local_servers_seen_detects_vllm_omlx_and_registers_extra_fleet_node(tmp
             "/settings", json={"values": {"custom_base_url": "http://localhost:1234/v1"}}
         ).status_code == 200
         monkeypatch.setattr(fprobes, "detect_kind", lambda url, **_kw: ("vllm", ""))
+        monkeypatch.setattr(
+            fprobes,
+            "probe_node",
+            lambda node, **_kw: (fprobes.NodeSnapshot(node=node, status="online"), []),
+        )
 
         r_add = client.post("/connections/local-servers/vllm/connect")
         assert r_add.status_code == 200, r_add.text
@@ -627,6 +632,7 @@ def test_local_servers_seen_detects_vllm_omlx_and_registers_extra_fleet_node(tmp
         assert r_again.status_code == 200
         assert r_again.json()["fleet_node_id"] == body["fleet_node_id"]
     finally:
+        fprobes._close_probe_http_client()
         LSS.forget()
 
 

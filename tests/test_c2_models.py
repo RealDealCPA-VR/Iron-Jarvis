@@ -1205,6 +1205,7 @@ def test_c2_46_local_server_connect_fleet_path_probes_records_and_rearms(tmp_pat
         assert len(fake_loop.scheduled) == 1
         assert len(rearmed) == 2
     finally:
+        fprobes._close_probe_http_client()
         LSS.forget()
 
 
