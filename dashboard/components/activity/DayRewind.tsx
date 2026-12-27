@@ -38,6 +38,7 @@ import { Button, Empty, ErrorNote, LoaderInline, SkeletonRows, SuccessNote, Warn
 import { IconButton } from "@/components/IconButton";
 import { Modal } from "@/components/Modal";
 import { BeforeAfter } from "@/components/activity/BeforeAfter";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import {
   byHour,
@@ -269,6 +270,7 @@ export function DayRewind({
 }) {
   const inOrder = order === ORDER_TIME;
   const today = todayLocal();
+  const epoch = useDaemonEpoch();
   const [day, setDay] = useState<DayChanges | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(() => new Set());
@@ -279,19 +281,32 @@ export function DayRewind({
   const [result, setResult] = useState<UndoManyResult | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const seq = useRef(0);
+  const mountedRef = useRef(true);
+  const errorRef = useRef<string | null>(error);
+  errorRef.current = error;
+  const dayRef = useRef<DayChanges | null>(day);
+  dayRef.current = day;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seq.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
       const next = await readDay(date, order);
-      if (mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current) return;
       setDay(next);
       setError(null);
       // A ticked change that cannot be undone any more is no longer ticked.
       const can = new Set(next.groups.flatMap((g) => g.changes.filter((c) => c.state === "can").map((c) => c.id)));
       setTicked((prev) => new Set([...prev].filter((id) => can.has(id))));
     } catch (e: unknown) {
-      if (mine !== seq.current) return;
+      if (!mountedRef.current || mine !== seq.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [date, order]);
@@ -301,6 +316,7 @@ export function DayRewind({
 
   useEffect(() => {
     setDay(null);
+    setError(null);
     setTicked(new Set());
     setOpened(new Set());
     setResult(null);
@@ -309,6 +325,29 @@ export function DayRewind({
     // it moves the list (a view's own older events never do).
     lastSeen.current = null;
     void load();
+  }, [load]);
+
+  // C7-D9: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (errorRef.current || !dayRef.current) {
+      setError(null);
+      void load();
+    }
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (errorRef.current || !dayRef.current) {
+        setError(null);
+        void load();
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [load]);
 
   // G7: while TODAY is on screen, a new change or an Undo made elsewhere
@@ -493,7 +532,23 @@ export function DayRewind({
         )
       )}
       {failed && <ErrorNote>Nothing was undone: {failed}</ErrorNote>}
-      {error && <ErrorNote>This day could not be read: {error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>This day could not be read: {error}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                void load();
+              }}
+              className="rounded-md border border-current/25 px-2.5 py-0.5 text-[12px] font-medium hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+            >
+              Try again
+            </button>
+          </div>
+        </ErrorNote>
+      )}
       {!day && !error && <SkeletonRows rows={4} />}
 
       {/* 40-c: as it happened — what cannot be undone sits in its place. */}

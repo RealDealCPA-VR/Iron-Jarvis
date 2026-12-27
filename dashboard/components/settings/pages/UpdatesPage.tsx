@@ -235,7 +235,7 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
           )}
           {s === "available" && (
             <span className="text-amber-200">
-              Update <b>v{state?.version}</b> found — downloading…
+              Update <b>v{state?.version}</b> found. Downloading…
             </span>
           )}
           {s === "downloading" && (
@@ -253,7 +253,7 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
           )}
           {s === "downloaded" && (
             <span className="inline-flex items-center gap-2 text-emerald-300">
-              <CheckCircle2 size={13} /> v{state?.version} is ready — restart to install.
+              <CheckCircle2 size={13} /> v{state?.version} is ready. Restart to install.
             </span>
           )}
           {s === "error" && <span className="text-rose-300">Update error: {state?.error}</span>}
@@ -264,7 +264,20 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => bridge.check().then(setState).catch(() => {})}
+            onClick={() =>
+              bridge
+                .check()
+                .then(setState)
+                .catch((err: unknown) => {
+                  const msg =
+                    err instanceof Error ? err.message : String(err || "Couldn't check for updates.");
+                  setState((prev) => ({
+                    status: "error",
+                    current: prev?.current ?? state?.current ?? "",
+                    error: msg || "Couldn't check for updates.",
+                  }));
+                })
+            }
             disabled={busy}
             className="btn-ghost text-sm disabled:opacity-50"
           >
@@ -278,7 +291,7 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
         </div>
 
         <p className="text-[11px] leading-relaxed text-zinc-600">
-          Updates download in the background and only install when you choose — a running
+          Updates download in the background and only install when you choose. A running
           session is never interrupted by surprise.
         </p>
 
@@ -355,8 +368,8 @@ export default function UpdatesPage() {
           title="Updates"
           subtitle={
             bridge
-              ? "Keep the Iron Jarvis desktop app up to date — check, download, and install the latest release."
-              : "Check for and apply updates to the Iron Jarvis code this copy runs from. Applying downloads the new code, updates its packages and rebuilds the dashboard — then you restart to load it."
+              ? "Keep the Iron Jarvis desktop app up to date: check, download, and install the latest release."
+              : "Check for and apply updates to the Iron Jarvis code this copy runs from. Applying downloads the new code, updates its packages, and rebuilds the dashboard, then you restart to load it."
           }
         />
       </Reveal>
@@ -464,7 +477,7 @@ export default function UpdatesPage() {
                     )}
                     {checkFailed && (
                       <p className="text-[13px] leading-relaxed text-amber-200/90">
-                        Couldn&apos;t check for updates — the reason is below.
+                        Couldn&apos;t check for updates. The reason is below.
                       </p>
                     )}
                     {data.reason && (
@@ -492,7 +505,7 @@ export default function UpdatesPage() {
             <Card title="Apply update" icon={<Rocket size={15} />}>
               {!sourceCheckout && data ? (
                 <p className="text-sm text-zinc-500">
-                  Nothing to apply — this instance isn&apos;t a git checkout.
+                  Nothing to apply: this instance isn&apos;t a git checkout.
                 </p>
               ) : (
                 <div className="space-y-4">

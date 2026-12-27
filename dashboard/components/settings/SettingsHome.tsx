@@ -31,6 +31,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, ty
 import { ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Palette, RotateCcw, Search } from "lucide-react";
 import { get, post, put } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { getDeviceId } from "@/lib/device";
 import { mergeFresh, useRecordChanged } from "@/lib/recordChanged";
 import { PageHeader } from "@/components/PageHeader";
@@ -459,9 +460,23 @@ const same = (a: unknown, b: unknown, key = "") =>
 
 export function SettingsHome() {
   const { online, checking, health, refresh } = useDaemon();
+  const epoch = useDaemonEpoch();
   const [groups, setGroups] = useState<Group[] | null>(null);
   const [defs, setDefs] = useState<SchemaSetting[]>([]);
   const [loadError, setLoadError] = useState("");
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const groupsRef = useRef<Group[] | null>(null);
+  groupsRef.current = groups;
+  const loadErrorRef = useRef("");
+  loadErrorRef.current = loadError;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
   const [original, setOriginal] = useState<Record<string, unknown>>({});
   const [form, setForm] = useState<Record<string, unknown>>({});
   // Next leaps 38-a: a setting changed from Chat beside (or any chat) shows
@@ -536,6 +551,7 @@ export function SettingsHome() {
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     deviceId.current = getDeviceId();
     setLoadError("");
     try {
@@ -545,15 +561,39 @@ export function SettingsHome() {
           `/settings/values?device_id=${encodeURIComponent(deviceId.current)}`,
         ),
       ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const list = (schema.settings ?? []).filter((d) => !d.pattern);
       setGroups(schema.groups ?? []);
       setDefs(list);
       setOriginal(values.values ?? {});
       setForm(values.values ?? {});
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLoadError((e as { message?: string })?.message || "Couldn't read the settings.");
     }
   }, []);
+
+  // C7-D1: auto-recover when the daemon comes back or the bearer token changes
+  // if Settings failed to load (or never loaded its groups).
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (groupsRef.current === null || loadErrorRef.current) {
+      void load();
+    }
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (groupsRef.current === null || loadErrorRef.current) {
+        void load();
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [load]);
 
   useEffect(() => {
     void load();
@@ -793,7 +833,18 @@ export function SettingsHome() {
       )}
       {loadError && (
         <Reveal>
-          <ErrorNote>{loadError}</ErrorNote>
+          <ErrorNote>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="rounded-md border border-current/25 px-2.5 py-0.5 text-[12px] font-medium hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+            </div>
+          </ErrorNote>
         </Reveal>
       )}
       <Reveal>

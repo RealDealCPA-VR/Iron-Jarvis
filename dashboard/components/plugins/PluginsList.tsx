@@ -67,6 +67,7 @@ import { PluginAddBox } from "@/components/plugins/PluginAddBox";
 import { PluginsExtras } from "@/components/plugins/PluginsExtras";
 import { PluginScreenFrame, type PluginScreenInfo } from "@/components/plugins/PluginScreenFrame";
 import { ApiError, get, patch, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { notifyCustomToolsReloaded } from "@/lib/v1806Client";
 import { packSwitchLabel, packSwitchTitle, switchedNote, type SwitchAnswer } from "@/lib/extensionWords";
@@ -195,6 +196,7 @@ export interface PluginsRead {
 const rowKey = (r: PluginRow) => `${r.kind}:${r.id}`;
 
 export function PluginsList() {
+  const epoch = useDaemonEpoch();
   const [data, setData] = useState<PluginsRead | null>(null);
   const [error, setError] = useState<FailureLike | null>(null);
   /** Selected project id for per-project switches ("" = Everywhere). */
@@ -202,6 +204,14 @@ export function PluginsList() {
   /** The rows whose press is still on its way: a press on another row never
    *  frees one of these. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  /** C7-D13: per-kit action lock so double-clicks cannot fire duplicate mutations. */
+  const [kitBusy, setKitBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const kitBusyRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const dataRef = useRef<PluginsRead | null>(data);
+  dataRef.current = data;
+  const errorRef = useRef<FailureLike | null>(error);
+  errorRef.current = error;
   const [note, setNote] = useState<{ text: string; warn: boolean } | null>(null);
   const [undoBanner, setUndoBanner] = useState<{ undoId: string; name: string } | null>(null);
   const [openScreen, setOpenScreen] = useState<PluginScreenInfo | null>(null);
@@ -229,6 +239,14 @@ export function PluginsList() {
   /** Monotonic load sequence so slow responses from an older project scope never overwrite a newer one. */
   const loadSeqRef = useRef(0);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
+
   // A press's line out of the window comes into view as far as needed; one
   // already visible moves nothing (and a row never moves: it is under them).
   useEffect(() => {
@@ -245,12 +263,12 @@ export function PluginsList() {
       : PLUGINS_PATH;
     try {
       const got = await get<PluginsRead>(url);
-      if (seq !== loadSeqRef.current) return false;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return false;
       setData(got);
       setError(null);
       return true;
     } catch (err) {
-      if (seq !== loadSeqRef.current) return false;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return false;
       setError(failureOf(err));
       return false;
     }
@@ -259,6 +277,39 @@ export function PluginsList() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // C7-D13: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (errorRef.current || !dataRef.current) {
+      void load();
+    }
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (errorRef.current || !dataRef.current) {
+        void load();
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [load]);
+
+  async function runKitAction(kitId: string, action: () => Promise<void>) {
+    if (kitBusyRef.current.has(kitId)) return;
+    kitBusyRef.current.add(kitId);
+    setKitBusy(new Set(kitBusyRef.current));
+    try {
+      await action();
+    } finally {
+      kitBusyRef.current.delete(kitId);
+      if (mountedRef.current) setKitBusy(new Set(kitBusyRef.current));
+    }
+  }
 
   /** The kind's OWN door (or per-project scope when a project is selected). */
   async function flip(row: PluginRow, next: boolean) {
@@ -304,17 +355,19 @@ export function PluginsList() {
   }
 
   async function removeInstalledKit(kit: InstalledKitRow) {
-    setNote(null);
-    try {
-      const res = await post<{ undo_id?: string }>(`/plugins/${encodeURIComponent(kit.id)}/remove`, {});
-      if (res?.undo_id) {
-        setUndoBanner({ undoId: res.undo_id, name: kit.name });
+    await runKitAction(kit.id, async () => {
+      setNote(null);
+      try {
+        const res = await post<{ undo_id?: string }>(`/plugins/${encodeURIComponent(kit.id)}/remove`, {});
+        if (res?.undo_id) {
+          setUndoBanner({ undoId: res.undo_id, name: kit.name });
+        }
+        notifyCustomToolsReloaded();
+        await load();
+      } catch (err) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
       }
-      notifyCustomToolsReloaded();
-      await load();
-    } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not remove plug-in.", warn: true });
-    }
+    });
   }
 
   async function undoRemovedKit() {
@@ -331,14 +384,16 @@ export function PluginsList() {
   }
 
   async function rollbackInstalledKit(kit: InstalledKitRow) {
-    try {
-      const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/rollback`, {});
-      notifyCustomToolsReloaded();
-      await load();
-      setNote({ text: `Put "${kit.name}" back to version ${res?.version || "before"}.`, warn: false });
-    } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not restore previous version.", warn: true });
-    }
+    await runKitAction(kit.id, async () => {
+      try {
+        const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/rollback`, {});
+        notifyCustomToolsReloaded();
+        await load();
+        setNote({ text: `Put "${kit.name}" back to version ${res?.version || "before"}.`, warn: false });
+      } catch (err) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not restore previous version.", warn: true });
+      }
+    });
   }
 
   async function dismissNotice(n: PluginNoticeRow) {
@@ -466,70 +521,76 @@ export function PluginsList() {
   }
 
   async function checkKitUpdates(kit: InstalledKitRow) {
-    setNote(null);
-    try {
-      const res = await post<{
-        has_update?: boolean;
-        available_version?: string;
-        changed_count?: number;
-        notice?: string;
-      }>(`/plugins/${encodeURIComponent(kit.id)}/check-update`, {});
-      if (res?.has_update) {
-        setUpdateChecks((prev) => ({
-          ...prev,
-          [kit.id]: {
-            kitId: kit.id,
-            has_update: true,
-            available_version: res.available_version || kit.version,
-            changed_count: Number(res.changed_count || 0),
-            notice: res.notice || `Update available (${res.available_version || "newer"}).`,
-          },
-        }));
-      } else {
+    await runKitAction(kit.id, async () => {
+      setNote(null);
+      try {
+        const res = await post<{
+          has_update?: boolean;
+          available_version?: string;
+          changed_count?: number;
+          notice?: string;
+        }>(`/plugins/${encodeURIComponent(kit.id)}/check-update`, {});
+        if (res?.has_update) {
+          setUpdateChecks((prev) => ({
+            ...prev,
+            [kit.id]: {
+              kitId: kit.id,
+              has_update: true,
+              available_version: res.available_version || kit.version,
+              changed_count: Number(res.changed_count || 0),
+              notice: res.notice || `Update available (${res.available_version || "newer"}).`,
+            },
+          }));
+        } else {
+          setUpdateChecks((prev) => {
+            const next = { ...prev };
+            delete next[kit.id];
+            return next;
+          });
+          setNote({ text: `"${kit.name}" is already up to date.`, warn: false });
+        }
+      } catch (err) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not check for updates.", warn: true });
+      }
+    });
+  }
+
+  async function applyKitUpdate(kit: InstalledKitRow) {
+    await runKitAction(kit.id, async () => {
+      setNote(null);
+      try {
+        const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
+          approved: true,
+        });
+        notifyCustomToolsReloaded();
         setUpdateChecks((prev) => {
           const next = { ...prev };
           delete next[kit.id];
           return next;
         });
-        setNote({ text: `"${kit.name}" is already up to date.`, warn: false });
+        if (await load()) {
+          setNote({ text: `Updated "${kit.name}" to version ${res?.version || "latest"}.`, warn: false });
+        }
+      } catch (err) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not apply update.", warn: true });
       }
-    } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not check for updates.", warn: true });
-    }
-  }
-
-  async function applyKitUpdate(kit: InstalledKitRow) {
-    setNote(null);
-    try {
-      const res = await post<{ version?: string }>(`/plugins/${encodeURIComponent(kit.id)}/update`, {
-        approved: true,
-      });
-      notifyCustomToolsReloaded();
-      setUpdateChecks((prev) => {
-        const next = { ...prev };
-        delete next[kit.id];
-        return next;
-      });
-      if (await load()) {
-        setNote({ text: `Updated "${kit.name}" to version ${res?.version || "latest"}.`, warn: false });
-      }
-    } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not apply update.", warn: true });
-    }
+    });
   }
 
   async function muteKitUpdates(kit: InstalledKitRow) {
-    try {
-      await post(`/plugins/${encodeURIComponent(kit.id)}/mute-updates`, { muted: true });
-      setUpdateChecks((prev) => {
-        const next = { ...prev };
-        delete next[kit.id];
-        return next;
-      });
-      setNote({ text: `Muted update notices for "${kit.name}".`, warn: false });
-    } catch (err) {
-      setNote({ text: err instanceof ApiError ? err.message : "Could not save update preference.", warn: true });
-    }
+    await runKitAction(kit.id, async () => {
+      try {
+        await post(`/plugins/${encodeURIComponent(kit.id)}/mute-updates`, { muted: true });
+        setUpdateChecks((prev) => {
+          const next = { ...prev };
+          delete next[kit.id];
+          return next;
+        });
+        setNote({ text: `Muted update notices for "${kit.name}".`, warn: false });
+      } catch (err) {
+        setNote({ text: err instanceof ApiError ? err.message : "Could not save update preference.", warn: true });
+      }
+    });
   }
 
   async function retryExtension(row: PluginRow) {
@@ -1055,8 +1116,9 @@ export function PluginsList() {
                         <button
                           type="button"
                           onClick={() => void checkKitUpdates(kit)}
+                          disabled={kitBusy.has(kit.id)}
                           data-testid={`plugin-check-update-${kit.id}`}
-                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs disabled:opacity-50"
                         >
                           <RefreshCw size={12} aria-hidden />
                           {CHECK_UPDATES_BUTTON}
@@ -1066,8 +1128,9 @@ export function PluginsList() {
                         <button
                           type="button"
                           onClick={() => void rollbackInstalledKit(kit)}
+                          disabled={kitBusy.has(kit.id)}
                           data-testid={`plugin-rollback-${kit.id}`}
-                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs"
+                          className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs disabled:opacity-50"
                         >
                           <RotateCcw size={12} aria-hidden />
                           {ROLLBACK_BUTTON}
@@ -1076,8 +1139,9 @@ export function PluginsList() {
                       <button
                         type="button"
                         onClick={() => void removeInstalledKit(kit)}
+                        disabled={kitBusy.has(kit.id)}
                         data-testid={`plugin-remove-${kit.id}`}
-                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400"
+                        className="btn-ghost btn-sm inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-rose-400 disabled:opacity-50"
                       >
                         <Trash2 size={12} aria-hidden />
                         {REMOVE_BUTTON}
@@ -1094,15 +1158,17 @@ export function PluginsList() {
                         <button
                           type="button"
                           onClick={() => void muteKitUpdates(kit)}
-                          className="text-zinc-400 hover:text-zinc-200 hover:underline"
+                          disabled={kitBusy.has(kit.id)}
+                          className="text-zinc-400 hover:text-zinc-200 hover:underline disabled:opacity-50"
                         >
                           Stop notices
                         </button>
                         <button
                           type="button"
                           onClick={() => void applyKitUpdate(kit)}
+                          disabled={kitBusy.has(kit.id)}
                           data-testid={`plugin-apply-update-${kit.id}`}
-                          className="btn-accent btn-sm text-xs"
+                          className="btn-accent btn-sm text-xs disabled:opacity-50"
                         >
                           Apply update
                         </button>

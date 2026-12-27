@@ -14,6 +14,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { get, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import type { AuditEntry, AuditTimeline, UndoResult } from "@/lib/types";
 import {
@@ -197,16 +198,32 @@ export function TimeTravelFeed({
   const [toolInput, setToolInput] = useState("");
 
   const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const epoch = useDaemonEpoch();
   const [cursor, setCursor] = useState<string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   // Guard against out-of-order responses when filters change mid-flight.
   const reqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const errorRef = useRef<ApiError | null>(error);
+  errorRef.current = error;
   // Coalesces a burst of live events into a single trailing head refetch.
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqRef.current += 1;
+    };
+  }, []);
+
+  const retry = useCallback(() => setReloadNonce((n) => n + 1), []);
 
   const buildQuery = useCallback(
     (before?: string | null) => {
@@ -221,7 +238,7 @@ export function TimeTravelFeed({
     [sessionId, kind, tool],
   );
 
-  // First page (also re-run on any filter change).
+  // First page (also re-run on any filter change or explicit Retry/recovery).
   useEffect(() => {
     const seq = ++reqRef.current;
     // A filter change supersedes any pending debounced head-refresh — that timer
@@ -233,41 +250,64 @@ export function TimeTravelFeed({
     }
     let cancelled = false;
     setLoading(true);
+    setLoadingMore(false);
+    setLoadMoreError(null);
     setError(null);
     get<AuditTimeline>(buildQuery())
       .then((res) => {
-        if (cancelled || seq !== reqRef.current) return;
+        if (cancelled || !mountedRef.current || seq !== reqRef.current) return;
         setEntries(res.entries || []);
         setCursor(res.next_cursor ?? null);
         setTotal(typeof res.total === "number" ? res.total : null);
       })
       .catch((e: unknown) => {
-        if (cancelled || seq !== reqRef.current) return;
+        if (cancelled || !mountedRef.current || seq !== reqRef.current) return;
         setError(e instanceof ApiError ? e : new ApiError(String(e), 0));
       })
       .finally(() => {
-        if (!cancelled && seq === reqRef.current) setLoading(false);
+        if (!cancelled && mountedRef.current && seq === reqRef.current) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [buildQuery]);
+  }, [buildQuery, reloadNonce]);
+
+  // C7-D9: auto-recover on daemon reconnect or token change when stranded in error/offline.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (errorRef.current) retry();
+  }, [epoch, retry]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (errorRef.current) retry();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [retry]);
 
   // Load an older page (keyset). Never clears what's already shown.
   async function loadOlder() {
     if (!cursor || loadingMore) return;
+    const seq = reqRef.current;
     setLoadingMore(true);
+    setLoadMoreError(null);
     try {
       const res = await get<AuditTimeline>(buildQuery(cursor));
+      if (!mountedRef.current || seq !== reqRef.current) return;
       setEntries((prev) => {
         const seen = new Set(prev.map((e) => e.id));
         return [...prev, ...(res.entries || []).filter((e) => !seen.has(e.id))];
       });
       setCursor(res.next_cursor ?? null);
-    } catch {
-      /* keep what we have; a transient failure just leaves the button */
+    } catch (e) {
+      if (!mountedRef.current || seq !== reqRef.current) return;
+      setLoadMoreError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setLoadingMore(false);
+      if (mountedRef.current && seq === reqRef.current) setLoadingMore(false);
     }
   }
 
@@ -483,15 +523,37 @@ export function TimeTravelFeed({
       </div>
 
       {offline ? (
-        <Empty icon={<RotateCw size={22} />}>{couldntLoad("The timeline", null)}</Empty>
+        <Empty icon={<RotateCw size={22} />}>
+          <div className="space-y-2">
+            <p>{couldntLoad("The timeline", null)}</p>
+            <button
+              type="button"
+              onClick={retry}
+              className="rounded-md border border-white/15 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-white/[0.06]"
+            >
+              Try again
+            </button>
+          </div>
+        </Empty>
       ) : error ? (
-        <ErrorNote><span title={`HTTP ${error.status}: ${error.message}`}>{couldntLoad("The timeline", error)}</span></ErrorNote>
+        <ErrorNote>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span title={`HTTP ${error.status}: ${error.message}`}>{couldntLoad("The timeline", error)}</span>
+            <button
+              type="button"
+              onClick={retry}
+              className="rounded-md border border-current/25 px-2.5 py-0.5 text-[12px] font-medium hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+            >
+              Try again
+            </button>
+          </div>
+        </ErrorNote>
       ) : loading && entries.length === 0 ? (
         <SkeletonRows rows={6} />
       ) : entries.length === 0 ? (
         <Empty icon={<CircleDot size={22} />}>
           Nothing on the timeline yet. Every action, token, and decision shows up here as
-          Iron Jarvis works — so you can replay it, and undo what allows it.
+          Iron Jarvis works, so you can replay it and undo what allows it.
         </Empty>
       ) : (
         <ol className="relative space-y-1.5 pl-1">
@@ -513,6 +575,9 @@ export function TimeTravelFeed({
         </ol>
       )}
 
+      {loadMoreError && (
+        <ErrorNote>Couldn&apos;t load older entries: {loadMoreError}</ErrorNote>
+      )}
       {cursor && !loading && (
         <div className="flex justify-center pt-1">
           <button
@@ -698,7 +763,7 @@ const TimelineRow = memo(function TimelineRow({
               type="button"
               onClick={() => onUndo(e.id)}
               disabled={undoing}
-              title="Reverse this action — restores the prior state"
+              title="Reverse this action and restore the prior state"
               className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                 armed
                   ? "border-amber-500/50 bg-amber-500/15 text-amber-200"
@@ -741,7 +806,7 @@ const TimelineRow = memo(function TimelineRow({
           {listPrice > 0 && (
             <span
               data-testid="list-price-chip"
-              title="List-price value — included in your subscription, not billed"
+              title="List-price value (included in your subscription, not billed)"
               className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] font-medium text-zinc-500"
             >
               ~{dollars(listPrice)} list

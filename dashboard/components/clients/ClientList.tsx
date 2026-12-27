@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import {
   ADD_ABOUT,
@@ -48,8 +49,13 @@ import { ClientReview } from "./ClientReview";
 const FOLDERS_SHOWN = 3;
 
 export function ClientList() {
+  const epoch = useDaemonEpoch();
   const [data, setData] = useState<ClientsList | null>(null);
   const [failed, setFailed] = useState<FailureLike | null>(null);
+  const dataRef = useRef<ClientsList | null>(data);
+  dataRef.current = data;
+  const failedRef = useRef<FailureLike | null>(failed);
+  failedRef.current = failed;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
   const [name, setName] = useState("");
@@ -84,6 +90,23 @@ export function ClientList() {
     return () => {
       alive.current = false;
     };
+  }, [read]);
+
+  // C7-D13: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current || !dataRef.current) read();
+  }, [epoch, read]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (failedRef.current || !dataRef.current) read();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [read]);
 
   async function press(run: () => Promise<string>, action: string) {

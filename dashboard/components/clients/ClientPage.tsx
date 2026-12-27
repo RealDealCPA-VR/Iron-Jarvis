@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { del, get, patch, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { FilePickerModal } from "@/components/FilePickerModal";
 import { timeAgo } from "@/lib/format";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
@@ -138,8 +139,11 @@ function Section({
 }
 
 export function ClientPage({ id }: { id: string }) {
+  const epoch = useDaemonEpoch();
   const valid = isClientId(id);
   const [page, setPage] = useState<PageState>(valid ? { state: "loading" } : { state: "missing" });
+  const pageRef = useRef<PageState>(page);
+  pageRef.current = page;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
   const alive = useRef(true);
@@ -179,6 +183,23 @@ export function ClientPage({ id }: { id: string }) {
     return () => {
       alive.current = false;
     };
+  }, [read]);
+
+  // C7-D13: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (pageRef.current.state === "failed") read();
+  }, [epoch, read]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (pageRef.current.state === "failed") read();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [read]);
 
   /** One press: runs, says what it did (or the route's refusal), reads again. */

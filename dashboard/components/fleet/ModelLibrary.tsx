@@ -52,6 +52,7 @@ import { DownloadProgress } from "@/components/fleet/DownloadProgress";
 import { ModelTryCard, type TryCardStart } from "@/components/fleet/ModelTryCard";
 import { SpeechModelCard } from "@/components/fleet/SpeechModelCard";
 import { readRecentChats, startTry, type ChatChoice } from "@/lib/modelTry";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import {
   CHANGE_EVENT_TYPES,
@@ -456,6 +457,7 @@ function InstalledRow({
 }
 
 export function ModelLibrary() {
+  const epoch = useDaemonEpoch();
   const [node, setNode] = useState("");
   const [view, setView] = useState<LibraryView | null>(null);
   const [loadErr, setLoadErr] = useState("");
@@ -466,12 +468,32 @@ export function ModelLibrary() {
   // What the last Remove said, kept on the Installed card (its row is gone).
   const [removed, setRemoved] = useState("");
   const asked = useRef(0);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const nodeRef = useRef(node);
+  nodeRef.current = node;
+  const viewRef = useRef<LibraryView | null>(view);
+  viewRef.current = view;
+  const loadErrRef = useRef(loadErr);
+  loadErrRef.current = loadErr;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async (which: string) => {
+    const seq = ++loadSeqRef.current;
     setLoadErr("");
     try {
-      setView(await readLibrary(which));
+      const next = await readLibrary(which);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setView(next);
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setLoadErr(errorWords(e));
     }
   }, []);
@@ -479,6 +501,27 @@ export function ModelLibrary() {
   useEffect(() => {
     void load(node);
   }, [load, node]);
+
+  // C7-D6: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!viewRef.current || loadErrRef.current) {
+      void load(nodeRef.current);
+    }
+  }, [epoch, load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (!viewRef.current || loadErrRef.current) {
+        void load(nodeRef.current);
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [load]);
 
   useEffect(() => {
     let live = true;
@@ -555,7 +598,18 @@ export function ModelLibrary() {
   if (loadErr && !view) {
     return (
       <Card title="Models" icon={<HardDrive size={15} />}>
-        <ErrorNote>{loadErr}</ErrorNote>
+        <ErrorNote>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{loadErr}</span>
+            <button
+              type="button"
+              onClick={() => void load(node)}
+              className="rounded-md border border-current/25 px-2.5 py-0.5 text-[12px] font-medium hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+            >
+              Try again
+            </button>
+          </div>
+        </ErrorNote>
       </Card>
     );
   }
@@ -596,6 +650,20 @@ export function ModelLibrary() {
         }
       >
         <div className="space-y-3">
+          {loadErr && (
+            <ErrorNote>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{loadErr}</span>
+                <button
+                  type="button"
+                  onClick={() => void load(node)}
+                  className="rounded-md border border-current/25 px-2.5 py-0.5 text-[12px] font-medium hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                >
+                  Try again
+                </button>
+              </div>
+            </ErrorNote>
+          )}
           {view.error && <ErrorNote>{view.error}</ErrorNote>}
           <p data-testid="library-summary" className="break-words text-xs leading-relaxed text-zinc-400">
             {view.summary}
@@ -660,7 +728,7 @@ export function ModelLibrary() {
               <ul data-testid="installed-list" className="divide-y divide-white/[0.05]">
                 {view.installed.map((m) => (
                   <InstalledRow
-                    key={m.id}
+                    key={`${server.id}:${m.id}`}
                     m={m}
                     server={server}
                     onChanged={() => void load(node)}

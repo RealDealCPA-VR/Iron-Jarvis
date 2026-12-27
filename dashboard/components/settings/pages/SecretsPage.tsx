@@ -96,7 +96,7 @@ export default function SecretsPage() {
       <Reveal>
         <PageHeader
           title="Secrets"
-          subtitle="Encrypted credential store. Values are write-only — they are never returned by the API or shown here."
+          subtitle="Encrypted credential store. Values are write-only: they are never returned by the API or shown here."
         />
       </Reveal>
       {offline && (
@@ -245,7 +245,7 @@ export default function SecretsPage() {
                               <ConfirmButton
                                 onConfirm={() => remove(s.name)}
                                 label="Delete"
-                                title={`Delete secret "${words ? words.label : s.name}" — this cannot be undone`}
+                                title={`Delete secret "${words ? words.label : s.name}". This cannot be undone.`}
                               />
                             </td>
                           </tr>

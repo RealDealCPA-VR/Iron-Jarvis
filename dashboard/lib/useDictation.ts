@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post, wsUrl, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useSpeechRecognition } from "@/lib/useSpeechRecognition";
 
 /** Resample Float32 mic audio → 16 kHz mono PCM16 (little-endian) for Vosk. A
@@ -139,6 +140,7 @@ export interface DictationChat {
 
 export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation {
   const web = useSpeechRecognition(lang);
+  const epoch = useDaemonEpoch();
   // Read at send time, so a switch flipped mid-dictation counts.
   const chatRef = useRef<DictationChat | undefined>(chat);
   chatRef.current = chat;
@@ -146,6 +148,10 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const [engine, setEngine] = useState<DictationEngine | null>(null);
   const [serverReady, setServerReady] = useState<boolean | null>(null);
   const [reason, setReason] = useState<string | null>(null);
+  const engineRef = useRef<DictationEngine | null>(null);
+  engineRef.current = engine;
+  const reasonRef = useRef<string | null>(null);
+  reasonRef.current = reason;
 
   // --- server-engine state ------------------------------------------------
   const [listening, setListening] = useState(false);
@@ -154,6 +160,9 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   const [interim, setInterim] = useState(""); // live partial words (stream mode)
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const probeSeqRef = useRef(0);
+  const sessionGenRef = useRef(0);
   const wantRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -162,48 +171,103 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   // Streaming (Vosk) mode: the WS + the audio graph nodes to tear down.
   const modeRef = useRef<"clip" | "stream">("clip");
   const wsRef = useRef<WebSocket | null>(null);
+  const streamConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamConnectCancelRef = useRef<(() => void) | null>(null);
   const procRef = useRef<ScriptProcessorNode | null>(null);
   const srcRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const langRef = useRef(lang);
   langRef.current = lang;
 
+  const probeServer = useCallback(async (): Promise<boolean> => {
+    const seq = ++probeSeqRef.current;
+    try {
+      const s = await get<VoiceStatus>("/voice/status");
+      if (!mountedRef.current || seq !== probeSeqRef.current) return false;
+      setServerReady(s.available);
+      modeRef.current = s.mode === "stream" ? "stream" : "clip";
+      setReason(s.available ? null : s.hint || "No speech-to-text backend connected.");
+      return s.available;
+    } catch {
+      if (!mountedRef.current || seq !== probeSeqRef.current) return false;
+      setServerReady(false);
+      setReason("Voice needs Iron Jarvis running, and it isn't responding.");
+      return false;
+    }
+  }, []);
+
   // Decide the engine once on mount; probe the daemon only when we need it.
   useEffect(() => {
+    mountedRef.current = true;
     if (!isElectron() && hasWebSpeech()) {
+      engineRef.current = "webspeech";
       setEngine("webspeech");
-      return;
+      return () => {
+        mountedRef.current = false;
+        probeSeqRef.current += 1;
+      };
     }
+    engineRef.current = "server";
     setEngine("server");
-    let cancelled = false;
-    get<VoiceStatus>("/voice/status")
-      .then((s) => {
-        if (cancelled) return;
-        setServerReady(s.available);
-        modeRef.current = s.mode === "stream" ? "stream" : "clip";
-        if (!s.available) setReason(s.hint || "No speech-to-text backend connected.");
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setServerReady(false);
-        setReason("Voice needs Iron Jarvis running, and it isn't responding.");
-      });
+    void probeServer();
     return () => {
-      cancelled = true;
+      mountedRef.current = false;
+      probeSeqRef.current += 1;
     };
-  }, []);
+  }, [probeServer]);
+
+  // C7-D2: re-probe /voice/status on daemon reconnect/startup/token update so
+  // pre-warmed Electron windows never latch serverReady=false permanently.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (engineRef.current === "server") {
+      void probeServer();
+    }
+  }, [epoch, probeServer]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRecover = () => {
+      if (engineRef.current === "server") {
+        void probeServer();
+      }
+    };
+    window.addEventListener("ij-service-ready", onRecover);
+    window.addEventListener("ij-token-changed", onRecover);
+    return () => {
+      window.removeEventListener("ij-service-ready", onRecover);
+      window.removeEventListener("ij-token-changed", onRecover);
+    };
+  }, [probeServer]);
 
   const teardown = useCallback(() => {
     wantRef.current = false;
+    sessionGenRef.current += 1;
+    if (streamConnectTimerRef.current) {
+      clearTimeout(streamConnectTimerRef.current);
+      streamConnectTimerRef.current = null;
+    }
+    const cancelConnect = streamConnectCancelRef.current;
+    streamConnectCancelRef.current = null;
+    cancelConnect?.();
     if (vadTimerRef.current) {
       clearInterval(vadTimerRef.current);
       vadTimerRef.current = null;
     }
     const rec = recorderRef.current;
     recorderRef.current = null;
-    try {
-      if (rec && rec.state !== "inactive") rec.stop();
-    } catch {
-      /* ignore */
+    if (rec) {
+      try {
+        rec.onstop = null;
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (rec.state !== "inactive") rec.stop();
+      } catch {
+        /* ignore */
+      }
     }
     // Streaming (Vosk) mode teardown: signal EOF, close the socket + audio graph.
     const ws = wsRef.current;
@@ -234,18 +298,29 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
     streamRef.current = null;
     audioCtxRef.current?.close().catch(() => undefined);
     audioCtxRef.current = null;
-    setInterim("");
-    setListening(false);
+    if (mountedRef.current) {
+      setInterim("");
+      setListening(false);
+      setProcessing(false);
+    }
   }, []);
 
-  useEffect(() => teardown, [teardown]); // unmount cleanup
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      teardown();
+    };
+  }, [teardown]); // unmount cleanup
 
   /** Transcribe one finished clip through the daemon, appending the text. */
-  const transcribeClip = useCallback(async (blob: Blob, mime: string) => {
+  const transcribeClip = useCallback(async (blob: Blob, mime: string, gen: number) => {
     if (blob.size < VAD.minClipBytes) return;
+    if (!mountedRef.current || gen !== sessionGenRef.current) return;
     setProcessing(true);
     try {
       const audio_b64 = await blobToB64(blob);
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       const res = await post<{ text: string }>("/voice/transcribe", {
         audio_b64,
         mime,
@@ -255,6 +330,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
         local_only: chatRef.current?.localOnly === true,
         thread_id: chatRef.current?.threadId || "",
       });
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       const text = (res.text || "").trim();
       if (text) {
         setTranscript((prev) =>
@@ -262,12 +338,15 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
         );
       }
     } catch (e) {
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       const msg = e instanceof ApiError ? e.message : "transcription failed";
       setError(msg);
       wantRef.current = false; // a broken backend won't heal mid-session
       teardown();
     } finally {
-      setProcessing(false);
+      if (mountedRef.current && gen === sessionGenRef.current) {
+        setProcessing(false);
+      }
     }
   }, [teardown]);
 
@@ -276,10 +355,10 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
    * the RMS voice-activity detector sees `silenceMs` of quiet after speech
    * (or at `maxUtteranceMs`). Re-arms itself while the user still wants to listen.
    */
-  const recordUtterance = useCallback(() => {
+  const recordUtterance = useCallback((gen: number) => {
     const stream = streamRef.current;
     const ctx = audioCtxRef.current;
-    if (!stream || !ctx || !wantRef.current) return;
+    if (!stream || !ctx || !wantRef.current || gen !== sessionGenRef.current) return;
 
     const mime = pickMime();
     let recorder: MediaRecorder;
@@ -296,9 +375,10 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       if (ev.data && ev.data.size) chunks.push(ev.data);
     };
     recorder.onstop = () => {
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
-      void transcribeClip(blob, recorder.mimeType || mime || "audio/webm");
-      if (wantRef.current) recordUtterance(); // next utterance
+      void transcribeClip(blob, recorder.mimeType || mime || "audio/webm", gen);
+      if (wantRef.current && gen === sessionGenRef.current) recordUtterance(gen); // next utterance
     };
 
     const source = ctx.createMediaStreamSource(stream);
@@ -313,7 +393,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
 
     if (vadTimerRef.current) clearInterval(vadTimerRef.current);
     vadTimerRef.current = setInterval(() => {
-      if (!wantRef.current || recorder.state === "inactive") return;
+      if (!wantRef.current || gen !== sessionGenRef.current || recorder.state === "inactive") return;
       analyser.getByteTimeDomainData(buf);
       let sum = 0;
       for (let i = 0; i < buf.length; i++) {
@@ -356,7 +436,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
           /* ignore */
         }
         recorder.onstop = () => {
-          if (wantRef.current) recordUtterance();
+          if (wantRef.current && gen === sessionGenRef.current) recordUtterance(gen);
         };
         try {
           recorder.stop();
@@ -382,13 +462,14 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
    */
   const startStream = useCallback(async () => {
     if (wantRef.current) return;
+    const gen = ++sessionGenRef.current;
     setError(null);
     wantRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       });
-      if (!wantRef.current) {
+      if (!mountedRef.current || !wantRef.current || gen !== sessionGenRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -412,6 +493,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
       ws.onmessage = (ev) => {
+        if (!mountedRef.current || gen !== sessionGenRef.current) return;
         let msg: { partial?: string; text?: string; error?: string };
         try {
           msg = JSON.parse(String(ev.data));
@@ -434,11 +516,15 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
           setInterim("");
         }
       };
-      ws.onerror = () => setError("Voice stream error — is Iron Jarvis running?");
+      ws.onerror = () => {
+        if (!mountedRef.current || gen !== sessionGenRef.current) return;
+        setError("Voice stream error. Is Iron Jarvis running?");
+      };
       // v1.226.0: a SERVER-side close (bad frame, daemon restart) used to leave
       // the mic on and the button "listening" forever — nothing tore down.
       // Our own teardown nulls wsRef before closing, so that path is skipped.
       ws.onclose = () => {
+        if (!mountedRef.current || gen !== sessionGenRef.current) return;
         if (wsRef.current !== ws) return;
         if (wantRef.current) {
           setError("Voice stream closed");
@@ -448,18 +534,32 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
 
       // Wait for the socket to open (with a timeout) before wiring audio.
       await new Promise<void>((resolve, reject) => {
-        const to = setTimeout(() => reject(new Error("voice stream timeout")), 5000);
-        ws.addEventListener("open", () => {
-          clearTimeout(to);
-          resolve();
-        }, { once: true });
-        ws.addEventListener("error", () => {
-          clearTimeout(to);
-          reject(new Error("voice stream failed"));
-        }, { once: true });
+        let settled = false;
+        const finish = (cb: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (streamConnectTimerRef.current) {
+            clearTimeout(streamConnectTimerRef.current);
+            streamConnectTimerRef.current = null;
+          }
+          streamConnectCancelRef.current = null;
+          cb();
+        };
+        streamConnectCancelRef.current = () => finish(resolve);
+        streamConnectTimerRef.current = setTimeout(
+          () => finish(() => reject(new Error("voice stream timeout"))),
+          5000,
+        );
+        ws.addEventListener("open", () => finish(resolve), { once: true });
+        ws.addEventListener("error", () => finish(() => reject(new Error("voice stream failed"))), { once: true });
+        ws.addEventListener("close", () => finish(() => reject(new Error("voice stream closed"))), { once: true });
       });
-      if (!wantRef.current) {
-        ws.close();
+      if (!mountedRef.current || !wantRef.current || gen !== sessionGenRef.current) {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
         return;
       }
 
@@ -468,7 +568,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       procRef.current = proc;
       proc.onaudioprocess = (e) => {
-        if (!wantRef.current || ws.readyState !== WebSocket.OPEN) return;
+        if (!wantRef.current || gen !== sessionGenRef.current || ws.readyState !== WebSocket.OPEN) return;
         const pcm = floatTo16kPCM(e.inputBuffer.getChannelData(0), ctx.sampleRate);
         if (pcm.byteLength) {
           try {
@@ -484,6 +584,7 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       proc.connect(ctx.destination);
       setListening(true);
     } catch (e) {
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       wantRef.current = false;
       const name = (e as { name?: string })?.name;
       setError(
@@ -499,11 +600,12 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
 
   const startServer = useCallback(async () => {
     if (wantRef.current) return;
+    const gen = ++sessionGenRef.current;
     setError(null);
     wantRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!wantRef.current) {
+      if (!mountedRef.current || !wantRef.current || gen !== sessionGenRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -515,8 +617,9 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
       if (!Ctor) throw new Error("no AudioContext");
       audioCtxRef.current = new Ctor();
       setListening(true);
-      recordUtterance();
+      recordUtterance(gen);
     } catch (e) {
+      if (!mountedRef.current || gen !== sessionGenRef.current) return;
       wantRef.current = false;
       const name = (e as { name?: string })?.name;
       setError(
@@ -533,11 +636,26 @@ export function useDictation(lang = "en-US", chat?: DictationChat): UseDictation
   // --- unified surface ------------------------------------------------------
 
   const start = useCallback(() => {
-    if (engine === "webspeech") web.start();
-    else if (engine === "server" && serverReady)
+    if (engine === "webspeech") {
+      web.start();
+      return;
+    }
+    if (engine === "server" && serverReady) {
       void (modeRef.current === "stream" ? startStream() : startServer());
-    else if (engine === "server") setError(reason || "Voice backend not connected.");
-  }, [engine, serverReady, reason, startServer, startStream, web]);
+      return;
+    }
+    if (engine === "server") {
+      const gen = ++sessionGenRef.current;
+      void probeServer().then((ready) => {
+        if (!mountedRef.current || gen !== sessionGenRef.current) return;
+        if (ready) {
+          void (modeRef.current === "stream" ? startStream() : startServer());
+        } else {
+          setError(reasonRef.current || "Voice backend not connected.");
+        }
+      });
+    }
+  }, [engine, probeServer, serverReady, startServer, startStream, web]);
 
   const stop = useCallback(() => {
     if (engine === "webspeech") web.stop();

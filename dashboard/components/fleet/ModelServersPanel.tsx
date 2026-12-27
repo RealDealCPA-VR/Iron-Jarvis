@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Boxes, ChevronRight, Pencil, Plug, Plus } from "lucide-react";
 import { del, get, patch, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import {
   EndpointModelPicker,
   EndpointProtocolChoice,
@@ -202,15 +205,27 @@ export function ModelServerAddForm({
       const nodeId = created.node?.id ?? "";
       if (key.trim() && nodeId) {
         const secretName = `endpoint_${nodeId}_key`;
-        await post("/secrets", {
-          name: secretName,
-          value: key.trim(),
-          kind: "api_key",
-          description: `API key for model server ${epName.trim() || address}`,
-        });
-        await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, {
-          api_key_name: secretName,
-        });
+        let secretSaved = false;
+        try {
+          await post("/secrets", {
+            name: secretName,
+            value: key.trim(),
+            kind: "api_key",
+            description: `API key for model server ${epName.trim() || address}`,
+          });
+          secretSaved = true;
+          await patch(`/fleet/nodes/${encodeURIComponent(nodeId)}`, {
+            api_key_name: secretName,
+          });
+        } catch (keyErr) {
+          // C7-D7: roll back the newly created node (and secret if written) so
+          // a failed key save/patch never leaves an orphaned keyless server.
+          await del(`/fleet/nodes/${encodeURIComponent(nodeId)}`).catch(() => {});
+          if (secretSaved) {
+            await del(`/secrets/${encodeURIComponent(secretName)}`).catch(() => {});
+          }
+          throw keyErr;
+        }
         // Re-detect after the key is attached so a keyed server is classified accurately.
         await post(`/fleet/nodes/${encodeURIComponent(nodeId)}/detect`, {}).catch(() => {});
       }
@@ -951,11 +966,26 @@ function ConnectionsServersPanel({
     writeModelServersOpen(next);
   }
 
-  async function reloadEndpoints() {
+  const epoch = useDaemonEpoch();
+  const [listError, setListError] = useState<FailureLike | null>(null);
+  const mountedRef = useRef(true);
+  const listSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      listSeqRef.current += 1;
+    };
+  }, []);
+
+  const reloadEndpoints = useCallback(async () => {
+    const seq = ++listSeqRef.current;
     try {
       const f = await get<{ nodes?: EndpointFleetRow[] }>("/fleet");
+      if (!mountedRef.current || seq !== listSeqRef.current) return;
       const capsById = new Map<string, EndpointFleetRow>();
       for (const row of f.nodes ?? []) if (row.node?.id) capsById.set(row.node.id, row);
+      setListError(null);
       setEndpoints(
         (f.nodes ?? [])
           .map((row) => row.node)
@@ -980,14 +1010,32 @@ function ConnectionsServersPanel({
             };
           }),
       );
-    } catch {
-      /* best-effort list */
+    } catch (e) {
+      if (!mountedRef.current || seq !== listSeqRef.current) return;
+      setListError(failureOf(e));
     }
-  }
+  }, []);
 
   useEffect(() => {
     void reloadEndpoints();
-  }, [refreshKey]);
+  }, [refreshKey, reloadEndpoints]);
+
+  // C7-D7: auto-recover the saved model server list on daemon reconnect / token refresh.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    void reloadEndpoints();
+  }, [epoch, reloadEndpoints]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      void reloadEndpoints();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, [reloadEndpoints]);
 
   const defaultEp =
     endpoints.find((ep) => defaultProvider === (ep.seeded ? ep.id : `fleet-${ep.id}`)) ?? null;
@@ -1051,7 +1099,7 @@ function ConnectionsServersPanel({
   }
 
   async function removeLegacy(ep: EndpointRow) {
-    setEpBusy("legacy");
+    setEpBusy(ep.id);
     setEpError(null);
     setEpNote(null);
     try {
@@ -1077,6 +1125,14 @@ function ConnectionsServersPanel({
 
   return (
     <div className="space-y-2.5">
+      {listError && (
+        <LoadFailedLine
+          thing="Saved model servers"
+          error={listError}
+          onRetry={() => void reloadEndpoints()}
+          testId="model-servers-load-error"
+        />
+      )}
       {endpoints.length > 0 && (
         <div className="space-y-1.5">
           <button
@@ -1220,7 +1276,8 @@ function ConnectionsServersPanel({
                     <ConfirmButton
                       variant="calm"
                       className={`${ROW_ACTION} ml-auto shrink-0`}
-                      onConfirm={() => void (ep.seeded ? removeLegacy(ep) : removeEndpoint(ep))}
+                      disabled={epBusy === ep.id}
+                      onConfirm={() => (ep.seeded ? removeLegacy(ep) : removeEndpoint(ep))}
                       label={epBusy === ep.id ? "…" : "Delete"}
                       confirmLabel={epImpact?.id === ep.id ? "Delete the default?" : "Delete?"}
                       title={`Remove "${ep.label}". It disappears from every model picker and the saved key is cleaned up.`}

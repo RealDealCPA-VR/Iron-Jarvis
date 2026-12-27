@@ -25,10 +25,11 @@
 //
 // Kept out of lib/api.ts on purpose (tests mock that module wholesale).
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { get } from "@/lib/api";
 import { cacheSet, cacheSize, cachedGet } from "@/lib/apiCache";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { THREAD_POLL_MS, useThreadListPoll } from "@/lib/threadListPoll";
 import {
@@ -80,6 +81,8 @@ let olderFailed = false;
 // show (a failed FIRST read used to leave `threads: []`, which read as "Your
 // chats appear here." — a user with chats took that for "my chats are gone").
 let loadFailed: FailureLike | null = null;
+// C7-D4: track failed project fetches without writing a fake empty `[]` over `null`.
+let projectsLoadFailed: FailureLike | null = null;
 const subs = new Set<() => void>();
 let threadsFlight: Promise<void> | null = null;
 let projectsFlight: Promise<void> | null = null;
@@ -105,6 +108,7 @@ function adoptCache(): void {
   }
   if (p && p !== adoptedProjects) {
     adoptedProjects = p;
+    projectsLoadFailed = null;
     state = { ...state, projects: p.projects ?? [] };
   } else if (!p && adoptedProjects !== null && cacheSize() === 0) {
     // Full apiCache reset (e.g. __resetApiCache() in test afterEach): drop the
@@ -112,6 +116,7 @@ function adoptCache(): void {
     // eviction under MAX_ENTRIES leaves cacheSize() > 0 and must never wipe
     // the live projects list.
     adoptedProjects = null;
+    projectsLoadFailed = null;
     projectsReadAt = 0;
     state = { ...state, projects: null };
   }
@@ -172,6 +177,7 @@ export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
   if (projectsFlight) return projectsFlight;
   if (
     maxAgeMs > 0 &&
+    !projectsLoadFailed &&
     Date.now() - projectsReadAt < maxAgeMs &&
     (cachedGet(PROJECTS_PATH) !== undefined || (state.projects !== null && cacheSize() > 0))
   ) {
@@ -183,14 +189,28 @@ export function refreshChatProjects(maxAgeMs = 0): Promise<void> {
       const d = await get<{ projects?: ChatListProject[] }>(PROJECTS_PATH);
       cacheSet(PROJECTS_PATH, d);
       adoptedProjects = d;
+      projectsLoadFailed = null;
       set({ projects: d?.projects ?? [] });
-    } catch {
-      if (state.projects === null) set({ projects: [] });
+    } catch (e) {
+      // C7-D4: keep `projects` as null (or its last known list) instead of
+      // caching a fake empty `[]`, so recovery can repopulate on reconnect.
+      projectsLoadFailed = failureOf(e);
+      set({});
     } finally {
       projectsFlight = null;
     }
   })();
   return projectsFlight;
+}
+
+function recoverChatList(): Promise<void> {
+  if (threadsFlight) return threadsFlight;
+  return refreshChatList(0);
+}
+
+function recoverChatProjects(): Promise<void> {
+  if (projectsFlight) return projectsFlight;
+  return refreshChatProjects(0);
 }
 
 function subscribe(f: () => void): () => void {
@@ -225,6 +245,7 @@ export function __resetChatList(): void {
   olderFlight = null;
   olderFailed = false;
   loadFailed = null;
+  projectsLoadFailed = null;
   adoptedThreads = null;
   adoptedProjects = null;
   threadsFlight = null;
@@ -283,10 +304,30 @@ export interface ChatList extends ChatListState {
 export function useChatList(): ChatList {
   const snap = useSyncExternalStore(subscribe, snapshot, () => SERVER_STATE);
   const { events } = useEvents(20, THREAD_EVENTS);
+  const epoch = useDaemonEpoch();
 
   useEffect(() => {
     void refreshChatList(FRESH_MS);
     void refreshChatProjects(FRESH_MS);
+  }, []);
+
+  // C7-D4: auto-recover chats and projects when daemon reconnects or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    void recoverChatList();
+    void recoverChatProjects();
+  }, [epoch]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      void recoverChatList();
+      void recoverChatProjects();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, []);
   // A thread changed somewhere (a reply landed, a phone message, a rename):
   // read the list again. The first render has no events; skip it.
@@ -322,6 +363,7 @@ export function useChatList(): ChatList {
  *  module exists to avoid. */
 export function useChatProjects(): ChatListProject[] | null {
   const snap = useSyncExternalStore(subscribe, snapshot, () => SERVER_STATE);
+  const epoch = useDaemonEpoch();
   const missing = snap.projects === null;
   useEffect(() => {
     void refreshChatProjects(FRESH_MS);
@@ -329,6 +371,20 @@ export function useChatProjects(): ChatListProject[] | null {
   useEffect(() => {
     if (missing) void refreshChatProjects(FRESH_MS);
   }, [missing]);
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    void recoverChatProjects();
+  }, [epoch]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      void recoverChatProjects();
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, []);
   return snap.projects;
 }
 

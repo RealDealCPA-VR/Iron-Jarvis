@@ -4887,6 +4887,10 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
   // send checks synchronously. A send pressed while files are still uploading
   // used to go WITHOUT the files and nothing said so; now it waits for them.
   const uploadingRef = useRef(false);
+  // C7-D3: conversation-scoped count of in-flight upload batches so concurrent
+  // uploads wait for ALL files before clearing `uploading`, and a late finish
+  // from a previous conversation never clears the active conversation's upload.
+  const uploadCountRef = useRef(0);
   const queuedSendRef = useRef(false);
   // v1.322.0 (borrowed from assistant-ui's thread-switch fixes): which
   // CONVERSATION this window is on. It moves only when a chat is opened or
@@ -8701,6 +8705,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     }
     if (accepted.length === 0 && inPlace.length === 0) return;
     const convGen = convGenRef.current;
+    uploadCountRef.current += 1;
     setUploading(true);
     uploadingRef.current = true;
     try {
@@ -8755,11 +8760,17 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         if (!ok.length) queuedSendRef.current = false;
       }
     } catch (e) {
+      if (convGen !== convGenRef.current) return;
       if (e instanceof ApiError && e.status === 0) setOffline(true);
       else setNotice(e instanceof ApiError ? e.message : String(e));
     } finally {
-      uploadingRef.current = false;
-      setUploading(false);
+      if (convGen === convGenRef.current) {
+        uploadCountRef.current = Math.max(0, uploadCountRef.current - 1);
+        if (uploadCountRef.current === 0) {
+          uploadingRef.current = false;
+          setUploading(false);
+        }
+      }
       // A send the user pressed while this ran fires from the effect below,
       // AFTER the render that commits the new attachments — firing here would
       // build the body from `attachmentsRef` before it mirrored them.
@@ -8860,6 +8871,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     const convGen = convGenRef.current;
     composer.setText(turn.text);
     queuedSendRef.current = true;
+    uploadCountRef.current += 1;
     setUploading(true);
     uploadingRef.current = true;
     try {
@@ -8870,18 +8882,24 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       } catch (e) {
         // Offline (placeInWorkfolder's one throw): the chips wait in the box
         // with the words; the send waits for the user.
-        queuedSendRef.current = false;
-        if (e instanceof ApiError && e.status === 0) setOffline(true);
+        if (convGen === convGenRef.current) {
+          queuedSendRef.current = false;
+          if (e instanceof ApiError && e.status === 0) setOffline(true);
+        }
         placed = files;
       }
       if (convGen !== convGenRef.current) {
-        queuedSendRef.current = false;
         return;
       }
       setAttachments((prev) => [...prev, ...placed].slice(0, MAX_ATTACHMENTS));
     } finally {
-      uploadingRef.current = false;
-      setUploading(false);
+      if (convGen === convGenRef.current) {
+        uploadCountRef.current = Math.max(0, uploadCountRef.current - 1);
+        if (uploadCountRef.current === 0) {
+          uploadingRef.current = false;
+          setUploading(false);
+        }
+      }
     }
   }
   const sendQuickTurnRef = useRef(sendQuickTurn);
@@ -13537,6 +13555,9 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     saveDraftNow();
     setFollowups(null);
     convGenRef.current += 1;
+    uploadCountRef.current = 0;
+    uploadingRef.current = false;
+    setUploading(false);
     activeTurnRef.current = null;
     unreachableTurnRef.current = null;
     // 48-a: the earlier messages belong to the conversation being left.

@@ -27,6 +27,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { FlaskConical, Loader2 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { withFreshGet } from "@/lib/getCoalesce";
 import { useEvents } from "@/lib/useEvents";
 import {
   TRY_EVENT_TYPES,
@@ -101,6 +103,23 @@ export function ModelTryCard({
   const [notTaken, setNotTaken] = useState(false);
   // The daemon no longer keeps this try (404): its words, and nothing more.
   const [gone, setGone] = useState("");
+  const epoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
+  const readSeqRef = useRef(0);
+  const tRef = useRef<ModelTry | null>(t);
+  tRef.current = t;
+  const errRef = useRef(err);
+  errRef.current = err;
+  const goneRef = useRef(gone);
+  goneRef.current = gone;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readSeqRef.current += 1;
+    };
+  }, []);
 
   const failed = useCallback((e: unknown) => {
     if (e instanceof ApiError && e.status === 404) {
@@ -112,17 +131,42 @@ export function ModelTryCard({
   }, []);
 
   const read = useCallback(async () => {
+    const seq = ++readSeqRef.current;
+    const path = `/chat/try-model/${encodeURIComponent(start.id)}`;
     try {
-      const got = await readTry(start.id);
+      const got = await withFreshGet(path, () => readTry(start.id));
+      if (!mountedRef.current || seq !== readSeqRef.current) return;
       if (got) setT(got);
       setErr("");
     } catch (e) {
+      if (!mountedRef.current || seq !== readSeqRef.current) return;
       failed(e);
     }
   }, [start.id, failed]);
 
   useEffect(() => {
     void read();
+  }, [read]);
+
+  // C7-D6: auto-recover when the daemon comes back or token updates.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!goneRef.current && (errRef.current || !tRef.current || tRef.current.state === "asking")) {
+      void read();
+    }
+  }, [epoch, read]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (!goneRef.current && (errRef.current || !tRef.current || tRef.current.state === "asking")) {
+        void read();
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
   }, [read]);
 
   const { events, connected } = useEvents(20, { types: TRY_EVENT_TYPES });
@@ -134,13 +178,16 @@ export function ModelTryCard({
 
   async function stop() {
     setStopping(true);
+    const seq = ++readSeqRef.current;
     try {
       const got = await stopTry(start.id);
+      if (!mountedRef.current || seq !== readSeqRef.current) return;
       if (got) setT(got);
     } catch (e) {
+      if (!mountedRef.current || seq !== readSeqRef.current) return;
       failed(e);
     } finally {
-      setStopping(false);
+      if (mountedRef.current) setStopping(false);
     }
   }
 
@@ -167,8 +214,8 @@ export function ModelTryCard({
     if (!connected) return;
     const back = everUp.current && prev === false;
     everUp.current = true;
-    if (back && asking) void read();
-  }, [connected, asking, read]);
+    if (back && !gone && (asking || !!err)) void read();
+  }, [connected, asking, err, gone, read]);
   const answered = (shown?.items ?? []).some((it) => it.new && !it.new.error);
   // "Picked for this chat": where the page says which model the open chat
   // answers with, that alone decides (this try's chat, on this model), so a
@@ -250,6 +297,16 @@ export function ModelTryCard({
       )}
 
       <div className="flex flex-wrap items-center gap-2">
+        {err && !gone && (
+          <button
+            type="button"
+            data-testid={`${testId}-retry`}
+            onClick={() => void read()}
+            className="inline-flex items-center gap-1 rounded-md border border-white/15 px-2 py-1 text-xs text-zinc-200 transition-colors hover:bg-white/[0.06]"
+          >
+            Try again
+          </button>
+        )}
         {asking && (
           <button
             type="button"

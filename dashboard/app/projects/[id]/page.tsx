@@ -303,7 +303,10 @@ function ProjectWorkspaceInner({
   const ltm = useApi<{ active: string[] }>("/ltm/sources");
   const ltmSources = ltm.data?.active ?? [];
 
-  const project = detail.data?.project;
+  // C7-D5: only bind data that belongs to the current route `id`, so switching
+  // to an uncached or failing project never renders/mutates the previous one.
+  const matchedDetail = detail.data?.project?.id === id ? detail.data : null;
+  const project = matchedDetail?.project;
   const offline = detail.error && detail.error.status === 0;
   const notFound = detail.error && detail.error.status === 404;
   // Anything else (500, malformed, etc.) — don't leave a blank page. Show the
@@ -369,6 +372,21 @@ function ProjectWorkspaceInner({
   const [savingField, setSavingField] = useState<string | null>(null);
   const [headerError, setHeaderError] = useState<string | null>(null);
   const [rootPickerOpen, setRootPickerOpen] = useState(false);
+
+  // C7-D5: clear per-project edit/draft state immediately on route `id` switch.
+  useEffect(() => {
+    setEditingName(false);
+    setNameDraft("");
+    setBriefEditing(false);
+    setBriefDraft("");
+    setInstrOpen(false);
+    setInstrDraft("");
+    setBasesOpen(false);
+    setBasesDraft([]);
+    setSavingField(null);
+    setHeaderError(null);
+    setRootPickerOpen(false);
+  }, [id]);
 
   // Seed drafts once per loaded project (display uses the live project fields
   // when not editing, so a post-save reload won't clobber an open editor).
@@ -528,7 +546,7 @@ function ProjectWorkspaceInner({
         </Reveal>
       )}
 
-      {detail.loading && !detail.data ? (
+      {detail.loading && !matchedDetail ? (
         <Reveal>
           <Card>
             <SkeletonRows rows={5} />
@@ -935,10 +953,10 @@ function ProjectWorkspaceInner({
                   archived={archived}
                 />
               }
-              sessions={detail.data?.sessions ?? []}
+              sessions={matchedDetail?.sessions ?? []}
               reloadSessions={detail.reload}
               team={teamApi.data ? (teamApi.data.team ?? []) : null}
-              codingSessions={detail.data?.coding_sessions}
+              codingSessions={matchedDetail?.coding_sessions}
               rightRail={
                 showRail ? (
                 <aside className="min-w-0 space-y-4">

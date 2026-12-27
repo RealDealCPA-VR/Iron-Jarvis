@@ -14,6 +14,7 @@
  * pointer moved into the list) under a menu that is still open.
  */
 import { useEffect, type RefObject } from "react";
+import { hasOpenModal } from "@/components/Modal";
 
 export const MENU_BUTTON_HOVER_FADE = "[@media(hover:hover)]:opacity-0";
 
@@ -31,6 +32,7 @@ export function useMenuClose(
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
       e.preventDefault();
       close();
       button?.current?.focus();

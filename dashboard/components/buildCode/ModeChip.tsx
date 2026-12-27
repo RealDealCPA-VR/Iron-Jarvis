@@ -26,6 +26,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Shield, ShieldAlert } from "lucide-react";
+import { hasOpenModal } from "@/components/Modal";
 import { RowHintBox, useRowHint } from "@/components/RowHint";
 import { isFullAccess, modeLabel, type CodingTool, type HiddenMode, type ToolMode } from "@/lib/buildApp";
 import {
@@ -141,6 +142,7 @@ export const ModeChip = memo(function ModeChip({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (hasOpenModal()) return;
       e.preventDefault();
       setOpen(false);
       buttonRef.current?.focus();

@@ -65,7 +65,7 @@ const SCOPES: ScopeDef[] = [
     label: "Long-term",
     Icon: Database,
     blurb:
-      "Your knowledge bases — the built-in one plus any vault, Notion or drive you connect — that agents search when they need to.",
+      "Your knowledge bases (the built-in one plus any vault, Notion or drive you connect) that agents search when they need to.",
   },
 ];
 
@@ -106,7 +106,7 @@ export function MemorySurface({
       <Reveal>
         <PageHeader
           title="Memory"
-          subtitle="Everything Iron Jarvis remembers — working notes, learned lessons, and the long-term knowledge base, in one place."
+          subtitle="Everything Iron Jarvis remembers: working notes, learned lessons, and the long-term knowledge base, in one place."
         />
       </Reveal>
       {/* v1.279.0: the answer to "what do you know about me?" comes first —
@@ -299,7 +299,7 @@ function ScopedMemory({
               // mode (cleaner than a row of disabled tabs); this chip says why.
               <div className="inline-flex items-center gap-2 rounded-2xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-[13px] text-zinc-400">
                 <Waypoints size={14} className="shrink-0 text-accent-soft/80" />
-                Graph spans all scopes — lessons, working memory, and long-term
+                Graph spans all scopes: lessons, working memory, and long-term
                 notes together.
               </div>
             )}
@@ -347,7 +347,7 @@ function ScopedMemory({
           </div>
           <p className="mt-2 px-1 text-xs text-zinc-500">
             {view === "graph"
-              ? "Every remembered item as a node — dashed links are computed similarity, solid cyan links are ones you drew."
+              ? "Every remembered item as a node. Dashed links are computed similarity; solid cyan links are ones you drew."
               : active.blurb}
           </p>
         </div>

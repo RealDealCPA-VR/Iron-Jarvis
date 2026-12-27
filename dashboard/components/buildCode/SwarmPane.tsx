@@ -27,6 +27,8 @@ import {
   Users,
 } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { withFreshGet } from "@/lib/getCoalesce";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { ToolMark, hasToolMark } from "@/components/buildCode/ToolMark";
@@ -66,6 +68,8 @@ import { downloadSwarmGif, exportSwarmGif, swarmGifFilename } from "@/lib/swarmG
 export const SWARM_LIVE_POLL_MS = 2_500;
 /** Poll cadence once the swarm has settled. */
 export const SWARM_SETTLED_POLL_MS = 12_000;
+/** C7-D11: supersede a hung in-flight poll after 15s (like useApi's stall guard). */
+export const SWARM_POLL_STALL_MS = 15_000;
 
 export type SwarmSubTab = "overview" | "board" | "members" | "graph";
 export type SwarmGraphMode = "hive" | "mentions";
@@ -1038,9 +1042,11 @@ export function SwarmPane({
   );
 
   // Refs for race-free polling, live SSE push coordination, and export lifecycle.
+  const epoch = useDaemonEpoch();
   const headRef = useRef(liveSnapshot?.head ?? 0);
   const seqRef = useRef(0);
   const inFlightRef = useRef(0);
+  const inFlightStartedAtRef = useRef(0);
   const followingRef = useRef(followingLive);
   followingRef.current = followingLive;
   const sessionKeyRef = useRef(`${sessionId}|${endpoint ?? ""}`);
@@ -1048,11 +1054,18 @@ export function SwarmPane({
   liveSnapshotRef.current = liveSnapshot;
   const mountedRef = useRef(true);
   const exportingRef = useRef(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      seqRef.current += 1;
+      inFlightRef.current = 0;
+      inFlightStartedAtRef.current = 0;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
+      exportingRef.current = false;
     };
   }, []);
 
@@ -1063,6 +1076,12 @@ export function SwarmPane({
     sessionKeyRef.current = key;
     seqRef.current += 1;
     inFlightRef.current = 0;
+    inFlightStartedAtRef.current = 0;
+    exportAbortRef.current?.abort();
+    exportAbortRef.current = null;
+    exportingRef.current = false;
+    setExportingGif(false);
+    setExportProgress("");
     headRef.current = liveSnapshot?.head ?? 0;
     setSnapshot(liveSnapshot ?? null);
     setError(null);
@@ -1082,6 +1101,7 @@ export function SwarmPane({
     // Invalidate any older in-flight poll so it cannot clobber or wipe pushed messages.
     seqRef.current += 1;
     inFlightRef.current = 0;
+    inFlightStartedAtRef.current = 0;
     if (liveSnapshot.active && liveSnapshot.head >= headRef.current) {
       headRef.current = liveSnapshot.head;
     } else if (!liveSnapshot.active) {
@@ -1101,13 +1121,14 @@ export function SwarmPane({
       if (!visible || (!sessionId && !endpoint)) return;
       const n = ++seqRef.current;
       inFlightRef.current = n;
+      inFlightStartedAtRef.current = Date.now();
       const after = !full && headRef.current > 0 ? headRef.current : 0;
       const baseUrl = endpoint || `/build/app/sessions/${encodeURIComponent(sessionId)}/swarm`;
       const sep = baseUrl.includes("?") ? "&" : "?";
       const url = after > 0 ? `${baseUrl}${sep}after=${after}` : baseUrl;
-      get<unknown>(url)
+      withFreshGet(url, () => get<unknown>(url))
         .then((raw) => {
-          if (n !== seqRef.current) return;
+          if (!mountedRef.current || n !== seqRef.current) return;
           const decoded = decodeSwarmSnapshot(raw);
           if (!decoded) {
             setError("Swarm data could not be read.");
@@ -1134,12 +1155,15 @@ export function SwarmPane({
           setLoading(false);
         })
         .catch((e) => {
-          if (n !== seqRef.current) return;
+          if (!mountedRef.current || n !== seqRef.current) return;
           setError(errText(e));
           setLoading(false);
         })
         .finally(() => {
-          if (inFlightRef.current === n) inFlightRef.current = 0;
+          if (inFlightRef.current === n) {
+            inFlightRef.current = 0;
+            inFlightStartedAtRef.current = 0;
+          }
         });
     },
     [sessionId, endpoint, visible],
@@ -1155,11 +1179,44 @@ export function SwarmPane({
     fetchSwarm(headRef.current === 0);
   }, [fetchSwarm, visible]);
 
+  // C7-D11: unwedge polling on daemon reconnect, sleep/wake resume, or token update.
+  const seenEpochRef = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!visible) return;
+    inFlightRef.current = 0;
+    inFlightStartedAtRef.current = 0;
+    fetchSwarm(headRef.current === 0);
+  }, [epoch, visible, fetchSwarm]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onRecover = () => {
+      if (!visible) return;
+      inFlightRef.current = 0;
+      inFlightStartedAtRef.current = 0;
+      fetchSwarm(headRef.current === 0);
+    };
+    window.addEventListener("ij-power-resume", onRecover);
+    window.addEventListener("ij-token-changed", onRecover);
+    return () => {
+      window.removeEventListener("ij-power-resume", onRecover);
+      window.removeEventListener("ij-token-changed", onRecover);
+    };
+  }, [visible, fetchSwarm]);
+
   // Visible-only polling (2.5s live, 12s settled, paused when hidden or closed).
   const pollMs = snapshot && !snapshot.live ? SWARM_SETTLED_POLL_MS : SWARM_LIVE_POLL_MS;
   const pollEnabled = visible && (snapshot === null || snapshot.active);
   const onTick = useCallback(() => {
-    if (inFlightRef.current === 0) fetchSwarm(false);
+    if (
+      inFlightRef.current === 0 ||
+      (inFlightStartedAtRef.current > 0 &&
+        Date.now() - inFlightStartedAtRef.current >= SWARM_POLL_STALL_MS)
+    ) {
+      fetchSwarm(false);
+    }
   }, [fetchSwarm]);
   useVisibleInterval(onTick, pollMs, pollEnabled);
 
@@ -1335,6 +1392,8 @@ export function SwarmPane({
   const handleExportGif = useCallback(async () => {
     if (!snapshot || snapshot.messages.length === 0 || exportingRef.current || exportingGif) return;
     exportingRef.current = true;
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     const exportSessionKey = sessionKeyRef.current;
     setExportingGif(true);
     setExportError(null);
@@ -1345,23 +1404,31 @@ export function SwarmPane({
         pacing,
         speed: playSpeed,
         expandAll,
+        signal: controller.signal,
         onProgress: (cur, total) => {
-          if (mountedRef.current && sessionKeyRef.current === exportSessionKey) {
+          if (mountedRef.current && sessionKeyRef.current === exportSessionKey && !controller.signal.aborted) {
             setExportProgress(`Exporting ${cur}/${total}…`);
           }
         },
       });
-      if (!mountedRef.current || sessionKeyRef.current !== exportSessionKey) return;
+      if (!mountedRef.current || sessionKeyRef.current !== exportSessionKey || controller.signal.aborted) return;
       downloadSwarmGif(blob, swarmGifFilename(snapshot.title || "swarm", graphMode));
     } catch (e) {
-      if (mountedRef.current && sessionKeyRef.current === exportSessionKey) {
+      if (
+        mountedRef.current &&
+        sessionKeyRef.current === exportSessionKey &&
+        !controller.signal.aborted
+      ) {
         setExportError(errText(e));
       }
     } finally {
-      exportingRef.current = false;
-      if (mountedRef.current) {
-        setExportingGif(false);
-        setExportProgress("");
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+        exportingRef.current = false;
+        if (mountedRef.current) {
+          setExportingGif(false);
+          setExportProgress("");
+        }
       }
     }
   }, [snapshot, exportingGif, graphMode, pacing, playSpeed, expandAll]);
