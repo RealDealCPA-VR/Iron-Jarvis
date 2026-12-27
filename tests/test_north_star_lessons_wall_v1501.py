@@ -133,8 +133,11 @@ def test_a_lesson_from_a_clients_chat_is_walled_too(scene):
 def test_a_lesson_with_no_source_is_told_as_before(scene):
     les = _lesson(scene, "Answer about the return and cash basis in short lines",
                   source="preference", weight=5)
-    for turn in (_turn(scene, S), _turn(scene, H), TurnWall(), TurnWall(ok=False)):
+    for turn in (_turn(scene, S), _turn(scene, H), TurnWall()):
         assert les in _told(scene, turn), turn
+    # C5-A6: unsourced lessons can name clients, so an unreadable turn wall
+    # fails closed rather than letting an unverified lesson through.
+    assert les not in _told(scene, TurnWall(ok=False))
 
 
 def test_a_wall_that_cannot_be_read_tells_no_sourced_lesson(scene, monkeypatch):
@@ -143,14 +146,20 @@ def test_a_wall_that_cannot_be_read_tells_no_sourced_lesson(scene, monkeypatch):
                       link=f"/sessions/{h_run}")
     plain = _lesson(scene, "Short answers on the return and cash basis", source="preference")
     got = _told(scene, TurnWall(ok=False, folder_key=_k(S)))
-    assert sourced not in got and plain in got
+    assert sourced not in got and plain not in got
 
     def unreadable(engine):
         raise RuntimeError("the client tables cannot be read")
 
     monkeypatch.setattr(store, "load_map", unreadable)
     got = _told(scene, TurnWall())
-    assert sourced not in got and plain in got
+    assert sourced not in got and plain not in got
+
+    # Owner's own screen still sees lessons even when the wall cannot be read.
+    fabric = MemoryFabric(engine=scene, learning=LearningEngine(scene))
+    with wall.turn_scope(TurnWall(ok=False, folder_key=_k(S))), wall.owner_screen():
+        owner_got = {h.ref for h in fabric._lessons(20, _tokens(Q))}
+    assert plain in owner_got
 
 
 def test_the_owner_screen_still_sees_the_sourced_lesson(scene):

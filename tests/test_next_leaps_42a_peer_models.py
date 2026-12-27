@@ -2994,6 +2994,7 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("platform.py", "build_platform._reply_facts"): "a reply budget",
         ("providers/egress.py", "route_flags"): "receipt keys for the model that ANSWERED",
         ("providers/router.py", "ModelRouter._resolve"): "the local oracle's pick, only when it answers",
+        ("providers/router.py", "ModelRouter._resolve_auto"): "auto-route's pick, only when available (registered)",
         ("providers/router.py", "ModelRouter._egress_ok"): "a failover or swap candidate: registered",
         ("providers/router.py", "ModelRouter._pick_pays"): "an adapter in hand",
         ("providers/router.py", "ModelRouter._spend_ok"): "an adapter in hand",

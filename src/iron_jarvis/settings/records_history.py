@@ -1168,7 +1168,17 @@ def restore_chat_local_only(platform: Any, key: str, prior: dict[str, Any] | Non
     want = bool((prior or {}).get("local_only"))
     now = egress.set_thread_local_only(platform.engine, tid, want)
     if now is None:
-        raise R.RecordError("this chat is gone")
+        # C5-B4 / H-18: set_thread_local_only fails closed (None) without
+        # overwriting corrupt setup_json; distinguish a deleted chat from an
+        # unreadable setup that already stays Local only fail-closed.
+        st = _chat_state(platform, tid, "")
+        if not st["saved"]:
+            raise R.RecordError("this chat is gone")
+        if want and st["local_only"]:
+            return "undo: Local only is on for this chat again"
+        if st["local_only"]:
+            return "undo: this chat stays Local only (its saved setup could not be read)"
+        raise R.RecordError("this chat's saved setup could not be read")
     if now and not want:
         return "undo: this chat stays Local only (an app it used keeps it on your own models)"
     return f"undo: Local only is {'on' if now else 'off'} for this chat again"

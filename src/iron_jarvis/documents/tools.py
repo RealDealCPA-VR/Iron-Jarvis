@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import os
 import re
 from pathlib import Path
@@ -181,6 +182,14 @@ def _wall_check_full_file(path: Path, ctx: ToolContext) -> tuple[bool, str]:
         return False, err
     try:
         full_text = str(extract_text(path) or "")
+    except ValueError as exc:
+        # H-31 (review 8): an encrypted/password-protected file cannot be read
+        # by anyone and leaks no content; surface the honest lock refusal
+        # (never quoting file content) instead of claiming a Client Wall error.
+        msg = str(exc)
+        if "password-protected" in msg.lower():
+            return False, msg
+        return False, "That document could not be verified against the Client Wall."
     except Exception:  # noqa: BLE001 — fail closed when whole document cannot be checked
         return False, "That document could not be verified against the Client Wall."
     return _wall_check_text(path, full_text, ctx)

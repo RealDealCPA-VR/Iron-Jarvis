@@ -1036,7 +1036,7 @@ class MemoryFabric:
             from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
-            if wall.on_owner_screen():
+            if wall.on_owner_screen() or wall.inherited() is None:
                 return hits
             turn = wall.current()
             if turn.outside:
