@@ -257,6 +257,7 @@ def check_extension_scope_and_reach(
         _Proxy(server_name, remote_http),
         args,
         local_only=local_only,
+        workspace=workspace,
     )
 
 
@@ -1465,6 +1466,7 @@ class ToolRegistry:
                             _args_dict,
                             local_only=_is_local_only,
                             card_approved=bool(card_allow and name in card_allow),
+                            workspace=getattr(ctx, "workspace", None),
                         )
                         if _reach_deny:
                             deny_reason, deny_label = _reach_deny, "outside allowed reach"
@@ -2791,8 +2793,11 @@ class ToolRegistry:
 
         def _probe() -> tuple[str, int, int, tuple[Any, ...], bool] | None:
             if name == "read_file":
-                # §17 filesystem=workspace_only — the tool's own first line.
+                # §17 filesystem=workspace_only + C7-A4 fs_read_ok parity.
                 target = safe_path(ctx.workspace, raw)
+                allowed, why = fs_read_ok(str(target))
+                if not allowed:
+                    raise PermissionError(why)
             else:
                 target = Path(raw)
                 if not target.is_absolute():
@@ -2801,11 +2806,10 @@ class ToolRegistry:
                 allowed, why = fs_read_ok(str(target))
                 if not allowed:
                     raise PermissionError(why)
-            # C6-A1 (P0): Include Client Wall + Local-only state in the cache key
-            # (and bypass caching completely whenever the wall failed closed or
-            # cannot be read) so a document read allowed under one turn's Client
-            # Wall can never be served from cache to another chat, turn, or
-            # fail-closed wall.
+            # C6-A1 (P0) + C7-A4 (P0): Include Client Wall + Local-only state
+            # in the cache key AND enforce the Client Wall gate right here so a
+            # walled file never gets a cache identity (neither recorded nor
+            # served across read_file / read_document / extract_pdf).
             from ..workmap.clients import store as _client_store
             from ..workmap.clients import wall as _wall
 
@@ -2825,12 +2829,14 @@ class ToolRegistry:
                 engine = getattr(ctx, "engine", None)
                 map_sig: Any = ()
                 has_clients = False
+                cmap: Any = None
                 try:
-                    cmap = _client_store.load_wall_map(engine)
-                    if not isinstance(cmap, _client_store.ClientMap):
+                    loaded = _client_store.load_wall_map(engine)
+                    if not isinstance(loaded, _client_store.ClientMap):
                         if engine is not None or strict:
                             return None
                     else:
+                        cmap = loaded
                         has_clients = bool(
                             cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
                         )
@@ -2853,6 +2859,19 @@ class ToolRegistry:
                         )
                 except Exception:  # noqa: BLE001 — unreadable map: bypass cache (fail closed)
                     if engine is not None or strict:
+                        return None
+                if isinstance(cmap, _client_store.ClientMap) and (
+                    strict or has_clients or bool(getattr(turn, "folder_key", ""))
+                ):
+                    if not _wall.may_tell(
+                        turn,
+                        cmap,
+                        folder=str(target.parent),
+                        title=target.stem,
+                        files=[str(target)],
+                    ) or not _wall.may_tell(
+                        turn, cmap, folder=str(target), title=target.name
+                    ):
                         return None
                 strict_chat = bool(strict_chat or strict or has_clients)
                 wall_sig = (

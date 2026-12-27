@@ -1502,13 +1502,53 @@ class ScriptTool(Tool):
                         ),
                     )
 
+        # 3b. C7-A10 (P1): When a kit has a P6 bound folder (sealed / may_reach),
+        # confine cwd and injected `workspace` to the bound folder if
+        # ctx.workspace sits outside it (relative path args were already refused
+        # by check_script_tool_policy in step 1b).
+        effective_workspace = Path(ctx.workspace)
+        if _home:
+            def _kit_bound_cwd() -> tuple[str | None, Path | None]:
+                kit_id = kit_id_for_script_tool(_home, self)
+                if not kit_id:
+                    return None, None
+                from .reach import get_reach
+
+                pol = get_reach(_home, "kit", kit_id)
+                if pol and str(pol.get("level") or "sealed") in ("sealed", "may_reach"):
+                    bf = str(pol.get("folder") or "").strip()
+                    if bf:
+                        if (
+                            is_unsafe_path_spelling(bf)
+                            or is_link_or_junction(Path(bf))
+                            or has_link_or_junction_ancestor(Path(bf))
+                        ):
+                            return f"'{kit_id}' has an invalid allowed folder, so `{self.name}` was stopped.", None
+                        try:
+                            bp = Path(bf).resolve()
+                        except OSError:
+                            return f"'{kit_id}' has an unreadable allowed folder, so `{self.name}` was stopped.", None
+                        try:
+                            ws_r = Path(ctx.workspace).resolve()
+                        except OSError:
+                            return None, bp
+                        if not (pathcase.same(ws_r, bp) or pathcase.within(ws_r, bp)):
+                            return None, bp
+                return None, None
+
+            pol_deny, confined_ws = await asyncio.to_thread(_kit_bound_cwd)
+            if pol_deny:
+                return ToolResult(ok=False, error=pol_deny)
+            if confined_ws is not None:
+                effective_workspace = confined_ws
+
         # 4. Prepare scrubbed environment (off-loop) & JSON stdin payload.
         env = await asyncio.to_thread(build_script_env, None)
         payload_bytes = json.dumps(
             {
                 "tool": self.func_name or self.name,
                 "arguments": dict(args or {}),
-                "workspace": str(ctx.workspace),
+                "workspace": str(effective_workspace),
                 "inject_workspace": self.inject_workspace,
             },
             ensure_ascii=False,
@@ -1522,7 +1562,7 @@ class ScriptTool(Tool):
             )
         except ScriptToolError as exc:
             return ToolResult(ok=False, error=redact_mask(exc.message))
-        cwd = ctx.workspace if Path(ctx.workspace).is_dir() else resolved.parent
+        cwd = effective_workspace if Path(effective_workspace).is_dir() else resolved.parent
         eff_timeout = self._effective_timeout(ctx)
 
         # 5. Isolated subprocess via core/procs (bounded timeout, tree kill).
@@ -1867,6 +1907,22 @@ def check_script_tool_policy(
                 f"'{kit_id}' has an unreadable allowed folder, so `{tool_name}` was stopped.",
                 "outside allowed reach",
             )
+        ws_path: Path | None = None
+        ws_invalid = False
+        if workspace is not None and str(workspace).strip():
+            ws_raw = str(workspace).strip()
+            if (
+                is_unsafe_path_spelling(ws_raw)
+                or is_link_or_junction(Path(ws_raw))
+                or has_link_or_junction_ancestor(Path(ws_raw))
+            ):
+                ws_invalid = True
+            else:
+                try:
+                    ws_path = Path(ws_raw).resolve()
+                except OSError:
+                    ws_invalid = True
+
         for raw_p in _extract_paths(args):
             if is_unsafe_path_spelling(raw_p):
                 return (
@@ -1875,7 +1931,20 @@ def check_script_tool_policy(
                 )
             cand = Path(raw_p)
             if not cand.is_absolute():
-                cand = bound_path / cand
+                # C7-A10 (P1): Resolve relative paths against ctx.workspace,
+                # NEVER against bound_path (which let relative names escape to
+                # an outside cwd at execution time).
+                if ws_invalid or ws_path is None:
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; relative path could not be verified without an allowed workspace.",
+                        "outside allowed reach",
+                    )
+                if not (pathcase.same(ws_path, bound_path) or pathcase.within(ws_path, bound_path)):
+                    return (
+                        f"'{kit_id}' is limited to its allowed folder; reading or writing relative paths outside that folder was stopped.",
+                        "outside allowed reach",
+                    )
+                cand = ws_path / cand
             if is_link_or_junction(cand) or has_link_or_junction_ancestor(cand, stop_at=bound_path):
                 return (
                     f"'{kit_id}' is limited to its allowed folder; symlink or junction path was stopped.",

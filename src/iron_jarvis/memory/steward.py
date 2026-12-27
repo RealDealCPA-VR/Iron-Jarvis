@@ -1585,3 +1585,79 @@ def _conversation_line(i: int, hit: Any, counts: dict) -> "tuple[str, bool]":
         snippet = WITHHELD_SNIPPET.format(snippet_category)
         flagged = True
     return (f"{head}\n   {snippet}" if snippet else head), flagged
+
+
+def _session_row_local_only(sess: Any) -> bool:
+    """True when *sess*'s ``options_json`` marks Local only OR cannot be parsed
+    (fail closed). Never raises."""
+    raw = getattr(sess, "options_json", None)
+    if not raw:
+        return False
+    try:
+        opts = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return True
+    if not isinstance(opts, dict):
+        return True
+    return opts.get("local_only") is True
+
+
+def plan_is_local_only(engine: Any, plan: dict[str, Any] | None) -> bool:
+    """C7-A1 (P0): Does this steward review plan quote ANY Local-only chat or
+    Local-only agent session?
+
+    Shared between ``POST /memory/review/run``, the weekly
+    ``memory-review-weekly`` schedule, and the night review's tidy-up. Fails
+    closed on unreadable DB, unreadable options/setup, or unknown hit kind so
+    Local-only content can never be shipped to a cloud model. BLOCKING.
+    """
+    if not isinstance(plan, dict):
+        return True
+    hits = [h for h in (plan.get("hits") or []) if isinstance(h, dict)]
+    if not hits:
+        return int(plan.get("conversations") or 0) > 0
+    if engine is None:
+        return True
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from ..providers import egress as _egress
+
+        kept_home = _egress.local_only_thread_ids(engine)
+        if kept_home is None:
+            return True
+    except Exception:  # noqa: BLE001 — fail closed when Local-only state cannot be read
+        return True
+    try:
+        from ..agents.orchestrator import session_local_only
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+    session_refs: list[str] = []
+    for h in hits:
+        kind = str(h.get("kind") or "").strip()
+        thread = str(h.get("thread_id") or "").strip()
+        ref = str(h.get("ref") or "").strip()
+        if thread and thread in kept_home:
+            return True
+        if kind == "session":
+            if not ref:
+                return True
+            session_refs.append(ref)
+        elif kind == "chat":
+            cid = thread or ref
+            if not cid or cid in kept_home:
+                return True
+        else:
+            return True
+
+    if session_refs:
+        try:
+            with session_scope(engine) as db:
+                for ref in dict.fromkeys(session_refs):
+                    sess = db.get(Session, ref)
+                    if sess is None or session_local_only(sess) or _session_row_local_only(sess):
+                        return True
+        except Exception:  # noqa: BLE001 — fail closed on DB read error
+            return True
+    return False

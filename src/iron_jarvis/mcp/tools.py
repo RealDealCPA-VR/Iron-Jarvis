@@ -1954,6 +1954,25 @@ def apply_quarantine(server: str, tools: "list[Tool]", home: "str | Path") -> li
     return sorted(held)
 
 
+def _fail_closed_quarantine(tools: list[Tool]) -> list[str]:
+    """C7-A8 (P1): When ``apply_quarantine`` fails (unwritable/corrupt manifest
+    directory), fail closed by quarantining every ``write_like`` or
+    ``description_flagged`` ``MCPRemoteTool`` (mirroring ``mcp/resilience.py``)."""
+    held: list[str] = []
+    for t in tools:
+        if not isinstance(t, MCPRemoteTool):
+            continue
+        try:
+            ms = t.manifest_spec()
+            write_like = bool(ms.get("write_like", True)) if isinstance(ms, dict) else True
+        except Exception:  # noqa: BLE001 — fail closed
+            write_like = True
+        if write_like or getattr(t, "description_flagged", False):
+            t.quarantined = True
+            held.append(t.remote_name)
+    return sorted(set(held))
+
+
 def quarantine_registered(registry: Any, home: "str | Path") -> dict[str, list[str]]:
     """Apply the quarantine to every MCP tool ALREADY in ``registry``, per pack.
 
@@ -1971,9 +1990,9 @@ def quarantine_registered(registry: Any, home: "str | Path") -> dict[str, list[s
     for server, tools in by_server.items():
         try:
             held = apply_quarantine(server, tools, home)
-        except Exception as exc:  # noqa: BLE001 — a manifest hiccup never breaks boot
-            log.warning("pack manifest for %r not applied: %s", server, exc)
-            continue
+        except Exception as exc:  # noqa: BLE001 — fail closed on manifest error (C7-A8)
+            log.warning("pack manifest for %r not applied (failing closed): %s", server, exc)
+            held = _fail_closed_quarantine(tools)
         out[server] = held
         rec = _LOAD_STATUS.get(server)
         if rec is not None:
@@ -2481,8 +2500,9 @@ def _wrap_specs(
         if home is not None:
             try:
                 held = apply_quarantine(name, tools, home)
-            except Exception as exc:  # noqa: BLE001 — never fail a load over bookkeeping
-                log.warning("pack manifest for %r not applied: %s", name, exc)
+            except Exception as exc:  # noqa: BLE001 — fail closed on manifest error (C7-A8)
+                log.warning("pack manifest for %r not applied (failing closed): %s", name, exc)
+                held = _fail_closed_quarantine(tools)
         # A healthy pack's stderr (warnings at start) is kept too: it is the
         # first clue when its calls start failing later.
         _record_load(

@@ -58,12 +58,13 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import Field, SQLModel, select
 
 from ..core.db import session_scope
@@ -97,6 +98,20 @@ _MAX_SIGNATURE = 500
 #: Engines whose table has already been ensured (the DDL is idempotent, this
 #: just keeps a per-request store construction from re-running it).
 _ENSURED: set[int] = set()
+#: C7-A11 (P1): Per-proposal in-flight approve guard (mirrors C6-A13's
+#: ``_INFLIGHT_UNDO_IDS``) so concurrent double-clicks cannot race disk writes.
+_APPROVE_LOCK = threading.Lock()
+_INFLIGHT_PROPOSAL_IDS: set[str] = set()
+
+
+def _mask_secret_text(text: str) -> str:
+    """C7-A11 (P1): Mask secret-shaped tokens before persisting into proposals
+    or durable brain notes."""
+    if not text:
+        return text
+    from ..detections.redact import mask as redact_mask
+
+    return str(redact_mask(text))
 
 
 class MemoryProposalRecord(SQLModel, table=True):
@@ -329,8 +344,8 @@ class MemoryProposalStore:
             kind=kind,
             base=base,
             refs=json.dumps(clean_refs),
-            rationale=str(rationale or "").strip()[:_MAX_RATIONALE],
-            suggested_action=str(suggested_action or "").strip()[:_MAX_ACTION],
+            rationale=_mask_secret_text(str(rationale or "").strip())[:_MAX_RATIONALE],
+            suggested_action=_mask_secret_text(str(suggested_action or "").strip())[:_MAX_ACTION],
             payload_json=json.dumps(_clean_payload(payload)),
             signature=sig,
             run_id=str(run_id or "")[:120],
@@ -362,44 +377,92 @@ class MemoryProposalStore:
         Returns ``(record, result)``. When ``result.ok`` is False NOTHING was
         changed and the record stays ``pending`` — an unsupported base or a bad
         payload is an honest refusal, not a silent "approved". Raises
-        ``ValueError`` for an unknown (404) or already-decided (409) proposal,
-        mirroring ``SkillLearningEngine.approve``.
+        ``ValueError`` for an unknown (404) or already-decided / in-flight
+        (409) proposal, mirroring ``SkillLearningEngine.approve``.
         """
-        with session_scope(self.engine) as db:
-            row = db.get(MemoryProposalRecord, proposal_id)
-            if row is None:
-                raise ValueError(f"no such proposal: {proposal_id}")
-            if row.status != "pending":
-                raise ValueError(f"proposal already {row.status}")
-            kind = row.kind
-            base = row.base
-            payload = row.decoded_payload()
-            refs = row.decoded_refs()
+        with _APPROVE_LOCK:
+            if proposal_id in _INFLIGHT_PROPOSAL_IDS:
+                raise ValueError("proposal already applying")
+            _INFLIGHT_PROPOSAL_IDS.add(proposal_id)
 
-        result = self._apply(kind=kind, base=base, payload=payload, refs=refs)
-        if not result.ok:
-            # Leave it PENDING: the user can connect/fix the base and retry.
-            # But if the apply got part-way (a rewrite landed, one of three
-            # deletions succeeded), record WHAT happened on the row anyway —
-            # otherwise the only trace is two orphan entries on the Time-travel
-            # list and a card that still reads "nothing has changed yet".
-            if result.changed:
-                self._record_partial(proposal_id, result)
-            return self.get(proposal_id) or row, result
+        claimed = False
+        try:
+            with session_scope(self.engine) as db:
+                row = db.get(MemoryProposalRecord, proposal_id)
+                if row is None:
+                    raise ValueError(f"no such proposal: {proposal_id}")
+                if row.status != "pending":
+                    raise ValueError(f"proposal already {row.status}")
+                res = db.exec(
+                    update(MemoryProposalRecord)
+                    .where(
+                        MemoryProposalRecord.id == proposal_id,
+                        MemoryProposalRecord.status == "pending",
+                    )
+                    .values(status="applying")
+                )
+                db.commit()
+                if int(getattr(res, "rowcount", 0) or 0) != 1:
+                    fresh = db.get(MemoryProposalRecord, proposal_id)
+                    status_now = fresh.status if fresh is not None else "applying"
+                    raise ValueError(f"proposal already {status_now}")
+                claimed = True
+                kind = row.kind
+                base = row.base
+                payload = row.decoded_payload()
+                refs = row.decoded_refs()
 
-        with session_scope(self.engine) as db:
-            row = db.get(MemoryProposalRecord, proposal_id)
-            if row is None:  # deleted underneath us — the effect still happened
-                raise ValueError(f"no such proposal: {proposal_id}")
-            row.status = "approved"
-            row.decided_at = utcnow()
-            row.applied_json = json.dumps(
-                {**result.to_dict(), "at": utcnow().isoformat()}
-            )
-            db.add(row)
-            db.commit()
-            db.refresh(row)
-            return row, result
+            result = self._apply(kind=kind, base=base, payload=payload, refs=refs)
+            if not result.ok:
+                # Leave it PENDING: the user can connect/fix the base and retry.
+                # Restore status from "applying" -> "pending" and record any
+                # partial disk effect honestly.
+                self._release_claim_pending(proposal_id, result if result.changed else None)
+                claimed = False
+                return self.get(proposal_id) or row, result
+
+            with session_scope(self.engine) as db:
+                row = db.get(MemoryProposalRecord, proposal_id)
+                if row is None:  # deleted underneath us — the effect still happened
+                    claimed = False
+                    raise ValueError(f"no such proposal: {proposal_id}")
+                row.status = "approved"
+                row.decided_at = utcnow()
+                row.applied_json = json.dumps(
+                    {**result.to_dict(), "at": utcnow().isoformat()}
+                )
+                db.add(row)
+                db.commit()
+                db.refresh(row)
+                claimed = False
+                return row, result
+        except BaseException:
+            if claimed:
+                self._release_claim_pending(proposal_id, None)
+            raise
+        finally:
+            with _APPROVE_LOCK:
+                _INFLIGHT_PROPOSAL_IDS.discard(proposal_id)
+
+    def _release_claim_pending(
+        self, proposal_id: str, partial_result: ApplyResult | None
+    ) -> None:
+        """Restore an ``applying`` proposal back to ``pending`` after a failed
+        apply, recording any partial effect on the row. Never raises."""
+        try:
+            with session_scope(self.engine) as db:
+                row = db.get(MemoryProposalRecord, proposal_id)
+                if row is None or row.status != "applying":
+                    return
+                row.status = "pending"
+                if partial_result is not None and partial_result.changed:
+                    row.applied_json = json.dumps(
+                        {**partial_result.to_dict(), "partial": True, "at": utcnow().isoformat()}
+                    )
+                db.add(row)
+                db.commit()
+        except Exception:  # noqa: BLE001
+            log.exception("could not release applying claim on memory proposal %s", proposal_id)
 
     def _record_partial(self, proposal_id: str, result: ApplyResult) -> None:
         """Stamp a half-applied attempt onto a record that stays ``pending``.
@@ -411,7 +474,7 @@ class MemoryProposalStore:
         try:
             with session_scope(self.engine) as db:
                 row = db.get(MemoryProposalRecord, proposal_id)
-                if row is None or row.status != "pending":
+                if row is None or row.status not in ("pending", "applying"):
                     return
                 row.applied_json = json.dumps(
                     {**result.to_dict(), "partial": True, "at": utcnow().isoformat()}
@@ -597,7 +660,7 @@ class MemoryProposalStore:
         conn = self.ltm.get(base)
         directory = Path(getattr(conn, "dir")).resolve()
 
-        text = _normalize_text(str(payload.get("text") or ""))[:_MAX_TEXT]
+        text = _mask_secret_text(_normalize_text(str(payload.get("text") or "")))[:_MAX_TEXT]
         survivor_ref = str(payload.get("survivor_ref") or "").strip()
         if text and not survivor_ref:
             survivor_ref = refs[0] if refs else ""
@@ -632,7 +695,7 @@ class MemoryProposalStore:
             # other than the exact bytes on disk would read as drift on undo.
             body = _note_body(text)
             new_bytes = body.encode("utf-8")
-            _write_note(target, body)
+            # C7-A11 (P1): The Undo exists BEFORE the disk write does.
             action_id = self._journal(
                 kind="memory_restore" if prior is not None else "memory_delete_file",
                 path=target,
@@ -644,6 +707,20 @@ class MemoryProposalStore:
                     f"“{target.stem}” in memory base {base}"
                 ),
             )
+            if self.home is not None and not action_id:
+                return ApplyResult(
+                    ok=False,
+                    error=(
+                        f"could not record Undo before updating “{target.stem}”, "
+                        "so nothing was changed"
+                    ),
+                )
+            try:
+                _write_note(target, body)
+            except BaseException:
+                if action_id:
+                    self._un_journal(action_id)
+                raise
             changed.append(
                 f"{'Rewrote' if prior is not None else 'Created'} “{target.stem}”"
             )
@@ -663,33 +740,7 @@ class MemoryProposalStore:
                 # Never remove the note we just wrote the survivor text into.
                 continue
             prior = _read_note(victim)
-            try:
-                victim.unlink()
-            except OSError as exc:
-                # PART of this suggestion is already on disk. Say so in the
-                # error itself — the caller leaves the record pending, and a
-                # bare "could not remove X" would let the user believe their
-                # notes were untouched while a rewrite and a deletion stood.
-                detail = f"could not remove “{victim.stem}”: {exc}"
-                if changed:
-                    from ..ltm.manager import bump_append_epoch
-
-                    bump_append_epoch()
-                    detail += (
-                        ". Part of this was already done: "
-                        + "; ".join(changed)
-                        + " — undo those from Time travel if you don't want them."
-                    )
-                return ApplyResult(
-                    ok=False,
-                    error=detail,
-                    detail="; ".join(changed),
-                    changed=changed,
-                    skipped=skipped,
-                    undo_ids=undo_ids,
-                    undoable=bool(undo_ids),
-                    partial=bool(changed),
-                )
+            # C7-A11 (P1): Journal pre-image BEFORE unlinking the note.
             action_id = self._journal(
                 kind="memory_restore",
                 path=victim,
@@ -703,6 +754,56 @@ class MemoryProposalStore:
                     f"from memory base {base}"
                 ),
             )
+            if self.home is not None and not action_id:
+                detail = f"could not record Undo before removing “{victim.stem}”"
+                if changed:
+                    from ..ltm.manager import bump_append_epoch
+
+                    bump_append_epoch()
+                    detail += (
+                        ". Part of this was already done: "
+                        + "; ".join(changed)
+                        + "; undo those from Time travel if you don't want them."
+                    )
+                return ApplyResult(
+                    ok=False,
+                    error=detail,
+                    detail="; ".join(changed),
+                    changed=changed,
+                    skipped=skipped,
+                    undo_ids=undo_ids,
+                    undoable=bool(undo_ids),
+                    partial=bool(changed),
+                )
+            try:
+                victim.unlink()
+            except OSError as exc:
+                if action_id:
+                    self._un_journal(action_id)
+                # PART of this suggestion is already on disk. Say so in the
+                # error itself — the caller leaves the record pending, and a
+                # bare "could not remove X" would let the user believe their
+                # notes were untouched while a rewrite and a deletion stood.
+                detail = f"could not remove “{victim.stem}”: {exc}"
+                if changed:
+                    from ..ltm.manager import bump_append_epoch
+
+                    bump_append_epoch()
+                    detail += (
+                        ". Part of this was already done: "
+                        + "; ".join(changed)
+                        + "; undo those from Time travel if you don't want them."
+                    )
+                return ApplyResult(
+                    ok=False,
+                    error=detail,
+                    detail="; ".join(changed),
+                    changed=changed,
+                    skipped=skipped,
+                    undo_ids=undo_ids,
+                    undoable=bool(undo_ids),
+                    partial=bool(changed),
+                )
             changed.append(f"Removed “{victim.stem}”")
             if action_id:
                 undo_ids.append(action_id)
@@ -789,9 +890,26 @@ class MemoryProposalStore:
                 )
                 db.commit()
             return action_id
-        except Exception:  # noqa: BLE001 — no undo entry beats no cleanup
+        except Exception:  # noqa: BLE001 — caller refuses before mutating disk
             log.exception("could not journal the memory-review undo for %s", path)
             return ""
+
+    def _un_journal(self, action_id: str) -> None:
+        """Remove a pre-journaled Undo row when the subsequent disk write/unlink
+        failed before mutating disk. Never raises."""
+        if not action_id:
+            return
+        try:
+            with session_scope(self.engine) as db:
+                j = db.get(UndoJournal, action_id)
+                if j is not None:
+                    db.delete(j)
+                inv = db.get(ToolInvocation, action_id)
+                if inv is not None:
+                    db.delete(inv)
+                db.commit()
+        except Exception:  # noqa: BLE001
+            log.debug("could not clean up pre-journaled undo %s", action_id, exc_info=True)
 
 
 # --- note-file helpers -------------------------------------------------------
@@ -806,7 +924,7 @@ def _clean_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
         out["survivor_ref"] = survivor[:_MAX_REF]
     text = str(src.get("text") or "")
     if text.strip():
-        out["text"] = _normalize_text(text)[:_MAX_TEXT]
+        out["text"] = _mask_secret_text(_normalize_text(text))[:_MAX_TEXT]
     removes = [
         str(r).strip()[:_MAX_REF]
         for r in (src.get("remove_refs") or [])

@@ -3324,6 +3324,226 @@ def worker_main(argv: list[str] | None = None) -> int:
         return 1
 
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _sandbox_wall_preflight(
+    ws: Path, ws_real: Path, engine: Any
+) -> tuple[bool, list[str], str, Any, Any]:
+    """C7-A3 (P0): Enforce Client Wall BEFORE spawning the data sandbox child.
+
+    Returns ``(ok, extra_deny_roots, refusal_error, turn, cmap)``.
+    Refuses when ``not turn.ok``, ``turn.outside``, ``turn.spans``, when
+    ``ws`` belongs to a non-allowed client, or when ``ws`` holds any
+    non-allowed client folder (confirmed, waiting, or provisional). Fails
+    closed if the Client Wall map cannot be read. BLOCKING.
+    """
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return True, [], "", None, None
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return False, [], "The Client Wall could not be verified, so the data script was not run.", turn, None
+    if getattr(turn, "outside", False):
+        return False, [], "Data scripts cannot run across client boundaries for another app.", turn, None
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return True, [], "", turn, None
+            return False, [], "The Client Wall could not be verified, so the data script was not run.", turn, None
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return True, [], "", turn, None
+        return False, [], "The Client Wall could not be verified, so the data script was not run.", turn, None
+
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return True, [], "", turn, None
+
+    if getattr(turn, "spans", False):
+        return (
+            False,
+            [],
+            "This folder spans multiple clients, so a data script cannot run here. Open one client's folder first.",
+            turn,
+            cmap,
+        )
+
+    for cand in (ws, ws_real):
+        if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+            return (
+                False,
+                [],
+                "That folder belongs to a client and cannot be accessed by a data script here.",
+                turn,
+                cmap,
+            )
+
+    # Check if ws_real contains any confirmed/waiting/provisional client folder
+    # that this turn may NOT tell, and collect non-allowed client roots into
+    # deny_roots as defense-in-depth.
+    extra_deny: list[str] = []
+    ws_norm = os.path.normcase(str(ws_real))
+    ws_prefix = ws_norm.rstrip("\\/") + os.sep
+
+    def _is_under_ws(p_str: str) -> bool:
+        try:
+            r = os.path.normcase(os.path.realpath(os.path.abspath(p_str)))
+        except OSError:
+            return False
+        return r == ws_norm or r.startswith(ws_prefix)
+
+    for root in getattr(cmap, "confirmed", ()) or ():
+        folder = str(getattr(root, "folder", "") or "").strip()
+        if not folder:
+            continue
+        if not wall.may_tell(turn, cmap, folder=folder, title=Path(folder).name):
+            extra_deny.append(folder)
+            if _is_under_ws(folder):
+                return (
+                    False,
+                    [],
+                    "This folder contains client folders that cannot be accessed by a data script here.",
+                    turn,
+                    cmap,
+                )
+    for wait in getattr(cmap, "waiting", ()) or ():
+        for folder in getattr(wait, "homes", ()) or ():
+            f = str(folder or "").strip()
+            if not f:
+                continue
+            if not wall.may_tell(turn, cmap, folder=f, title=Path(f).name):
+                extra_deny.append(f)
+                if _is_under_ws(f):
+                    return (
+                        False,
+                        [],
+                        "This folder contains client folders that cannot be accessed by a data script here.",
+                        turn,
+                        cmap,
+                    )
+
+    # Also walk subdirectories (bounded BFS, follow_symlinks=False) so nested
+    # provisional client subtrees (e.g. WorkPlain/2026/Clients/AcmeProv) cannot
+    # be opened by run_data_script even if turn.spans was False.
+    from collections import deque
+
+    _SKIP_WALL_DIRS = frozenset({
+        ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", "dist", "build",
+    })
+    _MAX_WALL_DEPTH = 6
+    _MAX_WALL_DIRS = 2000
+    queue: deque[tuple[Path, int]] = deque([(ws_real, 0)])
+    visited = 0
+    while queue:
+        cur, depth = queue.popleft()
+        if depth >= _MAX_WALL_DEPTH:
+            continue
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if not name or name.startswith(".") or name in _SKIP_WALL_DIRS:
+                continue
+            try:
+                is_link = entry.is_symlink()
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            ep = Path(entry.path)
+            if is_link:
+                try:
+                    resolved_ep = ep.resolve()
+                except OSError:
+                    resolved_ep = ep
+                if not wall.may_tell(turn, cmap, folder=str(resolved_ep), title=resolved_ep.name):
+                    return (
+                        False,
+                        [],
+                        "This folder contains a linked client folder that cannot be accessed by a data script here.",
+                        turn,
+                        cmap,
+                    )
+                continue
+            if not is_dir:
+                continue
+            visited += 1
+            if not wall.may_tell(turn, cmap, folder=str(ep), title=ep.name):
+                return (
+                    False,
+                    [],
+                    "This folder contains a client folder that cannot be accessed by a data script here.",
+                    turn,
+                    cmap,
+                )
+            # Check one level below a Clients-type folder (e.g. 2026/Clients/probe).
+            if not wall.may_tell(turn, cmap, folder=str(ep / "probe"), title="probe"):
+                return (
+                    False,
+                    [],
+                    "This folder contains client folders that cannot be accessed by a data script here.",
+                    turn,
+                    cmap,
+                )
+            if visited >= _MAX_WALL_DIRS:
+                break
+            queue.append((ep, depth + 1))
+        if visited >= _MAX_WALL_DIRS:
+            break
+
+    return True, extra_deny, "", turn, cmap
+
+
+def _sandbox_wall_check_output(
+    text: str, ws_real: Path, turn: Any, cmap: Any
+) -> bool:
+    """C7-A3 (P0): Verify stdout/stderr against Client Wall in overlapping chunks."""
+    if not text or turn is None or cmap is None:
+        return True
+    try:
+        from ..workmap.clients import wall
+
+        full = str(text)
+        # Pass folder="" so wall.may_tell runs named-attribution across stdout/stderr
+        # rather than short-circuiting on turn.owner when ws_real belongs to turn.owner.
+        if not wall.may_tell(
+            turn, cmap, folder="", title="", snippet=full[:_WALL_CHUNK_CHARS]
+        ):
+            return False
+        if len(full) <= _WALL_CHUNK_CHARS:
+            return True
+        pos = _WALL_CHUNK_STEP
+        while pos < len(full):
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder="",
+                title="",
+                snippet=full[pos : pos + _WALL_CHUNK_CHARS],
+            ):
+                return False
+            pos += _WALL_CHUNK_STEP
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
 async def run_data_script(
     code: str,
     workspace: Path,
@@ -3331,6 +3551,7 @@ async def run_data_script(
     output_subdir: str = DEFAULT_OUTPUT_SUBDIR,
     timeout_s: int = DEFAULT_TIMEOUT_S,
     env_base: dict[str, str] | None = None,
+    engine: Any = None,
 ) -> DataSandboxResult:
     """Execute *code* inside the zero-network confined data sandbox child process.
 
@@ -3412,9 +3633,22 @@ async def run_data_script(
 
     timeout = clamp_timeout(timeout_s)
     ws_real = Path(os.path.realpath(os.path.abspath(str(ws))))
+    wall_ok, wall_deny_roots, wall_err, wall_turn, wall_cmap = await asyncio.to_thread(
+        _sandbox_wall_preflight, ws, ws_real, engine
+    )
+    if not wall_ok:
+        return DataSandboxResult(
+            ok=False,
+            stdout="",
+            stderr="",
+            returncode=-1,
+            timed_out=False,
+            output_dir="",
+            error=wall_err or "That folder belongs to a client and cannot be accessed here.",
+        )
     before_snap = await asyncio.to_thread(_snapshot_dir, output_dir)
     env = await asyncio.to_thread(build_sandbox_env, env_base)
-    deny_roots = sorted(str(r) for r in _PROTECTED_ROOTS)
+    deny_roots = sorted({*(str(r) for r in _PROTECTED_ROOTS), *wall_deny_roots})
 
     # Exclude the iron_jarvis package (and editable src/ parent if outside
     # site-packages / PyInstaller _MEIPASS) from the child's sys.path and runtime roots.
@@ -3482,6 +3716,25 @@ async def run_data_script(
     raw_stderr = _as_text(proc_res.stderr).replace("\r\n", "\n").replace("\r", "\n")
     stdout = _cap_text(redact_mask(raw_stdout), MAX_STDOUT_CHARS, "stdout")
     stderr = _cap_text(redact_mask(raw_stderr), MAX_STDERR_CHARS, "stderr")
+
+    if wall_turn is not None and wall_cmap is not None:
+        out_ok = await asyncio.to_thread(
+            _sandbox_wall_check_output,
+            f"{raw_stdout}\n{raw_stderr}",
+            ws_real,
+            wall_turn,
+            wall_cmap,
+        )
+        if not out_ok:
+            return DataSandboxResult(
+                ok=False,
+                stdout="",
+                stderr="",
+                returncode=-1,
+                timed_out=False,
+                output_dir=str(output_dir),
+                error="Data script output referenced another client and was withheld.",
+            )
 
     if proc_res.timed_out:
         return DataSandboxResult(
@@ -3595,6 +3848,7 @@ class DataSandboxTool(Tool):
             ctx.workspace,
             output_subdir=DEFAULT_OUTPUT_SUBDIR if output_subdir is None else str(output_subdir),
             timeout_s=timeout_s,
+            engine=getattr(ctx, "engine", None),
         )
 
         if not res.ok:

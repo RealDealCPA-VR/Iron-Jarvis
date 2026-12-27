@@ -131,12 +131,210 @@ def _is_under(path: Path, root: Path) -> bool:
         return False
 
 
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+
+def _builtins_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str, bool]:
+    """C7-A4 (P0): Return ``(active, turn, cmap, err, check_text)`` for Client
+    Wall checks in built-in workspace readers (``read_file``, ``list_files``,
+    ``grep``).
+
+    ``check_text`` is True whenever a turn wall scope is bound
+    (``wall.inherited() is not None`` — every chat turn, agent run, spanning
+    folder turn, client turn, outside-app turn, or fail-closed turn). For bare
+    owner-side workflow tool steps without a bound ``turn_scope``
+    (``wall.inherited() is None``), path-level Client Wall still blocks client
+    folders/files while preserving 44-b owner workflow reads of non-client
+    files whose text mentions a client (caught on egress by ``app_work``).
+    Fails closed when ``not turn.ok`` or the client map is unreadable. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, "", False
+    inherited_wall = wall.inherited()
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return (
+            True,
+            turn,
+            client_store.EMPTY_MAP,
+            "The Client Wall could not be verified, so this file was not read.",
+            True,
+        )
+    engine = getattr(ctx, "engine", None)
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, "", False
+            return (
+                True,
+                turn,
+                None,
+                "The Client Wall could not be verified, so this file was not read.",
+                True,
+            )
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, "", False
+        return (
+            True,
+            turn,
+            None,
+            "The Client Wall could not be verified, so this file was not read.",
+            True,
+        )
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, "", False
+    # Preserve 44-b saved-workflow tool steps reading a non-client file
+    # (path wall still blocks client folders/files; app_work inspects the
+    # ledger output and holds client-named workflow answers back from the app).
+    is_wfrun_outside = (
+        str(getattr(ctx, "session_id", "") or "").startswith("wfrun_")
+        and bool(getattr(turn, "outside", False))
+        and getattr(turn, "owner", None) is None
+        and not bool(getattr(turn, "spans", False))
+        and bool(getattr(turn, "ok", True))
+    )
+    check_text = (inherited_wall is not None) and not is_wfrun_outside
+    return True, turn, cmap, "", check_text
+
+
+def _builtins_wall_path_ok(
+    path: Path, turn: Any, cmap: Any, *, is_dir: bool = False
+) -> bool:
+    """C7-A4 (P0): Verify *path* (both as written and resolved) against Client Wall."""
+    from ..workmap.clients import wall
+
+    candidates: list[Path] = [path]
+    try:
+        resolved = path.resolve()
+        if str(resolved) != str(path):
+            candidates.append(resolved)
+    except OSError:
+        return False
+    for cand in candidates:
+        if is_dir:
+            if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                return False
+        else:
+            if not wall.may_tell(
+                turn, cmap, folder=str(cand.parent), title=cand.stem, files=[str(cand)]
+            ):
+                return False
+            if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                return False
+    return True
+
+
+def _builtins_wall_text_ok(
+    path: Path, text: str, turn: Any, cmap: Any
+) -> bool:
+    """C7-A4 (P0): Verify extracted text against Client Wall in overlapping chunks."""
+    from ..workmap.clients import wall
+
+    # Pass folder="" so wall.may_tell runs named-attribution over the text even
+    # when the file itself sits inside turn.owner's folder.
+    full = str(text or "")
+    if not wall.may_tell(
+        turn,
+        cmap,
+        folder="",
+        title="",
+        files=(),
+        snippet=full[:_WALL_CHUNK_CHARS],
+    ):
+        return False
+    if len(full) <= _WALL_CHUNK_CHARS:
+        return True
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full):
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder="",
+            title="",
+            files=(),
+            snippet=full[pos : pos + _WALL_CHUNK_CHARS],
+        ):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+_WALL_FILE_SCAN_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _builtins_wall_file_text_ok(
+    fp: Path, turn: Any, cmap: Any, cache: dict[str, bool]
+) -> bool:
+    """C7-A4 review fix: Memoized bounded full-file Client Wall text check
+    (up to 4 MB, failing closed on unreadable/oversize files) for grep
+    post-filters (`_search_v2` and `plain_grep_bounded`) so a match on line N
+    of a client-attributed file cannot leak because the attribution was on
+    line 1."""
+    import os
+
+    key = os.path.normcase(str(fp))
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        if fp.stat().st_size > _WALL_FILE_SCAN_MAX_BYTES:
+            cache[key] = False
+            return False
+        raw = fp.read_bytes()
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = raw.decode("utf-16")
+        elif b"\x00" in raw:
+            cache[key] = False
+            return False
+        else:
+            text = _decode_text(raw)
+        ok = _builtins_wall_text_ok(fp, text, turn, cmap)
+    except Exception:  # noqa: BLE001 — fail closed on read/decode error
+        ok = False
+    cache[key] = ok
+    return ok
+
+
+def _builtins_fs_read_allowed(path: Path, cache: dict[str, bool] | None = None) -> tuple[bool, str]:
+    """C7-A4 review fix: Enforce ``core.fs_policy.fs_read_ok`` on builtins
+    directory listings and grep searches (parity with ``ReadFileTool``)."""
+    import os
+
+    from ..core.fs_policy import fs_read_ok
+
+    if cache is not None:
+        key = os.path.normcase(str(path))
+        cached = cache.get(key)
+        if cached is not None:
+            return cached, ""
+        allowed, why = fs_read_ok(str(path))
+        cache[key] = allowed
+        return allowed, why
+    return fs_read_ok(str(path))
+
+
 #: How many empty folders a listing names (v1.490.3).
 _MAX_EMPTY_DIRS = 40
 
 
 def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
-                empty_dirs: "list[Path] | None" = None):
+                empty_dirs: "list[Path] | None" = None,
+                prune_dir: Any = None,
+                allow_file: Any = None):
     """Yield files under *base*, pruned and bounded.
 
     Returns ``(paths, truncated_reason)``. Uses ``os.walk`` rather than
@@ -156,10 +354,15 @@ def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
     out: list[Path] = []
     truncated = ""
     for root, dirs, files in os.walk(base, followlinks=False):
+        root_p = Path(root)
+        kept_dirs = [dd for dd in dirs if dd not in _SKIP_DIRS and not dd.startswith(".")]
+        if prune_dir is not None:
+            kept_dirs = [dd for dd in kept_dirs if not prune_dir(root_p / dd)]
         if (empty_dirs is not None and not dirs and not files
-                and len(empty_dirs) < _MAX_EMPTY_DIRS and Path(root) != base):
-            empty_dirs.append(Path(root))
-        dirs[:] = [dd for dd in dirs if dd not in _SKIP_DIRS and not dd.startswith(".")]
+                and len(empty_dirs) < _MAX_EMPTY_DIRS and root_p != base):
+            if prune_dir is None or not prune_dir(root_p):
+                empty_dirs.append(root_p)
+        dirs[:] = kept_dirs
         if os.name != "nt":
             # Windows' own disks hand names back in order (capitals do not
             # matter); Linux's and macOS's hand them back in whatever order the
@@ -169,7 +372,10 @@ def _walk_files(base: Path, *, limit: int, deadline_s: float = _WALK_DEADLINE_S,
             dirs.sort(key=str.upper)
             files.sort(key=str.upper)
         for fn in files:
-            out.append(Path(root) / fn)
+            fp = root_p / fn
+            if allow_file is not None and not allow_file(fp):
+                continue
+            out.append(fp)
             if len(out) >= limit:
                 return out, f"stopped at {limit} files"
         # `>=`, not `>`: on Windows time.monotonic() has ~15ms granularity, so a
@@ -1175,7 +1381,34 @@ class ReadFileTool(Tool):
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
 
         def _read_single() -> tuple[str, Any]:
+            from ..core.fs_policy import fs_read_ok
+
             path = safe_path(ctx.workspace, raw_path)
+            # C7-A4 (P0): Enforce fs_read_ok on single-file read_file as well
+            # as multi-file read_file(paths=...) so a workspace like Path.home()
+            # cannot read protected files (.ssh, vault, etc.).
+            fs_ok, fs_why = fs_read_ok(str(path))
+            if not fs_ok:
+                return (
+                    "done",
+                    _as_own_source(
+                        ToolResult(ok=False, error=f"'{raw_path}' cannot be read here: {fs_why}")
+                    ),
+                )
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return ("done", _as_own_source(ToolResult(ok=False, error=wall_err)))
+                if not _builtins_wall_path_ok(path, turn, cmap, is_dir=False):
+                    return (
+                        "done",
+                        _as_own_source(
+                            ToolResult(
+                                ok=False,
+                                error="That file belongs to a client and cannot be shared here.",
+                            )
+                        ),
+                    )
             reason = missing_file_reason(path, str(raw_path), ctx.workspace)
             if reason is not None:
                 return ("done", _as_own_source(ToolResult(ok=False, error=reason)))
@@ -1188,7 +1421,7 @@ class ReadFileTool(Tool):
             kind = _DOC_EXTENSIONS.get(path.suffix.lower())
             max_chars = _max_chars_arg(args) if window is not None else None
             if kind:
-                return ("extract", (path, kind, window, max_chars, hashed))
+                return ("extract", (path, kind, window, max_chars, hashed, wall_active and wall_check_text, turn, cmap))
             if window is not None:
                 first, limit, numbered = window
                 cap, line_extra, cut_at = _window_budget(numbered, max_chars, hashed=hashed)
@@ -1198,7 +1431,7 @@ class ReadFileTool(Tool):
                         path, first, limit, cap=cap, line_extra=line_extra, hashes_out=line_hashes,
                     )
                 except UnicodeDecodeError:
-                    return ("extract", (path, "binary", window, max_chars, hashed))
+                    return ("extract", (path, "binary", window, max_chars, hashed, wall_active and wall_check_text, turn, cmap))
                 except OSError as exc:
                     return (
                         "done",
@@ -1209,6 +1442,33 @@ class ReadFileTool(Tool):
                     counted_all=counted_all, cut_by_chars=cut, cut_at=cut_at,
                     hashed=hashed, line_hashes=line_hashes,
                 )
+                if wall_active and wall_check_text:
+                    # Check the full file when small enough so slicing offset>1
+                    # cannot skip a client header on line 1.
+                    try:
+                        full_text = path.read_text(encoding="utf-8") if path.stat().st_size <= 4_000_000 else out
+                    except OSError:
+                        return (
+                            "done",
+                            _as_own_source(
+                                ToolResult(
+                                    ok=False,
+                                    error="That file could not be verified against the Client Wall.",
+                                )
+                            ),
+                        )
+                    if not _builtins_wall_text_ok(path, full_text, turn, cmap) or not _builtins_wall_text_ok(
+                        path, out, turn, cmap
+                    ):
+                        return (
+                            "done",
+                            _as_own_source(
+                                ToolResult(
+                                    ok=False,
+                                    error="That file references client work and cannot be shared here.",
+                                )
+                            ),
+                        )
                 if related:
                     head_src = "\n".join(b for _n, b in picked[:80]) if first == 1 else None
                     hint = related_files_hint(ctx.workspace, path, source=head_src)
@@ -1221,11 +1481,21 @@ class ReadFileTool(Tool):
                 try:
                     text = path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
-                    return ("extract", (path, "binary", None, None, False))
+                    return ("extract", (path, "binary", None, None, False, wall_active and wall_check_text, turn, cmap))
                 except OSError as exc:
                     return (
                         "done",
                         _as_own_source(ToolResult(ok=False, error=f"could not read {path.name}: {exc}")),
+                    )
+                if wall_active and wall_check_text and not _builtins_wall_text_ok(path, text, turn, cmap):
+                    return (
+                        "done",
+                        _as_own_source(
+                            ToolResult(
+                                ok=False,
+                                error="That file references client work and cannot be shared here.",
+                            )
+                        ),
                     )
                 data = {"bytes": len(text)}
                 out_text = text
@@ -1246,8 +1516,19 @@ class ReadFileTool(Tool):
         tag, payload = await asyncio.to_thread(_read_single)
         if tag == "done":
             return payload
-        path, kind, window, max_chars, hashed = payload
+        path, kind, window, max_chars, hashed, wall_active, turn, cmap = payload
         result = await _extract_document(path, kind, ctx, self._router_resolver)
+        if result.ok and wall_active:
+            text_ok = await asyncio.to_thread(
+                _builtins_wall_text_ok, path, str(result.output or ""), turn, cmap
+            )
+            if not text_ok:
+                return _as_own_source(
+                    ToolResult(
+                        ok=False,
+                        error="That document references client work and cannot be shared here.",
+                    )
+                )
         if window is not None:
             result = _windowed(result, *window, max_chars, hashed=hashed)
         if not result.ok:
@@ -2181,14 +2462,40 @@ class ListFilesTool(Tool):
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         import asyncio
 
-        base = safe_path(ctx.workspace, args.get("path", "."))
-        if not base.exists():
-            return ToolResult(ok=False, error="no such directory")
-
         def _list():
+            base = safe_path(ctx.workspace, args.get("path", "."))
+            if not base.exists():
+                return None, "no such directory", [], ""
+            fs_ok, fs_why = _builtins_fs_read_allowed(base)
+            if not fs_ok:
+                return None, fs_why, [], ""
+            wall_active, turn, cmap, wall_err, _wall_ct = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return None, wall_err, [], ""
+                if not _builtins_wall_path_ok(base, turn, cmap, is_dir=base.is_dir()):
+                    return None, "That folder belongs to a client and cannot be shared here.", [], ""
             root = ctx.workspace.resolve()
             hollow: list[Path] = []
-            paths, truncated = _walk_files(base, limit=_MAX_WALK_ENTRIES, empty_dirs=hollow)
+            fs_cache: dict[str, bool] = {}
+
+            def _prune_dir(d: Path) -> bool:
+                if not _builtins_fs_read_allowed(d, fs_cache)[0]:
+                    return True
+                return bool(wall_active and not _builtins_wall_path_ok(d, turn, cmap, is_dir=True))
+
+            def _allow_file(f: Path) -> bool:
+                if not _builtins_fs_read_allowed(f, fs_cache)[0]:
+                    return False
+                return not (wall_active and not _builtins_wall_path_ok(f, turn, cmap, is_dir=False))
+
+            paths, truncated = _walk_files(
+                base,
+                limit=_MAX_WALK_ENTRIES,
+                empty_dirs=hollow,
+                prune_dir=_prune_dir,
+                allow_file=_allow_file,
+            )
             names = sorted(
                 str(p.relative_to(root)).replace("\\", "/")
                 for p in paths
@@ -2199,11 +2506,13 @@ class ListFilesTool(Tool):
                 for p in hollow
                 if _is_under(p, root)
             )
-            return names, truncated, folders
+            return names, "", folders, truncated
 
         # Offloaded for the same reason ShellTool is: this runs on the daemon's
         # single event loop, and inline it freezes every other request.
-        entries, truncated, empty = await asyncio.to_thread(_list)
+        entries, err, empty, truncated = await asyncio.to_thread(_list)
+        if entries is None:
+            return ToolResult(ok=False, error=err)
         out = "\n".join(entries)
         if empty:
             # v1.490.3, seen live: asked to move files "into the Facturen 2026
@@ -2234,6 +2543,7 @@ def _plain_grep(
     base: Path, root: Path, rx: "re.Pattern[str]", *, deadline_s: "float | None" = None,
     max_files: "int | None" = None, max_bytes: "int | None" = None, max_hits: "int | None" = None,
     hits: "list[str] | None" = None, on_file: Any = None, line_limit: "int | None" = None,
+    prune_dir: Any = None, allow_file: Any = None, allow_text: Any = None,
 ) -> "tuple[list[str], str, int, int]":
     """``grep``'s ORIGINAL search (pattern and path only), lifted out of
     the tool (v1.516.0, second review S4) so the search program
@@ -2258,9 +2568,15 @@ def _plain_grep(
     # find" read exactly like one with no match.
     oversize = 0
     if base.is_file():
-        files, truncated = [base], ""
+        files, truncated = ([base] if (allow_file is None or allow_file(base)) else []), ""
     else:
-        files, truncated = _walk_files(base, limit=max_files, deadline_s=deadline_s)
+        files, truncated = _walk_files(
+            base,
+            limit=max_files,
+            deadline_s=deadline_s,
+            prune_dir=prune_dir,
+            allow_file=allow_file,
+        )
     for fp in files:
         if time.monotonic() - started > deadline_s:
             truncated = truncated or f"stopped after {deadline_s:.0f}s"
@@ -2301,6 +2617,8 @@ def _plain_grep(
                 # must degrade to a REPORTED skip, not a silent miss.
                 unreadable += 1
                 continue
+        if allow_text is not None and not allow_text(fp, text):
+            continue
         if on_file is not None:
             try:
                 shown = str(fp.relative_to(root)).replace("\\", "/")
@@ -2443,11 +2761,78 @@ class GrepTool(Tool):
             base = safe_path(ctx.workspace, raw_path)
             if not base.exists():
                 return _as_own_source(ToolResult(ok=False, error=f"no such file or folder: {raw_path}"))
+            fs_ok, fs_why = _builtins_fs_read_allowed(base)
+            if not fs_ok:
+                return _as_own_source(ToolResult(ok=False, error=fs_why))
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return _as_own_source(ToolResult(ok=False, error=wall_err))
+                if not _builtins_wall_path_ok(base, turn, cmap, is_dir=base.is_dir()):
+                    return _as_own_source(
+                        ToolResult(
+                            ok=False,
+                            error="That path belongs to a client and cannot be shared here.",
+                        )
+                    )
+            root = ctx.workspace.resolve()
             try:
                 opts = parse_grep_options(args)
-                report = grep(base, ctx.workspace.resolve(), opts)
+                report = grep(base, root, opts)
             except SearchError as exc:
                 return _as_own_source(ToolResult(ok=False, error=str(exc)))
+            if report.entries:
+                kept_entries: list[str] = []
+                kept_files: set[str] = set()
+                fs_cache: dict[str, bool] = {}
+                text_cache: dict[str, bool] = {}
+                dropped_any = False
+                for entry in report.entries:
+                    if entry == "--":
+                        if kept_entries and kept_entries[-1] != "--":
+                            kept_entries.append(entry)
+                        continue
+                    rel = _grep_output_paths(entry)[0] if _grep_output_paths(entry) else ""
+                    fp = (root / rel) if rel else base
+                    if not _builtins_fs_read_allowed(fp, fs_cache)[0]:
+                        dropped_any = True
+                        continue
+                    if wall_active:
+                        if not _builtins_wall_path_ok(fp, turn, cmap, is_dir=False):
+                            dropped_any = True
+                            continue
+                        if wall_check_text and (
+                            not _builtins_wall_text_ok(fp, entry, turn, cmap)
+                            or not _builtins_wall_file_text_ok(fp, turn, cmap, text_cache)
+                        ):
+                            dropped_any = True
+                            continue
+                    kept_entries.append(entry)
+                    if rel:
+                        kept_files.add(rel)
+                if dropped_any:
+                    while kept_entries and kept_entries[-1] == "--":
+                        kept_entries.pop()
+                    report.entries = kept_entries
+                    report.total_entries = sum(1 for e in kept_entries if e != "--")
+                    report.files_matched = len(kept_files)
+                    if opts.output_mode == "content":
+                        report.matches = sum(
+                            1
+                            for e in kept_entries
+                            if e != "--" and not re.match(r"^.+?-\d+-", e)
+                        )
+                    elif opts.output_mode == "files_with_matches":
+                        report.matches = len(kept_entries)
+                    elif opts.output_mode == "count":
+                        total_count = 0
+                        for e in kept_entries:
+                            if ":" in e:
+                                try:
+                                    total_count += int(e.rsplit(":", 1)[1].strip())
+                                except ValueError:
+                                    pass
+                        report.matches = total_count
             res = ToolResult(
                 ok=True,
                 output=render_grep(report, opts),
@@ -2511,15 +2896,72 @@ class GrepTool(Tool):
         def _search() -> ToolResult:
             base = safe_path(ctx.workspace, raw_path)
             root = ctx.workspace.resolve()
+            if base.exists():
+                fs_ok, fs_why = _builtins_fs_read_allowed(base)
+                if not fs_ok:
+                    return _as_own_source(ToolResult(ok=False, error=fs_why))
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return _as_own_source(ToolResult(ok=False, error=wall_err))
+                if base.exists() and not _builtins_wall_path_ok(base, turn, cmap, is_dir=base.is_dir()):
+                    return _as_own_source(
+                        ToolResult(
+                            ok=False,
+                            error="That path belongs to a client and cannot be shared here.",
+                        )
+                    )
+            fs_cache: dict[str, bool] = {}
+
+            def prune_dir(d: Path) -> bool:
+                if not _builtins_fs_read_allowed(d, fs_cache)[0]:
+                    return True
+                return bool(wall_active and not _builtins_wall_path_ok(d, turn, cmap, is_dir=True))
+
+            def allow_file(f: Path) -> bool:
+                if not _builtins_fs_read_allowed(f, fs_cache)[0]:
+                    return False
+                return not (wall_active and not _builtins_wall_path_ok(f, turn, cmap, is_dir=False))
+
+            allow_text = (
+                (lambda f, txt: _builtins_wall_text_ok(f, txt, turn, cmap))
+                if (wall_active and wall_check_text)
+                else None
+            )
             # v1.516.0 (S4): a pattern that can backtrack is matched by the
             # search program, killed at the limit (``re`` holds the
             # interpreter lock: in this process it froze the whole daemon).
             # Lead's review: ``plain_grep_bounded`` itself keeps a pattern
             # that is safe on short lines in this process.
             if plain_pattern(args["pattern"]):
-                hits, truncated, unreadable, oversize = _plain_grep(base, root, rx)
+                hits, truncated, unreadable, oversize = _plain_grep(
+                    base,
+                    root,
+                    rx,
+                    prune_dir=prune_dir,
+                    allow_file=allow_file,
+                    allow_text=allow_text,
+                )
             else:
                 hits, truncated, unreadable, oversize = plain_grep_bounded(base, root, args["pattern"])
+                if hits:
+                    filtered_hits: list[str] = []
+                    text_cache: dict[str, bool] = {}
+                    for h in hits:
+                        rel = _grep_output_paths(h)[0] if _grep_output_paths(h) else ""
+                        fp = (root / rel) if rel else base
+                        if not _builtins_fs_read_allowed(fp, fs_cache)[0]:
+                            continue
+                        if wall_active:
+                            if not _builtins_wall_path_ok(fp, turn, cmap, is_dir=False):
+                                continue
+                            if wall_check_text and (
+                                not _builtins_wall_text_ok(fp, h, turn, cmap)
+                                or not _builtins_wall_file_text_ok(fp, turn, cmap, text_cache)
+                            ):
+                                continue
+                        filtered_hits.append(h)
+                    hits = filtered_hits
             out = "\n".join(hits)
             if truncated:
                 out += f"\n\n[search truncated — {truncated}. Narrow `path` or the pattern.]"

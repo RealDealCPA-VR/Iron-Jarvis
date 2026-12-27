@@ -220,7 +220,7 @@ export const LOW_TRUST_FAMILIES: ReadonlyArray<{ words: string; tools: readonly 
   // away too (`core/trust.CODE_DENY`).
   {
     words: "code it writes",
-    tools: ["run_code", "code_run", "repl"],
+    tools: ["run_code", "code_run", "repl", "run_data_script"],
   },
   {
     words: "your web services",

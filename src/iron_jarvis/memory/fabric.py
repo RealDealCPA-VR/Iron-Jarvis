@@ -209,6 +209,33 @@ def _is_rehearsal_run(session_row: Any) -> bool:
         return False
 
 
+def _session_is_local_only(session_row: Any) -> bool:
+    """C7-A2 (P0): True when ``session_row`` is marked Local only in
+    ``options_json`` OR its ``options_json`` cannot be parsed (fail closed).
+    Never raises."""
+    raw = getattr(session_row, "options_json", None)
+    if not raw:
+        return False
+    try:
+        opts = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return True
+    if not isinstance(opts, dict):
+        return True
+    return opts.get("local_only") is True
+
+
+def _may_recall_local_only() -> bool:
+    """C7-A2 (P0): May the turn in flight recall Local-only chats, sessions,
+    and lessons? Fails closed (False) when the egress scope cannot be read."""
+    try:
+        from ..providers import egress as _egress
+
+        return bool(_egress.may_recall_local_only_chats())
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
 #: The two evidence links a lesson's source is read from (v1.501.0): a run's
 #: page (``/sessions/<id>``, the learning engine's run evidence) and a chat
 #: (``/chat?thread=<id>``, a noticed correction's).
@@ -220,8 +247,9 @@ _LESSON_SOURCES_MAX = 8
 
 def _lesson_sources(lesson: Any) -> "list[tuple[str, str]]":
     """The ``(passage kind, id)`` sources a lesson's evidence links (a run,
-    a chat), for the client wall. Unreadable evidence names no source.
-    Never raises."""
+    a chat), for the client wall and Local-only filtering. Accepts ``link``,
+    ``url``, ``thread_id``, and ``session_id`` fields. Unreadable evidence
+    names no source. Never raises."""
     raw = getattr(lesson, "evidence_json", None)
     if not raw:
         return []
@@ -231,17 +259,51 @@ def _lesson_sources(lesson: Any) -> "list[tuple[str, str]]":
         data = json.loads(raw)
         out: list[tuple[str, str]] = []
         for item in data if isinstance(data, list) else []:
-            link = str(item.get("link") or "") if isinstance(item, dict) else ""
-            run = _RUN_LINK_RX.match(link)
-            chat = _CHAT_LINK_RX.match(link)
-            ref = (PASSAGE_RUN, run.group(1)) if run else (PASSAGE_CHAT, chat.group(1)) if chat else None
-            if ref is not None and ref not in out:
-                out.append(ref)
-            if len(out) >= _LESSON_SOURCES_MAX:
-                break
+            if not isinstance(item, dict):
+                continue
+            refs: list[tuple[str, str]] = []
+            for key in ("link", "url"):
+                link = str(item.get(key) or "").strip()
+                if not link:
+                    continue
+                run = _RUN_LINK_RX.match(link)
+                chat = _CHAT_LINK_RX.match(link)
+                if run:
+                    refs.append((PASSAGE_RUN, run.group(1)))
+                elif chat:
+                    refs.append((PASSAGE_CHAT, chat.group(1)))
+            tid = str(item.get("thread_id") or "").strip()
+            if tid:
+                refs.append((PASSAGE_CHAT, tid))
+            sid = str(item.get("session_id") or "").strip()
+            if sid:
+                refs.append((PASSAGE_RUN, sid))
+            for ref in refs:
+                if ref not in out:
+                    out.append(ref)
+                if len(out) >= _LESSON_SOURCES_MAX:
+                    return out
         return out
     except Exception:  # noqa: BLE001 — unreadable evidence names no source
         return []
+
+
+def _lesson_marked_local_only(lesson: Any) -> bool:
+    """C7-A2 (P0): True when a lesson's ``evidence_json`` carries an item with
+    ``local_only: true`` or non-empty unreadable evidence JSON (fail closed)."""
+    raw = getattr(lesson, "evidence_json", None)
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return True
+    if not isinstance(data, list):
+        return True
+    for item in data:
+        if isinstance(item, dict) and item.get("local_only") is True:
+            return True
+    return False
 
 
 class MemoryFabric:
@@ -1036,8 +1098,9 @@ class MemoryFabric:
             from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
-            if wall.on_owner_screen() or wall.inherited() is None:
+            if wall.on_owner_screen():
                 return hits
+            inherited_wall = wall.inherited()
             turn = wall.current()
             if turn.outside:
                 from ..mcpserver.app_work import AppTold
@@ -1069,27 +1132,41 @@ class MemoryFabric:
                 return hits
             pid = project_id or str((hits[0].extra or {}).get("project_id") or "")
             project_root = ""
+            project_name = ""
             if pid and self.engine is not None:
                 from ..core.models import Project
 
                 with session_scope(self.engine) as db:
                     proj = db.get(Project, pid)
                     project_root = str(getattr(proj, "root", "") or "").strip()
-            if project_root and not wall.may_tell(turn, cmap, folder=project_root):
+                    project_name = str(getattr(proj, "name", "") or "").strip()
+            if (project_root or project_name) and not wall.may_tell(
+                turn, cmap, folder=project_root, title=project_name
+            ):
                 return []
+            # C7-A2 (P0): Bare owner-side calls (wall.inherited() is None) on
+            # a plain non-client project preserve 44-b owner recall while
+            # client-owned/client-named projects are already refused above;
+            # any turn with an active wall scope filters every hit's text too.
+            if inherited_wall is None:
+                return hits
 
             def _hit_ok(h: FabricHit) -> bool:
                 full = str(h.snippet or "")
                 title = str(h.title or "")
+                # Pass folder="" because project_root/project_name were already
+                # gated above; keeping folder=project_root would cause
+                # wall._row_owners() to short-circuit on turn.owner and skip
+                # named attribution across title/snippet (C7-A2 review fix).
                 if not wall.may_tell(
-                    turn, cmap, folder=project_root, title=title, snippet=full[:3500]
+                    turn, cmap, folder="", title=title, snippet=full[:3500]
                 ):
                     return False
                 if len(full) > 3500:
                     pos = 3300
                     while pos < len(full):
                         if not wall.may_tell(
-                            turn, cmap, folder=project_root, title="", snippet=full[pos : pos + 3500]
+                            turn, cmap, folder="", title="", snippet=full[pos : pos + 3500]
                         ):
                             return False
                         pos += 3300
@@ -1100,14 +1177,73 @@ class MemoryFabric:
             log.debug("memory fabric: project knowledge could not be judged for the client wall", exc_info=True)
             return []
 
+    def _without_local_only_lessons(self, lessons: list) -> list:
+        """C7-A2 (P0): Exclude Local-only lessons when the turn in flight is
+        not allowed to recall Local-only work (cloud chat/run). Fails closed
+        when Local-only thread or session status cannot be read."""
+        if not lessons or _may_recall_local_only():
+            return lessons
+        try:
+            from ..providers import egress as _egress
+            from ..workmap.clients.wall import PASSAGE_CHAT, PASSAGE_RUN
+
+            kept_home: "frozenset[str] | None" = (
+                _egress.local_only_thread_ids(self.engine)
+                if self.engine is not None
+                else None
+            )
+            sources = [_lesson_sources(les) for les in lessons]
+            run_ids = sorted({
+                ref
+                for refs in sources
+                for kind, ref in refs
+                if kind == PASSAGE_RUN and ref
+            })
+            run_local: "dict[str, bool] | None" = {} if self.engine is not None else None
+            if run_ids and self.engine is not None:
+                try:
+                    from sqlmodel import select
+
+                    from ..core.models import Session
+
+                    with session_scope(self.engine) as db:
+                        rows = list(
+                            db.exec(select(Session).where(Session.id.in_(run_ids)))  # type: ignore[attr-defined]
+                        )
+                    run_local = {r.id: _session_is_local_only(r) for r in rows}
+                except Exception:  # noqa: BLE001 — fail closed on unreadable DB
+                    run_local = None
+
+            out: list = []
+            for les, refs in zip(lessons, sources):
+                if _lesson_marked_local_only(les):
+                    continue
+                blocked = False
+                for kind, ref in refs:
+                    if kind == PASSAGE_CHAT:
+                        if kept_home is None or ref in kept_home:
+                            blocked = True
+                            break
+                    elif kind == PASSAGE_RUN:
+                        if run_local is None or run_local.get(ref, True):
+                            blocked = True
+                            break
+                if not blocked:
+                    out.append(les)
+            return out
+        except Exception:  # noqa: BLE001 — fail closed
+            log.debug("memory fabric: Local-only lesson filter failed; withholding lessons", exc_info=True)
+            return []
+
     def _lessons(self, k: int, qtokens: set[str]) -> list[FabricHit]:
         """Lessons, by lexical relevance and weight. v1.501.0 (north-star
         1.1): task reflections are left out, as ``apply_to_prompt`` leaves
         them out (the learning engine's one ``_PROMPT_EXCLUDED_SOURCES``),
         and a lesson whose evidence names a source run or chat passes THE
-        CLIENT WALL by that source (``_walled``; every source must be told).
-        When the wall cannot be read no sourced lesson is; a lesson with no
-        source (a stated preference, a note on a reply) is told as before."""
+        CLIENT WALL by that source (``_walled``; every source must be told)
+        and Local-only gating (C7-A2). When the wall cannot be read no sourced
+        lesson is; a lesson with no source (a stated preference, a note on a
+        reply) is told as before."""
         learning = self.learning
         if learning is None:
             return []
@@ -1121,7 +1257,10 @@ class MemoryFabric:
             return []
         relevant = [(les, _lexical(qtokens, getattr(les, "text", ""))) for les in lessons]
         relevant = [(les, rel) for les, rel in relevant if rel > 0.0]
-        kept = {id(les) for les in self._walled_lessons([les for les, _r in relevant])}
+        allowed_lessons = self._without_local_only_lessons(
+            self._walled_lessons([les for les, _r in relevant])
+        )
+        kept = {id(les) for les in allowed_lessons}
         out: list[FabricHit] = []
         for les, rel in relevant:
             if id(les) not in kept:
@@ -1369,6 +1508,7 @@ class MemoryFabric:
                 )
         except Exception:  # noqa: BLE001
             return {}
+        allow_local_only = _may_recall_local_only()
         return {
             r.id: (getattr(getattr(r, "status", None), "value", None)
                    or str(getattr(r, "status", "")))
@@ -1376,7 +1516,9 @@ class MemoryFabric:
             # Leap 06-a: a REHEARSAL's run is no past work (it changed
             # nothing and was told to carry on as if it had): its hit is
             # dropped like a run that is gone.
+            # C7-A2 (P0): Local-only runs stay out of cloud recall.
             if not _is_rehearsal_run(r)
+            and (allow_local_only or not _session_is_local_only(r))
         }
 
     def _sessions_lexical(self, k: int, qtokens: set[str]) -> list[FabricHit]:
@@ -1402,10 +1544,13 @@ class MemoryFabric:
                 )
         except Exception:  # noqa: BLE001
             return []
+        allow_local_only = _may_recall_local_only()
         out: list[FabricHit] = []
         for s in rows:
             if _is_rehearsal_run(s):
                 continue  # leap 06-a: a rehearsal is no past work (above)
+            if not allow_local_only and _session_is_local_only(s):
+                continue  # C7-A2 (P0): Local-only runs stay out of cloud recall
             # H-3: a run is found and named by its task as the owner is shown
             # it (a goal's try: its goal's words, never its list's items).
             task = shown_task_of(s)

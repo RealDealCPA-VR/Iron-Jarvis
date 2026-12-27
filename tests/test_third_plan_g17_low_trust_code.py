@@ -131,19 +131,20 @@ def _refusal(name: str, tainted: bool) -> str:
 
 def test_the_code_tools_are_registered_and_kept_apart_from_the_door_list(tmp_path):
     _app_, platform, _ = _app(tmp_path)
-    assert set(T.CODE_DENY) == set(CODE)
-    for name in CODE:
+    all_code = set(CODE) | {"run_data_script"}
+    assert set(T.CODE_DENY) == all_code
+    for name in all_code:
         tool = platform.registry.get(name)
         assert tool is not None, name
         assert tool.perm_key() == name
     # Every low run loses them, door or taint ...
-    assert set(CODE) <= T.deny_names(False) and set(CODE) <= T.deny_names(True)
-    merged = T.low_trust_overrides({n: "allow" for n in CODE})
-    assert all(merged[n] == "deny" for n in CODE)
+    assert all_code <= T.deny_names(False) and all_code <= T.deny_names(True)
+    merged = T.low_trust_overrides({n: "allow" for n in all_code})
+    assert all(merged[n] == "deny" for n in all_code)
     # ... and LOW_TRUST_DENY itself does not move (Auto's always-ask list and
     # the dashboard's low-trust words read it).
-    assert not (set(CODE) & set(T.LOW_TRUST_DENY))
-    assert not (set(CODE) & AA._standing_tools())
+    assert not (all_code & set(T.LOW_TRUST_DENY))
+    assert not (all_code & AA._standing_tools())
 
 
 def test_an_ordinary_run_is_judged_by_auto_exactly_as_before():

@@ -98,6 +98,12 @@ def tool_entry(spec: dict[str, Any]) -> dict[str, Any]:
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
+class ManifestCorruptError(ValueError):
+    """C7-A8 (P1): Raised internally when an existing manifest file cannot be
+    parsed or validated, so callers fail closed instead of treating it as a
+    fresh first load."""
+
+
 class PackManifest:
     """Read/write the per-server tool manifests under ``<home>/mcp/manifests``."""
 
@@ -113,20 +119,42 @@ class PackManifest:
         safe = _SAFE.sub("_", str(server or "")) or "_"
         return self.root / f"{safe}.json"
 
-    def load(self, server: str) -> dict[str, Any] | None:
-        """The saved manifest, or ``None`` when this pack was never recorded."""
+    def _load_state(self, server: str) -> tuple[dict[str, Any] | None, bool]:
+        """Return ``(saved_doc, is_corrupt)``.
+
+        Distinguishes a true first load (``FileNotFoundError`` -> ``(None, False)``)
+        from an existing corrupt/unreadable manifest (``(None, True)``) so
+        :meth:`record` fails closed instead of trusting every write tool.
+        """
         p = self.path(server)
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return None
+            return None, False
         except (OSError, ValueError):
-            # A corrupt file reads as "never recorded" — which trusts the NEXT
-            # load wholesale, so say so in the record rather than hide it.
-            return None
+            return None, True
         if not isinstance(raw, dict) or not isinstance(raw.get("tools"), list):
-            return None
-        return raw
+            return None, True
+        return raw, False
+
+    def load(self, server: str) -> dict[str, Any] | None:
+        """The saved manifest, or ``None`` when this pack was never recorded
+        or its saved manifest is unreadable."""
+        saved, _corrupt = self._load_state(server)
+        return saved
+
+    def _backup_corrupt(self, server: str) -> None:
+        """Best-effort backup of a corrupt manifest file before overwriting."""
+        import shutil
+        import time
+
+        p = self.path(server)
+        try:
+            if p.is_file():
+                bak = p.with_name(f"{p.name}.corrupt.{int(time.time())}")
+                shutil.copy2(p, bak)
+        except OSError:
+            pass
 
     def _write(self, server: str, doc: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -191,10 +219,16 @@ class PackManifest:
         ``quarantined()`` must never name one.
         """
         current = [e for e in (tool_entry(s) for s in specs) if e["name"]]
-        saved = self.load(server)
+        saved, corrupt = self._load_state(server)
         diff_res = self._diff_entries(current, saved) if saved is not None else None
+        if corrupt:
+            self._backup_corrupt(server)
         if trusted_names is None:
-            if saved is None:
+            if corrupt:
+                # C7-A8 (P1): Fail closed when an existing manifest is corrupt
+                # or unreadable — trust NO write_like or flagged tools!
+                trusted: set[str] = set()
+            elif saved is None:
                 trusted = {e["name"] for e in current}
             else:
                 not_trusted_now = set(diff_res["new"]) | set(diff_res["changed"])  # type: ignore[index]

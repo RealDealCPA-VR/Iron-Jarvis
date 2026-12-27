@@ -2992,7 +2992,8 @@ def build_platform(
             raise _ScheduledRunFailed(r_words)
         if task.kind == "task":
             prompt = str(payload.get("task") or "").strip()
-            review = _memory_review_plan(task, payload)
+            review = await asyncio.to_thread(_memory_review_plan, task, payload)
+            review_local_only = False
             if review is not None:
                 if review.get("empty"):
                     # The steward's own rule: an EMPTY window must NOT fire a
@@ -3006,6 +3007,13 @@ def build_platform(
                         return "memory review is switched off, so nothing ran"
                     reason = str(review.get("reason") or "").strip()
                     return "nothing new to review" + (f" — {reason}" if reason else "")
+                # C7-A1 (P0): Check BEFORE rehearsal clears `review` so Local-only
+                # chats/runs quoted in the prompt stay locked to Local only.
+                from .memory.steward import plan_is_local_only as _plan_is_local_only
+
+                review_local_only = await asyncio.to_thread(
+                    _plan_is_local_only, platform.engine, review
+                )
                 prompt = str(review.get("task") or "").strip() or prompt
             if not prompt:
                 # 12A review: a sentence for the row (it read "scheduled task
@@ -3145,10 +3153,10 @@ def build_platform(
             # the finalizers and the boot reconcile. A chat set to Local only
             # runs its schedule Local only.
             fire_options.update(await asyncio.to_thread(_schedule_report_options, task))
-            if payload.get("local_only") is True:
-                # Next leaps 19-b: a schedule made from Local only work runs
-                # Local only on every fire, whatever its chat says now. Only
-                # ever turns it on.
+            if payload.get("local_only") is True or review_local_only:
+                # Next leaps 19-b + C7-A1 (P0): a schedule made from Local only
+                # work OR a weekly memory review quoting any Local only chat/run
+                # runs Local only on this fire. Only ever turns it on.
                 fire_options["local_only"] = True
                 # H-1: and its report keeps the run's words home unless the
                 # chat it reports to is Local only when it reports (05-b
