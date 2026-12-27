@@ -202,6 +202,11 @@ class HelperParent:
     local_only: bool = False
     low_trust: bool = False
     trust_reason: str = ""
+    #: C6-A2 (P0): True when the parent turn was TAINTED by flagged untrusted
+    #: content (distinct from door-level low trust so children inherit
+    #: ``tainted_at`` and lose ``TAINTED_DENY`` web tools too).
+    tainted: bool = False
+    tainted_at: Any = None
     project_id: "str | None" = None
     #: The turn's Iron-Proxy account pin (``AccountPin`` or None).
     pin: Any = None
@@ -278,10 +283,20 @@ class HelperParent:
         return [str(t) for t in self.allow_tools if str(t).strip()], mode
 
     def trust(self) -> tuple["str | None", str]:
-        if not self.low_trust:
+        if not (self.low_trust or self.tainted or self.tainted_at is not None):
             return None, ""
         return "low", (" ".join(str(self.trust_reason or "").split())
                        or "inherited from a low-trust Build turn")
+
+    def inherited_tainted_at(self) -> Any:
+        """Return a UTC datetime when this parent was tainted, else None."""
+        if self.tainted_at is not None:
+            return self.tainted_at
+        if self.tainted:
+            from ..core.ids import utcnow
+
+            return utcnow()
+        return None
 
     def options(self) -> "dict[str, Any] | None":
         out: dict[str, Any] = {}

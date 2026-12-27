@@ -6469,6 +6469,9 @@ async def chat_stream(
         and ctx is not None
     ):
         _swarm_wall = await _chat_turn.deliverables_client_wall(d.platform, body)
+        async def _on_swarm_taint(_tool_name: str, _inj: dict[str, Any]) -> None:
+            await _chat_turn._taint_chat_turn(d, _trust_state, overrides, _tool_name, _inj)
+
         _swarm, _swarm_reg_key, _swarm_tok, _swarm_actor_tok = _swarm_rt.start_turn_swarm(
             platform=d.platform,
             thread_id=str(getattr(body, "thread_id", "") or _tool_session),
@@ -6482,7 +6485,9 @@ async def chat_stream(
             armed_grant=armed_grant,
             card_grants=card_grants,
             approval_mode=approval_mode,
-            low_trust_fn=lambda: bool(_trust_state["low"]),
+            low_trust_fn=lambda: bool(_trust_state["low"] or _trust_state["tainted"]),
+            tainted_fn=lambda: bool(_trust_state["tainted"]),
+            on_taint=_on_swarm_taint,
             local_only=bool(_egress.current_scope().on or _egress.current_scope().unread),
             stream_lane=True,
             emit=_helper_emit,
@@ -9274,8 +9279,15 @@ async def chat_stream(
                         ),
                     )
                     if _p.get("card_away"):
-                        return _away_invoke(_aw)
-                    return _aw
+                        _aw = _away_invoke(_aw)
+
+                    async def _trust_invoke(_inner):
+                        from ...core.trust import turn_trust_scope as _turn_trust_scope
+
+                        with _turn_trust_scope(_trust_state):
+                            return await _inner
+
+                    return _trust_invoke(_aw)
 
                 async def _away_invoke(_aw):
                     # 07-c review 5: the call runs (its body starts when

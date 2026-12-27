@@ -24,8 +24,10 @@ gate, a ledger row, a ``tool.executed`` event.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
+from ..core.ids import new_id
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 
 TOOL_RECORD = "chat_record"
@@ -96,7 +98,14 @@ class ChatRecordTool(_ConnectorTool):
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         """The row as it was before this report (None = there was none), so
-        Undo removes a new row or puts back what a repeat report replaced."""
+        Undo removes a new row or puts back what a repeat report replaced.
+
+        C6-A11 (P1): Pack ``app``, ``chat_key``, and ``before`` inside the
+        standard ``pre_inline`` JSON envelope (spilling to ``save_preimage``
+        when > ``INLINE_MAX_BYTES``) so ``ToolRegistry._journal_row`` persists
+        everything ``revert`` needs.
+        """
+        from ..tools.undo import INLINE_MAX_BYTES, save_preimage
         from . import reported
 
         app = reported.app_of_session(getattr(ctx, "session_id", ""))
@@ -106,16 +115,59 @@ class ChatRecordTool(_ConnectorTool):
         if not key:
             return None
         before = await asyncio.to_thread(reported.snapshot, self._engine(), app, key)
-        return {"kind": "reported_chat", "app": app, "chat_key": key, "before": before}
+        envelope: dict[str, Any] = {"app": app, "chat_key": key, "before": before}
+        encoded = json.dumps(envelope, ensure_ascii=False)
+        raw_bytes = encoded.encode("utf-8")
+        pre_ref: str | None = None
+        if len(raw_bytes) <= INLINE_MAX_BYTES:
+            pre_inline = encoded
+        else:
+            home = getattr(getattr(ctx, "config", None), "home", None)
+            if not home:
+                return None
+            pre_ref = await asyncio.to_thread(save_preimage, home, new_id("undo"), raw_bytes)
+            pre_inline = json.dumps({"app": app, "chat_key": key, "spilled": True}, ensure_ascii=False)
+        return {
+            "kind": "reported_chat",
+            "reversible": True,
+            "pre_ref": pre_ref,
+            "pre_inline": pre_inline,
+            "pre_sha256": None,
+            "post_sha256": None,
+        }
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.undo import load_preimage, read_envelope
         from . import reported
 
         if not isinstance(undo, dict) or undo.get("kind") != "reported_chat":
             return ToolResult(ok=False, error="That is not a recorded chat.")
+        env = read_envelope(undo)
+        if not isinstance(env, dict):
+            env = {}
+        if env.get("spilled") and undo.get("pre_ref"):
+            home = getattr(getattr(ctx, "config", None), "home", None)
+            if not home:
+                return ToolResult(ok=False, error="Cannot undo this recorded chat: pre-image store is unavailable.")
+            try:
+                raw_loaded = await asyncio.to_thread(load_preimage, home, str(undo["pre_ref"]))
+                parsed = json.loads(raw_loaded.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    return ToolResult(ok=False, error="Could not read the saved pre-image for this recorded chat.")
+                env = parsed
+            except Exception:  # noqa: BLE001
+                return ToolResult(ok=False, error="Could not read the saved pre-image for this recorded chat.")
+        app = str(env.get("app") or undo.get("app") or "").strip()
+        chat_key = str(env.get("chat_key") or undo.get("chat_key") or "").strip()
+        if not app or not chat_key:
+            return ToolResult(ok=False, error="Cannot undo this recorded chat: missing app or chat key.")
+        before_val = env.get("before") if "before" in env else undo.get("before")
         words = await asyncio.to_thread(
-            reported.restore, self._engine(), str(undo.get("app") or ""), str(undo.get("chat_key") or ""),
-            undo.get("before") if isinstance(undo.get("before"), dict) else None,
+            reported.restore,
+            self._engine(),
+            app,
+            chat_key,
+            before_val if isinstance(before_val, dict) else None,
         )
         return ToolResult(ok=True, output=words)
 

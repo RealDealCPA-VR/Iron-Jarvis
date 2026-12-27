@@ -1341,43 +1341,110 @@ async def publish_scan(platform: Any, minted: list[Any]) -> None:
 
 
 def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
-    """``rows`` without the :data:`WALLED_SOURCES` rows the turn in flight may
-    not be told (``workmap.clients.wall.current()``). Such a row is told only
-    when EVERY chat and run its evidence links passes the wall
-    (``wall.tell_passages``, with the row's own text read for a client's
-    name); a row whose evidence links nothing, or a wall that cannot be read,
-    tells none of them (fail closed). Every other row is returned as it is.
-    The owner's own screens (``wall.owner_screen()``) are not walled.
+    """``rows`` filtered by the active Client Wall (``workmap.clients.wall``),
+    aligned with post-C5-A6 ``MemoryFabric._walled_lessons`` (C6-A5):
+
+    * The owner's own screens (``wall.on_owner_screen()``) are not walled.
+    * When ``not turn.ok`` or the client map is unreadable, fails closed and
+      returns ``[]``.
+    * ALL rows whose evidence links a chat or run (``distilled``, ``preference``,
+      ``went_wrong``, ``reflected``, etc.) must pass ``wall.tell_passages`` for
+      every linked source AND pass chunked ``wall.may_tell`` over ``r.text``.
+    * ``WALLED_SOURCES`` rows (``went_wrong``, ``reflected``) with no linked
+      evidence still fail closed (not told).
+    * Other unsourced rows pass chunked ``wall.may_tell(turn, cmap, snippet=...)``
+      whenever the Client Wall is active (``strict`` or non-empty client map).
     BLOCKING (the client map, cached, and the chats' and runs' folders);
     never raises."""
     rows = list(rows or [])
-    walled = [r for r in rows if str(getattr(r, "source", "") or "") in WALLED_SOURCES]
-    if not walled:
-        return rows
-    allowed: set[int] = set()
+    if not rows:
+        return []
     try:
         from ..memory.fabric import _lesson_sources
+        from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
         if wall.on_owner_screen():
             return rows
-        sources = [_lesson_sources(r) for r in walled]
+        turn = wall.current()
+    except Exception:  # noqa: BLE001 — fail closed
+        log.debug("lessons could not be judged against the client wall; none are told", exc_info=True)
+        return []
+
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    cmap: Any = None
+    cmap_unreadable = False
+    if not getattr(turn, "ok", True):
+        cmap_unreadable = True
+    else:
+        try:
+            loaded = client_store.load_wall_map(engine)
+            if isinstance(loaded, client_store.ClientMap):
+                cmap = loaded
+            elif engine is not None or strict:
+                cmap_unreadable = True
+        except Exception:  # noqa: BLE001 — unreadable: fail closed
+            if engine is not None or strict:
+                cmap_unreadable = True
+
+    if not getattr(turn, "ok", True) or cmap_unreadable:
+        return []
+
+    has_clients = bool(
+        cmap is not None
+        and (cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names)
+    )
+    check_unsourced = strict or has_clients
+
+    def _text_allowed(text: str) -> bool:
+        if not check_unsourced:
+            return True
+        if cmap is None:
+            return False
+        full = str(text or "")
+        if not wall.may_tell(turn, cmap, folder="", title="", snippet=full[:3500]):
+            return False
+        if len(full) > 3500:
+            pos = 3300
+            while pos < len(full):
+                if not wall.may_tell(
+                    turn, cmap, folder="", title="", snippet=full[pos : pos + 3500]
+                ):
+                    return False
+                pos += 3300
+        return True
+
+    try:
+        sources = [_lesson_sources(r) for r in rows]
         passages = [
             (kind, ref, "", str(getattr(r, "text", "") or ""))
-            for r, refs in zip(walled, sources) for kind, ref in refs
+            for r, refs in zip(rows, sources)
+            for kind, ref in refs
         ]
-        verdicts = wall.tell_passages(engine, wall.current(), passages) if passages else []
-        if verdicts is not None:
-            at = 0
-            for r, refs in zip(walled, sources):
-                mine = verdicts[at : at + len(refs)]
+        verdicts = wall.tell_passages(engine, turn, passages) if passages else []
+        out: list[Any] = []
+        at = 0
+        for r, refs in zip(rows, sources):
+            text = str(getattr(r, "text", "") or "")
+            if refs:
+                mine = verdicts[at : at + len(refs)] if verdicts is not None else None
                 at += len(refs)
-                if refs and all(mine):
-                    allowed.add(id(r))
+                if mine is not None and len(mine) == len(refs) and all(mine) and _text_allowed(text):
+                    out.append(r)
+            else:
+                if str(getattr(r, "source", "") or "") in WALLED_SOURCES:
+                    continue
+                if _text_allowed(text):
+                    out.append(r)
+        return out
     except Exception:  # noqa: BLE001 — unsure: none of them is told
-        log.debug("a walled lesson could not be judged; it is not told", exc_info=True)
-        allowed = set()
-    return [r for r in rows if str(getattr(r, "source", "") or "") not in WALLED_SOURCES or id(r) in allowed]
+        log.debug("lessons could not be judged against the client wall; none are told", exc_info=True)
+        return []
 
 
 def chat_evidence(quote: str, thread_id: str, *, at: str = "") -> dict[str, Any] | None:

@@ -693,7 +693,12 @@ class ExcelReconcileTool(Tool):
         return str((result.data or {}).get("abs_path") or "")
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from .excel_tools import _open_error, _read_target
+        from .excel_tools import (
+            _excel_wall_check_text,
+            _excel_wall_check_workbook,
+            _open_error,
+            _read_target,
+        )
 
         sa, sb = args.get("a"), args.get("b")
         if not isinstance(sa, dict) or not isinstance(sb, dict):
@@ -718,6 +723,12 @@ class ExcelReconcileTool(Tool):
             paths.append(path)
 
         def work() -> ToolResult:
+            # C6-A7 (P0): Verify BOTH input workbooks against the Client Wall
+            # (full sheet/cell/formula scan) BEFORE reading or writing save_as.
+            for p in paths:
+                w_ok, w_err = _excel_wall_check_workbook(p, ctx)
+                if not w_ok:
+                    return ToolResult(ok=False, error=w_err)
             if target is not None and target.exists():
                 return ToolResult(ok=False, error=f"{target.name} already exists in the workspace; give save_as another name")
             sides = []
@@ -738,6 +749,12 @@ class ExcelReconcileTool(Tool):
             res = match(a, b, days=days, tolerance_cents=tol)
             t = totals(a, b, res)
             text = render(a, b, res, t, days=days, tolerance_cents=tol)
+            # C6-A7 (P0): Check rendered reconciliation output against the
+            # Client Wall BEFORE persisting save_as or returning ToolResult.
+            for p in paths:
+                wt_ok, wt_err = _excel_wall_check_text(p, text, ctx)
+                if not wt_ok:
+                    return ToolResult(ok=False, error=wt_err)
             data: dict[str, Any] = {
                 **{k: (v / 100 if k.endswith(("total", "total_a")) or k in ("difference", "explained") else v) for k, v in t.items()},
                 "ties": t["difference"] == t["explained"],

@@ -378,6 +378,41 @@ def _toggle_platform_components(
             except Exception:  # noqa: BLE001 — missing integration is simply skipped
                 pass
 
+    # C6-A10 (P1): Toggle kit-owned custom ScriptTools so disable_kit / remove_kit
+    # unregister them cleanly and enable_kit reloads them.
+    kit_id = str(manifest.get("id") or "").strip()
+    tool_names = unit_names_by_kind.get("tool") or set()
+    registry = getattr(platform, "registry", None)
+    home = getattr(config, "home", None) if config is not None else None
+    if registry is not None and home and (tool_names or kit_id):
+        from .script_tools import (
+            _is_script_tool,
+            kit_id_for_script_tool,
+            reload_custom_script_tools,
+        )
+
+        # Unregister any live ScriptTool owned by this kit when disabling/removing
+        # (covers remove_kit where state.json may still say enabled=True prior to move).
+        removed_live: set[str] = set()
+        if not enabled and kit_id:
+            for tname in list(registry.names()):
+                cur = registry.get(tname)
+                if _is_script_tool(cur) and kit_id_for_script_tool(home, cur) == kit_id:
+                    registry.unregister(tname)
+                    removed_live.add(tname)
+        if tool_names or removed_live:
+            reload_res = reload_custom_script_tools(platform)
+            reported_ids: set[str] = set(removed_live)
+            if enabled:
+                reported_ids.update(reload_res.get("registered") or ())
+                reported_ids.update(reload_res.get("updated") or ())
+                reported_ids.update(tool_names)
+            else:
+                reported_ids.update(reload_res.get("removed") or ())
+                reported_ids.update(tool_names)
+            for tid in sorted(reported_ids):
+                toggled.append({"kind": "tool", "id": tid, "enabled": enabled})
+
     return toggled
 
 

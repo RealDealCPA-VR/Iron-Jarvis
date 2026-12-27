@@ -34,6 +34,10 @@ class MemoryRecord(SQLModel, table=True):
     #: The folder the work was in, as the wall keys it (``TurnWall.folder_key``;
     #: "" = no folder).
     origin_folder: str | None = None
+    #: C6-A6 (P0): True when written inside a Local-only scope (additive column;
+    #: core.db reconciler adds it automatically on existing DBs). Prevents
+    #: Local-only memories from leaking to cloud chats or external /mcp clients.
+    local_only: bool = Field(default=False)
 
 
 class MemoryLinkRecord(SQLModel, table=True):

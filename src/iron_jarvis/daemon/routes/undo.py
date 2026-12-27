@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from pathlib import Path
@@ -34,6 +35,12 @@ from ...tools.base import Reversibility, ToolContext
 from ...tools.undo import RevertConflict
 
 logger = logging.getLogger("iron_jarvis.undo")
+
+# C6-A13 (P1): In-flight action_id guard preventing concurrent duplicate
+# ``perform_undo`` calls from running non-idempotent revert side effects twice
+# before ``_finalize`` returns HTTP 409.
+_INFLIGHT_UNDO_LOCK = threading.Lock()
+_INFLIGHT_UNDO_IDS: set[str] = set()
 
 
 # THE UNDO PRESS IS THE CONSENT (third fix plan, PG4, decision K4). A revert
@@ -335,6 +342,21 @@ async def perform_undo(d, action_id: str, *, pressed: bool = False) -> dict[str,
     False: a model's undo is gated as before."""
     consent = _pressed(action_id, pressed)
     action_id = str(action_id)
+    with _INFLIGHT_UNDO_LOCK:
+        if action_id in _INFLIGHT_UNDO_IDS:
+            raise HTTPException(
+                status_code=409,
+                detail="This action is already being undone.",
+            )
+        _INFLIGHT_UNDO_IDS.add(action_id)
+    try:
+        return await _perform_undo_body(d, action_id, consent=consent)
+    finally:
+        with _INFLIGHT_UNDO_LOCK:
+            _INFLIGHT_UNDO_IDS.discard(action_id)
+
+
+async def _perform_undo_body(d, action_id: str, *, consent: bool) -> dict[str, Any]:
     platform = d.platform
     engine = platform.engine
 

@@ -610,10 +610,35 @@ class Job:
     #: Its task was cancelled after a Stop and it ended in words as it
     #: unwound (:func:`_end_stopped`); :func:`_stopped` saves and reports it.
     ended_by_stop: bool = False
+    #: C6-A8 (P0): Snapshot of the starting turn's Client Wall so transcript
+    #: and notes checks hold even if notes run later in a separate task.
+    wall_turn: Any = None
+    wall_owner_screen: bool = False
 
     @property
     def id(self) -> str:
         return str(self.state.get("id") or "")
+
+
+def _wall_check_recording_text(job: Job, text: str) -> tuple[bool, str]:
+    """C6-A8 (P0): Verify transcribed audio or generated notes against the
+    Client Wall BEFORE persisting workspace deliverables. BLOCKING."""
+    from types import SimpleNamespace
+
+    from ..workmap.clients import wall as _wall
+    from .tools import _wall_check_text
+
+    source = Path(str(job.state.get("source") or job.state.get("transcript") or "recording.m4a"))
+    ctx = SimpleNamespace(
+        engine=getattr(job.env, "engine", None),
+        workspace=Path(str(job.state.get("workspace") or "")),
+    )
+    if job.wall_owner_screen:
+        return True, ""
+    if job.wall_turn is not None and not _wall.on_owner_screen():
+        with _wall.turn_scope(job.wall_turn):
+            return _wall_check_text(source, text, ctx)
+    return _wall_check_text(source, text, ctx)
 
 
 _LIVE: dict[str, Job] = {}
@@ -702,7 +727,15 @@ def new_state(*, source: Path, sha256: str, workspace: Path, thread_id: str, tur
 
 def start(env: Env, state: "dict[str, Any]", transcriber: R.Transcriber) -> Job:
     """Start the job's task on the running loop and track it."""
-    job = Job(state=state, env=env, transcriber=transcriber)
+    from ..workmap.clients import wall as _wall
+
+    job = Job(
+        state=state,
+        env=env,
+        transcriber=transcriber,
+        wall_turn=_wall.current(),
+        wall_owner_screen=bool(_wall.on_owner_screen()),
+    )
     _track(job)
     job.task = asyncio.get_running_loop().create_task(_run(job), name=f"recording:{job.id}")
     return job
@@ -1073,6 +1106,23 @@ async def _keep_heard(job: Job, got: "tuple[list[R.Line], float, float, bool, st
                       # ("" = it was heard to its end, or to the bound).
                       "ended_early": bool(ended), "ended_words": ended,
                       "ended_by": (job.cut_short or R.ENDED_FAILED) if ended else ""})
+    # C6-A8 (P0): Verify produced transcript against the Client Wall BEFORE
+    # writing workspace deliverables or saving lines.
+    tr_meta = job.state.get("transcriber") or {}
+    preview_text = R.transcript_markdown(
+        job.state["source_name"], lines,
+        who=str(tr_meta.get("who") or ""),
+        on_this_pc=tr_meta.get("kind") == R.THIS_PC,
+        duration=float(job.state.get("duration") or job.state.get("heard_s") or 0.0),
+        heard=float(job.state.get("heard_s") or 0.0),
+        cut=bool(job.state.get("cut")),
+        ended=str(job.state.get("ended_words") or ""),
+    )
+    w_ok, w_err = await asyncio.to_thread(_wall_check_recording_text, job, preview_text)
+    if not w_ok:
+        _fail(job, w_err)
+        await _save(job)
+        return
     await asyncio.to_thread(_write_transcript, job, lines)
     # 33-b: a Stop of the hearing is answered now (the hearing is over); one
     # pressed while the transcript was written came after the hearing, so the
@@ -1467,6 +1517,18 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
         st["notes_why"] = "No words were heard in the recording, so there are no notes."
         await _save(job)
         return
+    # C6-A8 (P0): Verify loaded transcript lines against the Client Wall before
+    # sending them to the notes model or persisting notes.
+    raw_lines_text = "\n".join(str(ln.text or "") for ln in lines)
+    wl_ok, wl_err = await asyncio.to_thread(_wall_check_recording_text, job, raw_lines_text)
+    if not wl_ok:
+        _set_status(job, STATUS_DONE if st.get("transcript_written") else STATUS_FAILED)
+        if st.get("transcript_written"):
+            st["notes_why"] = wl_err
+        else:
+            st["error"] = wl_err
+        await _save(job)
+        return
     router = env.router()
     parts = R.notes_parts(lines)
     raw: dict[str, list[dict[str, str]]] = {k: [] for k in R.KINDS}
@@ -1491,6 +1553,17 @@ async def write_notes(job: Job, choice: "dict[str, Any]", *, local_only: bool) -
     made_by = (str(tr.get("who") or "the offline speech model on this PC"))
     text = R.notes_markdown(st["source_name"], checked, writer=str(choice.get("name") or "a model"),
                             made_by=made_by, duration=duration, part=part_words(st))
+    # C6-A8 (P0): Verify produced notes against the Client Wall BEFORE writing
+    # the notes deliverable into the workspace.
+    wn_ok, wn_err = await asyncio.to_thread(_wall_check_recording_text, job, text)
+    if not wn_ok:
+        _set_status(job, STATUS_DONE if st.get("transcript_written") else STATUS_FAILED)
+        if st.get("transcript_written"):
+            st["notes_why"] = wn_err
+        else:
+            st["error"] = wn_err
+        await _save(job)
+        return
 
     def _write() -> None:
         target = write_new(Path(st["notes"]), text)

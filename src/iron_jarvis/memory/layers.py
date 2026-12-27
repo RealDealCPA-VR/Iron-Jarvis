@@ -71,6 +71,15 @@ class MemoryLayers:
         from ..detections.redact import mask
 
         text = mask(text) if isinstance(text, str) else text
+        # C6-A6 (P0): Stamp Local-only whenever written inside a Local-only scope
+        # (failing closed to True if egress scope cannot be read).
+        try:
+            from ..providers import egress as _egress
+
+            _sc = _egress.current_scope()
+            _is_local = bool(_sc.on or _sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            _is_local = True
         conds = [MemoryRecord.layer == layer, MemoryRecord.key == key]
         if scope_id is None:
             conds.append(MemoryRecord.scope_id.is_(None))
@@ -98,13 +107,21 @@ class MemoryLayers:
                 row.created_at = utcnow()
                 if origin is not None:
                     row.origin_session, row.origin_folder = origin
+                if _is_local:
+                    row.local_only = True
                 db.add(row)
                 db.commit()
                 db.refresh(row)  # re-load expired attrs before the session closes
                 self.retriever._invalidate_cache()
                 return row
         # new record -> let the retriever embed + persist it
-        record = MemoryRecord(layer=layer, scope_id=scope_id, key=key, text=text)
+        record = MemoryRecord(
+            layer=layer,
+            scope_id=scope_id,
+            key=key,
+            text=text,
+            local_only=_is_local,
+        )
         if origin is not None:
             record.origin_session, record.origin_folder = origin
         return self.retriever.add(record)

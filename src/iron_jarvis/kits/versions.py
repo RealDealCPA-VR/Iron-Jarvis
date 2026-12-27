@@ -1153,6 +1153,8 @@ def apply_source_update(
         except (OSError, ValueError):
             prev_manifest = {}
     prev_owned_names, prev_created_dir = _kit_owned_custom_tools(prev_state, kit_dir)
+    prev_skill_slugs = _kit_owned_skill_slugs(prev_state, prev_manifest, kit_id)
+    prev_wf_names = _kit_owned_workflow_names(prev_state, prev_manifest, kit_dir, kit_id)
     had_prev_tools = bool(prev_owned_names) or any(
         isinstance(u, dict) and u.get("kind") == "tool"
         for u in (prev_manifest.get("units") or [])
@@ -1203,19 +1205,26 @@ def apply_source_update(
     )
     if res.get("needs_approval"):
         return res
-    # Refresh any wired skill, workflow, or custom script tool side-effects from the updated bytes.
+    # Refresh and reconcile wired skill & workflow side-effects from the updated
+    # bytes (C6-A9): delete dropped/renamed kit-owned skills and workflows,
+    # update state.json even when v2 drops all of them, and rollback + re-raise
+    # on any error instead of silently swallowing exceptions.
     expected_custom_tool_names: list[str] = []
     new_skill_effects: list[dict[str, Any]] = []
     new_wf_effects: list[dict[str, Any]] = []
-    for unit in cand_manifest.get("units") or []:
-        ukind = str(unit["kind"])
-        rel = str(unit["path"])
-        if ukind == "skill" and f"{rel}/SKILL.md" in cand_files:
-            try:
-                from ..skills.loader import save_skill
+    try:
+        from .script_tools import is_link_or_junction
+
+        skills_changed = False
+        for unit in cand_manifest.get("units") or []:
+            ukind = str(unit["kind"])
+            rel = str(unit["path"])
+            if ukind == "skill" and f"{rel}/SKILL.md" in cand_files:
+                from ..skills.loader import save_skill, slugify as _skill_slugify
 
                 raw_text = cand_files[f"{rel}/SKILL.md"].decode("utf-8", errors="replace")
                 sname = str(unit.get("name") or cand_manifest.get("name") or kit_id)
+                _validate_skill_restore_target(home, _skill_slugify(sname))
                 saved_p = save_skill(
                     home / "skills",
                     sname,
@@ -1232,12 +1241,8 @@ def apply_source_update(
                         "slug": saved_dir.name,
                     }
                 )
-                if hasattr(getattr(platform, "skills", None), "repopulate"):
-                    platform.skills.repopulate(home)
-            except Exception:  # noqa: BLE001
-                pass
-        elif ukind == "workflow" and rel in cand_files and getattr(platform, "engine", None) is not None:
-            try:
+                skills_changed = True
+            elif ukind == "workflow" and rel in cand_files and getattr(platform, "engine", None) is not None:
                 from ..workflows.store import WorkflowStore
                 from .door import _parse_workflow_payload
 
@@ -1253,40 +1258,63 @@ def apply_source_update(
                         "steps": wf_steps,
                     }
                 )
-            except Exception:  # noqa: BLE001
-                pass
-        elif ukind == "tool" and rel in cand_files:
-            try:
-                tmeta = json.loads(cand_files[rel].decode("utf-8", errors="replace"))
-                for t_spec in (tmeta.get("tools") or []) if isinstance(tmeta, dict) else []:
-                    if isinstance(t_spec, dict) and t_spec.get("name"):
-                        expected_custom_tool_names.append(str(t_spec["name"]))
-            except ValueError:
-                pass
+            elif ukind == "tool" and rel in cand_files:
+                try:
+                    tmeta = json.loads(cand_files[rel].decode("utf-8", errors="replace"))
+                    for t_spec in (tmeta.get("tools") or []) if isinstance(tmeta, dict) else []:
+                        if isinstance(t_spec, dict) and t_spec.get("name"):
+                            expected_custom_tool_names.append(str(t_spec["name"]))
+                except ValueError:
+                    pass
 
-    # Persist updated skill/workflow side_effects into state.json so subsequent
-    # rollbacks and removals see the v2 slugs/names accurately.
-    state_path_sw = kit_dir / STATE_FILE
-    if (new_skill_effects or new_wf_effects) and state_path_sw.is_file():
-        try:
+        # Remove dropped or renamed kit-owned skills cleanly.
+        new_skill_slugs = {str(e["slug"]) for e in new_skill_effects if e.get("slug")}
+        for old_slug in prev_skill_slugs:
+            if old_slug in new_skill_slugs:
+                continue
+            target_dir = _validate_skill_restore_target(home, old_slug)
+            if target_dir.is_dir() and not is_link_or_junction(target_dir):
+                shutil.rmtree(target_dir)
+                skills_changed = True
+        if skills_changed and hasattr(getattr(platform, "skills", None), "repopulate"):
+            platform.skills.repopulate(home)
+
+        # Remove dropped or renamed kit-owned workflows cleanly.
+        if getattr(platform, "engine", None) is not None and prev_wf_names:
+            from ..workflows.store import WorkflowStore
+
+            new_wf_names = {str(e["name"]) for e in new_wf_effects if e.get("name")}
+            wf_store = WorkflowStore(platform.engine)
+            for old_wf in prev_wf_names:
+                if old_wf not in new_wf_names:
+                    wf_store.remove(old_wf)
+
+        # Persist reconciled skill/workflow side_effects into state.json (including
+        # when v2 drops all prior skills or workflows so uninstall/rollback stay exact).
+        state_path_sw = kit_dir / STATE_FILE
+        had_sw_before = bool(prev_skill_slugs or prev_wf_names)
+        if (new_skill_effects or new_wf_effects or had_sw_before) and state_path_sw.is_file():
             cur_st_sw = json.loads(state_path_sw.read_text(encoding="utf-8"))
             kept_effs = [
                 e
                 for e in (cur_st_sw.get("side_effects") or [])
                 if not (
                     isinstance(e, dict)
-                    and (
-                        (new_skill_effects and e.get("kind") == "skill")
-                        or (new_wf_effects and e.get("kind") == "workflow")
-                    )
+                    and e.get("kind") in ("skill", "workflow")
                 )
             ]
             kept_effs.extend(new_skill_effects)
             kept_effs.extend(new_wf_effects)
             cur_st_sw["side_effects"] = kept_effs
             _write_json_atomic(state_path_sw, cur_st_sw)
-        except (OSError, ValueError):
-            pass
+    except Exception:
+        snap_id = res.get("snapshot_id")
+        if snap_id:
+            try:
+                rollback_version(home, kit_id, snapshot_id=str(snap_id), platform=platform)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
 
     # C4-A7 (P1): Reconcile kit-owned custom-tools files even when tool_sources == []
     # (e.g. v2 dropped all tool units), check dest_script/dest_sidecar symlinks,

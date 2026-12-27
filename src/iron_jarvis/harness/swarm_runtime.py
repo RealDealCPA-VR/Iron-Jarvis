@@ -773,15 +773,17 @@ def _worker_allowed_tools(
     low_trust: bool,
     stream_lane: bool,
     office_mode: bool = False,
+    tainted: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
     """Compute strict ``(allowed_tool_names, worker_overrides)`` for a worker."""
-    from ..core.trust import deny_names, low_trust_overrides
+    from ..core.trust import deny_names, is_custom_host_tool, low_trust_overrides
     from ..tools.base import Reversibility
 
     registry = platform.registry
     permissions = platform.permissions
     is_readonly = swarm_role in READONLY_SWARM_ROLES
     office_reviewer_set = set(OFFICE_REVIEWER_TOOLS) if (office_mode and swarm_role == "reviewer") else set()
+    effective_low = bool(low_trust or tainted)
 
     raw_candidates: list[str] = []
     if is_readonly:
@@ -798,10 +800,12 @@ def _worker_allowed_tools(
     for k, v in (overrides or {}).items():
         if v in ("deny", "ask"):
             worker_overrides[k] = v
-    if low_trust:
-        worker_overrides.update(low_trust_overrides(worker_overrides))
+    low_deny = deny_names(bool(tainted), registry=registry) if effective_low else frozenset()
+    if effective_low:
+        worker_overrides.update(
+            low_trust_overrides(worker_overrides, low_deny, registry=registry)
+        )
 
-    low_deny = deny_names(False) if low_trust else frozenset()
     allowed: list[str] = []
     seen: set[str] = set()
     for name in raw_candidates:
@@ -821,14 +825,16 @@ def _worker_allowed_tools(
         # Double-lock: NEVER arm any non-READONLY Office tool on reviewer.
         if n in office_reviewer_set and getattr(tool, "reversibility", None) is not Reversibility.READONLY:
             continue
-        if low_trust and n in low_deny:
+        pk = tool.perm_key()
+        if effective_low and (
+            n in low_deny or pk in low_deny or is_custom_host_tool(n, tool, registry)
+        ):
             continue
         # Headless Swarm workers run with cannot_ask=True and cannot show a
         # Local-only approval card, so under Local only they NEVER arm any
         # tool that can reach outside this PC on either lane.
         if local_only and (n in _egress.INTERNET_TOOLS or _egress.reaches_outside(tool, registry)):
             continue
-        pk = tool.perm_key()
         if worker_overrides.get(n) == "deny" or worker_overrides.get(pk) == "deny":
             continue
         mode = getattr(permissions.mode_for(pk, worker_overrides), "value", "ask")
@@ -888,18 +894,35 @@ def make_worker_step_runner(
     max_step_rounds: int = DEFAULT_WORKER_STEP_ROUNDS,
     office_mode: bool = False,
     client_wall: Any = None,
+    tainted_fn: Callable[[], bool] | None = None,
+    on_taint: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> WorkerStepRunner:
     """Create a real persistent :data:`WorkerStepRunner` backed by
     ``platform.router`` and ``platform.registry``."""
+    import inspect as _inspect
+
+    from ..computeruse.safety import fence_outside_words
     from ..context.agent_window import plan_agent_transcript
     from ..context.budget import estimate_tokens as _estimate_tokens
     from ..core import auto_approve as _auto
     from ..core.ids import utcnow
+    from ..core.trust import (
+        deny_names as _deny_names,
+        is_custom_host_tool as _is_custom_host_tool,
+        low_trust_overrides as _low_trust_overrides,
+        low_trust_refusal as _low_trust_refusal,
+        turn_trust_scope as _turn_trust_scope,
+    )
     from ..iron_proxy.pin import AccountPin, current as current_pin, reset_pin, set_pin
     from ..mcp.interact import MCP_SCOPE
     from ..providers.failure_words import peer_gone_words
-    from ..tools.base import ToolContext
+    from ..tools.base import ToolContext, declares_own_source
+    from ..tools.builtins import is_own_source
     from ..tools.permissions import PermissionMode
+
+    # C6-A3 (P0): Shared swarm-level taint flag so once ANY worker reads flagged
+    # untrusted content, subsequent rounds and steps across the swarm stay tainted.
+    swarm_taint_state: dict[str, bool] = {"tainted": False}
 
     async def run_worker_step(req: WorkerStepRequest) -> WorkerStepResult:
         seat = req.seat
@@ -935,7 +958,8 @@ def make_worker_step_runner(
                     steps=0,
                 )
 
-        low_trust = bool(low_trust_fn())
+        tainted = bool(swarm_taint_state["tainted"] or (tainted_fn() if tainted_fn is not None else False))
+        low_trust = bool(low_trust_fn() or tainted)
         effective_office = bool(
             office_mode
             or is_office_swarm_turn(brief=req.brief, worker_tools=worker_tools)
@@ -949,10 +973,12 @@ def make_worker_step_runner(
             overrides=overrides,
             local_only=local_only,
             low_trust=low_trust,
+            tainted=tainted,
             stream_lane=stream_lane,
             office_mode=effective_office,
         )
         allowed_set = set(allowed_list)
+        worker_trust_state: dict[str, bool] = {"low": low_trust, "tainted": tainted}
 
         # Build session_allow respecting approval posture (deny, ask narrowing,
         # and Local-only outside-reach boundaries always win).
@@ -1110,8 +1136,13 @@ def make_worker_step_runner(
         try:
             with contextlib.ExitStack() as stack:
                 stack.enter_context(_call_ledger.counted_scope())
+                stack.enter_context(_turn_trust_scope(worker_trust_state))
                 if local_only:
-                    stack.enter_context(_egress.local_only_scope(thread_id or req.session_id))
+                    stack.enter_context(_egress.local_only_scope(True))
+                if client_wall is not None:
+                    from ..workmap.clients import wall as _client_wall
+
+                    stack.enter_context(_client_wall.turn_scope(client_wall))
 
                 for r_idx in range(max_rounds):
                     plan = plan_agent_transcript(
@@ -1204,18 +1235,39 @@ def make_worker_step_runner(
                             and t_obj is not None
                             and _egress.reaches_outside(t_obj, platform.registry)
                         )
+                        raw_args = tc.arguments or {}
+                        # C6-A3 (P0): Under low trust / taint, shell MUST isolate
+                        # (set AFTER model args so the model cannot unset it) and
+                        # newly denied tools (TAINTED_DENY / custom host tools)
+                        # are refused even mid-round.
+                        effective_low_now = bool(low_trust or tainted or swarm_taint_state["tainted"])
+                        effective_tainted_now = bool(tainted or swarm_taint_state["tainted"])
+                        if effective_low_now:
+                            denied_now = _deny_names(effective_tainted_now, registry=platform.registry)
+                            is_cust = _is_custom_host_tool(tc.name, t_obj, platform.registry)
+                            if tc.name in denied_now or pk in denied_now or is_cust:
+                                deny_kw["deny_reason"] = _low_trust_refusal(
+                                    tc.name, effective_tainted_now, is_custom=is_cust
+                                )
+                                deny_kw["deny_label"] = "low trust"
+                        call_args = (
+                            {**raw_args, "_isolate": True}
+                            if tc.name == "shell" and isinstance(raw_args, dict) and effective_low_now
+                            else raw_args
+                        )
 
                         # Honour each armed tool's own spend_check + Git/Iron Jarvis
                         # protected-file guard before invoking headless.
-                        own_refusal = await _worker_own_check_refusal(
-                            platform,
-                            tc.name,
-                            tc.arguments or {},
-                            worker_ctx,
-                            allowed_names=allowed_set,
-                        )
-                        if own_refusal:
-                            deny_kw["deny_reason"] = own_refusal
+                        if not deny_kw:
+                            own_refusal = await _worker_own_check_refusal(
+                                platform,
+                                tc.name,
+                                call_args,
+                                worker_ctx,
+                                allowed_names=allowed_set,
+                            )
+                            if own_refusal:
+                                deny_kw["deny_reason"] = own_refusal
 
                         # Evaluate auto_approve rules for ask-tier tools when not already granted.
                         if (
@@ -1224,18 +1276,18 @@ def make_worker_step_runner(
                             and tc.name not in call_allow
                             and pk not in call_allow
                             and approval_mode in _auto.EASED_MODES
-                            and platform.permissions.mode_for(pk, worker_overrides, args=tc.arguments)
+                            and platform.permissions.mode_for(pk, worker_overrides, args=call_args)
                             is PermissionMode.ASK
                         ):
                             verdict = await asyncio.to_thread(
                                 _auto.classify,
                                 tc.name,
-                                tc.arguments,
+                                call_args,
                                 mode=approval_mode,
                                 tool=t_obj,
                                 workspace=req.workspace,
                                 forced="local_only" if outside_local else "",
-                                low_trust=low_trust,
+                                low_trust=effective_low_now,
                             )
                             if verdict.passes and not outside_local:
                                 call_allow.add(tc.name)
@@ -1246,7 +1298,7 @@ def make_worker_step_runner(
                         try:
                             res = await platform.registry.invoke(
                                 tc.name,
-                                tc.arguments or {},
+                                call_args,
                                 worker_ctx,
                                 platform.permissions,
                                 allowed_names=allowed_set,
@@ -1259,6 +1311,56 @@ def make_worker_step_runner(
                                 posted_directly = True
                             content = _format_tool_output(res)
                             tc_ok = bool(getattr(res, "ok", False))
+                            # C6-A3 (P0): Scan and fence untrusted tool outputs
+                            # before returning to the worker LLM; taint worker +
+                            # parent immediately if flagged.
+                            if (
+                                t_obj is not None
+                                and getattr(t_obj, "returns_untrusted_content", False)
+                                and not (is_own_source(res) and declares_own_source(t_obj))
+                            ):
+                                content, inj = fence_outside_words(content, res, t_obj)
+                                if inj.get("flagged"):
+                                    tainted = True
+                                    low_trust = True
+                                    swarm_taint_state["tainted"] = True
+                                    worker_trust_state["low"] = True
+                                    worker_trust_state["tainted"] = True
+                                    tainted_deny = _deny_names(True, registry=platform.registry)
+                                    worker_overrides.update(
+                                        _low_trust_overrides(
+                                            worker_overrides,
+                                            tainted_deny,
+                                            registry=platform.registry,
+                                        )
+                                    )
+                                    allowed_list = [
+                                        an
+                                        for an in allowed_list
+                                        if an not in tainted_deny
+                                        and not _is_custom_host_tool(
+                                            an, platform.registry.get(an), platform.registry
+                                        )
+                                    ]
+                                    allowed_set = set(allowed_list)
+                                    base_session_allow.difference_update(tainted_deny)
+                                    tool_specs = (
+                                        platform.registry.specs(
+                                            allowed_list,
+                                            project_id=worker_ctx.project_id,
+                                            workspace=req.workspace,
+                                            home=getattr(getattr(platform, "config", None), "home", None),
+                                        )
+                                        if allowed_list
+                                        else []
+                                    )
+                                    if on_taint is not None:
+                                        try:
+                                            cb_res = on_taint(tc.name, inj)
+                                            if _inspect.isawaitable(cb_res):
+                                                await cb_res
+                                        except Exception:  # noqa: BLE001 — never drop worker taint
+                                            log.debug("swarm on_taint callback failed", exc_info=True)
                         except asyncio.CancelledError:
                             raise
                         except Exception as tool_exc:  # noqa: BLE001 — keep tool_result pairing intact
@@ -1380,6 +1482,8 @@ def start_turn_swarm(
     title: str = "",
     office_mode: bool | None = None,
     client_wall: Any = None,
+    tainted_fn: Callable[[], bool] | None = None,
+    on_taint: Callable[[str, dict[str, Any]], Any] | None = None,
 ) -> tuple[SwarmSession, str, Any, Any]:
     """Create, register, and bind a :class:`SwarmSession` for a Swarm turn.
 
@@ -1409,6 +1513,8 @@ def start_turn_swarm(
         stream_lane=stream_lane,
         office_mode=resolved_office,
         client_wall=client_wall,
+        tainted_fn=tainted_fn,
+        on_taint=on_taint,
     )
 
     swarm_holder: list[SwarmSession] = []
