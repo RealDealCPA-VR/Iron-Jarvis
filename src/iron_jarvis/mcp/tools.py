@@ -2046,13 +2046,13 @@ def forget_live_client(name: str) -> None:
         _LIVE_CLIENTS.pop(name, None)
 
 
-def close_live_client(name: str, *, exclude: "set[int] | None" = None) -> int:
+def close_live_client(name: str) -> int:
     """Pop and close every live client tracked for pack ``name`` (C2-12:
     covers 0-tool packs whose prompts/resources client has no registered
     tools). Never raises. Returns how many distinct clients were closed."""
     with _LIVE_LOCK:
         clients = list(_LIVE_CLIENTS.pop(name, ()))
-    seen: set[int] = set(exclude) if exclude else set()
+    seen: set[int] = set()
     closed = 0
     for client in clients:
         if client is None or id(client) in seen or _is_closed(client):
