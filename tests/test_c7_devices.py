@@ -213,6 +213,17 @@ def test_c7_c1_posix_spawn_caches_pgid_and_plain_tree_kill_signals_reaped_group(
     procs_mod.kill_tree(foreign)
     assert getpgid_calls == [42424]
 
+    # MagicMock double (where getattr(proc, "_ij_pgid", None) is a MagicMock,
+    # not an int) MUST fall back to os.getpgid rather than passing a MagicMock
+    # to os.killpg.
+    from unittest.mock import MagicMock
+
+    mock_proc = MagicMock()
+    mock_proc.pid = 77777
+    mock_proc._ij_job = None
+    procs_mod.kill_tree(mock_proc)
+    assert getpgid_calls == [42424, 77777]
+
 
 def test_c7_c1_explicit_start_new_session_false_does_not_cache_pgid(
     monkeypatch: pytest.MonkeyPatch,
@@ -363,6 +374,24 @@ def test_c7_c2_failed_persist_leaves_memory_and_permissions_untouched(
     with pytest.raises((ConfigUnreadableError, OSError)):
         writer.apply({"iron_proxy_enabled": True}, actor="user", journal=False)
     assert cfg.iron_proxy_enabled is False
+
+    # 7. _iron_proxy(True) when live iron_proxy service mutates cfg before persist raises
+    class _MutatingFailingProxy:
+        def set_enabled(self, on: bool) -> None:
+            cfg.iron_proxy_enabled = on
+            raise exc_factory()
+
+        def start(self) -> None:
+            raise AssertionError("start must not run after failed set_enabled")
+
+        def stop(self) -> None:
+            raise AssertionError("stop must not run after failed set_enabled")
+
+    platform.iron_proxy = _MutatingFailingProxy()
+    with pytest.raises((ConfigUnreadableError, OSError)):
+        writer.apply({"iron_proxy_enabled": True}, actor="user", journal=False)
+    assert cfg.iron_proxy_enabled is False
+    platform.iron_proxy = None
 
 
 def test_c7_c2_corrupt_toml_on_disk_never_mutates_cfg_and_valid_save_still_works(
@@ -1230,6 +1259,49 @@ def test_c7_c11_events_ws_teardown_clean_aclose_and_bounded_send_timeout(
 
     asyncio.run(_case_hanging_send(trigger_event=True))
     asyncio.run(_case_hanging_send(trigger_event=False))
+
+
+def test_c7_c11_events_ws_testclient_teardown_stress_and_outer_cancel(
+    tmp_path: Path,
+) -> None:
+    """Multi-iteration Starlette `TestClient.websocket_connect('/events')` stress
+    pin: `WebSocketTestSession.__exit__` calls `close(1000)` + `cs.cancel()` and
+    MUST suffer 0 `CancelledError` flakes and leave 0 lingering subscribers.
+    Also verifies outer task cancellation inside `/events` still propagates."""
+    from fastapi.testclient import TestClient
+
+    from iron_jarvis.daemon.app import create_app
+
+    app = create_app(str(tmp_path))
+    bus = app.state.platform.event_bus
+    with TestClient(app) as client:
+        for i in range(40):
+            with client.websocket_connect("/events") as ws:
+                client.portal.call(bus.publish, "test.stress", {"i": i})
+                frame = ws.receive_json()
+                assert frame["type"] == "test.stress"
+                assert frame["payload"]["i"] == i
+        assert len(bus._subscribers) == 0
+
+    # Outer task cancellation while parked in handler loop still propagates CancelledError
+    async def _case_outer_cancel() -> None:
+        local_bus = EventBus()
+        handler = _extract_events_ws_handler(local_bus)
+        orig_ws_ok = system_routes._ws_token_ok
+        system_routes._ws_token_ok = lambda _ws: True  # type: ignore[assignment]
+        try:
+            ws = _FakeEventsWS(recv_queue=asyncio.Queue())
+            task = asyncio.create_task(handler(ws))
+            await asyncio.sleep(0.02)
+            assert len(local_bus._subscribers) == 1
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert len(local_bus._subscribers) == 0
+        finally:
+            system_routes._ws_token_ok = orig_ws_ok  # type: ignore[assignment]
+
+    asyncio.run(_case_outer_cancel())
 
 
 # =========================================================================== #

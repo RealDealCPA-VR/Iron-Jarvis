@@ -203,7 +203,9 @@ export class BridgeSocket {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private stalenessTimer: ReturnType<typeof setTimeout> | null = null;
   private pairingRequestId = "";
-  /** C7-C8: deduplicate concurrent start() calls and fence suspend()/resume() races. */
+  /** C7-C8: single-flight initialization promise + lifecycle generation counter. */
+  private initPromise: Promise<void> | null = null;
+  private initialized = false;
   private startPromise: Promise<void> | null = null;
   private lifecycleGen = 0;
 
@@ -235,46 +237,70 @@ export class BridgeSocket {
    * while a valid token sits in storage would ask the user to pair a browser that
    * is already paired, and the daemon would mint a second credential for it.
    */
+  private ensureInit(): Promise<void> {
+    if (this.initialized) {
+      return Promise.resolve();
+    }
+    if (this.initPromise !== null) {
+      return this.initPromise;
+    }
+    const genAtStart = this.lifecycleGen;
+    const run = (async () => {
+      const stored = await chrome.storage.local.get([STORAGE_TOKEN_KEY, STORAGE_SUSPENDED_KEY]);
+      const token = stored[STORAGE_TOKEN_KEY];
+      if (typeof token === "string" && !this.token) {
+        this.token = token;
+      }
+      // Only adopt persisted suspend state if neither suspend() nor resume()
+      // explicitly changed lifecycle intent while storage was loading.
+      if (genAtStart === this.lifecycleGen) {
+        this.suspended = stored[STORAGE_SUSPENDED_KEY] === true;
+      }
+      const hostPermission = await this.opts.hostPermission();
+      this.hostPermission = hostPermission;
+      const browserSession = await browserSessionId();
+      if (!this.browserSession) {
+        this.browserSession = browserSession;
+      }
+      this.initialized = true;
+      // Publish loaded metadata (paired, hostPermission) so cached status in
+      // background/index.ts never stays stuck on pre-init defaults if suspend()
+      // interrupted initial boot.
+      this.emitStatus();
+    })().finally(() => {
+      if (this.initPromise === run) {
+        this.initPromise = null;
+      }
+    });
+    this.initPromise = run;
+    return run;
+  }
+
   start(): Promise<void> {
+    if (this.initialized) {
+      return Promise.resolve();
+    }
     if (this.startPromise !== null) {
       return this.startPromise;
     }
-    const run = this.doStart().finally(() => {
+    const gen = this.lifecycleGen;
+    const run = (async () => {
+      await this.ensureInit();
+      if (gen !== this.lifecycleGen) {
+        return;
+      }
+      if (this.suspended) {
+        this.setState("suspended");
+        return;
+      }
+      this.connect();
+    })().finally(() => {
       if (this.startPromise === run) {
         this.startPromise = null;
       }
     });
     this.startPromise = run;
     return run;
-  }
-
-  private async doStart(): Promise<void> {
-    const gen = this.lifecycleGen;
-    const stored = await chrome.storage.local.get([STORAGE_TOKEN_KEY, STORAGE_SUSPENDED_KEY]);
-    const token = stored[STORAGE_TOKEN_KEY];
-    if (typeof token === "string" && !this.token) {
-      this.token = token;
-    }
-    if (gen !== this.lifecycleGen) {
-      return;
-    }
-    this.token = typeof token === "string" ? token : "";
-    this.suspended = stored[STORAGE_SUSPENDED_KEY] === true;
-    const hostPermission = await this.opts.hostPermission();
-    if (gen !== this.lifecycleGen) {
-      return;
-    }
-    this.hostPermission = hostPermission;
-    const browserSession = await browserSessionId();
-    if (gen !== this.lifecycleGen) {
-      return;
-    }
-    this.browserSession = browserSession;
-    if (this.suspended) {
-      this.setState("suspended");
-      return;
-    }
-    this.connect();
   }
 
   /** Open the socket now, cancelling any pending retry. Safe to call when open. */
@@ -367,6 +393,10 @@ export class BridgeSocket {
     this.suspended = false;
     await chrome.storage.local.set({ [STORAGE_SUSPENDED_KEY]: false });
     if (gen !== this.lifecycleGen) {
+      return;
+    }
+    await this.ensureInit();
+    if (gen !== this.lifecycleGen || this.suspended) {
       return;
     }
     this.backoffMs = BACKOFF_MIN_MS;

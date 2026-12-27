@@ -807,7 +807,14 @@ class ConfigWriter:
             persist_config_values(self.platform.config.home, {"iron_proxy_enabled": on})
             self.platform.config.iron_proxy_enabled = on
             return
-        svc.set_enabled(on)
+        cfg = self.platform.config
+        prev = getattr(cfg, "iron_proxy_enabled", None)
+        try:
+            svc.set_enabled(on)
+        except BaseException:
+            if prev is not None:
+                cfg.iron_proxy_enabled = prev
+            raise
         try:
             svc.start() if on else svc.stop()
         except Exception:  # noqa: BLE001 — the switch is saved; the card shows status.error

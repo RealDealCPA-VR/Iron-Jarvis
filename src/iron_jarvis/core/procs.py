@@ -1287,6 +1287,8 @@ def _plain_tree_kill(proc: Any) -> None:
             )
         else:
             pgid = getattr(proc, "_ij_pgid", None)
+            if isinstance(pgid, bool) or not isinstance(pgid, int):
+                pgid = None
             if pgid == 0:
                 pass  # C7-C1: process group already confirmed empty (ESRCH)
             else:
@@ -1295,7 +1297,7 @@ def _plain_tree_kill(proc: Any) -> None:
                 try:
                     os.killpg(pgid, signal.SIGKILL)
                 except ProcessLookupError:
-                    if hasattr(proc, "_ij_pgid"):
+                    if isinstance(getattr(proc, "_ij_pgid", None), int):
                         with contextlib.suppress(AttributeError, TypeError):
                             proc._ij_pgid = 0  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — fall through to the plain kill

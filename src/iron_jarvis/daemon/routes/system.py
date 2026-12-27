@@ -432,15 +432,19 @@ def register(app: FastAPI, d) -> None:
         except (WebSocketDisconnect, StopAsyncIteration, RuntimeError, TimeoutError, asyncio.TimeoutError):
             pass
         finally:
-            for task in (recv_task, next_task):
+            for task in (next_task, recv_task):
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(recv_task, next_task, return_exceptions=True)
+            for task in (next_task, recv_task):
+                try:
+                    await task
+                except BaseException:
+                    pass
             try:
                 await it.aclose()
-            except Exception:
+            except BaseException:
                 pass
             try:
                 await asyncio.wait_for(ws.close(), timeout=min(2.0, _EVENTS_SEND_TIMEOUT_S))
-            except Exception:
+            except BaseException:
                 pass

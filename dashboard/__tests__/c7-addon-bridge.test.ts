@@ -265,6 +265,40 @@ describe("C7-C5: tabs.ts navigate() and settle() race guards", () => {
       await expect(tabsMod.navigate({ tab_id: 88, url: "https://fail.example/" }, true)).rejects.toThrow();
       expect(updatedListeners.size).toBe(0);
       expect(removedListeners.size).toBe(0);
+
+      // Case D: tabs.update() flips tab to "loading" without emitting onUpdated("loading"),
+      // so current() sees status === "loading", then onUpdated("complete") fires on the SAME URL.
+      let reloadGets = 0;
+      (g.chrome as { tabs: { get: () => Promise<Record<string, unknown>>; update: () => Promise<Record<string, unknown>> } }).tabs.get =
+        async () => {
+          reloadGets += 1;
+          if (reloadGets === 1) {
+            return { id: 90, url: "https://same.example/p", title: "Before", status: "complete" };
+          }
+          return { id: 90, url: "https://same.example/p", title: "Before", status: "loading" };
+        };
+      (g.chrome as { tabs: { update: () => Promise<Record<string, unknown>> } }).tabs.update = async () => ({
+        id: 90,
+        url: "https://same.example/p",
+        status: "loading",
+      });
+      const tReload = Date.now();
+      const reloadP = tabsMod.navigate({ tab_id: 90, url: "https://same.example/p" }, true);
+      await waitFor(() => expect(reloadGets).toBe(2));
+      await new Promise((r) => setTimeout(r, 15));
+      for (const fn of [...updatedListeners]) {
+        fn(90, { status: "complete" }, { id: 90, url: "https://same.example/p", title: "Reloaded", status: "complete" });
+      }
+      const reloadRes = await reloadP;
+      expect(Date.now() - tReload).toBeLessThan(1000);
+      expect(reloadRes).toMatchObject({
+        tab_id: 90,
+        url: "https://same.example/p",
+        title: "Reloaded",
+        status: "complete",
+      });
+      expect(updatedListeners.size).toBe(0);
+      expect(removedListeners.size).toBe(0);
     } finally {
       g.chrome = savedChrome;
     }
@@ -366,6 +400,204 @@ describe("C7-C8: BridgeSocket lifecycle race & background boot readiness", () =>
 
       expect(bridge.status().state).toBe("suspended");
       expect(sockets.length).toBe(0);
+    } finally {
+      g.chrome = saved.chrome;
+      g.WebSocket = saved.WebSocket;
+    }
+  });
+
+  it("handles post-boot start() during suspend(), preserves metadata/browser_session after early suspend(), and avoids ?pairing=1 on early resume()", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { chrome: g.chrome, WebSocket: g.WebSocket };
+    try {
+      const dispatchMod = bundleAddonModule("src/bridge/dispatch.ts") as {
+        Dispatcher: new () => Record<string, unknown>;
+      };
+      const socketMod = bundleAddonModule("src/bridge/socket.ts") as {
+        STORAGE_TOKEN_KEY: string;
+        STORAGE_SUSPENDED_KEY: string;
+        BridgeSocket: new (opts: Record<string, unknown>) => {
+          start: () => Promise<void>;
+          suspend: () => Promise<void>;
+          resume: () => Promise<void>;
+          status: () => { state: string; paired: boolean; hostPermission: boolean };
+        };
+      };
+
+      type FakeWS = {
+        url: string;
+        readyState: number;
+        sent: Array<Record<string, unknown>>;
+        _emit: (ev: string, payload?: unknown) => void;
+      };
+      const sockets: FakeWS[] = [];
+      class MockWS {
+        static OPEN = 1;
+        static CONNECTING = 0;
+        static CLOSING = 2;
+        static CLOSED = 3;
+        url: string;
+        readyState = 1;
+        sent: Array<Record<string, unknown>> = [];
+        private _listeners: Record<string, Array<(p: unknown) => void>> = {};
+        constructor(url: string) {
+          this.url = url;
+          sockets.push(this);
+        }
+        addEventListener(ev: string, cb: (p: unknown) => void) {
+          (this._listeners[ev] ||= []).push(cb);
+        }
+        _emit(ev: string, payload?: unknown) {
+          for (const cb of this._listeners[ev] || []) cb(payload);
+        }
+        send(raw: string) {
+          this.sent.push(JSON.parse(raw) as Record<string, unknown>);
+        }
+        close() {
+          this.readyState = 3;
+        }
+      }
+      g.WebSocket = MockWS;
+
+      // --- 2a: post-boot start() while suspend() storage.local.set is in flight ---
+      const store2a: Record<string, unknown> = {
+        [socketMod.STORAGE_TOKEN_KEY]: "c7-tok-2a",
+        [socketMod.STORAGE_SUSPENDED_KEY]: false,
+      };
+      let releaseSet2a!: () => void;
+      let holdSet2a = false;
+      g.chrome = {
+        storage: {
+          local: {
+            get: async () => ({ ...store2a }),
+            set: async (items: Record<string, unknown>) => {
+              if (holdSet2a) {
+                await new Promise<void>((r) => {
+                  releaseSet2a = r;
+                });
+              }
+              Object.assign(store2a, items);
+            },
+            remove: async () => {},
+          },
+          session: { get: async () => ({}), set: async () => {} },
+        },
+      };
+      const b2a = new socketMod.BridgeSocket({
+        dispatcher: new dispatchMod.Dispatcher(),
+        hostPermission: async () => true,
+        onDirective: async () => ({}),
+        extensionId: "ext_c7",
+        extensionVersion: "1.812.0",
+      });
+      await b2a.start();
+      expect(sockets.length).toBe(1);
+      holdSet2a = true;
+      const suspP = b2a.suspend();
+      // Post-boot onStartup/onInstalled calls start() BEFORE storage.local.set commits!
+      await b2a.start();
+      releaseSet2a();
+      await suspP;
+      expect(store2a[socketMod.STORAGE_SUSPENDED_KEY]).toBe(true);
+      expect(b2a.status().state).toBe("suspended");
+      expect(sockets.length).toBe(1); // zero new socket opened!
+
+      // --- 2b: suspend() during initial start() still populates paired, hostPermission, browser_session & emits status ---
+      sockets.length = 0;
+      const store2b: Record<string, unknown> = {
+        [socketMod.STORAGE_TOKEN_KEY]: "c7-tok-2b",
+        [socketMod.STORAGE_SUSPENDED_KEY]: false,
+      };
+      let resolveGet2b!: (v: Record<string, unknown>) => void;
+      let lastEmitted2b: Record<string, unknown> | null = null;
+      g.chrome = {
+        storage: {
+          local: {
+            get: () =>
+              new Promise<Record<string, unknown>>((r) => {
+                resolveGet2b = r;
+              }),
+            set: async (items: Record<string, unknown>) => Object.assign(store2b, items),
+            remove: async () => {},
+          },
+          session: { get: async () => ({}), set: async () => {} },
+        },
+      };
+      const b2b = new socketMod.BridgeSocket({
+        dispatcher: new dispatchMod.Dispatcher(),
+        hostPermission: async () => true,
+        onDirective: async () => ({}),
+        extensionId: "ext_c7",
+        extensionVersion: "1.812.0",
+        onStatusChange: (s: Record<string, unknown>) => {
+          lastEmitted2b = s;
+        },
+      });
+      const start2b = b2b.start();
+      await b2b.suspend();
+      resolveGet2b({
+        [socketMod.STORAGE_TOKEN_KEY]: "c7-tok-2b",
+        [socketMod.STORAGE_SUSPENDED_KEY]: false,
+      });
+      await start2b;
+      expect(sockets.length).toBe(0);
+      expect(b2b.status()).toMatchObject({ state: "suspended", paired: true, hostPermission: true });
+      expect(lastEmitted2b).toMatchObject({ state: "suspended", paired: true, hostPermission: true });
+
+      // Subsequent resume() connects paired and sends browser.hello WITH browser_session!
+      await b2b.resume();
+      expect(sockets.length).toBe(1);
+      expect(sockets[0].url).toContain("token=c7-tok-2b");
+      sockets[0]._emit("open", {});
+      await waitFor(() =>
+        expect(sockets[0].sent.some((f) => f["type"] === "browser.hello")).toBe(true),
+      );
+      const hello = sockets[0].sent.find((f) => f["type"] === "browser.hello")!;
+      expect(typeof hello["browser_session"]).toBe("string");
+      expect(String(hello["browser_session"]).length).toBeGreaterThan(0);
+      await b2b.suspend();
+
+      // --- 2c: resume() during initial start() waits for token and NEVER connects with ?pairing=1 ---
+      sockets.length = 0;
+      const store2c: Record<string, unknown> = {
+        [socketMod.STORAGE_TOKEN_KEY]: "c7-tok-2c",
+        [socketMod.STORAGE_SUSPENDED_KEY]: true,
+      };
+      let resolveGet2c!: (v: Record<string, unknown>) => void;
+      g.chrome = {
+        storage: {
+          local: {
+            get: () =>
+              new Promise<Record<string, unknown>>((r) => {
+                resolveGet2c = r;
+              }),
+            set: async (items: Record<string, unknown>) => Object.assign(store2c, items),
+            remove: async () => {},
+          },
+          session: { get: async () => ({}), set: async () => {} },
+        },
+      };
+      const b2c = new socketMod.BridgeSocket({
+        dispatcher: new dispatchMod.Dispatcher(),
+        hostPermission: async () => true,
+        onDirective: async () => ({}),
+        extensionId: "ext_c7",
+        extensionVersion: "1.812.0",
+      });
+      const start2c = b2c.start();
+      const resume2c = b2c.resume();
+      await new Promise((r) => setTimeout(r, 15));
+      // Must NOT have opened a ?pairing=1 socket while token is still loading!
+      expect(sockets.length).toBe(0);
+      resolveGet2c({
+        [socketMod.STORAGE_TOKEN_KEY]: "c7-tok-2c",
+        [socketMod.STORAGE_SUSPENDED_KEY]: true,
+      });
+      await Promise.all([start2c, resume2c]);
+      expect(sockets.length).toBe(1);
+      expect(sockets[0].url).toContain("token=c7-tok-2c");
+      expect(sockets[0].url).not.toContain("pairing=1");
+      await b2c.suspend();
     } finally {
       g.chrome = saved.chrome;
       g.WebSocket = saved.WebSocket;

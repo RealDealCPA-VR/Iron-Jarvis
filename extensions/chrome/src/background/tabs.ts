@@ -772,6 +772,9 @@ async function settle(tabId: number, opts?: SettleOptions): Promise<SettledTab> 
   if (done) {
     return promise;
   }
+  if (already.status === "loading") {
+    sawTransition = true;
+  }
   if (already.status === "unknown" || isFreshComplete(already)) {
     finish(already);
     return promise;
