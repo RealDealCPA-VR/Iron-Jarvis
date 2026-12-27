@@ -36,7 +36,8 @@ Track 6C (`feat/c6-devices`, C6-C1..C9), and Track 6D (`feat/c6-ux`, C6-D1..D12)
      preserving honest refusal on password-protected PDFs (C6-A14).
    - `dashboard/lib/api.ts` contract untouched, `dashboard/lib/useChatStream.ts`
      export surface preserved, `desktop/main.js` syntax + C6-C5/C6-C7 guards valid,
-     and Chrome add-on `dist/` built cleanly with zero `extensions/chrome/node_modules`.
+     and Chrome add-on `dist/` integrity + git hygiene (`node_modules/` & `dist/`
+     ignored and untracked).
 """
 
 from __future__ import annotations
@@ -1178,7 +1179,7 @@ async def test_c6_wire_db_vacuum_eventbus_phonedoor_and_remove_kit(
 # 4. Cross-track document, desktop, dashboard & Chrome add-on invariants:
 #    C6-B5 (.xlsx/.pdf confirmed redaction), C6-A14 (PDF AcroForm wall),
 #    api.ts untouched, useChatStream.ts export surface, desktop/main.js syntax,
-#    Chrome add-on dist/ integrity & zero node_modules
+#    Chrome add-on dist/ integrity & git hygiene (node_modules/ and dist/ untracked)
 # =========================================================================== #
 @pytest.mark.asyncio
 async def test_c6_wire_document_redaction_acroform_wall_and_ui_addon_surface(
@@ -1442,8 +1443,27 @@ async def test_c6_wire_document_redaction_acroform_wall_and_ui_addon_surface(
             )
             assert chk.returncode == 0, f"node --check desktop/main.js failed: {chk.stderr}"
 
-        # --- Part E: Chrome add-on source & built dist/ integrity ---
-        assert not (ADDON_DIR / "node_modules").exists(), "extensions/chrome/node_modules must not remain"
+        # --- Part E: Chrome add-on source, git hygiene & built dist/ integrity ---
+        # `release.yml` installs `extensions/chrome/node_modules` and builds `dist/`
+        # before running all 30 Python shards; verify git hygiene (ignored & never
+        # committed) rather than asserting on-disk absence of `node_modules`.
+        addon_gitignore_lines = {
+            ln.strip() for ln in _read_lf(ADDON_DIR / ".gitignore").splitlines()
+        }
+        assert "node_modules/" in addon_gitignore_lines
+        assert "dist/" in addon_gitignore_lines
+        if shutil.which("git") and (REPO_ROOT / ".git").exists():
+            tracked_addon_build = subprocess.run(
+                ["git", "ls-files", "extensions/chrome/node_modules", "extensions/chrome/dist"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert tracked_addon_build.returncode == 0
+            assert tracked_addon_build.stdout.strip() == "", (
+                f"extensions/chrome build/deps must never be committed: {tracked_addon_build.stdout}"
+            )
         manifest = json.loads(_read_lf(ADDON_DIR / "manifest.json"))
         named_files: list[str] = [
             manifest["background"]["service_worker"],
