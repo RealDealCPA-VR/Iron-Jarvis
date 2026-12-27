@@ -667,22 +667,30 @@ function isPermissionAllowed(wc, permission, requestingOrigin, details, opts = {
     return false;
   }
 
-  if (
-    (reqOrigin && /^https?:/i.test(reqOrigin) && secOrigin === "null") ||
-    (secOrigin && /^https?:/i.test(secOrigin) && reqOrigin === "null")
-  ) {
-    return false;
-  }
-
-  const originCandidate = reqOrigin || secOrigin;
-  if (originCandidate && /^https?:/i.test(originCandidate)) {
+  const hasHttpOrigin =
+    (reqOrigin && /^https?:/i.test(reqOrigin)) ||
+    (secOrigin && /^https?:/i.test(secOrigin));
+  if (hasHttpOrigin) {
     try {
-      const parsed = new URL(originCandidate);
+      if (reqOrigin && secOrigin) {
+        const parsedReq = new URL(reqOrigin);
+        const parsedSec = new URL(secOrigin);
+        const reqIsHttp = parsedReq.protocol === "http:" || parsedReq.protocol === "https:";
+        const secIsHttp = parsedSec.protocol === "http:" || parsedSec.protocol === "https:";
+        if (!reqIsHttp || !secIsHttp || parsedReq.origin !== parsedSec.origin) {
+          return false;
+        }
+        return origins.has(parsedReq.origin) && ALLOWED_DASHBOARD_PERMISSIONS.has(perm);
+      }
+      const parsed = new URL(reqOrigin || secOrigin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
       return origins.has(parsed.origin) && ALLOWED_DASHBOARD_PERMISSIONS.has(perm);
     } catch {
       return false;
     }
   }
+
+  const originCandidate = reqOrigin || secOrigin;
 
   if (reqOrigin && /^file:/i.test(reqOrigin) && reqOrigin !== "file://" && reqOrigin !== "file:///") {
     return perm === "media" && isMainFrame && isWakePageUrl(reqOrigin, wakeHtmlPath);
@@ -2261,8 +2269,9 @@ function restartAdoptedDaemonTidy(rec, stopping) {
 // True while something LISTENS on the daemon's port (v1.433.0 review). A
 // listen probe, not a connect: on Windows a connect to a closed loopback port
 // takes about two seconds to be refused; a listen answers at once
-// (EADDRINUSE). Any other error is "not known" and reads as free, so a guess
-// never sweeps.
+// (EADDRINUSE, or EACCES on Windows when a dual-stack daemon holds the port
+// with SO_EXCLUSIVEADDRUSE — C4-4C-1). Any other error is "not known" and
+// reads as free, so a guess never sweeps.
 function daemonPortHeld() {
   return new Promise((resolve) => {
     let srv;
@@ -2272,7 +2281,15 @@ function daemonPortHeld() {
       resolve(false);
       return;
     }
-    srv.once("error", (err) => resolve(!!err && err.code === "EADDRINUSE"));
+    srv.once(
+      "error",
+      (err) =>
+        resolve(
+          !!err &&
+            (err.code === "EADDRINUSE" ||
+              (process.platform === "win32" && err.code === "EACCES"))
+        )
+    );
     try {
       srv.listen({ host: "127.0.0.1", port: DAEMON_PORT, exclusive: true }, () => {
         srv.close(() => resolve(false));
@@ -2579,6 +2596,32 @@ function shutdown(reason) {
   // C3-C8: do NOT clear daemon-pid.json here; sweepOwnDaemonOnQuit() and
   // sweepOrphanDaemons() run AFTER shutdown() during quit/update and need the
   // recorded PID/root to locate AppImage orphans. They clear it once done.
+}
+
+// C4-4C-6: on SIGINT/SIGTERM, let app.quit() drive `before-quit` (graceful
+// daemon stop -> quitCodeHost -> shutdown -> sweepOwnDaemonOnQuit ->
+// clearLinuxDaemonPid) instead of calling shutdown() first (which set
+// shuttingDown = true and caused before-quit to bail out immediately, leaving
+// daemon-pid.json stale and an adopted Linux AppImage daemon unswept). If a
+// second signal arrives while teardown is already in flight, fall back to
+// immediate synchronous cleanup.
+function handleTerminationSignal(sig) {
+  isQuitting = true;
+  if (!shuttingDown && !quitProcessed) {
+    app.quit();
+    return;
+  }
+  shutdown(sig);
+  if (process.platform === "linux") {
+    if (_daemonClaimedThisSession && typeof sweepOrphanDaemons === "function") {
+      sweepOrphanDaemons();
+    }
+    if (typeof clearLinuxDaemonPid === "function") {
+      clearLinuxDaemonPid();
+    }
+  }
+  if (typeof app.exit === "function") app.exit(0);
+  else app.quit();
 }
 
 // Ask the daemon to exit cleanly (POST /shutdown -> uvicorn SIGTERM -> lifespan
@@ -13018,6 +13061,14 @@ async function verifyPendingUpdateBeforeQuit() {
     closeDaemonEvents(); // S1: close shared /events WebSocket
     closeConfigWatchers(); // S1: close shared config.toml fs.watch + fallback
     releaseKeepAwake(); // v1.391.0: also on a quit that skipped before-quit's teardown
+    if (
+      process.platform === "linux" &&
+      !quitProcessed &&
+      (shuttingDown || _daemonClaimedThisSession || _recordedLinuxDaemonPid > 0) &&
+      typeof clearLinuxDaemonPid === "function"
+    ) {
+      clearLinuxDaemonPid();
+    }
     if (tray) {
       try {
         tray.destroy();
@@ -13030,14 +13081,6 @@ async function verifyPendingUpdateBeforeQuit() {
 
   // Belt-and-suspenders: kill children if the main process is torn down.
   process.on("exit", shutdown);
-  process.on("SIGINT", () => {
-    isQuitting = true;
-    shutdown();
-    app.quit();
-  });
-  process.on("SIGTERM", () => {
-    isQuitting = true;
-    shutdown();
-    app.quit();
-  });
+  process.on("SIGINT", () => handleTerminationSignal("SIGINT"));
+  process.on("SIGTERM", () => handleTerminationSignal("SIGTERM"));
 }

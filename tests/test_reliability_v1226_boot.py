@@ -181,8 +181,11 @@ def test_wrong_shaped_comm_section_boots(tmp_path):
 
 
 def test_serve_bounds_the_graceful_drain():
-    src = inspect.getsource(cli_mod.serve)
-    assert "timeout_graceful_shutdown=1.0" in src
+    from iron_jarvis.daemon import serve_fast
+
+    assert "_run_serve(" in inspect.getsource(cli_mod.serve)
+    src = inspect.getsource(serve_fast.run_serve)
+    assert src.count("timeout_graceful_shutdown=1.0") == 2
 
 
 def test_lifespan_exit_checkpoints_the_wal_then_disposes(tmp_path, monkeypatch):

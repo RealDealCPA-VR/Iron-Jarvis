@@ -251,7 +251,9 @@ def test_the_launch_catalog_carries_the_resume_command(tmp_path, monkeypatch):
 
 def test_websocket_compression_is_off_for_both_entry_points():
     cli_src = (REPO / "src" / "iron_jarvis" / "daemon" / "cli.py").read_text(encoding="utf-8")
-    assert cli_src.count("ws_per_message_deflate=False") == 2
+    sf_src = (REPO / "src" / "iron_jarvis" / "daemon" / "serve_fast.py").read_text(encoding="utf-8")
+    assert cli_src.count("ws_per_message_deflate=False") == 1
+    assert sf_src.count("ws_per_message_deflate=False") == 2
 
 
 def test_the_build_poll_is_not_written_to_the_access_log():
