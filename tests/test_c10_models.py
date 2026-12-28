@@ -136,6 +136,7 @@ def test_c10_b1_docx_and_pptx_customxml_comments_zip_comments_and_embedded_pdf(t
         b'<?xml version="1.0" encoding="UTF-8"?>'
         b'<TaxPacket xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
         b'<Client ssn="222-33-4444" taxpayer="Alice Vance"/>'
+        b"<SplitSsn>714-22-<!-- x -->3333</SplitSsn>"
         b"<!-- Internal review note for SSN 333-44-5555 -->"
         b"</TaxPacket>"
     )
@@ -156,6 +157,7 @@ def test_c10_b1_docx_and_pptx_customxml_comments_zip_comments_and_embedded_pdf(t
         "444-55-6666",
         "555-66-7777",
         "712-34-5678",
+        "714-22-3333",
         "Alice Vance",
     ):
         assert expected in found_vals, f"scan_document missed {expected} in .docx: {found_vals}"
@@ -171,10 +173,11 @@ def test_c10_b1_docx_and_pptx_customxml_comments_zip_comments_and_embedded_pdf(t
             "444-55-6666",
             "555-66-7777",
             "712-34-5678",
+            "714-22-3333",
             "Alice Vance",
         ],
     )
-    assert sum(counts.values()) >= 7
+    assert sum(counts.values()) >= 8
     assert redacted_docx.is_file()
     with zipfile.ZipFile(str(redacted_docx), "r") as zf:
         assert b"444-55-6666" not in zf.comment
@@ -186,6 +189,7 @@ def test_c10_b1_docx_and_pptx_customxml_comments_zip_comments_and_embedded_pdf(t
                 b"222-33-4444",
                 b"333-44-5555",
                 b"712-34-5678",
+                b"714-22-",
                 b"Alice Vance",
             ):
                 assert secret not in raw
@@ -274,6 +278,13 @@ def test_c10_b2_pdf_xfa_attrs_entities_and_js_streams(tmp_path: Path):
         ),
     )
     page["/Contents"] = pdf.make_stream(b"BT /F1 12 Tf 72 720 Td (Visible SSN 999-88-7777) Tj ET\n")
+    # Page-level /AA /O inline /JavaScript action with /JS stream (pikepdf.Page unwrap test).
+    page["/AA"] = pikepdf.Dictionary(
+        O=pikepdf.Dictionary(
+            S=pikepdf.Name("/JavaScript"),
+            JS=pdf.make_stream(b'var ssn = "734-55-4444"; var alt = "666-55-4444";'),
+        )
+    )
     pdf.pages.append(pikepdf.Page(page))
 
     xfa_xml = (
@@ -281,6 +292,7 @@ def test_c10_b2_pdf_xfa_attrs_entities_and_js_streams(tmp_path: Path):
         b"<xfa:data><form>"
         b'<Taxpayer ssn="111-22-3333"/>'
         b"<AltSsn>&#49;23-45-6789</AltSsn>"
+        b"<SplitSsn>714-22-<!-- x -->3333</SplitSsn>"
         b"<Firm>Smith &amp; Sons LLP</Firm>"
         b"</form></xfa:data></xfa:datasets>"
     )
@@ -309,24 +321,35 @@ def test_c10_b2_pdf_xfa_attrs_entities_and_js_streams(tmp_path: Path):
     )
     pdf.save(str(src))
 
-    # 1. scan_document() MUST discover XFA attr, XFA numeric/named entities, and both /JS streams.
+    all_hidden = (
+        "111-22-3333",
+        "123-45-6789",
+        "714-22-3333",
+        "Smith & Sons LLP",
+        "555-66-7777",
+        "712-34-5678",
+        "734-55-4444",
+        "666-55-4444",
+    )
+
+    # 1. scan_document() MUST discover XFA attr, entities, comment-split XFA, and all /JS streams.
     found = {
         f["value"]
-        for f in scan_document(src, extra_terms=["Smith & Sons LLP"])
+        for f in scan_document(src, extra_terms=["Smith & Sons LLP", "666-55-4444"])
     }
-    for target in ("999-88-7777", "111-22-3333", "123-45-6789", "Smith & Sons LLP", "555-66-7777", "712-34-5678"):
+    for target in ("999-88-7777", *all_hidden):
         assert target in found, f"scan_document missed {target}: {found}"
 
     # 2. pdf_redact.redact_pdf() MUST refuse in-place (UnsupportedPdf) with no output left.
-    for target in ("111-22-3333", "123-45-6789", "Smith & Sons LLP", "555-66-7777", "712-34-5678"):
-        out = tmp_path / f"inplace_{target[:3]}.pdf"
+    for idx, target in enumerate(all_hidden):
+        out = tmp_path / f"inplace_{idx}.pdf"
         with pytest.raises(pdf_redact.UnsupportedPdf):
             pdf_redact.redact_pdf(src, out, values=[target])
         assert not out.exists()
 
-    # 3. _verify() MUST fail closed on a PDF that still carries XFA attr/entity or /JS stream PII.
-    for target in ("111-22-3333", "123-45-6789", "Smith & Sons LLP", "555-66-7777", "712-34-5678"):
-        copy_pdf = tmp_path / f"verify_{target[:3]}.pdf"
+    # 3. _verify() MUST fail closed on a PDF that still carries XFA attr/entity/split or /JS stream PII.
+    for idx, target in enumerate(all_hidden):
+        copy_pdf = tmp_path / f"verify_{idx}.pdf"
         copy_pdf.write_bytes(src.read_bytes())
         with pytest.raises(pdf_redact.RedactionUnverified):
             pdf_redact._verify(copy_pdf, [target])
@@ -337,12 +360,12 @@ def test_c10_b2_pdf_xfa_attrs_entities_and_js_streams(tmp_path: Path):
     _counts, note = redact_file(
         src,
         out_full,
-        only_terms=["999-88-7777", "111-22-3333", "123-45-6789", "Smith & Sons LLP", "555-66-7777", "712-34-5678"],
+        only_terms=["999-88-7777", *all_hidden],
     )
     assert "verified gone" not in note
     with pikepdf.Pdf.open(str(out_full)) as check_pdf:
         joined = "\n".join(pdf_redact._every_string_in(check_pdf))
-        for target in ("999-88-7777", "111-22-3333", "123-45-6789", "Smith & Sons LLP", "555-66-7777", "712-34-5678"):
+        for target in ("999-88-7777", *all_hidden):
             assert target.lower() not in joined.lower()
 
 
@@ -376,10 +399,13 @@ def test_c10_b3_creative_publish_and_file_by_path_block_symlinks_and_unc(
     except OSError:
         pytest.skip("os.symlink not permitted in this environment")
 
-    # Symlink to non-media file MUST be refused (415) on publish, file-by-path, and thumb.
+    # Symlink to non-media file MUST be refused (415) on publish, ingest, file-by-path, and thumb.
     r_pub = client.post("/creative/publish", json={"path": str(link_png)})
     assert r_pub.status_code == 415, r_pub.text
     assert uploads == []
+
+    r_ingest = client.post("/creative/ingest", json={"path": str(link_png)})
+    assert r_ingest.status_code == 415, r_ingest.text
 
     r_file = client.get("/creative/file-by-path", params={"path": str(link_png)})
     assert r_file.status_code == 415, r_file.text
@@ -387,10 +413,18 @@ def test_c10_b3_creative_publish_and_file_by_path_block_symlinks_and_unc(
     r_thumb = client.get("/creative/thumb", params={"path": str(link_png)})
     assert r_thumb.status_code == 415, r_thumb.text
 
-    # UNC path MUST be blocked BEFORE Path.is_file() is ever called.
+    # GET /creative/studio-media MUST omit symlinks pointing to non-media files.
+    r_studio = client.get("/creative/studio-media", params={"path": str(tmp_path)})
+    assert r_studio.status_code == 200, r_studio.text
+    assert all(f["name"] != "innocent_cover.png" for f in r_studio.json()["files"])
+
+    # UNC path MUST be blocked BEFORE Path.is_file() / Path.is_dir() is ever called.
     unc = r"\\evil.invalid\share\cover.png"
+    unc_dir = r"\\evil.invalid\share"
     is_file_calls: list[str] = []
+    is_dir_calls: list[str] = []
     real_is_file = Path.is_file
+    real_is_dir = Path.is_dir
 
     def spy_is_file(self: Path) -> bool:
         s = str(self)
@@ -398,19 +432,33 @@ def test_c10_b3_creative_publish_and_file_by_path_block_symlinks_and_unc(
             is_file_calls.append(s)
         return real_is_file(self)
 
+    def spy_is_dir(self: Path) -> bool:
+        s = str(self)
+        if "evil.invalid" in s:
+            is_dir_calls.append(s)
+        return real_is_dir(self)
+
     monkeypatch.setattr(Path, "is_file", spy_is_file)
+    monkeypatch.setattr(Path, "is_dir", spy_is_dir)
     r_unc_pub = client.post("/creative/publish", json={"path": unc})
     assert r_unc_pub.status_code == 403, r_unc_pub.text
+    r_unc_ingest = client.post("/creative/ingest", json={"path": unc})
+    assert r_unc_ingest.status_code == 403, r_unc_ingest.text
     r_unc_file = client.get("/creative/file-by-path", params={"path": unc})
     assert r_unc_file.status_code == 403, r_unc_file.text
+    r_unc_studio = client.get("/creative/studio-media", params={"path": unc_dir})
+    assert r_unc_studio.status_code == 403, r_unc_studio.text
     assert is_file_calls == []
+    assert is_dir_calls == []
 
-    # Legitimate real PNG still publishes cleanly.
+    # Legitimate real PNG still publishes and ingests cleanly.
     real_png = tmp_path / "ok.png"
     real_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
     r_ok = client.post("/creative/publish", json={"path": str(real_png)})
     assert r_ok.status_code == 200, r_ok.text
     assert len(uploads) == 1
+    r_ing_ok = client.post("/creative/ingest", json={"path": str(real_png)})
+    assert r_ing_ok.status_code == 200, r_ing_ok.text
 
 
 # ---------------------------------------------------------------------------
@@ -547,12 +595,17 @@ def test_c10_b5_slack_events_streaming_cap_nan_ts_and_malformed_json(
     )
     assert r_big.status_code == 413
 
-    # Also test streaming cap with a shrunk limit so chunked streaming path is proven.
+    # Also test chunked streaming cap (no Content-Length header) with a shrunk limit.
     monkeypatch.setattr(comm_routes, "SLACK_EVENTS_MAX_BODY_BYTES", 64)
     small_over = b'{"type":"url_verification","challenge":"' + (b"a" * 80) + b'"}'
+
+    def _chunked_gen():
+        yield small_over[:40]
+        yield small_over[40:]
+
     r_big2 = client.post(
         "/comm/slack/events/team",
-        content=small_over,
+        content=_chunked_gen(),
         headers=sign(small_over, now_ts),
     )
     assert r_big2.status_code == 413
@@ -1085,12 +1138,14 @@ def test_c10_b11_anthropic_compat_stream_drops_truncated_tool_call_without_stop_
 def test_c10_b12_fleet_probes_rejects_gzip_and_deflate_decompression_bombs(monkeypatch):
     from iron_jarvis.fleet import probes as fleet_probes
 
-    # Build a small (~50 KB) gzip payload and deflate payload that expand to ~50 MB (> 4 MB cap).
+    # Build small gzip, double-gzip (stacked), and deflate bombs expanding to ~50 MB (> 4 MB cap).
     huge_plain = b"A" * (50 * 1024 * 1024)
     gzip_bomb = gzip.compress(huge_plain, compresslevel=9)
+    double_gzip_bomb = gzip.compress(gzip_bomb, compresslevel=9)
     deflate_bomb = zlib.compress(huge_plain, level=9)
     small_ok_gz = gzip.compress(b'{"models": [{"name": "qwen2.5"}]}')
     assert len(gzip_bomb) < fleet_probes.MAX_PROBE_BYTES
+    assert len(double_gzip_bomb) < 1024
     assert len(deflate_bomb) < fleet_probes.MAX_PROBE_BYTES
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1099,6 +1154,13 @@ def test_c10_b12_fleet_probes_rejects_gzip_and_deflate_decompression_bombs(monke
                 200,
                 headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
                 stream=httpx.ByteStream(gzip_bomb),
+                request=request,
+            )
+        if request.url.path == "/double-gzip-bomb":
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip, gzip", "Content-Type": "application/json"},
+                stream=httpx.ByteStream(double_gzip_bomb),
                 request=request,
             )
         if request.url.path == "/deflate-bomb":
@@ -1128,6 +1190,10 @@ def test_c10_b12_fleet_probes_rejects_gzip_and_deflate_decompression_bombs(monke
             fleet_probes._get("http://127.0.0.1:11434/gzip-bomb")
         with pytest.raises(httpx.ReadError, match="exceeded"):
             fleet_probes._post("http://127.0.0.1:11434/gzip-bomb", {"name": "m"})
+        with pytest.raises(httpx.ReadError, match="stacked|unsupported"):
+            fleet_probes._get("http://127.0.0.1:11434/double-gzip-bomb")
+        with pytest.raises(httpx.ReadError, match="stacked|unsupported"):
+            fleet_probes._post("http://127.0.0.1:11434/double-gzip-bomb", {"name": "m"})
         with pytest.raises(httpx.ReadError, match="exceeded"):
             fleet_probes._get("http://127.0.0.1:11434/deflate-bomb")
 
@@ -1162,12 +1228,29 @@ def test_c10_b13_model_relay_clean_body_blocks_all_multimodal_ssrf_shapes():
         with pytest.raises(BodyRefused):
             clean_body({"messages": [{"role": "user", "content": [part]}]})
 
-    with pytest.raises(BodyRefused):
-        clean_body({
-            "messages": [{"role": "user", "content": "hi", "images": ["http://127.0.0.1/x.png"]}]
-        })
+    hostile_messages = [
+        {"role": "user", "content": "hi", "images": ["http://127.0.0.1/x.png"]},
+        {"role": "user", "content": "hi", "images": [{"url": "http://169.254.169.254/latest/meta-data/"}]},
+        {
+            "role": "user",
+            "content": {
+                "type": "image",
+                "source": {"type": "url", "url": "http://169.254.169.254/latest/meta-data/"},
+            },
+        },
+        {"role": "user", "content": ["http://169.254.169.254/latest/meta-data/"]},
+        {"role": "user", "content": "hi", "image_url": "http://169.254.169.254/latest/meta-data/"},
+        {
+            "role": "user",
+            "content": "hi",
+            "attachments": [{"url": "http://169.254.169.254/latest/meta-data/"}],
+        },
+    ]
+    for msg in hostile_messages:
+        with pytest.raises(BodyRefused):
+            clean_body({"messages": [msg]})
 
-    # Legitimate text containing a URL and inline data:/base64 parts still pass.
+    # Legitimate text containing a URL, base64 images, tool_calls, and inline data: parts still pass.
     safe_body = {
         "model": "qwen2.5-vl",
         "messages": [
@@ -1185,7 +1268,15 @@ def test_c10_b13_model_relay_clean_body_blocks_all_multimodal_ssrf_shapes():
                         },
                     },
                 ],
-            }
+                "images": ["/9j/4AAQSkZJRg=="],
+            },
+            {
+                "role": "assistant",
+                "content": "Checking https://example.com",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "web_fetch", "arguments": '{"url":"https://example.com"}'}}
+                ],
+            },
         ],
     }
     cleaned = clean_body(safe_body)

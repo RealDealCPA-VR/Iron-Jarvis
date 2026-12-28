@@ -688,6 +688,11 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                         for comment_node in _iter_xml_comments(root):
                             if comment_node.text and comment_node.text.strip():
                                 raw_items.append(comment_node.text)
+                        for el in root.iter():
+                            if isinstance(el.tag, str):
+                                joined_cs = _comment_split_text(el).strip()
+                                if joined_cs:
+                                    raw_items.append(joined_cs)
                     else:
                         plain, _enc = _xml_texts(root, name)
                         raw_items.extend(plain)
@@ -972,8 +977,8 @@ def _standalone_rewritable(el: Any, part_name: str) -> bool:
     name = part_name.lower()
     if name.startswith("customxml/item") and not name.startswith("customxml/itemprops"):
         # Bound form data: Word refills a content control from here on open,
-        # so a value left here comes back. Leaf values only.
-        return len(el) == 0
+        # so a value left here comes back. Leaf values only (ignore comment kids).
+        return not any(isinstance(ch.tag, str) for ch in el)
     return False
 
 
@@ -1112,9 +1117,21 @@ def _xml_layout(
     return list(groups.values()), standalone, attrs
 
 
+def _comment_split_text(el: Any) -> str:
+    """Reassemble an element's text across inline XML comment children
+    (e.g. ``<Ssn>111-22-<!-- x -->3333</Ssn>`` -> ``"111-22-3333"``, C10-B1)."""
+    from lxml import etree
+
+    comment_kids = [ch for ch in el if isinstance(ch, etree._Comment)]
+    if not comment_kids:
+        return ""
+    return "".join([el.text or ""] + [ch.tail or "" for ch in comment_kids])
+
+
 def _rewrite_xml(
     root: Any, spans_for: Callable[[str], list[_Span]], part_name: str = ""
 ) -> dict[str, int]:
+    from lxml import etree
     from urllib.parse import quote
 
     counts: dict[str, int] = {}
@@ -1124,6 +1141,18 @@ def _rewrite_xml(
     for el in standalone:
         if not _standalone_rewritable(el, part_name):
             continue
+        comment_kids = [ch for ch in el if isinstance(ch, etree._Comment)]
+        if comment_kids and not any(isinstance(ch.tag, str) for ch in el):
+            joined = "".join([el.text or ""] + [ch.tail or "" for ch in comment_kids])
+            masked, part = _apply_spans(joined, spans_for(joined))
+            if part:
+                el.text = masked
+                for ch in comment_kids:
+                    ch.tail = ""
+                if el.tag in _W_TEXT_TAGS:
+                    el.set(_XML_SPACE, "preserve")
+                _merge_counts(counts, part)
+                continue
         masked, part = _apply_spans(el.text, spans_for(el.text))
         if part:
             el.text = masked
@@ -1314,6 +1343,11 @@ def _xml_texts(root: Any, part_name: str = "") -> tuple[list[str], list[str]]:
     for comment_node in _iter_xml_comments(root):
         if comment_node.text and comment_node.text.strip():
             out.append(comment_node.text)
+    for el in root.iter():
+        if isinstance(el.tag, str):
+            joined = _comment_split_text(el).strip()
+            if joined:
+                out.append(joined)
     return out, encoded
 
 

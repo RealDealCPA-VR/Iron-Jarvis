@@ -496,6 +496,18 @@ def _check_part_for_remote_refs(obj: Any, *, is_text_part: bool, depth: int = 0)
             raise BodyRefused(_RELAY_REMOTE_REF_MSG)
 
 
+_RELAY_SAFE_MSG_KEYS = frozenset({
+    "role",
+    "content",
+    "name",
+    "tool_call_id",
+    "tool_calls",
+    "reasoning",
+    "reasoning_content",
+    "refusal",
+})
+
+
 def clean_body(body: dict[str, Any]) -> dict[str, Any]:
     """The request rebuilt from :data:`BODY_KEYS` only. A picture must be in
     the request itself (``data:``), never an address the desk's server would
@@ -510,17 +522,32 @@ def clean_body(body: dict[str, Any]) -> dict[str, Any]:
         content = msg.get("content")
         if isinstance(content, list):
             for part in content:
-                if not isinstance(part, dict):
-                    continue
-                part_type = str(part.get("type") or "").strip().lower()
-                _check_part_for_remote_refs(
-                    part, is_text_part=(part_type == "text"), depth=0
-                )
-        images = msg.get("images")
-        if isinstance(images, list):
-            for img in images:
-                if isinstance(img, str) and _RELAY_REMOTE_SCHEME_RE.match(img):
+                if isinstance(part, dict):
+                    part_type = str(part.get("type") or "").strip().lower()
+                    _check_part_for_remote_refs(
+                        part, is_text_part=(part_type == "text"), depth=0
+                    )
+                else:
+                    _check_part_for_remote_refs(part, is_text_part=False, depth=0)
+        elif isinstance(content, dict):
+            part_type = str(content.get("type") or "").strip().lower()
+            _check_part_for_remote_refs(
+                content, is_text_part=(part_type == "text"), depth=0
+            )
+        elif content is not None and not isinstance(content, str):
+            _check_part_for_remote_refs(content, is_text_part=False, depth=0)
+        # Inspect any extra message keys (e.g. images, image_url, attachments)
+        # outside safe prose/control fields (C10-B13).
+        for mk, mv in msg.items():
+            mk_low = str(mk).strip().lower()
+            if mk_low in _RELAY_SAFE_MSG_KEYS:
+                continue
+            if mk_low in _RELAY_URL_KEYS and isinstance(mv, str):
+                stripped = mv.lstrip()
+                if stripped and not stripped.lower().startswith("data:"):
                     raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+                continue
+            _check_part_for_remote_refs(mv, is_text_part=False, depth=0)
     return out
 
 

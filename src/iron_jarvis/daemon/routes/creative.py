@@ -540,7 +540,12 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=415, detail="not a media file")
         return resolved
 
-    def _read_bounded_media(target: Path, max_bytes: int) -> bytes:
+    def _read_bounded_media(
+        target: Path,
+        max_bytes: int,
+        *,
+        too_large_detail: str = "file too large to publish (200MB max)",
+    ) -> bytes:
         chunks: list[bytes] = []
         total = 0
         with open(target, "rb") as fh:
@@ -550,9 +555,7 @@ def register(app: FastAPI, d) -> None:
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise HTTPException(
-                        status_code=413, detail="file too large to publish (200MB max)"
-                    )
+                    raise HTTPException(status_code=413, detail=too_large_detail)
                 chunks.append(chunk)
         return b"".join(chunks)
 
@@ -1109,7 +1112,17 @@ def register(app: FastAPI, d) -> None:
         output layout) still appear in the conversation."""
         import os as _os
 
-        p = Path((path or "").strip())
+        from ...tools.base import _network_spelling
+
+        raw = (path or "").strip()
+        if _network_spelling(raw):
+            ok_net, reason_net = fs_read_ok(raw)
+            if not ok_net:
+                raise HTTPException(status_code=403, detail=f"blocked: {reason_net}")
+            raise HTTPException(
+                status_code=403, detail="blocked: network or device path is not allowed"
+            )
+        p = Path(raw)
         if not p.is_absolute():
             raise HTTPException(status_code=400, detail="absolute path required")
         ok, reason = fs_read_ok(str(p))
@@ -1137,14 +1150,23 @@ def register(app: FastAPI, d) -> None:
                     continue
                 fp = rp / n
                 try:
-                    st = fp.stat()
+                    resolved_fp = fp.resolve(strict=True)
+                    if not resolved_fp.is_file():
+                        continue
+                    resolved_kind = media_kind(resolved_fp.name)
+                    if resolved_kind is None:
+                        continue
+                    ok_fp, _reason_fp = fs_read_ok(str(resolved_fp))
+                    if not ok_fp:
+                        continue
+                    st = resolved_fp.stat()
                 except OSError:
                     continue
                 files.append(
                     {
                         "path": str(fp),
                         "name": fp.relative_to(p).as_posix(),
-                        "media": media_kind(n),
+                        "media": resolved_kind,
                         "size": st.st_size,
                         "mtime": st.st_mtime,
                     }
@@ -1164,31 +1186,24 @@ def register(app: FastAPI, d) -> None:
 
         from ...tools.pixio import PixioUploadTool
 
-        p = Path((body.path or "").strip())
-        if not p.is_absolute():
-            raise HTTPException(status_code=400, detail="absolute path required")
-        if media_kind(p.name) is None:
-            raise HTTPException(status_code=415, detail="not a media file")
-        ok, reason = fs_read_ok(str(p))
-        if not ok:
-            raise HTTPException(status_code=403, detail=f"blocked: {reason}")
-        if not p.is_file():
-            raise HTTPException(status_code=404, detail="no such file")
-        # read_bytes() buffers the whole file — refuse before reading (same cap
-        # as publish/upload).
-        if p.stat().st_size > PixioUploadTool._MAX_UPLOAD:
+        resolved = _resolve_local_media_path(body.path)
+        max_upload = PixioUploadTool._MAX_UPLOAD
+        # Enforce cap before AND during read (zero TOCTOU, C10-B3).
+        if resolved.stat().st_size > max_upload:
             raise HTTPException(status_code=413, detail="file too large to ingest (200MB max)")
-        blob = p.read_bytes()
+        blob = _read_bounded_media(
+            resolved, max_upload, too_large_detail="file too large to ingest (200MB max)"
+        )
         digest = hashlib.sha1(blob).hexdigest()[:8]
-        name = f"studio-{p.stem[:60]}-{digest}"
-        kind = media_kind(p.name) or "file"
+        name = f"studio-{resolved.stem[:60]}-{digest}"
+        kind = media_kind(resolved.name) or "file"
         existing = d.platform.artifacts.versions(name)
         if existing:
             return {"name": name, "version": existing[-1], "media": kind, "ingested": False}
         # v1.200.0: an optional project_id in the body scopes the artifact to a
         # project's Media view — the Studio has no picker yet, so it's opt-in.
         artifact = d.platform.artifacts.save(
-            name, blob, kind=kind, filename=p.name, project_id=body.project_id
+            name, blob, kind=kind, filename=resolved.name, project_id=body.project_id
         )
         return {
             "name": artifact.name,

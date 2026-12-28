@@ -1237,6 +1237,18 @@ def _xmp_text_pieces(raw_bytes: bytes, *, include_raw: bool = True) -> list[str]
                     if u != tail:
                         out.append(u)
                 if isinstance(el.tag, str):
+                    # Reassemble text split across inline XML comments
+                    # (e.g. <Ssn>111-22-<!-- x -->3333</Ssn>, C10-B2).
+                    comment_kids = [ch for ch in el if isinstance(ch, etree._Comment)]
+                    if comment_kids:
+                        joined = "".join(
+                            [el.text or ""] + [ch.tail or "" for ch in comment_kids]
+                        ).strip()
+                        if joined:
+                            out.append(joined)
+                            u = _html.unescape(joined)
+                            if u != joined:
+                                out.append(u)
                     for ak, av in el.attrib.items():
                         if isinstance(ak, str) and (
                             ak.startswith("xmlns")
@@ -1251,10 +1263,12 @@ def _xmp_text_pieces(raw_bytes: bytes, *, include_raw: bool = True) -> list[str]
                             if u != val:
                                 out.append(u)
     except Exception:  # noqa: BLE001 — regex/html fallback below
-        for piece in re.split(r"<[^>]*>", raw_xml):
-            cleaned = _html.unescape(piece).strip()
-            if cleaned:
-                out.append(cleaned)
+        no_comments = re.sub(r"<!--.*?-->", "", raw_xml, flags=re.DOTALL)
+        for src_text in (raw_xml, no_comments):
+            for piece in re.split(r"<[^>]*>", src_text):
+                cleaned = _html.unescape(piece).strip()
+                if cleaned:
+                    out.append(cleaned)
         for m_attr in re.finditer(r'=(?:"([^"]+)"|\'([^\']+)\')', raw_xml):
             val = m_attr.group(1) if m_attr.group(1) is not None else m_attr.group(2)
             cleaned = _html.unescape(val).strip()
@@ -1325,6 +1339,8 @@ def _js_action_texts(
             stack.append((obj, depth))
 
     def _push_aa(holder: Any) -> None:
+        # Unwrap pikepdf.Page (whose .obj is the underlying Dictionary, C10-B2).
+        holder = getattr(holder, "obj", holder)
         if not isinstance(holder, Dictionary):
             return
         try:
@@ -1380,7 +1396,7 @@ def _js_action_texts(
     # 2. Pages, annotations, fields, and outline items.
     try:
         for page in pdf.pages:
-            _push_aa(page)
+            _push_aa(page.obj)
         for annot in _iter_annots(pdf):
             _push(annot.get("/A"), 0)
             _push_aa(annot)
@@ -1392,11 +1408,13 @@ def _js_action_texts(
     except Exception:  # noqa: BLE001
         pass
 
-    # 3. Any dictionary anywhere in pdf.objects carrying /JS or /S == /JavaScript.
+    # 3. Any dictionary anywhere in pdf.objects carrying /AA, /JS, or /S == /JavaScript.
     try:
         for obj in pdf.objects:
             if not isinstance(obj, Dictionary):
                 continue
+            if "/AA" in obj:
+                _push_aa(obj)
             if "/JS" in obj or str(obj.get("/S", "")) == "/JavaScript":
                 _push(obj, 0)
     except Exception:  # noqa: BLE001

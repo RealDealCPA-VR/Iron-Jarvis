@@ -238,17 +238,13 @@ def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
         body.extend(tail)
         decoded_here = True
     else:
-        # Non-zlib or stacked Content-Encoding (br, zstd, gzip+gzip): stream
-        # decoded bytes via iter_bytes() and enforce MAX_PROBE_BYTES.
-        iter_bytes_fn = getattr(resp, "iter_bytes", None)
-        if not callable(iter_bytes_fn):
-            raise _too_large()
-        for chunk in iter_bytes_fn():
-            if len(body) + len(chunk) > MAX_PROBE_BYTES:
-                raise _too_large()
-            body.extend(chunk)
-            _check_deadline()
-        decoded_here = True
+        # Refuse stacked encodings (e.g. "gzip, gzip") and non-zlib encodings
+        # (br, zstd) BEFORE decompressing so httpx's MultiDecoder cannot expand
+        # an unbounded decompression bomb in RAM (C10-B12).
+        raise httpx.ReadError(
+            f"unsupported or stacked Content-Encoding: {ce_raw}",
+            request=req,
+        )
 
     if decoded_here:
         raw_items = (
@@ -272,6 +268,13 @@ def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
     )
 
 
+def _probe_headers(headers: dict[str, str] | None) -> dict[str, str]:
+    merged = dict(headers or {})
+    if not any(str(k).lower() == "accept-encoding" for k in merged):
+        merged["Accept-Encoding"] = "gzip, deflate"
+    return merged
+
+
 def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     """Default transport. Short timeouts — probing runs on a loop and a hung
     node must never stall the sampler: each step within :data:`GET_STEP_S`,
@@ -286,7 +289,7 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
         if getattr(httpx.stream, "__module__", "") != "httpx"
         else _probe_http_client().stream
     )
-    with stream_fn("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
+    with stream_fn("GET", url, headers=_probe_headers(headers), timeout=GET_STEP_S) as resp:
         return _read_bounded_probe_response(resp, deadline)
 
 
@@ -312,7 +315,7 @@ def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = 
         else _probe_http_client().stream
     )
     with stream_fn(
-        "POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S
+        "POST", url, json=json_body, headers=_probe_headers(headers), timeout=GET_STEP_S
     ) as resp:
         return _read_bounded_probe_response(resp, deadline)
 
