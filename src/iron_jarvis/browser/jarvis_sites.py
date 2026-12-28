@@ -22,6 +22,7 @@ Every method here is BLOCKING (SQLite): call it through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 from datetime import datetime
 from typing import Any
@@ -97,10 +98,21 @@ def shown_host(host: str) -> str:
     return f"{text}{SPELLED_OUT_NOTE}" if spelled_out(text) else text
 
 
+def _canonical_ipv6(text: str) -> str:
+    """Canonical RFC 5952 IPv6 string, rejecting zone IDs and invalid literals."""
+    if "%" in text:
+        return ""
+    try:
+        return str(ipaddress.IPv6Address(text))
+    except ValueError:
+        return ""
+
+
 def host_of(url: str) -> str:
     """The host of ``url`` (lower case, no port, no ``www.`` dropped, H-23:
     in plain letters, :func:`ascii_host`), or "" when it has none
-    (``about:blank``, a ``data:`` page).
+    (``about:blank``, a ``data:`` page). IPv6 literals are normalised via
+    ``ipaddress.IPv6Address`` so expanded and compressed forms map to one row.
 
     Read the browser's way (``url_host.parse``), never Python's ``urlsplit``:
     ``https://evil.example\\@allowed.example/`` opens evil.example, so it is
@@ -108,22 +120,45 @@ def host_of(url: str) -> str:
     found = url_host.parse(url)
     if found.scheme not in ("http", "https"):
         return ""
-    return ascii_host(found.host.strip().lower().rstrip("."))
+    raw_host = found.host.strip().lower().rstrip(".")
+    if not raw_host:
+        return ""
+    if ":" in raw_host:
+        return _canonical_ipv6(raw_host)
+    return ascii_host(raw_host)
 
 
 def clean_host(raw: str) -> str:
     """A host typed or sent by a route: an address is read for its host,
     a bare name is lower-cased (H-23: and written in plain letters,
-    :func:`ascii_host`). "" when nothing usable is left."""
+    :func:`ascii_host`). IPv6 literals (``[::1]``, ``[::1]:8787``, ``::1``)
+    are normalised via ``ipaddress.IPv6Address``. "" when nothing usable is left."""
     text = str(raw or "").strip().lower()
     if not text:
         return ""
     if "://" in url_host.clean(text):
         return host_of(text)
-    text = text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
-    if not text or any(ch.isspace() for ch in text):
+    authority = text.split("/", 1)[0]
+    if not authority or any(ch.isspace() for ch in authority):
         return ""
-    return ascii_host(text)
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end <= 1:
+            return ""
+        inner = authority[1:end]
+        after = authority[end + 1 :]
+        if after:
+            if not after.startswith(":") or not after[1:].isascii() or not after[1:].isdigit():
+                return ""
+            if int(after[1:]) > 65535:
+                return ""
+        return _canonical_ipv6(inner)
+    if authority.count(":") >= 2:
+        return _canonical_ipv6(authority)
+    host = authority.split(":", 1)[0].rstrip(".")
+    if not host or any(ch.isspace() for ch in host):
+        return ""
+    return ascii_host(host)
 
 
 #: H-23 review 4: what is said of an address or a name with a site's name

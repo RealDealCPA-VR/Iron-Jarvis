@@ -464,6 +464,21 @@ _WRITE_EVENTS: dict[str, tuple[int, ...]] = {
     "shutil.unpack_archive": (1,),
 }
 
+#: Audit events that carry a POSIX `dir_fd` / `src_dir_fd` / `dst_dir_fd`
+#: alongside path arguments: maps event -> tuple of `(path_idx, dir_fd_idx)`.
+_WRITE_DIR_FDS: dict[str, tuple[tuple[int, int], ...]] = {
+    "os.mkdir": ((0, 2),),
+    "os.rmdir": ((0, 1),),
+    "os.remove": ((0, 1),),
+    "os.rename": ((0, 2), (1, 3)),
+    "os.link": ((0, 2), (1, 3)),
+    "os.symlink": ((1, 2),),
+    "os.chmod": ((0, 2),),
+    "os.chown": ((0, 3),),
+    "os.utime": ((0, 3),),
+    "shutil.rmtree": ((0, 1),),
+}
+
 #: COPIES (v1.473.0 review). On Python 3.12 for Windows `shutil.copy2`,
 #: `copytree` and a `move` across drives copy with Windows' own CopyFile2: no
 #: `open` event and no `shutil.copyfile` event, only this one. Each entry is
@@ -488,6 +503,19 @@ _READ_EVENTS: dict[str, tuple[int, ...]] = {
 #: OS's permissions and none of this hook.
 _SPAWN_EVENTS = frozenset({
     "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
+    "os.startfile", "os.fork", "os.forkpty",
+    "_winapi.CreateProcess", "_winapi.OpenProcess", "_winapi.TerminateProcess",
+})
+
+#: Raw OS file/pipe/junction calls that bypass `open` and `_WRITE_EVENTS`
+#: confinement in BOTH regular and isolated REPL workers.
+_RAW_FILE_EVENTS = frozenset({
+    "_winapi.CreateFile", "_winapi.CreateNamedPipe", "_winapi.CreateJunction",
+})
+
+#: SQLite native extension loading bypasses `_FFI_EVENTS` by loading DLLs/SOs.
+_SQLITE_EXT_EVENTS = frozenset({
+    "sqlite3.enable_load_extension", "sqlite3.load_extension",
 })
 
 #: FFI reaches the filesystem through the C library, raising no audit event at
@@ -506,12 +534,7 @@ _NETWORK_EVENTS = frozenset({
 #: ISOLATED worker only: other ways to start, stop or reconfigure something
 #: outside this process.
 _OUTSIDE_EVENTS = frozenset({
-    "os.startfile", "os.kill", "os.killpg", "os.fork", "os.forkpty",
-    "_winapi.CreateProcess", "signal.pthread_kill",
-    # v1.473.0 review: Windows' own file and process calls open a file (or
-    # a pipe, a junction, another process) with no `open` event at all.
-    "_winapi.CreateFile", "_winapi.CreateNamedPipe", "_winapi.CreateJunction",
-    "_winapi.OpenProcess", "_winapi.TerminateProcess",
+    "os.kill", "os.killpg", "signal.pthread_kill",
     "os.add_dll_directory",
     # Windows' own query service: every running program and its command line.
     "_wmi.exec_query",
@@ -561,6 +584,21 @@ _FFI_BLOCKED = (
     "calls reach the filesystem without passing this session's folder check, so "
     "allowing them would make that check meaningless. Do this in pure Python, "
     "or use the `shell` tool."
+)
+
+_RAW_FILE_BLOCKED = (
+    "iron-jarvis repl: BLOCKED: direct OS file, pipe, or junction calls bypass "
+    "folder confinement. Use open(), os, or pathlib inside the allowed folder instead."
+)
+
+_DIR_FD_BLOCKED = (
+    "iron-jarvis repl: BLOCKED: directory file descriptor (dir_fd) path could not "
+    "be verified against this session's folder confinement."
+)
+
+_SQLITE_REPL_BLOCKED = (
+    "iron-jarvis repl: BLOCKED: opening a SQLite database outside the allowed "
+    "folder or with an unverified path."
 )
 
 
@@ -762,6 +800,230 @@ def _guard_unaudited(roots: tuple[str, ...]) -> None:
                     pass
 
 
+def _is_valid_fd(value: Any) -> bool:
+    """True for a non-negative OS file descriptor (excluding negative AT_FDCWD / -1)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _dir_fd_path(fd: int) -> str | None:
+    """Resolve an open POSIX file descriptor to its filesystem path, or None."""
+    if not _is_valid_fd(fd):
+        return None
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        try:
+            import fcntl
+
+            f_getpath = getattr(fcntl, "F_GETPATH", None)
+            if f_getpath is not None:
+                buf = fcntl.fcntl(fd, f_getpath, b"\x00" * 1024)
+                raw = buf.split(b"\x00", 1)[0]
+                if raw:
+                    return os.fsdecode(raw)
+        except Exception:  # pragma: no cover - platform-specific fallback
+            pass
+    return None
+
+
+def _pct_decode(text: str) -> str:
+    """Minimal percent-decoding for SQLite `file:` URIs without extra imports."""
+    if "%" not in text:
+        return text
+    out = bytearray()
+    i = 0
+    raw = text.encode("utf-8", errors="surrogateescape")
+    n = len(raw)
+    while i < n:
+        if raw[i] == 0x25 and i + 2 < n:
+            hex_part = raw[i + 1 : i + 3]
+            try:
+                out.append(int(hex_part, 16))
+                i += 3
+                continue
+            except ValueError:
+                pass
+        out.append(raw[i])
+        i += 1
+    return out.decode("utf-8", errors="surrogateescape")
+
+
+def _sqlite_target(raw: str) -> str | None:
+    """Extract the filesystem path from a `sqlite3.connect` target.
+
+    Returns ``None`` for an in-memory database (``:memory:`` or
+    ``file::memory:``), ``""`` for SQLite's unnamed temporary on-disk DB,
+    or a path string to validate against confinement roots.
+    """
+    if raw == ":memory:":
+        return None
+    if raw == "":
+        return ""
+    if raw.lower().startswith("file:"):
+        rest = raw[5:]
+        q = rest.find("?")
+        h = rest.find("#")
+        cuts = [i for i in (q, h) if i >= 0]
+        path_part = _pct_decode(rest[: min(cuts)] if cuts else rest)
+        if path_part == ":memory:":
+            return None
+        if path_part == "":
+            return ""
+        if path_part.lower().startswith("//localhost/"):
+            path_part = path_part[len("//localhost") :]
+            if os.name == "nt" and len(path_part) >= 3 and path_part[0] == "/" and path_part[1].isalpha() and path_part[2] == ":":
+                return path_part[1:]
+            return path_part
+        if path_part.startswith("///"):
+            stripped = path_part[2:]
+            if os.name == "nt" and len(stripped) >= 3 and stripped[0] == "/" and stripped[1].isalpha() and stripped[2] == ":":
+                return stripped[1:]
+            return stripped
+        if path_part.startswith("//"):
+            if os.name == "nt":
+                return "\\\\" + path_part[2:].replace("/", "\\")
+            return path_part
+        return path_part
+    return raw
+
+
+#: Thread-local stack of resolved base directories active during a guarded
+#: `os.open(..., dir_fd=...)` call so the CPython `open` audit event (which
+#: omits `dir_fd`) resolves relative paths against the true `dir_fd` directory
+#: without leaking across concurrent threads.
+_ACTIVE_OPEN_STATE = threading.local()
+
+
+def _active_open_stack() -> list[str]:
+    stack = getattr(_ACTIVE_OPEN_STATE, "bases", None)
+    if stack is None:
+        stack = []
+        _ACTIVE_OPEN_STATE.bases = stack
+    return stack
+
+
+#: Thread-local re-entrancy depth inside our confined `sqlite3.connect` wrapper.
+_SQLITE_CONNECT_STATE = threading.local()
+_CONFINED_SQLITE_CONN_CLS: type | None = None
+
+
+def _guard_sqlite() -> type | None:
+    """Confine regular-REPL SQLite connections so `ATTACH DATABASE` and
+    `VACUUM INTO` cannot bypass path confinement via an authorizer-less handle.
+
+    Must run BEFORE `sys.addaudithook(hook)` so importing `sqlite3` is never
+    blocked by a caller's read allowlist. Returns the confined Connection class
+    (or None if sqlite3 is unavailable in this Python build)."""
+    global _CONFINED_SQLITE_CONN_CLS
+    if _CONFINED_SQLITE_CONN_CLS is not None:
+        return _CONFINED_SQLITE_CONN_CLS
+    try:
+        import _sqlite3
+        import sqlite3
+    except Exception:  # pragma: no cover - build without sqlite3
+        return None
+
+    real_connection = sqlite3.Connection
+    real_connect = sqlite3.connect
+    real_c_connect = getattr(_sqlite3, "connect", None)
+    sqlite_attach = getattr(sqlite3, "SQLITE_ATTACH", 24)
+    sqlite_deny = getattr(sqlite3, "SQLITE_DENY", 1)
+    sqlite_ok = getattr(sqlite3, "SQLITE_OK", 0)
+
+    def _sqlite_authorizer(action: int, _a1: Any, _a2: Any, _db: Any, _src: Any) -> int:
+        if action == sqlite_attach:
+            return sqlite_deny
+        return sqlite_ok
+
+    class _ConfinedConnection(real_connection):  # type: ignore[misc,valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            real_connection.set_authorizer(self, _sqlite_authorizer)
+
+        def set_authorizer(self, authorizer_callback: Any) -> None:
+            if authorizer_callback is None:
+                real_connection.set_authorizer(self, _sqlite_authorizer)
+                return
+
+            def _chained(action: int, a1: Any, a2: Any, db: Any, src: Any) -> int:
+                if action == sqlite_attach:
+                    return sqlite_deny
+                return authorizer_callback(action, a1, a2, db, src)
+
+            real_connection.set_authorizer(self, _chained)
+
+    def _wrap_connect(fn: Any) -> Any:
+        def guarded_connect(*args: Any, **kwargs: Any) -> Any:
+            if "factory" not in kwargs and len(args) < 6:
+                kwargs["factory"] = _ConfinedConnection
+            prev = getattr(_SQLITE_CONNECT_STATE, "depth", 0)
+            _SQLITE_CONNECT_STATE.depth = prev + 1
+            try:
+                conn = fn(*args, **kwargs)
+            finally:
+                _SQLITE_CONNECT_STATE.depth = prev
+            if isinstance(conn, real_connection) and not isinstance(conn, _ConfinedConnection):
+                real_connection.set_authorizer(conn, _sqlite_authorizer)
+            return conn
+
+        guarded_connect.__name__ = getattr(fn, "__name__", "connect")
+        guarded_connect.__doc__ = getattr(fn, "__doc__", None)
+        guarded_connect._ij_sqlite_guarded = True  # type: ignore[attr-defined]
+        return guarded_connect
+
+    sqlite3.Connection = _ConfinedConnection  # type: ignore[misc]
+    _sqlite3.Connection = _ConfinedConnection  # type: ignore[misc]
+    if not getattr(real_connect, "_ij_sqlite_guarded", False):
+        sqlite3.connect = _wrap_connect(real_connect)  # type: ignore[assignment]
+    if callable(real_c_connect) and not getattr(real_c_connect, "_ij_sqlite_guarded", False):
+        _sqlite3.connect = _wrap_connect(real_c_connect)  # type: ignore[assignment]
+    _CONFINED_SQLITE_CONN_CLS = _ConfinedConnection
+    return _ConfinedConnection
+
+
+def _guard_dir_fd_open(check: Any, refuse: Any) -> None:
+    """Wrap `os.open` (and `posix.open` off Windows) to validate `dir_fd`."""
+
+    def wrap(real_open: Any) -> Any:
+        def guarded_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
+            if dir_fd is None:
+                return real_open(path, flags, mode)
+            if not _is_valid_fd(dir_fd):
+                refuse(_DIR_FD_BLOCKED)
+            base = _dir_fd_path(dir_fd)
+            raw_path = _as_path(path)
+            if base is None or raw_path is None:
+                refuse(_DIR_FD_BLOCKED)
+            target = raw_path if os.path.isabs(raw_path) else os.path.join(base, raw_path)
+            check(target, writing=bool(flags & _WRITE_FLAGS))
+            stack = _active_open_stack()
+            stack.append(base)
+            try:
+                return real_open(path, flags, mode, dir_fd=dir_fd)
+            finally:
+                stack.pop()
+
+        guarded_open.__name__ = getattr(real_open, "__name__", "open")
+        guarded_open.__doc__ = getattr(real_open, "__doc__", None)
+        guarded_open._ij_dir_fd_guarded = True  # type: ignore[attr-defined]
+        return guarded_open
+
+    modules: list[Any] = [os]
+    if os.name != "nt":
+        posix_mod = sys.modules.get("posix")
+        if posix_mod is not None:
+            modules.append(posix_mod)
+    for mod in modules:
+        real = getattr(mod, "open", None)
+        if callable(real) and not getattr(real, "_ij_dir_fd_guarded", False):
+            try:
+                setattr(mod, "open", wrap(real))
+            except Exception:  # pragma: no cover
+                pass
+
+
 def _as_path(value: Any) -> str | None:
     """Coerce an audit argument to a path string, or None when it is not one.
 
@@ -853,6 +1115,17 @@ def _install_audit_hook(
                 f"Jarvis may read ({' ; '.join(read_roots)})."
             )
 
+    confined_sqlite_cls = None if isolated else _guard_sqlite()
+
+    def _resolve_with_dir_fd(path_arg: Any, dir_fd_arg: Any) -> str | None:
+        raw_path = _as_path(path_arg)
+        if _is_valid_fd(dir_fd_arg):
+            base = _dir_fd_path(dir_fd_arg)
+            if base is None or raw_path is None:
+                refuse(_DIR_FD_BLOCKED)
+            return raw_path if os.path.isabs(raw_path) else os.path.join(base, raw_path)
+        return raw_path
+
     def hook(event: str, args: tuple[Any, ...]) -> None:
         # Ordered by frequency: `open` dominates, everything else is rare, and
         # this function runs on EVERY audited operation in the interpreter.
@@ -860,6 +1133,12 @@ def _install_audit_hook(
             path = _as_path(args[0]) if args else None
             mode = args[1] if len(args) > 1 else None
             flags = args[2] if len(args) > 2 else None
+            if len(args) > 3 and _is_valid_fd(args[3]):
+                path = _resolve_with_dir_fd(args[0], args[3])
+            else:
+                open_stack = _active_open_stack()
+                if open_stack and path is not None and not os.path.isabs(path):
+                    path = os.path.join(open_stack[-1], path)
             writing = False
             if isinstance(mode, str) and mode:
                 writing = any(c in mode for c in "wxa+")
@@ -868,14 +1147,26 @@ def _install_audit_hook(
             check(path, writing=writing)
             return
         if event in _WRITE_EVENTS:
+            fd_pairs = dict(_WRITE_DIR_FDS.get(event, ()))
             for index in _WRITE_EVENTS[event]:
                 if index < len(args):
-                    check(_as_path(args[index]), writing=True)
+                    fd_index = fd_pairs.get(index)
+                    if fd_index is not None and fd_index < len(args) and _is_valid_fd(args[fd_index]):
+                        check(_resolve_with_dir_fd(args[index], args[fd_index]), writing=True)
+                    else:
+                        check(_as_path(args[index]), writing=True)
             return
         if event in _READ_EVENTS:
             for index in _READ_EVENTS[event]:
                 if index < len(args):
-                    check(_as_path(args[index]), writing=False)
+                    raw_arg = args[index]
+                    if _is_valid_fd(raw_arg):
+                        base = _dir_fd_path(raw_arg)
+                        if base is None:
+                            refuse(_DIR_FD_BLOCKED)
+                        check(base, writing=False)
+                    else:
+                        check(_as_path(raw_arg), writing=False)
             return
         if event in _COPY_EVENTS:
             read_at, write_at = _COPY_EVENTS[event]
@@ -886,8 +1177,40 @@ def _install_audit_hook(
             return
         if event in _SPAWN_EVENTS:
             refuse(_OUTSIDE_BLOCKED if isolated else _SPAWN_BLOCKED)
+        elif event in _RAW_FILE_EVENTS:
+            refuse(_OUTSIDE_BLOCKED if isolated else _RAW_FILE_BLOCKED)
         elif event in _FFI_EVENTS:
             refuse(_FFI_BLOCKED)
+        elif event in _SQLITE_EXT_EVENTS:
+            refuse(_SQLITE_BLOCKED if isolated else _FFI_BLOCKED)
+        elif event == "sqlite3.connect":
+            if isolated:
+                refuse(_SQLITE_BLOCKED)
+            raw_db = _as_path(args[0]) if args else None
+            if raw_db is None:
+                refuse(_SQLITE_REPL_BLOCKED)
+            target = _sqlite_target(raw_db)
+            if target is None:
+                return
+            if target == "":
+                tmp_dir = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or os.getcwd()
+                temp_db = os.path.join(tmp_dir, "sqlite-temp.db")
+                check(temp_db, writing=True)
+                if read_roots:
+                    check(temp_db, writing=False)
+                return
+            check(target, writing=True)
+            if read_roots:
+                check(target, writing=False)
+            return
+        elif event == "sqlite3.connect/handle":
+            if isolated:
+                refuse(_SQLITE_BLOCKED)
+            conn = args[0] if args else None
+            in_guarded = getattr(_SQLITE_CONNECT_STATE, "depth", 0) > 0
+            if confined_sqlite_cls is None or (not in_guarded and not isinstance(conn, confined_sqlite_cls)):
+                refuse(_SQLITE_REPL_BLOCKED)
+            return
         elif isolated:
             if event in _NETWORK_EVENTS or (
                 event.startswith("socket.") and event != "socket.gethostname"
@@ -917,6 +1240,7 @@ def _install_audit_hook(
                     # there" (openpyxl and lxml) falls back as it always does.
                     raise ImportError(_IMPORT_BLOCKED.format(name=name[:80]))
 
+    _guard_dir_fd_open(check, refuse)
     sys.addaudithook(hook)
     if isolated and os.name == "nt":
         _guard_unaudited(every_root)
@@ -969,11 +1293,12 @@ def install_confinement() -> bool:
             sys.path[:] = [p for p in sys.path if p and _canonical(p) != here]
         except Exception:  # pragma: no cover - keep the path as it is
             pass
-        # Reads are limited to the roots handed over, so the runtime's own
-        # folders are added here (the parent cannot know a frozen build's):
-        # without them a later `import statistics` would be refused.
-        if read_roots:
-            read_roots = tuple(dict.fromkeys(read_roots + _runtime_roots() + _system_data_roots()))
+    # Reads are limited to the roots handed over (both isolated tool scripts
+    # and regular REPLs with folder read restrictions), so the runtime's own
+    # folders are added here (the parent cannot know a frozen build's):
+    # without them a later `import csv` or `import statistics` would be refused.
+    if read_roots:
+        read_roots = tuple(dict.fromkeys(read_roots + _runtime_roots() + _system_data_roots()))
     # Import ctypes BEFORE arming the hook. On Windows `ctypes/__init__.py`
     # evaluates `windll.kernel32.GetLastError` at import time, so a blanket FFI
     # refusal does not merely stop a cell loading a DLL — it makes `import
@@ -999,21 +1324,37 @@ def install_confinement() -> bool:
 def _runtime_roots() -> tuple[str, ...]:
     """The folders (and zip files) this interpreter imports from, canonical.
 
-    Read access to them is what lets an isolated script `import` the standard
-    library after the hook is armed. Nothing of the user's lives there."""
-    raw = [
+    Read access to them is what lets a read-restricted REPL or isolated script
+    `import` the standard library after the hook is armed. Nothing of the
+    user's lives there (os.getcwd() is excluded when it appears in sys.path[0]
+    from `python -m`)."""
+    base_raw = [
         sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix,
         getattr(sys, "_MEIPASS", ""), os.path.dirname(sys.executable or ""),
-        *sys.path,
     ]
     roots: list[str] = []
-    for part in raw:
+    for part in base_raw:
         if not part:
             continue
         try:
             roots.append(_canonical(part))
         except Exception:  # pragma: no cover - unresolvable entry, skip it
             continue
+    base_roots = tuple(dict.fromkeys(roots))
+    try:
+        here = _canonical(os.getcwd())
+    except Exception:  # pragma: no cover
+        here = ""
+    for part in sys.path:
+        if not part:
+            continue
+        try:
+            canon = _canonical(part)
+        except Exception:  # pragma: no cover - unresolvable entry, skip it
+            continue
+        if here and canon == here and not any(_within(canon, r) for r in base_roots):
+            continue
+        roots.append(canon)
     return tuple(dict.fromkeys(roots))
 
 

@@ -1949,31 +1949,7 @@ def _legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
     ``0x7f.0.0.1``, ``2130706433``, octal parts), or ``None``. A browser turns
     each of these into ``127.0.0.1`` before it connects, so a check that read
     only the dotted-quad form would miss the same page spelled another way."""
-    pieces = host.split(".")
-    if pieces and pieces[-1] == "":
-        pieces = pieces[:-1]
-    if not 1 <= len(pieces) <= 4:
-        return None
-    numbers: list[int] = []
-    for piece in pieces:
-        if not piece:
-            return None
-        try:
-            if piece[:2].lower() == "0x":
-                number = int(piece[2:] or "0", 16)
-            elif len(piece) > 1 and piece[0] == "0":
-                number = int(piece, 8)
-            else:
-                number = int(piece, 10)
-        except ValueError:
-            return None
-        numbers.append(number)
-    if any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
-        return None
-    value = numbers[-1]
-    for index, number in enumerate(numbers[:-1]):
-        value += number * 256 ** (3 - index)
-    return ipaddress.IPv4Address(value)
+    return url_host._ipv4(host)
 
 
 def _loopback_host(host: str) -> bool:

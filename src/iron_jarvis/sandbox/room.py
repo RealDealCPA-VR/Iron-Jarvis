@@ -67,6 +67,7 @@ import shutil
 import stat
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -1027,24 +1028,40 @@ def in_sealed_copy(path: Any) -> bool:
     return False
 
 
-def nested_git(worktree: Any, cap: int = NESTED_WALK_CAP) -> "list[str]":
-    """Every entry named ``.git`` (any case: Windows opens ``.GIT`` as
-    ``.git``) BELOW the copy — a folder, a file or a link — other than the
-    copy's own link, "/" separated and relative to the copy: a repository
-    something wrote inside it. Never through a link or a junction. BLOCKING;
-    never raises; stops after ``cap`` entries."""
+#: Said when :func:`scan_nested_git` hits :data:`NESTED_WALK_CAP` before the
+#: walk finishes, so :func:`add_all_plan` fails closed instead of staging
+#: unverified subtrees.
+NESTED_WALK_TRUNCATED = (
+    "the folder has too many entries to verify there are no nested git "
+    "repositories, so Iron Jarvis refused to stage it"
+)
+
+
+def scan_nested_git(worktree: Any, cap: int | None = None) -> "tuple[list[str], bool]":
+    """Breadth-first scan for every entry named ``.git`` (any case) below the
+    copy, returning ``(paths, truncated)``. Never follows symlinks or junctions.
+    BLOCKING; never raises. ``truncated`` is True when ``cap`` is reached before
+    all entries/subtrees could be inspected."""
+    limit = NESTED_WALK_CAP if cap is None else cap
     root = str(worktree)
     out: list[str] = []
     seen = 0
-    stack: list[tuple[str, str]] = [("", root)]
-    while stack and seen < cap:
-        rel_dir, path = stack.pop()
+    truncated = False
+    queue: deque[tuple[str, str]] = deque([("", root)])
+    while queue:
+        if seen >= limit:
+            truncated = True
+            break
+        rel_dir, path = queue.popleft()
         try:
             with os.scandir(path) as it:
                 entries = list(it)
         except OSError:
             continue
         for entry in entries:
+            if seen >= limit:
+                truncated = True
+                break
             seen += 1
             rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
             if entry.name.lower() == ".git":
@@ -1054,10 +1071,21 @@ def nested_git(worktree: Any, cap: int = NESTED_WALK_CAP) -> "list[str]":
             try:
                 junction = bool(getattr(entry, "is_junction", lambda: False)())
                 if entry.is_dir(follow_symlinks=False) and not entry.is_symlink() and not junction:
-                    stack.append((rel, entry.path))
+                    queue.append((rel, entry.path))
             except OSError:
                 continue
-    return sorted(out)
+        if truncated:
+            break
+    return sorted(out), truncated
+
+
+def nested_git(worktree: Any, cap: int | None = None) -> "list[str]":
+    """Every entry named ``.git`` (any case: Windows opens ``.GIT`` as
+    ``.git``) BELOW the copy (a folder, a file or a link) other than the
+    copy's own link, "/" separated and relative to the copy: a repository
+    something wrote inside it. Never through a link or a junction. BLOCKING;
+    never raises; stops after ``cap`` entries."""
+    return scan_nested_git(worktree, cap=cap)[0]
 
 
 def _ignored(wt: Path, paths: "list[str]") -> "set[str]":
@@ -1070,21 +1098,25 @@ def _ignored(wt: Path, paths: "list[str]") -> "set[str]":
     return {p for p in str(got.out or "").split("\0") if p}
 
 
-def add_all_plan(worktree: Any) -> "tuple[list[str], list[str]]":
+def add_all_plan(worktree: Any, *, cap: int | None = None) -> "tuple[list[str], list[str]]":
     """``git add`` of everything in a sealed copy EXCEPT a repository inside
     it, and the folders it leaves out for that. ``add`` goes into a
     repository whatever the config says (measured: a ``filter.<x>.clean`` in
     the inner repository's config ran), so every submodule entry of the
-    copy's index and every folder holding a ``.git`` (:func:`nested_git`) is
-    left out by name. The second list is the walk's folders (outermost only,
-    never one already a submodule entry, never one git ignores: ``add`` would
-    not take it, and naming an ignored path makes ``add`` fail): the night's
-    commit says each one as left out (29-a review), never drops it silently.
-    The index lives in the copy's records, where the room cannot write; a
-    repository the room makes after the walk is only RECORDED by ``add`` (its
-    HEAD is read, nothing in it runs; the night's screen then leaves it out).
-    BLOCKING."""
+    copy's index and every folder holding a ``.git`` (:func:`scan_nested_git`)
+    is left out by name. Fails closed with :class:`RoomRefused` if the walk
+    hits ``cap`` before verifying the entire tree. The second list is the
+    walk's folders (outermost only, never one already a submodule entry, never
+    one git ignores: ``add`` would not take it, and naming an ignored path
+    makes ``add`` fail): the night's commit says each one as left out (29-a
+    review), never drops it silently. The index lives in the copy's records,
+    where the room cannot write; a repository the room makes after the walk is
+    only RECORDED by ``add`` (its HEAD is read, nothing in it runs; the night's
+    screen then leaves it out). BLOCKING."""
     wt = Path(str(worktree))
+    found_git, truncated = scan_nested_git(wt, cap=cap)
+    if truncated:
+        raise RoomRefused(NESTED_WALK_TRUNCATED)
     entries: set[str] = set()
     got = _run_git(["ls-files", "-s", "-z"], wt, 120.0)
     if got.ok:
@@ -1094,7 +1126,7 @@ def add_all_plan(worktree: Any) -> "tuple[list[str], list[str]]":
                 entries.add(rel)
     repos: list[str] = []
     # sorted: a folder comes before every folder inside it
-    for folder in sorted({rel.rsplit("/", 1)[0] for rel in nested_git(wt) if "/" in rel}):
+    for folder in sorted({rel.rsplit("/", 1)[0] for rel in found_git if "/" in rel}):
         if any(folder == p or folder.startswith(p + "/") for p in (*entries, *repos)):
             continue
         repos.append(folder)

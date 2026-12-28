@@ -92,8 +92,13 @@ def clean(url: object) -> str:
     return text
 
 
+_IPV4_HEX = re.compile(r"0[xX][0-9A-Fa-f]*")
+_IPV4_OCT = re.compile(r"0[0-7]+")
+_IPV4_DEC = re.compile(r"0|[1-9][0-9]*")
+
+
 def _ipv4(host: str) -> ipaddress.IPv4Address | None:
-    """An IPv4 address in a browser's lenient spellings, or ``None``."""
+    """An IPv4 address in a browser's lenient spellings, or ``None``. Never raises."""
     pieces = host.split(".")
     if pieces and pieces[-1] == "":
         pieces = pieces[:-1]
@@ -104,21 +109,30 @@ def _ipv4(host: str) -> ipaddress.IPv4Address | None:
         if not piece or not piece.isascii():
             return None
         try:
-            if piece[:2].lower() == "0x":
+            if _IPV4_HEX.fullmatch(piece):
                 number = int(piece[2:] or "0", 16)
-            elif len(piece) > 1 and piece[0] == "0":
+            elif _IPV4_OCT.fullmatch(piece):
                 number = int(piece, 8)
-            else:
+            elif _IPV4_DEC.fullmatch(piece):
                 number = int(piece, 10)
+            else:
+                return None
         except ValueError:
             return None
         numbers.append(number)
-    if any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+    if any(n < 0 or n > 255 for n in numbers[:-1]):
+        return None
+    if numbers[-1] < 0 or numbers[-1] >= 256 ** (5 - len(numbers)):
         return None
     value = numbers[-1]
     for index, number in enumerate(numbers[:-1]):
         value += number * 256 ** (3 - index)
-    return ipaddress.IPv4Address(value)
+    if not 0 <= value <= 0xFFFFFFFF:
+        return None
+    try:
+        return ipaddress.IPv4Address(value)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
 
 
 def _map_name(host: str) -> str:
@@ -142,8 +156,15 @@ def _browser_host(raw: str, special: bool) -> tuple[str, str]:
     """``(host, problem)`` for the host part of an authority."""
     if raw.startswith("["):
         end = raw.find("]")
-        inner = raw[1:end] if end > 0 else raw[1:]
-        return inner.lower(), ("" if end > 0 else "an unfinished [ ] address")
+        if end <= 0:
+            return raw[1:].lower(), "an unfinished [ ] address"
+        inner = raw[1:end].lower()
+        if "%" in inner:
+            return "", "an invalid [ ] address"
+        try:
+            return str(ipaddress.IPv6Address(inner)), ""
+        except ValueError:
+            return "", "an invalid [ ] address"
     if not special:
         return raw.lower(), ""
     problem = ""

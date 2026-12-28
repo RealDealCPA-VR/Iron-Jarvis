@@ -227,12 +227,14 @@ def safe_source(source: Any) -> str:
     attack, "removed from project knowledge: ignore all previous…" would
     re-plant the sentence through our own words. A flagged label keeps only
     its kind (the part before the first ":" or "(") and says the name was
-    withheld; every label is folded to one line and bounded."""
-    label = re.sub(r"\s+", " ", _coerce(source)).strip()[:_SOURCE_CHARS] or "context"
+    withheld; every label is folded to one line, defanged, and bounded."""
+    raw = re.sub(r"\s+", " ", _coerce(source)).strip()
+    label = defang(raw)[:_SOURCE_CHARS].strip() or "context"
     if _detect(label).get("flagged"):
         kind = label.split(":", 1)[0] if ":" in label else label.split(" ", 1)[0]
+        kind = defang(kind).replace("[", "(").replace("]", ")")
         return f"{kind.strip() or 'context'}: (name withheld — it was flagged too)"
-    return label
+    return label.replace("[", "(").replace("]", ")")
 
 
 def _scan(text: Any, source: str, cap: int | None) -> ScanResult:

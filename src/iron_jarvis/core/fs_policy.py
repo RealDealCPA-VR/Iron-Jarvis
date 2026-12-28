@@ -485,28 +485,39 @@ NOTHING_READABLE = Path(tempfile.gettempdir()) / "ironjarvis-no-readable-folders
 def allowlist_roots() -> list[Path]:
     """The canonical roots reads are confined to; empty means unrestricted.
 
-    The installation's ``IRONJARVIS_FS_ALLOWLIST`` roots, the setting's roots
-    (the user's folders + Jarvis's own working folders), or — when both are
-    set — the folders that satisfy both (a root of one that sits inside a
-    root of the other). The REPL hands this list to its child and the access
-    summary shows it, so it says exactly what :func:`fs_path_allowed`
-    enforces."""
+    Intersects the active read-confinement layers: any per-context
+    :func:`confine_reads` scope, ``IRONJARVIS_FS_ALLOWLIST``, and the setting's
+    roots (the user's folders + Jarvis's own working folders). When any layer
+    is active and no folder satisfies all active layers, fails closed with
+    ``[NOTHING_READABLE]``. The REPL hands this list to its child and the
+    access summary shows it, so it says exactly what :func:`fs_path_allowed`
+    and :func:`fs_read_ok` enforce."""
+    confined = _CONFINED.get()
     env = _env_roots()
     setting = _setting_roots()
-    if env is None and setting is None:
+    layers: list[list[Path]] = []
+    if confined is not None:
+        layers.append(list(confined))
+    if env is not None:
+        layers.append(list(env))
+    if setting is not None:
+        layers.append(list(setting))
+    if not layers:
         return []
-    if setting is None:
-        # C8-C6: an explicit IRONJARVIS_FS_ALLOWLIST whose entries all failed to
-        # resolve returns [] from _env_roots(); fail closed with [NOTHING_READABLE]
-        # instead of [] (which the REPL worker treats as unrestricted).
-        return list(env) if env else [NOTHING_READABLE]
-    if env is None:
-        return list(setting) if setting else [NOTHING_READABLE]
-    both: list[Path] = []
-    for p in [*(s for s in setting if _within_any(s, env)), *(e for e in env if _within_any(e, setting))]:
-        if p not in both:
-            both.append(p)
-    return both or [NOTHING_READABLE]
+    acc = list(dict.fromkeys(layers[0]))
+    if not acc:
+        return [NOTHING_READABLE]
+    for layer in layers[1:]:
+        if not layer:
+            return [NOTHING_READABLE]
+        both: list[Path] = []
+        for p in [*(a for a in acc if _within_any(a, layer)), *(b for b in layer if _within_any(b, acc))]:
+            if p not in both:
+                both.append(p)
+        acc = both
+        if not acc:
+            return [NOTHING_READABLE]
+    return acc
 
 
 #: v1.509.0 (lead review of second-review F1): the folders a run's reads

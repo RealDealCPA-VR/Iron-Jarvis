@@ -193,6 +193,7 @@ class ComputerUseHarness:
         granted = bool(resolver(req))
         if granted:
             self.approvals.approve(req.id)
+            self.approvals.consume(req.id)
             self.trace.record_approval(req.id, "approved", reason)
             run.status = "running"
             self._persist(run)

@@ -16,6 +16,7 @@ The subsystem is OPT-IN: ``enabled`` defaults to ``False``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -178,8 +179,41 @@ class ComputerUsePolicy:
         found = host_and_port(url)
         return found[0] if found is not None else ""
 
+    @staticmethod
+    def _http_host(url: str | None) -> str:
+        """The host for an HTTP(S) URL (or bare host defaulting to http), or ""."""
+        if not url:
+            return ""
+        # Imported here: ``browser.protocol`` imports this module, so a
+        # module-level import of the browser package would be circular.
+        from ..browser.url_host import clean, parse
+
+        text = clean(url)
+        if not text:
+            return ""
+        parsed = parse(text)
+        if parsed.scheme:
+            if parsed.scheme in ("http", "https"):
+                return "" if parsed.bad_port else parsed.host
+            # Allow bare `host:port` (e.g. `example.com:8080/x` or `localhost:3000`)
+            # to default to http://, while refusing non-HTTP schemes such as
+            # `file:`, `javascript:`, `data:`, `ftp:`, `ws:`, and `blob:`.
+            if "//" not in text and not parsed.has_authority:
+                rest = text[len(parsed.scheme) + 1 :]
+                if (
+                    ("." in parsed.scheme or parsed.scheme == "localhost")
+                    and re.match(r"^\d{1,5}(?:[/?#]|$)", rest)
+                ):
+                    bare = parse(f"http://{text}")
+                    return "" if bare.bad_port else bare.host
+            return ""
+        if text.startswith("//"):
+            return ""
+        bare = parse(f"http://{text}")
+        return "" if bare.bad_port else bare.host
+
     def domain_allowed(self, url: str | None) -> bool:
-        host = self._host(url)
+        host = self._http_host(url)
         if not host:
             return False
         for entry in self.domain_allowlist:
