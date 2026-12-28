@@ -47,6 +47,12 @@ _IMDS_HOSTS: frozenset[str] = frozenset({
     "100.100.100.200",
     "fd00:ec2::254",
 })
+_EMBEDDED_V4_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("::/96"),
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
 
 
 def _control_plane_ports() -> frozenset[int]:
@@ -166,6 +172,8 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
                 embedded = [x for x in (ip.sixtofour,) if x is not None]
                 if ip.teredo is not None:
                     embedded.extend(ip.teredo)
+                if any(ip in net for net in _EMBEDDED_V4_NETS):
+                    embedded.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
                 for emb in embedded:
                     if emb.is_link_local or emb.is_multicast or emb.is_unspecified or str(emb) in _IMDS_HOSTS:
                         raise KitLifecycleError(

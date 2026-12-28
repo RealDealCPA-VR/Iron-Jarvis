@@ -1306,6 +1306,12 @@ def test_c14_a13_a5_bounce_noncanonical_ipv4_blocked_in_preview_browser_and_kits
         "http://127.1:8787/health",
         "http://0177.0.0.1:8787/health",
         "http://0:8787/health",
+        "http://[::ffff:0:169.254.169.254]/",
+        "http://[::ffff:0:127.0.0.1]:8787/",
+        "http://[64:ff9b::169.254.169.254]/",
+        "http://[64:ff9b::127.0.0.1]:8787/",
+        "http://[::169.254.169.254]/",
+        "http://[::127.0.0.1]:8787/",
     ]
     for url in noncanonical_urls:
         assert PV.local_address(url) == "", url
@@ -1337,23 +1343,24 @@ def test_c14_a5_a6_bounce_inspect_env_ports_and_top_down_bin_junction(
         pjson.write_text(
             json.dumps(
                 {
-                    "contract": "iron-jarvis-kit/v1",
+                    "contract": 1,
                     "id": f"demo-kit-{port}",
                     "name": "Demo",
                     "version": "1.0.0",
-                    "description": "d",
-                    "source": {"kind": "file", "address": pjson.name},
-                    "reach": {"pc": "sealed"},
-                    "logins": "none",
-                    "units": [{"kind": "screen", "name": "s", "path": "s.html"}],
+                    "units": [{"kind": "skill", "path": "skills/a"}],
                     "own_pages": [{"name": "ui", "address": f"http://127.0.0.1:{port}/"}],
                 }
             ),
             encoding="utf-8",
         )
-        monkeypatch.setenv(env_key, port)
-        rep = KI.inspect_target(str(pjson))
-        assert rep["supported"] is False, (env_key, rep)
+        monkeypatch.delenv(env_key, raising=False)
+        with client_wall.owner_screen():
+            ok_rep = KI.inspect_target(str(pjson))
+            assert ok_rep["supported"] is True, (env_key, ok_rep)
+            monkeypatch.setenv(env_key, port)
+            bad_rep = KI.inspect_target(str(pjson))
+            assert bad_rep["supported"] is False, (env_key, bad_rep)
+            assert "bad_address" in str(bad_rep.get("refusal_reason") or ""), bad_rep
         monkeypatch.delenv(env_key, raising=False)
 
     # 3c: Top-down check on package.json bin="jdir/evil.js" never lstats evil.js before jdir.
@@ -1403,14 +1410,28 @@ def test_c14_bounce_top_down_two_hop_unc_links_across_all_six_modules(
 
     j2 = tmp_path / "j2"
     j1 = tmp_path / "j1"
+    dummy_target = tmp_path / "dummy_target"
+    dummy_target.mkdir()
     real_local = tmp_path / "real_local"
     real_local.mkdir()
     (real_local / "ok.txt").write_text("ok", encoding="utf-8")
     local_link = tmp_path / "local_link"
 
-    assert _make_dir_link(j2, r"\\attacker.invalid\share"), "UNC link creation required"
-    assert _make_dir_link(j1, j2), "2nd-hop link creation required"
+    # Use real local directory junctions (Windows non-admin mklink /J) / POSIX symlinks,
+    # and stub os.readlink only on j2 to simulate a UNC reparse target portably without
+    # requiring Windows SeCreateSymbolicLinkPrivilege.
+    assert _make_dir_link(j2, dummy_target), "local junction/symlink creation required"
+    assert _make_dir_link(j1, j2), "2nd-hop junction/symlink creation required"
     local_link_ok = _make_dir_link(local_link, real_local)
+
+    orig_readlink = os.readlink
+
+    def _fake_readlink(p: Any, *a: Any, **kw: Any) -> str:
+        if Path(p).name == "j2":
+            return r"\\attacker.invalid\share"
+        return orig_readlink(p, *a, **kw)
+
+    monkeypatch.setattr(os, "readlink", _fake_readlink)
 
     orig_lstat = os.lstat
     orig_resolve = Path.resolve
