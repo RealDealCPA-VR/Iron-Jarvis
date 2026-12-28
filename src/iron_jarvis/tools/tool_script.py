@@ -208,7 +208,8 @@ _UNC = re.compile(r"^\\\\[A-Za-z0-9][A-Za-z0-9._@-]{0,253}\\[^\\/\s]")
 
 def network_path(value: Any, key: str = "") -> bool:
     """Is *value* spelled as a place on ANOTHER computer (``\\\\host\\share``,
-    ``//host/share`` in a path argument, ``\\\\?\\UNC\\…``, a device path)?
+    ``//host/share`` in a path argument, ``\\\\?\\UNC\\…``, ``\\\\.\\UNC\\…``,
+    a device/pipe path)?
     Read from the TEXT only: nothing is resolved or opened (opening is the
     harm: Windows connects to the host and offers it the user's sign-in)."""
     if not isinstance(value, str):
@@ -217,13 +218,21 @@ def network_path(value: Any, key: str = "") -> bool:
     if len(text) < 3:
         return False
     backslashed = text.replace("/", "\\")
+    if backslashed.startswith("\\??\\"):
+        return re.match(r"^\\\?\?\\[A-Za-z]:(\\|$)", backslashed) is None
     if not backslashed.startswith("\\\\"):
         return False
     if re.match(r"^\\\\[?.]\\[A-Za-z]:(\\|$)", backslashed):
         return False  # a local drive behind a long-path prefix
     if key and _PATH_KEY.search(key):
         return True
-    return bool(_UNC.match(text)) or backslashed.lower().startswith("\\\\?\\unc\\")
+    # C11-A13 (P2): Match Win32 device-namespace UNC (\\.\UNC\..., \\?\UNC\...,
+    # //./UNC/...) and named-pipe/device prefixes (\\.\pipe\..., \\.\..., \\?\...)
+    # unconditionally regardless of argument key name, matching tools/base.py.
+    low = backslashed.lower()
+    if low.startswith(("\\\\?\\unc\\", "\\\\.\\unc\\", "\\\\.\\", "\\\\?\\")):
+        return True
+    return bool(_UNC.match(text))
 
 
 def _network_path_in(args: Any, workspace: Any) -> str:

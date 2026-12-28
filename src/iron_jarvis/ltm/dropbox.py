@@ -15,6 +15,7 @@ Dropbox path such as ``/Notes`` (root is ``""``).
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .cloud_base import CloudDriveConnector
@@ -67,13 +68,24 @@ class DropboxConnector(CloudDriveConnector):
             )
         return out
 
+    @staticmethod
+    def _api_arg(arg: dict[str, Any]) -> str:
+        """C11-A8 (P1): Dropbox HTTP header ``Dropbox-API-Arg`` must be pure
+        ASCII JSON with ``\\uXXXX`` escapes for non-ASCII paths/filenames."""
+        return json.dumps(arg, separators=(",", ":"), ensure_ascii=True)
+
     def _download(self, meta: dict[str, Any], headers: dict[str, str]) -> bytes:
         arg = {"path": meta.get("path") or meta.get("id")}
         req_headers = dict(headers)
-        req_headers["Dropbox-API-Arg"] = self._dumps(arg)
-        resp = self._client().post(DOWNLOAD_URL, headers=req_headers, content=b"")
-        self._raise(resp)
-        return resp.content
+        req_headers["Dropbox-API-Arg"] = self._api_arg(arg)
+        return self._download_url_bounded(
+            DOWNLOAD_URL,
+            method="POST",
+            headers=req_headers,
+            content=b"",
+            max_redirects=0,
+            validate_initial=False,
+        )
 
     def _upload(self, title: str, content: str, headers: dict[str, str]) -> str:
         name = self._note_name(title)
@@ -81,7 +93,7 @@ class DropboxConnector(CloudDriveConnector):
         path = f"{folder}/{name}" if folder else f"/{name}"
         arg = {"path": path, "mode": "overwrite", "autorename": True, "mute": True}
         req_headers = dict(headers)
-        req_headers["Dropbox-API-Arg"] = self._dumps(arg)
+        req_headers["Dropbox-API-Arg"] = self._api_arg(arg)
         req_headers["Content-Type"] = "application/octet-stream"
         resp = self._client().post(
             UPLOAD_URL, headers=req_headers, content=content.encode("utf-8")

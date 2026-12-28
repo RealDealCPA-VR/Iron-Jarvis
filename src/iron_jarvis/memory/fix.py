@@ -383,10 +383,21 @@ def _fix_memory(platform: Any, item: dict[str, Any], action: str, text: Any) -> 
     if row is None or layers is None:
         raise FixRefused("That memory entry is no longer there.", 404)
     entry = {"layer": row.layer, "key": row.key, "scope_id": row.scope_id}
-    prior = {"text": row.text, "origin_session": row.origin_session, "origin_folder": row.origin_folder}
+    prior = {
+        "text": row.text,
+        "origin_session": row.origin_session,
+        "origin_folder": row.origin_folder,
+        "local_only": bool(getattr(row, "local_only", False)),
+    }
     if action == _used.FIX_CORRECT:
         clean = _clean(text)
-        layers.write(row.layer, row.key, clean, scope_id=row.scope_id)
+        layers.write(
+            row.layer,
+            row.key,
+            clean,
+            scope_id=row.scope_id,
+            local_only=bool(getattr(row, "local_only", False)),
+        )
         step = {"do": "memory", "entry": entry, "prior": prior, "post": _hash(mask(clean))}
         return Fixed(STATE_FIXED, [step], f"Changed the memory “{_said(row.text)}” to “{_said(clean)}”.")
     layers.delete(row.layer, row.key, row.scope_id)
@@ -556,8 +567,14 @@ def _undo_memory(platform: Any, step: dict[str, Any]) -> str:
             raise RecordError("A memory entry with the same name was saved since, so Undo would overwrite it.")
     elif row is None or _hash(row.text) != post:
         raise RecordError("That memory entry was changed again since, so it was left as it is.")
-    layers.write(layer, key, str(prior.get("text") or ""), scope_id=scope,
-                 origin=(prior.get("origin_session"), prior.get("origin_folder")))
+    layers.write(
+        layer,
+        key,
+        str(prior.get("text") or ""),
+        scope_id=scope,
+        origin=(prior.get("origin_session"), prior.get("origin_folder")),
+        local_only=bool(prior.get("local_only", False)),
+    )
     return "the memory entry is back as it was"
 
 

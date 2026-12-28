@@ -56,6 +56,7 @@ class MemoryLayers:
         scope_id: str | None = None,
         *,
         origin: "tuple[str | None, str | None] | None" = None,
+        local_only: bool | None = None,
     ) -> MemoryRecord:
         """Upsert by (layer, key, scope_id): update text in place if present, else insert.
 
@@ -66,20 +67,25 @@ class MemoryLayers:
         v1.501.0 (north-star 1.2): ``origin`` = ``(origin_session,
         origin_folder)`` stamps where the entry was written (``memory_write``
         passes it; ``memory/origin.py`` reads it). None leaves the columns as
-        they are (every other caller: the Memory page, the CLI)."""
+        they are (every other caller: the Memory page, the CLI).
+
+        C11-A4: ``local_only=True`` preserves Local-only protection on restores
+        and updates even outside an active Local-only scope."""
         self._check_layer(layer)
         from ..detections.redact import mask
 
         text = mask(text) if isinstance(text, str) else text
-        # C6-A6 (P0): Stamp Local-only whenever written inside a Local-only scope
-        # (failing closed to True if egress scope cannot be read).
+        # C6-A6 (P0) / C11-A4 (P0): Stamp Local-only whenever written inside a
+        # Local-only scope (failing closed to True if egress scope cannot be
+        # read) or explicitly marked local_only=True by the caller (e.g. undo).
         try:
             from ..providers import egress as _egress
 
             _sc = _egress.current_scope()
-            _is_local = bool(_sc.on or _sc.unread)
+            _scope_local = bool(_sc.on or _sc.unread)
         except Exception:  # noqa: BLE001 — fail closed
-            _is_local = True
+            _scope_local = True
+        _is_local = bool(_scope_local or local_only is True)
         conds = [MemoryRecord.layer == layer, MemoryRecord.key == key]
         if scope_id is None:
             conds.append(MemoryRecord.scope_id.is_(None))
