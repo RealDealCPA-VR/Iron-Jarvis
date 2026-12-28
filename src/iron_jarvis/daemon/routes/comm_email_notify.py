@@ -76,7 +76,7 @@ def register(app: FastAPI, d) -> None:
                 continue
             try:
                 cid_int = int(cid)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
             label = (
                 chat.get("title")

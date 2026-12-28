@@ -2248,7 +2248,11 @@ class OpenAIAdapter(LLMAdapter):
                 tc_id = str(tc.get("id") or "")
                 raw_idx = tc.get("index")
                 fn = tc.get("function") or {}
-                fn_name = fn.get("name") if isinstance(fn, dict) else ""
+                fn_name = (
+                    fn.get("name")
+                    if isinstance(fn, dict) and isinstance(fn.get("name"), str)
+                    else ""
+                )
                 if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
                     if tc_id and tc_id in id_to_idx:
                         idx = id_to_idx[tc_id]
@@ -2296,10 +2300,12 @@ class OpenAIAdapter(LLMAdapter):
                     slot["id"] = tc_id
                     id_to_idx[tc_id] = idx
                 if isinstance(fn, dict):
-                    if fn.get("name") and not slot["name"]:
-                        slot["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["args"] += fn["arguments"]
+                    fn_n = fn.get("name")
+                    if isinstance(fn_n, str) and fn_n and not slot["name"]:
+                        slot["name"] = fn_n
+                    fn_a = fn.get("arguments")
+                    if isinstance(fn_a, str) and fn_a:
+                        slot["args"] += fn_a
                 last_tool_idx = idx
             if choice0.get("finish_reason"):
                 finish_reason = choice0["finish_reason"]
@@ -2553,7 +2559,7 @@ class OpenAIAdapter(LLMAdapter):
             etype = event.get("type")
             if etype == "response.output_text.delta":
                 delta = event.get("delta")
-                if delta:
+                if isinstance(delta, str) and delta:
                     yield {"type": "text", "text": delta}
             elif etype in _RESPONSES_REASONING_DELTAS:
                 # v1.323.0: reasoning (summary) text, display-only. This

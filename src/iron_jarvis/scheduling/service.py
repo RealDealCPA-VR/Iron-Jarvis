@@ -272,7 +272,7 @@ class Scheduler:
             )
         try:
             interval = int(value)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 f"interval_seconds must be an integer between 1 and {cls.MAX_INTERVAL_SECONDS}"
             ) from exc

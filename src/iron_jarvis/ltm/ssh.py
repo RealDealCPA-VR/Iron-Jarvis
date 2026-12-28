@@ -14,6 +14,8 @@ imports cleanly even where it isn't installed.
 from __future__ import annotations
 
 import ipaddress
+import math
+import os
 import posixpath
 import re
 import socket
@@ -32,9 +34,15 @@ _SSH_HOST_RE = re.compile(
 )
 
 
+#: AWS IPv6 IMDS endpoint (always blocked, C14-B7).
+_AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
+
+
 def _check_ssh_ip(ip: Any) -> str | None:
     """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
     if isinstance(ip, ipaddress.IPv6Address):
+        if ip == _AWS_IPV6_IMDS:
+            return "cloud metadata address is blocked"
         inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
         if inner is not None:
             why = _check_ssh_ip(inner)
@@ -55,7 +63,11 @@ def _check_ssh_ip(ip: Any) -> str | None:
 
 def _validate_ssh_local_file(raw_path: str, label: str) -> str:
     """Validate a local SSH credential/config path (``key_path`` or
-    ``known_hosts_path``) BEFORE Paramiko touches the filesystem (C14-B7)."""
+    ``known_hosts_path``) BEFORE Paramiko touches the filesystem (C14-B7).
+
+    Expands ``~`` (matching Paramiko's ``os.path.expanduser``) and checks
+    network spellings, protected paths, and ``fs_read_ok`` on the expanded
+    path before returning it."""
     text = str(raw_path or "").strip()
     if not text:
         return ""
@@ -68,14 +80,19 @@ def _validate_ssh_local_file(raw_path: str, label: str) -> str:
         raise ValueError(
             f"SSH {label} cannot use a network share or device path"
         )
-    if is_protected_path(text):
+    expanded = os.path.expanduser(text)
+    if _network_spelling(expanded):
+        raise ValueError(
+            f"SSH {label} cannot use a network share or device path"
+        )
+    if is_protected_path(text) or is_protected_path(expanded):
         raise ValueError(
             f"SSH {label} cannot point to a protected Iron Jarvis path"
         )
-    ok, reason = fs_read_ok(text)
+    ok, reason = fs_read_ok(expanded)
     if not ok:
         raise ValueError(f"SSH {label} is not allowed: {reason}")
-    return text
+    return expanded
 
 
 def validate_ssh_source(
@@ -111,10 +128,12 @@ def validate_ssh_source(
         port_val = 22
     elif isinstance(port, bool):
         raise ValueError("SSH port must be an integer between 1 and 65535")
+    elif isinstance(port, float) and (not math.isfinite(port) or not port.is_integer()):
+        raise ValueError("SSH port must be an integer between 1 and 65535")
     else:
         try:
             port_val = int(port)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("SSH port must be an integer between 1 and 65535") from exc
     if not (1 <= port_val <= 65535):
         raise ValueError("SSH port must be between 1 and 65535")
@@ -204,7 +223,15 @@ class SSHBrainConnector(LTMConnector):
     ) -> None:
         self.host = host
         self.remote_path = remote_path or "."
-        self.port = 22 if port is None else (port if isinstance(port, bool) else int(port))
+        if port is None:
+            self.port: Any = 22
+        elif isinstance(port, (bool, float)):
+            self.port = port
+        else:
+            try:
+                self.port = int(port)
+            except (TypeError, ValueError, OverflowError):
+                self.port = port
         self.username = username
         self._password_resolver = password_resolver or (lambda: None)
         self.key_path = key_path

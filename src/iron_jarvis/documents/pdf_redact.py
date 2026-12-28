@@ -938,10 +938,9 @@ def _iter_struct_elems(pdf: Any):
                         stack.append((item, depth + 1))
 
 
-def _iter_name_tree_entries(pdf: Any, tree_name: str):
-    """Yield ``(names_array, key_index, key_obj, value_obj)`` for every entry
-    in ``/Root -> /Names -> <tree_name>`` (handling ``/Names`` and recursive
-    ``/Kids`` name-tree nodes, cycle-guarded and bounded, C9-B2, C14-B2)."""
+def _iter_name_tree_nodes(pdf: Any, tree_name: str):
+    """Yield every unique node ``Dictionary`` in ``/Root -> /Names -> <tree_name>``
+    (cycle-guarded and bounded, C9-B2, C14-B2)."""
     from pikepdf import Array, Dictionary
 
     try:
@@ -972,14 +971,7 @@ def _iter_name_tree_entries(pdf: Any, tree_name: str):
                 continue
             seen_ids.add(nid)
         visited += 1
-        try:
-            names_arr = node.get("/Names")
-            if isinstance(names_arr, Array):
-                n_len = len(names_arr)
-                for idx in range(0, n_len - 1, 2):
-                    yield names_arr, idx, names_arr[idx], names_arr[idx + 1]
-        except Exception:  # noqa: BLE001
-            pass
+        yield node
         if depth + 1 <= _MAX_OUTLINE_DEPTH:
             try:
                 kids = node.get("/Kids")
@@ -989,6 +981,23 @@ def _iter_name_tree_entries(pdf: Any, tree_name: str):
                             stack.append((kid, depth + 1))
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _iter_name_tree_entries(pdf: Any, tree_name: str):
+    """Yield ``(names_array, key_index, key_obj, value_obj)`` for every entry
+    in ``/Root -> /Names -> <tree_name>`` (handling ``/Names`` and recursive
+    ``/Kids`` name-tree nodes, cycle-guarded and bounded, C9-B2, C14-B2)."""
+    from pikepdf import Array
+
+    for node in _iter_name_tree_nodes(pdf, tree_name):
+        try:
+            names_arr = node.get("/Names")
+            if isinstance(names_arr, Array):
+                n_len = len(names_arr)
+                for idx in range(0, n_len - 1, 2):
+                    yield names_arr, idx, names_arr[idx], names_arr[idx + 1]
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _iter_embedded_name_tree_entries(pdf: Any):
@@ -1196,6 +1205,8 @@ def _embedded_bytes_texts(
                         if _state is not None:
                             _state["truncated"] = True
                         break
+                    if info.filename and info.filename.strip():
+                        out.append(info.filename.strip())
                     if info.comment:
                         ic = info.comment.decode("utf-8", errors="replace").strip()
                         if ic:
@@ -1716,6 +1727,9 @@ def _catalog_structure_texts(pdf: Any) -> list[str]:
                 ks = str(key_obj)
                 if ks:
                     out.append(ks)
+        for tree_name in ("/Dests", "/JavaScript", "/EmbeddedFiles"):
+            for node in _iter_name_tree_nodes(pdf, tree_name):
+                _collect_order_strings(node.get("/Limits"))
     except Exception:  # noqa: BLE001
         pass
 
@@ -2807,6 +2821,11 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
                 masked, n = replace(str(key_obj))
                 if n:
                     names_arr[idx] = String(masked)
+
+        # C14-B2: ISO 32000-1 §7.9.6 /Kids /Limits arrays repeat min/max key strings.
+        for tree_name in ("/Dests", "/JavaScript", "/EmbeddedFiles"):
+            for node in _iter_name_tree_nodes(pdf, tree_name):
+                _scrub_order_arr(node.get("/Limits"))
 
         # C13-B3 + C14-B2: direct Name, String, or Array destination in /Root /OpenAction.
         oa = pdf.Root.get("/OpenAction")

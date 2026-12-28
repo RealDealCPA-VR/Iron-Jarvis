@@ -610,18 +610,39 @@ def _looks_like_utf16le_text(buf: bytes) -> bool:
     return zero_hi >= int(pairs * 0.85) and printable_lo >= int(pairs * 0.8)
 
 
+def _scan_magic_offsets(buf: bytes, *, start: int = 0, limit: int = 4) -> list[bytes]:
+    """Bounded scan of *buf* starting at *start* for embedded PDF/ZIP/OLE2
+    signatures (C14-B1)."""
+    hits: list[bytes] = []
+    seen_pos: set[int] = set()
+    for magic in (b"%PDF-", b"PK\x03\x04", _OLE2_MAGIC):
+        pos = start
+        while len(hits) < limit:
+            idx = buf.find(magic, pos)
+            if idx < 0:
+                break
+            if idx not in seen_pos:
+                seen_pos.add(idx)
+                hits.append(buf[idx:])
+            pos = idx + len(magic)
+    return hits
+
+
 def _unpack_ole_container_stream(
     stream_name: str,
     raw: bytes,
     _state: dict[str, bool] | None = None,
-) -> tuple[list[str], list[bytes]]:
-    """Unpack ``\\x01Ole10Native``, ``Package``, or ``CONTENTS`` OLE2 streams
-    into ``(header_strings, inner_payloads)`` (C14-B1)."""
+) -> tuple[list[str], list[tuple[bytes, bool]]]:
+    """Unpack ``\\x01Ole10Native``, ``Package``, ``CONTENTS``, or arbitrary
+    OLE2 streams into ``(header_strings, [(payload_bytes, speculative), ...])``
+    (C14-B1). Also inspects trailing bytes past ``data_len`` and scans any
+    non-standard stream for embedded ``%PDF-``/``PK\\x03\\x04``/OLE2 headers."""
     import struct
 
     meta: list[str] = []
-    payloads: list[bytes] = []
+    payloads: list[tuple[bytes, bool]] = []
     low = stream_name.strip().lstrip("\x01\x02\x03\x05").lower()
+    tail: bytes = b""
 
     if low == "ole10native" and len(raw) >= 4:
         parsed_native = False
@@ -657,9 +678,12 @@ def _unpack_ole_container_stream(
                                         if _state is not None:
                                             _state["truncated"] = True
                                         if pos < len(raw):
-                                            payloads.append(raw[pos:])
-                                    elif data_len > 0:
-                                        payloads.append(raw[pos : pos + data_len])
+                                            payloads.append((raw[pos:], False))
+                                    else:
+                                        if data_len > 0:
+                                            payloads.append((raw[pos : pos + data_len], False))
+                                        if pos + data_len < len(raw):
+                                            tail = raw[pos + data_len :]
                                     parsed_native = True
             # Simplified Ole10Native: [u32 payload_len][payload]
             if not parsed_native and 0 < total_size <= len(raw) - 4:
@@ -671,7 +695,9 @@ def _unpack_ole_container_stream(
                     or b"\x00" not in inner
                     or inner[:2] in (b"\xff\xfe", b"\xfe\xff")
                 ):
-                    payloads.append(inner)
+                    payloads.append((inner, False))
+                    if 4 + total_size < len(raw):
+                        tail = raw[4 + total_size :]
                     parsed_native = True
         except Exception:  # noqa: BLE001
             pass
@@ -710,20 +736,39 @@ def _unpack_ole_container_stream(
                                         if _state is not None:
                                             _state["truncated"] = True
                                         if pos < len(raw):
-                                            payloads.append(raw[pos:])
-                                    elif data_len > 0:
-                                        payloads.append(raw[pos : pos + data_len])
+                                            payloads.append((raw[pos:], False))
+                                    else:
+                                        if data_len > 0:
+                                            payloads.append((raw[pos : pos + data_len], False))
+                                        if pos + data_len < len(raw):
+                                            tail = raw[pos + data_len :]
         except Exception:  # noqa: BLE001
             pass
 
+    if tail:
+        if tail.lstrip()[:5] == b"%PDF-" or tail[:2] == b"PK" or tail[:8] == _OLE2_MAGIC:
+            payloads.append((tail, True))
+        else:
+            for hit in _scan_magic_offsets(tail, start=0):
+                payloads.append((hit, True))
+            if b"\x00" not in tail and len(tail) <= 2_000_000:
+                t_str = tail.decode("utf-8", errors="replace").strip()
+                if t_str:
+                    meta.append(t_str)
+            elif _looks_like_utf16le_text(tail):
+                t_str = tail.decode("utf-16-le", errors="replace").strip("\x00 \r\n\t")
+                if t_str:
+                    meta.append(t_str)
+
     if not payloads:
-        payloads.append(raw)
-        # Fallback magic scan inside Ole10Native / Package / CONTENTS headers.
-        if low in ("ole10native", "package", "contents"):
-            for magic in (b"%PDF-", b"PK\x03\x04", _OLE2_MAGIC):
-                idx = raw.find(magic)
-                if idx > 0:
-                    payloads.append(raw[idx:])
+        payloads.append((raw, False))
+        # Bounded magic-offset scan across ANY OLE2 stream not starting with PDF/ZIP/OLE2
+        # so custom-prefixed binary streams cannot hide FlateDecode PDFs or ZIPs (C14-B1).
+        if not (
+            raw.lstrip()[:5] == b"%PDF-" or raw[:2] == b"PK" or raw[:8] == _OLE2_MAGIC
+        ):
+            for hit in _scan_magic_offsets(raw, start=1):
+                payloads.append((hit, True))
     return meta, payloads
 
 
@@ -945,9 +990,12 @@ def _ole2_embedded_texts(
             _state["truncated"] = True
         return raw_out[:size]
 
-    # 5. Extract and dispatch every stream entry.
+    # 5. Extract and dispatch every stream entry (and emit all directory names).
     out: list[str] = []
     for sname, obj_type, start_sect, stream_size in entries[1:]:
+        clean_sname = sname.strip().lstrip("\x01\x02\x03\x05")
+        if clean_sname:
+            out.append(clean_sname)
         if obj_type != 2 or stream_size == 0:
             continue
         if _budget[0] <= 0:
@@ -975,10 +1023,11 @@ def _ole2_embedded_texts(
 
         meta_strs, payloads = _unpack_ole_container_stream(sname, sdata, _state=_state)
         out.extend(meta_strs)
-        low_sname = sname.strip().lstrip("\x01\x02\x03\x05").lower()
-        for payload in payloads:
+        low_sname = clean_sname.lower()
+        for payload, speculative in payloads:
             if not payload:
                 continue
+            p_state = None if speculative else _state
             if payload.lstrip()[:5] == b"%PDF-":
                 try:
                     from . import pdf_redact as _pdf_redact
@@ -989,19 +1038,19 @@ def _ole2_embedded_texts(
                             for_scan=for_scan,
                             _depth=depth + 1,
                             _budget=_budget,
-                            _state=_state,
+                            _state=p_state,
                         )
                     )
                 except Exception:  # noqa: BLE001
-                    if _state is not None:
-                        _state["truncated"] = True
+                    if p_state is not None:
+                        p_state["truncated"] = True
             elif payload[:2] == b"PK":
                 out.extend(
                     _embedded_zip_scan_texts(
                         payload,
                         depth=depth + 1,
                         _budget=_budget,
-                        _state=_state,
+                        _state=p_state,
                     )
                 )
             elif payload[:8] == _OLE2_MAGIC:
@@ -1011,7 +1060,7 @@ def _ole2_embedded_texts(
                         for_scan=for_scan,
                         depth=depth + 1,
                         _budget=_budget,
-                        _state=_state,
+                        _state=p_state,
                     )
                 )
             elif len(payload) <= 2_000_000 and b"\x00" not in payload:
@@ -1027,7 +1076,7 @@ def _ole2_embedded_texts(
                 payload
             ):
                 out.append(payload.decode("utf-16-le", errors="replace"))
-            elif not for_scan:
+            elif not for_scan and not speculative:
                 out.append(payload.decode("utf-8", errors="ignore"))
                 out.append(payload.decode("utf-16-le", errors="ignore"))
     return out
@@ -1127,6 +1176,8 @@ def _embedded_zip_scan_texts(
                     if _state is not None:
                         _state["truncated"] = True
                     break
+                if info.filename and info.filename.strip():
+                    out.append(info.filename.strip())
                 if info.comment:
                     ic = info.comment.decode("utf-8", errors="replace").strip()
                     if ic:
@@ -2140,6 +2191,11 @@ def _zip_survivors(
                     _state["truncated"] = True
                 break
             name = info.filename
+            if depth > 0 and name:
+                name_low = name.lower()
+                for v in needles:
+                    if v in name_low:
+                        found.append((v, name))
             if info.comment:
                 ic_low = info.comment.decode("utf-8", errors="replace").lower()
                 for v in needles:

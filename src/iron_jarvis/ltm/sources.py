@@ -125,7 +125,6 @@ class CustomSourceStore:
             raise ValueError(
                 f"unknown LTM source kind {kind!r}; expected one of {SOURCE_KINDS}"
             )
-        validated_port = 22 if port is None else int(port or 22)
         if kind == "ssh":
             host, validated_port, path, key_path, _kh = validate_ssh_source(
                 host,
@@ -134,6 +133,8 @@ class CustomSourceStore:
                 key_path=key_path,
                 resolve_dns=False,
             )
+        else:
+            validated_port = 22 if port is None else int(port or 22)
         if kind == "notion":
             database_id = validate_database_id(database_id)
         if kind == "mcp":

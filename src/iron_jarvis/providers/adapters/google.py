@@ -378,8 +378,12 @@ class GoogleAdapter(LLMAdapter):
         then keeps the old blank-response behaviour rather than inventing a
         reason.
         """
-        fb = feedback or {}
-        cands = candidates or []
+        fb = feedback if isinstance(feedback, dict) else {}
+        cands = (
+            [c for c in candidates if isinstance(c, dict)]
+            if isinstance(candidates, list)
+            else []
+        )
         block = str(fb.get("blockReason") or "").strip()
         finish = str((cands[0] if cands else {}).get("finishReason") or "").strip()
         # A real block is deterministic; a merely empty body may be transport
@@ -468,9 +472,18 @@ class GoogleAdapter(LLMAdapter):
 
     @staticmethod
     def _parse(data: dict[str, Any]) -> LLMResponse:
-        candidates = data.get("candidates") or []
+        if not isinstance(data, dict):
+            data = {}
+        raw_cands = data.get("candidates")
+        candidates = (
+            [c for c in raw_cands if isinstance(c, dict)]
+            if isinstance(raw_cands, list)
+            else []
+        )
         candidate = candidates[0] if candidates else {}
-        parts = ((candidate.get("content") or {}).get("parts")) or []
+        content_obj = candidate.get("content")
+        raw_parts = content_obj.get("parts") if isinstance(content_obj, dict) else None
+        parts = [p for p in raw_parts if isinstance(p, dict)] if isinstance(raw_parts, list) else []
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] = []
@@ -480,16 +493,17 @@ class GoogleAdapter(LLMAdapter):
                 if isinstance(part.get("text"), str) and part["text"]:
                     thinking_parts.append(part["text"])
                 continue
-            if "text" in part and part["text"] is not None:
+            if "text" in part and isinstance(part["text"], str):
                 text_parts.append(part["text"])
             fc = part.get("functionCall")
-            if fc:
-                name = fc.get("name", "")
+            if isinstance(fc, dict):
+                name = str(fc.get("name") or "")
+                fc_args = fc.get("args")
                 tool_calls.append(
                     ToolCall(
                         id=f"{name}_{len(tool_calls)}",
                         name=name,
-                        arguments=dict(fc.get("args") or {}),
+                        arguments=dict(fc_args) if isinstance(fc_args, dict) else {},
                     )
                 )
         text = "".join(text_parts)
@@ -714,12 +728,13 @@ class GoogleAdapter(LLMAdapter):
                     continue
                 raw_candidates = chunk.get("candidates")
                 candidates = raw_candidates if isinstance(raw_candidates, list) else []
-                if candidates:
-                    last_candidates = candidates
+                dict_candidates = [c for c in candidates if isinstance(c, dict)]
+                if dict_candidates:
+                    last_candidates = dict_candidates
                 fb = chunk.get("promptFeedback")
                 if isinstance(fb, dict) and fb.get("blockReason"):
                     prompt_feedback = fb
-                candidate = candidates[0] if (candidates and isinstance(candidates[0], dict)) else {}
+                candidate = dict_candidates[0] if dict_candidates else {}
                 if candidate.get("finishReason"):
                     last_finish = candidate.get("finishReason")
                 content_obj = candidate.get("content")

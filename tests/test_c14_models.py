@@ -331,7 +331,42 @@ def test_c14_b1_ooxml_ole2_embedded_pdf_zip_and_corrupt_fail_closed(tmp_path: Pa
         redact_file(xlsx_corrupt, dst_xlsx_corrupt)
     assert not dst_xlsx_corrupt.exists()
 
-    # 5. Negative control: clean OLE2 wrapping clean PDF passes both scan & redact
+    # 5. Bounce 1a/1b/1c: Ole10Native trailing PDF after data_len=1, non-standard
+    #    stream name with binary header prefix + PDF, and PII in OLE2 directory entry name.
+    trailing_native = _make_ole10native_stream("stub.bin", "stub.bin", b"X") + pdf_with_pii
+    # Bump u32 total_size header to include the trailing PDF.
+    trailing_native = struct.pack("<I", len(trailing_native) - 4) + trailing_native[4:]
+    ole_trailing = _make_ole2_cfbf({"\x01Ole10Native": trailing_native})
+    docx_trail = tmp_path / "ole_trailing.docx"
+    _make_docx(docx_trail, "Clean cover text.")
+    _add_zip_parts(docx_trail, {"word/embeddings/oleObject1.bin": ole_trailing})
+    assert ssn_a in {f["value"] for f in scan_document(docx_trail)}
+    dst_trail = tmp_path / "ole_trailing.out.docx"
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(docx_trail, dst_trail, only_terms=[ssn_a])
+    assert not dst_trail.exists()
+
+    ole_custom_hdr = _make_ole2_cfbf({"CustomBin": b"\x00\x01\x02\x03HDR\x00" + pdf_with_pii})
+    docx_hdr = tmp_path / "ole_custom_hdr.docx"
+    _make_docx(docx_hdr, "Clean cover text.")
+    _add_zip_parts(docx_hdr, {"word/embeddings/oleObject1.bin": ole_custom_hdr})
+    assert ssn_a in {f["value"] for f in scan_document(docx_hdr)}
+    dst_hdr = tmp_path / "ole_custom_hdr.out.docx"
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(docx_hdr, dst_hdr, only_terms=[ssn_a])
+    assert not dst_hdr.exists()
+
+    ole_dir_name = _make_ole2_cfbf({f"Client_{ssn_a}": b""})
+    docx_dname = tmp_path / "ole_dir_name.docx"
+    _make_docx(docx_dname, "Clean cover text.")
+    _add_zip_parts(docx_dname, {"word/embeddings/oleObject1.bin": ole_dir_name})
+    assert ssn_a in {f["value"] for f in scan_document(docx_dname)}
+    dst_dname = tmp_path / "ole_dir_name.out.docx"
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(docx_dname, dst_dname, only_terms=[ssn_a])
+    assert not dst_dname.exists()
+
+    # 6. Negative control: clean OLE2 wrapping clean PDF passes both scan & redact
     clean_pdf = _make_flatedecode_pdf_bytes("Clean quarterly summary with no identifiers.")
     clean_ole = _make_ole2_cfbf({"CONTENTS": clean_pdf})
     docx_clean = tmp_path / "clean_ole.docx"
@@ -434,6 +469,49 @@ def test_c14_b2_pdf_named_destinations_and_name_tree_keys(tmp_path: Path) -> Non
         pdf_redact._verify(leaking_copy, [ssn_dest])
     assert not leaking_copy.exists()
 
+    # Bounce 2: ISO 32000-1 §7.9.6 /Names /Dests /Kids leaf with /Limits array
+    # MUST be scrubbed in place by redact_pdf (no RedactionUnverified fallback).
+    src_kids = tmp_path / "names_kids_limits.pdf"
+    src_kids.write_bytes(_make_flatedecode_pdf_bytes("Ordinary cover page."))
+    with pikepdf.open(str(src_kids), allow_overwriting_input=True) as pdf:
+        page0 = pdf.pages[0].obj
+        dest_leaf = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Limits=pikepdf.Array(
+                    [pikepdf.String(f"Client {ssn_dest}"), pikepdf.String(f"Client {ssn_dest}")]
+                ),
+                Names=pikepdf.Array(
+                    [pikepdf.String(f"Client {ssn_dest}"), pikepdf.Array([page0, pikepdf.Name("/Fit")])]
+                ),
+            )
+        )
+        js_leaf = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Limits=pikepdf.Array(
+                    [pikepdf.String(f"Js {ssn_njs}"), pikepdf.String(f"Js {ssn_njs}")]
+                ),
+                Names=pikepdf.Array(
+                    [
+                        pikepdf.String(f"Js {ssn_njs}"),
+                        pikepdf.Dictionary(S=pikepdf.Name("/JavaScript"), JS=pikepdf.String("var ok=1;")),
+                    ]
+                ),
+            )
+        )
+        pdf.Root["/Names"] = pikepdf.Dictionary(
+            Dests=pikepdf.Dictionary(Kids=pikepdf.Array([dest_leaf])),
+            JavaScript=pikepdf.Dictionary(Kids=pikepdf.Array([js_leaf])),
+        )
+        pdf.save(str(src_kids))
+
+    assert {ssn_dest, ssn_njs} <= {f["value"] for f in scan_document(src_kids)}
+    dst_kids = tmp_path / "names_kids_limits.out.pdf"
+    counts_kids = pdf_redact.redact_pdf(src_kids, dst_kids, values=[ssn_dest, ssn_njs])
+    assert counts_kids and dst_kids.exists()
+    raw_kids = dst_kids.read_bytes()
+    assert ssn_dest.encode("ascii") not in raw_kids
+    assert ssn_njs.encode("ascii") not in raw_kids
+
 
 # --------------------------------------------------------------------------- #
 # C14-B3 (P0): PDF Embedded ZIP Attachments (Nested PDFs/ZIPs & Fail-Closed Caps)
@@ -533,6 +611,29 @@ def test_c14_b3_pdf_embedded_zip_nested_pdf_and_truncation_fail_closed(tmp_path:
     with pytest.raises(ValueError, match="could not be fully inspected"):
         redact_file(src_deep, dst_deep)
     assert not dst_deep.exists()
+
+    # 4b. Bounce 3: ZIP member filename carrying PII (with clean body) MUST be scanned & fail closed
+    fname_buf = io.BytesIO()
+    with zipfile.ZipFile(fname_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"client_{ssn_nested}.txt", b"ordinary clean text\n")
+    src_fname = tmp_path / "zip_member_fname.pdf"
+    src_fname.write_bytes(_make_flatedecode_pdf_bytes("Clean cover page."))
+    _attach_file_to_pdf(src_fname, "docs.zip", fname_buf.getvalue())
+    assert ssn_nested in {f["value"] for f in scan_document(src_fname)}
+    dst_fname = tmp_path / "zip_member_fname.out.pdf"
+    with pytest.raises(ValueError, match="embedded file"):
+        redact_file(src_fname, dst_fname, only_terms=[ssn_nested])
+    assert not dst_fname.exists()
+
+    # Also verify Office embedded ZIP member filename is scanned and fails closed
+    docx_zname = tmp_path / "docx_zip_fname.docx"
+    _make_docx(docx_zname, "Clean cover text.")
+    _add_zip_parts(docx_zname, {"word/embeddings/docs.zip": fname_buf.getvalue()})
+    assert ssn_nested in {f["value"] for f in scan_document(docx_zname)}
+    dst_dz = tmp_path / "docx_zip_fname.out.docx"
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(docx_zname, dst_dz, only_terms=[ssn_nested])
+    assert not dst_dz.exists()
 
     # 5. Clean valid embedded ZIP passes cleanly
     clean_buf = io.BytesIO()
@@ -785,9 +886,10 @@ def test_c14_b6_data_sandbox_blocks_mmap_ipc(tmp_path: Path) -> None:
     ws_dir = tmp_path / "ws"
     ws_dir.mkdir()
 
+    # 1. Portable direct import + Windows tagname script blocked by import guard
     script = (
         "import mmap\n"
-        "m = mmap.mmap(-1, 64, tagname='ij_c14_test_shm')\n"
+        "m = mmap.mmap(-1, 64)\n"
         "m.write(b'CROSS_PROC_SHM')\n"
         "m.close()\n"
         "print('LEAKED')\n"
@@ -795,6 +897,31 @@ def test_c14_b6_data_sandbox_blocks_mmap_ipc(tmp_path: Path) -> None:
     res = asyncio.run(run_data_script(script, ws_dir))
     assert res.ok is False
     assert "LEAKED" not in (res.stdout or "")
+    combined = ((res.error or "") + "\n" + (res.stderr or "")).lower()
+    assert "disabled" in combined
+
+    # 2. Portable importlib.import_module('mmap') blocked with explicit disabled error
+    imp_res = asyncio.run(
+        run_data_script("import importlib\nimportlib.import_module('mmap').mmap(-1, 64)\n", ws_dir)
+    )
+    assert imp_res.ok is False
+    assert "disabled" in ((imp_res.error or "") + "\n" + (imp_res.stderr or "")).lower()
+
+    # 3. Portable audit-hook layer: sys.audit('mmap.__new__', ...) directly raises PermissionError
+    hook_res = asyncio.run(
+        run_data_script(
+            "import sys\n"
+            "try:\n"
+            "    sys.audit('mmap.__new__', -1, 64, 0, 0)\n"
+            "    print('NOT_BLOCKED')\n"
+            "except PermissionError as exc:\n"
+            "    print('AUDIT_BLOCKED:', exc)\n",
+            ws_dir,
+        )
+    )
+    assert hook_res.ok is True
+    assert "AUDIT_BLOCKED:" in hook_res.stdout
+    assert "mmap.__new__" in hook_res.stdout and "disabled" in hook_res.stdout.lower()
 
     # Negative control: normal pure-Python script still works
     ok_res = asyncio.run(
@@ -821,6 +948,7 @@ def test_c14_b7_ssh_source_validation_traversal_and_read_cap(tmp_path: Path) -> 
     # Disallowed hosts / ports / UNC key_path / protected key_path
     bad_cases: list[dict[str, Any]] = [
         {"host": "169.254.169.254", "port": 22, "path": "/notes"},
+        {"host": "fd00:ec2::254", "port": 22, "path": "/notes"},
         {"host": "metadata.google.internal", "port": 22, "path": "/notes"},
         {"host": "127.0.0.1", "port": 22, "path": "/notes"},
         {"host": "::1", "port": 22, "path": "/notes"},
@@ -830,12 +958,28 @@ def test_c14_b7_ssh_source_validation_traversal_and_read_cap(tmp_path: Path) -> 
         {"host": "nas.local", "port": 99999, "path": "/notes"},
         {"host": "nas.local", "port": 0, "path": "/notes"},
         {"host": "nas.local", "port": True, "path": "/notes"},
+        {"host": "nas.local", "port": float("inf"), "path": "/notes"},
+        {"host": "nas.local", "port": float("nan"), "path": "/notes"},
         {"host": "nas.local", "port": 22, "path": "/notes", "key_path": r"\\attacker.invalid\share\id_rsa"},
         {"host": "nas.local", "port": 22, "path": "/notes", "key_path": str(tmp_path / ".vault.key")},
     ]
     for idx, kw in enumerate(bad_cases):
         with pytest.raises(ValueError):
             store.add(name=f"bad_{idx}", kind="ssh", **kw)
+
+    # Bounce 5a/5b/5c: tilde-expanded protected path, AWS IPv6 IMDS, and inf port
+    from iron_jarvis.core.fs_policy import register_protected_root
+
+    prot_dir = Path.home() / ".ironjarvis_c14_test_prot"
+    register_protected_root(prot_dir)
+    with pytest.raises(ValueError, match="protected"):
+        validate_ssh_source("nas.local", 22, "/notes", key_path="~/.ironjarvis_c14_test_prot/mykey")
+    with pytest.raises(ValueError, match="metadata"):
+        validate_ssh_source("fd00:ec2::254", 22, "/notes")
+    with pytest.raises(ValueError):
+        validate_ssh_source("nas.local", float("inf"), "/notes")
+    with pytest.raises(ValueError):
+        SSHBrainConnector("nas.local", "/notes", port=float("inf"))._connect()  # type: ignore[arg-type]
 
     # DNS rebinding to metadata/loopback blocked when resolve_dns=True
     with pytest.raises(ValueError, match="refused IP"):
@@ -935,6 +1079,21 @@ def test_c14_b8_integration_configure_rejects_plaintext_secret() -> None:
     )
     assert r2.status_code == 400
 
+    # Bounce 6: nested dict / list secret-shaped values rejected too
+    r2b = client.post(
+        "/integrations/my_hook/configure",
+        json={"config": {"extra": {"api_key": synth_key}}},
+    )
+    assert r2b.status_code == 400
+    assert "extra" not in stored["my_hook"]
+
+    r2c = client.post(
+        "/integrations/my_hook/configure",
+        json={"config": {"tags": [synth_key]}},
+    )
+    assert r2c.status_code == 400
+    assert "tags" not in stored["my_hook"]
+
     # Valid non-secret config update succeeds
     r3 = client.post(
         "/integrations/my_hook/configure",
@@ -1016,6 +1175,12 @@ def test_c14_b10_scheduler_interval_overflow_and_unknown_run_404(tmp_path: Path)
         with pytest.raises(ValueError):
             sched.add_task(name="bool_job", interval_seconds=True, kind="workflow")  # type: ignore[arg-type]
         assert sched.get("bool_job") is None
+
+        # Bounce 7: float("inf") / float("nan") raise ValueError (not OverflowError)
+        with pytest.raises(ValueError):
+            Scheduler._validate_interval_seconds(float("inf"))
+        with pytest.raises(ValueError):
+            Scheduler._validate_interval_seconds(float("nan"))
 
         ok_rec = sched.add_task(name="good_job", interval_seconds=3600, kind="workflow")
         assert ok_rec.interval_seconds == 3600
@@ -1289,13 +1454,15 @@ def test_c14_b13_openai_and_google_sse_malformed_frames() -> None:
     parsed = oa._parse_sse(sse_raw)
     assert parsed.text == "hello"
 
-    # 2. OpenAIAdapter._consume_chat_stream handles null events, null choices, non-dict delta
+    # 2. OpenAIAdapter._consume_chat_stream handles null events, null choices, non-dict delta,
+    #    and non-string tool_call arguments (Bounce 8b)
     chat_lines = [
         "data: null",
         "data: [1, 2]",
         'data: {"choices": [null]}',
         'data: {"choices": "bad"}',
         'data: {"choices": [{"delta": null}]}',
+        'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "f", "arguments": 123}}]}}]}',
         'data: {"choices": [{"delta": {"content": "real answer"}, "finish_reason": "stop"}]}',
         "data: [DONE]",
     ]
@@ -1309,10 +1476,11 @@ def test_c14_b13_openai_and_google_sse_malformed_frames() -> None:
     chat_events = asyncio.run(_run_chat())
     assert any(ev.get("type") == "text" and ev.get("text") == "real answer" for ev in chat_events)
 
-    # 3. OpenAIAdapter._consume_responses_stream handles non-dict events
+    # 3. OpenAIAdapter._consume_responses_stream handles non-dict events and non-str delta
     resp_lines = [
         "data: null",
         'data: "ping"',
+        'data: {"type": "response.output_text.delta", "delta": 123}',
         'data: {"type": "response.output_text.delta", "delta": "hi"}',
         'data: {"type": "response.completed", "response": {"output": [{"type": "message", "content": [{"type": "output_text", "text": "hi"}]}]}}',
         "data: [DONE]",
@@ -1327,8 +1495,9 @@ def test_c14_b13_openai_and_google_sse_malformed_frames() -> None:
     resp_events = asyncio.run(_run_responses())
     assert any(ev.get("type") == "text" and ev.get("text") == "hi" for ev in resp_events)
 
-    # 4. GoogleAdapter._stream_sse handles null events, null candidates, null parts
-    from iron_jarvis.providers.adapters.base import LLMMessage
+    # 4. GoogleAdapter._stream_sse handles null events, null candidates, null parts,
+    #    and a stream containing ONLY {"candidates": [null]} without AttributeError (Bounce 8a)
+    from iron_jarvis.providers.adapters.base import LLMMessage, ProviderError
 
     ga = GoogleAdapter(api_key="test-only", model="gemini-2.5-flash")
     google_lines = [
@@ -1341,17 +1510,23 @@ def test_c14_b13_openai_and_google_sse_malformed_frames() -> None:
     ]
 
     class _FakeStreamCtx:
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+
         async def __aenter__(self) -> _FakeAsyncResp:
-            return _FakeAsyncResp(google_lines)
+            return _FakeAsyncResp(self._lines)
 
         async def __aexit__(self, *_a: Any) -> None:
             return None
 
     class _FakeGoogleClient:
-        def stream(self, *_a: Any, **_kw: Any) -> _FakeStreamCtx:
-            return _FakeStreamCtx()
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
 
-    ga._client = lambda: _FakeGoogleClient()  # type: ignore[method-assign]
+        def stream(self, *_a: Any, **_kw: Any) -> _FakeStreamCtx:
+            return _FakeStreamCtx(self._lines)
+
+    ga._client = lambda: _FakeGoogleClient(google_lines)  # type: ignore[method-assign]
 
     async def _run_google() -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -1365,6 +1540,19 @@ def test_c14_b13_openai_and_google_sse_malformed_frames() -> None:
 
     g_events = asyncio.run(_run_google())
     assert any(ev.get("type") == "text" and ev.get("text") == "gemini ok" for ev in g_events)
+
+    # Stream ending after ONLY {"candidates": [null]} must raise typed ProviderError (never AttributeError)
+    ga._client = lambda: _FakeGoogleClient(['data: {"candidates": [null]}', "data: [DONE]"])  # type: ignore[method-assign]
+    with pytest.raises(ProviderError):
+        asyncio.run(_run_google())
+    with pytest.raises(ProviderError):
+        GoogleAdapter._parse({"candidates": [None]})
+    assert (
+        GoogleAdapter._parse(
+            {"candidates": [None, {"content": {"parts": [None, {"text": "ok"}]}, "finishReason": "STOP"}]}
+        ).text
+        == "ok"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1495,6 +1683,8 @@ def test_c14_b15_telegram_detect_chat_malformed_payloads(monkeypatch: pytest.Mon
         ({"ok": True, "result": [{"message": {"chat": "bad"}}]}, 200, []),
         ({"ok": True, "result": [{"message": {"chat": {"id": "not-an-int"}}}]}, 200, []),
         ({"ok": True, "result": [{"message": {"chat": {"id": True}}}]}, 200, []),
+        ({"ok": True, "result": [{"message": {"chat": {"id": float("inf")}}}]}, 200, []),
+        ({"ok": True, "result": [{"message": {"chat": {"id": float("nan")}}}]}, 200, []),
         ({"ok": True, "result": "not-a-list"}, 200, []),
         (
             {
