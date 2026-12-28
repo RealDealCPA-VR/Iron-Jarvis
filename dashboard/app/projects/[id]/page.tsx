@@ -9,7 +9,7 @@
 // The Board tab is the ONLY thing that polls /sessions, and only while active.
 
 import dynamic from "next/dynamic";
-import { Suspense, use, useEffect, useState } from "react";
+import { Suspense, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -404,7 +404,11 @@ function ProjectWorkspaceInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id]);
 
+  const savingBusyRef = useRef(false);
+
   async function savePatch(body: Record<string, unknown>, field: string): Promise<boolean> {
+    if (savingBusyRef.current) return false;
+    savingBusyRef.current = true;
     setSavingField(field);
     setHeaderError(null);
     try {
@@ -415,6 +419,7 @@ function ProjectWorkspaceInner({
       setHeaderError(errText(err));
       return false;
     } finally {
+      savingBusyRef.current = false;
       setSavingField(null);
     }
   }
@@ -441,6 +446,8 @@ function ProjectWorkspaceInner({
   }
 
   async function activate() {
+    if (savingBusyRef.current) return;
+    savingBusyRef.current = true;
     setSavingField("active");
     setHeaderError(null);
     try {
@@ -449,10 +456,13 @@ function ProjectWorkspaceInner({
     } catch (err) {
       setHeaderError(errText(err));
     } finally {
+      savingBusyRef.current = false;
       setSavingField(null);
     }
   }
   async function deactivate() {
+    if (savingBusyRef.current) return;
+    savingBusyRef.current = true;
     setSavingField("active");
     setHeaderError(null);
     try {
@@ -461,10 +471,13 @@ function ProjectWorkspaceInner({
     } catch (err) {
       setHeaderError(errText(err));
     } finally {
+      savingBusyRef.current = false;
       setSavingField(null);
     }
   }
   async function setStatus(status: "active" | "archived") {
+    if (savingBusyRef.current) return;
+    savingBusyRef.current = true;
     setSavingField("status");
     setHeaderError(null);
     try {
@@ -473,10 +486,13 @@ function ProjectWorkspaceInner({
     } catch (err) {
       setHeaderError(errText(err));
     } finally {
+      savingBusyRef.current = false;
       setSavingField(null);
     }
   }
   async function removeProject() {
+    if (savingBusyRef.current) return;
+    savingBusyRef.current = true;
     setSavingField("delete");
     setHeaderError(null);
     try {
@@ -484,6 +500,7 @@ function ProjectWorkspaceInner({
       router.push("/projects"); // the workspace no longer exists
     } catch (err) {
       setHeaderError(errText(err));
+      savingBusyRef.current = false;
       setSavingField(null);
     }
   }
@@ -565,6 +582,7 @@ function ProjectWorkspaceInner({
                         value={nameDraft}
                         onChange={(e) => setNameDraft(e.target.value)}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter") {
                             e.preventDefault();
                             void saveName();

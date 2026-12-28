@@ -14,7 +14,7 @@
  * preference context — the same substrate the rest of the app reads.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import {
   GraduationCap,
@@ -130,6 +130,8 @@ export default function TrainPage() {
 
   const [label, setLabel] = useState("");
   const [text, setText] = useState("");
+  const busyRef = useRef(false);
+  const removeBusyRef = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [proposal, setProposal] = useState<DeriveResult | null>(null);
@@ -142,7 +144,8 @@ export default function TrainPage() {
   }
 
   async function addSample() {
-    if (!text.trim()) return;
+    if (busyRef.current || !text.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -153,20 +156,27 @@ export default function TrainPage() {
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function removeSample(id: string) {
+    if (removeBusyRef.current.has(id)) return;
+    removeBusyRef.current.add(id);
     try {
-      await del(`/profile/samples/${id}`);
+      await del(`/profile/samples/${encodeURIComponent(id)}`);
       refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      removeBusyRef.current.delete(id);
     }
   }
 
   async function derive() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setSavedCard(false);
@@ -177,12 +187,15 @@ export default function TrainPage() {
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   /** Suggest-don't-act: the derived card is only stored when you save it. */
   async function saveCard() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -195,6 +208,7 @@ export default function TrainPage() {
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -214,7 +228,7 @@ export default function TrainPage() {
       </Reveal>
 
       {error && <ErrorNote>{error}</ErrorNote>}
-      {savedCard && <SuccessNote>Saved — your voice applies from the next message.</SuccessNote>}
+      {savedCard && <SuccessNote>Saved: your voice applies from the next message.</SuccessNote>}
 
       <Reveal>
         <Step
@@ -275,7 +289,7 @@ export default function TrainPage() {
               <span className="text-[11.5px] text-zinc-500">
                 {samples.data?.total_chars ?? 0} characters
                 {!enough && ` — ${samples.data?.min_chars_to_derive ?? 400} needed`}
-                {full && " — sample limit reached"}
+                {full && ", sample limit reached"}
               </span>
             </div>
 
@@ -321,7 +335,7 @@ export default function TrainPage() {
             {proposal && proposal.card && (
               <div className="rounded-lg border border-accent/25 bg-accent/[0.04] p-3">
                 <SectionLabel>
-                  Proposed — from {proposal.source}. Edit anything before saving.
+                  Proposed from {proposal.source}. Edit anything before saving.
                 </SectionLabel>
                 <textarea
                   value={draftCard}
@@ -372,7 +386,7 @@ export default function TrainPage() {
                 doorway lands ON the Long-term tab, not the top of Memory. */}
             <Doorway
               href="/memory?scope=longterm"
-              label={`Your notes and wikis — ${Math.max(0, (st?.memory_bases ?? 1) - 1)} connected (the built-in base is always on)`}
+              label={`Your notes and wikis: ${Math.max(0, (st?.memory_bases ?? 1) - 1)} connected (the built-in base is always on)`}
               note="Obsidian, Notion, Dropbox, Google Drive, OneDrive, SSH, a memory app"
             />
             <Doorway
@@ -415,7 +429,7 @@ export default function TrainPage() {
           <div className="space-y-2">
             <Doorway
               href="/filesearch"
-              label={`Searchable folders — ${st?.search_roots ?? 0} configured`}
+              label={`Searchable folders: ${st?.search_roots ?? 0} configured`}
               note="Search your drives by name, contents, or meaning"
             />
             <Doorway

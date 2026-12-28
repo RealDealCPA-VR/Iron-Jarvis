@@ -839,6 +839,7 @@ function TeamModelPicker({
             setSub(null);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") e.preventDefault();
           }}
           placeholder="Type to find a model…"

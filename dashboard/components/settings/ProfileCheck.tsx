@@ -11,7 +11,7 @@
  * is shown like any refusal. The words and decoders live in lib/memoryProfileCheck (pure).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Minus, AlertTriangle } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import { ConfirmButton, LoaderInline } from "@/components/ui";
@@ -36,38 +36,71 @@ const TONE_CLASS = { ok: "text-tone-success", warn: "text-tone-warn", neutral: "
 
 export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void }) {
   const base = `/brain/profiles/${encodeURIComponent(id)}`;
+  const busyRef = useRef(false);
+  const idRef = useRef(id);
+  idRef.current = id;
   const [checking, setChecking] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [steps, setSteps] = useState<CheckStep[] | null>(null);
   const [checkError, setCheckError] = useState("");
   const [saved, setSaved] = useState<TestSave | null>(null);
   const [saveError, setSaveError] = useState("");
 
+  useEffect(() => {
+    busyRef.current = false;
+    setChecking(false);
+    setSaving(false);
+    setSteps(null);
+    setCheckError("");
+    setSaved(null);
+    setSaveError("");
+  }, [id]);
+
   async function check() {
+    if (busyRef.current) return;
+    const startId = id;
+    busyRef.current = true;
     setChecking(true);
     setCheckError("");
     setSteps(null);
     try {
       const s = decodeCheck(await post<unknown>(`${base}/check`));
+      if (idRef.current !== startId) return;
       if (s === null) setCheckError("The check gave no answer.");
       else setSteps(s);
     } catch (e) {
+      if (idRef.current !== startId) return;
       if (routeMissing(e)) onGone();
       else setCheckError(msg(e, "Couldn't check the profile."));
     } finally {
-      setChecking(false);
+      if (idRef.current === startId) {
+        busyRef.current = false;
+        setChecking(false);
+      }
     }
   }
 
   async function testSave() {
+    if (busyRef.current) return;
+    const startId = id;
+    busyRef.current = true;
+    setSaving(true);
     setSaveError("");
     setSaved(null);
     try {
       const r = decodeTestSave(await post<unknown>(`${base}/test-save`));
+      if (idRef.current !== startId) return;
       if (r === null) setSaveError("The test save gave no answer.");
       else setSaved(r);
     } catch (e) {
+      if (idRef.current !== startId) return;
       if (routeMissing(e)) onGone();
       else setSaveError(msg(e, "Couldn't try a test save."));
+    } finally {
+      if (idRef.current === startId) {
+        busyRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
@@ -78,7 +111,7 @@ export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void })
           type="button"
           data-testid={`brain-check-run-${id}`}
           onClick={() => void check()}
-          disabled={checking}
+          disabled={checking || saving}
           className="btn-ghost btn-sm"
         >
           {checking ? <LoaderInline label="Checking…" /> : "Check"}
@@ -87,6 +120,7 @@ export function ProfileCheck({ id, onGone }: { id: string; onGone: () => void })
           variant="calm"
           label="Try a test save"
           confirmLabel="Save a test note?"
+          disabled={checking || saving}
           onConfirm={testSave}
         />
       </div>

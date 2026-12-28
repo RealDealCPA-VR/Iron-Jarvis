@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { ChangesReview } from "@/components/harness/ChangesReview";
 import { BranchView } from "@/components/harness/HarnessBranch";
@@ -139,22 +140,50 @@ function CodeSessionTerminal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
+  const openingRef = useRef(false);
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  const mountedRef = useRef(true);
   const info = termId && api ? api.find(termId) : null;
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    openingRef.current = false;
+    setTermId(readCodeTerminal(session.id));
+    setBusy(false);
+    setError(null);
+    setClosing(false);
+  }, [session.id]);
+
   async function open() {
-    if (!api || !session.folder) return;
+    if (!api || !session.folder || openingRef.current) return;
+    const startSessionId = session.id;
+    openingRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const made = await api.open(session.folder);
       if (made) {
-        writeCodeTerminal(session.id, made.id);
-        setTermId(made.id);
+        writeCodeTerminal(startSessionId, made.id);
+        if (mountedRef.current && sessionIdRef.current === startSessionId) {
+          setTermId(made.id);
+        }
       }
     } catch (e) {
-      setError(errText(e));
+      if (mountedRef.current && sessionIdRef.current === startSessionId) {
+        setError(errText(e));
+      }
     } finally {
-      setBusy(false);
+      if (sessionIdRef.current === startSessionId) {
+        openingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -265,11 +294,14 @@ function usePaneRead<T>(
   owner = "",
   pollMs: number = CODE_PANES_POLL_MS,
 ): { data: T | null; error: string | null; again: () => void } {
-  const [got, setGot] = useState<{ owner: string; data: T | null; error: string | null }>({ owner, data: null, error: null });
-  // (Read for another owner: not this one's. Decided while drawing, so not
-  // one frame shows the old tool's numbers beside the new tool's name.)
-  const data = got.owner === owner ? got.data : null;
-  const error = got.owner === owner ? got.error : null;
+  const daemonEpoch = useDaemonEpoch();
+  const url = `/build/app/sessions/${encodeURIComponent(sessionId)}/${part}${query}`;
+  const readKey = `${url}\0${owner}`;
+  const [got, setGot] = useState<{ key: string; data: T | null; error: string | null }>({ key: readKey, data: null, error: null });
+  // (Read for another session, query, or owner: not this one's. Decided while
+  // drawing, so not one frame shows a prior session's or tool's numbers.)
+  const data = got.key === readKey ? got.data : null;
+  const error = got.key === readKey ? got.error : null;
   const seq = useRef(0);
   // v1.414.0 review: the read still out. A TIMED read waits for it (a slow git
   // read of a big repository must not pile reads up on the daemon); a press
@@ -280,24 +312,24 @@ function usePaneRead<T>(
   const again = useCallback(() => {
     const n = ++seq.current;
     inFlight.current = n;
-    get(`/build/app/sessions/${encodeURIComponent(sessionId)}/${part}${query}`)
+    get(url)
       .then((raw) => {
         if (n !== seq.current) return;
-        setGot({ owner, data: decodeRef.current(raw), error: null });
+        setGot({ key: readKey, data: decodeRef.current(raw), error: null });
       })
       .catch((e) => {
         // (What was read before stays beside the error, as it always did —
-        // unless it was another owner's.)
-        if (n === seq.current) setGot((cur) => ({ owner, data: cur.owner === owner ? cur.data : null, error: errText(e) }));
+        // unless it was another session's, query's, or owner's.)
+        if (n === seq.current) setGot((cur) => ({ key: readKey, data: cur.key === readKey ? cur.data : null, error: errText(e) }));
       })
       .finally(() => {
         if (inFlight.current === n) inFlight.current = 0;
       });
-    // (`owner` in the list: a new owner is a new read, at once.)
-  }, [sessionId, part, query, owner]);
+    // (`readKey` encodes sessionId, part, query, and owner.)
+  }, [url, readKey]);
   useEffect(() => {
     again();
-  }, [again, refresh]);
+  }, [again, refresh, daemonEpoch]);
   const tick = useCallback(() => {
     if (inFlight.current === 0) again();
   }, [again]);
@@ -434,7 +466,7 @@ export const CodePanes = memo(function CodePanes({
             toolName={editedBy}
             refresh={refresh}
             changesTick={changesTick}
-            running={running}
+            running={running && active}
             comments={comments}
             git={session.git ?? null}
             onArchived={onArchived}
@@ -442,7 +474,7 @@ export const CodePanes = memo(function CodePanes({
           />
         ) : null}
         {effectiveTab === "usage" ? (
-          <UsagePane session={session} toolName={toolName} refresh={refresh} running={running} />
+          <UsagePane session={session} toolName={toolName} refresh={refresh} running={running && active} />
         ) : null}
         {effectiveTab === "files" ? (
           <FilesPanel
@@ -465,7 +497,7 @@ export const CodePanes = memo(function CodePanes({
             events={events}
             refresh={refresh}
             changesTick={changesTick}
-            running={running}
+            running={running && active}
             onOpenChanges={() => choose("changes")}
             onSend={onSend}
           />
@@ -487,7 +519,7 @@ export const CodePanes = memo(function CodePanes({
             style={{ visibility: effectiveTab === "terminal" ? "visible" : "hidden" }}
             aria-hidden={effectiveTab === "terminal" ? undefined : true}
           >
-            <CodeSessionTerminal session={session} api={terminal} visible={effectiveTab === "terminal"} />
+            <CodeSessionTerminal session={session} api={terminal} visible={active && effectiveTab === "terminal"} />
           </div>
         ) : null}
       </div>
@@ -554,20 +586,33 @@ function ChangesPane({
     if (data) onCountRef.current?.(data.changes.length);
   }, [data]);
   const [revertNote, setRevertNote] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => setRevertNote(null), [scope, sessionId]);
+  const revertBusyRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  useEffect(() => {
+    revertBusyRef.current = false;
+    setRevertNote(null);
+  }, [scope, sessionId]);
   async function revert(c: CodeChange) {
-    if (!data) return;
+    if (!data || revertBusyRef.current) return;
+    const startSessionId = sessionId;
+    revertBusyRef.current = true;
     try {
       const res = (await post(
-        `/build/app/sessions/${encodeURIComponent(sessionId)}/changes/revert`,
+        `/build/app/sessions/${encodeURIComponent(startSessionId)}/changes/revert`,
         revertBody(c, data),
       )) as { words?: unknown } | null;
+      if (sessionIdRef.current !== startSessionId) return;
       const words = res && typeof res.words === "string" ? res.words : "";
       setRevertNote({ ok: true, text: words || `${c.name || c.rel || c.path} was put back.` });
+      again();
     } catch (e) {
+      if (sessionIdRef.current !== startSessionId) return;
       setRevertNote({ ok: false, text: errText(e) });
+      again();
+    } finally {
+      if (sessionIdRef.current === startSessionId) revertBusyRef.current = false;
     }
-    again();
   }
   return (
     <div data-testid="code-pane-changes" className="space-y-2 pb-4">
@@ -890,18 +935,32 @@ function SessionPaneTab({
   const cctx = usePaneRead<CodeContext>(session.id, "context", decodeCodeContext, refresh, false, "", session.tool);
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const openPathBusyRef = useRef(false);
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  useEffect(() => {
+    openPathBusyRef.current = false;
+    setOpening(null);
+    setOpenError(null);
+  }, [session.id]);
   const tool = tools.find((x) => x.id === session.tool) ?? null;
   const o = over.data;
 
   async function openPath(path: string) {
+    if (openPathBusyRef.current) return;
+    const startSessionId = session.id;
+    openPathBusyRef.current = true;
     setOpening(path);
     setOpenError(null);
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      setOpenError(errText(e));
+      if (sessionIdRef.current === startSessionId) setOpenError(errText(e));
     } finally {
-      setOpening(null);
+      if (sessionIdRef.current === startSessionId) {
+        openPathBusyRef.current = false;
+        setOpening(null);
+      }
     }
   }
 

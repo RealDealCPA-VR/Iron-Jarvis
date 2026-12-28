@@ -377,9 +377,13 @@ function ConnectorCard({
 
   const connectPath = `/connectors/${encodeURIComponent(c.id)}/connect`;
 
+  const actionBusyRef = useRef(false);
+  const [disconnectBusy, setDisconnectBusy] = useState(false);
+
   async function connect(e?: React.FormEvent) {
     e?.preventDefault();
-    if (!canConnect || busy) return;
+    if (!canConnect || busy || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy(true);
     clearNotes();
     setTestResult(null);
@@ -437,12 +441,14 @@ function ConnectorCard({
         setError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
+      actionBusyRef.current = false;
       setBusy(false);
     }
   }
 
   async function runTest() {
-    if (testBusy) return;
+    if (testBusy || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setTestBusy(true);
     setError(null);
     setTestResult(null);
@@ -452,6 +458,7 @@ function ConnectorCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actionBusyRef.current = false;
       setTestBusy(false);
     }
   }
@@ -462,7 +469,8 @@ function ConnectorCard({
    *  tells the new truth (the words come from the daemon, never guessed). */
   const [retryBusy, setRetryBusy] = useState(false);
   async function retry() {
-    if (retryBusy) return;
+    if (retryBusy || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setRetryBusy(true);
     setError(null);
     setSuccess(null);
@@ -491,6 +499,7 @@ function ConnectorCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actionBusyRef.current = false;
       setRetryBusy(false);
     }
   }
@@ -503,11 +512,12 @@ function ConnectorCard({
   const [editRow, setEditRow] = useState<Record<string, unknown> | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
   async function openChangeKey() {
-    if (keyBusy) return;
+    if (keyBusy || actionBusyRef.current) return;
     if (editRow) {
       setEditRow(null);
       return;
     }
+    actionBusyRef.current = true;
     setKeyBusy(true);
     clearNotes();
     setTestResult(null);
@@ -519,6 +529,7 @@ function ConnectorCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actionBusyRef.current = false;
       setKeyBusy(false);
     }
   }
@@ -550,7 +561,8 @@ function ConnectorCard({
    *  nothing typed. */
   const [switchBusy, setSwitchBusy] = useState(false);
   async function setOn(next: boolean) {
-    if (switchBusy) return;
+    if (switchBusy || actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setSwitchBusy(true);
     clearNotes();
     setTestResult(null);
@@ -563,11 +575,15 @@ function ConnectorCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actionBusyRef.current = false;
       setSwitchBusy(false);
     }
   }
 
   async function disconnect() {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setDisconnectBusy(true);
     setError(null);
     setTestResult(null);
     try {
@@ -576,6 +592,9 @@ function ConnectorCard({
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      actionBusyRef.current = false;
+      setDisconnectBusy(false);
     }
   }
 
@@ -989,7 +1008,7 @@ function ConnectorCard({
               on={!off}
               label={packSwitchLabel(c.name)}
               title={packSwitchTitle(!off)}
-              busy={switchBusy}
+              busy={switchBusy || disconnectBusy}
               testId={`connector-switch-${c.id}`}
               onChange={(next) => void setOn(next)}
             />
@@ -997,7 +1016,7 @@ function ConnectorCard({
           <button
             type="button"
             onClick={runTest}
-            disabled={testBusy}
+            disabled={testBusy || switchBusy || disconnectBusy || keyBusy || retryBusy}
             className="btn-ghost flex-1 whitespace-nowrap py-1.5 text-xs"
           >
             {testBusy ? (
@@ -1013,7 +1032,7 @@ function ConnectorCard({
               type="button"
               data-testid={`connector-change-key-${c.id}`}
               onClick={() => void openChangeKey()}
-              disabled={keyBusy}
+              disabled={keyBusy || switchBusy || disconnectBusy || testBusy || retryBusy}
               aria-expanded={editRow !== null}
               className="btn-ghost flex-1 whitespace-nowrap py-1.5 text-xs"
               title={`Paste a new key or token for ${c.name}; it stays connected`}
@@ -1033,6 +1052,7 @@ function ConnectorCard({
           <ConfirmButton
             onConfirm={disconnect}
             label="Remove"
+            disabled={switchBusy || disconnectBusy || testBusy || keyBusy || retryBusy || busy}
             title={
               c.connect_via === "mcp"
                 ? `Remove ${c.name} and its saved key (to pause it instead, switch it off)`

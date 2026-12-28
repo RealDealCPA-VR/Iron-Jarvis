@@ -372,13 +372,26 @@ export function MemoryUsed({
     };
   }, [open]);
 
+  const pendingRef = useRef(false);
+  const contextKeyRef = useRef(`${turnId ?? ""}\0${sessionId ?? ""}`);
+  contextKeyRef.current = `${turnId ?? ""}\0${sessionId ?? ""}`;
+  useEffect(() => {
+    pendingRef.current = false;
+    setPending(null);
+    setFixing(null);
+    setDone({});
+    setError(null);
+  }, [turnId, sessionId]);
+
   async function fix(it: MemoryUsedItem, how: MemoryFix) {
     const key = itemKey(it);
-    if (pending) return;
+    if (pendingRef.current) return;
     const text = (fixing?.key === key ? fixing.draft : "").trim();
     const line = fixing?.key === key ? fixing.line : "";
     if (how === "correct" && !text) return;
     if (needsLine(it, line)) return;
+    const startContext = contextKeyRef.current;
+    pendingRef.current = true;
     setPending(key);
     setError(null);
     try {
@@ -395,6 +408,7 @@ export function MemoryUsed({
       } else {
         res = await post<unknown>(FIX_ROUTE, fixBody(it, how, turnId, threadId, text, line, sessionId));
       }
+      if (contextKeyRef.current !== startContext) return;
       // The owner's right words are kept as a preference wherever the item's
       // own store cannot hold them (everything but a memory entry).
       const kept = !ownRoute(it) && it.kind !== "memory" && how === "correct";
@@ -404,25 +418,36 @@ export function MemoryUsed({
       }));
       setFixing(null);
     } catch (e) {
+      if (contextKeyRef.current !== startContext) return;
       setError({ key, text: messageOf(e) });
     } finally {
-      setPending(null);
+      if (contextKeyRef.current === startContext) {
+        pendingRef.current = false;
+        setPending(null);
+      }
     }
   }
 
   async function undo(it: MemoryUsedItem) {
     const key = itemKey(it);
     const d = done[key];
-    if (!d?.actionId || pending) return;
+    if (!d?.actionId || pendingRef.current) return;
+    const startContext = contextKeyRef.current;
+    pendingRef.current = true;
     setPending(key);
     setError(null);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(d.actionId)}`, {});
+      if (contextKeyRef.current !== startContext) return;
       setDone((all) => ({ ...all, [key]: { state: "undone", actionId: "" } }));
     } catch (e) {
+      if (contextKeyRef.current !== startContext) return;
       setError({ key, text: messageOf(e) });
     } finally {
-      setPending(null);
+      if (contextKeyRef.current === startContext) {
+        pendingRef.current = false;
+        setPending(null);
+      }
     }
   }
 
@@ -559,12 +584,13 @@ export function MemoryUsed({
                           // The owner pressed That's wrong: the field is theirs
                           // now (the pop-up itself never takes the focus).
                           autoFocus
+                          disabled={pending !== null}
                           aria-label={rightPlaceholder(it)}
                           placeholder={rightPlaceholder(it)}
                           value={fixing.draft}
                           maxLength={280}
                           onChange={(e) => setFixing({ ...fixing, draft: e.target.value })}
-                          className="min-w-0 flex-1 basis-40 rounded-md border border-white/[0.1] bg-black/30 px-2 py-1 text-[12px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/50"
+                          className="min-w-0 flex-1 basis-40 rounded-md border border-white/[0.1] bg-black/30 px-2 py-1 text-[12px] text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:ring-1 focus:ring-accent/50 disabled:opacity-50"
                         />
                         <button
                           type="submit"
@@ -586,7 +612,12 @@ export function MemoryUsed({
                             {other.words}
                           </button>
                         )}
-                        <button type="button" onClick={() => setFixing(null)} className={TEXT_BTN}>
+                        <button
+                          type="button"
+                          disabled={pending !== null}
+                          onClick={() => setFixing(null)}
+                          className={TEXT_BTN}
+                        >
                           {CANCEL}
                         </button>
                         {pending === key && <Loader2 size={11} aria-hidden="true" className="animate-spin text-zinc-500" />}
@@ -625,7 +656,7 @@ export function MemoryUsed({
                       </div>
                     )}
                     {error?.key === key && (
-                      <p data-testid="memory-used-error" className="mt-0.5 text-[12px] text-tone-warn">
+                      <p role="alert" data-testid="memory-used-error" className="mt-0.5 text-[12px] text-tone-warn">
                         {error.text}
                       </p>
                     )}

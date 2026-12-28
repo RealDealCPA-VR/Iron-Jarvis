@@ -13,7 +13,7 @@
  * one-liners, never the arguments). An older daemon sends none: nothing shows.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ApiError, post } from "@/lib/api";
 import type { StandingGrant } from "@/lib/types";
 import { ConfirmButton } from "@/components/ui";
@@ -47,12 +47,15 @@ export function HeldOks({
   onRemoved?: () => void;
 }) {
   const rows = heldOksOf(grants);
-  const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   if (rows.length === 0) return null;
 
   async function remove(g: StandingGrant) {
-    setBusy(g.id);
+    if (busyRef.current.has(g.id)) return;
+    busyRef.current.add(g.id);
+    setBusyIds(new Set(busyRef.current));
     setError(null);
     try {
       await post(`/grants/${encodeURIComponent(g.id)}/revoke`);
@@ -60,7 +63,8 @@ export function HeldOks({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current.delete(g.id);
+      setBusyIds(new Set(busyRef.current));
     }
   }
 
@@ -87,9 +91,9 @@ export function HeldOks({
               {expiry && <span className="text-zinc-500">{expiry}</span>}
               <ConfirmButton
                 onConfirm={() => remove(g)}
-                label={busy === g.id ? "Removing…" : "Remove"}
+                label={busyIds.has(g.id) ? "Removing…" : "Remove"}
                 confirmLabel="Remove?"
-                disabled={busy !== null}
+                disabled={busyIds.has(g.id)}
                 testId={`held-ok-remove-${g.id}`}
                 title={`Remove this OK from ${name}: the ${place} asks again from its next run`}
               />
@@ -97,7 +101,7 @@ export function HeldOks({
           );
         })}
       </ul>
-      {error && <span className="block text-[11px] text-tone-danger">{error}</span>}
+      {error && <span role="alert" className="block text-[11px] text-tone-danger">{error}</span>}
     </div>
   );
 }

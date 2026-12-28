@@ -190,12 +190,23 @@ export function InterruptedJobActions({
   job: InterruptedJob;
   onGone: (id: string) => void;
 }) {
+  const busyRef = useRef(false);
+  const jobIdRef = useRef(job.id);
+  jobIdRef.current = job.id;
   const [busy, setBusy] = useState<"continue" | "dismiss" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useOptionalRouter();
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [job.id]);
+
   async function act(kind: "continue" | "dismiss") {
-    if (busy) return;
+    if (busyRef.current) return;
+    const startId = job.id;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     // v1.309.0: a MISSION continues as a NEW session (the continuation
@@ -206,25 +217,29 @@ export function InterruptedJobActions({
     try {
       if (kind === "continue") {
         const row = await post<{ id?: string; origin?: string | null; project_id?: string | null }>(
-          `/sessions/${encodeURIComponent(job.id)}/continue`,
+          `/sessions/${encodeURIComponent(startId)}/continue`,
           // `resume: true` (v1.309.0): a RESUME keeps the job's own objective —
           // without it, a mission continued after a restart is listed with
           // this restart note as its objective.
           { message: CONTINUE_AFTER_RESTART, wait: false, resume: true },
         );
+        if (jobIdRef.current !== startId) return;
         if (row && typeof row.id === "string" && row.id && isMissionRow(row)) {
           goTo = sessionHref({ id: row.id, origin: row.origin, project_id: row.project_id });
         }
       } else {
-        await post(`/sessions/${encodeURIComponent(job.id)}/interrupted/dismiss`, {});
+        await post(`/sessions/${encodeURIComponent(startId)}/interrupted/dismiss`, {});
+        if (jobIdRef.current !== startId) return;
       }
     } catch (e) {
+      if (jobIdRef.current !== startId) return;
       // 404: the session is gone (cleared elsewhere) — the offer goes with it.
       if (e instanceof ApiError && e.status === 404) {
-        onGone(job.id);
+        onGone(startId);
         return;
       }
       setError(e instanceof ApiError ? e.message : String(e));
+      busyRef.current = false;
       setBusy(null); // a daemon blip keeps the buttons live
       return;
     }
@@ -232,7 +247,7 @@ export function InterruptedJobActions({
       if (router) router.push(goTo);
       else window.location.assign(goTo);
     }
-    onGone(job.id); // unmounts this row — no state updates past this point
+    onGone(startId); // unmounts this row — no state updates past this point
   }
 
   // H-3 (fix 2): a goal's try is never continued here: the goal's next try
@@ -263,7 +278,7 @@ export function InterruptedJobActions({
           {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
-      {error && <p className="mt-1 text-[11px] text-rose-300">{error}</p>}
+      {error && <p role="alert" className="mt-1 text-[11px] text-rose-300">{error}</p>}
     </>
   );
 }

@@ -27,6 +27,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { del, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { usePolledApi } from "@/lib/useApi";
 import { useModels } from "@/lib/useModels";
 import { useDock } from "@/lib/sidebarDock";
@@ -76,6 +77,7 @@ export function CodeView({
   onListNavigate?: () => void;
 }) {
   const router = useRouter();
+  const daemonEpoch = useDaemonEpoch();
   const [terminals, setTerminals] = useState<TerminalInfo[]>([]);
   const [aiClis, setAiClis] = useState<AiCli[]>([]);
   const dock = useDock();
@@ -115,7 +117,7 @@ export function CodeView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   const activity = useMemo(() => {
     const m = new Map<string, PaneActivity>();
@@ -166,7 +168,7 @@ export function CodeView({
     if (turn) post(`/chat/turns/${encodeURIComponent(turn)}/stop`).catch(() => {});
     disposePaneHost(id);
     setTerminals((prev) => prev.filter((t) => t.id !== id));
-    del(`/terminals/${id}`).catch(() => {
+    del(`/terminals/${encodeURIComponent(id)}`).catch(() => {
       /* already gone / offline — removed regardless */
     });
   }, []);

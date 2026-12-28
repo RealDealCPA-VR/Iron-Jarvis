@@ -128,13 +128,21 @@ export default function SkillsPage() {
   // pin/archive actions — the routes they POST to do not exist there.
   const curator = useApi<SkillCuratorView>("/skills/curator");
   const curated = curator.data != null;
+  const cardBusyRef = useRef(false);
   const [cardBusy, setCardBusy] = useState<string | null>(null);
   const [archiveArmed, setArchiveArmed] = useState<string | null>(null);
   const [cardError, setCardError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!archiveArmed) return;
+    const t = window.setTimeout(() => setArchiveArmed(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [archiveArmed]);
+
   async function togglePin(s: Skill) {
     const key = `pin:${s.name}`;
-    if (cardBusy) return;
+    if (cardBusy || cardBusyRef.current) return;
+    cardBusyRef.current = true;
     setCardBusy(key);
     setCardError(null);
     try {
@@ -144,16 +152,18 @@ export default function SkillsPage() {
     } catch (err) {
       setCardError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      cardBusyRef.current = false;
       setCardBusy(null);
     }
   }
 
   async function archiveSkill(s: Skill) {
-    if (cardBusy) return;
+    if (cardBusy || cardBusyRef.current) return;
     if (archiveArmed !== s.name) {
       setArchiveArmed(s.name);
       return;
     }
+    cardBusyRef.current = true;
     setCardBusy(`archive:${s.name}`);
     setArchiveArmed(null);
     setCardError(null);
@@ -165,6 +175,7 @@ export default function SkillsPage() {
     } catch (err) {
       setCardError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      cardBusyRef.current = false;
       setCardBusy(null);
     }
   }
@@ -215,11 +226,13 @@ export default function SkillsPage() {
     revealInstructions();
   }, [selected, detail.loading, detail.data]);
 
+  const applyBusyRef = useRef(false);
   async function runSkill(e: React.FormEvent) {
     e.preventDefault();
     const target = selected;
     const request = applyReq.trim();
-    if (!target || !request || applyBusy) return;
+    if (!target || !request || applyBusy || applyBusyRef.current) return;
+    applyBusyRef.current = true;
     setApplyBusy(true);
     setApplyError(null);
     setApplyResult(null);
@@ -234,6 +247,7 @@ export default function SkillsPage() {
       if (selectedRef.current !== target) return;
       setApplyError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      applyBusyRef.current = false;
       setApplyBusy(false);
     }
   }
@@ -308,9 +322,11 @@ export default function SkillsPage() {
     setFormError(null);
   }
 
+  const createBusyRef = useRef(false);
   async function createSkill(e: React.FormEvent) {
     e.preventDefault();
-    if (!canSubmit) return;
+    if (!canSubmit || createBusyRef.current) return;
+    createBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     setCreated(null);
@@ -327,6 +343,7 @@ export default function SkillsPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      createBusyRef.current = false;
       setBusy(false);
     }
   }
@@ -455,7 +472,7 @@ export default function SkillsPage() {
                       className="field font-mono text-xs leading-relaxed"
                     />
                     <p className="text-[11px] leading-relaxed text-zinc-500">
-                      Instructions are what an agent reads when it uses this skill — write
+                      Instructions are what an agent reads when it uses this skill. Write
                       them like a how-to.
                     </p>
                   </div>
@@ -615,7 +632,7 @@ export default function SkillsPage() {
                               type="button"
                               data-testid={`skill-archive-${s.name}`}
                               aria-label={armed ? `Archive ${s.name}?` : `Archive ${s.name}`}
-                              title={armed ? "Click again to archive" : "Archive — restorable from the curator"}
+                              title={armed ? "Click again to archive" : "Archive (restorable from the curator)"}
                               onClick={() => void archiveSkill(s)}
                               disabled={cardBusy !== null}
                               className={`rounded-md border p-1 text-[10px] transition-colors disabled:opacity-50 ${
@@ -659,7 +676,7 @@ export default function SkillsPage() {
                         value={applyReq}
                         onChange={(e) => setApplyReq(e.target.value)}
                         rows={3}
-                        placeholder="Ask for something using this skill — e.g. 'draft the storyboard for a 30s ad'"
+                        placeholder="Ask for something using this skill (e.g. 'draft the storyboard for a 30s ad')"
                         aria-label="What do you want this skill to do?"
                         className="field resize-y text-sm"
                       />
@@ -679,7 +696,7 @@ export default function SkillsPage() {
                         </button>
                         <span className="text-[11px] text-zinc-600">
                           {applyBusy
-                            ? "Following the skill's instructions — usually 5–30 seconds."
+                            ? "Following the skill's instructions (usually 5–30 seconds)."
                             : "Answers right here, following the skill's instructions."}
                         </span>
                       </div>

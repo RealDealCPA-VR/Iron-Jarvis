@@ -21,7 +21,7 @@
  * module wholesale.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { post } from "@/lib/api";
 
 /** One CLI's sign-in press: in flight, the pane it opened (`null` = opened,
@@ -92,9 +92,12 @@ export function codeParts(text: string): { code: boolean; text: string }[] {
  * /health so the row turns green by itself once the user finishes).
  */
 export function useCliSignIn<C extends SignInCli = SignInCli>(onLaunched?: (c: C) => void) {
+  const busyRef = useRef(new Set<string>());
   const [signIn, setSignIn] = useState<Record<string, CliSignInState>>({});
 
   async function start(c: C) {
+    if (busyRef.current.has(c.cli)) return;
+    busyRef.current.add(c.cli);
     setSignIn((s) => ({ ...s, [c.cli]: { busy: true } }));
     try {
       const paneId = await launchSignIn(c);
@@ -102,6 +105,8 @@ export function useCliSignIn<C extends SignInCli = SignInCli>(onLaunched?: (c: C
       onLaunched?.(c);
     } catch (e) {
       setSignIn((s) => ({ ...s, [c.cli]: { error: errText(e) } }));
+    } finally {
+      busyRef.current.delete(c.cli);
     }
   }
 

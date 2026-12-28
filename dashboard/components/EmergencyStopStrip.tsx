@@ -261,6 +261,7 @@ export function EmergencyStopStrip() {
   const { online } = useDaemon();
   const { events } = useEvents(10, EVENT_OPTS);
   const pathname = usePathname();
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -317,11 +318,17 @@ export function EmergencyStopStrip() {
   if (!visible) return null;
 
   async function turnOff() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
-    const err = await turnOffEmergencyStop();
-    setBusy(false);
-    if (err) setError(err);
+    try {
+      const err = await turnOffEmergencyStop();
+      if (err) setError(err);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   return (

@@ -8,17 +8,21 @@
  * Hidden when the list is empty, and on an older Iron Jarvis (404 / no list).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CloudOff } from "lucide-react";
 import { del, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card, ConfirmButton } from "@/components/ui";
 import { decodeBrainPending, type BrainPendingRow } from "@/lib/brainProfiles";
 
 const msg = (e: unknown, fallback: string) => (e as { message?: string })?.message || fallback;
 
 export function BrainUnsaved() {
+  const daemonEpoch = useDaemonEpoch();
   const [rows, setRows] = useState<BrainPendingRow[] | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
 
@@ -33,10 +37,13 @@ export function BrainUnsaved() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, daemonEpoch]);
 
   async function retry(row: BrainPendingRow) {
-    setBusy(row.id);
+    if (busyRef.current.has(row.id)) return;
+    busyRef.current.add(row.id);
+    setBusyIds(new Set(busyRef.current));
+    setRetryingId(row.id);
     setNote("");
     setRowError((m) => ({ ...m, [row.id]: "" }));
     try {
@@ -54,11 +61,16 @@ export function BrainUnsaved() {
     } catch (e) {
       setRowError((m) => ({ ...m, [row.id]: msg(e, "It still couldn't be saved.") }));
     } finally {
-      setBusy(null);
+      busyRef.current.delete(row.id);
+      setBusyIds(new Set(busyRef.current));
+      setRetryingId((cur) => (cur === row.id ? null : cur));
     }
   }
 
   async function discard(row: BrainPendingRow) {
+    if (busyRef.current.has(row.id)) return;
+    busyRef.current.add(row.id);
+    setBusyIds(new Set(busyRef.current));
     setNote("");
     try {
       await del(`/brain/pending/${encodeURIComponent(row.id)}`);
@@ -66,6 +78,9 @@ export function BrainUnsaved() {
       setNote(`Discarded ${row.title}.`);
     } catch (e) {
       setRowError((m) => ({ ...m, [row.id]: msg(e, "Couldn't discard it.") }));
+    } finally {
+      busyRef.current.delete(row.id);
+      setBusyIds(new Set(busyRef.current));
     }
   }
 
@@ -97,21 +112,22 @@ export function BrainUnsaved() {
                     type="button"
                     data-testid={`brain-retry-${r.id}`}
                     onClick={() => void retry(r)}
-                    disabled={busy === r.id}
+                    disabled={busyIds.has(r.id)}
                     className="btn-ghost btn-sm"
                   >
-                    {busy === r.id ? "Trying…" : "Try again"}
+                    {retryingId === r.id ? "Trying…" : "Try again"}
                   </button>
                   <ConfirmButton
                     variant="calm"
                     label="Discard"
                     confirmLabel="Discard this note?"
+                    disabled={busyIds.has(r.id)}
                     onConfirm={() => discard(r)}
                   />
                 </div>
                 {r.preview && <p className="line-clamp-2 text-[12px] text-zinc-400">{r.preview}</p>}
                 {(rowError[r.id] || r.error) && (
-                  <p data-testid={`brain-pending-error-${r.id}`} className="text-[12px] text-tone-warn">
+                  <p role="alert" data-testid={`brain-pending-error-${r.id}`} className="text-[12px] text-tone-warn">
                     {rowError[r.id] || r.error}
                   </p>
                 )}

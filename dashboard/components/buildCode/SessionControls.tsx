@@ -130,19 +130,34 @@ export function BackgroundWorkList({
   toolName: string;
   onChanged: () => void;
 }) {
+  const busyRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(null);
+    setProblem(null);
+  }, [sessionId]);
+
   async function stop(w: BackgroundWork) {
+    if (busyRef.current) return;
+    const startSessionId = sessionId;
+    busyRef.current = true;
     setBusy(w.id);
     setProblem(null);
     try {
-      await post(`/build/app/sessions/${encodeURIComponent(sessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
-      onChanged();
+      await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
+      if (sessionIdRef.current === startSessionId) onChanged();
     } catch (e) {
-      setProblem(errText(e));
+      if (sessionIdRef.current === startSessionId) setProblem(errText(e));
     } finally {
-      setBusy(null);
+      if (sessionIdRef.current === startSessionId) {
+        busyRef.current = false;
+        setBusy(null);
+      }
     }
   }
 
@@ -197,16 +212,31 @@ export function McpRowMenu({
   toolName: string;
   onChanged: () => void;
 }) {
+  const busyRef = useRef(false);
+  const keyRef = useRef(`${sessionId}\0${server.name}`);
+  keyRef.current = `${sessionId}\0${server.name}`;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger"; link?: string } | null>(null);
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+    setSaid(null);
+  }, [sessionId, server.name]);
+
   async function act(action: string) {
+    if (busyRef.current) return;
+    const startKey = `${sessionId}\0${server.name}`;
+    const startSessionId = sessionId;
+    const startServerName = server.name;
+    busyRef.current = true;
     setBusy(true);
     setSaid(null);
     try {
-      const res = (await post(`/build/app/sessions/${encodeURIComponent(sessionId)}/mcp/${encodeURIComponent(server.name)}`, {
+      const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp/${encodeURIComponent(startServerName)}`, {
         action,
       })) as { words?: unknown; url?: unknown } | null;
+      if (keyRef.current !== startKey) return;
       const words = typeof res?.words === "string" ? res.words : "";
       const url = openableSignIn(res?.url);
       if (action === "sign_in" && url) {
@@ -221,9 +251,12 @@ export function McpRowMenu({
       }
       onChanged();
     } catch (e) {
-      setSaid({ text: errText(e), tone: "danger" });
+      if (keyRef.current === startKey) setSaid({ text: errText(e), tone: "danger" });
     } finally {
-      setBusy(false);
+      if (keyRef.current === startKey) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -271,23 +304,39 @@ export function McpReloadButton({
   toolName: string;
   onChanged: () => void;
 }) {
+  const busyRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger" } | null>(null);
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+    setSaid(null);
+  }, [sessionId]);
+
   async function reload() {
+    if (busyRef.current) return;
+    const startSessionId = sessionId;
+    busyRef.current = true;
     setBusy(true);
     setSaid(null);
     try {
-      const res = (await post(`/build/app/sessions/${encodeURIComponent(sessionId)}/mcp-reload`, {})) as {
+      const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp-reload`, {})) as {
         words?: unknown;
       } | null;
+      if (sessionIdRef.current !== startSessionId) return;
       const words = typeof res?.words === "string" ? res.words : "";
       if (words) setSaid({ text: words, tone: "quiet" });
       onChanged();
     } catch (e) {
-      setSaid({ text: errText(e), tone: "danger" });
+      if (sessionIdRef.current === startSessionId) setSaid({ text: errText(e), tone: "danger" });
     } finally {
-      setBusy(false);
+      if (sessionIdRef.current === startSessionId) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

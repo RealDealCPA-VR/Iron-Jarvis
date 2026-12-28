@@ -724,6 +724,7 @@ export default function ToolsPage() {
   const tools = data?.tools ?? [];
 
   // Describe-a-tool (LLM designer) -----------------------------------------
+  const genBusyRef = useRef(false);
   const [genDesc, setGenDesc] = useState("");
   const [genBusy, setGenBusy] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -732,7 +733,8 @@ export default function ToolsPage() {
   async function generate(e: React.FormEvent) {
     e.preventDefault();
     const description = genDesc.trim();
-    if (!description || genBusy) return;
+    if (!description || genBusy || genBusyRef.current) return;
+    genBusyRef.current = true;
     setGenBusy(true);
     setGenError(null);
     setGenResult(null);
@@ -746,6 +748,7 @@ export default function ToolsPage() {
       // already surfaces as the message.
       setGenError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      genBusyRef.current = false;
       setGenBusy(false);
     }
   }
@@ -845,11 +848,14 @@ export default function ToolsPage() {
   // one click replaces the injectable definition. Without this the card just
   // says "Added" forever and the rewrite never reaches the daemon that has it.
   const savedCommands = new Map(tools.map((t) => [t.name, t.command] as const));
+  const addingRef = useRef(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [suiteError, setSuiteError] = useState<string | null>(null);
   const [suiteOk, setSuiteOk] = useState<string | null>(null);
 
   async function addFromSuite(t: SuiteTool, replacing = false) {
+    if (addingRef.current) return;
+    addingRef.current = true;
     setAdding(t.name);
     setSuiteError(null);
     setSuiteOk(null);
@@ -866,6 +872,7 @@ export default function ToolsPage() {
     } catch (err) {
       setSuiteError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      addingRef.current = false;
       setAdding(null);
     }
   }
@@ -983,10 +990,13 @@ export default function ToolsPage() {
   // The checkbox binds to the daemon's EFFECTIVE state (global switch OR any
   // per-plug-in flag) so it can never show "off" while agents are trusted.
   const autoApprove = mcpData?.auto_approve_effective ?? false;
+  const autoApproveBusyRef = useRef(false);
   const [autoApproveBusy, setAutoApproveBusy] = useState(false);
 
   /** PATCH /mcp/settings — save the global auto-approve switch immediately. */
   async function saveAutoApprove(next: boolean) {
+    if (autoApproveBusyRef.current) return;
+    autoApproveBusyRef.current = true;
     setAutoApproveBusy(true);
     setMcpError(null);
     setMcpOk(null);
@@ -1003,17 +1013,22 @@ export default function ToolsPage() {
     } catch (err) {
       setMcpError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      autoApproveBusyRef.current = false;
       setAutoApproveBusy(false);
     }
   }
 
-  // Per-server "Test" (live tool listing) — busy name + results keyed by name.
-  const [mcpTestBusy, setMcpTestBusy] = useState<string | null>(null);
+  // Per-server "Test" / "Retry" (live tool listing) — independent per-server Set locks.
+  const mcpTestBusyRef = useRef(new Set<string>());
+  const [mcpTestBusyIds, setMcpTestBusyIds] = useState<Set<string>>(() => new Set());
   const [mcpTests, setMcpTests] = useState<Record<string, McpTestResult>>({});
+  const mcpActionBusyRef = useRef(false);
 
   /** POST /mcp/servers/{name}/test — connect now, list tools, show inline. */
   async function testServer(serverName: string) {
-    setMcpTestBusy(serverName);
+    if (mcpTestBusyRef.current.has(serverName)) return;
+    mcpTestBusyRef.current.add(serverName);
+    setMcpTestBusyIds(new Set(mcpTestBusyRef.current));
     setMcpTests((t) => {
       const next = { ...t };
       delete next[serverName];
@@ -1035,7 +1050,8 @@ export default function ToolsPage() {
         },
       }));
     } finally {
-      setMcpTestBusy(null);
+      mcpTestBusyRef.current.delete(serverName);
+      setMcpTestBusyIds(new Set(mcpTestBusyRef.current));
     }
   }
 
@@ -1044,7 +1060,9 @@ export default function ToolsPage() {
    *  result rides the same inline slot as a Test result, and the row is
    *  re-read so the amber line clears (or shows the new reason). */
   async function retryServer(serverName: string) {
-    setMcpTestBusy(serverName);
+    if (mcpTestBusyRef.current.has(serverName)) return;
+    mcpTestBusyRef.current.add(serverName);
+    setMcpTestBusyIds(new Set(mcpTestBusyRef.current));
     setMcpTests((t) => {
       const next = { ...t };
       delete next[serverName];
@@ -1077,7 +1095,8 @@ export default function ToolsPage() {
         },
       }));
     } finally {
-      setMcpTestBusy(null);
+      mcpTestBusyRef.current.delete(serverName);
+      setMcpTestBusyIds(new Set(mcpTestBusyRef.current));
       void reloadServers();
     }
   }
@@ -1110,6 +1129,8 @@ export default function ToolsPage() {
     launcher?: Launcher,
     remote?: { transport: "http" | "sse"; url: string; token: string },
   ): Promise<boolean> {
+    if (mcpActionBusyRef.current) return false;
+    mcpActionBusyRef.current = true;
     setMcpBusy(busyKey);
     setMcpError(null);
     setMcpOk(null);
@@ -1159,6 +1180,7 @@ export default function ToolsPage() {
       setMcpError(err instanceof ApiError ? err.message : String(err));
       return false;
     } finally {
+      mcpActionBusyRef.current = false;
       setMcpBusy(null);
     }
   }
@@ -1167,6 +1189,8 @@ export default function ToolsPage() {
    *  tool that appeared after the pack was first trusted asks until the user
    *  trusts it by name. One press, one tool; the list re-reads. */
   async function trustTool(serverName: string, tool: string) {
+    if (mcpActionBusyRef.current) return;
+    mcpActionBusyRef.current = true;
     setMcpBusy(`trust:${serverName}:${tool}`);
     setMcpError(null);
     setMcpOk(null);
@@ -1179,12 +1203,15 @@ export default function ToolsPage() {
     } catch (err) {
       setMcpError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      mcpActionBusyRef.current = false;
       setMcpBusy(null);
     }
   }
 
   /** PATCH /mcp/servers/{name} — flip auto-approve on a CONNECTED pack. */
   async function toggleAutoApprove(server: McpServer) {
+    if (mcpActionBusyRef.current) return;
+    mcpActionBusyRef.current = true;
     const next = !server.auto_approve;
     setMcpBusy(`auto:${server.name}`);
     setMcpError(null);
@@ -1202,6 +1229,7 @@ export default function ToolsPage() {
     } catch (err) {
       setMcpError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      mcpActionBusyRef.current = false;
       setMcpBusy(null);
     }
   }
@@ -1211,6 +1239,8 @@ export default function ToolsPage() {
    *  settings and keys stay) or back ON (the daemon reloads it the way Retry
    *  does; nothing is typed again). The note says what happened in words. */
   async function setPackOn(server: McpServer, next: boolean) {
+    if (mcpActionBusyRef.current) return;
+    mcpActionBusyRef.current = true;
     setMcpBusy(`switch:${server.name}`);
     setMcpError(null);
     setMcpOk(null);
@@ -1223,6 +1253,7 @@ export default function ToolsPage() {
     } catch (err) {
       setMcpError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      mcpActionBusyRef.current = false;
       setMcpBusy(null);
     }
   }
@@ -2446,7 +2477,7 @@ export default function ToolsPage() {
               {servers.map((s) => {
                 const loaded = s.tools_loaded ?? 0;
                 const names = s.tool_names ?? [];
-                const testing = mcpTestBusy === s.name;
+                const testing = mcpTestBusyIds.has(s.name);
                 const test = mcpTests[s.name];
                 // v1.342.0: the row reads the pack's load record. The state
                 // is said in words; the amber line carries the plain cause,

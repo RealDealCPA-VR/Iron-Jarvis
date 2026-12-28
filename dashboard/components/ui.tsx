@@ -5,6 +5,7 @@ import {
   isValidElement,
   useEffect,
   useId,
+  useRef,
   useState,
   type ButtonHTMLAttributes,
   type ReactElement,
@@ -732,23 +733,45 @@ export function ConfirmButton({
 }) {
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const armedRef = useRef(false);
+  const mountedRef = useRef(true);
+  armedRef.current = armed && !busyRef.current;
   const tip = useIconTip(title || label, testId);
   useEffect(() => {
-    if (!armed) return;
-    const t = setTimeout(() => setArmed(false), 3000);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!armed || busy) return;
+    const t = setTimeout(() => {
+      armedRef.current = false;
+      setArmed(false);
+    }, 3000);
     return () => clearTimeout(t);
-  }, [armed]);
+  }, [armed, busy]);
   const onClick = async () => {
-    if (!armed) {
+    if (busyRef.current || disabled) return;
+    if (!armedRef.current) {
       setArmed(true);
       return;
     }
+    busyRef.current = true;
+    armedRef.current = false;
     setBusy(true);
     try {
       await onConfirm();
+    } catch {
+      // Caller owns error display; prevent unhandled rejection from a button click.
     } finally {
-      setBusy(false);
-      setArmed(false);
+      busyRef.current = false;
+      armedRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+        setArmed(false);
+      }
     }
   };
   if (icon && variant !== "bordered") {

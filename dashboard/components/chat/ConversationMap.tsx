@@ -183,6 +183,7 @@ export function ConversationMap({
       e.preventDefault();
       setCursor(rows.length - 1);
     } else if (e.key === "Enter") {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       e.stopPropagation();
       const row = rows[Math.min(cursor, rows.length - 1)];

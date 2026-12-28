@@ -27,7 +27,7 @@
  * row, and the row stays visible while it is open.
  */
 
-import { useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { post } from "@/lib/api";
 import { REPLY_ACTION_SQUARE } from "@/components/chat/replyActions";
@@ -61,12 +61,16 @@ export function ReplyRating({
   disabled: boolean;
   onRated: (r: ReplyRatingValue) => void;
 }) {
+  const noteId = useId();
+  const busyRef = useRef(false);
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function send(r: ReplyRatingValue) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -81,6 +85,7 @@ export function ReplyRating({
     } catch {
       setError("Couldn't save that — try again.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -120,12 +125,12 @@ export function ReplyRating({
     };
     return (
       <form data-testid="reply-rating-ask" onSubmit={submit} className="mt-1 max-w-xl basis-full space-y-1.5">
-        <label htmlFor="reply-rating-note" className="block text-[12px] text-zinc-300">
+        <label htmlFor={noteId} className="block text-[12px] text-zinc-300">
           What should be different next time?
         </label>
         <div className="flex flex-wrap items-center gap-1.5">
           <input
-            id="reply-rating-note"
+            id={noteId}
             autoFocus
             value={note}
             maxLength={NOTE_MAX}

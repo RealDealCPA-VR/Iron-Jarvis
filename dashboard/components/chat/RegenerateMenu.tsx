@@ -279,6 +279,7 @@ export function RegenerateMenu({
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     // Home/End inside the filter box move its caret, as in any text box.
     const inBox = e.target === filterRef.current;
     if ((e.key === "Home" || e.key === "End") && inBox) return;

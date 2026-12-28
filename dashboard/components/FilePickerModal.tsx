@@ -275,6 +275,7 @@ export function FilePickerModal({
           )}
           {!drivesLoading && drivesError && drives.length === 0 && (
             <span
+              role="alert"
               data-testid="file-picker-drives-error"
               className="flex flex-wrap items-center gap-1.5 text-[11px] text-rose-300/80"
             >
@@ -399,6 +400,7 @@ export function FilePickerModal({
           )}
           {!loading && error && (
             <div
+              role="alert"
               data-testid="file-picker-list-error"
               className="flex flex-wrap items-start gap-2 px-2 py-3 text-[12px] text-rose-300/80"
             >

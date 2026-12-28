@@ -371,6 +371,7 @@ export function FolderSortCard({
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                     onKeyDown={(e) => {
                       e.stopPropagation();
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") saveEdit();
                     }}
                     spellCheck={false}

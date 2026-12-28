@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DownloadCloud,
   GitCommitHorizontal,
@@ -189,13 +189,17 @@ function updateBridge(): UpdateBridge | undefined {
 
 function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
   const [state, setState] = useState<UpdateState | null>(null);
+  const checkBusyRef = useRef(false);
+  const applyBusyRef = useRef(false);
+  const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
   useEffect(() => {
     bridge.getState().then(setState).catch(() => {});
     return bridge.onState(setState);
   }, [bridge]);
 
   const s = state?.status ?? "idle";
-  const busy = s === "checking" || s === "downloading";
+  const busy = s === "checking" || s === "downloading" || checking;
   const current = state?.current ?? "—";
   // v1.540.0 (C-LX-2): an unpacked Linux folder says so in place of the
   // "check" and "isn't available" lines.
@@ -256,7 +260,7 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
               <CheckCircle2 size={13} /> v{state?.version} is ready. Restart to install.
             </span>
           )}
-          {s === "error" && <span className="text-rose-300">Update error: {state?.error}</span>}
+          {s === "error" && <span role="alert" className="text-rose-300">Update error: {state?.error}</span>}
           {s === "unsupported" && !cannotUpdate && "Auto-update isn't available in this build."}
           <LinuxInstallLine install={state?.install} />
         </div>
@@ -264,9 +268,11 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() =>
-              bridge
-                .check()
+            onClick={() => {
+              if (checkBusyRef.current || busy) return;
+              checkBusyRef.current = true;
+              setChecking(true);
+              Promise.resolve(bridge.check())
                 .then(setState)
                 .catch((err: unknown) => {
                   const msg =
@@ -277,14 +283,41 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                     error: msg || "Couldn't check for updates.",
                   }));
                 })
-            }
-            disabled={busy}
+                .finally(() => {
+                  checkBusyRef.current = false;
+                  setChecking(false);
+                });
+            }}
+            disabled={busy || applying}
             className="btn-ghost text-sm disabled:opacity-50"
           >
             <RefreshCw size={14} className={busy ? "animate-spin" : ""} /> Check for updates
           </button>
           {s === "downloaded" && (
-            <button type="button" onClick={() => bridge.apply()} className="btn-accent text-sm">
+            <button
+              type="button"
+              disabled={applying}
+              onClick={() => {
+                if (applyBusyRef.current) return;
+                applyBusyRef.current = true;
+                setApplying(true);
+                Promise.resolve(bridge.apply())
+                  .catch((err: unknown) => {
+                    const msg =
+                      err instanceof Error ? err.message : String(err || "Couldn't apply the update.");
+                    setState((prev) => ({
+                      status: "error",
+                      current: prev?.current ?? state?.current ?? "",
+                      error: msg || "Couldn't apply the update.",
+                    }));
+                  })
+                  .finally(() => {
+                    applyBusyRef.current = false;
+                    setApplying(false);
+                  });
+              }}
+              className="btn-accent text-sm disabled:opacity-50"
+            >
               <Rocket size={14} /> Restart &amp; install
             </button>
           )}
@@ -335,6 +368,7 @@ export default function UpdatesPage() {
   const { data, error, loading, reload } = useApi<UpdateStatus>("/update/check");
   const offline = error && error.status === 0;
 
+  const applyBusyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ApplyResult | null>(null);
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -348,6 +382,8 @@ export default function UpdatesPage() {
   const localChanges = data?.clean === false && !checkFailed;
 
   async function applyUpdate() {
+    if (applyBusyRef.current) return;
+    applyBusyRef.current = true;
     setBusy(true);
     setApplyError(null);
     setResult(null);
@@ -357,6 +393,7 @@ export default function UpdatesPage() {
     } catch (err) {
       setApplyError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      applyBusyRef.current = false;
       setBusy(false);
     }
   }

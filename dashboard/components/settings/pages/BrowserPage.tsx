@@ -214,20 +214,36 @@ function ApprovalCard({
    *  next after this card leaves. */
   onResolved: (verdict: "approve" | "deny") => void;
 }) {
+  const busyRef = useRef(false);
+  const approvalIdRef = useRef(approval.id);
+  approvalIdRef.current = approval.id;
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const { kind, detail } = prettyAction(approval.action_json);
   const screenshot = approval.screenshot_b64 ?? "";
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(null);
+    setErr(null);
+    setExpanded(false);
+  }, [approval.id]);
+
   async function resolve(verdict: "approve" | "deny") {
+    if (busyRef.current) return;
+    const startId = approval.id;
+    busyRef.current = true;
     setBusy(verdict);
     setErr(null);
     try {
-      await post(`/computeruse/approvals/${approval.id}/${verdict}`);
+      await post(`/computeruse/approvals/${encodeURIComponent(startId)}/${verdict}`);
+      if (approvalIdRef.current !== startId) return;
       onResolved(verdict);
     } catch (e) {
+      if (approvalIdRef.current !== startId) return;
       setErr(e instanceof ApiError ? e.message : String(e));
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -295,14 +311,16 @@ function ApprovalCard({
 
       <div className="flex items-center gap-2">
         <button
-          onClick={() => resolve("approve")}
+          type="button"
+          onClick={() => void resolve("approve")}
           disabled={busy !== null}
           className="btn-accent flex-1 py-1.5 text-xs"
         >
           {busy === "approve" ? <LoaderInline label="Allowing…" /> : (<><Check size={14} /> {ALLOW_ONCE}</>)}
         </button>
         <button
-          onClick={() => resolve("deny")}
+          type="button"
+          onClick={() => void resolve("deny")}
           disabled={busy !== null}
           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-40"
         >
@@ -530,7 +548,10 @@ export default function ComputerUsePage() {
     [data, seededFrom, domains, actions],
   );
 
+  const applyBusyRef = useRef(false);
   async function apply(nextEnabled: boolean, which: "toggle" | "save") {
+    if (applyBusyRef.current) return;
+    applyBusyRef.current = true;
     setSaving(which);
     setSaveErr(null);
     try {
@@ -543,6 +564,7 @@ export default function ComputerUsePage() {
     } catch (e) {
       setSaveErr(e instanceof ApiError ? e.message : String(e));
     } finally {
+      applyBusyRef.current = false;
       setSaving(null);
     }
   }
@@ -850,6 +872,7 @@ export default function ComputerUsePage() {
                 value={domainInput}
                 onChange={(e) => setDomainInput(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     addDomain();

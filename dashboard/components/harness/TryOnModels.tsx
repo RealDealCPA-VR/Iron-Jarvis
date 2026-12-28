@@ -301,6 +301,7 @@ export function TryOnModels({
             setSub(null);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             // A form around the list (Tonight) must not be sent from here.
             if (e.key === "Enter") e.preventDefault();
           }}

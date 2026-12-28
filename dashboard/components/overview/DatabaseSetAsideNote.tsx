@@ -14,7 +14,7 @@
  * set aside. While it is unanswered the older backups are kept.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -35,6 +35,7 @@ function when(iso: string | undefined): string {
 
 export function DatabaseSetAsideNote() {
   const status = useApi<SetAsideStatus>(SET_ASIDE_PATH);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState<"" | "restore" | "keep">("");
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +43,8 @@ export function DatabaseSetAsideNote() {
   if (!marker && !done) return null;
 
   async function act(kind: "restore" | "keep") {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
@@ -57,6 +60,7 @@ export function DatabaseSetAsideNote() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy("");
     }
   }
@@ -111,7 +115,7 @@ export function DatabaseSetAsideNote() {
         </button>
       </div>
       {error && (
-        <p className="mt-1.5 text-[11.5px] text-rose-200" data-testid="db-set-aside-error">
+        <p role="alert" className="mt-1.5 text-[11.5px] text-rose-200" data-testid="db-set-aside-error">
           {error}
         </p>
       )}

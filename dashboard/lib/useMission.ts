@@ -150,15 +150,17 @@ export function useMission(id: string | null): UseMission {
   // The last payload the view was built from: a poll answering the same JSON
   // keeps the SAME view object, so memoised cards stay put.
   const lastRawRef = useRef("");
+  const loadSeqRef = useRef(0);
   const idRef = useRef(id);
   idRef.current = id;
 
   const load = useCallback(async () => {
     const want = idRef.current;
     if (!want) return;
+    const seq = ++loadSeqRef.current;
     try {
       const raw = await get<unknown>(`/sessions/${encodeURIComponent(want)}/mission`);
-      if (idRef.current !== want) return;
+      if (idRef.current !== want || seq !== loadSeqRef.current) return;
       let key = "";
       try {
         key = JSON.stringify(raw);
@@ -184,7 +186,7 @@ export function useMission(id: string | null): UseMission {
       setApiError(null);
       setError(null);
     } catch (e) {
-      if (idRef.current !== want) return;
+      if (idRef.current !== want || seq !== loadSeqRef.current) return;
       const rawStatus = (e as { status?: unknown } | null)?.status;
       const errObj =
         e instanceof ApiError
@@ -197,12 +199,13 @@ export function useMission(id: string | null): UseMission {
       setApiError(errObj);
       setError(errObj.message);
     } finally {
-      if (idRef.current === want) setLoading(false);
+      if (idRef.current === want && seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   // A new id: reset everything and load once.
   useEffect(() => {
+    loadSeqRef.current += 1;
     setView(null);
     setViewForId(null);
     setMissing(false);
@@ -429,11 +432,21 @@ export function useMission(id: string | null): UseMission {
         openStream();
       }
     };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        store.publish(liveRef.current);
+      }
+      onReady();
+    };
     window.addEventListener("ij-service-ready", onReady);
     window.addEventListener("ij-power-resume", onPowerResume);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
 
     const flush = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (dirtyRef.current) {
         dirtyRef.current = false;
         store.publish(liveRef.current);
@@ -444,6 +457,7 @@ export function useMission(id: string | null): UseMission {
       window.removeEventListener("ij-service-ready", onReady);
       window.removeEventListener("ij-power-resume", onPowerResume);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
       clearRetry();
       closeEs();
       window.clearInterval(flush);

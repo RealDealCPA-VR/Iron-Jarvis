@@ -556,6 +556,7 @@ export const ModelPicker = memo(function ModelPicker({
   }
 
   function onListKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => Math.min(rows.length - 1, i + 1));
