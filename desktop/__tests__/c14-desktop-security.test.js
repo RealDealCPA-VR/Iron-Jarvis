@@ -214,6 +214,9 @@ test("C14-C2: isProtectedStatePath and quickReadFile block NTFS ADS, trailing do
       path.join(stateHome, "secrets:$I30:$INDEX_ALLOCATION", "vault.enc"),
       path.join(stateHome, "ironjarvis.db:hidden"),
       path.join(stateHome, "ironjarvis.db."),
+      `\\\\?\\${path.join(stateHome, "secrets", "future.key")}`,
+      `\\\\?\\${path.join(stateHome, "secrets", "vault.enc")}:hidden`,
+      `\\\\.\\${path.join(stateHome, "secrets", "future.key")}`,
     ]) {
       assert.equal(
         winCtx.isProtectedStatePath(bypassPath, stateHome),

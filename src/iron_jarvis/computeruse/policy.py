@@ -296,6 +296,7 @@ class ComputerUsePolicy:
                 field_type in _PAYMENT_FIELD_TYPES
                 or autocomplete in _PAYMENT_AUTOCOMPLETE
                 or bool(autocomplete_tokens & _PAYMENT_AUTOCOMPLETE)
+                or any(tok.startswith("cc-") for tok in autocomplete_tokens)
                 or any(w in hay for w in _PAYMENT_WORDS)
             ):
                 return {"sensitive": True, "reason": "typing payment/credit-card data"}

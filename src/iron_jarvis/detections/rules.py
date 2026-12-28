@@ -406,32 +406,56 @@ def _find_data_sink_heredoc(line: str) -> str | None:
     return None
 
 
-def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]:
-    """Advance cross-line shell quote/subshell state over *line* (C14-C1).
+_WORD_BOUNDARY_CHARS = frozenset(" \t;|&\n\r()<>")
 
-    Returns ``(new_stack, piece_without_continuation, is_continuation)``.
+
+def _word_at(line: str, pos: int, word: str) -> bool:
+    """True when *word* occurs as a standalone shell keyword at *pos* in *line*."""
+    end = pos + len(word)
+    if end > len(line) or line[pos:end] != word:
+        return False
+    prev_ok = pos == 0 or line[pos - 1] in _WORD_BOUNDARY_CHARS
+    next_ok = end == len(line) or line[end] in _WORD_BOUNDARY_CHARS
+    return prev_ok and next_ok
+
+
+def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool, bool]:
+    """Advance cross-line shell quote/subshell/case state over *line* (C14-C1).
+
+    Returns ``(new_stack, piece_without_continuation, is_continuation, poison_heredoc)``.
     Tracks single, double, ANSI-C (``$'...'``), subshell (``$(...)`` / ``(...)``),
-    backtick, and PowerShell here-string states across physical lines so a
-    quoted ``cat <<'EOF'`` inside a multi-line string cannot spoof a heredoc
-    opener, and detects unquoted/double-quoted POSIX ``\\`` and PowerShell
-    backtick line continuations (never inside single quotes or ``#`` comments).
+    ``case ... esac`` blocks (so ``pat)`` inside ``$(case ...)`` never pops the
+    enclosing subshell), backtick, and PowerShell here-string states across
+    physical lines so a quoted ``cat <<'EOF'`` inside a multi-line string cannot
+    spoof a heredoc opener. Sets ``poison_heredoc=True`` on PowerShell backtick
+    escapes inside double quotes (e.g. ``\"hello `\"world`\"``) to fail closed
+    on heredoc skipping, and detects unquoted/double-quoted POSIX ``\\`` and
+    PowerShell backtick line continuations (never inside single quotes or ``#``
+    comments).
     """
     st = list(stack)
     n = len(line)
+    poison = False
     if st and st[-1] == "ps_here_double":
         if line.startswith('"@'):
             st.pop()
-        return st, line, False
+        return st, line, False, poison
     if st and st[-1] == "ps_here_single":
         if line.startswith("'@"):
             st.pop()
-        return st, line, False
+        return st, line, False, poison
 
     pos = 0
     while pos < n:
         ch = line[pos]
         top = st[-1] if st else "normal"
-        if top == "single":
+        if top == "ps_comment":
+            if ch == "#" and pos + 1 < n and line[pos + 1] == ">":
+                st.pop()
+                pos += 2
+                continue
+            pos += 1
+        elif top == "single":
             if ch == "'":
                 st.pop()
             pos += 1
@@ -445,20 +469,41 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]
         elif top == "double":
             if ch == "\\":
                 if pos + 1 == n:
-                    return st, line[:pos], True
+                    return st, line[:pos], True, poison
+                if line[pos + 1] == '"':
+                    # PowerShell treats `\"` as literal backslash + closing quote
+                    # whereas POSIX treats it as an escaped quote; fail closed on
+                    # heredoc skipping whenever `\"` appears inside double quotes.
+                    poison = True
                 pos += 2
                 continue
             if ch == "`":
                 if line[pos + 1 :].strip(" \t") == "":
-                    return st, line[:pos], True
+                    return st, line[:pos], True, poison
                 if pos + 1 < n and line[pos + 1] == "`":
+                    pos += 2
+                    continue
+                # C14-C1: PowerShell uses `` `" `` / `` `n `` as escapes inside
+                # double quotes while POSIX uses backticks for command sub.
+                # Fail closed on heredoc skipping whenever a backtick appears
+                # inside double quotes, and skip `` `" `` so an escaped quote
+                # never prematurely closes the enclosing double-quoted string.
+                poison = True
+                if pos + 1 < n and line[pos + 1] == '"':
                     pos += 2
                     continue
                 st.append("backtick")
                 pos += 1
                 continue
             if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
+                poison = True
                 st.append("subshell")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "{":
+                # Bash `${x:-"nested"}` allows nested double quotes inside
+                # parameter expansion; fail closed on heredoc skipping.
+                poison = True
                 pos += 2
                 continue
             if ch == '"':
@@ -467,24 +512,28 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]
         elif top == "backtick":
             if ch == "\\":
                 if pos + 1 == n:
-                    return st, line[:pos], True
+                    return st, line[:pos], True, poison
                 pos += 2
                 continue
             if ch == "`":
                 st.pop()
             pos += 1
         else:
-            # "normal" or "subshell"
+            # "normal", "subshell", or "case"
+            if ch == "<" and pos + 1 < n and line[pos + 1] == "#":
+                st.append("ps_comment")
+                pos += 2
+                continue
             if ch == "\\":
                 if pos + 1 == n:
-                    return st, line[:pos], True
+                    return st, line[:pos], True, poison
                 pos += 2
                 continue
             if ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
                 break
             if ch == "`":
                 if line[pos + 1 :].strip(" \t") == "":
-                    return st, line[:pos], True
+                    return st, line[:pos], True, poison
                 if pos + 1 < n and line[pos + 1] == "`":
                     pos += 2
                     continue
@@ -507,12 +556,24 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]
                 st.append("subshell")
                 pos += 2
                 continue
+            if ch == "c" and top in ("subshell", "case") and _word_at(line, pos, "case"):
+                poison = True
+                st.append("case")
+                pos += 4
+                continue
+            if ch == "e" and top == "case" and _word_at(line, pos, "esac"):
+                st.pop()
+                pos += 4
+                continue
             if ch == "(":
                 st.append("subshell")
                 pos += 1
                 continue
-            if ch == ")" and top == "subshell":
-                st.pop()
+            if ch == ")":
+                # Inside `case ... in a)`, pattern `)` closes the pattern, NOT
+                # any enclosing `$(...)` subshell.
+                if top == "subshell":
+                    st.pop()
                 pos += 1
                 continue
             if ch == "'":
@@ -524,7 +585,7 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]
                 pos += 1
                 continue
             pos += 1
-    return st, line, False
+    return st, line, False, poison
 
 
 def _split_command_lines(text: str) -> tuple[str, ...]:
@@ -535,21 +596,26 @@ def _split_command_lines(text: str) -> tuple[str, ...]:
     rule's own fixtures. A heredoc fed to a shell or an interpreter keeps its
     body: that text is executed.
 
-    C14-C1: tracks cross-line quote/subshell state so a multi-line quoted string
-    containing ``cat <<'EOF'`` can never suppress real commands via fake heredoc
-    skipping, and joins POSIX ``\\`` and PowerShell backtick line continuations
-    into logical lines (keeping raw sub-lines alongside so trailing Windows
-    backslashes cannot glue and hide a following command).
+    C14-C1: tracks cross-line quote/subshell/case state so a multi-line quoted
+    string containing ``cat <<'EOF'`` can never suppress real commands via fake
+    heredoc skipping, fails closed on ambiguous PowerShell backtick-quote
+    escapes inside double quotes, and joins POSIX ``\\`` and PowerShell
+    backtick line continuations into logical lines (keeping raw sub-lines
+    alongside so trailing Windows backslashes cannot glue and hide a following
+    command).
     """
     lines = text[:COMMAND_CAP].splitlines() or [""]
     out: list[str] = []
     stack: list[str] = []
+    heredoc_poisoned = False
     i = 0
     while i < len(lines):
         start_stack = list(stack)
         raw_line = lines[i]
         i += 1
-        stack, piece, continued = _scan_shell_line(raw_line, stack)
+        stack, piece, continued, line_poison = _scan_shell_line(raw_line, stack)
+        if line_poison:
+            heredoc_poisoned = True
         if continued:
             raw_parts = [raw_line]
             logical_parts = [piece]
@@ -557,7 +623,9 @@ def _split_command_lines(text: str) -> tuple[str, ...]:
                 nxt = lines[i]
                 i += 1
                 raw_parts.append(nxt)
-                stack, next_piece, continued = _scan_shell_line(nxt, stack)
+                stack, next_piece, continued, next_poison = _scan_shell_line(nxt, stack)
+                if next_poison:
+                    heredoc_poisoned = True
                 logical_parts.append(next_piece)
             logical = "".join(logical_parts)
             out.append(logical[:LINE_CAP])
@@ -568,9 +636,10 @@ def _split_command_lines(text: str) -> tuple[str, ...]:
             # Fail closed: do not skip a heredoc opened via line continuations.
             continue
         out.append(raw_line[:LINE_CAP])
-        if start_stack or stack:
-            # Inside an open multi-line quote/subshell or ends with unbalanced
-            # quotes: never treat this line as a data-sink heredoc opener.
+        if start_stack or stack or heredoc_poisoned:
+            # Inside an open multi-line quote/subshell/case, ends with
+            # unbalanced quotes, or ambiguous PowerShell backtick-in-quotes:
+            # never treat this line as a data-sink heredoc opener.
             continue
         word = _find_data_sink_heredoc(raw_line)
         if word is None:

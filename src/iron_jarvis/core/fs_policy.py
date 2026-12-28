@@ -215,9 +215,14 @@ def _is_loopback_or_unspecified_host(host: str) -> bool:
             if v6.ipv4_mapped is not None and (v6.ipv4_mapped.is_loopback or v6.ipv4_mapped.is_unspecified):
                 return True
         except ValueError:
-            # Handle malformed/over-expanded zero-padded loopback spellings like
-            # `0-0-0-0-0-0-ffff-7f00-1.ipv6-literal.net` conservatively.
-            if re.fullmatch(r"(?:0+:)*ffff:7f00:0*1", candidate) or re.fullmatch(r"(?:0+:)*0*1", candidate):
+            # Handle malformed/over-expanded zero-padded loopback or unspecified
+            # spellings like `0-0-0-0-0-0-ffff-7f00-0002.ipv6-literal.net` conservatively.
+            if (
+                re.fullmatch(r"(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}", candidate)
+                or re.fullmatch(r"(?:0+:)*ffff:0+:0+", candidate)
+                or re.fullmatch(r"(?:0+:)*ffff:(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0)", candidate)
+                or re.fullmatch(r"(?:0+:)*0*[01]", candidate)
+            ):
                 return True
         return False
     # Literal IPv6 (with optional brackets / zone id).

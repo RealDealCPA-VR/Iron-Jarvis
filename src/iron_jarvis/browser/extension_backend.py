@@ -104,7 +104,7 @@ import json
 import os
 from collections.abc import Mapping
 from datetime import datetime
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..core.events import EventType
@@ -279,12 +279,28 @@ def _has_ntfs_ads_colon(text: str) -> bool:
 
 
 def _is_link_or_junction(text: str) -> bool:
-    """True when *text* is a symlink or Windows NTFS junction (C14-C13)."""
+    """True when *text* or any ancestor directory component is a symlink or
+    Windows NTFS junction (C14-C13). Walks top-down from root/anchor so a
+    symlink/junction targeting a UNC share is refused BEFORE any child
+    component is lstat'd through it."""
     is_junc = getattr(os.path, "isjunction", lambda _: False)
-    try:
-        return bool(os.path.islink(text) or is_junc(text))
-    except OSError:
-        return True  # fail closed if lstat cannot inspect an existing path
+    parts = Path(text).parts
+    if not parts:
+        return False
+    if len(parts) > 129:
+        return True
+    os_skip = frozenset({"/var", "/tmp", "/etc"}) if os.name != "nt" else frozenset()
+    cur = Path(parts[0])
+    for part in parts[1:]:
+        cur = cur / part
+        if os_skip and str(cur) in os_skip:
+            continue
+        try:
+            if os.path.islink(cur) or is_junc(cur):
+                return True
+        except OSError:
+            return True  # fail closed if lstat cannot inspect an existing path
+    return False
 
 
 def absolute_local_path(claim: Any) -> str:

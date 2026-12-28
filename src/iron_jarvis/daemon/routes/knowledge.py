@@ -520,18 +520,21 @@ def register(app: FastAPI, d) -> None:
         cap = max(1, min(int(limit or 30), 100))
 
         def _safe_ref(raw_ref: Any, root: Any = None) -> str:
+            from pathlib import PureWindowsPath as _PureWindowsPath
+
             text_ref = str(raw_ref or "")
             if on_phone and text_ref:
+                looks_win = "\\" in text_ref or (
+                    len(text_ref) >= 2 and text_ref[0].isalpha() and text_ref[1] == ":"
+                )
                 if root is not None:
                     try:
                         rel = _Path(text_ref).resolve().relative_to(_Path(root).resolve())
                         text_ref = rel.as_posix()
                     except Exception:  # noqa: BLE001
-                        text_ref = _Path(text_ref).name
-                elif _os.path.isabs(text_ref) or (
-                    len(text_ref) >= 2 and text_ref[0].isalpha() and text_ref[1] == ":"
-                ):
-                    text_ref = _Path(text_ref).name
+                        text_ref = _PureWindowsPath(text_ref).name if looks_win else _Path(text_ref).name
+                elif _os.path.isabs(text_ref) or text_ref.startswith(("\\\\", "//")) or looks_win:
+                    text_ref = _PureWindowsPath(text_ref).name if looks_win else _Path(text_ref).name
             return str(_redact_mask(text_ref))
 
         lister = getattr(conn, "list_items", None)
@@ -558,7 +561,7 @@ def register(app: FastAPI, d) -> None:
         read = getattr(conn, "_read", None)
         if callable(files) and callable(read):
             items: list[dict[str, Any]] = []
-            vault_root = getattr(conn, "root", None) or getattr(conn, "path", None)
+            vault_root = getattr(conn, "dir", None) or getattr(conn, "root", None) or getattr(conn, "path", None)
             try:
                 for p in list(files())[:cap]:
                     try:

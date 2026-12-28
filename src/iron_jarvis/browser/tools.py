@@ -2256,10 +2256,10 @@ def _sensitive_field(element: Any) -> bool:
 
 
 def _approved_sensitive_typing(plan: ActionTarget, decision: Any) -> bool:
-    """True only when the approved typing gate explicitly covered a sensitive or
-    unmatched/unchecked field (C14-C10)."""
-    if _sensitive_field(plan.element):
-        return True
+    """True ONLY when the approved typing gate explicitly warned the user about
+    a sensitive or unmatched/unchecked field — never short-circuiting on element
+    metadata when the card only asked for an unrelated reason (C14-C10)."""
+    _ = plan
     from ..computeruse.policy import UNMATCHED_TYPE_REASON
     from .risk import UNCHECKED_TARGET_REASON
 

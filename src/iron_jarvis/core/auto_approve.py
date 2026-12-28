@@ -1017,18 +1017,47 @@ def is_check_command(
             progs.update(p_list)
             target_prog = t_prog
 
+        is_junc = getattr(os.path, "isjunction", None)
         check_dirs: list[Path] = []
-        if workspace is not None:
-            check_dirs.append(Path(workspace))
+        ws_path: Path | None = Path(workspace) if workspace is not None else None
+        if ws_path is not None:
+            check_dirs.append(ws_path)
         for f in folders or ():
             if f is not None:
                 pf = Path(f)
                 if pf not in check_dirs:
                     check_dirs.append(pf)
+                # C14-C3: include every intermediate ancestor between `pf` and
+                # `workspace` because `uv`, `pnpm`, `eslint`, and `mypy` walk up
+                # through intermediate directories for configs/venvs/node_modules.
+                if ws_path is not None:
+                    try:
+                        ws_res = ws_path.resolve()
+                        cur = pf
+                        for _ in range(64):
+                            if cur == ws_path:
+                                break
+                            in_ws_lex = ws_path in cur.parents
+                            cur_res = cur.resolve()
+                            if cur_res == ws_res:
+                                break
+                            if in_ws_lex and (
+                                os.path.islink(cur) or (callable(is_junc) and is_junc(cur))
+                            ):
+                                return False
+                            if ws_res not in cur_res.parents and not in_ws_lex:
+                                break
+                            if cur not in check_dirs:
+                                check_dirs.append(cur)
+                            parent = cur.parent
+                            if parent == cur:
+                                break
+                            cur = parent
+                    except OSError:
+                        return False
 
         # Check planted binaries in BOTH workspace and cwd for BOTH outer & inner
         # programs — including workspace `node_modules/.bin/<prog>*` (C14-C3).
-        is_junc = getattr(os.path, "isjunction", None)
         bin_exts = tuple(dict.fromkeys((*_planted_exts(), ".ps1", ".sh")))
         for folder in check_dirs:
             nm_bin = folder / "node_modules" / ".bin"
@@ -1055,7 +1084,8 @@ def is_check_command(
 
         # C14-C3: `uv run` without `--no-project` executes workspace PEP 517
         # `build-backend` / `setup.py` sync in untrusted repos, and `uv.toml`
-        # can override indexes/interpreters unless `--isolated` is passed.
+        # or a workspace `.venv`/`venv` can still execute planted tools under
+        # `--no-project` unless `--isolated` is passed.
         if "uv" in progs:
             uv_flags_all = [_uv_run_flags(w) for w in readings]
             has_no_project = all("--no-project" in fl for fl in uv_flags_all)
@@ -1067,7 +1097,10 @@ def is_check_command(
                         for cfg_name in ("pyproject.toml", "setup.py", "setup.cfg")
                     ):
                         return False
-                    if not has_isolated and os.path.lexists(folder / "uv.toml"):
+                    if not has_isolated and any(
+                        os.path.lexists(folder / cfg_name)
+                        for cfg_name in ("uv.toml", ".venv", "venv")
+                    ):
                         return False
                 except OSError:
                     return False
@@ -1104,7 +1137,8 @@ def is_check_command(
         # plugins declared in `package.json` (`eslintConfig`). Fail closed when
         # any ESLint config exists in the workspace tree.
         if target_prog == "eslint":
-            skip_eslint_dirs = frozenset({".git", "node_modules", ".venv", "venv", "target", "dist", "build"})
+            # ESLint does NOT ignore build/, dist/, or target/ by default.
+            skip_eslint_dirs = frozenset({".git", "node_modules", ".venv", "venv"})
             for folder in check_dirs:
                 walked = 0
                 try:
@@ -1140,8 +1174,10 @@ def is_check_command(
         # or `pyproject.toml`. Fail closed when any config declares them or
         # cannot be parsed cleanly.
         if target_prog == "mypy":
-            mypy_ini_rx = re.compile(r"(?mi)^\s*(?:plugins|python_executable|mypy_path|custom_typeshed_dir)\s*=")
-            skip_mypy_dirs = frozenset({".git", "node_modules", ".venv", "venv", "target", ".mypy_cache"})
+            mypy_ini_rx = re.compile(
+                r"(?mi)^\s*(?:plugins|python_executable|mypy_path|custom_typeshed_dir)\s*[:=]"
+            )
+            skip_mypy_dirs = frozenset({".git", "node_modules", ".venv", "venv", ".mypy_cache"})
             for folder in check_dirs:
                 walked = 0
                 try:

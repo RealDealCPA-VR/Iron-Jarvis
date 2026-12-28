@@ -337,7 +337,10 @@ class PlaywrightBrowser:
         ac_tokens = set(str(attrs.get("autocomplete") or "").strip().lower().split())
         if ftype in _PASSWORD_FIELD_TYPES or ftype in _PAYMENT_FIELD_TYPES:
             return True
-        if ac_tokens & (_PASSWORD_AUTOCOMPLETE | _OTP_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE):
+        if (
+            ac_tokens & (_PASSWORD_AUTOCOMPLETE | _OTP_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE)
+            or any(tok.startswith("cc-") for tok in ac_tokens)
+        ):
             return True
         raw_hay = " ".join(
             str(attrs.get(k) or "")

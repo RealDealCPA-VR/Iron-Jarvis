@@ -111,12 +111,28 @@ def _has_ntfs_ads_colon(path: str) -> bool:
 
 
 def _is_link_or_junction(path: str) -> bool:
-    """True when *path* is a symlink or Windows NTFS junction (C14-C13)."""
+    """True when *path* or any ancestor directory component is a symlink or
+    Windows NTFS junction (C14-C13). Walks top-down from root/anchor so a
+    symlink/junction targeting a UNC share is refused BEFORE any child
+    component is lstat'd through it."""
     is_junc = getattr(os.path, "isjunction", lambda _: False)
-    try:
-        return bool(os.path.islink(path) or is_junc(path))
-    except OSError:
+    parts = Path(path).parts
+    if not parts:
+        return False
+    if len(parts) > 129:
         return True
+    os_skip = frozenset({"/var", "/tmp", "/etc"}) if os.name != "nt" else frozenset()
+    cur = Path(parts[0])
+    for part in parts[1:]:
+        cur = cur / part
+        if os_skip and str(cur) in os_skip:
+            continue
+        try:
+            if os.path.islink(cur) or is_junc(cur):
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def _is_safe_download_path(path: str) -> bool:
