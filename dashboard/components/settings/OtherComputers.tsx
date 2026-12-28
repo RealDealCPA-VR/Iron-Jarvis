@@ -386,7 +386,34 @@ function PeerRow({
   const [editingAddr, setEditingAddr] = useState(false);
   const [nextAddr, setNextAddr] = useState(peer.address);
   const [savingAddr, setSavingAddr] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [problem, setProblem] = useState("");
+  const actionBusyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+  const prevPeerNameRef = useRef(peer.name);
+  useEffect(() => {
+    if (prevPeerNameRef.current === peer.name) return;
+    prevPeerNameRef.current = peer.name;
+    genRef.current += 1;
+    actionBusyRef.current = false;
+    setChecking(false);
+    setEditingAddr(false);
+    setNextAddr(peer.address);
+    setSavingAddr(false);
+    setRemoving(false);
+    setProblem("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peer.name]);
+
+  const rowBusy = checking || savingAddr || removing;
   const status = peerStatusLine(peer, timeAgo);
   const moved = movedWords(peer);
   const name = encodeURIComponent(peer.name);
@@ -394,13 +421,16 @@ function PeerRow({
   async function saveAddress(e: React.FormEvent) {
     e.preventDefault();
     const cleaned = nextAddr.trim();
-    if (!cleaned || savingAddr) return;
+    if (!cleaned || actionBusyRef.current) return;
+    const mine = genRef.current;
+    actionBusyRef.current = true;
     setSavingAddr(true);
     setProblem("");
     try {
       const out = await patch<{ said?: unknown }>(`/peers/${name}/address`, {
         address: cleaned,
       });
+      if (!mountedRef.current || genRef.current !== mine) return;
       setEditingAddr(false);
       onChanged(
         typeof out?.said === "string" && out.said
@@ -408,31 +438,58 @@ function PeerRow({
           : `Updated ${peer.name}'s address to ${cleaned}.`,
       );
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't update that computer's address. Try again."));
+      if (mountedRef.current && genRef.current === mine) {
+        setProblem(failureWords(err, "Couldn't update that computer's address. Try again."));
+      }
     } finally {
-      setSavingAddr(false);
+      if (genRef.current === mine) {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setSavingAddr(false);
+      }
     }
   }
 
   async function check() {
+    if (actionBusyRef.current) return;
+    const mine = genRef.current;
+    actionBusyRef.current = true;
     setChecking(true);
     setProblem("");
     try {
-      onChecked(await post<unknown>(`/peers/${name}/check`, {}));
+      const view = await post<unknown>(`/peers/${name}/check`, {});
+      if (!mountedRef.current || genRef.current !== mine) return;
+      onChecked(view);
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't check that computer. Try again."));
+      if (mountedRef.current && genRef.current === mine) {
+        setProblem(failureWords(err, "Couldn't check that computer. Try again."));
+      }
     } finally {
-      setChecking(false);
+      if (genRef.current === mine) {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setChecking(false);
+      }
     }
   }
 
   async function remove() {
+    if (actionBusyRef.current) return;
+    const mine = genRef.current;
+    actionBusyRef.current = true;
+    setRemoving(true);
     setProblem("");
     try {
       const out = await del<{ said?: unknown }>(`/peers/${name}`);
+      if (!mountedRef.current || genRef.current !== mine) return;
       onRemoved(typeof out?.said === "string" ? out.said : "Removed.");
     } catch (err) {
-      setProblem(failureWords(err, "Couldn't remove that computer. Try again."));
+      if (mountedRef.current && genRef.current === mine) {
+        setProblem(failureWords(err, "Couldn't remove that computer. Try again."));
+      }
+    } finally {
+      if (genRef.current === mine) {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setRemoving(false);
+      }
     }
   }
 
@@ -447,6 +504,7 @@ function PeerRow({
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
+            disabled={rowBusy}
             onClick={() => {
               setNextAddr(peer.address);
               setEditingAddr((v) => !v);
@@ -454,14 +512,14 @@ function PeerRow({
             }}
             data-testid={`peer-update-address-${peer.name}`}
             title={`Update ${peer.name}'s IP or Tailscale address without re-pairing`}
-            className="rounded-md px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100"
+            className="rounded-md px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-50"
           >
             Update address
           </button>
           <button
             type="button"
             onClick={() => void check()}
-            disabled={checking}
+            disabled={rowBusy}
             data-testid={`peer-check-${peer.name}`}
             title={`Ask ${peer.name} whether it still answers`}
             className="rounded-md px-2 py-1 text-[12px] font-medium text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-50"
@@ -470,6 +528,7 @@ function PeerRow({
           </button>
           <ConfirmButton
             variant="calm"
+            disabled={rowBusy}
             onConfirm={remove}
             label={REMOVE}
             title={removeTitle(peer.name)}
@@ -490,12 +549,12 @@ function PeerRow({
             placeholder={ADDRESS_PLACEHOLDER}
             aria-label={`New address for ${peer.name}`}
             data-testid={`peer-update-address-input-${peer.name}`}
-            disabled={savingAddr}
+            disabled={rowBusy}
             className="field min-w-[14rem] flex-1 font-mono text-xs"
           />
           <button
             type="submit"
-            disabled={savingAddr || !nextAddr.trim()}
+            disabled={rowBusy || !nextAddr.trim()}
             data-testid={`peer-update-address-save-${peer.name}`}
             className="btn-accent btn-sm"
           >
@@ -503,7 +562,7 @@ function PeerRow({
           </button>
           <button
             type="button"
-            disabled={savingAddr}
+            disabled={rowBusy}
             onClick={() => setEditingAddr(false)}
             className="btn-ghost btn-sm"
           >

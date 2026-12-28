@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import {
   CLIENTS_HREF,
@@ -37,32 +38,46 @@ import { LoadFailedLine } from "@/components/LoadFailedLine";
 export const CLIENTS_SHOWN = 8;
 
 export function YourClients() {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [data, setData] = useState<ClientsList | null>(null);
   const [failed, setFailed] = useState<FailureLike | null>(null);
   const [hidden, setHidden] = useState(false);
   const alive = useRef(true);
+  const seqRef = useRef(0);
+  const failedRef = useRef(false);
+  const dataRef = useRef<ClientsList | null>(null);
 
   const read = useCallback(() => {
+    const seq = ++seqRef.current;
     Promise.resolve()
       .then(() => get<unknown>(CLIENTS_PATH))
       .then((raw) => {
-        if (!alive.current) return;
+        if (!alive.current || seq !== seqRef.current) return;
         const got = decodeClientsList(raw);
         if (!got) {
           // Not a client list: said, with Try again (never nothing).
+          failedRef.current = true;
           setFailed({ status: 200, message: "The answer was not a client list." });
           return;
         }
+        dataRef.current = got;
+        failedRef.current = false;
         setData(got);
         setFailed(null);
       })
       .catch((e: unknown) => {
-        if (!alive.current) return;
+        if (!alive.current || seq !== seqRef.current) return;
         // Read off the failure's own status, never `instanceof` (many tests
         // mock lib/api whole).
         const f = failureOf(e);
-        if (f.status === 404) setHidden(true);
-        else setFailed(f);
+        if (f.status === 404) {
+          failedRef.current = false;
+          setHidden(true);
+        } else {
+          failedRef.current = true;
+          setFailed(f);
+        }
       });
   }, []);
 
@@ -71,8 +86,15 @@ export function YourClients() {
     read();
     return () => {
       alive.current = false;
+      seqRef.current += 1;
     };
   }, [read]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current && !dataRef.current) read();
+  }, [epoch, read]);
 
   if (hidden) return null;
 

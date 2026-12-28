@@ -26,6 +26,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get } from "@/lib/api";
 import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import {
   BIGGER_WHY,
@@ -65,26 +66,30 @@ const LINK =
 
 /** One read of the state; again while a look runs (bounded, only mounted). */
 function useMeaning(all: boolean) {
+  const visible = useDocumentVisible();
   const [view, setView] = useState<MeaningView | null>(null);
   const [failed, setFailed] = useState(false);
   const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
   const rereads = useRef(0);
   const here = useRef(true);
+  const seqRef = useRef(0);
+  const wasHiddenRef = useRef(false);
   const failedRef = useRef(false);
   const viewRef = useRef<MeaningView | null>(null);
   viewRef.current = view;
 
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     setLoadError(null);
     try {
       const got = decodeMeaning(await get<unknown>(`${MEANING_PATH}${all ? "?all=1" : ""}`));
-      if (!here.current) return;
+      if (!here.current || seq !== seqRef.current) return;
       setView(got);
       const isBad = got === null;
       failedRef.current = isBad;
       setFailed(isBad);
     } catch (err) {
-      if (!here.current) return;
+      if (!here.current || seq !== seqRef.current) return;
       failedRef.current = true;
       setFailed(true);
       const status =
@@ -100,9 +105,11 @@ function useMeaning(all: boolean) {
   useEffect(() => {
     here.current = true;
     rereads.current = 0;
+    wasHiddenRef.current = false;
     void load();
     return () => {
       here.current = false;
+      seqRef.current += 1;
     };
   }, [load]);
 
@@ -114,17 +121,32 @@ function useMeaning(all: boolean) {
     if (failedRef.current && !viewRef.current) void load();
   }, [epoch, load]);
 
+  const needsLook = !!view && (view.looking || (all && view.candidates.some((c) => c.works === null)));
   useEffect(() => {
     // Again while a look runs, and while the open list still has a model
-    // whose cost is not measured (its read starts the look that measures it).
-    if (!view || !(view.looking || (all && view.candidates.some((c) => c.works === null)))) return;
+    // whose cost is not measured (its read starts the look that measures it),
+    // paused while the tab is hidden so LOOK_REREADS_MAX is not burned.
+    if (!needsLook) {
+      wasHiddenRef.current = false;
+      return;
+    }
+    if (!visible) {
+      wasHiddenRef.current = true;
+      return;
+    }
     if (rereads.current >= LOOK_REREADS_MAX) return;
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      rereads.current += 1;
+      void load();
+      return;
+    }
     const t = setTimeout(() => {
       rereads.current += 1;
       void load();
     }, LOOK_REREAD_MS);
     return () => clearTimeout(t);
-  }, [view, load, all]);
+  }, [needsLook, view, visible, load]);
 
   return { view, setView, failed, loadError, load };
 }

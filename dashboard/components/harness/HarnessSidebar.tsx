@@ -215,11 +215,25 @@ function FolderGroup({
   }, [menuFor]);
   const choosing = selected !== null;
   const hasMenu = !choosing && !!(onArchiveRows || onDelete || onRenameSession);
+  const rowMountedRef = useRef(true);
+  const rowActionRef = useRef(false);
+  useEffect(() => {
+    rowMountedRef.current = true;
+    return () => {
+      rowMountedRef.current = false;
+    };
+  }, []);
   async function rowAction(run: () => Promise<string | null>) {
+    if (rowActionRef.current) return;
+    rowActionRef.current = true;
     setMenuFor(null);
     setProblem(null);
-    const err = await run();
-    if (err) setProblem(err);
+    try {
+      const err = await run();
+      if (rowMountedRef.current && err) setProblem(err);
+    } finally {
+      rowActionRef.current = false;
+    }
   }
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -232,12 +246,18 @@ function FolderGroup({
     if (rowRename) rowInputRef.current?.focus();
   }, [rowRename?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   async function saveRow(id: string, was: string) {
+    if (rowActionRef.current) return;
     const title = (rowRename?.id === id ? rowRename.value : "").trim();
     setRowRename(null);
     if (!title || title === was || !onRenameSession) return;
+    rowActionRef.current = true;
     setProblem(null);
-    const err = await onRenameSession(id, title);
-    if (err) setProblem(err);
+    try {
+      const err = await onRenameSession(id, title);
+      if (rowMountedRef.current && err) setProblem(err);
+    } finally {
+      rowActionRef.current = false;
+    }
   }
   const [moreOpen, setMoreOpen] = useState(false);
   const { shown, hidden } =
@@ -948,6 +968,14 @@ export function HarnessSidebar({
   settingsOf?: (sessionId: string) => CodeDefaults | null;
   describeDefaults?: (d: CodeDefaults) => string;
 }) {
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const busyFolderRef = useRef(false);
   const [busyFolder, setBusyFolder] = useState<string | null>(null);
   const [groupProblem, setGroupProblem] = useState<string | null>(null);
   // v1.412.0: New session starts one at once, with no folder (its composer
@@ -961,10 +989,10 @@ export function HarnessSidebar({
     setGroupProblem(null);
     try {
       const err = await onStart("");
-      if (err) setGroupProblem(err);
+      if (mountedRef.current && err) setGroupProblem(err);
     } finally {
       startingRef.current = false;
-      setStartingBlank(false);
+      if (mountedRef.current) setStartingBlank(false);
     }
   }
   // v1.377.0 (Phase 6): Ctrl+N starts a new session (lib/harnessKeys).
@@ -987,6 +1015,8 @@ export function HarnessSidebar({
   // sessions, then archive them together. Archive MOVES them (Bring back puts
   // each back), so a bulk delete is never offered here.
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null);
+  const archivingRef = useRef(false);
+  const bringBackRef = useRef(false);
   const [archiving, setArchiving] = useState(false);
   function toggleChosen(ids: string[]) {
     setChosen((was) => {
@@ -1001,11 +1031,18 @@ export function HarnessSidebar({
   const chosenRows = chosen && folders ? folders.flatMap((f) => f.sessions).filter((s) => chosen.has(s.id)) : [];
   const anyRunning = chosenRows.some((s) => s.running);
   async function archiveChosen() {
-    if (!onArchive || chosenRows.length === 0) return;
+    if (!onArchive || chosenRows.length === 0 || archivingRef.current) return;
+    archivingRef.current = true;
     setArchiving(true);
-    await archiveRows(chosenRows.map(asRow), true, true);
-    setArchiving(false);
-    setChosen(null);
+    try {
+      await archiveRows(chosenRows.map(asRow), true, true);
+    } finally {
+      archivingRef.current = false;
+      if (mountedRef.current) {
+        setArchiving(false);
+        setChosen(null);
+      }
+    }
   }
 
   // 2026-12-17 (the owner: archiving "dead simple and understood"): every
@@ -1026,24 +1063,32 @@ export function HarnessSidebar({
     const refused: string[] = [];
     for (const r of rows) {
       const err = await onArchive(r.id, stopWorking && r.running);
+      if (!mountedRef.current) return;
       if (err) refused.push(bulk ? `${r.title}: ${err}` : err);
       else done.push(r);
     }
+    if (!mountedRef.current) return;
     if (done.length) setNote({ rows: done, at: Date.now() });
     if (refused.length) {
       setGroupProblem(bulk ? `Archived ${done.length} of ${rows.length}. Not archived: ${refused.join(" ")}` : refused[0]);
     }
   }
   async function bringBackNoted() {
-    if (!note || !onBringBack) return;
+    if (!note || !onBringBack || bringBackRef.current) return;
+    bringBackRef.current = true;
     const rows = note.rows;
     setNote(null);
     const refused: string[] = [];
-    for (const r of rows) {
-      const err = await onBringBack(r.id);
-      if (err) refused.push(rows.length > 1 ? `${r.title}: ${err}` : err);
+    try {
+      for (const r of rows) {
+        const err = await onBringBack(r.id);
+        if (!mountedRef.current) return;
+        if (err) refused.push(rows.length > 1 ? `${r.title}: ${err}` : err);
+      }
+      if (mountedRef.current && refused.length) setGroupProblem(refused.join(" "));
+    } finally {
+      bringBackRef.current = false;
     }
-    if (refused.length) setGroupProblem(refused.join(" "));
   }
 
   // 2026-12-17: drag a row or a folder heading to the foot of the list (or
@@ -1096,11 +1141,17 @@ export function HarnessSidebar({
   const total = folders ? folders.reduce((n, f) => n + f.sessions.length, 0) : 0;
 
   async function startIn(folder: string) {
+    if (busyFolderRef.current) return;
+    busyFolderRef.current = true;
     setBusyFolder(folder);
     setGroupProblem(null);
-    const err = await onStart(folder);
-    setBusyFolder(null);
-    if (err) setGroupProblem(err);
+    try {
+      const err = await onStart(folder);
+      if (mountedRef.current && err) setGroupProblem(err);
+    } finally {
+      busyFolderRef.current = false;
+      if (mountedRef.current) setBusyFolder(null);
+    }
   }
 
   return (

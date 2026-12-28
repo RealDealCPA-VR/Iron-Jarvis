@@ -187,14 +187,14 @@ function DirNode({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // C8-D7: recover automatically on daemon reconnect when root failed to list.
+  // C8-D7 / C14-D10: recover automatically on daemon reconnect for any expanded node (root or child) that failed to list.
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
     seenEpochRef.current = epoch;
-    if (autoLoad && open && !loadingRef.current && (errorRef.current !== null || childrenRef.current === null)) {
+    if (open && !loadingRef.current && (errorRef.current !== null || childrenRef.current === null)) {
       void load();
     }
-  }, [epoch, autoLoad, open, load]);
+  }, [epoch, open, load]);
 
   function onRowClick() {
     onSelect(node.path);
@@ -251,6 +251,7 @@ function DirNode({
           )}
           {error && (
             <div
+              role="alert"
               className={`flex flex-wrap items-center gap-1.5 py-1 ${
                 calm ? "text-[12px] text-tone-danger" : "text-[11px] text-tone-danger/80"
               }`}
@@ -260,8 +261,9 @@ function DirNode({
               <span>{error}</span>
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => void load()}
-                className="underline underline-offset-2 hover:text-zinc-100"
+                className="underline underline-offset-2 hover:text-zinc-100 disabled:opacity-50"
               >
                 Try again
               </button>

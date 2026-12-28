@@ -1040,6 +1040,60 @@ export function TerminalPane({
   onOutputRef.current = onOutput;
   const lastOutputNotifyRef = useRef(0);
 
+  const mountedRef = useRef(true);
+  const paneGenRef = useRef(0);
+  const adoptGenRef = useRef(0);
+  const aiBusyRef = useRef(false);
+  const wfBusyRef = useRef(false);
+  const adoptBusyRef = useRef(false);
+  const cliLaunchBusyRef = useRef(false);
+  const snipSendingRef = useRef(false);
+  const ctxCopiedTimerRef = useRef<number | null>(null);
+  const launchHintTimerRef = useRef<number | null>(null);
+  const snipNoteTimerRef = useRef<number | null>(null);
+  const cmdCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      paneGenRef.current += 1;
+      adoptGenRef.current += 1;
+      if (ctxCopiedTimerRef.current !== null) {
+        window.clearTimeout(ctxCopiedTimerRef.current);
+        ctxCopiedTimerRef.current = null;
+      }
+      if (launchHintTimerRef.current !== null) {
+        window.clearTimeout(launchHintTimerRef.current);
+        launchHintTimerRef.current = null;
+      }
+      if (snipNoteTimerRef.current !== null) {
+        window.clearTimeout(snipNoteTimerRef.current);
+        snipNoteTimerRef.current = null;
+      }
+      if (cmdCopiedTimerRef.current !== null) {
+        window.clearTimeout(cmdCopiedTimerRef.current);
+        cmdCopiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const prevPaneIdRef = useRef(info.id);
+  useEffect(() => {
+    if (prevPaneIdRef.current === info.id) return;
+    prevPaneIdRef.current = info.id;
+    paneGenRef.current += 1;
+    adoptGenRef.current += 1;
+    aiBusyRef.current = false;
+    wfBusyRef.current = false;
+    adoptBusyRef.current = false;
+    cliLaunchBusyRef.current = false;
+    snipSendingRef.current = false;
+    setAiBusy(false);
+    setWfBusy(false);
+    setSnipSending(false);
+  }, [info.id]);
+
   // --- Per-pane AI assist (suggest-only; Run is an explicit click) ---------
   const [aiOpen, setAiOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
@@ -1066,8 +1120,11 @@ export function TerminalPane({
   // AI — a claude/codex CLI in another pane, or anything else.
   async function copyContext(e: React.MouseEvent) {
     e.stopPropagation();
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     try {
-      const res = await get<{ text: string }>(`/terminals/${info.id}/context`);
+      const res = await get<{ text: string }>(`/terminals/${encId}/context`);
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       const bridge = (
         window as unknown as {
           ironjarvis?: { clipboardWriteText?: (t: string) => Promise<unknown> };
@@ -1075,9 +1132,15 @@ export function TerminalPane({
       ).ironjarvis;
       if (bridge?.clipboardWriteText) await bridge.clipboardWriteText(res.text);
       else await navigator.clipboard?.writeText?.(res.text);
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       setCtxCopied(true);
-      window.setTimeout(() => setCtxCopied(false), 2500);
+      if (ctxCopiedTimerRef.current !== null) window.clearTimeout(ctxCopiedTimerRef.current);
+      ctxCopiedTimerRef.current = window.setTimeout(() => {
+        ctxCopiedTimerRef.current = null;
+        if (mountedRef.current) setCtxCopied(false);
+      }, 2500);
     } catch (err) {
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       setAiError(err instanceof ApiError ? err.message : String(err));
       setAiOpen(true);
     }
@@ -1085,24 +1148,32 @@ export function TerminalPane({
 
   async function askAI(e: React.FormEvent) {
     e.preventDefault();
-    if (!aiPrompt.trim() || aiBusy) return;
+    if (!aiPrompt.trim() || aiBusyRef.current) return;
+    aiBusyRef.current = true;
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     setAiBusy(true);
     setAiError(null);
     setAiResult(null);
     try {
       const [provider, model] = choice ? choice.split("::") : ["", ""];
-      const res = await post<AIResult>(`/terminals/${info.id}/ai`, {
+      const res = await post<AIResult>(`/terminals/${encId}/ai`, {
         prompt: aiPrompt.trim(),
         provider,
         model,
         skill: skillChoice,
         include_terminals: ctxIds,
       });
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       setAiResult(res);
     } catch (err) {
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       setAiError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setAiBusy(false);
+      if (gen === paneGenRef.current) {
+        aiBusyRef.current = false;
+        if (mountedRef.current) setAiBusy(false);
+      }
     }
   }
 
@@ -1111,15 +1182,19 @@ export function TerminalPane({
   const [wfBusy, setWfBusy] = useState(false);
   async function makeWorkflow(e: React.MouseEvent) {
     e.stopPropagation();
-    if (wfBusy) return;
+    if (wfBusyRef.current) return;
+    wfBusyRef.current = true;
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     setWfBusy(true);
     setAiError(null);
     try {
       const [provider, model] = choice ? choice.split("::") : ["", ""];
       const def = await post<{ name: string; description: string; steps: unknown[] }>(
-        `/terminals/${info.id}/workflow`,
+        `/terminals/${encId}/workflow`,
         { provider, model },
       );
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       try {
         sessionStorage.setItem("ij_pending_workflow", JSON.stringify(def));
       } catch {
@@ -1127,11 +1202,15 @@ export function TerminalPane({
       }
       router.push("/workflows");
     } catch (err) {
+      if (!mountedRef.current || gen !== paneGenRef.current) return;
       // Surface the reason in the assist bar (e.g. "no output yet").
       setAiError(err instanceof ApiError ? err.message : String(err));
       setAiOpen(true);
     } finally {
-      setWfBusy(false);
+      if (gen === paneGenRef.current) {
+        wfBusyRef.current = false;
+        if (mountedRef.current) setWfBusy(false);
+      }
     }
   }
 
@@ -1154,6 +1233,7 @@ export function TerminalPane({
       menuEl?.querySelector<HTMLButtonElement>('[role="option"]');
     initial?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         if (hasOpenModal()) return;
         e.preventDefault();
@@ -1188,10 +1268,16 @@ export function TerminalPane({
   // v1.798.0: inline busy/error state for one-click "Open in Code view".
   const [adoptBusy, setAdoptBusy] = useState(false);
   const [adoptError, setAdoptError] = useState<string | null>(null);
+  const adoptKey = `${info.id}\0${agentCli ?? ""}`;
+  const prevAdoptKeyRef = useRef(adoptKey);
   useEffect(() => {
+    if (prevAdoptKeyRef.current === adoptKey) return;
+    prevAdoptKeyRef.current = adoptKey;
+    adoptGenRef.current += 1;
+    adoptBusyRef.current = false;
     setAdoptBusy(false);
     setAdoptError(null);
-  }, [info.id, agentCli]);
+  }, [adoptKey]);
   // WHICH CLI THIS PANE IS RUNNING. launchCli has always known it and threw it
   // away after a 5s toast; the snippet route needs it to format the image
   // reference the way that CLI wants to be handed a path (mirrors Creative
@@ -1207,16 +1293,23 @@ export function TerminalPane({
   const canAdoptToCode = Boolean(onAdoptToCode && isAdoptableCli(agentCli || paneCli));
 
   async function runAdoptToCode() {
-    if (!onAdoptToCode || adoptBusy) return;
+    if (!onAdoptToCode || adoptBusyRef.current) return;
+    adoptBusyRef.current = true;
+    const gen = adoptGenRef.current;
     setAdoptBusy(true);
     setAdoptError(null);
     try {
       const err = await onAdoptToCode();
+      if (!mountedRef.current || gen !== adoptGenRef.current) return;
       if (err) setAdoptError(err);
     } catch (e) {
+      if (!mountedRef.current || gen !== adoptGenRef.current) return;
       setAdoptError(e instanceof ApiError && e.message ? e.message : e instanceof Error ? e.message : "Could not open in Code view.");
     } finally {
-      setAdoptBusy(false);
+      if (gen === adoptGenRef.current) {
+        adoptBusyRef.current = false;
+        if (mountedRef.current) setAdoptBusy(false);
+      }
     }
   }
   // The pane's terminal outlives this component (v1.243.0) but this state
@@ -1242,7 +1335,7 @@ export function TerminalPane({
     // the user is still looking at, and the failure mode is cosmetic — the
     // next list refresh restores the truth.
     onRenamed?.(next);
-    patch(`/terminals/${info.id}`, { name: next }).catch(() => {
+    patch(`/terminals/${encodeURIComponent(info.id)}`, { name: next }).catch(() => {
       /* offline / pane gone — the list poll is the source of truth */
     });
   }, [draftName, paneName, info.id, onRenamed]);
@@ -1271,7 +1364,10 @@ export function TerminalPane({
     // Type the launch command WITHOUT a newline — the user presses Enter to
     // actually start it (a last look, same as the AI "Run" suggestion). A
     // shell that is not connected takes nothing, and nothing is recorded.
-    if (!hostRef.current?.isOpen) return;
+    if (!hostRef.current?.isOpen || cliLaunchBusyRef.current) return;
+    cliLaunchBusyRef.current = true;
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     setLaunchRefused(null);
     // TELL THE DAEMON (v1.217.0) what is about to start: the launch is typed
     // into an already running shell, so the server never learns otherwise.
@@ -1282,29 +1378,46 @@ export function TerminalPane({
     // (the classifier falls back to sniffing — a worse answer, not a wrong one).
     const claudeSessionId = cli.id === "claude" ? newClaudeSessionId() : null;
     const req = claudeSessionId
-      ? patch(`/terminals/${info.id}`, { agent_cli: cli.id, claude_session_id: claudeSessionId })
-      : patch(`/terminals/${info.id}`, { agent_cli: cli.id });
-    req.then(
-      () => typeLaunch(cli, true, claudeSessionId),
-      (err: unknown) => {
-        const refused = sealedCopyRefusal(err);
-        if (refused) setLaunchRefused(refused);
-        else typeLaunch(cli, false, claudeSessionId);
-      },
-    );
+      ? patch(`/terminals/${encId}`, { agent_cli: cli.id, claude_session_id: claudeSessionId })
+      : patch(`/terminals/${encId}`, { agent_cli: cli.id });
+    req
+      .then(
+        () => {
+          if (!mountedRef.current || gen !== paneGenRef.current) return;
+          typeLaunch(cli, true, claudeSessionId, encId);
+        },
+        (err: unknown) => {
+          if (!mountedRef.current || gen !== paneGenRef.current) return;
+          const refused = sealedCopyRefusal(err);
+          if (refused) setLaunchRefused(refused);
+          else typeLaunch(cli, false, claudeSessionId, encId);
+        },
+      )
+      .finally(() => {
+        if (gen === paneGenRef.current) cliLaunchBusyRef.current = false;
+      });
   }
 
-  function typeLaunch(cli: AiCli, recorded: boolean, claudeSessionId: string | null = null) {
+  function typeLaunch(
+    cli: AiCli,
+    recorded: boolean,
+    claudeSessionId: string | null = null,
+    encId: string = encodeURIComponent(info.id),
+  ) {
     const command = claudeSessionId ? `${cli.command} --session-id ${claudeSessionId}` : cli.command;
     if (!hostRef.current?.send(command)) {
-      if (recorded) patch(`/terminals/${info.id}`, claudeSessionId ? { agent_cli: "", claude_session_id: "" } : { agent_cli: "" }).catch(() => {});
+      if (recorded) patch(`/terminals/${encId}`, claudeSessionId ? { agent_cli: "", claude_session_id: "" } : { agent_cli: "" }).catch(() => {});
       return;
     }
     setPaneCli(cli.id); // remember it for snippet delivery
     onLaunched?.(cli.id);
     termRef.current?.focus();
     setLaunchHint(cli.label);
-    window.setTimeout(() => setLaunchHint(null), 5000);
+    if (launchHintTimerRef.current !== null) window.clearTimeout(launchHintTimerRef.current);
+    launchHintTimerRef.current = window.setTimeout(() => {
+      launchHintTimerRef.current = null;
+      if (mountedRef.current) setLaunchHint(null);
+    }, 5000);
   }
 
   // --- Resume after a restart (v1.245.0) — see ResumeStrip -----------------
@@ -1319,19 +1432,30 @@ export function TerminalPane({
     // The click IS the consent, so this one presses Enter (Launch leaves that
     // to the user). A shell that is not connected takes nothing; the strip
     // stays up so the click can be made again.
-    if (!cli || !command || !hostRef.current?.isOpen) return;
+    if (!cli || !command || !hostRef.current?.isOpen || cliLaunchBusyRef.current) return;
+    cliLaunchBusyRef.current = true;
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     setLaunchRefused(null);
     // H-39: the daemon is told first; in a sealed room's copy it says no and
     // nothing is typed. Offline or any other failure types as before (the
     // classifier sniffs the CLI back from the scrollback).
-    patch(`/terminals/${info.id}`, { agent_cli: cli, resume_cli: "" }).then(
-      () => typeResume(cli, command),
-      (err: unknown) => {
-        const refused = sealedCopyRefusal(err);
-        if (refused) setLaunchRefused(refused);
-        else typeResume(cli, command);
-      },
-    );
+    patch(`/terminals/${encId}`, { agent_cli: cli, resume_cli: "" })
+      .then(
+        () => {
+          if (!mountedRef.current || gen !== paneGenRef.current) return;
+          typeResume(cli, command);
+        },
+        (err: unknown) => {
+          if (!mountedRef.current || gen !== paneGenRef.current) return;
+          const refused = sealedCopyRefusal(err);
+          if (refused) setLaunchRefused(refused);
+          else typeResume(cli, command);
+        },
+      )
+      .finally(() => {
+        if (gen === paneGenRef.current) cliLaunchBusyRef.current = false;
+      });
   }
 
   function typeResume(cli: string, command: string) {
@@ -1344,7 +1468,7 @@ export function TerminalPane({
 
   function dismissResume() {
     setResumeGone(true);
-    patch(`/terminals/${info.id}`, { resume_cli: "" }).catch(() => {
+    patch(`/terminals/${encodeURIComponent(info.id)}`, { resume_cli: "" }).catch(() => {
       /* offline — the offer returns on the next load, which is harmless */
     });
   }
@@ -1402,6 +1526,7 @@ export function TerminalPane({
       void (async () => {
         try {
           const res = await shrinkToFit(file, CLI_IMAGE_BUDGET_BYTES);
+          if (!mountedRef.current) return;
           if (!res.ok) {
             // The two outcomes are different facts and are reported differently:
             // a budget refusal names the limit, a decode failure says it could
@@ -1416,6 +1541,14 @@ export function TerminalPane({
             return;
           }
           const url = URL.createObjectURL(res.file);
+          if (!mountedRef.current) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {
+              /* ignore */
+            }
+            return;
+          }
           snipUrls.current.add(url);
           setSnips((prev) =>
             prev.map((s) =>
@@ -1433,6 +1566,7 @@ export function TerminalPane({
             ),
           );
         } catch (err) {
+          if (!mountedRef.current) return;
           setSnips((prev) =>
             prev.map((s) =>
               s.id === id
@@ -1459,7 +1593,7 @@ export function TerminalPane({
    *  reference into the shell over the pane's own WebSocket. Deliberately NO
    *  trailing "\r" — the user types their sentence around the path. */
   async function sendSnips() {
-    if (snipSending) return;
+    if (snipSendingRef.current) return;
     const ready = snips.filter((s) => s.status === "ready" && s.file);
     if (!ready.length) return;
     if (!hostRef.current?.isOpen) {
@@ -1472,14 +1606,19 @@ export function TerminalPane({
       );
       return;
     }
+    snipSendingRef.current = true;
+    const gen = paneGenRef.current;
+    const encId = encodeURIComponent(info.id);
     setSnipSending(true);
     try {
       for (const snip of ready) {
+        if (!mountedRef.current || gen !== paneGenRef.current) break;
         setSnips((prev) =>
           prev.map((s) => (s.id === snip.id ? { ...s, status: "sending", error: undefined } : s)),
         );
         try {
           const content_b64 = await fileToBase64(snip.file as File);
+          if (!mountedRef.current || gen !== paneGenRef.current) break;
           const res = await post<{
             path: string;
             name: string;
@@ -1487,11 +1626,12 @@ export function TerminalPane({
             reference: string;
             location?: string;
             note?: string;
-          }>(`/terminals/${info.id}/snippet`, {
+          }>(`/terminals/${encId}/snippet`, {
             filename: snip.name,
             content_b64,
             cli: paneCli,
           });
+          if (!mountedRef.current || gen !== paneGenRef.current) break;
           const live = hostRef.current;
           if (!live || !live.isOpen) {
             setSnips((prev) =>
@@ -1515,12 +1655,17 @@ export function TerminalPane({
           // not be able to read that file, so the user has to know.
           if (res.note) {
             setSnipNote(res.note);
-            window.setTimeout(() => setSnipNote(null), 10000);
+            if (snipNoteTimerRef.current !== null) window.clearTimeout(snipNoteTimerRef.current);
+            snipNoteTimerRef.current = window.setTimeout(() => {
+              snipNoteTimerRef.current = null;
+              if (mountedRef.current) setSnipNote(null);
+            }, 10000);
           }
           dropSnipUrl(snip.url);
           setSnips((prev) => prev.filter((s) => s.id !== snip.id));
           termRef.current?.focus();
         } catch (err) {
+          if (!mountedRef.current || gen !== paneGenRef.current) break;
           setSnips((prev) =>
             prev.map((s) =>
               s.id === snip.id
@@ -1535,7 +1680,10 @@ export function TerminalPane({
         }
       }
     } finally {
-      setSnipSending(false);
+      if (gen === paneGenRef.current) {
+        snipSendingRef.current = false;
+        if (mountedRef.current) setSnipSending(false);
+      }
     }
   }
 
@@ -1564,9 +1712,15 @@ export function TerminalPane({
       ).ironjarvis;
       if (bridge?.clipboardWriteText) await bridge.clipboardWriteText(text);
       else await navigator.clipboard?.writeText?.(text);
+      if (!mountedRef.current) return;
       setCmdCopied(true);
-      window.setTimeout(() => setCmdCopied(false), 2500);
+      if (cmdCopiedTimerRef.current !== null) window.clearTimeout(cmdCopiedTimerRef.current);
+      cmdCopiedTimerRef.current = window.setTimeout(() => {
+        cmdCopiedTimerRef.current = null;
+        if (mountedRef.current) setCmdCopied(false);
+      }, 2500);
     } catch (err) {
+      if (!mountedRef.current) return;
       setAiError(err instanceof ApiError ? err.message : String(err));
     }
   }

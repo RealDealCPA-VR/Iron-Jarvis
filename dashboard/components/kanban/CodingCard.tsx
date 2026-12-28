@@ -34,6 +34,7 @@ function MoveMenu({
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!open) return;
     const first = box.current?.querySelector<HTMLElement>('[role="menuitem"]');
@@ -46,12 +47,14 @@ function MoveMenu({
   }, [open]);
 
   function onMenuKey(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     e.stopPropagation();
     const items = Array.from(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
     const at = items.indexOf(document.activeElement as HTMLElement);
     if (e.key === "Escape") {
       e.preventDefault();
       setOpen(false);
+      triggerRef.current?.focus();
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       items[(at + 1) % items.length]?.focus();
@@ -64,6 +67,7 @@ function MoveMenu({
   return (
     <div ref={box} className="relative" {...noDrag}>
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}

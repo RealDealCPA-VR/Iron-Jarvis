@@ -205,6 +205,7 @@ function ItemMenu({
       ref={boxRef}
       className="relative shrink-0"
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key !== "Escape" || !open) return;
         e.stopPropagation();
         closeRef.current();

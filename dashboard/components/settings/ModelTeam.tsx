@@ -107,14 +107,28 @@ function MemberRow({
   const [roles, setRoles] = useState<string[]>(m.roles);
   const [account, setAccount] = useState(m.account);
   const pending = useRef(0);
+  const genRef = useRef(0);
   const mountedRef = useRef(true);
   const serverRoles = m.roles.join(",");
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
     };
   }, []);
+  const prevMemberNameRef = useRef(m.name);
+  useEffect(() => {
+    if (prevMemberNameRef.current === m.name) return;
+    prevMemberNameRef.current = m.name;
+    genRef.current += 1;
+    pending.current = 0;
+    setBusy(false);
+    setError(null);
+    setRoles(m.roles);
+    setAccount(m.account);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m.name]);
   useEffect(() => {
     if (pending.current === 0) setRoles(serverRoles ? serverRoles.split(",") : []);
   }, [serverRoles]);
@@ -123,20 +137,24 @@ function MemberRow({
   }, [m.account]);
 
   async function save(body: Record<string, unknown>, undo: () => void) {
+    if (pending.current > 0) return;
+    const mine = genRef.current;
     pending.current += 1;
     setBusy(true);
     setError(null);
     try {
       await patch(`/agents/${encodeURIComponent(m.name)}`, body);
-      if (mountedRef.current) onChanged();
+      if (mountedRef.current && genRef.current === mine) onChanged();
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && genRef.current === mine) {
         undo();
         setError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      pending.current = Math.max(0, pending.current - 1);
-      if (mountedRef.current && pending.current === 0) setBusy(false);
+      if (genRef.current === mine) {
+        pending.current = Math.max(0, pending.current - 1);
+        if (mountedRef.current && pending.current === 0) setBusy(false);
+      }
     }
   }
 
@@ -144,17 +162,22 @@ function MemberRow({
   // its TEAM-NOTES.md again — never over a hand edit) and read the team again.
   async function removeNote(id: string) {
     if (pending.current > 0) return;
+    const mine = genRef.current;
     pending.current += 1;
     setBusy(true);
     setError(null);
     try {
       await post(`/team/notes/${encodeURIComponent(id)}/remove`);
-      if (mountedRef.current) onChanged();
+      if (mountedRef.current && genRef.current === mine) onChanged();
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current && genRef.current === mine) {
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      pending.current = Math.max(0, pending.current - 1);
-      if (mountedRef.current && pending.current === 0) setBusy(false);
+      if (genRef.current === mine) {
+        pending.current = Math.max(0, pending.current - 1);
+        if (mountedRef.current && pending.current === 0) setBusy(false);
+      }
     }
   }
 
@@ -285,6 +308,7 @@ function MemberRow({
         value={roles}
         disabled={busy}
         onChange={(next) => {
+          if (pending.current > 0) return;
           const before = roles;
           setRoles(next);
           void save({ roles: next }, () => setRoles(before));
@@ -300,6 +324,7 @@ function MemberRow({
             value={account}
             disabled={busy}
             onChange={(e) => {
+              if (pending.current > 0) return;
               const before = account;
               const next = e.target.value;
               setAccount(next);

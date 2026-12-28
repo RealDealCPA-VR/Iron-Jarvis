@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, isValidElement, useState, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { get, post } from "@/lib/api";
 import { EXCEL_SHOW_FAILED } from "@/lib/excelCellLink";
 import {
@@ -78,8 +78,17 @@ export function SourceLink({
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState("");
   const [choices, setChoices] = useState<SourceMark[]>([]);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  function show(mark: SourceMark) {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  async function show(mark: SourceMark, alreadyLocked = false) {
     if (isCalc(mark)) {
       // v1.710.0 (30-b): a figure Jarvis worked out opens "How this was
       // worked out" beside the chat; elsewhere it is said in words.
@@ -89,9 +98,22 @@ export function SourceLink({
     }
     if (excelTargetOf(mark)) {
       // A cell of a workbook open in Excel: shown there, nothing opens here.
+      if (!alreadyLocked) {
+        if (busyRef.current) return;
+        busyRef.current = true;
+        setBusy(true);
+      }
       setChoices([]);
       setWords("");
-      void showCellInExcel(mark).then(setWords);
+      try {
+        const msg = await showCellInExcel(mark);
+        if (mountedRef.current) setWords(msg);
+      } finally {
+        if (!alreadyLocked) {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
+      }
       return;
     }
     const at = atOf(mark);
@@ -111,21 +133,26 @@ export function SourceLink({
       setWords((w) => (w ? "" : NO_RECORD_WORDS));
       return;
     }
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setWords("");
     try {
-      const res = await get<{ marks: SourceMark[] }>(`/sources/${target.ids.join(",")}`);
+      const res = await get<{ marks: SourceMark[] }>(
+        `/sources/${target.ids.map(encodeURIComponent).join(",")}`,
+      );
+      if (!mountedRef.current) return;
       // Only a record of the figure's own value opens: a link whose words
       // say another number opens nothing (the daemon never makes one).
       const marks = marksForFigure(textOf(children), res.marks ?? []);
-      if (marks.length === 1) show(marks[0]);
+      if (marks.length === 1) await show(marks[0], true);
       else if (marks.length > 1) setChoices(marks);
       else setWords(NO_RECORD_WORDS);
     } catch (e) {
-      setWords(e instanceof Error && e.message ? e.message : PLACE_FAILED);
+      if (mountedRef.current) setWords(e instanceof Error && e.message ? e.message : PLACE_FAILED);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -171,8 +198,9 @@ export function SourceLink({
             <button
               key={m.id}
               type="button"
-              onClick={() => show(m)}
-              className="text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent"
+              disabled={busy}
+              onClick={() => void show(m)}
+              className="text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent disabled:opacity-50"
             >
               {isCalc(m) ? HOW_WORKED_OUT : excelTargetOf(m) ? markWhere(m) : `${m.name}, ${placeWords(atOf(m))}`}
             </button>

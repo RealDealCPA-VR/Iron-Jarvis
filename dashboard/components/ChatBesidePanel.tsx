@@ -49,6 +49,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowUp, MessageSquarePlus, MousePointerClick, Square, X } from "lucide-react";
 import { ApiError, get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useChatStream, StreamError, useLiveText } from "@/lib/useChatStream";
 import { mintTurnId } from "@/lib/turnRejoin";
 import { getDeviceId } from "@/lib/device";
@@ -201,6 +202,12 @@ export function ChatBesidePanel() {
   useEffect(() => {
     if (pointed) boxRef.current?.focus();
   }, [pointed]);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const [restoreError, setRestoreError] = useState("");
+  const [restoring, setRestoring] = useState(false);
+  const restoreSeqRef = useRef(0);
+  const restoreFailedRef = useRef(false);
   // One save at a time; the id is read INSIDE the chain so the first save's
   // "new" becomes a real id before the next save runs (the chat page's rule).
   const saveTarget = useRef<{ id: string | null }>({ id: null });
@@ -209,33 +216,72 @@ export function ChatBesidePanel() {
   const localOnlyRef = useRef<boolean | null>(null);
   // The kept conversation's saved Local only (null: none is kept, or it is gone).
   const keptLocalOnly = useRef<Promise<boolean | null>>(Promise.resolve(null));
+
+  const loadKept = useCallback((kept: string) => {
+    const seq = ++restoreSeqRef.current;
+    restoreFailedRef.current = false;
+    setRestoreError("");
+    setRestoring(true);
+    const req = get<{ messages?: unknown; setup?: { local_only?: unknown } }>(
+      `/chat/threads/${encodeURIComponent(kept)}`,
+    )
+      .then((t) => {
+        if (!mountedRef.current || seq !== restoreSeqRef.current) return null;
+        const decoded = decodeMessages(t.messages);
+        saveTarget.current = { id: kept };
+        setThreadId(kept);
+        if (messagesRef.current.length === 0) {
+          messagesRef.current = decoded;
+          setMessages(decoded);
+        }
+        restoreFailedRef.current = false;
+        setRestoreError("");
+        return t.setup?.local_only === true;
+      })
+      .catch((e) => {
+        if (!mountedRef.current || seq !== restoreSeqRef.current) return null;
+        if (e instanceof ApiError && e.status === 404) {
+          // Deleted on the chat page: the next message starts a new one.
+          writeBesideThread("");
+          saveTarget.current = { id: null };
+          restoreFailedRef.current = false;
+          setRestoreError("");
+          setThreadId("");
+          return null;
+        }
+        // Non-404 cold-start/offline failure: keep saveTarget null and gate
+        // sending so a new message cannot overwrite the unread server thread.
+        saveTarget.current = { id: null };
+        restoreFailedRef.current = true;
+        setRestoreError(e instanceof Error && e.message ? e.message : "Could not load your previous chat.");
+        return null;
+      })
+      .finally(() => {
+        if (mountedRef.current && seq === restoreSeqRef.current) setRestoring(false);
+      });
+    keptLocalOnly.current = req;
+    return req;
+  }, []);
+
   // The kept conversation, read once when the panel opens.
   useEffect(() => {
     const kept = readBesideThread();
     if (!kept) return;
-    saveTarget.current = { id: kept };
-    setThreadId(kept);
-    let live = true;
-    keptLocalOnly.current = get<{ messages?: unknown; setup?: { local_only?: unknown } }>(
-      `/chat/threads/${encodeURIComponent(kept)}`,
-    )
-      .then((t) => {
-        if (live && messagesRef.current.length === 0) setMessages(decodeMessages(t.messages));
-        return t.setup?.local_only === true;
-      })
-      .catch((e) => {
-        if (live && e instanceof ApiError && e.status === 404) {
-          // Deleted on the chat page: the next message starts a new one.
-          writeBesideThread("");
-          saveTarget.current = { id: null };
-          setThreadId("");
-        }
-        return null;
-      });
+    void loadKept(kept);
     return () => {
-      live = false;
+      restoreSeqRef.current += 1;
     };
-  }, []);
+  }, [loadKept]);
+
+  // Recover automatically when the daemon reconnects after a cold-start failure.
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (restoreFailedRef.current) {
+      const kept = readBesideThread();
+      if (kept) void loadKept(kept);
+    }
+  }, [epoch, loadKept]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: "end" });
@@ -248,7 +294,8 @@ export function ChatBesidePanel() {
       try {
         const creating = target.id === null;
         const first = msgs.find((m) => m.role === "user")?.content ?? "";
-        const res = await put<{ id: string }>(`/chat/threads/${target.id ?? "new"}`, {
+        const seg = target.id ? encodeURIComponent(target.id) : "new";
+        const res = await put<{ id: string }>(`/chat/threads/${seg}`, {
           messages: msgs,
           ...(creating ? { title: besideTitle(first) } : {}),
           // A new Local only chat is saved so (later saves leave setup as is).
@@ -269,45 +316,51 @@ export function ChatBesidePanel() {
 
   async function send() {
     const text = input.trim();
-    if (!text || busy || turnRef.current) return;
+    if (!text || busy || turnRef.current || restoreFailedRef.current) return;
     const turnId = mintTurnId();
     turnRef.current = turnId;
-    // 38-c: what was pointed at goes with THIS message only.
-    const pointedNow = pointedRef.current;
-    if (stopPointRef.current) stopPointing();
-    setPointed(null);
-    setInput("");
-    setError("");
-    setBusy(true);
-    if (localOnlyRef.current === null) {
-      // Before the first turn (and after the kept conversation has loaded,
-      // so its messages lead this one): a kept chat's saved setup, else the
-      // new-chat rule. A kept chat that could not be read stays with the
-      // daemon, which reads its saved setup itself.
-      const kept = await keptLocalOnly.current;
-      if (!mountedRef.current) return;
-      const newLocal = saveTarget.current.id ? false : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
-      if (!mountedRef.current) return;
-      localOnlyRef.current = kept ?? newLocal;
-    }
-    const history: Msg[] = [
-      ...messagesRef.current,
-      { role: "user", content: text, turnId, ...(pointedNow ? { pointedAt: pointedLabel(pointedNow) } : {}) },
-    ];
-    setMessages(history);
-    queueSave(history);
-    const box = saveTarget.current;
-    if (!box.id) {
-      // A new conversation: link the turn to it once its first save lands.
-      void saveChain.current
-        .then(() =>
-          box.id ? post(`/chat/turns/${encodeURIComponent(turnId)}/thread`, { thread_id: box.id }) : undefined,
-        )
-        .catch(() => {});
-    }
-    // The page AS IT IS NOW (its rows may have changed since the last one).
-    const page = typeof document !== "undefined" ? capturePageContext(document) : null;
+    let history: Msg[] | null = null;
     try {
+      // 38-c: what was pointed at goes with THIS message only.
+      const pointedNow = pointedRef.current;
+      if (stopPointRef.current) stopPointing();
+      setPointed(null);
+      setInput("");
+      setError("");
+      setBusy(true);
+      if (localOnlyRef.current === null) {
+        // Before the first turn (and after the kept conversation has loaded,
+        // so its messages lead this one): a kept chat's saved setup, else the
+        // new-chat rule.
+        const kept = await keptLocalOnly.current;
+        if (!mountedRef.current || turnRef.current !== turnId) return;
+        if (restoreFailedRef.current) {
+          setInput((cur) => cur || text);
+          return;
+        }
+        const newLocal = saveTarget.current.id
+          ? false
+          : newChatLocalOnly(readLocalOnlyDefault(), await readNewChatsLocal());
+        if (!mountedRef.current || turnRef.current !== turnId) return;
+        localOnlyRef.current = kept ?? newLocal;
+      }
+      history = [
+        ...messagesRef.current,
+        { role: "user", content: text, turnId, ...(pointedNow ? { pointedAt: pointedLabel(pointedNow) } : {}) },
+      ];
+      setMessages(history);
+      queueSave(history);
+      const box = saveTarget.current;
+      if (!box.id) {
+        // A new conversation: link the turn to it once its first save lands.
+        void saveChain.current
+          .then(() =>
+            box.id ? post(`/chat/turns/${encodeURIComponent(turnId)}/thread`, { thread_id: box.id }) : undefined,
+          )
+          .catch(() => {});
+      }
+      // The page AS IT IS NOW (its rows may have changed since the last one).
+      const page = typeof document !== "undefined" ? capturePageContext(document) : null;
       const res = await stream.run(
         besideTurnBody({
           history,
@@ -320,7 +373,7 @@ export function ChatBesidePanel() {
           localOnly: localOnlyRef.current === true,
         }),
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || turnRef.current !== turnId) return;
       const reply: Msg = {
         role: "assistant",
         content: res.reply,
@@ -334,16 +387,20 @@ export function ChatBesidePanel() {
       setMessages(full);
       queueSave(full);
     } catch (e) {
-      if (!mountedRef.current) return;
-      const partial = e instanceof StreamError ? e.partial : "";
-      const full: Msg[] = partial
-        ? [...history, { role: "assistant", content: partial, interrupted: true, turnId }]
-        : history;
-      setMessages(full);
-      queueSave(full);
+      if (!mountedRef.current || turnRef.current !== turnId) return;
+      if (history) {
+        const partial = e instanceof StreamError ? e.partial : "";
+        const full: Msg[] = partial
+          ? [...history, { role: "assistant", content: partial, interrupted: true, turnId }]
+          : history;
+        setMessages(full);
+        queueSave(full);
+      } else {
+        setInput((cur) => cur || text);
+      }
       setError(turnErrorText(e));
     } finally {
-      turnRef.current = "";
+      if (turnRef.current === turnId) turnRef.current = "";
       if (mountedRef.current) setBusy(false);
     }
   }
@@ -357,7 +414,11 @@ export function ChatBesidePanel() {
   }
 
   function startOver() {
-    if (busy) return;
+    if (busy || turnRef.current) return;
+    restoreSeqRef.current += 1;
+    restoreFailedRef.current = false;
+    setRestoreError("");
+    setRestoring(false);
     writeBesideThread("");
     saveTarget.current = { id: null };
     localOnlyRef.current = null;
@@ -378,20 +439,22 @@ export function ChatBesidePanel() {
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void send();
     }
   }
 
   function onPanelKey(e: KeyboardEvent<HTMLElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape" && !stream.approval) {
       e.stopPropagation();
       setChatBesideOpen(false);
     }
   }
 
-  const ready = !!input.trim() && !busy;
+  const ready = !!input.trim() && !busy && !restoreError;
   const asking = !!stream.approval;
   const pointedName = pointed ? pointedLabel(pointed) : "";
   return (
@@ -454,7 +517,7 @@ export function ChatBesidePanel() {
         <button
           type="button"
           onClick={startOver}
-          disabled={busy || messages.length === 0}
+          disabled={busy || (messages.length === 0 && !restoreError)}
           aria-label="New chat"
           title="New chat"
           data-testid="chat-beside-new"
@@ -474,7 +537,28 @@ export function ChatBesidePanel() {
         </button>
       </header>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3" data-testid="chat-beside-messages">
-        {messages.length === 0 && !busy && (
+        {restoreError && (
+          <div
+            role="alert"
+            data-testid="chat-beside-restore-error"
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-tone-danger/30 bg-tone-danger/10 px-2.5 py-2 text-[12px] text-tone-danger"
+          >
+            <span className="min-w-0 flex-1">Could not load your previous chat: {restoreError}</span>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => {
+                const kept = readBesideThread();
+                if (kept) void loadKept(kept);
+              }}
+              data-testid="chat-beside-restore-retry"
+              className="shrink-0 rounded-md border border-tone-danger/40 px-2 py-0.5 text-[11px] hover:bg-tone-danger/15 disabled:opacity-50"
+            >
+              {restoring ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        )}
+        {messages.length === 0 && !busy && !restoreError && (
           <p className="px-1 text-[13px] text-zinc-500" data-testid="chat-beside-empty">
             {CHAT_BESIDE_EMPTY_WORDS}
           </p>

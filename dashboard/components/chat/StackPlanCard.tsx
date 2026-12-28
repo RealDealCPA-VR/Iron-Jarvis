@@ -100,24 +100,63 @@ export function StackPlanCard({
   /** The chat this card is in, read at the press (its id and Local only). */
   scope?: () => StackScope;
 }) {
-  const [docs, setDocs] = useState<StackDoc[]>(card.documents);
+  const [stateForPlan, setStateForPlan] = useState(card.plan_id);
+  const [docsState, setDocsState] = useState<{ planId: string; docs: StackDoc[] }>({
+    planId: card.plan_id,
+    docs: card.documents,
+  });
   const [picked, setPicked] = useState<number | null>(null);
   const [pickerFor, setPickerFor] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const busyRef = useRef(false);
+  const genRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
     };
   }, []);
+  const prevPlanIdRef = useRef(card.plan_id);
+  useEffect(() => {
+    if (prevPlanIdRef.current === card.plan_id) return;
+    prevPlanIdRef.current = card.plan_id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setStateForPlan(card.plan_id);
+    setDocsState({ planId: card.plan_id, docs: card.documents });
+    setPicked(null);
+    setPickerFor(null);
+    setBusy(false);
+    setError("");
+    setNote("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.plan_id]);
+
+  const samePlan = stateForPlan === card.plan_id;
+  const docs = docsState.planId === card.plan_id ? docsState.docs : card.documents;
+  const activePicked = samePlan ? picked : null;
+  const activePickerFor = samePlan ? pickerFor : null;
+  const activeBusy = samePlan ? busy : false;
+  const activeError = samePlan ? error : "";
+  const activeNote = samePlan ? note : "";
+
+  const setDocs = (next: StackDoc[] | ((cur: StackDoc[]) => StackDoc[])) => {
+    setDocsState((prev) => {
+      const base = prev.planId === card.plan_id ? prev.docs : card.documents;
+      return {
+        planId: card.plan_id,
+        docs: typeof next === "function" ? next(base) : next,
+      };
+    });
+  };
 
   const pageOwner = (n: number) => docs.findIndex((d) => d.pages.includes(n));
 
-  function moveTo(to: number, page = picked) {
+  function moveTo(to: number, page = activePicked) {
     if (page == null) return;
     setDocs((cur) => movePage(cur, page, to));
     setPicked(null);
@@ -136,40 +175,46 @@ export function StackPlanCard({
   // confirmPlan, never a bare `confirm`: a call of `confirm()` reads as the
   // browser's own prompt, and settings-panel-words G68 pins that none exists.
   async function confirmPlan() {
-    if (busyRef.current || busy) return;
-    if (!everyPageOnce(docs, card.page_count)) {
+    if (busyRef.current || activeBusy) return;
+    const snap = card;
+    const snapDocs = docs;
+    if (!everyPageOnce(snapDocs, snap.page_count)) {
+      setStateForPlan(snap.plan_id);
       setError("Every page goes in one document. Move the pages back first.");
       return;
     }
-    if (docs.some((d) => !fileName(d.name))) {
+    if (snapDocs.some((d) => !fileName(d.name))) {
+      setStateForPlan(snap.plan_id);
       setError("Every document needs a name.");
       return;
     }
+    const mine = genRef.current;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     try {
       const res = await post<{ files?: StackCard["written"]; card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/apply`,
-        applyBody(docs.map((d) => ({ ...d, name: fileName(d.name) }))),
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/apply`,
+        applyBody(snapDocs.map((d) => ({ ...d, name: fileName(d.name) }))),
         { timeoutMs: 180_000 },
       );
-      if (!mountedRef.current) return;
-      const fresh = decodeStackCard(res.card) ?? card;
+      if (!mountedRef.current || genRef.current !== mine) return;
+      const fresh = decodeStackCard(res.card) ?? snap;
       onSettle({ ...fresh, written: res.files ?? [], undone: false });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The wait may have run out (or the answer been lost) while the daemon
       // wrote the documents: the card as it is now says what really happened,
       // never "Nothing was changed" over files that are there.
       let fresh: StackCard | null = null;
       try {
-        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(card.plan_id)}`);
+        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(snap.plan_id)}`);
         fresh = decodeStackCard(now.card);
       } catch {
         fresh = null;
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const refused = typeof (err as { status?: unknown })?.status === "number" && (err as { status: number }).status >= 400;
       if (fresh?.applied) {
         onSettle({ ...fresh, written: [], undone: false });
@@ -179,38 +224,47 @@ export function StackPlanCard({
         setError("No answer came back, so the documents may still be being written. Open this chat again to see the plan as it is now.");
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function undo() {
-    if (busyRef.current || busy) return;
+    if (busyRef.current || activeBusy) return;
+    const mine = genRef.current;
+    const snap = card;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     try {
       const res = await post<{ output?: string; card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/undo`,
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/undo`,
         {},
       );
-      if (!mountedRef.current) return;
-      const fresh = decodeStackCard(res.card) ?? card;
+      if (!mountedRef.current || genRef.current !== mine) return;
+      const fresh = decodeStackCard(res.card) ?? snap;
       const said = undoNote(res.output);
-      onSettle({ ...fresh, written: card.written, undone: true, ...(said ? { undo_note: said } : {}) });
+      onSettle({ ...fresh, written: snap.written, undone: true, ...(said ? { undo_note: said } : {}) });
     } catch (err) {
-      if (mountedRef.current) setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      if (mountedRef.current && genRef.current === mine) {
+        setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   /** A second plan replaces the documents on the card: said, when the user
    *  had moved pages or renamed since the plan was shown. */
-  function takePlan(fresh: StackCard, said: string[]) {
-    if (editedSince(fresh.documents, card.documents)) {
-      if (editedSince(docs, card.documents)) {
+  function takePlan(fresh: StackCard, said: string[], snapCard: StackCard, snapDocs: StackDoc[]) {
+    if (editedSince(fresh.documents, snapCard.documents)) {
+      if (editedSince(snapDocs, snapCard.documents)) {
         said.push("The plan was made again with those pages, so your moves and new names were replaced.");
       }
       setDocs(fresh.documents);
@@ -219,45 +273,49 @@ export function StackPlanCard({
   }
 
   async function readMore() {
-    if (!card.offer || busyRef.current || busy) return;
-    const wereUnread = card.unread.length;
+    if (!card.offer || busyRef.current || activeBusy) return;
+    const mine = genRef.current;
+    const snap = card;
+    const snapDocs = docs;
+    const wereUnread = snap.unread.length;
     const sc = scope?.() ?? null;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     setNote("");
     try {
       const res = await post<{ read?: number; changed?: boolean; stopped?: string; card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/read-more`,
-        readMoreBody(card, sc),
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/read-more`,
+        readMoreBody(snap, sc),
         { timeoutMs: 600_000 },
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const fresh = decodeStackCard(res.card);
       const said: string[] = [];
       if (res.changed && fresh?.offer) {
         said.push(`Nothing was sent. The model that reads pictures is now ${fresh.offer.name}.`);
       }
       if (typeof res.stopped === "string" && res.stopped.trim()) said.push(res.stopped.trim());
-      if (fresh) takePlan(fresh, said);
+      if (fresh) takePlan(fresh, said, snap, snapDocs);
       setNote(said.join(" "));
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The daemon may have read (and kept) some pages before this failed or
       // the wait ran out: the card as it is now says what really happened.
       let fresh: StackCard | null = null;
       try {
         const q = sc ? `?thread_id=${encodeURIComponent(sc.threadId)}&local_only=${sc.localOnly ? "true" : "false"}` : "";
-        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(card.plan_id)}${q}`);
+        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(snap.plan_id)}${q}`);
         fresh = decodeStackCard(now.card);
       } catch {
         fresh = null;
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const read = fresh ? wereUnread - fresh.unread.length : 0;
       if (fresh && read > 0) {
         const said = [`${read === 1 ? "1 page was" : `${read} pages were`} read and kept before this stopped.`];
-        takePlan(fresh, said);
+        takePlan(fresh, said, snap, snapDocs);
         setNote(said.join(" "));
         setError(errorWords(err, "The rest were not read."));
       } else if (fresh) {
@@ -266,8 +324,10 @@ export function StackPlanCard({
         setError(errorWords(err, "Those pages may not have been read. Open this chat again to see the plan as it is now."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -297,7 +357,7 @@ export function StackPlanCard({
           <button
             type="button"
             onClick={() => void undo()}
-            disabled={busy}
+            disabled={activeBusy}
             className="ml-auto rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-zinc-200 hover:border-white/20 disabled:opacity-50"
           >
             Undo
@@ -324,9 +384,9 @@ export function StackPlanCard({
           </ul>
         )}
         <p className="text-[11px] text-zinc-500 [overflow-wrap:anywhere]">{card.source_name} is unchanged, where it was.</p>
-        {error && (
+        {activeError && (
           <p role="alert" className="text-[12px] text-tone-danger">
-            {error}
+            {activeError}
           </p>
         )}
       </div>
@@ -409,27 +469,30 @@ export function StackPlanCard({
                     page={n}
                     blank={d.blank.includes(n)}
                     snippet={card.snippets[String(n)] ?? ""}
-                    selected={picked === n}
-                    onPress={() => setPicked((cur) => (cur === n ? null : n))}
+                    selected={activePicked === n}
+                    onPress={() => {
+                      setStateForPlan(card.plan_id);
+                      setPicked((cur) => (cur === n ? null : n));
+                    }}
                   />
                 ))}
-                {picked != null && pageOwner(picked) !== i && (
+                {activePicked != null && pageOwner(activePicked) !== i && (
                   <button
                     type="button"
                     data-testid={`stack-move-here-${i}`}
                     onClick={() => moveTo(i)}
                     className="h-7 rounded-md px-1.5 text-[12px] text-accent-soft hover:bg-accent/[0.08]"
                   >
-                    Move page {picked} here
+                    Move page {activePicked} here
                   </button>
                 )}
-                {picked != null && pageOwner(picked) === i && card.source && (
+                {activePicked != null && pageOwner(activePicked) === i && card.source && (
                   <button
                     type="button"
-                    onClick={() => openPlace(card.source, { page: picked })}
+                    onClick={() => openPlace(card.source, { page: activePicked })}
                     className="h-7 rounded-md px-1.5 text-[12px] text-zinc-400 hover:text-zinc-100"
                   >
-                    See page {picked}
+                    See page {activePicked}
                   </button>
                 )}
               </div>
@@ -454,7 +517,7 @@ export function StackPlanCard({
               type="button"
               data-testid="stack-read-more"
               onClick={() => void readMore()}
-              disabled={busy}
+              disabled={activeBusy}
               title={`Sends ${card.unread.length === 1 ? "that page" : "those pages"} to ${card.offer?.name} to be read`}
               className="rounded-md px-1.5 py-0.5 text-accent-soft hover:bg-accent/[0.08] disabled:opacity-50"
             >
@@ -465,32 +528,32 @@ export function StackPlanCard({
           )}
         </div>
       )}
-      {note && (
+      {activeNote && (
         <p role="status" className="text-[12px] text-zinc-400">
-          {note}
+          {activeNote}
         </p>
       )}
-      {error && (
+      {activeError && (
         <p role="alert" className="text-[12px] text-tone-danger">
-          {error}
+          {activeError}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
         <span className="mr-auto min-w-0 text-[11px] text-zinc-500 [overflow-wrap:anywhere]">
           Nothing is written until you confirm. {card.source_name} stays as it is.
         </span>
-        <Button variant="primary" size="sm" onClick={() => void confirmPlan()} disabled={busy} data-testid="stack-confirm">
+        <Button variant="primary" size="sm" onClick={() => void confirmPlan()} disabled={activeBusy} data-testid="stack-confirm">
           Confirm
         </Button>
       </div>
       <FilePickerModal
-        open={pickerFor != null}
+        open={activePickerFor != null}
         pickFolders
         start={card.root}
         title="Choose a folder inside this chat's folder"
         onClose={() => setPickerFor(null)}
         onPick={(abs) => {
-          const at = pickerFor;
+          const at = activePickerFor;
           setPickerFor(null);
           if (at == null) return;
           const rel = folderInside(card.root, abs);

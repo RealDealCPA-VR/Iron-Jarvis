@@ -135,22 +135,29 @@ export default function FileSearchPage() {
     : "none yet, add a folder below";
   const documentsAdded = documents ? added.some((a) => samePath(a, documents)) : true;
 
+  const folderBusyRef = useRef(false);
+
   async function saveAdded(next: string[]) {
+    if (folderBusyRef.current) return;
+    folderBusyRef.current = true;
     setFolderBusy(true);
     setFolderError(null);
     setFolderNote(null);
     try {
       await put("/settings/values", { values: { search_roots: next } });
+      if (!mountedRef.current) return;
       setAddedOverride(next);
       setFolderNote(SAVED_WORDS);
     } catch (err) {
-      setFolderError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setFolderError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setFolderBusy(false);
+      folderBusyRef.current = false;
+      if (mountedRef.current) setFolderBusy(false);
     }
   }
 
   function addFolder(path: string) {
+    if (folderBusyRef.current) return;
     const p = path.trim();
     if (!p) return;
     if (added.some((a) => samePath(a, p))) {
@@ -161,6 +168,7 @@ export default function FileSearchPage() {
   }
 
   function removeFolder(path: string) {
+    if (folderBusyRef.current) return;
     void saveAdded(added.filter((a) => !samePath(a, path)));
   }
 

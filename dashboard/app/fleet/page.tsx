@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Server,
   RefreshCw,
@@ -21,6 +21,7 @@ import {
   Boxes,
 } from "lucide-react";
 import { useApi, usePolledApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { ApiError, del, get, post } from "@/lib/api";
 import { providerDisplay } from "@/lib/onboarding";
@@ -251,30 +252,77 @@ function CheckModel({
   model: string;
   onChecked?: () => void;
 }) {
+  const entityKey = `${nodeId}\0${model}`;
+  const [forKey, setForKey] = useState(entityKey);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [noteIsError, setNoteIsError] = useState(false);
   // v1.516.0 (second review F13): the program's own words, under Details.
   const [detail, setDetail] = useState("");
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  const prevEntityKeyRef = useRef(entityKey);
+  useEffect(() => {
+    if (prevEntityKeyRef.current === entityKey) return;
+    prevEntityKeyRef.current = entityKey;
+    genRef.current += 1;
+    busyRef.current = false;
+    setForKey(entityKey);
+    setBusy(false);
+    setNote("");
+    setNoteIsError(false);
+    setDetail("");
+  }, [entityKey]);
+
+  const same = forKey === entityKey;
+  const activeBusy = same ? busy : false;
+  const activeNote = same ? note : "";
+  const activeNoteIsError = same ? noteIsError : false;
+  const activeDetail = same ? detail : "";
+
   const check = async () => {
+    if (busyRef.current) return;
+    const mine = genRef.current;
+    busyRef.current = true;
+    setForKey(entityKey);
     setBusy(true);
     setNote("");
+    setNoteIsError(false);
     setDetail("");
     try {
       const r = await post<FleetCheck>(
         `/fleet/nodes/${encodeURIComponent(nodeId)}/verify`,
         { model },
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       if (r?.tool_use === true || r?.tool_use === false) {
         setNote("Checked.");
+        setNoteIsError(false);
       } else {
         setNote(checkFailedWords(model, r?.error));
+        setNoteIsError(true);
         setDetail(r?.error_detail || "");
       }
       onChecked?.();
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       setNote(`Couldn't check ${model}: ${e instanceof ApiError ? e.message : String(e)}`);
+      setNoteIsError(true);
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   };
   return (
@@ -283,18 +331,22 @@ function CheckModel({
         type="button"
         data-testid="fleet-model-check"
         onClick={() => void check()}
-        disabled={busy}
+        disabled={activeBusy}
         className={CALM_ACTION}
         title={`Ask ${model} itself whether it calls tools and sees pictures.`}
       >
-        {busy ? "Checking…" : "Check"}
+        {activeBusy ? "Checking…" : "Check"}
       </button>
-      {note && (
-        <span data-testid="fleet-model-check-note" role="status" className="text-zinc-500">
-          {note}
+      {activeNote && (
+        <span
+          data-testid="fleet-model-check-note"
+          role={activeNoteIsError ? "alert" : "status"}
+          className="text-zinc-500"
+        >
+          {activeNote}
         </span>
       )}
-      <ProgramWords text={detail} testId="fleet-model-check-details" />
+      <ProgramWords text={activeDetail} testId="fleet-model-check-details" />
     </span>
   );
 }
@@ -477,6 +529,7 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
     Boolean(health?.default_provider) &&
     (health?.default_provider === `fleet-${node.id}` ||
       (node.source === "config" && health?.default_provider === node.id));
+  const epoch = useDaemonEpoch();
   const [impact, setImpact] = useState<DefaultImpact | null>(null);
   const [moved, setMoved] = useState<string | null>(null);
   useEffect(() => {
@@ -491,7 +544,7 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
     return () => {
       live = false;
     };
-  }, [isDefault, node.id]);
+  }, [isDefault, node.id, epoch]);
 
   async function remove() {
     setErr(null);
@@ -1062,10 +1115,20 @@ export default function FleetPage() {
   // skeletons) off it would strobe. Manual refresh gets its own flag; first-load
   // states key off "loading AND no data yet" — the same split the usage page uses.
   const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
+  const fleetMountedRef = useRef(true);
+  useEffect(() => {
+    fleetMountedRef.current = true;
+    return () => {
+      fleetMountedRef.current = false;
+    };
+  }, []);
   const [addServerOpen, setAddServerOpen] = useState(false);
   const firstLoad = loading && !data;
 
   const refresh = useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
     setRefreshing(true);
     try {
       // Forces one synchronous sampling pass; the poll below then renders it.
@@ -1074,9 +1137,12 @@ export default function FleetPage() {
       // A failed forced pass is not fatal — the reload still shows the last
       // snapshot the sampler holds, with its own honest age and errors.
     } finally {
-      setRefreshing(false);
-      reload();
-      reloadUsage();
+      refreshingRef.current = false;
+      if (fleetMountedRef.current) {
+        setRefreshing(false);
+        reload();
+        reloadUsage();
+      }
     }
   }, [reload, reloadUsage]);
 

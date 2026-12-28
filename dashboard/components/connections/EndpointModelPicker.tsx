@@ -214,12 +214,28 @@ export function EndpointModelPicker({
   // A fetch that lands after the address or key changed is for a different
   // server: the generation drops it.
   const gen = useRef(0);
+  const loadingRef = useRef(false);
+  const mountedRef = useRef(true);
   // The latest onTold, read by the reset below without re-running it.
   const toldRef = useRef(onTold);
   toldRef.current = onTold;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      gen.current += 1;
+      loadingRef.current = false;
+    };
+  }, []);
+
+  const endpointKey = `${baseUrl}\0${apiKey}`;
+  const prevEndpointKeyRef = useRef(endpointKey);
+  useEffect(() => {
+    if (prevEndpointKeyRef.current === endpointKey) return;
+    prevEndpointKeyRef.current = endpointKey;
     gen.current += 1;
+    loadingRef.current = false;
     toldRef.current?.(null);
     setModels(null);
     setLabels({});
@@ -228,7 +244,7 @@ export function EndpointModelPicker({
     setOpen(false);
     setError(null);
     setLoading(false);
-  }, [baseUrl, apiKey]);
+  }, [endpointKey]);
 
   const shown = useMemo(
     () => (models ? filterModels(models, query, labels) : []),
@@ -236,11 +252,13 @@ export function EndpointModelPicker({
   );
 
   async function fetchModels() {
+    if (loadingRef.current) return;
     const url = baseUrl.trim();
     if (!/^https?:\/\/\S+/i.test(url)) {
       setError("Enter the server address first, starting with http:// or https://.");
       return;
     }
+    loadingRef.current = true;
     const mine = ++gen.current;
     setLoading(true);
     setError(null);
@@ -249,7 +267,7 @@ export function EndpointModelPicker({
       const first: EndpointProtocol = protocol;
       let answered: EndpointProtocol = first;
       let res = await post<ProbeAnswer>(PROBE, { ...ask, protocol: first });
-      if (mine !== gen.current) return;
+      if (!mountedRef.current || mine !== gen.current) return;
       let list = idsOf(res);
       if ((res.error || list.length === 0) && res.reason && ANTHROPIC_RETRY_REASONS.has(res.reason)) {
         const second = otherProtocol(first);
@@ -265,7 +283,7 @@ export function EndpointModelPicker({
           // An older daemon refuses the word, or the second ask failed:
           // the first answer's words stand.
         }
-        if (mine !== gen.current) return;
+        if (!mountedRef.current || mine !== gen.current) return;
       }
       if (res.error || list.length === 0) {
         setModels(null);
@@ -285,13 +303,16 @@ export function EndpointModelPicker({
       setActive(at >= 0 ? at : 0);
       setOpen(true);
     } catch (err) {
-      if (mine !== gen.current) return;
+      if (!mountedRef.current || mine !== gen.current) return;
       setModels(null);
       setOpen(false);
       setError(requestWords(err));
       onTold?.(false);
     } finally {
-      if (mine === gen.current) setLoading(false);
+      if (mine === gen.current) {
+        loadingRef.current = false;
+        if (mountedRef.current) setLoading(false);
+      }
     }
   }
 
@@ -374,7 +395,7 @@ export function EndpointModelPicker({
         className="field font-mono text-xs"
       />
       {error && (
-        <p data-testid="endpoint-models-error" role="status" className="text-[11px] leading-relaxed text-tone-warn">
+        <p data-testid="endpoint-models-error" role="alert" className="text-[11px] leading-relaxed text-tone-warn">
           {error}
         </p>
       )}

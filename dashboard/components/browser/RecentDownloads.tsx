@@ -15,7 +15,7 @@
  * never opened from here — it could be a program.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -65,17 +65,32 @@ export function folderOf(path: string): string {
 export function RecentDownloads() {
   const { data, error } = useApi<DownloadsAnswer>("/browser/downloads?limit=5");
   const [note, setNote] = useState<string | null>(null);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   if (error || !data) return null;
   const rows = Array.isArray(data.downloads) ? data.downloads : [];
   if (!rows.length) return null;
   const total = typeof data.total === "number" ? data.total : rows.length;
 
   async function showFolder(row: DownloadRow) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setOpeningId(row.id);
     setNote(null);
     try {
       await post("/documents/open", { path: folderOf(row.path) });
     } catch (e) {
-      setNote(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setNote(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setOpeningId(null);
     }
   }
 
@@ -107,10 +122,11 @@ export function RecentDownloads() {
               {row.exists !== false && (
                 <button
                   type="button"
+                  disabled={openingId !== null}
                   data-testid={`browser-download-folder-${row.id}`}
                   onClick={() => void showFolder(row)}
                   title={`Show ${folderOf(row.path)}`}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-accent-soft hover:text-accent"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px] text-accent-soft hover:text-accent disabled:opacity-50"
                 >
                   <FolderOpen size={12} /> Show in folder
                 </button>

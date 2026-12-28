@@ -399,6 +399,15 @@ export function TimeTravelFeed({
   const [undoing, setUndoing] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: string; msg: string } | null>(null);
+  const undoingRef = useRef(false);
+  const undoMountedRef = useRef(true);
+
+  useEffect(() => {
+    undoMountedRef.current = true;
+    return () => {
+      undoMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!armed) return;
@@ -407,28 +416,34 @@ export function TimeTravelFeed({
   }, [armed]);
 
   async function undo(id: string) {
+    if (undoingRef.current) return;
     if (armed !== id) {
       setArmed(id);
       setRowError(null);
       return;
     }
+    undoingRef.current = true;
     setArmed(null);
     setUndoing(id);
     setRowError(null);
     try {
-      await post<UndoResult>(`/undo/${id}`);
+      await post<UndoResult>(`/undo/${encodeURIComponent(id)}`);
+      if (!undoMountedRef.current) return;
       // Optimistically mark undone; the live refresh will add the undo entry.
       setEntries((prev) =>
         prev.map((e) => (e.id === id ? { ...e, undoable: false } : e)),
       );
       refreshHead();
     } catch (err) {
-      setRowError({
-        id,
-        msg: err instanceof ApiError ? err.message : String(err),
-      });
+      if (undoMountedRef.current) {
+        setRowError({
+          id,
+          msg: err instanceof ApiError ? err.message : String(err),
+        });
+      }
     } finally {
-      setUndoing(null);
+      undoingRef.current = false;
+      if (undoMountedRef.current) setUndoing(null);
     }
   }
 

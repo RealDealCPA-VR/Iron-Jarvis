@@ -9,9 +9,10 @@
  * Jarvis (404, or an answer with no profiles list) renders nothing.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Library } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { PROJECT_OFF, decodeBrainState, type BrainState } from "@/lib/brainProfiles";
 
 export function ProjectBrainSelect({
@@ -24,13 +25,19 @@ export function ProjectBrainSelect({
   onChange: (next: string) => void;
   disabled?: boolean;
 }) {
+  const epoch = useDaemonEpoch();
   const [state, setState] = useState<BrainState | null>(null);
+  const loadedRef = useRef(false);
 
   useEffect(() => {
+    if (loadedRef.current) return;
     let live = true;
     get<unknown>("/brain")
       .then((raw) => {
-        if (live) setState(decodeBrainState(raw));
+        if (!live) return;
+        const next = decodeBrainState(raw);
+        if (next) loadedRef.current = true;
+        setState(next);
       })
       .catch(() => {
         if (live) setState(null);
@@ -38,7 +45,7 @@ export function ProjectBrainSelect({
     return () => {
       live = false;
     };
-  }, []);
+  }, [epoch]);
 
   if (!state) return null;
   const appName = state.profiles.find((p) => p.id === state.selected)?.name ?? "none";

@@ -22,7 +22,7 @@
  * The line also keeps the answer itself, so it never flips back to asking if
  * the message prop arrives stale.
  */
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Lightbulb, Loader2 } from "lucide-react";
 import { get, post } from "@/lib/api";
 import {
@@ -48,6 +48,7 @@ export interface PreferenceSuggestionProps {
 }
 
 export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggestionProps) {
+  const [stateForId, setStateForId] = useState(suggestion.id);
   const [local, setLocal] = useState<ChatSuggestion | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -56,26 +57,73 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
+  const pendingRef = useRef<"keep" | "decline" | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
 
-  const s = local ?? suggestion;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const prevSuggestionIdRef = useRef(suggestion.id);
+  useEffect(() => {
+    if (prevSuggestionIdRef.current === suggestion.id) return;
+    prevSuggestionIdRef.current = suggestion.id;
+    genRef.current += 1;
+    pendingRef.current = null;
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+    setStateForId(suggestion.id);
+    setLocal(null);
+    setEditing(false);
+    setDraft("");
+    setPending(null);
+    setError(null);
+    setOpen(false);
+  }, [suggestion.id]);
+
+  const sameEntity = stateForId === suggestion.id;
+  const s = sameEntity && local && local.id === suggestion.id ? local : suggestion;
+  const activeEditing = sameEntity ? editing : false;
+  const activeDraft = sameEntity ? draft : "";
+  const activePending = sameEntity ? pending : null;
+  const activeError = sameEntity ? error : null;
+  const activeOpen = sameEntity ? open : false;
   const domId = `pref-suggestion-${s.id}`;
 
   async function settle(kind: "keep" | "decline", text?: string) {
-    if (pending) return;
+    if (pendingRef.current) return;
+    const mine = genRef.current;
+    const target = s;
+    pendingRef.current = kind;
+    setStateForId(target.id);
     setPending(kind);
     setError(null);
     try {
-      const path = `/memory/preferences/${encodeURIComponent(s.id)}/${kind}`;
-      const edited = text !== undefined && text.trim() !== s.text ? text.trim() : undefined;
+      const path = `/memory/preferences/${encodeURIComponent(target.id)}/${kind}`;
+      const edited = text !== undefined && text.trim() !== target.text ? text.trim() : undefined;
       const res = await post<unknown>(path, kind === "keep" && edited ? { text: edited } : {});
+      if (!mountedRef.current || genRef.current !== mine) return;
       const next: ChatSuggestion =
         kind === "keep"
-          ? { ...s, state: "kept", text: keptTextFrom(res, edited ?? s.text) }
-          : { ...s, state: "declined" };
+          ? { ...target, state: "kept", text: keptTextFrom(res, edited ?? target.text) }
+          : { ...target, state: "declined" };
       setLocal(next);
       setEditing(false);
       onSettle?.(next);
     } catch (e) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       // 409 (no longer a suggestion) / 404 (asked again or forgotten): the
       // question was answered ELSEWHERE — the Memory page, another window.
       // Re-read the list and settle to the real outcome, stored on the
@@ -83,7 +131,8 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
       const st = statusOf(e);
       if (st === 409 || st === 404) {
         try {
-          const real = settledElsewhere(s, await get<unknown>("/memory/preferences"));
+          const real = settledElsewhere(target, await get<unknown>("/memory/preferences"));
+          if (!mountedRef.current || genRef.current !== mine) return;
           if (real) {
             setLocal(real);
             setEditing(false);
@@ -91,6 +140,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
             return;
           }
         } catch {
+          if (!mountedRef.current || genRef.current !== mine) return;
           // The re-read failed too: fall through to the original sentence.
         }
       }
@@ -98,7 +148,10 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
       // user pressed — the line stays.
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setPending(null);
+      if (genRef.current === mine) {
+        pendingRef.current = null;
+        if (mountedRef.current) setPending(null);
+      }
     }
   }
 
@@ -127,7 +180,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
       return `“${q.quote}”${meta ? ` — ${meta}` : ""}`;
     })
     .join("\n");
-  const busy = pending !== null;
+  const busy = activePending !== null;
   const action =
     "rounded px-1 py-px text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-accent-soft disabled:opacity-40";
 
@@ -135,12 +188,12 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
     <div id={domId} data-testid="pref-suggestion" data-state="open" className="mt-1 text-[11px] text-zinc-500">
       <div className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1">
         <Lightbulb size={10} className="shrink-0 text-accent-soft/70" aria-hidden="true" />
-        {editing ? (
+        {activeEditing ? (
           <input
             ref={inputRef}
             data-testid="pref-suggestion-input"
             aria-label="Your standing preference, in your words"
-            value={draft}
+            value={activeDraft}
             maxLength={280}
             disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
@@ -152,7 +205,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
               if (e.key === "Enter") {
                 e.preventDefault();
                 e.stopPropagation();
-                if (draft.trim()) void settle("keep", draft);
+                if (activeDraft.trim()) void settle("keep", activeDraft);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -168,8 +221,8 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
             {s.quotes.length > 0 ? (
               <button
                 type="button"
-                aria-expanded={open}
-                aria-controls={open ? panelId : undefined}
+                aria-expanded={activeOpen}
+                aria-controls={activeOpen ? panelId : undefined}
                 title={quotesTitle}
                 onClick={() => setOpen((v) => !v)}
                 data-testid="pref-suggestion-why"
@@ -185,16 +238,16 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
           </span>
         )}
         <span className="inline-flex items-center gap-0.5">
-          {editing ? (
+          {activeEditing ? (
             <>
               <button
                 type="button"
                 data-testid="pref-suggestion-keep"
-                disabled={busy || !draft.trim()}
-                onClick={() => void settle("keep", draft)}
+                disabled={busy || !activeDraft.trim()}
+                onClick={() => void settle("keep", activeDraft)}
                 className={action}
               >
-                {pending === "keep" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+                {activePending === "keep" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
                 Keep
               </button>
               <span aria-hidden="true">·</span>
@@ -219,7 +272,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
                 onClick={() => void settle("keep")}
                 className={action}
               >
-                {pending === "keep" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+                {activePending === "keep" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
                 Keep
               </button>
               <span aria-hidden="true">·</span>
@@ -228,11 +281,16 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
                 data-testid="pref-suggestion-edit"
                 disabled={busy}
                 onClick={() => {
+                  setStateForId(suggestion.id);
                   setDraft(s.text);
                   setEditing(true);
                   setError(null);
                   // Focus only because the user asked to type here.
-                  window.setTimeout(() => inputRef.current?.focus(), 0);
+                  if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+                  focusTimerRef.current = window.setTimeout(() => {
+                    focusTimerRef.current = null;
+                    if (mountedRef.current) inputRef.current?.focus();
+                  }, 0);
                 }}
                 className={action}
               >
@@ -247,19 +305,19 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
                 title="Never suggest this again"
                 className={action}
               >
-                {pending === "decline" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
+                {activePending === "decline" && <Loader2 size={10} className="mr-0.5 inline animate-spin" />}
                 Not this
               </button>
             </>
           )}
         </span>
       </div>
-      {error && (
+      {activeError && (
         <p role="alert" data-testid="pref-suggestion-error" className="mt-1 text-[11px] text-tone-danger">
-          {error}
+          {activeError}
         </p>
       )}
-      {open && s.quotes.length > 0 && (
+      {activeOpen && s.quotes.length > 0 && (
         <div
           id={panelId}
           data-testid="pref-suggestion-quotes"

@@ -17,10 +17,11 @@
  * when the user opens it.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { FolderInput } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { discover, discoveryLine } from "@/lib/importDiscovery";
 import type { ImportSource } from "@/lib/mcpImport";
 
@@ -31,14 +32,14 @@ const SourcesDoor = dynamic(() => import("@/components/tools/AddPack").then((m) 
 /** The offer's button words. */
 export const IMPORT_TOOLS_LABEL = "Import your tools";
 
-/** One read of the import sources; [] when it cannot be read (an older
- *  daemon, a failed read), never a throw. */
-async function readSources(): Promise<ImportSource[]> {
+/** One read of the import sources; marks ok=false when the request failed so
+ *  daemon reconnect can retry cleanly. */
+async function readSourcesResult(): Promise<{ ok: boolean; sources: ImportSource[] }> {
   try {
     const res = await get<{ sources?: ImportSource[] }>("/mcp/import/sources");
-    return Array.isArray(res?.sources) ? res.sources : [];
+    return { ok: true, sources: Array.isArray(res?.sources) ? res.sources : [] };
   } catch {
-    return []; // a failed read offers nothing; the step's link stands
+    return { ok: false, sources: [] }; // a failed read offers nothing; the step's link stands
   }
 }
 
@@ -56,18 +57,36 @@ export function ImportToolsOffer({
   testPrefix?: string;
   centered?: boolean;
 } = {}) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [sources, setSources] = useState<ImportSource[] | null>(null);
   const [open, setOpen] = useState(false);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const loadedOkRef = useRef(false);
+
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
+    const res = await readSourcesResult();
+    if (!mountedRef.current || seq !== seqRef.current) return;
+    if (res.ok) loadedOkRef.current = true;
+    setSources(res.sources);
+  }, []);
 
   useEffect(() => {
-    let live = true;
-    void readSources().then((s) => {
-      if (live) setSources(s);
-    });
+    mountedRef.current = true;
+    void load();
     return () => {
-      live = false;
+      mountedRef.current = false;
+      seqRef.current += 1;
     };
-  }, []);
+  }, [load]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!loadedOkRef.current) void load();
+  }, [epoch, load]);
 
   const found = useMemo(() => discover(sources), [sources]);
   if (!sources || found.fresh === 0) return null;
@@ -91,7 +110,7 @@ export function ImportToolsOffer({
       </div>
       {open && (
         <div id={`${testPrefix}-door`} className={centered ? "text-left" : undefined}>
-          <SourcesDoor sources={sources} onAdded={() => void readSources().then(setSources)} />
+          <SourcesDoor sources={sources} onAdded={() => void load()} />
         </div>
       )}
     </div>

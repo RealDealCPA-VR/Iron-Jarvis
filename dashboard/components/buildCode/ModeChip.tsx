@@ -141,6 +141,7 @@ export const ModeChip = memo(function ModeChip({
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== "Escape") return;
       if (hasOpenModal()) return;
       e.preventDefault();
@@ -227,6 +228,7 @@ export const ModeChip = memo(function ModeChip({
                 if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) rowHint.hide();
               }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();

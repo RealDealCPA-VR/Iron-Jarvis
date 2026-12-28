@@ -103,6 +103,7 @@ export function ChatMoreMenu({
       ref={wrapRef}
       className="relative"
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape" && open) {
           // Ours: the composer's own Escape (Stop) and any drawer must not
           // also act on the key that closed this panel.

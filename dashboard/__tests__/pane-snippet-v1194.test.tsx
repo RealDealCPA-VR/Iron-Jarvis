@@ -327,7 +327,8 @@ describe("the pane's snippet call sites (source-pinned)", () => {
     // Auto-submitting would take the flow away from the user: they must be able
     // to type their sentence around the path.
     expect(pane.slice(send, send + 200)).not.toContain("\\r");
-    expect(pane).toContain("`/terminals/${info.id}/snippet`");
+    expect(pane).toContain("`/terminals/${encId}/snippet`");
+    expect(pane).toContain("const encId = encodeURIComponent(info.id);");
     expect(pane).toContain("content_b64");
   });
 
