@@ -338,7 +338,8 @@ def test_a_quick_ask_opens_one_small_answer_window_and_leaves_the_main_window_al
     assert o["preload"] == "D/preload.js"
     assert o["contextIsolation"] is True and o["nodeIntegration"] is False
     assert o["titleBarStyle"] == "hidden" and o["overlay"] is True
-    assert o["args"] == ["--ij-token=tok", "--ij-popout=/chat", "--ij-quick-answer=1"]
+    # C8-C3: bearer token moves to sender-checked `ij:get-token` IPC (never argv).
+    assert o["args"] == ["--ij-popout=/chat", "--ij-quick-answer=1"]
     assert o["show"] is False
     # Floating on top (not the box's screen-saver level), no taskbar button
     # of its own, nothing to minimise it out of reach.

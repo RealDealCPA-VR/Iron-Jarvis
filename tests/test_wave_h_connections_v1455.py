@@ -251,20 +251,38 @@ def _hookup(config: dict, key: str = "k-" + "v1455-secret"):
     return RestApiIntegration(cfg, lambda name: key), seen
 
 
-def test_the_key_goes_in_the_header_the_service_names():
+def _mock_example_dns(monkeypatch):
+    import socket
+
+    real_gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: (
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+            if str(host).lower() == "api.example.com"
+            else real_gai(host, port, *a, **kw)
+        ),
+    )
+
+
+def test_the_key_goes_in_the_header_the_service_names(monkeypatch):
+    _mock_example_dns(monkeypatch)
     integ, seen = _hookup({"auth_kind": "header", "auth_header": "X-API-Key"})
     assert integ.test_connection()["ok"] is True
     assert seen["headers"] == {"X-API-Key": "k-v1455-secret"}
 
 
-def test_a_basic_sign_in_sends_the_username_and_the_key_as_its_password():
+def test_a_basic_sign_in_sends_the_username_and_the_key_as_its_password(monkeypatch):
+    _mock_example_dns(monkeypatch)
     integ, seen = _hookup({"auth_kind": "basic", "auth_user": "firm"})
     integ.test_connection()
     expected = base64.b64encode(b"firm:k-v1455-secret").decode("ascii")
     assert seen["headers"] == {"Authorization": f"Basic {expected}"}
 
 
-def test_bearer_is_still_the_default_byte_for_byte():
+def test_bearer_is_still_the_default_byte_for_byte(monkeypatch):
+    _mock_example_dns(monkeypatch)
     integ, seen = _hookup({})
     integ.test_connection()
     assert seen["headers"] == {"Authorization": "Bearer k-v1455-secret"}

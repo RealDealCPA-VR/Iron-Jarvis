@@ -1835,6 +1835,7 @@ class ExcelSheetSpecTool(Tool):
         return ToolResult(ok=True, output=out, data=spec)
 
 
+@marks_its_failures
 class ExcelApplySpecTool(Tool):
     name = "excel_apply_spec"
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).

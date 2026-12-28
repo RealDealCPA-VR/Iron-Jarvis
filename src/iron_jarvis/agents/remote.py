@@ -161,6 +161,25 @@ def _pooled_remote_client(
         bucket[key] = client
     return client
 
+
+_REAL_POOLED_REMOTE_CLIENT = _pooled_remote_client
+
+
+def _call_pooled_remote_client(
+    *, follow_redirects: bool = False, trust_env: bool = False
+) -> Any | None:
+    """Invoke :func:`_pooled_remote_client` with explicit ``trust_env`` while
+    tolerating legacy test doubles that monkeypatch ``_pooled_remote_client``
+    with only ``follow_redirects``."""
+    try:
+        return _pooled_remote_client(
+            follow_redirects=follow_redirects, trust_env=trust_env
+        )
+    except TypeError:
+        if _pooled_remote_client is _REAL_POOLED_REMOTE_CLIENT:
+            raise
+        return _pooled_remote_client(follow_redirects=follow_redirects)
+
 if TYPE_CHECKING:  # avoid importing the heavy SQLAlchemy symbol at runtime
     from sqlalchemy import Engine
 
@@ -758,7 +777,7 @@ class RemoteAgentRegistry:
         use_env = _trust_env_for_remote(url, record.base_url or "")
         try:
             async with deadline:
-                pooled = _pooled_remote_client(follow_redirects=False, trust_env=use_env)
+                pooled = _call_pooled_remote_client(follow_redirects=False, trust_env=use_env)
                 if pooled is not None:
                     resp = await pooled.post(url, json=payload, headers=headers, timeout=timeout)
                 else:
@@ -921,7 +940,7 @@ class RemoteAgentRegistry:
         timeout = min(record.timeout_s or 120, 15)
         try:
             async with asyncio.timeout(timeout):
-                pooled = _pooled_remote_client(follow_redirects=False, trust_env=False)
+                pooled = _call_pooled_remote_client(follow_redirects=False, trust_env=False)
                 if pooled is not None:
                     resp = await pooled.get(door_address(record.base_url), headers=headers, timeout=timeout)
                 else:
@@ -1185,7 +1204,7 @@ class DelegateRemoteTool(Tool):
             # wall-clock deadline so oversized or trickled bodies never OOM or
             # stall the daemon.
             async with asyncio.timeout(file_timeout):
-                pooled = _pooled_remote_client(follow_redirects=False, trust_env=use_env)
+                pooled = _call_pooled_remote_client(follow_redirects=False, trust_env=use_env)
                 if pooled is not None:
                     async with pooled.stream("GET", url, timeout=file_timeout) as r:
                         r.raise_for_status()

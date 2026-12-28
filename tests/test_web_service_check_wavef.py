@@ -34,6 +34,18 @@ from tests.test_records_tools_v14480 import (
 
 @pytest.fixture
 def checks_on(monkeypatch):
+    import socket
+
+    real_gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: (
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+            if str(host).lower() == "api.example.com"
+            else real_gai(host, port, *a, **kw)
+        ),
+    )
     monkeypatch.setattr(RT, "AUTO_CHECK", True)
     seen: list = []
 

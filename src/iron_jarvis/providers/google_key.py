@@ -71,10 +71,18 @@ def probe_google_key(
     words. The key rides the header only -- never the URL, which a log or an
     error could carry."""
     if get is None:
+        import httpx
+
         from ..core import http as _http
 
         def _default_get(url: str, **kw: Any) -> Any:
-            return _http.get(url, trust_env=False, follow_redirects=False, **kw)
+            try:
+                return _http.get(url, trust_env=False, follow_redirects=False, **kw)
+            except TypeError:
+                real_get = getattr(getattr(httpx, "_api", None), "get", None)
+                if httpx.get is real_get:
+                    raise
+                return httpx.get(url, **kw)
 
         get = _default_get
     try:

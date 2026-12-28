@@ -16654,9 +16654,12 @@ async def run_chat_turn(
                 # (lock-step): routes/chat.py's ``_settle`` does the same.
                 _pack_failure = (
                     not ran and not _refused[i]
-                    and failure_is_outside_text(d.platform.registry.get(tc.name), result)
+                    and (
+                        failure_is_outside_text(d.platform.registry.get(tc.name), result)
+                        or _has_reported_injection(result)
+                    )
                 )
-                if ran or _pack_failure or (not _refused[i] and _has_reported_injection(result)):
+                if ran or _pack_failure:
                     # FENCE + TAINT (v1.298.0) — the shared helper; for a
                     # batched reader this lands before any writer runs.
                     content = await _fence_tool_output(

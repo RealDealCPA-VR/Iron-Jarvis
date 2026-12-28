@@ -326,19 +326,16 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
     ("agents/remote.py", "remote_agent"): (
         1, "the delegate_remote tool's own call: a tool that changes things, so the registry holds it"),
     ("agents/remote.py", "http_client"): (
-        6, "the remote agent's request, its reply's files and its answer, plus its pooled "
-           "AsyncClient helper (core.http.ssl_context import/call and AsyncClient monkeypatch "
-           "seam check): reached only through the remote_agent doors listed here, each held or "
-           "out of a rehearsal's reach"),
+        3, "the pooled AsyncClient helper (core.http.ssl_context import/call and AsyncClient "
+           "monkeypatch seam check) backing the remote agent's request, reply files, and answer "
+           "through _make_async_client: reached only through the remote_agent doors listed here, "
+           "each held or out of a rehearsal's reach"),
     ("agents/remote.py", "direct_send"): (
         2, "the remote agent's request itself (pooled.post and its monkeypatched client.post "
            "fallback, counted under http_client): reached only through the remote_agent doors "
            "listed here"),
     ("agents/roster.py", "remote_agent"): (
         1, "reads the list of remote agents for the roster; sends nothing"),
-    ("agents/task_door.py", "http_client"): (
-        1, "the answer to a task another computer sent: only a run of origin remote_task with its "
-           "reply address; no rehearsal's door makes one, Run again and a follow-up drop the address"),
     ("agents/task_door.py", "direct_send"): (
         7, "that answer's own post (pooled.post and its monkeypatched client.post fallback on "
            "the client counted under http_client), and the five calls and hand-offs in this "
@@ -495,13 +492,15 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "that a person's own acked message was not answered before the socket stopped "
            "(_say_not_handled): it quotes only that person's words, never a run's"),
     ("comm/slack_socket.py", "http_client"): (
-        3, "opens Slack's socket for the person's incoming messages (the two socket-URL "
-           "requests and websockets.connect); sends no run's words"),
+        5, "opens Slack's socket for the person's incoming messages (the two socket-URL "
+           "requests with httpx.post fallback guards and websockets.connect); sends no run's words"),
     ("comm/slack_socket.py", "direct_send"): (
-        2, "the socket's receipt for each incoming envelope (ws.send of its envelope_id), which "
-           "Slack asks for within 3 seconds; it carries no run's words; and (v1.773.0) the "
-           "send-again note's own send (_say_not_handled's _send_all), started only when the "
-           "socket stops with a person's acked message unanswered, never by a run"),
+        4, "the two pooled Slack Web/Socket API posts (_default_slack_api and _default_open_ws, "
+           "unreachable from rehearsals), the socket's receipt for each incoming envelope "
+           "(ws.send of its envelope_id), which Slack asks for within 3 seconds and carries no "
+           "run's words; and (v1.773.0) the send-again note's own send (_say_not_handled's "
+           "_send_all), started only when the socket stops with a person's acked message "
+           "unanswered, never by a run"),
     ("comm/tools.py", "notify"): (
         1, "the notify tool's own send: a tool that changes things, so registry.invoke holds it "
            "in a rehearsal (test_leap06a_gate)"),
@@ -574,9 +573,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "leap 05-b's on_run_ended); a rehearsal goes through ReflexRouter.rehearse to "
            "_run_session and never calls it"),
     ("triggers/calendar.py", "http_client"): (
-        2, "the calendar feed's own pooled core.http.client helper (import + call) for its "
-           "poll, which reads the person's calendar to fire its rules; a rehearsal starts from "
-           "a made-up sample event (tools/rehearsal_runs) and never polls"),
+        4, "pure offline socket.inet_aton IPv4 normalization in validate_calendar_url (import + "
+           "call, zero network I/O) plus the calendar feed's own pooled core.http.client helper "
+           "(import + call) for its poll, which reads the person's calendar to fire its rules; "
+           "a rehearsal starts from a made-up sample event (tools/rehearsal_runs) and never polls"),
     ("scheduling/knobs.py", "sandbox"): (
         9, "the pre-run script (run_pre_run_script: the sandbox's four imports, the policy, the "
            "isolation check, the manager, the native check and the run): _dispatch_scheduled "

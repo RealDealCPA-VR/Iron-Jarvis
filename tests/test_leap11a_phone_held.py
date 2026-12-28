@@ -177,7 +177,19 @@ def test_every_record_kind_is_classed_for_an_undo_from_the_phone():
 # --------------------------------------------------------------------------- #
 
 
-async def test_an_undo_on_the_phone_does_not_put_back_a_webhook_the_pc_removed(setup):
+async def test_an_undo_on_the_phone_does_not_put_back_a_webhook_the_pc_removed(setup, monkeypatch):
+    import socket
+
+    real_gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: (
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 80))]
+            if str(host).lower() == "example.invalid"
+            else real_gai(host, port, *a, **kw)
+        ),
+    )
     app, door = setup
     async with pc_client(app) as pc:
         made = await pc.post("/webhooks", json={"slug": "out", "direction": "outbound",

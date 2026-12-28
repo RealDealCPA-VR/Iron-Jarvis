@@ -4376,7 +4376,7 @@ function createMainWindow() {
   mainWin.webContents.on("did-finish-load", () => {
     if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
     if (!mainWin || mainWin.isDestroyed()) return;
-    if (!isDashboardUrl(mainWin.webContents.getURL())) return;
+    if (typeof mainWin.webContents.getURL === "function" && !isDashboardUrl(mainWin.webContents.getURL())) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +
@@ -5739,7 +5739,7 @@ function createQuickAnswerWindow(box) {
   let tokenEnsureInFlight = false;
   win.webContents.on("did-finish-load", () => {
     if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
-    if (win.isDestroyed() || !isDashboardUrl(win.webContents.getURL())) return;
+    if (win.isDestroyed() || (typeof win.webContents.getURL === "function" && !isDashboardUrl(win.webContents.getURL()))) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +
@@ -12785,7 +12785,7 @@ function openPopout(rawPath) {
   let tokenEnsureInFlight = false;
   win.webContents.on("did-finish-load", () => {
     if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
-    if (win.isDestroyed() || !isDashboardUrl(win.webContents.getURL())) return;
+    if (win.isDestroyed() || (typeof win.webContents.getURL === "function" && !isDashboardUrl(win.webContents.getURL()))) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +

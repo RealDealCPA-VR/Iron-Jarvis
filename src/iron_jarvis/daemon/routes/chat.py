@@ -9355,11 +9355,12 @@ async def chat_stream(
                     _pack_failure = (
                         not ran
                         and not _plans[i]["refused"]
-                        and failure_is_outside_text(_plans[i]["t"], result)
+                        and (
+                            failure_is_outside_text(_plans[i]["t"], result)
+                            or _has_reported_injection(result)
+                        )
                     )
-                    if ran or _pack_failure or (
-                        not _plans[i]["refused"] and _has_reported_injection(result)
-                    ):
+                    if ran or _pack_failure:
                         # FENCE + TAINT (v1.298.0) — the shared helper
                         # (lock-step with chat_turn); for a batched reader
                         # this lands before any writer of the round runs.

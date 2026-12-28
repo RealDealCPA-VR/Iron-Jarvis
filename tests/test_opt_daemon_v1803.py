@@ -916,6 +916,18 @@ async def test_dc_p1_1_calendar_etag_304_still_fires_and_checked_poll_sanitizes_
 
         mock_client = httpx.Client(transport=httpx.MockTransport(_handler))
         monkeypatch.setattr(cal_mod, "_calendar_http_client", lambda: mock_client)
+        import socket
+
+        real_gai = socket.getaddrinfo
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: (
+                [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+                if str(host).lower() == "calendar.example.test"
+                else real_gai(host, port, *a, **kw)
+            ),
+        )
 
         async def _on_calendar(*, title="", start="", description=""):
             fired.append(("calendar", {"title": title, "start": start, "description": description}))

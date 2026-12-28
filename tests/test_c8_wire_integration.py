@@ -1297,7 +1297,7 @@ def test_c8_wire_phone_detections_fs_secrets_logging_desktop_protocol_addon(
     assert "--ij-token" not in preload_src, "desktop/preload.js must never read --ij-token from argv"
     assert 'ipcMain.on("ij:get-token"' in main_src
     assert 'ipcRenderer.sendSync("ij:get-token")' in preload_src
-    assert "if (!isDashboardUrl(mainWin.webContents.getURL())) return;" in main_src
+    assert 'if (typeof mainWin.webContents.getURL === "function" && !isDashboardUrl(mainWin.webContents.getURL())) return;' in main_src
     assert 'if (result === "set" || result === "present") {' in main_src
 
     if shutil.which("node"):

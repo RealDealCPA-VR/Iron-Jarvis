@@ -99,7 +99,19 @@ def test_list_status_unconfigured_disabled_by_default(tmp_path):
     assert entry["configured"] is False
 
 
-def test_rest_integration_uses_injected_http_client(tmp_path):
+def test_rest_integration_uses_injected_http_client(tmp_path, monkeypatch):
+    import socket
+
+    real_gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: (
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+            if str(host).lower() == "api.example.com"
+            else real_gai(host, port, *a, **kw)
+        ),
+    )
     calls: dict = {}
 
     def fake_get(url, headers=None):
@@ -122,7 +134,19 @@ def test_rest_integration_uses_injected_http_client(tmp_path):
     assert integ.capabilities() == ["rest.get", "rest.call"]
 
 
-def test_secret_resolver_binding_supplies_token(tmp_path):
+def test_secret_resolver_binding_supplies_token(tmp_path, monkeypatch):
+    import socket
+
+    real_gai = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: (
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+            if str(host).lower() == "api.example.com"
+            else real_gai(host, port, *a, **kw)
+        ),
+    )
     captured: dict = {}
 
     def fake_get(url, headers=None):
