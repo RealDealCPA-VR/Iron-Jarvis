@@ -790,7 +790,7 @@ def register(app: FastAPI, d) -> None:
 
         from ...media.pixio_http import local_upload_problem
         from ...tools.base import _network_spelling
-        from ...tools.pixio import PixioUploadTool, pixio_publish
+        from ...tools.pixio import PixioUploadTool, client_wall_upload_problem, pixio_publish
 
         key = await asyncio.to_thread(_pixio_key)
         if not key:
@@ -825,6 +825,9 @@ def register(app: FastAPI, d) -> None:
                             status_code=415,
                             detail="only image/video/audio may be published to the public CDN",
                         )
+                    wall_err = client_wall_upload_problem(p, resolved, engine=d.platform.engine)
+                    if wall_err:
+                        raise HTTPException(status_code=403, detail=wall_err)
                     if resolved.stat().st_size > max_upload:
                         raise HTTPException(
                             status_code=413, detail="file too large to publish (200MB max)"
@@ -847,9 +850,11 @@ def register(app: FastAPI, d) -> None:
                         )
                     if not p.is_absolute():
                         raise HTTPException(status_code=404, detail="no such file")
-                    # Route through shared local_upload_problem() so symlinks
-                    # are resolved BEFORE checking media_kind (C10-B3).
-                    problem = local_upload_problem(raw, state=True, max_bytes=max_upload)
+                    # Route through shared local_upload_problem() with engine so
+                    # symlinks, media_kind, and Client Wall are enforced (C10-B3, C13-B6).
+                    problem = local_upload_problem(
+                        raw, state=True, max_bytes=max_upload, engine=d.platform.engine
+                    )
                     if problem:
                         if "file too large" in problem:
                             raise HTTPException(
@@ -898,11 +903,85 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/creative/studio/start")
     def studio_start(body: StudioStartBody) -> dict[str, Any]:
-        from ...terminals.ai_clis import detect_ai_clis
+        import shlex as _shlex
 
-        cwd = Path((body.cwd or "").strip())
-        if not cwd.is_absolute() or not cwd.is_dir():
+        from ...core.fs_policy import is_protected_path
+        from ...sandbox.native import build_env
+        from ...terminals.ai_clis import detect_ai_clis
+        from ...tools.base import _network_spelling
+        from ...workmap.clients import store as client_store
+        from ...workmap.clients import wall
+
+        raw_cwd = (body.cwd or "").strip()
+        if not raw_cwd:
             raise HTTPException(status_code=400, detail="cwd must be an existing folder")
+        # C13-B6: reject UNC/device spellings purely by text BEFORE any disk probe.
+        if _network_spelling(raw_cwd):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked: network or device path is not allowed",
+            )
+        cwd = Path(raw_cwd)
+        if not cwd.is_absolute():
+            raise HTTPException(status_code=400, detail="cwd must be an existing folder")
+        home_resolved = Path(d.platform.config.home).resolve()
+
+        def _is_home_or_protected(candidate: Path) -> bool:
+            if is_protected_path(candidate):
+                return True
+            try:
+                cand_res = candidate.resolve(strict=False)
+            except OSError:
+                return True
+            return cand_res == home_resolved or cand_res.is_relative_to(home_resolved)
+
+        if _is_home_or_protected(cwd):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked: that folder is protected and cannot be opened in Studio",
+            )
+        ok_cwd, reason_cwd = fs_read_ok(str(cwd))
+        if not ok_cwd:
+            raise HTTPException(status_code=403, detail=f"blocked: {reason_cwd}")
+        try:
+            resolved_cwd = cwd.resolve(strict=True)
+        except OSError:
+            raise HTTPException(status_code=400, detail="cwd must be an existing folder") from None
+        if not resolved_cwd.is_dir():
+            raise HTTPException(status_code=400, detail="cwd must be an existing folder")
+        if _network_spelling(str(resolved_cwd)):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked: network or device path is not allowed",
+            )
+        if _is_home_or_protected(resolved_cwd):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked: that folder is protected and cannot be opened in Studio",
+            )
+        ok_res, reason_res = fs_read_ok(str(resolved_cwd))
+        if not ok_res:
+            raise HTTPException(status_code=403, detail=f"blocked: {reason_res}")
+        if not wall.on_owner_screen():
+            turn = wall.current()
+            if not getattr(turn, "ok", False):
+                raise HTTPException(
+                    status_code=403,
+                    detail="blocked: Client Wall could not be verified for that folder",
+                )
+            try:
+                cmap = client_store.load_wall_map(d.platform.engine)
+            except Exception:  # noqa: BLE001 — fail closed
+                raise HTTPException(
+                    status_code=403,
+                    detail="blocked: Client Wall could not be read for that folder",
+                ) from None
+            for cand in (cwd, resolved_cwd):
+                if not wall.may_tell(turn, cmap, folder=str(cand), title=cand.name):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="blocked: that folder belongs to a client and cannot be opened in Studio",
+                    )
         cli = next((c for c in detect_ai_clis() if c["id"] == body.cli), None)
         if cli is None:
             raise HTTPException(status_code=404, detail=f"unknown CLI '{body.cli}'")
@@ -921,23 +1000,22 @@ def register(app: FastAPI, d) -> None:
         if cli.get("path") and _shutil.which(exe) is None:
             rest = command[len(exe):]
             resolved = str(cli["path"])
-            command = (
-                f"& '{resolved}'{rest}" if os.name == "nt" else f"'{resolved}'{rest}"
-            )
+            if os.name == "nt":
+                safe_resolved = resolved.replace("'", "''")
+                command = f"& '{safe_resolved}'{rest}"
+            else:
+                command = f"{_shlex.quote(resolved)}{rest}"
         flag = _AUTOPILOT_FLAGS.get(body.cli, "") if body.autopilot else ""
         if flag:
             command = f"{command} {flag}"
-        # The connection nobody wires: the CLI's media skills need the Pixio
-        # key as an ENV VAR, but the key lives in the daemon's vault. Inject it
-        # into this terminal so generations work even when the user never set a
-        # system-wide PIXIO_API_KEY — the Connections page becomes the single
-        # source of truth for the whole studio.
-        env = None
+        # Scrub daemon secrets before injecting only the vaulted PIXIO_API_KEY
+        # so the spawned Studio terminal never inherits unscrubbed daemon env (C13-B6).
+        env = build_env()
         key = _pixio_key()
         if key:
-            env = {**os.environ, "PIXIO_API_KEY": key}
+            env["PIXIO_API_KEY"] = key
         try:
-            session = d.platform.terminals.create(cwd=str(cwd), env=env)
+            session = d.platform.terminals.create(cwd=str(resolved_cwd), env=env)
         except RuntimeError as exc:  # session cap reached
             raise HTTPException(status_code=429, detail=plain_failure("Too many terminals are open. Close one and try again.", exc))
         # CRITICAL: the studio drives this terminal purely over HTTP — no Build

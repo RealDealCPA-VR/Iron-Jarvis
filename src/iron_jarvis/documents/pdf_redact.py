@@ -775,6 +775,21 @@ _SIG_TEXT_KEYS = ("/Name", "/Reason", "/Location", "/ContactInfo", "/M")
 _STRUCT_TEXT_KEYS = ("/Alt", "/ActualText", "/E", "/T")
 #: /Filespec metadata keys for PDF attachments (/Names/EmbeddedFiles & /FileAttachment).
 _FILESPEC_TEXT_KEYS = ("/F", "/UF", "/Desc", "/DOS", "/Mac", "/Unix")
+#: Non-JS PDF action dictionary string keys (/URI, /Launch, /SubmitForm, /GoToR, /GoToE; C13-B3).
+_ACTION_TEXT_KEYS = ("/URI", "/UF", "/P", "/D")
+#: Windows-specific /Launch /Win dictionary string keys (ISO 32000-1 §12.6.4.5).
+_LAUNCH_WIN_KEYS = ("/F", "/D", "/P", "/O")
+#: Action /S subtypes whose string/filespec fields may hold client identifiers.
+_NON_JS_ACTION_SUBTYPES = frozenset({
+    "/URI",
+    "/Launch",
+    "/SubmitForm",
+    "/GoToR",
+    "/GoToE",
+    "/GoTo",
+    "/Named",
+    "/Hide",
+})
 
 #: How deep a field tree or an appearance's nested forms are followed.
 _MAX_DEPTH = 12
@@ -1012,6 +1027,7 @@ def _pdf_bytes_texts(
 
         with Pdf.open(io.BytesIO(raw)) as sub_pdf:
             out.extend(_form_and_note_text(sub_pdf))
+            out.extend(_catalog_structure_texts(sub_pdf))
             out.extend(_every_string_in(sub_pdf, _embed_depth=_depth + 1))
     except Exception:  # noqa: BLE001
         if not for_scan:
@@ -1133,6 +1149,371 @@ def _embedded_file_hits(pdf: Any, targets: list[str]) -> list[str]:
                 seen_targets.add(t)
                 matched.append(t)
     return matched
+
+
+def _iter_pdf_actions(pdf: Any):
+    """Yield every unique action dictionary reachable from ``/Root /OpenAction``,
+    ``/Root /AA``, page/annot/field ``/A`` & ``/AA``, outline ``/A``, or direct
+    action dictionaries in ``pdf.objects``, following ``/Next`` chains
+    (cycle-guarded and bounded, C13-B3)."""
+    from pikepdf import Array, Dictionary
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+    stack: list[tuple[Any, int]] = []
+    visited = 0
+
+    def _push(obj: Any, depth: int = 0) -> None:
+        if isinstance(obj, Dictionary) and depth <= _MAX_OUTLINE_DEPTH:
+            stack.append((obj, depth))
+
+    def _push_aa(holder: Any) -> None:
+        if not isinstance(holder, Dictionary):
+            return
+        try:
+            aa = holder.get("/AA")
+        except Exception:  # noqa: BLE001
+            aa = None
+        if isinstance(aa, Dictionary):
+            for k in list(aa.keys()):
+                try:
+                    _push(aa.get(k), 0)
+                except Exception:  # noqa: BLE001
+                    continue
+
+    try:
+        _push(pdf.Root.get("/OpenAction"), 0)
+        _push_aa(pdf.Root)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for page in pdf.pages:
+            _push_aa(page.obj)
+        for annot in _iter_annots(pdf):
+            _push(annot.get("/A"), 0)
+            _push_aa(annot)
+        for field in _iter_fields(pdf):
+            _push(field.get("/A"), 0)
+            _push_aa(field)
+        for item in _iter_outline_items(pdf):
+            _push(item.get("/A"), 0)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for obj in pdf.objects:
+            if not isinstance(obj, Dictionary):
+                continue
+            if "/AA" in obj:
+                _push_aa(obj)
+            sub = str(obj.get("/S", ""))
+            if sub in _NON_JS_ACTION_SUBTYPES or "/URI" in obj:
+                _push(obj, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    while stack and visited < _MAX_OUTLINE_NODES:
+        node, depth = stack.pop()
+        if not isinstance(node, Dictionary) or depth > _MAX_OUTLINE_DEPTH:
+            continue
+        og = getattr(node, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                continue
+            seen_og.add(og)
+        else:
+            nid = id(node)
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+        visited += 1
+        yield node
+        try:
+            nxt = node.get("/Next")
+        except Exception:  # noqa: BLE001
+            nxt = None
+        if isinstance(nxt, Dictionary):
+            _push(nxt, depth + 1)
+        elif isinstance(nxt, Array):
+            for item in nxt:
+                _push(item, depth + 1)
+
+
+def _iter_ocg_dicts(pdf: Any):
+    """Yield every unique Optional Content Group dictionary from
+    ``/Root /OCProperties /OCGs`` or ``/Type /OCG`` objects (C13-B3)."""
+    from pikepdf import Array, Dictionary
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+
+    def _fresh(obj: Any) -> bool:
+        if not isinstance(obj, Dictionary):
+            return False
+        og = getattr(obj, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                return False
+            seen_og.add(og)
+            return True
+        nid = id(obj)
+        if nid in seen_ids:
+            return False
+        seen_ids.add(nid)
+        return True
+
+    try:
+        ocp = pdf.Root.get("/OCProperties")
+        if isinstance(ocp, Dictionary):
+            ocgs = ocp.get("/OCGs")
+            if isinstance(ocgs, Array):
+                for item in ocgs:
+                    if _fresh(item):
+                        yield item
+            elif _fresh(ocgs):
+                yield ocgs
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for obj in pdf.objects:
+            if isinstance(obj, Dictionary) and str(obj.get("/Type", "")) == "/OCG":
+                if _fresh(obj):
+                    yield obj
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _iter_oc_config_dicts(pdf: Any):
+    """Yield ``/OCProperties /D`` and ``/OCProperties /Configs`` dictionaries (C13-B3)."""
+    from pikepdf import Array, Dictionary
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+
+    def _fresh(obj: Any) -> bool:
+        if not isinstance(obj, Dictionary):
+            return False
+        og = getattr(obj, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                return False
+            seen_og.add(og)
+            return True
+        nid = id(obj)
+        if nid in seen_ids:
+            return False
+        seen_ids.add(nid)
+        return True
+
+    try:
+        ocp = pdf.Root.get("/OCProperties")
+        if not isinstance(ocp, Dictionary):
+            return
+        d_cfg = ocp.get("/D")
+        if _fresh(d_cfg):
+            yield d_cfg
+        cfgs = ocp.get("/Configs")
+        if isinstance(cfgs, Array):
+            for cfg in cfgs:
+                if _fresh(cfg):
+                    yield cfg
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _iter_page_label_dicts(pdf: Any):
+    """Yield every page-label dictionary under ``/Root /PageLabels`` (number tree
+    walking ``/Nums`` and ``/Kids``, cycle-guarded and bounded, C13-B3)."""
+    from pikepdf import Array, Dictionary
+
+    try:
+        pl = pdf.Root.get("/PageLabels")
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(pl, Dictionary):
+        return
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+    stack: list[tuple[Any, int]] = [(pl, 0)]
+    visited = 0
+    while stack and visited < _MAX_OUTLINE_NODES:
+        node, depth = stack.pop()
+        if not isinstance(node, Dictionary) or depth > _MAX_OUTLINE_DEPTH:
+            continue
+        og = getattr(node, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                continue
+            seen_og.add(og)
+        else:
+            nid = id(node)
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+        visited += 1
+        try:
+            nums = node.get("/Nums")
+            if isinstance(nums, Array):
+                for idx in range(1, len(nums), 2):
+                    entry = nums[idx]
+                    if isinstance(entry, Dictionary):
+                        yield entry
+        except Exception:  # noqa: BLE001
+            pass
+        if depth + 1 <= _MAX_OUTLINE_DEPTH:
+            try:
+                kids = node.get("/Kids")
+                if isinstance(kids, Array):
+                    for kid in reversed(list(kids)):
+                        if isinstance(kid, Dictionary):
+                            stack.append((kid, depth + 1))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _iter_thread_info_dicts(pdf: Any):
+    """Yield every article thread ``/I`` information dictionary under
+    ``/Root /Threads`` or ``/Type /Thread`` objects (C13-B3)."""
+    from pikepdf import Array, Dictionary
+
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+
+    def _fresh(obj: Any) -> bool:
+        if not isinstance(obj, Dictionary):
+            return False
+        og = getattr(obj, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                return False
+            seen_og.add(og)
+            return True
+        nid = id(obj)
+        if nid in seen_ids:
+            return False
+        seen_ids.add(nid)
+        return True
+
+    def _yield_info(thread: Any):
+        if not isinstance(thread, Dictionary):
+            return
+        try:
+            info = thread.get("/I")
+        except Exception:  # noqa: BLE001
+            return
+        if _fresh(info):
+            yield info
+
+    try:
+        threads = pdf.Root.get("/Threads")
+        if isinstance(threads, Array):
+            for th in threads:
+                yield from _yield_info(th)
+        elif isinstance(threads, Dictionary):
+            yield from _yield_info(threads)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for obj in pdf.objects:
+            if isinstance(obj, Dictionary) and str(obj.get("/Type", "")) == "/Thread":
+                yield from _yield_info(obj)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _catalog_structure_texts(pdf: Any) -> list[str]:
+    """Extract strings from non-JS PDF actions (``/OpenAction``, ``/AA``, ``/A``),
+    Optional Content Group layer names (``/OCProperties /OCGs /Name`` & configs),
+    page-label prefixes (``/PageLabels /Nums /P``), and article thread info dicts
+    (``/Threads /I``) (C13-B3)."""
+    from pikepdf import Array, Dictionary, String
+
+    out: list[str] = []
+
+    def _collect_order_strings(arr: Any, depth: int = 0) -> None:
+        if depth > _MAX_DEPTH or not isinstance(arr, Array):
+            return
+        for item in arr:
+            if isinstance(item, String):
+                val = str(item)
+                if val:
+                    out.append(val)
+            elif isinstance(item, Array):
+                _collect_order_strings(item, depth + 1)
+
+    for act in _iter_pdf_actions(pdf):
+        for akey in _ACTION_TEXT_KEYS:
+            try:
+                val = act.get(akey)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(val, String):
+                out.append(str(val))
+        try:
+            fval = act.get("/F")
+        except Exception:  # noqa: BLE001
+            fval = None
+        if isinstance(fval, String):
+            out.append(str(fval))
+        elif isinstance(fval, Dictionary):
+            for fkey in _FILESPEC_TEXT_KEYS:
+                try:
+                    fv = fval.get(fkey)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(fv, String):
+                    out.append(str(fv))
+        try:
+            win = act.get("/Win")
+        except Exception:  # noqa: BLE001
+            win = None
+        if isinstance(win, Dictionary):
+            for wkey in _LAUNCH_WIN_KEYS:
+                try:
+                    wv = win.get(wkey)
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(wv, String):
+                    out.append(str(wv))
+
+    for ocg in _iter_ocg_dicts(pdf):
+        try:
+            name = ocg.get("/Name")
+            if isinstance(name, String):
+                out.append(str(name))
+        except Exception:  # noqa: BLE001
+            continue
+
+    for cfg in _iter_oc_config_dicts(pdf):
+        for ckey in ("/Name", "/Creator"):
+            try:
+                cv = cfg.get(ckey)
+                if isinstance(cv, String):
+                    out.append(str(cv))
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            _collect_order_strings(cfg.get("/Order"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    for pl_dict in _iter_page_label_dicts(pdf):
+        try:
+            prefix = pl_dict.get("/P")
+            if isinstance(prefix, String):
+                out.append(str(prefix))
+        except Exception:  # noqa: BLE001
+            continue
+
+    for tinfo in _iter_thread_info_dicts(pdf):
+        try:
+            for key in list(tinfo.keys()):
+                val = tinfo.get(key)
+                if isinstance(val, String):
+                    out.append(str(val))
+        except Exception:  # noqa: BLE001
+            continue
+
+    return out
 
 
 def _iter_outline_items(pdf: Any):
@@ -2014,6 +2395,62 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
     except Exception:  # noqa: BLE001 — the verification decides
         pass
 
+    # C13-B3: scrub non-JS catalog/page/annot/field/outline actions (/OpenAction,
+    # /AA, /A -> /URI, /F, /UF, /P, /D, /Win), /OCProperties /OCGs /Name & configs,
+    # /PageLabels /Nums /P, and /Threads /I info dicts in place.
+    try:
+        from pikepdf import Array as _Array
+
+        def _scrub_str_key(node: Any, key: str) -> None:
+            val = node.get(key)
+            if isinstance(val, String):
+                masked, n = replace(str(val))
+                if n:
+                    node[key] = String(masked)
+
+        def _scrub_order_arr(arr: Any, depth: int = 0) -> None:
+            if depth > _MAX_DEPTH or not isinstance(arr, _Array):
+                return
+            for i in range(len(arr)):
+                item = arr[i]
+                if isinstance(item, String):
+                    masked, n = replace(str(item))
+                    if n:
+                        arr[i] = String(masked)
+                elif isinstance(item, _Array):
+                    _scrub_order_arr(item, depth + 1)
+
+        for act in _iter_pdf_actions(pdf):
+            for akey in _ACTION_TEXT_KEYS:
+                _scrub_str_key(act, akey)
+            fval = act.get("/F")
+            if isinstance(fval, String):
+                _scrub_str_key(act, "/F")
+            elif isinstance(fval, Dictionary):
+                for fkey in _FILESPEC_TEXT_KEYS:
+                    _scrub_str_key(fval, fkey)
+            win = act.get("/Win")
+            if isinstance(win, Dictionary):
+                for wkey in _LAUNCH_WIN_KEYS:
+                    _scrub_str_key(win, wkey)
+
+        for ocg in _iter_ocg_dicts(pdf):
+            _scrub_str_key(ocg, "/Name")
+
+        for cfg in _iter_oc_config_dicts(pdf):
+            _scrub_str_key(cfg, "/Name")
+            _scrub_str_key(cfg, "/Creator")
+            _scrub_order_arr(cfg.get("/Order"))
+
+        for pl_dict in _iter_page_label_dicts(pdf):
+            _scrub_str_key(pl_dict, "/P")
+
+        for tinfo in _iter_thread_info_dicts(pdf):
+            for key in list(tinfo.keys()):
+                _scrub_str_key(tinfo, key)
+    except Exception:  # noqa: BLE001 — the verification decides
+        pass
+
     # C8-B4: scrub XML-entity-unescaped XMP /Metadata streams on Root, pages,
     # XObjects, and any other object carrying a /Metadata stream reference.
     def _scrub_meta_holder(holder: Any) -> None:
@@ -2154,6 +2591,12 @@ def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
             out.extend(
                 _embedded_stream_texts(stream, for_scan=False, _depth=_embed_depth)
             )
+    except Exception:  # noqa: BLE001
+        pass
+    # C13-B3: explicit catalog structures (/OpenAction, /AA, /OCGs, /PageLabels,
+    # /Threads /I) so deeply nested direct dicts/arrays never evade _verify().
+    try:
+        out.extend(_catalog_structure_texts(pdf))
     except Exception:  # noqa: BLE001
         pass
     return out

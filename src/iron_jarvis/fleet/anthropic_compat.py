@@ -764,12 +764,25 @@ class AnthropicFleetAdapter(LLMAdapter):
             # Per block, so the final joins blocks the way complete() does.
             thinking_by_block: dict[int, list[str]] = {}
             blocks: dict[int, dict[str, Any]] = {}
+            active_block_idx: int | None = None
+            next_synthetic_idx = 0
             usage: dict[str, Any] = {"input_tokens": 0, "output_tokens": 0}
             stop_reason: Any = None
             stop_details: Any = None
             saw_sse = False
             finished = False
             raw_tail: list[str] = []
+
+            def _valid_block_idx(raw: Any) -> int | None:
+                if isinstance(raw, bool) or raw is None:
+                    return None
+                if isinstance(raw, int):
+                    return raw if raw >= 0 else None
+                if isinstance(raw, str):
+                    st = raw.strip()
+                    if st.isdigit():
+                        return int(st)
+                return None
             async for line in resp.aiter_lines():
                 s = line.strip()
                 if not s.startswith("data:"):
@@ -799,7 +812,17 @@ class AnthropicFleetAdapter(LLMAdapter):
                     msg = event.get("message") or {}
                     usage = _usage(msg.get("usage") if isinstance(msg, dict) else None, usage)
                 elif kind == "content_block_start":
-                    idx = _int(event.get("index"))
+                    raw_idx = _valid_block_idx(event.get("index"))
+                    if raw_idx is None:
+                        idx = next_synthetic_idx
+                        while idx in blocks:
+                            idx += 1
+                        next_synthetic_idx = idx + 1
+                    else:
+                        idx = raw_idx
+                        if idx >= next_synthetic_idx:
+                            next_synthetic_idx = idx + 1
+                    active_block_idx = idx
                     blk = event.get("content_block") or {}
                     if not isinstance(blk, dict):
                         blk = {}
@@ -815,7 +838,18 @@ class AnthropicFleetAdapter(LLMAdapter):
                         text.append(first)
                         yield {"type": "text", "text": first}
                 elif kind == "content_block_delta":
-                    idx = _int(event.get("index"))
+                    raw_idx = _valid_block_idx(event.get("index"))
+                    if raw_idx is not None:
+                        idx = raw_idx
+                        active_block_idx = idx
+                    elif active_block_idx is not None:
+                        idx = active_block_idx
+                    else:
+                        idx = next_synthetic_idx
+                        while idx in blocks:
+                            idx += 1
+                        next_synthetic_idx = idx + 1
+                        active_block_idx = idx
                     delta = event.get("delta") or {}
                     if not isinstance(delta, dict):
                         continue
@@ -838,6 +872,8 @@ class AnthropicFleetAdapter(LLMAdapter):
                         piece = delta.get("partial_json")
                         if isinstance(piece, str):
                             slot["json"] += piece
+                elif kind == "content_block_stop":
+                    active_block_idx = None
                 elif kind == "message_delta":
                     delta = event.get("delta") or {}
                     if isinstance(delta, dict) and delta.get("stop_reason"):

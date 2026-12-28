@@ -108,15 +108,15 @@ def _record_local_only(engine: Any, kind: str, record_id: str) -> bool:
     if cls is None or not record_id:
         return False
     try:
+        from ..scheduling.knobs import record_payload_is_local_only
+
         with session_scope(engine) as db:
             row = db.get(cls, str(record_id))
             if row is None:
                 return False
             if getattr(row, "local_only", None) is True:
                 return True
-            decode = getattr(row, "decoded_payload", None)
-            payload = decode() if callable(decode) else {}
-            return isinstance(payload, dict) and payload.get("local_only") is True
+            return record_payload_is_local_only(row)
     except Exception:  # noqa: BLE001 — unsure: Local only
         return True
 
@@ -128,11 +128,11 @@ def _run_local_only(engine: Any, run_id: str) -> bool:
     try:
         from ..core.db import session_scope
         from ..core.models import Session
-        from ..scheduling.knobs import session_options
+        from ..scheduling.knobs import session_is_local_only
 
         with session_scope(engine) as db:
             row = db.get(Session, str(run_id))
-            return row is not None and session_options(row).get("local_only") is True
+            return row is not None and session_is_local_only(row)
     except Exception:  # noqa: BLE001
         return True
 

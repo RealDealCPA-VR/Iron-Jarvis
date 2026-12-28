@@ -348,7 +348,7 @@ class GrokCliAdapter(LLMAdapter):
         That single event's ``response.output`` is the fully-accumulated result
         — equivalent to summing every delta.
         """
-        from .openai import _responses_sse_error
+        from .openai import _content_refusal, _responses_sse_error
 
         completed: dict[str, Any] | None = None
         failed_error: ProviderError | None = None
@@ -362,6 +362,8 @@ class GrokCliAdapter(LLMAdapter):
             try:
                 event = json.loads(payload)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
                 continue
             etype = event.get("type")
             if etype == "response.completed":
@@ -390,25 +392,39 @@ class GrokCliAdapter(LLMAdapter):
             )
         cut = _cut_for_tokens(completed)
         text_parts: list[str] = []
+        refusal_parts: list[str] = []
         tool_calls: list[ToolCall] = []
-        #: v1.424.0 (D7): the calls the limit cut mid-arguments — never run.
+        #: v1.424.0 (D7) + C13-B8: unfinished/cut calls — never run.
         cut_calls: list[str] = []
         #: v1.424.0 review: calls in a WHOLE reply whose arguments could not
         #: be read at all — never run, said in words below.
         unreadable: list[str] = []
         for item in completed.get("output") or []:
+            if not isinstance(item, dict):
+                continue
             kind = item.get("type")
             if kind == "message":
                 for part in item.get("content") or []:
-                    if part.get("type") == "output_text":
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = part.get("type")
+                    if ptype == "output_text":
                         text_parts.append(part.get("text") or "")
+                    elif ptype == "refusal":
+                        r_txt = part.get("refusal")
+                        if not isinstance(r_txt, str):
+                            r_txt = part.get("text") if isinstance(part.get("text"), str) else ""
+                        if r_txt.strip():
+                            refusal_parts.append(r_txt)
             elif kind == "function_call":
                 args_str = item.get("arguments") or ""
-                status = str(item.get("status") or "")
-                if cut and (
-                    status in ("incomplete", "in_progress")
-                    or (complete_arguments(args_str) is None
-                        and not (status == "completed" and not str(args_str).strip()))
+                status = str(item.get("status") or "").strip().lower()
+                # C13-B8: divert incomplete/in_progress/failed function_call items
+                # into cut_calls even on response.completed (never execute them).
+                if status in ("incomplete", "in_progress", "failed") or (
+                    cut
+                    and complete_arguments(args_str) is None
+                    and not (status == "completed" and not str(args_str).strip())
                 ):
                     # Half-written arguments: a half-parsed write_file would
                     # write half a file. Named, so the lanes continue the turn.
@@ -431,8 +447,30 @@ class GrokCliAdapter(LLMAdapter):
                 )
         if unreadable:
             raise _unreadable_call_error()
-        usage = completed.get("usage") or {}
-        if cut:
+        details = completed.get("incomplete_details")
+        inc_reason = details.get("reason") if isinstance(details, dict) else None
+        refused = _content_refusal(
+            finish=completed.get("finish_reason"),
+            refusal="\n".join(refusal_parts),
+            text="".join(text_parts),
+            calls=bool(tool_calls or cut_calls),
+            incomplete_reason=inc_reason,
+        )
+        if refused is not None:
+            raise refused
+
+        def _safe_int(val: Any) -> int:
+            if isinstance(val, bool) or val is None:
+                return 0
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                return 0
+
+        usage = completed.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        if cut or cut_calls:
             finish = "max_tokens"
         elif tool_calls:
             finish = "tool_use"
@@ -443,8 +481,8 @@ class GrokCliAdapter(LLMAdapter):
             tool_calls=tool_calls,
             finish_reason=finish,
             usage={
-                "input_tokens": int(usage.get("input_tokens", 0) or 0),
-                "output_tokens": int(usage.get("output_tokens", 0) or 0),
+                "input_tokens": _safe_int(usage.get("input_tokens")),
+                "output_tokens": _safe_int(usage.get("output_tokens")),
             },
             cut_calls=cut_calls,
         )

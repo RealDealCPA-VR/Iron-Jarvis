@@ -358,6 +358,64 @@ def merge_payload(current: Any, payload_set: Any, payload_unset: Any) -> dict[st
 # --------------------------------------------------------------------------- #
 
 
+def row_is_local_only(raw_json: Any) -> bool:
+    """Fail-closed Local-only check for ``Session.options_json`` or
+    ``ScheduledTaskRecord.payload_json`` (C13-B7).
+
+    Returns ``False`` only when *raw_json* is empty/None/whitespace or parses
+    to a JSON ``dict`` whose ``local_only`` key is absent, ``None``, or
+    ``False``. Any corrupt JSON, non-dict JSON, or non-bool/malformed
+    ``local_only`` value returns ``True`` (fail closed).
+    """
+    if raw_json is None:
+        return False
+    if isinstance(raw_json, dict):
+        parsed: Any = raw_json
+    elif isinstance(raw_json, str):
+        stripped = raw_json.strip()
+        if not stripped:
+            return False
+        try:
+            parsed = json.loads(stripped)
+        except (TypeError, ValueError):
+            return True
+    else:
+        return True
+    if not isinstance(parsed, dict):
+        return True
+    if "local_only" not in parsed:
+        return False
+    val = parsed.get("local_only")
+    if val is None or val is False:
+        return False
+    return True
+
+
+def session_is_local_only(session: Any) -> bool:
+    """Fail-closed Local-only check for a ``Session`` row (C13-B7)."""
+    if session is None:
+        return False
+    return row_is_local_only(getattr(session, "options_json", None))
+
+
+def record_payload_is_local_only(rec: Any) -> bool:
+    """Fail-closed Local-only check for a record carrying ``local_only`` and/or
+    ``payload_json`` (e.g. ``ScheduledTaskRecord``, C13-B7)."""
+    if rec is None:
+        return False
+    if getattr(rec, "local_only", None) is True:
+        return True
+    if hasattr(rec, "payload_json"):
+        return row_is_local_only(getattr(rec, "payload_json", None))
+    decode = getattr(rec, "decoded_payload", None)
+    if callable(decode):
+        try:
+            return row_is_local_only(decode())
+        except Exception:  # noqa: BLE001 — unreadable: fail closed
+            return True
+    return False
+
+
 def session_options(session: Any) -> dict[str, Any]:
     """The decoded ``Session.options_json`` (v1.299.0) — ``{}`` for a legacy
     row, a stub without the column, or junk in the column (the fail-closed
@@ -421,10 +479,7 @@ def earlier_result(
         return f"({missing})", missing
     if not local_only:
         try:
-            payload = rec.decoded_payload() if hasattr(rec, "decoded_payload") else {}
-            home = (isinstance(payload, dict) and payload.get("local_only") is True) or (
-                session_options(prev).get("local_only") is True
-            )
+            home = record_payload_is_local_only(rec) or session_is_local_only(prev)
         except Exception:  # noqa: BLE001 - unreadable: fail closed
             home = True
         if home:
@@ -571,7 +626,10 @@ __all__ = [
     "folder_rules_block",
     "has_knobs",
     "merge_payload",
+    "record_payload_is_local_only",
+    "row_is_local_only",
     "run_pre_run_script",
+    "session_is_local_only",
     "silent_files_problem",
     "session_options",
     "set_session_task",

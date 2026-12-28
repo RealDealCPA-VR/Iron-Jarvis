@@ -179,7 +179,7 @@ def reaches_out(text: Any) -> str:
     same for a live link to a web address or a network share, a DDE link
     (=cmd|...) and a call into a library. Such an entry is typed by the user,
     never written from chat. Pure, linear."""
-    s = str(text or "")
+    s = str(text or "").lstrip()
     if s[:1] not in ("=", "+", "-", "@"):
         return ""
     # What is inside double quotes is text, not a call. A sheet name in single
@@ -192,9 +192,19 @@ def reaches_out(text: Any) -> str:
     m = _OUTSIDE_FUNCS.search(bare)
     if m:
         return f"{m.group(1).upper()}() makes Excel call outside the workbook"
-    if re.search(r"[A-Za-z0-9_.]\|", bare):  # =program|topic!item
+    # C13-B5: strip both double- and single-quoted payloads for the DDE pipe check
+    # so quoted program names (='cmd'|'/C calc'!A0) and spaced pipes (=cmd |'x'!A0)
+    # are caught without false-flagging pipes inside sheet names ('Sales | 2026'!A1).
+    no_quotes = re.sub(
+        r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
+        lambda m: "''" if m.group(0)[0] == "'" else '""',
+        s,
+    )
+    if re.search(r"(?:[A-Za-z0-9_.]|')\|", no_quotes) or re.search(
+        r"(?:[A-Za-z0-9_.]|')\s+\|(?:\s*'|[^|]*!)", no_quotes
+    ):  # =program|topic!item, ='prog'|topic!item, or =prog |'topic'!item
         return "a link to another program (DDE) runs that program"
-    if "://" in bare or "\\\\" in bare:
+    if "://" in bare or "\\\\" in bare or "//" in bare:
         return "it links to a web address or a network share"
     return ""
 
@@ -233,7 +243,7 @@ def workbook_links(text: Any) -> "list[dict[str, Any]]":
     Text inside double quotes is not a link. Whether a link may be WRITTEN is
     the caller's question (``excel_formula.link_reason``): this only reads.
     Pure, linear, at most ``MAX_LINKS``."""
-    s = str(text or "")
+    s = str(text or "").lstrip()
     if s[:1] not in ("=", "+", "-", "@"):
         return []
     out: "list[dict[str, Any]]" = []
@@ -246,7 +256,20 @@ def workbook_links(text: Any) -> "list[dict[str, Any]]":
             j, low = k, max(0, k - 300)
             while j > low and seg[j - 1] not in _LINK_STOPS:
                 j -= 1
-            folder = seg[j:k] if "\\" in seg[j:k] else ""
+            cand = seg[j:k]
+            if "\\" in cand:
+                folder = cand
+            elif "/" in cand:
+                # C13-B5: recognize forward-slash UNC (//host/share/), Windows
+                # drive (C:/dir/), POSIX absolute (/dir/), and relative (../dir/)
+                # paths while avoiding misreading division (A1/[book.xlsx]S!A1).
+                if cand.startswith(("//", "/", "./", "../")) or re.match(r"^[A-Za-z]:/", cand):
+                    folder = cand
+                else:
+                    m_path = re.search(r"(?:[A-Za-z]:/|//|\.\.?/)", cand)
+                    folder = cand[m_path.start():] if m_path else ""
+            else:
+                folder = ""
             out.append({"dir": folder, "file": m.group(1), "index": m.group(1).isdigit() and not folder})
 
     pos = 0
