@@ -18,6 +18,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Gauge, GitBranch } from "lucide-react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { providerDisplay } from "@/lib/onboarding";
 import {
   ContextCompactionEditor,
@@ -120,6 +121,7 @@ export function ModelRoutingCard({
   availableKeys: ReadonlySet<string>;
   onChange: (key: string, value: unknown) => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [openSection, setOpenSection] = useState<string>("");
   const [modelSuggestions, setModelSuggestions] = useState<string[]>([]);
 
@@ -156,7 +158,7 @@ export function ModelRoutingCard({
     return () => {
       alive = false;
     };
-  }, [hasAny]);
+  }, [hasAny, epoch]);
 
   if (!hasAny) return null;
 

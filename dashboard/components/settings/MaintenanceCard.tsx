@@ -9,7 +9,7 @@
  * Jarvis", which stops tidily and the desktop app starts it again.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DatabaseBackup, Wrench } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
@@ -34,11 +34,21 @@ export function MaintenanceCard() {
   const [restarting, setRestarting] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // H-17: the restart's wait ends with the card, so no state is set after it
   // is gone (a bare timer set it after a test's page was torn down).
   const waitWhileMounted = useWaitWhileMounted();
 
   async function backupNow() {
+    if (busyRef.current || backupBusy || restarting) return;
+    busyRef.current = true;
     setOk(null);
     setErr(null);
     setBackupBusy(true);
@@ -48,6 +58,7 @@ export function MaintenanceCard() {
         result: string;
         mirror?: { configured?: boolean; dir?: string; last?: { ok?: boolean } | null };
       }>("/diagnostics/repair", { action: "backup_now" });
+      if (!mountedRef.current) return;
       if (r.ok) {
         const m = r.mirror;
         const copy = m?.configured
@@ -59,9 +70,10 @@ export function MaintenanceCard() {
         setBackupsVersion((v) => v + 1);
       } else setErr("Iron Jarvis says the backup did not finish.");
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBackupBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBackupBusy(false);
     }
   }
 
@@ -74,27 +86,37 @@ export function MaintenanceCard() {
   }
 
   async function restartDaemon() {
+    if (busyRef.current || backupBusy || restarting) return;
+    busyRef.current = true;
     setOk(null);
     setErr(null);
-    // v1.433.0 (A8): inside the desktop app the SHELL restarts it — it knows
-    // it asked, so the stop is never counted as a crash, and Build › Code's
-    // coding tools keep running. A plain POST /shutdown is a QUIT.
-    const tidy = await requestTidyRestart();
-    if (tidy === "restarting") {
-      await reconnect(RESTART_WORDS.restartingNote);
-      return;
-    }
-    if (tidy === "refused") {
-      setErr(RESTART_WORDS.refused);
-      return;
-    }
-    // A browser tab (or an older desktop app): today's stop, in honest words.
+    setRestarting(true);
     try {
-      await post("/shutdown");
-    } catch {
-      /* the connection may reset as the daemon stops — expected */
+      // v1.433.0 (A8): inside the desktop app the SHELL restarts it — it knows
+      // it asked, so the stop is never counted as a crash, and Build › Code's
+      // coding tools keep running. A plain POST /shutdown is a QUIT.
+      const tidy = await requestTidyRestart();
+      if (!mountedRef.current) return;
+      if (tidy === "restarting") {
+        await reconnect(RESTART_WORDS.restartingNote);
+        return;
+      }
+      if (tidy === "refused") {
+        setErr(RESTART_WORDS.refused);
+        return;
+      }
+      // A browser tab (or an older desktop app): today's stop, in honest words.
+      try {
+        await post("/shutdown");
+      } catch {
+        /* the connection may reset as the daemon stops — expected */
+      }
+      if (!mountedRef.current) return;
+      await reconnect(desktop ? RESTART_WORDS.restartingNote : RESTART_WORDS.stoppingNote);
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setRestarting(false);
     }
-    await reconnect(desktop ? RESTART_WORDS.restartingNote : RESTART_WORDS.stoppingNote);
   }
 
   return (
@@ -146,6 +168,7 @@ export function MaintenanceCard() {
                 outline - the calm default has no border for it to colour. */}
             <ConfirmButton
               variant="bordered"
+              disabled={backupBusy || restarting}
               onConfirm={() => void restartDaemon()}
               label={RESTART_WORDS.label}
               confirmLabel={restarting ? "Restarting…" : "Confirm restart"}

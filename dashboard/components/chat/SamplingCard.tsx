@@ -10,7 +10,7 @@
 // The app's request is folded under a <details> as PLAIN TEXT: what it wants
 // to ask is the thing being decided, so it is one click away, never hidden.
 
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Sparkles } from "lucide-react";
 import { Button, LoaderInline } from "@/components/ui";
 import { providerDisplay } from "@/lib/onboarding";
@@ -41,14 +41,28 @@ export function SamplingCard({
   docked?: boolean;
 }) {
   const [busy, setBusy] = useState<Decision | "">("");
-  const [decided, setDecided] = useState<McpOutcome | null>(null);
+  const [decided, setDecided] = useState<{ id: string; outcome: McpOutcome } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const outcome: McpOutcome | null = ask.outcome ?? decided;
+  const activeIdRef = useRef(ask.id);
+  activeIdRef.current = ask.id;
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    inFlightRef.current = false;
+    setBusy("");
+    setDecided(null);
+    setError(null);
+  }, [ask.id]);
+
+  const outcome: McpOutcome | null =
+    ask.outcome ?? (decided && decided.id === ask.id ? decided.outcome : null);
   const closed = outcome !== null;
   const who = ask.pack || "An app";
 
   async function decide(d: Decision) {
-    if (busy || closed) return;
+    if (inFlightRef.current || busy || closed) return;
+    const startedId = ask.id;
+    inFlightRef.current = true;
     setBusy(d);
     setError(null);
     let ok = false;
@@ -56,9 +70,14 @@ export function SamplingCard({
       ok = await onDecide(d);
     } catch {
       ok = false;
+    } finally {
+      if (activeIdRef.current === startedId) {
+        inFlightRef.current = false;
+        setBusy("");
+      }
     }
-    setBusy("");
-    if (ok) setDecided(d === "approve" ? "approved" : "denied");
+    if (activeIdRef.current !== startedId) return;
+    if (ok) setDecided({ id: startedId, outcome: d === "approve" ? "approved" : "denied" });
     else setError("That did not go through. Try again.");
   }
 

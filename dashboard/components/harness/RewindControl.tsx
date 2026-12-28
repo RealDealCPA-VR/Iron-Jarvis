@@ -14,7 +14,7 @@
  * Never while a reply is running (the daemon refuses that too).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { History, Loader2 } from "lucide-react";
 import {
   previewRewind,
@@ -62,12 +62,25 @@ export function RewindControl({
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
+  const activeKeyRef = useRef(`${threadId}\0${turnId}`);
+  activeKeyRef.current = `${threadId}\0${turnId}`;
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    busyRef.current = false;
+    setPhase({ kind: "idle" });
+    setError(null);
+  }, [threadId, turnId]);
 
   async function first() {
+    if (disabled || busyRef.current) return;
+    const startedKey = activeKeyRef.current;
+    busyRef.current = true;
     setError(null);
     setPhase({ kind: "reading" });
     try {
       const preview = await previewRewind(threadId, turnId);
+      if (activeKeyRef.current !== startedKey) return;
       if (!preview) {
         setPhase({ kind: "idle" });
         setError("This version of Iron Jarvis cannot rewind a session.");
@@ -79,16 +92,23 @@ export function RewindControl({
       }
       setPhase({ kind: "confirm", preview });
     } catch (e) {
+      if (activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "idle" });
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (activeKeyRef.current === startedKey) busyRef.current = false;
     }
   }
 
   async function second(preview: RewindPreview) {
+    if (disabled || busyRef.current) return;
+    const startedKey = activeKeyRef.current;
+    busyRef.current = true;
     setError(null);
     setPhase({ kind: "working", preview });
     try {
       const out = await rewindTo(threadId, turnId);
+      if (activeKeyRef.current !== startedKey) return;
       if (out.ok) {
         setPhase({ kind: "idle" });
         onRewound(out.question || preview.question, {
@@ -104,8 +124,11 @@ export function RewindControl({
       setPhase({ kind: "refused", detail: out.detail, problems: out.problems, restored: out.restored });
       onTouched?.();
     } catch (e) {
+      if (activeKeyRef.current !== startedKey) return;
       setPhase({ kind: "confirm", preview });
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (activeKeyRef.current === startedKey) busyRef.current = false;
     }
   }
 

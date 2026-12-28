@@ -18,8 +18,10 @@
  *   row's one control: how it stands, and the same yes or Turn off.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckedLine } from "@/components/chat/CheckedLine";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import type { CheckedMark } from "@/lib/checked";
 import {
   DID_NOT_WORK,
@@ -44,28 +46,43 @@ const QUIET =
 export function CheckedWithDoubleCheck({ mark, doubleCheck }: { mark: CheckedMark | null; doubleCheck?: unknown }) {
   const dc = decodeDoubleCheck(doubleCheck);
   const token = dc?.kind === "running" ? dc.token : "";
+  const visible = useDocumentVisible();
   const [latest, setLatest] = useState<CheckedMark | null>(null);
   const [running, setRunning] = useState(false);
+  const runStateRef = useRef<{ token: string; asked: number; done: boolean }>({
+    token: "",
+    asked: 0,
+    done: false,
+  });
 
   useEffect(() => {
-    if (!token) return;
+    if (runStateRef.current.token !== token) {
+      runStateRef.current = { token, asked: 0, done: false };
+      setLatest(null);
+      setRunning(false);
+    }
+    if (!token || !visible || runStateRef.current.done) return;
     let here = true;
-    let asked = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = async () => {
-      asked += 1;
+      if (!here || runStateRef.current.token !== token) return;
+      runStateRef.current.asked += 1;
       try {
         const got = await readRun(token);
-        if (!here) return;
-        if (got.running && asked < RUN_ASKS_MAX) {
+        if (!here || runStateRef.current.token !== token) return;
+        if (got.running && runStateRef.current.asked < RUN_ASKS_MAX) {
           setRunning(true);
           timer = setTimeout(() => void ask(), RUN_ASK_MS);
           return;
         }
+        runStateRef.current.done = true;
         setRunning(false);
         if (got.checked) setLatest(got.checked);
       } catch {
-        if (here) setRunning(false);
+        if (here && runStateRef.current.token === token) {
+          runStateRef.current.done = true;
+          setRunning(false);
+        }
       }
     };
     void ask();
@@ -73,7 +90,7 @@ export function CheckedWithDoubleCheck({ mark, doubleCheck }: { mark: CheckedMar
       here = false;
       if (timer) clearTimeout(timer);
     };
-  }, [token]);
+  }, [token, visible]);
 
   return (
     <>
@@ -89,33 +106,37 @@ export function CheckedWithDoubleCheck({ mark, doubleCheck }: { mark: CheckedMar
 }
 
 function useView() {
+  const epoch = useDaemonEpoch();
   const [view, setView] = useState<DoubleCheckView | null>(null);
   const here = useRef(true);
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       const got = await readDoubleCheck();
       if (here.current) setView(got);
     } catch {
       if (here.current) setView(null);
     }
-  };
+  }, []);
   useEffect(() => {
     here.current = true;
     void load();
     return () => {
       here.current = false;
     };
-  }, []);
+  }, [load, epoch]);
   return { view, setView, load };
 }
 
 export function DoubleCheckOffer() {
   const { view, load } = useView();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [said, setSaid] = useState("");
   const [error, setError] = useState("");
 
   async function press(answer: string) {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -124,6 +145,7 @@ export function DoubleCheckOffer() {
       setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
       await load();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -179,9 +201,12 @@ export function DoubleCheckOffer() {
 export function DoubleCheckRow() {
   const { view, setView, load } = useView();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState("");
 
   async function press(answer: string) {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -192,6 +217,7 @@ export function DoubleCheckRow() {
       setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
       await load();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

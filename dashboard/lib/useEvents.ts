@@ -37,6 +37,10 @@ export const RECONNECT_JITTER = 0.2;
  *  socket hears nothing for 65 s (>2.5x), treat it as half-open (e.g. after
  *  OS sleep/wake or a dropped mobile tunnel) and reconnect cleanly. */
 export const HEARTBEAT_STALE_MS = 65_000;
+/** If a WebSocket handshake stays stuck in CONNECTING past this threshold
+ *  (e.g. across sleep/wake or a stalled tunnel), allow visibility/online
+ *  recovery to tear it down and connect cleanly. */
+export const CONNECT_STALE_MS = 10_000;
 
 /**
  * Delay before reconnect attempt number `attempt` (0 = the first retry after
@@ -77,6 +81,7 @@ export class EventsHub {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private staleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivityAt = 0;
+  private connectStartedAt = 0;
   private attempts = 0;
   private lastId: string | null = null;
   private signedOut = false;
@@ -168,10 +173,12 @@ export class EventsHub {
       return;
     }
     this.ws = ws;
+    this.connectStartedAt = Date.now();
 
     ws.onopen = () => {
       if (ws !== this.ws) return;
       this.attempts = 0;
+      this.connectStartedAt = 0;
       this.signedOut = false;
       this.setConnected(true);
       this.armStaleTimer();
@@ -195,6 +202,8 @@ export class EventsHub {
     };
     ws.onclose = (ev?: CloseEvent) => {
       if (ws !== this.ws) return;
+      this.ws = null;
+      this.connectStartedAt = 0;
       this.clearStaleTimer();
       this.setConnected(false);
       // On a paired phone, close code 1008 means the door rejected or turned off
@@ -248,8 +257,21 @@ export class EventsHub {
     this.attempts = 0;
     this.lastId = null;
     this.lastActivityAt = 0;
+    this.connectStartedAt = 0;
     this.signedOut = false;
     this.connected = false;
+  }
+
+  private isConnecting(ws: WebSocket | null): boolean {
+    if (!ws) return false;
+    if (
+      typeof WebSocket !== "undefined" &&
+      typeof WebSocket.CONNECTING === "number" &&
+      typeof ws.readyState === "number"
+    ) {
+      return ws.readyState === WebSocket.CONNECTING;
+    }
+    return !this.connected && typeof ws.readyState !== "number";
   }
 
   /** Close a stale/half-open socket and open a fresh connection immediately. */
@@ -262,6 +284,7 @@ export class EventsHub {
     }
     const old = this.ws;
     this.ws = null;
+    this.connectStartedAt = 0;
     if (old) {
       try {
         old.close();
@@ -279,7 +302,7 @@ export class EventsHub {
    *  startup windows). No-op if already connected or actively connecting. */
   reconnectNow() {
     if (this.listeners.size === 0 || this.connected || this.signedOut) return;
-    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) return;
+    if (this.isConnecting(this.ws)) return;
     if (this.retry) {
       clearTimeout(this.retry);
       this.retry = null;
@@ -293,6 +316,15 @@ export class EventsHub {
   checkAliveOrReconnect() {
     if (this.listeners.size === 0 || this.signedOut) return;
     if (!this.connected) {
+      const ws = this.ws;
+      const connectingStale =
+        ws !== null &&
+        this.connectStartedAt > 0 &&
+        Date.now() - this.connectStartedAt >= CONNECT_STALE_MS;
+      if (connectingStale && this.isConnecting(ws)) {
+        this.forceReconnect();
+        return;
+      }
       this.reconnectNow();
       return;
     }
@@ -440,18 +472,37 @@ export function useEvents(max = 100, opts?: UseEventsOptions): EventsState {
   // a newline, so it is a safe separator.
   const typesKey = opts?.types ? opts.types.join("\n") : null;
   const sessionId = opts?.sessionId;
+  const prevFilterRef = useRef<{ typesKey: string | null; sessionId: string | undefined }>({
+    typesKey,
+    sessionId,
+  });
 
   useEffect(() => {
     const matches = typeMatcher(typesKey);
+    const prev = prevFilterRef.current;
+    if (prev.typesKey !== typesKey || prev.sessionId !== sessionId) {
+      const switchedSession = prev.sessionId !== sessionId;
+      prevFilterRef.current = { typesKey, sessionId };
+      setEvents((cur) => {
+        if (cur.length === 0) return cur;
+        if (switchedSession && !sessionId) return [];
+        const next = cur.filter((e) => {
+          if (matches && !matches(e.type)) return false;
+          if (sessionId && e.session_id !== sessionId) return false;
+          return true;
+        });
+        return next.length === cur.length ? cur : next;
+      });
+    }
     return hub.subscribe({
       frame: (data) => {
         if (matches && !matches(data.type)) return; // not read here: no update
         if (sessionId && data.session_id !== sessionId) return;
-        setEvents((prev) => {
-          if (typeof data.id === "string" && data.id && prev.some((e) => e.id === data.id)) {
-            return prev;
+        setEvents((prevEvents) => {
+          if (typeof data.id === "string" && data.id && prevEvents.some((e) => e.id === data.id)) {
+            return prevEvents;
           }
-          return [data, ...prev].slice(0, max);
+          return [data, ...prevEvents].slice(0, max);
         });
       },
       state: setConnected,

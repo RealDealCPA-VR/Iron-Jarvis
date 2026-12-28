@@ -19,7 +19,7 @@
  * curator (the page passes no view).
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Archive, ChevronDown, ChevronRight, Pin, Sparkles } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import type { SkillCuratorRunResult, SkillCuratorView } from "@/lib/types";
@@ -92,11 +92,14 @@ export function SkillCurator({
   const [sweepBusy, setSweepBusy] = useState(false);
   const [sweepResult, setSweepResult] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [armed, setArmed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const anyBusy = sweepBusy || busy !== null;
 
   async function sweep() {
-    if (sweepBusy) return;
+    if (busyRef.current || sweepBusy || busy !== null) return;
+    busyRef.current = true;
     setSweepBusy(true);
     setError(null);
     setSweepResult(null);
@@ -110,17 +113,19 @@ export function SkillCurator({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setSweepBusy(false);
     }
   }
 
   async function act(name: string, kind: "pin" | "archive" | "restore") {
     const key = `${kind}:${name}`;
-    if (busy) return;
+    if (busyRef.current || sweepBusy || busy !== null) return;
     if (kind === "archive" && armed !== key) {
       setArmed(key);
       return;
     }
+    busyRef.current = true;
     setBusy(key);
     setArmed(null);
     setError(null);
@@ -131,6 +136,7 @@ export function SkillCurator({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -173,7 +179,7 @@ export function SkillCurator({
               type="button"
               data-testid="curator-sweep"
               onClick={() => void sweep()}
-              disabled={sweepBusy}
+              disabled={anyBusy}
               className="btn-ghost py-1 text-[11.5px]"
             >
               {sweepBusy ? <LoaderInline label="Sweeping…" /> : "Sweep now"}
@@ -224,7 +230,7 @@ export function SkillCurator({
                         type="button"
                         data-testid={`curator-pin-${c.name}`}
                         onClick={() => void act(c.name, "pin")}
-                        disabled={busy !== null}
+                        disabled={anyBusy}
                         className={BTN_QUIET}
                       >
                         <Pin size={10} className="mr-1 inline-block" aria-hidden /> Pin
@@ -233,7 +239,7 @@ export function SkillCurator({
                         type="button"
                         data-testid={`curator-archive-${c.name}`}
                         onClick={() => void act(c.name, "archive")}
-                        disabled={busy !== null}
+                        disabled={anyBusy}
                         className={`${BTN} ${
                           armed === archiveKey
                             ? "border-rose-500/50 bg-rose-500/15 text-rose-200"
@@ -280,7 +286,7 @@ export function SkillCurator({
                       type="button"
                       data-testid={`curator-restore-${a.name}`}
                       onClick={() => void act(a.name, "restore")}
-                      disabled={busy !== null}
+                      disabled={anyBusy}
                       className={`${BTN} border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/[0.1]`}
                     >
                       {busy === `restore:${a.name}` ? "Restoring…" : "Restore"}

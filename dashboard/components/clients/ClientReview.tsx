@@ -13,7 +13,7 @@
  * that row's own decline. The page decides nothing itself.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
 import {
@@ -47,13 +47,15 @@ export function ClientReview({
   // The owner's own ticks, by id; a name with no entry shows its default.
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
 
   const isTicked = (w: WaitingName) => ticks[w.id] ?? w.preTicked;
   const chosen = waiting.filter(isTicked);
 
   async function confirmTicked() {
-    if (busy || chosen.length === 0) return;
+    if (busyRef.current || busy || chosen.length === 0) return;
+    busyRef.current = true;
     setBusy(true);
     setNote(null);
     try {
@@ -67,12 +69,14 @@ export function ClientReview({
     } catch (e) {
       setNote({ words: pressFailed(failureOf(e), "save your answers"), failed: true });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function decline(w: WaitingName) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setNote(null);
     try {
@@ -82,6 +86,7 @@ export function ClientReview({
     } catch (e) {
       setNote({ words: pressFailed(failureOf(e), "save your answer"), failed: true });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

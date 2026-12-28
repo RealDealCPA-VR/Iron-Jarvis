@@ -23,7 +23,7 @@
  * Stacks at 390 px: the choices wrap, the box takes the row's width.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { post } from "@/lib/api";
 import { failureOf, serverSentence } from "@/lib/loadFailed";
@@ -61,7 +61,21 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState("");
   const [note, setNote] = useState<string | null>(null);
-  const q = local ?? question;
+  const activeIdRef = useRef(question.id);
+  activeIdRef.current = question.id;
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    inFlightRef.current = false;
+    setLocal(null);
+    setText("");
+    setPending(null);
+    setError(null);
+    setSaid("");
+    setNote(null);
+  }, [question.id]);
+
+  const q = local && local.id === question.id ? local : question;
 
   function settle(next: ChatPeerQuestion) {
     setLocal(next);
@@ -70,24 +84,29 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
 
   async function send(answer: string) {
     const words = answer.trim();
-    if (!words || pending) return;
+    if (!words || inFlightRef.current || pending) return;
+    const snap = q;
+    const startedId = snap.id;
+    inFlightRef.current = true;
     setPending(words);
     setError(null);
     setNote(null);
     try {
-      const res = await post<{ said?: unknown }>(peerAnswerPath(q.peer), {
+      const res = await post<{ said?: unknown }>(peerAnswerPath(snap.peer), {
         thread_id: chatThreadId(),
-        question_id: q.id,
+        question_id: snap.id,
         text: words,
       });
-      setSaid(typeof res?.said === "string" && res.said ? res.said : sentWords(q.peer));
-      settle({ ...q, state: "answered", answer: words });
+      if (activeIdRef.current !== startedId) return;
+      setSaid(typeof res?.said === "string" && res.said ? res.said : sentWords(snap.peer));
+      settle({ ...snap, state: "answered", answer: words });
       setText("");
     } catch (e) {
+      if (activeIdRef.current !== startedId) return;
       const f = failureOf(e);
       const message = (f.message ?? "").trim();
       if (f.status === 410 || f.status === 404) {
-        settle({ ...q, state: "gone", words: message || goneWords(q.peer) });
+        settle({ ...snap, state: "gone", words: message || goneWords(snap.peer) });
         return;
       }
       if (f.status === 409) {
@@ -100,7 +119,10 @@ export function PeerQuestion({ question, chatThreadId, onSettle }: PeerQuestionP
       // answer did not reach that computer: its words, never engine text).
       setError((serverSentence(f) || f.status === 502) && message ? message : PEER_ANSWER_FAILED);
     } finally {
-      setPending(null);
+      if (activeIdRef.current === startedId) {
+        inFlightRef.current = false;
+        setPending(null);
+      }
     }
   }
 

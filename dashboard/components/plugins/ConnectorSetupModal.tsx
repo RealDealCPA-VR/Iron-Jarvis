@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, BadgeCheck, ExternalLink, FolderOpen, Info, ShieldCheck, X } from "lucide-react";
 import { BrandBadge } from "@/components/BrandGlyph";
@@ -228,6 +228,9 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
     return initial;
   });
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const activeItemIdRef = useRef(item.id);
+  activeItemIdRef.current = item.id;
   const [err, setErr] = useState<string | null>(null);
   const [needsApp, setNeedsApp] = useState<string | null>(
     item.connect_via === "oauth" && item.needs ? item.needs : null,
@@ -239,6 +242,8 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
     for (const f of item.fields ?? []) {
       initial[f.name] = f.options && f.options.length > 0 ? f.options[0].value : "";
     }
+    submittingRef.current = false;
+    setSubmitting(false);
     setValues(initial);
     setErr(null);
     setNeedsApp(item.connect_via === "oauth" && item.needs ? item.needs : null);
@@ -248,7 +253,9 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
   }, [item.id]);
 
   async function connectSyncedFolder(folder: { label: string; path: string }) {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const startedId = item.id;
+    submittingRef.current = true;
     setSubmitting(true);
     setErr(null);
     try {
@@ -256,17 +263,20 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
         folder.label
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "_")
-          .replace(/^_+|_+$/g, "") || item.id;
+          .replace(/^_+|_+$/g, "") || startedId;
       await post("/ltm/sources", {
         name: slug,
         kind: "markdown",
         path: folder.path,
       });
+      if (activeItemIdRef.current !== startedId) return;
       await onConnected(
         `Added local folder "${folder.label}" as a private memory base (no sign-in needed).`,
       );
+      if (activeItemIdRef.current !== startedId) return;
       onClose();
     } catch (caught) {
+      if (activeItemIdRef.current !== startedId) return;
       const msg =
         caught instanceof ApiError
           ? caught.message
@@ -275,34 +285,44 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
             : "Could not add that local folder just now.";
       setErr(msg);
     } finally {
-      setSubmitting(false);
+      if (activeItemIdRef.current === startedId) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
   async function submitConnect(e: React.FormEvent) {
     e.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const startedId = item.id;
+    const startedName = item.name;
+    const startedConnectVia = item.connect_via;
+    submittingRef.current = true;
     setSubmitting(true);
     setErr(null);
     try {
       let note: string;
       if (item.hosted && item.hosted_url) {
         await post("/mcp/servers", {
-          name: item.id,
+          name: startedId,
           transport: "http",
           url: item.hosted_url,
         });
+        if (activeItemIdRef.current !== startedId) return;
         try {
           const sign = await post<{ address?: string; company?: string }>(
-            `/mcp/servers/${encodeURIComponent(item.id)}/sign-in`,
+            `/mcp/servers/${encodeURIComponent(startedId)}/sign-in`,
             {},
           );
+          if (activeItemIdRef.current !== startedId) return;
           if (sign?.address && typeof window !== "undefined") {
             window.open(sign.address, "_blank", "noopener,noreferrer");
           }
-          note = `Added ${item.name}. Complete sign-in in the browser window that opened.`;
+          note = `Added ${startedName}. Complete sign-in in the browser window that opened.`;
         } catch {
-          note = `Added ${item.name}. Open Tools to finish signing in.`;
+          if (activeItemIdRef.current !== startedId) return;
+          note = `Added ${startedName}. Open Tools to finish signing in.`;
         }
       } else {
         const payload: Record<string, string> = {};
@@ -317,24 +337,27 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           detail?: string;
           note?: string;
           test?: { ok?: boolean; detail?: string };
-        }>(`/connectors/${encodeURIComponent(item.id)}/connect`, { values: payload });
+        }>(`/connectors/${encodeURIComponent(startedId)}/connect`, { values: payload });
+        if (activeItemIdRef.current !== startedId) return;
         const authUrl = res?.auth_url || res?.url || res?.oauth?.authorization_url;
         if (authUrl && typeof window !== "undefined") {
           window.open(authUrl, "_blank", "noopener,noreferrer");
-          note = `Started sign-in for ${item.name} in your browser.`;
+          note = `Started sign-in for ${startedName} in your browser.`;
         } else if (res?.test?.ok === false && res.test.detail) {
           note = res.test.detail;
         } else if (res?.note) {
           note = res.note;
         } else {
-          note = `${item.name} is connected.`;
+          note = `${startedName} is connected.`;
         }
       }
       await onConnected(note);
+      if (activeItemIdRef.current !== startedId) return;
       onClose();
     } catch (caught) {
+      if (activeItemIdRef.current !== startedId) return;
       if (
-        item.connect_via === "oauth" &&
+        startedConnectVia === "oauth" &&
         caught instanceof ApiError &&
         (caught.status === 422 || caught.status === 400)
       ) {
@@ -349,7 +372,10 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
         setErr(msg);
       }
     } finally {
-      setSubmitting(false);
+      if (activeItemIdRef.current === startedId) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -392,11 +418,12 @@ export function ConnectorSetupModal({ item, onClose, onConnected }: ConnectorSet
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={() => {
               if (!submitting) onClose();
             }}
             aria-label="Close"
-            className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 disabled:opacity-50"
           >
             <X size={16} aria-hidden />
           </button>

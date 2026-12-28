@@ -23,7 +23,7 @@
  * drops anything else), never a name.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2, Users } from "lucide-react";
 import { post } from "@/lib/api";
@@ -58,43 +58,63 @@ export function ClientQuestion({ question, onSettle }: ClientQuestionProps) {
   const [refusal, setRefusal] = useState<string | null>(null);
   // What the confirm said besides yes (a folder another client already has).
   const [note, setNote] = useState("");
+  const activeIdRef = useRef(question.id);
+  activeIdRef.current = question.id;
+  const inFlightRef = useRef(false);
 
-  const q = local ?? question;
+  useEffect(() => {
+    inFlightRef.current = false;
+    setLocal(null);
+    setPending(null);
+    setError(null);
+    setRefusal(null);
+    setNote("");
+  }, [question.id]);
+
+  const q = local && local.id === question.id ? local : question;
   const domId = `client-question-${q.id}`;
 
   async function answer(kind: "yes" | "no") {
-    if (pending) return;
+    if (inFlightRef.current || pending) return;
+    const snap = q;
+    const startedId = snap.id;
+    inFlightRef.current = true;
     setPending(kind);
     setError(null);
     try {
       // A No expects a WAITING name: a stale line never takes a client away
       // (the daemon answers 409 "already answered" instead).
       const res = await post<unknown>(
-        clientVerbPath(q.id, kind === "yes" ? "confirm" : "decline"),
+        clientVerbPath(snap.id, kind === "yes" ? "confirm" : "decline"),
         kind === "yes" ? {} : { expect: "proposed" },
       );
+      if (activeIdRef.current !== startedId) return;
       const got = decodeAnswer(res);
       const next: ChatClientQuestion = {
-        ...q,
-        name: kind === "yes" && got.client?.id === q.id ? got.client.name : q.name,
+        ...snap,
+        name: kind === "yes" && got.client?.id === snap.id ? got.client.name : snap.name,
         state: kind,
       };
       setLocal(next);
       setNote(got.note);
       onSettle?.(next);
     } catch (e) {
+      if (activeIdRef.current !== startedId) return;
       const f = failureOf(e);
       if (f.status === 404 || f.status === 409) {
         const said = (f.message ?? "").trim();
-        setRefusal(said || (f.status === 404 ? NOT_ON_RECORD : alreadyAnswered(q.name)));
-        const next: ChatClientQuestion = { ...q, state: "gone" };
+        setRefusal(said || (f.status === 404 ? NOT_ON_RECORD : alreadyAnswered(snap.name)));
+        const next: ChatClientQuestion = { ...snap, state: "gone" };
         setLocal(next);
         onSettle?.(next);
         return;
       }
       setError(pressFailed(f, "save your answer"));
     } finally {
-      setPending(null);
+      if (activeIdRef.current === startedId) {
+        inFlightRef.current = false;
+        setPending(null);
+      }
     }
   }
 

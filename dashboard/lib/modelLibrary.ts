@@ -22,6 +22,7 @@
 
 import { useEffect, useRef } from "react";
 import { get, post } from "@/lib/api";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 
 export const LIBRARY_VIEW = "models";
 export const SERVERS_VIEW = "servers";
@@ -399,15 +400,24 @@ export function useRemoteDownloadsPoll(
   onList: (list: Download[], read: Record<string, DownloadsRead>, paired: DownloadsPaired) => void,
   every: number = REMOTE_POLL_MS,
 ): void {
+  const visible = useDocumentVisible();
   const latest = useRef(onList);
   latest.current = onList;
+  const wasHiddenRef = useRef(!visible);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      wasHiddenRef.current = !visible;
+      return;
+    }
+    if (!visible) {
+      wasHiddenRef.current = true;
+      return;
+    }
     let live = true;
     let reading = false;
-    const t = setInterval(() => {
+    const pollOnce = () => {
       if (reading) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden")) return;
       reading = true;
       readDownloadList()
         .then((got) => {
@@ -417,12 +427,17 @@ export function useRemoteDownloadsPoll(
         .finally(() => {
           reading = false;
         });
-    }, every);
+    };
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      pollOnce();
+    }
+    const t = setInterval(pollOnce, every);
     return () => {
       live = false;
       clearInterval(t);
     };
-  }, [active, every]);
+  }, [active, every, visible]);
 }
 
 /** Fold one download event into a list (newest first), by id. */

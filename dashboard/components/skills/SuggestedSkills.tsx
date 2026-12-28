@@ -10,7 +10,7 @@
 // settings). "Distill now" surfaces the daemon's answer honestly — a 400
 // (no real model available) shows its detail message, never fake success.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, Lightbulb, Pencil, Wand2, X } from "lucide-react";
 import { ApiError, patch, post } from "@/lib/api";
 import type { SkillLearningOverview, SkillProposal } from "@/lib/types";
@@ -43,6 +43,9 @@ export function SuggestedSkills({
   const [error, setError] = useState<string | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [distilling, setDistilling] = useState(false);
+  const settingsBusyRef = useRef(false);
+  const distillingRef = useRef(false);
+  const busyRef = useRef(false);
 
   // Per-proposal state, keyed by proposal id.
   const [busy, setBusy] = useState<{ id: string; action: "approve" | "reject" } | null>(null);
@@ -60,7 +63,8 @@ export function SuggestedSkills({
   /** PATCH /skills/learning/settings — saves the moment it's clicked; the
    *  checkbox re-reads the server's effective state via onRefresh. */
   async function saveSettings(payload: { enabled?: boolean; auto_approve?: boolean }) {
-    if (settingsBusy) return;
+    if (settingsBusyRef.current || settingsBusy) return;
+    settingsBusyRef.current = true;
     setSettingsBusy(true);
     setError(null);
     setNote(null);
@@ -70,13 +74,15 @@ export function SuggestedSkills({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      settingsBusyRef.current = false;
       setSettingsBusy(false);
     }
   }
 
   /** POST /skills/learning/distill — a 400 (no real model) shows its detail. */
   async function distillNow() {
-    if (distilling) return;
+    if (distillingRef.current || distilling) return;
+    distillingRef.current = true;
     setDistilling(true);
     setError(null);
     setNote(null);
@@ -93,13 +99,15 @@ export function SuggestedSkills({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      distillingRef.current = false;
       setDistilling(false);
     }
   }
 
   /** Approve (optionally with an edited body) or dismiss one proposal. */
   async function decide(p: SkillProposal, action: "approve" | "reject", bodyMd?: string) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy({ id: p.id, action });
     setNote(null);
     setRowErrors((e) => {
@@ -136,6 +144,7 @@ export function SuggestedSkills({
         [p.id]: err instanceof ApiError ? err.message : String(err),
       }));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -148,7 +157,7 @@ export function SuggestedSkills({
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1.5">
           <label
             className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-400"
-            title="After a task finishes, draft a reusable skill from what worked — you review every draft here."
+            title="After a task finishes, draft a reusable skill from what worked. You review every draft here."
           >
             <input
               type="checkbox"
@@ -211,13 +220,14 @@ export function SuggestedSkills({
               ? `No suggestions to review right now — ${queued} finished ${
                   queued === 1 ? "task is" : "tasks are"
                 } queued for the next distill.`
-              : "No suggestions right now. As tasks finish, Iron Jarvis drafts skills from what worked — they show up here for your review."}
+              : "No suggestions right now. As tasks finish, Iron Jarvis drafts skills from what worked. They show up here for your review."}
         </p>
       ) : (
         <ul className="space-y-3">
           {pending.map((p) => {
             const meta = KIND_META[p.kind] ?? KIND_META.create;
             const rowBusy = busy?.id === p.id;
+            const anyRowBusy = busy !== null;
             const approving = rowBusy && busy?.action === "approve";
             const rejecting = rowBusy && busy?.action === "reject";
             const isEditing = p.id in edits;
@@ -267,7 +277,7 @@ export function SuggestedSkills({
                       <button
                         type="button"
                         onClick={() => void decide(p, "approve", edits[p.id])}
-                        disabled={rowBusy || !edits[p.id]?.trim()}
+                        disabled={anyRowBusy || !edits[p.id]?.trim()}
                         className="btn-accent py-1.5 text-xs disabled:opacity-50"
                       >
                         {approving ? (
@@ -287,7 +297,7 @@ export function SuggestedSkills({
                             return next;
                           })
                         }
-                        disabled={rowBusy}
+                        disabled={anyRowBusy}
                         className="btn-ghost py-1.5 text-xs disabled:opacity-50"
                       >
                         Cancel
@@ -320,7 +330,7 @@ export function SuggestedSkills({
                       <button
                         type="button"
                         onClick={() => void decide(p, "approve")}
-                        disabled={rowBusy}
+                        disabled={anyRowBusy}
                         className="btn-accent py-1.5 text-xs disabled:opacity-50"
                       >
                         {approving ? (
@@ -334,7 +344,7 @@ export function SuggestedSkills({
                       <button
                         type="button"
                         onClick={() => setEdits((x) => ({ ...x, [p.id]: p.body_md }))}
-                        disabled={rowBusy}
+                        disabled={anyRowBusy}
                         className="btn-ghost py-1.5 text-xs disabled:opacity-50"
                       >
                         <Pencil size={13} /> Edit
@@ -342,7 +352,7 @@ export function SuggestedSkills({
                       <button
                         type="button"
                         onClick={() => void decide(p, "reject")}
-                        disabled={rowBusy}
+                        disabled={anyRowBusy}
                         className="btn-ghost py-1.5 text-xs disabled:opacity-50"
                       >
                         {rejecting ? (

@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, ApiError, del, get, ijToken, patch, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { testWords, type ConnectionTestWords } from "@/lib/connectionTestWords";
 import { DETAILS_WORDS } from "@/lib/failureActions";
 import type { AgentApprovalMode, DynamicAgent, ModelOption } from "@/lib/types";
@@ -274,6 +275,7 @@ export function FacePicker({
 }) {
   const [draft, setDraft] = useState<FaceOverride>(face ?? {});
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
 
@@ -308,6 +310,8 @@ export function FacePicker({
   }
 
   async function apply() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -335,11 +339,14 @@ export function FacePicker({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function reset() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setOk(null);
@@ -352,6 +359,7 @@ export function FacePicker({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -915,6 +923,7 @@ function NameChips({
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter") {
             e.preventDefault();
             add();
@@ -1000,6 +1009,12 @@ function DynamicRow({
   const [catalog, setCatalog] = useState<string[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const catalogFetched = useRef(false);
+  const catalogLoadingRef = useRef(false);
+  const pauseBusyRef = useRef(false);
+  const busyRef = useRef(false);
+  const removingRef = useRef(false);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
 
   const storedTools = useMemo(() => agent.tools ?? [], [agent.tools]);
   const effectiveTools = effectiveOrNull(agent);
@@ -1013,21 +1028,34 @@ function DynamicRow({
   /** The tool registry (GET /tools) — the daemon's own list of what exists.
    *  Fetched lazily, once, the first time a picker is opened: ~60 specs is a
    *  wasteful payload for a card most sessions never expand. */
-  async function loadCatalog() {
-    if (catalogFetched.current) return;
-    catalogFetched.current = true;
+  const loadCatalog = useCallback(async () => {
+    if (catalogFetched.current || catalogLoadingRef.current) return;
+    catalogLoadingRef.current = true;
+    setCatalogError(null);
     try {
       const r = await get<{ tools?: { name?: string }[] }>("/tools");
       const names = (r?.tools ?? [])
         .map((t) => String(t?.name ?? "").trim())
         .filter(Boolean);
       setCatalog(Array.from(new Set(names)).sort());
+      catalogFetched.current = true;
     } catch (err) {
       // No catalog is NOT no tools: the picker falls back to the agent's own
       // roster below, so narrowing still works and nothing is claimed absent.
+      catalogFetched.current = false;
       setCatalogError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      catalogLoadingRef.current = false;
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (editing && toolMode === "explicit" && catalogError) {
+      void loadCatalog();
+    }
+  }, [epoch, editing, toolMode, catalogError, loadCatalog]);
 
   /** Everything checkable. The registry's list UNIONed with what this agent
    *  already holds — a tool it holds whose provider has since disconnected
@@ -1115,6 +1143,8 @@ function DynamicRow({
    *  excuse), then refetch so the badge comes from the daemon's row. The
    *  box closes LAST, after the request landed. */
   async function pause() {
+    if (pauseBusyRef.current || pauseBusy) return;
+    pauseBusyRef.current = true;
     setPauseBusy(true);
     setError(null);
     try {
@@ -1127,11 +1157,14 @@ function DynamicRow({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      pauseBusyRef.current = false;
       setPauseBusy(false);
     }
   }
 
   async function resume() {
+    if (pauseBusyRef.current || pauseBusy) return;
+    pauseBusyRef.current = true;
     setPauseBusy(true);
     setError(null);
     try {
@@ -1140,11 +1173,14 @@ function DynamicRow({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      pauseBusyRef.current = false;
       setPauseBusy(false);
     }
   }
 
   async function save() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -1186,16 +1222,21 @@ function DynamicRow({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function remove() {
+    if (removingRef.current) return;
+    removingRef.current = true;
     try {
       await del(`/agents/${encodeURIComponent(agent.name)}`);
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingRef.current = false;
     }
   }
 
@@ -1315,6 +1356,7 @@ function DynamicRow({
             value={pauseReason}
             onChange={(e) => setPauseReason(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void pause();
@@ -1589,9 +1631,16 @@ function DynamicRow({
                     : "."}
                 </p>
                 {catalogError && (
-                  <p className="text-[10px] text-zinc-500">
+                  <p role="alert" className="text-[10px] text-zinc-500">
                     Couldn’t load the full tool list ({catalogError}). Showing
-                    what this agent already holds.
+                    what this agent already holds.{" "}
+                    <button
+                      type="button"
+                      onClick={() => void loadCatalog()}
+                      className="rounded text-accent-soft underline-offset-2 hover:underline"
+                    >
+                      Try again
+                    </button>
                   </p>
                 )}
               </>

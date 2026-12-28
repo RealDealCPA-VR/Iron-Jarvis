@@ -19,7 +19,7 @@
  * vendor uses to know which app is asking).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Check, Copy, ExternalLink } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
@@ -55,26 +55,42 @@ export function OAuthAppForm({
   const [clientId, setClientId] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [note, setNote] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [copied, setCopied] = useState<"copied" | "unavailable" | null>(null);
   const redirect = oauthRedirectAddress(provider);
   const console_ = VENDOR_CONSOLES[provider];
 
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
   async function copyRedirect() {
     const r = await copyPlain(redirect);
     setCopied(r);
-    window.setTimeout(() => setCopied(null), 2500);
+    if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopied(null);
+    }, 2500);
   }
 
   async function save(e?: React.FormEvent) {
     e?.preventDefault();
-    if (busy) return;
+    if (busyRef.current || busy) return;
     const id = clientId.trim();
     const sec = secret.trim();
     if (!id) {
       setNote({ tone: "warn", text: OAUTH_APP_NEEDS_ID });
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setNote(null);
     try {
@@ -99,6 +115,7 @@ export function OAuthAppForm({
     } catch (err) {
       setNote({ tone: "warn", text: err instanceof ApiError ? err.message : String(err) });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

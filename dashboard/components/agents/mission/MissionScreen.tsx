@@ -90,7 +90,7 @@ const BEHIND_THE_SCENES = new Set(["memory", "maintainer"]);
 
 /** The team Jarvis can call on — shown on the front door with no mission. */
 function AvailableTeam() {
-  const { data } = useApi<{ roster?: RosterRow[] }>("/agents/roster");
+  const { data, error, reload } = useApi<{ roster?: RosterRow[] }>("/agents/roster");
   const rows = useMemo(() => {
     const ok = (data?.roster ?? []).filter(
       (r): r is RosterRow => Boolean(r) && typeof r.name === "string" && r.delegable !== false && r.healthy !== false,
@@ -117,33 +117,44 @@ function AvailableTeam() {
           </p>
         </div>
       </div>
-      <ul className="space-y-1.5 border-l hairline pl-3 ml-4">
-        {/* v1.315.0: no preview cap — the old `slice(0, 12)` would push the
-            housekeepers (sorted last above) off the panel once 11+ custom
-            teammates exist, contradicting "never hidden". Every delegable,
-            healthy teammate is listed. */}
-        {rows.map((r) => {
-          const label = r.name.includes(":") ? r.name.split(":").slice(1).join(":") : r.name;
-          return (
-            <li key={r.name} className="flex items-center gap-2.5">
-              <AgentFace name={r.name} size={24} title="" />
-              <div className="min-w-0">
-                {/* v1.316.0: a "custom:"/"remote:" name reads as typed; only a
-                    built-in id is title-cased by CSS. */}
-                <div
-                  className={`truncate text-[13px] font-medium text-zinc-200 ${
-                    r.name.includes(":") ? "" : "capitalize"
-                  }`}
-                >
-                  {label}
+      {error && !data ? (
+        <div role="alert" data-testid="mission-available-team-error" className="px-1">
+          <LoadFailedLine
+            thing="The team"
+            error={error}
+            onRetry={reload}
+            className="text-[12px] text-zinc-500"
+          />
+        </div>
+      ) : (
+        <ul className="space-y-1.5 border-l hairline pl-3 ml-4">
+          {/* v1.315.0: no preview cap — the old `slice(0, 12)` would push the
+              housekeepers (sorted last above) off the panel once 11+ custom
+              teammates exist, contradicting "never hidden". Every delegable,
+              healthy teammate is listed. */}
+          {rows.map((r) => {
+            const label = r.name.includes(":") ? r.name.split(":").slice(1).join(":") : r.name;
+            return (
+              <li key={r.name} className="flex items-center gap-2.5">
+                <AgentFace name={r.name} size={24} title="" />
+                <div className="min-w-0">
+                  {/* v1.316.0: a "custom:"/"remote:" name reads as typed; only a
+                      built-in id is title-cased by CSS. */}
+                  <div
+                    className={`truncate text-[13px] font-medium text-zinc-200 ${
+                      r.name.includes(":") ? "" : "capitalize"
+                    }`}
+                  >
+                    {label}
+                  </div>
+                  {/* v1.315.0: two lines, never cut off mid-word. */}
+                  {r.description && <div className="line-clamp-2 text-[11px] leading-snug text-zinc-500">{r.description}</div>}
                 </div>
-                {/* v1.315.0: two lines, never cut off mid-word. */}
-                {r.description && <div className="line-clamp-2 text-[11px] leading-snug text-zinc-500">{r.description}</div>}
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
@@ -292,7 +303,14 @@ export function MissionScreen({
               )}
             </div>
           ) : (
-            <MissionOutput view={view} liveStore={m.liveStore} objective="" onChanged={m.reload} onOpen={onOpen} />
+            <MissionOutput
+              key={missionId}
+              view={view}
+              liveStore={m.liveStore}
+              objective=""
+              onChanged={m.reload}
+              onOpen={onOpen}
+            />
           )}
           {m.error && view && missionId && (
             <div

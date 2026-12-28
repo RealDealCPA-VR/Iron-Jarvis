@@ -12,7 +12,7 @@
  * One main action (G4); the box and the button stack at 390 px (G11).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { ApiError, patch } from "@/lib/api";
@@ -38,25 +38,55 @@ export function GoalBudgetAdd({
   const [value, setValue] = useState(() => String(suggestedBudget(goal)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const activeGoalIdRef = useRef(goal.id);
+  activeGoalIdRef.current = goal.id;
+  const maxDollars = goal.budget?.max_dollars;
+  const spentDollars = goal.spent?.dollars;
+
+  useEffect(() => {
+    setValue(
+      String(
+        suggestedBudget({
+          budget: maxDollars !== undefined ? { max_dollars: maxDollars } : undefined,
+          spent: spentDollars !== undefined ? { dollars: spentDollars } : undefined,
+        }),
+      ),
+    );
+    setError(null);
+  }, [goal.id, maxDollars, spentDollars]);
+
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+  }, [goal.id]);
+
   if (!said) return null;
   const n = Number(value);
   const ok = Number.isFinite(n) && n > 0;
 
   async function add() {
-    if (!ok || busy) return;
+    if (!ok || busyRef.current || busy) return;
+    const startedGoalId = goal.id;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const budget: Record<string, unknown> = { ...(goal.budget ?? {}) };
       delete budget.unlimited;
       budget.max_dollars = n;
-      await patch(`/goals/${encodeURIComponent(goal.id)}`, { budget });
+      await patch(`/goals/${encodeURIComponent(startedGoalId)}`, { budget });
+      if (activeGoalIdRef.current !== startedGoalId) return;
       onChanged?.();
     } catch (e) {
+      if (activeGoalIdRef.current !== startedGoalId) return;
       // The daemon's own sentence ("…not more than this goal has already used…").
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (activeGoalIdRef.current === startedGoalId) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

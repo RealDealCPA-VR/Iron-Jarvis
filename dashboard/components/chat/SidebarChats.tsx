@@ -43,7 +43,7 @@
 // that link glows once. A chat still working is never stopped quietly: the
 // daemon's own words say what is running, and "Stop and archive" asks.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 
@@ -156,7 +156,10 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
   const [landed, setLanded] = useState(0);
   const [busyAsk, setBusyAsk] = useState<{ row: ArchiveRow; running: string[] } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
   async function archiveOne(row: ArchiveRow, stop = false) {
+    if (inFlightRef.current.has(row.id)) return;
+    inFlightRef.current.add(row.id);
     setProblem(null);
     setBusyAsk(null);
     try {
@@ -171,26 +174,35 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
       refresh();
     } catch (e) {
       setProblem(errorWords(e, "The chat was not archived."));
+    } finally {
+      inFlightRef.current.delete(row.id);
     }
   }
   async function bringBack(rows: ArchiveRow[]) {
+    const todo = rows.filter((r) => !inFlightRef.current.has(r.id));
+    if (todo.length === 0) return;
+    for (const r of todo) inFlightRef.current.add(r.id);
     note.clear();
     setProblem(null);
     const refused: string[] = [];
-    for (const r of rows) {
-      try {
-        await unarchiveChat(r.id);
-        setGone((g) => {
-          const next = new Set(g);
-          next.delete(r.id);
-          return next;
-        });
-      } catch (e) {
-        refused.push(errorWords(e, `“${r.title}” was not brought back.`));
+    try {
+      for (const r of todo) {
+        try {
+          await unarchiveChat(r.id);
+          setGone((g) => {
+            const next = new Set(g);
+            next.delete(r.id);
+            return next;
+          });
+        } catch (e) {
+          refused.push(errorWords(e, `“${r.title}” was not brought back.`));
+        }
       }
+      if (refused.length) setProblem(refused.join(" "));
+      refresh();
+    } finally {
+      for (const r of todo) inFlightRef.current.delete(r.id);
     }
-    if (refused.length) setProblem(refused.join(" "));
-    refresh();
   }
   const drag = useArchiveDrag<ArchiveDrag>((d) => {
     if (d.kind === "session") void archiveOne(d.row);

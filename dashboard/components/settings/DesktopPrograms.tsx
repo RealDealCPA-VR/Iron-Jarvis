@@ -73,16 +73,24 @@ export function DesktopPrograms() {
   const state = useApi<DesktopProgramsState>("/desktop/programs");
   const { events } = useEvents(20, PROGRAM_EVENTS);
   const seenRef = useRef<string | null>(null);
+  const mountedRef = useRef(false);
   const reload = state.reload;
   useEffect(() => {
     const newest = events[0];
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      seenRef.current = newest?.id ?? "";
+      return;
+    }
     if (!newest?.id) return;
-    const before = seenRef.current;
-    seenRef.current = newest.id;
-    if (before !== null && before !== newest.id) reload();
+    if (seenRef.current !== newest.id) {
+      seenRef.current = newest.id;
+      reload();
+    }
   }, [events, reload]);
 
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const busyKeysRef = useRef<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
 
@@ -94,8 +102,9 @@ export function DesktopPrograms() {
   const yours = (data?.never_yours ?? []).filter((n) => typeof n === "string");
 
   async function choose(row: DesktopProgramRow, next: "off" | "read" | "act") {
-    if (row.access === next) return;
-    setBusy(row.program_path);
+    if (row.access === next || busyKeysRef.current.has(row.program_path)) return;
+    busyKeysRef.current.add(row.program_path);
+    setBusyKeys(new Set(busyKeysRef.current));
     setError(null);
     try {
       await patch("/desktop/programs", { path: row.program_path, access: next });
@@ -103,12 +112,15 @@ export function DesktopPrograms() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyKeysRef.current.delete(row.program_path);
+      setBusyKeys(new Set(busyKeysRef.current));
     }
   }
 
   async function nobodyOff(row: DesktopProgramRow) {
-    setBusy(row.program_path);
+    if (busyKeysRef.current.has(row.program_path)) return;
+    busyKeysRef.current.add(row.program_path);
+    setBusyKeys(new Set(busyKeysRef.current));
     setError(null);
     try {
       await patch("/desktop/programs", { path: row.program_path, unattended: false });
@@ -116,14 +128,16 @@ export function DesktopPrograms() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyKeysRef.current.delete(row.program_path);
+      setBusyKeys(new Set(busyKeysRef.current));
     }
   }
 
   async function addNever() {
     const wanted = name.trim();
-    if (!wanted) return;
-    setBusy("never");
+    if (!wanted || busyKeysRef.current.has("never")) return;
+    busyKeysRef.current.add("never");
+    setBusyKeys(new Set(busyKeysRef.current));
     setError(null);
     try {
       await post("/desktop/never", { name: wanted });
@@ -132,7 +146,8 @@ export function DesktopPrograms() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyKeysRef.current.delete("never");
+      setBusyKeys(new Set(busyKeysRef.current));
     }
   }
 
@@ -185,7 +200,7 @@ export function DesktopPrograms() {
                           label="Turn off"
                           confirmLabel="Stop that?"
                           title="Press twice to stop. Every schedule's yes to run a task in it goes too: each needs its own Allow (two presses) again."
-                          disabled={busy === r.program_path}
+                          disabled={busyKeys.has(r.program_path)}
                           testId={`desktop-program-nobody-off-${fileOf(r.program_path)}`}
                           onConfirm={() => nobodyOff(r)}
                         />
@@ -208,7 +223,7 @@ export function DesktopPrograms() {
                           type="button"
                           role="radio"
                           aria-checked={picked}
-                          disabled={busy === r.program_path}
+                          disabled={busyKeys.has(r.program_path)}
                           onClick={() => void choose(r, c.access)}
                           className={`px-2 py-1 text-[11.5px] ${
                             picked ? "bg-white/[0.08] text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
@@ -250,7 +265,7 @@ export function DesktopPrograms() {
             />
             <ConfirmButton
               testId="desktop-never-add"
-              disabled={!name.trim() || busy === "never"}
+              disabled={!name.trim() || busyKeys.has("never")}
               onConfirm={addNever}
               label="Add to never touched"
               confirmLabel="Add for good?"

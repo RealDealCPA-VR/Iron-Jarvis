@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Modal } from "@/components/Modal";
 import { ToolMark, hasToolMark } from "@/components/buildCode/ToolMark";
 import { toolLabel } from "@/lib/buildApp";
@@ -72,18 +73,26 @@ export function CliUpdatesModal({
   const [error, setError] = useState<string | null>(null);
 
   const reqSeqRef = useRef(0);
+  const busyRef = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
+  const loadErrorRef = useRef(loadError);
+  loadErrorRef.current = loadError;
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
 
   const load = useCallback(async (checkLatest: boolean) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     const seq = ++reqSeqRef.current;
     if (checkLatest) {
       setCheckingLatest(true);
     } else {
       setLoading(true);
     }
+    setRefreshingId(null);
     setLoadError(null);
     setError(null);
     try {
@@ -110,6 +119,9 @@ export function CliUpdatesModal({
       if (checkLatest) setError(words);
       else setLoadError(words);
     } finally {
+      if (seq === reqSeqRef.current) {
+        busyRef.current = false;
+      }
       if (seq === reqSeqRef.current && openRef.current) {
         setLoading(false);
         setCheckingLatest(false);
@@ -120,6 +132,7 @@ export function CliUpdatesModal({
   useEffect(() => {
     if (!open) {
       reqSeqRef.current += 1;
+      busyRef.current = false;
       setLoading(false);
       setCheckingLatest(false);
       setRefreshingId(null);
@@ -130,6 +143,14 @@ export function CliUpdatesModal({
     setError(null);
     void load(false);
   }, [open, load]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (openRef.current && loadErrorRef.current) {
+      void load(false);
+    }
+  }, [epoch, load]);
 
   const busy = loading || checkingLatest || refreshingId !== null || updatingId !== null;
   const lockDismiss = updatingId !== null;
@@ -148,9 +169,11 @@ export function CliUpdatesModal({
   if (!open) return null;
 
   async function handleRefresh(toolId?: string) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     const seq = ++reqSeqRef.current;
-    setRefreshingId(toolId ?? "__all__");
+    const targetId = toolId ?? "__all__";
+    setRefreshingId(targetId);
     setStatus(null);
     setError(null);
     try {
@@ -170,18 +193,25 @@ export function CliUpdatesModal({
       if (seq !== reqSeqRef.current || !openRef.current) return;
       setError(errorWords(e, "Models and commands could not be refreshed."));
     } finally {
-      if (seq === reqSeqRef.current && openRef.current) setRefreshingId(null);
+      if (seq === reqSeqRef.current) {
+        busyRef.current = false;
+      }
+      if (openRef.current) {
+        setRefreshingId((cur) => (cur === targetId ? null : cur));
+      }
     }
   }
 
   async function handleUpdateInTerminal(t: CliToolStatus) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const seq = ++reqSeqRef.current;
     setUpdatingId(t.id);
     setStatus(null);
     setError(null);
     try {
       const res = await startCliUpdateInTerminal(t.id);
-      if (!openRef.current) return;
+      if (seq !== reqSeqRef.current || !openRef.current) return;
       if (!res.terminalId) {
         setError(`The update terminal for ${t.label} did not open.`);
         return;
@@ -190,10 +220,15 @@ export function CliUpdatesModal({
       if (res.pane) onOpenedTerminal?.(res.terminalId, res.pane);
       else onOpenedTerminal?.(res.terminalId);
     } catch (e) {
-      if (!openRef.current) return;
+      if (seq !== reqSeqRef.current || !openRef.current) return;
       setError(errorWords(e, `Could not open an update terminal for ${t.label}.`));
     } finally {
-      if (openRef.current) setUpdatingId(null);
+      if (seq === reqSeqRef.current) {
+        busyRef.current = false;
+      }
+      if (openRef.current) {
+        setUpdatingId((cur) => (cur === t.id ? null : cur));
+      }
     }
   }
 

@@ -378,6 +378,7 @@ function FolderGroup({
               value={renaming}
               onChange={(e) => setRenaming(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") void save();
                 else if (e.key === "Escape") setRenaming(null);
               }}
@@ -468,6 +469,7 @@ function FolderGroup({
                   maxLength={400}
                   onChange={(e) => setRowRename({ id: s.id, value: e.target.value })}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") void saveRow(s.id, s.title);
                     else if (e.key === "Escape") {
                       e.stopPropagation();

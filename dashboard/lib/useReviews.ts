@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { get } from "./api";
+import { ApiError, get } from "./api";
+import { useDaemonEpoch } from "./daemonEpoch";
 import type { Review, SessionView } from "./types";
 
 export interface ReviewsState {
   /** session_id -> Review for every session that currently has one. */
   reviews: Record<string, Review>;
   loading: boolean;
+  error?: ApiError | null;
   reload: () => void;
 }
 
@@ -20,8 +22,10 @@ export interface ReviewsState {
  * status flip re-checks, plus the caller's manual reload.
  */
 export function useReviews(sessions: SessionView[] | undefined): ReviewsState {
+  const epoch = useDaemonEpoch();
   const [reviews, setReviews] = useState<Record<string, Review>>({});
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
   const [nonce, setNonce] = useState(0);
   const firstLoad = useRef(true);
 
@@ -48,9 +52,12 @@ export function useReviews(sessions: SessionView[] | undefined): ReviewsState {
         const next: Record<string, Review> = {};
         for (const r of d.reviews ?? []) next[r.session_id] = r;
         setReviews(next);
+        setError(null);
       })
-      .catch(() => {
-        /* offline / older daemon — leave the current map as-is */
+      .catch((err) => {
+        if (cancelled) return;
+        /* offline / older daemon — leave the current map as-is while surfacing the failure */
+        setError(err instanceof ApiError ? err : new ApiError(String(err), 0));
       })
       .finally(() => {
         if (cancelled) return;
@@ -62,7 +69,7 @@ export function useReviews(sessions: SessionView[] | undefined): ReviewsState {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, nonce]);
+  }, [key, nonce, epoch]);
 
-  return { reviews, loading, reload };
+  return { reviews, loading, error, reload };
 }

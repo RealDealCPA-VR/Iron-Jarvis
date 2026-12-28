@@ -2116,6 +2116,7 @@ export function TerminalPane({
             onMouseDown={(e) => e.stopPropagation()}
             onBlur={commitRename}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") commitRename();
               // Escape ABANDONS — a rename you cannot back out of makes the
               // field something people avoid clicking.

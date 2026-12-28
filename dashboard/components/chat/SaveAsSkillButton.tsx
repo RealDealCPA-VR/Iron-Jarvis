@@ -10,7 +10,7 @@
  * in the mounted `role="status"` live region (`order-last basis-full`).
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2, Sparkles } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -40,11 +40,13 @@ export function SaveAsSkillButton({
   hoverClass?: string;
 }) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [said, setSaid] = useState<Said>(null);
   const phone = onPhoneDoor();
 
   const handleSave = useCallback(async () => {
-    if (busy || !threadId) return;
+    if (busyRef.current || busy || !threadId) return;
+    busyRef.current = true;
     setBusy(true);
     setSaid(null);
     try {
@@ -81,6 +83,7 @@ export function SaveAsSkillButton({
             : "Could not save this turn as a skill.";
       setSaid({ tone: "warn", text: msg });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }, [busy, threadId, turnId]);

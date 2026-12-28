@@ -145,6 +145,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
             disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               // The field is its own island: Enter keeps HERE and never
               // reaches the composer's send; Escape puts the line back and
               // never reaches a running turn's Stop.

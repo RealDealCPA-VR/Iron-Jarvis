@@ -17,7 +17,7 @@
  * question's id.
  */
 
-import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { Button, LoaderInline } from "@/components/ui";
 import { choiceLetter } from "@/lib/letteredChoices";
@@ -142,7 +142,18 @@ export function AskUserCard({
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<"" | "send" | "skip">("");
   const [error, setError] = useState<string | null>(null);
+  const activeIdRef = useRef(ask.id);
+  activeIdRef.current = ask.id;
+  const inFlightRef = useRef(false);
   const answer = cardAnswer(ask.questions, picks, typed);
+
+  useEffect(() => {
+    inFlightRef.current = false;
+    setPicks({});
+    setTyped({});
+    setBusy("");
+    setError(null);
+  }, [ask.id]);
 
   function toggle(q: AskUserQuestion, i: number) {
     setPicks((prev) => {
@@ -153,19 +164,30 @@ export function AskUserCard({
   }
 
   async function send(skip: boolean) {
-    if (busy) return;
+    if (inFlightRef.current || busy) return;
     if (!skip && answer === null) {
       setError("Pick an answer or type one first.");
       return;
     }
+    const startedId = ask.id;
+    inFlightRef.current = true;
     setBusy(skip ? "skip" : "send");
     setError(null);
-    const problem = await onAnswer(skip ? null : answer);
-    if (problem) {
-      setError(problem);
+    try {
+      const problem = await onAnswer(skip ? null : answer);
+      if (activeIdRef.current !== startedId) return;
+      if (problem) {
+        setError(problem);
+        setBusy("");
+        inFlightRef.current = false;
+      }
+      // Answered: the card goes when the turn says the question is settled.
+    } catch (e) {
+      if (activeIdRef.current !== startedId) return;
+      setError(e instanceof Error && e.message.trim() ? e.message.trim() : "Could not send your answer. Try again.");
       setBusy("");
+      inFlightRef.current = false;
     }
-    // Answered: the card goes when the turn says the question is settled.
   }
 
   function onSubmit(e: FormEvent) {

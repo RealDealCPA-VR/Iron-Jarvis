@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Button, ErrorNote, LoaderInline } from "@/components/ui";
 
@@ -152,11 +153,23 @@ export function RehearsalReport({
   /** Called after Keep it, so the page can show the row's new date. */
   onKept?: (view: RehearsalView) => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [view, setView] = useState<RehearsalView | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"" | "keep" | "stop">("");
   const [showAll, setShowAll] = useState(false);
   const alive = useRef(true);
+  const busyRef = useRef(false);
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const initialRef = useRef(initial ?? null);
+  initialRef.current = initial ?? null;
+  const prevIdRef = useRef(id);
+  const prevEpochRef = useRef(epoch);
   // The page's callback is read through a ref, so a new one each render
   // never restarts the reading below.
   const changed = useRef(onChange);
@@ -165,59 +178,102 @@ export function RehearsalReport({
   const hadInitial = useRef(!!initial);
 
   const load = useCallback(async () => {
+    const startedId = id;
     try {
-      const next = decodeRehearsal(await get<unknown>(`/rehearsals/${encodeURIComponent(id)}`));
-      if (alive.current && next) {
+      const next = decodeRehearsal(await get<unknown>(`/rehearsals/${encodeURIComponent(startedId)}`));
+      if (!alive.current || activeIdRef.current !== startedId) return;
+      setError(null);
+      if (next) {
         setView(next);
         changed.current?.(next);
       }
     } catch (err) {
-      if (alive.current) setError(err instanceof ApiError ? err.message : String(err));
+      if (alive.current && activeIdRef.current === startedId) {
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     }
   }, [id]);
 
   useEffect(() => {
     alive.current = true;
-    if (!hadInitial.current) void load();
+    if (prevIdRef.current !== id) {
+      prevIdRef.current = id;
+      const seed = initialRef.current;
+      hadInitial.current = !!seed;
+      busyRef.current = false;
+      setBusy("");
+      setError(null);
+      setShowAll(false);
+      setView(seed);
+      if (!seed) void load();
+    } else if (!hadInitial.current) {
+      void load();
+    }
     return () => {
       alive.current = false;
     };
-  }, [load]);
+  }, [id, load]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (!viewRef.current || errorRef.current) {
+      void load();
+    }
+  }, [epoch, load]);
 
   // Asked again only while running, on screen, and the window is visible.
   const running = view?.status === "running";
   useVisibleInterval(() => void load(), REHEARSAL_POLL_MS, running);
 
   async function keep() {
+    if (busyRef.current || busy !== "") return;
+    const startedId = id;
+    busyRef.current = true;
     setBusy("keep");
     setError(null);
     try {
-      const next = decodeRehearsal(await post<unknown>(`/rehearsals/${encodeURIComponent(id)}/keep`));
+      const next = decodeRehearsal(await post<unknown>(`/rehearsals/${encodeURIComponent(startedId)}/keep`));
+      if (!alive.current || activeIdRef.current !== startedId) return;
       if (next) {
         setView(next);
         changed.current?.(next);
         onKept?.(next);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (alive.current && activeIdRef.current === startedId) {
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      setBusy("");
+      if (activeIdRef.current === startedId) {
+        busyRef.current = false;
+        if (alive.current) setBusy("");
+      }
     }
   }
 
   async function stop() {
+    if (busyRef.current || busy !== "") return;
+    const startedId = id;
+    busyRef.current = true;
     setBusy("stop");
     setError(null);
     try {
-      const next = decodeRehearsal(await post<unknown>(`/rehearsals/${encodeURIComponent(id)}/stop`));
+      const next = decodeRehearsal(await post<unknown>(`/rehearsals/${encodeURIComponent(startedId)}/stop`));
+      if (!alive.current || activeIdRef.current !== startedId) return;
       if (next) {
         setView(next);
         changed.current?.(next);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (alive.current && activeIdRef.current === startedId) {
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      setBusy("");
+      if (activeIdRef.current === startedId) {
+        busyRef.current = false;
+        if (alive.current) setBusy("");
+      }
     }
   }
 
@@ -339,7 +395,23 @@ export function RehearsalReport({
         </p>
       )}
 
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          <span>{error}</span>
+          {!view && (
+            <>
+              {" "}
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+            </>
+          )}
+        </ErrorNote>
+      )}
 
       {view && view.status !== "running" && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1">

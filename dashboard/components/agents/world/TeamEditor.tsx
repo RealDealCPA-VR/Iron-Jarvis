@@ -14,7 +14,7 @@
  * the table will be; `edit` is the same editor opened from the world header.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, Sparkles, Users, X } from "lucide-react";
 import { put, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -63,20 +63,55 @@ export function TeamEditor({
   onCancel?: () => void;
 }) {
   const path = `/projects/${encodeURIComponent(projectId)}/team`;
-  const { data, error, loading } = useApi<TeamResponse>(path);
+  const { data, error, loading, reload } = useApi<TeamResponse>(path);
+  const [trackedProject, setTrackedProject] = useState(projectId);
+  const [staleData, setStaleData] = useState<TeamResponse | null>(null);
   const [draft, setDraft] = useState<WorldMember[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const activeProjectRef = useRef(projectId);
+  const prevLoadingRef = useRef(loading);
+  activeProjectRef.current = projectId;
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Synchronously quarantine the prior project's `useApi` snapshot on projectId
+  // switch so its team/suggestions never flash or mask a 500 on the new project.
+  if (trackedProject !== projectId) {
+    setTrackedProject(projectId);
+    setStaleData(data);
+    setDraft(null);
+    setSaving(false);
+    setSaveError(null);
+  }
+
+  useEffect(() => {
+    savingRef.current = false;
+  }, [projectId]);
+
+  // Clear `staleData` once a fresh payload reference arrives OR when a foreground
+  // fetch completes without error (handles p1 -> p2 (pending) -> p1 where useApi
+  // keeps p1's identical-JSON object reference).
+  useEffect(() => {
+    const finishedOk = prevLoadingRef.current && !loading && !error && Boolean(data);
+    prevLoadingRef.current = loading;
+    if (staleData !== null && ((data && data !== staleData) || finishedOk)) {
+      setStaleData(null);
+    }
+  }, [loading, data, error, staleData]);
+
+  const currentData = data && data !== staleData ? data : null;
 
   // Seed the draft ONCE from the daemon's team; later polls of nothing (this
   // is a single GET) never clobber what the user is arranging.
   useEffect(() => {
-    if (draft === null && data) setDraft(Array.isArray(data.team) ? data.team : []);
-  }, [data, draft]);
+    if (draft === null && currentData) {
+      setDraft(Array.isArray(currentData.team) ? currentData.team : []);
+    }
+  }, [currentData, draft]);
 
   const team = draft ?? [];
   const onTeam = useMemo(() => new Set(team.map((m) => m.name)), [team]);
-  const suggestions = (Array.isArray(data?.suggestions) ? data!.suggestions : []).filter(
+  const suggestions = (Array.isArray(currentData?.suggestions) ? currentData!.suggestions : []).filter(
     (s) => s && typeof s.name === "string" && !onTeam.has(s.name),
   );
   const suggested = new Set(suggestions.map((s) => s.name));
@@ -97,6 +132,9 @@ export function TeamEditor({
   }
 
   async function save() {
+    if (savingRef.current || saving) return;
+    const startedProject = projectId;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -105,20 +143,25 @@ export function TeamEditor({
       const res = await put<Partial<TeamResponse> & { thread_id?: string | null }>(path, {
         members: teamWireNames(team),
       });
+      if (activeProjectRef.current !== startedProject) return;
       const saved = res && Array.isArray(res.team) ? res.team : team;
       const tid = res && typeof res.thread_id === "string" && res.thread_id ? res.thread_id : null;
       await onSaved(saved, tid);
     } catch (e) {
+      if (activeProjectRef.current !== startedProject) return;
       setSaveError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setSaving(false);
+      if (activeProjectRef.current === startedProject) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
   const changed =
     draft !== null &&
     JSON.stringify(teamWireNames(draft)) !==
-      JSON.stringify(teamWireNames(Array.isArray(data?.team) ? data!.team : []));
+      JSON.stringify(teamWireNames(Array.isArray(currentData?.team) ? currentData!.team : []));
 
   return (
     <section
@@ -139,13 +182,20 @@ export function TeamEditor({
         </p>
       </header>
 
-      {!data && (loading || !error) ? (
+      {!currentData && (loading || !error) ? (
         <SkeletonRows rows={3} />
-      ) : !data && error ? (
+      ) : !currentData && error ? (
         <ErrorNote>
           {/* v1.354.0 (G59): the panels' one "couldn't load" sentence; the
               code and the server's words ride the hover title. */}
-          <span title={failureDetail(error)}>{couldntLoad("The team", error)}</span>
+          <span title={failureDetail(error)}>{couldntLoad("The team", error)}</span>{" "}
+          <button
+            type="button"
+            onClick={reload}
+            className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            Try again
+          </button>
         </ErrorNote>
       ) : (
         <>
@@ -155,7 +205,7 @@ export function TeamEditor({
             </h3>
             {team.length === 0 ? (
               <p data-testid="team-empty" className="text-sm text-zinc-500">
-                Nobody yet — add a suggestion or anyone from your agents below.
+                Nobody yet. Add a suggestion or anyone from your agents below.
               </p>
             ) : (
               <ul className="flex flex-wrap gap-2">
@@ -280,7 +330,7 @@ export function TeamEditor({
           </div>
 
           <p data-testid="team-reseat-note" className="text-xs text-zinc-500">
-            The team applies to the next objective you start in this project — Jarvis hands
+            The team applies to the next objective you start in this project. Jarvis hands
             that work only to these agents.
           </p>
 

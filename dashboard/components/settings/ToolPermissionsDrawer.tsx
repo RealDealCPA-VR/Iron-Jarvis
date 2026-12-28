@@ -55,19 +55,19 @@ export function ToolPermissionsDrawer({
     facts.overrides.length > 0 ? "overrides" : "all",
   );
   const [query, setQuery] = useState("");
-  const [busyTool, setBusyTool] = useState("");
+  const [busyTools, setBusyTools] = useState<ReadonlySet<string>>(() => new Set());
+  const busyToolsRef = useRef<Set<string>>(new Set());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [localModes, setLocalModes] = useState<Record<string, string>>({});
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const busyToolRef = useRef(busyTool);
-  busyToolRef.current = busyTool;
+  const anyBusy = busyTools.size > 0;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
-      if (hasOpenModal() || busyToolRef.current) return;
+      if (hasOpenModal() || busyToolsRef.current.size > 0) return;
       e.preventDefault();
       e.stopPropagation();
       onCloseRef.current();
@@ -107,7 +107,9 @@ export function ToolPermissionsDrawer({
   );
 
   async function updateTool(row: ToolPermissionRow, nextMode: string | null) {
-    setBusyTool(row.tool);
+    if (busyToolsRef.current.has(row.tool)) return;
+    busyToolsRef.current.add(row.tool);
+    setBusyTools(new Set(busyToolsRef.current));
     setError("");
     setNotice("");
     try {
@@ -125,7 +127,8 @@ export function ToolPermissionsDrawer({
     } catch (e) {
       setError((e as { message?: string })?.message || "Couldn't update that rule.");
     } finally {
-      setBusyTool("");
+      busyToolsRef.current.delete(row.tool);
+      setBusyTools(new Set(busyToolsRef.current));
     }
   }
 
@@ -145,9 +148,12 @@ export function ToolPermissionsDrawer({
         </div>
         <button
           type="button"
-          onClick={onClose}
+          disabled={anyBusy}
+          onClick={() => {
+            if (busyToolsRef.current.size === 0) onClose();
+          }}
           aria-label="Close tool rules"
-          className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+          className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-50"
         >
           <X size={15} />
         </button>
@@ -245,7 +251,7 @@ export function ToolPermissionsDrawer({
                   aria-label={`Approval for ${row.tool}`}
                   data-testid={`tool-perm-select-${row.tool}`}
                   value={row.mode}
-                  disabled={busyTool === row.tool}
+                  disabled={busyTools.has(row.tool)}
                   onChange={(e) => void updateTool(row, e.target.value)}
                   className="field w-40 py-1 text-[12px]"
                 >
@@ -259,7 +265,7 @@ export function ToolPermissionsDrawer({
                   <button
                     type="button"
                     data-testid={`tool-perm-reset-${row.tool}`}
-                    disabled={busyTool === row.tool}
+                    disabled={busyTools.has(row.tool)}
                     onClick={() => void updateTool(row, null)}
                     title={`Reset ${row.tool} to default`}
                     className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-50"
