@@ -83,7 +83,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .base import LTMConnector
+from .base import LTMConnector, _mask_ltm_text
 
 log = logging.getLogger(__name__)
 
@@ -381,7 +381,12 @@ class LongTermMemory:
         conn = self._connectors.get(source)
         if conn is None:
             raise ValueError(f"unknown LTM source '{source}'")
-        ref = conn.append(title, content)
+        # C8-A9 defense-in-depth: mask secret-shaped values before any connector
+        # (Markdown, Notion, Cloud, MCP, or custom) persists an LTM note.
+        ref = conn.append(
+            _mask_ltm_text(str(title or "")),
+            _mask_ltm_text(str(content or "")),
+        )
         # AFTER the write succeeded — a failed append changed nothing, and
         # bumping anyway would throw away a valid cached scan for free. This is
         # the ONLY place in the tree that calls a connector's append (verified
