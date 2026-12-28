@@ -14,10 +14,13 @@
  * downloads the card is read again every 2 s, only while it is on screen.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic } from "lucide-react";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Card, ErrorNote } from "@/components/ui";
 import { ApiError, del, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
 export interface SpeechModelView {
@@ -50,38 +53,86 @@ export function speechModelLine(v: SpeechModelView): string {
 }
 
 export function SpeechModelCard() {
+  const epoch = useDaemonEpoch();
   const [v, setV] = useState<SpeechModelView | null>(null);
+  const [loadError, setLoadError] = useState<FailureLike | null>(null);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async (opts?: { preserveError?: boolean }) => {
     try {
-      setV(await get<SpeechModelView>(SPEECH_MODEL_PATH));
+      const next = await get<SpeechModelView>(SPEECH_MODEL_PATH);
+      if (!mountedRef.current) return;
+      setV(next);
+      setLoadError(null);
+      if (!opts?.preserveError) setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!mountedRef.current) return;
+      if (e instanceof ApiError && e.status === 404) {
+        setLoadError(null);
+        return;
+      }
+      if (!opts?.preserveError) {
+        setLoadError(failureOf(e));
+        setError(e instanceof Error ? e.message : String(e));
+      }
     }
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, epoch]);
 
   const running = v?.state === "downloading" || v?.state === "unpacking";
   useVisibleInterval(() => void load(), SPEECH_POLL_MS, running);
 
   const press = useCallback(
     async (fn: () => Promise<SpeechModelView>) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
       setError("");
       try {
-        setV(await fn());
+        const next = await fn();
+        if (mountedRef.current) {
+          setV(next);
+          setLoadError(null);
+        }
       } catch (e) {
-        setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
-        await load();
+        if (mountedRef.current) {
+          setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+        }
+        await load({ preserveError: true });
+      } finally {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
       }
     },
     [load],
   );
 
-  if (!v) return null;
+  if (!v) {
+    if (!loadError) return null;
+    return (
+      <Card title="Speech model for recordings" icon={<Mic size={15} />}>
+        <LoadFailedLine
+          thing="Speech model for recordings"
+          error={loadError}
+          onRetry={() => void load()}
+          testId="speech-model-load-failed"
+        />
+      </Card>
+    );
+  }
   const idle = v.state === "none" || v.state === "failed" || v.state === "cancelled";
   return (
     <Card title="Speech model for recordings" icon={<Mic size={15} />}>
@@ -100,8 +151,9 @@ export function SpeechModelCard() {
             <button
               type="button"
               data-testid="speech-model-get"
+              disabled={busy}
               onClick={() => void press(() => post<SpeechModelView>(`${SPEECH_MODEL_PATH}/download`, {}))}
-              className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-black"
+              className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-black disabled:opacity-50"
             >
               {v.state === "none" ? `Get it (${v.size})` : "Try again"}
             </button>
@@ -110,8 +162,9 @@ export function SpeechModelCard() {
             <button
               type="button"
               data-testid="speech-model-cancel"
+              disabled={busy}
               onClick={() => void press(() => post<SpeechModelView>(`${SPEECH_MODEL_PATH}/cancel`, {}))}
-              className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-zinc-200"
+              className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-50"
             >
               Cancel
             </button>
@@ -120,8 +173,9 @@ export function SpeechModelCard() {
             <button
               type="button"
               data-testid="speech-model-remove"
+              disabled={busy}
               onClick={() => void press(() => del<SpeechModelView>(SPEECH_MODEL_PATH))}
-              className="text-xs text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-zinc-200"
+              className="text-xs text-zinc-400 underline decoration-white/20 underline-offset-2 hover:text-zinc-200 disabled:opacity-50"
             >
               Remove
             </button>

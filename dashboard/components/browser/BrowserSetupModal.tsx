@@ -186,7 +186,7 @@ function humanFailure(what: "arm" | "pair" | "grant" | "access", e: unknown): st
         return "This copy of Iron Jarvis is older than the guided setup, so it cannot open a setup window. The steps below still work — restart Iron Jarvis to get the guided one.";
       }
       if (status === 503) {
-        return "The browser bridge is not running in this copy of Iron Jarvis, so there is no setup window to open. The steps below still work.";
+        return "Your browser connection is not running in this copy of Iron Jarvis, so there is no setup window to open. The steps below still work.";
       }
       return "Iron Jarvis could not open a setup window just now. The steps below still work, and Re-arm tries again.";
     case "pair":

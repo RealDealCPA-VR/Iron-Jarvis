@@ -318,8 +318,8 @@ export function KanbanBoard({
         kind: "ok",
         text:
           kind === "approve"
-            ? `Approved — ${res?.merged || "merged"}.`
-            : "Review rejected — card moved to Failed.",
+            ? `Approved: ${res?.merged || "merged"}.`
+            : "Review rejected. Card moved to Failed.",
       });
       reload();
     } catch (err) {

@@ -109,7 +109,7 @@ export function EnableDialog({
           </h3>
           {plan.caps.length === 0 ? (
             <p className="text-[12.5px] text-zinc-400">
-              Nothing on your machine — it works entirely inside the conversation.
+              Nothing on your machine: it works entirely inside the conversation.
             </p>
           ) : (
             <ul className="space-y-1">
@@ -185,7 +185,7 @@ export function EnableDialog({
           <Users size={14} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden />
           {/* v1.356.0 (G74): plain words ("this fleet", "arms it per turn"). */}
           <span>
-            Every agent can use it — built-in agents, the ones you created, and
+            Every agent can use it: built-in agents, the ones you created, and
             agents on your other computers. In a chat, turn it on with Tools › Connections.
           </span>
         </section>

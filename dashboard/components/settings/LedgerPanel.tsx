@@ -8,9 +8,12 @@
  * a credential's row never carries a value (the daemon never sends one).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { History, RotateCcw } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Card } from "@/components/ui";
 import { timeAgo } from "@/lib/format";
 
@@ -31,35 +34,67 @@ export function LedgerPanel({
   refreshKey?: number;
   onUndone?: () => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [rows, setRows] = useState<LedgerRow[] | null>(null);
+  const [loadErr, setLoadErr] = useState<FailureLike | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(() => {
+    const seq = ++seqRef.current;
     Promise.resolve(get<{ changes?: LedgerRow[] }>("/config/ledger?limit=30"))
-      .then((d) => setRows(Array.isArray(d?.changes) ? d!.changes! : []))
-      .catch(() => setRows((r) => r ?? []));
+      .then((d) => {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setLoadErr(null);
+        setRows(Array.isArray(d?.changes) ? d!.changes! : []);
+      })
+      .catch((e) => {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setLoadErr(failureOf(e));
+      });
   }, []);
   useEffect(() => {
     load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, epoch]);
 
   async function undo(id: string) {
     setBusy(id);
     setError("");
     try {
       await post(`/undo/${encodeURIComponent(id)}`, {});
+      if (!mountedRef.current) return;
       load();
       onUndone?.();
     } catch (e) {
-      setError((e as { message?: string })?.message || "Couldn't undo that.");
+      if (mountedRef.current) {
+        setError((e as { message?: string })?.message || "Couldn't undo that.");
+      }
     } finally {
-      setBusy("");
+      if (mountedRef.current) setBusy("");
     }
   }
 
   return (
     <Card title="Changed here or in chat" icon={<History size={15} />}>
-      {rows === null ? null : rows.length === 0 ? (
+      {rows === null ? (
+        loadErr ? (
+          <LoadFailedLine
+            thing="Changes"
+            error={loadErr}
+            onRetry={load}
+            testId="settings-ledger-failed"
+          />
+        ) : null
+      ) : rows.length === 0 ? (
         <p className="text-[12px] text-zinc-500">No changes yet. Settings you change here or in chat are listed with an Undo.</p>
       ) : (
         <ul className="divide-y divide-white/[0.05]" data-testid="settings-ledger">

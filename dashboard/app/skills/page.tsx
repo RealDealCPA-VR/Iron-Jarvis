@@ -245,14 +245,20 @@ export default function SkillsPage() {
   // source chips — 40+ skills in one list could only be narrowed by source.
   const [query, setQuery] = useState("");
   const [rescanning, setRescanning] = useState(false);
+  const rescanningRef = useRef(false);
+  const [rescanError, setRescanError] = useState<string | null>(null);
   async function rescan() {
+    if (rescanning || rescanningRef.current) return;
+    rescanningRef.current = true;
     setRescanning(true);
+    setRescanError(null);
     try {
       await post("/skills/rescan");
       reload();
-    } catch {
-      /* offline — the list just stays as-is */
+    } catch (err) {
+      setRescanError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      rescanningRef.current = false;
       setRescanning(false);
     }
   }
@@ -362,6 +368,11 @@ export default function SkillsPage() {
       {offline && (
         <Reveal>
           <OfflineHint />
+        </Reveal>
+      )}
+      {rescanError && (
+        <Reveal>
+          <ErrorNote>{rescanError}</ErrorNote>
         </Reveal>
       )}
 

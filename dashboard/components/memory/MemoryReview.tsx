@@ -208,7 +208,7 @@ export function MemoryReview() {
       setNote(
         res?.started === false
           ? res.note || "Nothing new to review right now."
-          : "Review started — it will save what's worth remembering and add any " +
+          : "Review started. It will save what's worth remembering and add any " +
               "cleanup suggestions here for you to approve.",
       );
       void refresh();
@@ -232,7 +232,7 @@ export function MemoryReview() {
         kind: template.kind,
         payload: { task: template.task },
       });
-      setNote(`“${template.label}” added — you can change or remove it on Schedules.`);
+      setNote(`“${template.label}” added. You can change or remove it on Schedules.`);
       void refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
@@ -280,7 +280,7 @@ export function MemoryReview() {
             res?.applied?.undoable
             ? "Memory updated. You can undo it from Time travel."
             : "Memory updated."
-          : "Suggestion dismissed — it won't be suggested again.",
+          : "Suggestion dismissed. It won't be suggested again.",
       );
       void refresh();
     } catch (err) {
@@ -362,7 +362,7 @@ export function MemoryReview() {
       }
     >
       <p className="mb-3 text-[13px] leading-relaxed text-zinc-500">
-        Iron Jarvis adds notes to your memory bases on its own — that&apos;s always
+        Iron Jarvis adds notes to your memory bases on its own, and that&apos;s always
         undoable. Anything that would change or remove a note you already have waits
         here. <span className="text-zinc-300">Nothing is changed until you approve.</span>
       </p>
@@ -429,7 +429,7 @@ export function MemoryReview() {
                   {p.undoable && (
                     <span
                       className="inline-flex items-center gap-1 text-[11px] text-zinc-600"
-                      title="Approving this lands on the Time travel list — one click puts the notes back."
+                      title="Approving this lands on the Time travel list. One click puts the notes back."
                     >
                       <Undo2 size={11} /> undoable
                     </span>

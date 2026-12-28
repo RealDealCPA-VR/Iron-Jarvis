@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { KeyRound, Plus, ShieldCheck, EyeOff } from "lucide-react";
 import { post, del, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -52,12 +52,15 @@ export default function SecretsPage() {
   const [kind, setKind] = useState("generic");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || busyRef.current) return;
     if (!name.trim() || !value.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -77,6 +80,7 @@ export default function SecretsPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

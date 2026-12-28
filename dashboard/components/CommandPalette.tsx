@@ -939,6 +939,10 @@ export function CommandPalette() {
   const foundOffRef = useRef(false);
   /** The file a row asked to preview, or null. Survives the palette closing. */
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const previewPathRef = useRef(previewPath);
+  previewPathRef.current = previewPath;
   // Next leaps 38-b: "Do it here". `doFor` is the query the daemon said reads
   // as a change (the row shows only while the box holds exactly those
   // words: an answer about older words never shows). `doing` is the press
@@ -1081,7 +1085,13 @@ export function CommandPalette() {
         e.preventDefault();
         setOpen((o) => (o ? false : hasOpenModal() ? false : true));
       } else if (e.key === "Escape") {
-        if (!hasOpenModal()) setOpen(false);
+        if (hasOpenModal()) return;
+        if (openRef.current) {
+          setOpen(false);
+        } else if (previewPathRef.current) {
+          e.preventDefault();
+          setPreviewPath(null);
+        }
       }
     };
     // The visible search button in the TitleBar dispatches this. An event (not

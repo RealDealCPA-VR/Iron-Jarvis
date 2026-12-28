@@ -4,7 +4,7 @@
 // and pick a project directory to use as a terminal's cwd. Each folder is listed
 // lazily (`GET /fs/list?dirs_only=true`) the first time it is expanded.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Briefcase,
   ChevronRight,
@@ -19,6 +19,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useApi } from "@/lib/useApi";
 import { LoadFailedLine } from "@/components/LoadFailedLine";
 import type { Drive, FsListing, Project } from "@/lib/types";
@@ -125,6 +126,8 @@ function DirNode({
   defaultOpen?: boolean;
   calm?: boolean;
 }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [open, setOpen] = useState(defaultOpen);
   const [children, setChildren] = useState<DirNodeData[] | null>(null);
   // A root that opens on its own starts in "Loading…" (its first paint, as
@@ -132,14 +135,31 @@ function DirNode({
   const [loading, setLoading] = useState(defaultOpen);
   const [error, setError] = useState<string | null>(null);
   const active = selectedPath === node.path;
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const childrenRef = useRef(children);
+  childrenRef.current = children;
 
-  async function load() {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await get<FsListing>(
         `/fs/list?path=${encodeURIComponent(node.path)}&dirs_only=true`,
       );
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setChildren(
         data.entries.map((e) => ({
           name: e.name,
@@ -148,12 +168,12 @@ function DirNode({
         })),
       );
     } catch (e) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setError(e instanceof ApiError ? e.message : String(e));
-      setChildren([]);
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === seqRef.current) setLoading(false);
     }
-  }
+  }, [node.path]);
 
   // Auto-load the root node the first time it mounts open — in an effect,
   // never during render: a load started by a render that React then threw
@@ -166,6 +186,15 @@ function DirNode({
     if (autoLoad) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // C8-D7: recover automatically on daemon reconnect when root failed to list.
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (autoLoad && open && !loadingRef.current && (errorRef.current !== null || childrenRef.current === null)) {
+      void load();
+    }
+  }, [epoch, autoLoad, open, load]);
 
   function onRowClick() {
     onSelect(node.path);
@@ -222,12 +251,20 @@ function DirNode({
           )}
           {error && (
             <div
-              className={`flex items-center gap-1.5 py-1 ${
+              className={`flex flex-wrap items-center gap-1.5 py-1 ${
                 calm ? "text-[12px] text-tone-danger" : "text-[11px] text-tone-danger/80"
               }`}
               style={{ paddingLeft: 6 + (depth + 1) * 14 }}
             >
-              <TriangleAlert size={11} /> {error}
+              <TriangleAlert size={11} className="shrink-0" />
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="underline underline-offset-2 hover:text-zinc-100"
+              >
+                Try again
+              </button>
             </div>
           )}
           {!loading && !error && children && children.length === 0 && (

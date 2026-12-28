@@ -26,9 +26,11 @@ import { CouncilStartCard } from "@/components/council/CouncilStartCard";
 import { AttemptsCardView, LiveAttemptRows } from "@/components/council/CouncilCard";
 import { TryOnControl } from "@/components/harness/HarnessTryOn";
 import type { TryOnPick } from "@/lib/buildAttempts";
+import { get } from "@/lib/api";
+import { decodeCodingTools } from "@/lib/buildApp";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   councilReadingWords,
-  councilTools,
   discardCodeCouncil,
   keepCodeCouncil,
   undoKeepCodeCouncil,
@@ -66,14 +68,39 @@ export function CodeCouncilAsk({
   const [picks, setPicks] = useState<TryOnPick[]>([]);
   const [tools, setTools] = useState<CouncilTool[]>([]);
   const toolsRead = useRef(false);
+  const toolsLoading = useRef(false);
+  const aliveAsk = useRef(true);
   const [plan, setPlan] = useState<CouncilPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState("");
 
+  useEffect(() => {
+    aliveAsk.current = true;
+    return () => {
+      aliveAsk.current = false;
+    };
+  }, []);
+
   const loadTools = useCallback(() => {
-    if (toolsRead.current) return;
-    toolsRead.current = true;
-    void councilTools().then(setTools);
+    if (toolsRead.current || toolsLoading.current) return;
+    toolsLoading.current = true;
+    void Promise.resolve()
+      .then(() => get<unknown>("/build/app/harnesses"))
+      .then((raw) => {
+        if (!aliveAsk.current) return;
+        toolsRead.current = true;
+        setTools(
+          decodeCodingTools(raw)
+            .filter((t) => t.installed && t.signedIn !== false)
+            .map((t) => ({ id: t.id, label: t.label })),
+        );
+      })
+      .catch(() => {
+        /* leave toolsRead false so reopening Council… retries */
+      })
+      .finally(() => {
+        toolsLoading.current = false;
+      });
   }, []);
 
   async function showCard() {
@@ -186,9 +213,12 @@ export function CodeCouncilCard({
   sessionBusy?: boolean;
   readEveryMs?: number;
 }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [view, setView] = useState<CodeCouncilView | null>(null);
   const [unread, setUnread] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState("");
   const alive = useRef(true);
 
   const read = useCallback(async () => {
@@ -217,12 +247,37 @@ export function CodeCouncilCard({
   const lost = view !== null && view.card === null && !view.running;
   useVisibleInterval(() => void read(), readEveryMs, working);
 
+  // C8-D9: recover automatically on daemon reconnect if the first read failed
+  // or the council is still in flight.
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (unread || view === null || (view.card === null && view.running)) {
+      void read();
+    }
+  }, [epoch, unread, view, read]);
+
   async function stop() {
     if (stopping) return;
     setStopping(true);
-    await stopCodeCouncil(turn);
-    setStopping(false);
-    void read();
+    setStopError("");
+    try {
+      const ok = await stopCodeCouncil(turn);
+      if (alive.current && !ok) {
+        setStopError("The council could not be stopped just now. Try again.");
+      }
+    } catch (e) {
+      if (alive.current) {
+        setStopError(
+          e instanceof Error && e.message
+            ? e.message
+            : "The council could not be stopped just now. Try again.",
+        );
+      }
+    } finally {
+      if (alive.current) setStopping(false);
+    }
+    if (alive.current) void read();
   }
 
   return (
@@ -274,6 +329,11 @@ export function CodeCouncilCard({
           {view?.reviewing ? (
             <p data-testid="council-reviewing" role="status" className="text-[12px] text-zinc-400">
               {councilReadingWords(view.reviewing)}
+            </p>
+          ) : null}
+          {stopError ? (
+            <p data-testid="code-council-stop-error" role="alert" className="text-[12px] text-tone-danger">
+              {stopError}
             </p>
           ) : null}
         </div>

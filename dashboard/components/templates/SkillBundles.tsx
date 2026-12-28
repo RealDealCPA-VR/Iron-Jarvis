@@ -13,9 +13,10 @@
  * press; never polled.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Button, Card, ConfirmButton, WarnNote } from "@/components/ui";
 import {
   GITHUB_ARMED,
@@ -166,29 +167,50 @@ function BundleRow({
 function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words: string) => void }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [looking, setLooking] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState("");
   const [preview, setPreview] = useState<GithubPreview | null>(null);
+  const [previewUrl, setPreviewUrl] = useState("");
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [armed, setArmed] = useState(false);
+  const lookSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const busy = looking || loading;
   const chosen = (preview?.skills ?? []).filter((s) => s.canLoad && (picked[s.path] ?? true)).map((s) => s.path);
 
   const look = async () => {
-    if (busy || !url.trim()) return;
-    setBusy(true);
+    const targetUrl = url.trim();
+    if (busy || !targetUrl) return;
+    const seq = ++lookSeqRef.current;
+    setLooking(true);
     setProblem("");
     setPreview(null);
+    setPreviewUrl("");
     setArmed(false);
     setPicked({});
     try {
-      const got = decodeGithubPreview(await post("/templates/skill-bundles/github/preview", { url: url.trim() }));
-      if (got) setPreview(got);
-      else setProblem("GitHub's answer could not be read. Try again.");
+      const got = decodeGithubPreview(await post("/templates/skill-bundles/github/preview", { url: targetUrl }));
+      if (!mountedRef.current || seq !== lookSeqRef.current) return;
+      if (got) {
+        setPreview(got);
+        setPreviewUrl(targetUrl);
+      } else {
+        setProblem("GitHub's answer could not be read. Try again.");
+      }
     } catch (e) {
+      if (!mountedRef.current || seq !== lookSeqRef.current) return;
       setProblem(errorWords(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === lookSeqRef.current) setLooking(false);
     }
   };
 
@@ -198,21 +220,24 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
       setArmed(true);
       return;
     }
-    setBusy(true);
+    setLoading(true);
+    setProblem("");
     try {
       const raw = await post("/templates/skill-bundles/github/load", {
-        url: url.trim(),
+        url: previewUrl || url.trim(),
         commit: preview.commit,
         paths: chosen,
         confirm: true,
       });
+      if (!mountedRef.current) return;
       onChanged(loadWords(decodeLoad(raw)));
       setPreview(null);
+      setPreviewUrl("");
       setArmed(false);
     } catch (e) {
-      setProblem(errorWords(e));
+      if (mountedRef.current) setProblem(errorWords(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setLoading(false);
     }
   };
 
@@ -254,13 +279,20 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
               aria-label="GitHub repository address"
               placeholder={GITHUB_PLACEHOLDER}
               value={url}
+              disabled={loading}
               onChange={(e) => {
+                lookSeqRef.current += 1;
+                setLooking(false);
                 setUrl(e.target.value);
                 setArmed(false);
+                setPreview(null);
+                setPreviewUrl("");
+                setPicked({});
+                setProblem("");
               }}
             />
             <Button size="sm" type="submit" disabled={busy || !url.trim()} data-testid="skill-bundle-github-look">
-              {busy && !preview ? "Looking…" : "Look"}
+              {looking ? "Looking…" : "Look"}
             </Button>
           </form>
           {problem && (
@@ -325,17 +357,31 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
 }
 
 export function SkillBundles({ onLoaded }: { onLoaded?: () => void }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [bundles, setBundles] = useState<SkillBundle[] | null>(null);
   const [warning, setWarning] = useState("");
   const [note, setNote] = useState("");
+  const loadedOkRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const read = useCallback(async () => {
     try {
       const raw = await get<unknown>("/templates/skill-bundles");
+      if (!mountedRef.current) return;
+      loadedOkRef.current = true;
       setBundles(decodeBundles(raw));
       const w = (raw as { github_warning?: unknown } | null)?.github_warning;
       setWarning(typeof w === "string" ? w : "");
     } catch {
+      if (!mountedRef.current) return;
       // An older Iron Jarvis, or no answer: the card is simply not drawn.
       setBundles((b) => b ?? []);
     }
@@ -344,6 +390,14 @@ export function SkillBundles({ onLoaded }: { onLoaded?: () => void }) {
   useEffect(() => {
     void read();
   }, [read]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!loadedOkRef.current) {
+      void read();
+    }
+  }, [epoch, read]);
 
   const changed = useCallback(
     (words: string) => {

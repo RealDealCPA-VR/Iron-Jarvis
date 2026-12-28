@@ -14,6 +14,7 @@ import {
 import { usePolledApi } from "@/lib/useApi";
 import { useEvents } from "@/lib/useEvents";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { OfflineHint, Skeleton } from "@/components/ui";
 import type { Tone } from "@/components/ui";
 import {
@@ -169,6 +170,14 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
 
   const [opened, setOpened] = useState<Opened>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const stoppingIdsRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   /** THE one act: a drop, a keyboard drop, a card's main button and its
    *  Move to… menu all come here. */
@@ -178,13 +187,23 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
       if (what === "queue_tonight") setOpened({ kind: "tonight", card });
       else if (what === "land") setOpened({ kind: "merge", card });
       else if (what === "stop") {
-        stopCard(card).then(
-          () => {
-            setNote({ ok: true, text: `Stopping “${card.title}”.` });
-            reload();
-          },
-          (e) => setNote({ ok: false, text: e instanceof Error ? e.message : String(e) }),
-        );
+        if (stoppingIdsRef.current.has(card.id)) return;
+        stoppingIdsRef.current.add(card.id);
+        stopCard(card)
+          .then(
+            () => {
+              if (!mountedRef.current) return;
+              setNote({ ok: true, text: `Stopping “${card.title}”.` });
+              reload();
+            },
+            (e) => {
+              if (!mountedRef.current) return;
+              setNote({ ok: false, text: e instanceof Error ? e.message : String(e) });
+            },
+          )
+          .finally(() => {
+            stoppingIdsRef.current.delete(card.id);
+          });
       }
     },
     [reload],
@@ -233,6 +252,7 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
   const total = CODING_LANE_ORDER.reduce((n, lane) => n + (counts[lane] ?? 0), 0);
   // A project's page shows its coding cards only when it has some.
   if (embedded && total === 0 && !opened) return null;
+  const hideLanesOnError = !offline && !!error && !data;
 
   return (
     <div className="min-w-0 space-y-3" data-testid="coding-board">
@@ -262,7 +282,12 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
       ) : null}
       {offline ? <OfflineHint /> : null}
       {!offline && error ? (
-        <p className="text-[13px] text-rose-300">The board could not be read: {error.message}</p>
+        <LoadFailedLine
+          thing="The board"
+          error={error}
+          onRetry={reload}
+          testId="coding-board-load-failed"
+        />
       ) : null}
       {!error && total === 0 && !embedded ? (
         <p className="text-[13px] text-zinc-400" data-testid="coding-board-empty">
@@ -274,83 +299,87 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
         <p className="text-[12px] text-zinc-500">Only the newest 200 of each kind are shown.</p>
       ) : null}
 
-      {/* The phone's lane picker: one lane at a time below md. */}
-      <div role="tablist" aria-label="Lane" className="flex flex-wrap gap-1 md:hidden" data-testid="coding-lane-picker">
-        {CODING_LANE_ORDER.map((lane) => {
-          const w = codingLaneWords(lane);
-          const active = shown === lane;
-          return (
-            <button
-              key={lane}
-              type="button"
-              role="tab"
-              id={`coding-lane-tab-${lane}`}
-              aria-selected={active}
-              aria-controls={`coding-lane-panel-${lane}`}
-              tabIndex={active ? 0 : -1}
-              data-testid={`coding-lane-pick-${lane}`}
-              onClick={() => setPicked(lane)}
-              onKeyDown={(e) => onTabListKeyDown(e, CODING_LANE_ORDER, shown, setPicked)}
-              className={`rounded-lg px-2.5 py-1.5 text-[12.5px] ${
-                active ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
-              }`}
-            >
-              {w.title} <span className="tabular-nums text-zinc-500">{counts[lane] ?? 0}</span>
-            </button>
-          );
-        })}
-      </div>
+      {!hideLanesOnError && (
+        <>
+          {/* The phone's lane picker: one lane at a time below md. */}
+          <div role="tablist" aria-label="Lane" className="flex flex-wrap gap-1 md:hidden" data-testid="coding-lane-picker">
+            {CODING_LANE_ORDER.map((lane) => {
+              const w = codingLaneWords(lane);
+              const active = shown === lane;
+              return (
+                <button
+                  key={lane}
+                  type="button"
+                  role="tab"
+                  id={`coding-lane-tab-${lane}`}
+                  aria-selected={active}
+                  aria-controls={`coding-lane-panel-${lane}`}
+                  tabIndex={active ? 0 : -1}
+                  data-testid={`coding-lane-pick-${lane}`}
+                  onClick={() => setPicked(lane)}
+                  onKeyDown={(e) => onTabListKeyDown(e, CODING_LANE_ORDER, shown, setPicked)}
+                  className={`rounded-lg px-2.5 py-1.5 text-[12.5px] ${
+                    active ? "bg-accent/[0.08] text-accent-soft" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
+                  }`}
+                >
+                  {w.title} <span className="tabular-nums text-zinc-500">{counts[lane] ?? 0}</span>
+                </button>
+              );
+            })}
+          </div>
 
-      <DndContext sensors={sensors} onDragEnd={onDragEnd}>
-      <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5">
-        {CODING_LANE_ORDER.map((lane) => {
-          const w = codingLaneWords(lane);
-          const rows = layout.rows[lane];
-          return (
-            <LaneDrop
-              key={lane}
-              lane={lane}
-              label={w.title}
-              className={`${shown === lane ? "flex" : "hidden"} min-w-0 flex-col md:flex`}
-            >
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
-                <div className="flex items-center gap-2">
-                  <span className={`h-2.5 w-2.5 rounded-full ${DOT[w.tone]}`} />
-                  <h2 className={`text-sm font-semibold ${TEXT[w.tone]}`}>{w.title}</h2>
-                  <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium tabular-nums text-zinc-400">
-                    {counts[lane] ?? 0}
-                  </span>
-                </div>
-                <span className="text-[11px] text-zinc-600">{CODING_LANE_HINT[lane]}</span>
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-2 rounded-2xl border border-white/[0.04] bg-ink-900/40 p-2">
-                {rows.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-white/[0.07] py-6 text-center text-xs text-zinc-600">
-                    {CODING_LANE_EMPTY[lane]}
-                  </div>
-                ) : (
-                  rows.map(({ session: card, depth }) => {
-                    const kids = kidsOf.get(card.id) ?? [];
-                    return (
-                      <div key={card.id} className="min-w-0">
-                        <CodingCard
-                          card={card}
-                          depth={depth}
-                          childWords={kids.length ? childWords(kids) : ""}
-                          collapsed={collapsed.has(card.id)}
-                          onToggle={kids.length ? () => toggle(card.id) : undefined}
-                          onAct={act}
-                        />
+          <DndContext sensors={sensors} onDragEnd={onDragEnd}>
+            <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5">
+              {CODING_LANE_ORDER.map((lane) => {
+                const w = codingLaneWords(lane);
+                const rows = layout.rows[lane];
+                return (
+                  <LaneDrop
+                    key={lane}
+                    lane={lane}
+                    label={w.title}
+                    className={`${shown === lane ? "flex" : "hidden"} min-w-0 flex-col md:flex`}
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
+                      <div className="flex items-center gap-2">
+                        <span className={`h-2.5 w-2.5 rounded-full ${DOT[w.tone]}`} />
+                        <h2 className={`text-sm font-semibold ${TEXT[w.tone]}`}>{w.title}</h2>
+                        <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium tabular-nums text-zinc-400">
+                          {counts[lane] ?? 0}
+                        </span>
                       </div>
-                    );
-                  })
-                )}
-              </div>
-            </LaneDrop>
-          );
-        })}
-      </div>
-      </DndContext>
+                      <span className="text-[11px] text-zinc-600">{CODING_LANE_HINT[lane]}</span>
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-2 rounded-2xl border border-white/[0.04] bg-ink-900/40 p-2">
+                      {rows.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-white/[0.07] py-6 text-center text-xs text-zinc-600">
+                          {CODING_LANE_EMPTY[lane]}
+                        </div>
+                      ) : (
+                        rows.map(({ session: card, depth }) => {
+                          const kids = kidsOf.get(card.id) ?? [];
+                          return (
+                            <div key={card.id} className="min-w-0">
+                              <CodingCard
+                                card={card}
+                                depth={depth}
+                                childWords={kids.length ? childWords(kids) : ""}
+                                collapsed={collapsed.has(card.id)}
+                                onToggle={kids.length ? () => toggle(card.id) : undefined}
+                                onAct={act}
+                              />
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </LaneDrop>
+                );
+              })}
+            </div>
+          </DndContext>
+        </>
+      )}
     </div>
   );
 }

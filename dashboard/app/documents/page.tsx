@@ -560,19 +560,45 @@ export default function DocumentsPage() {
     };
   }, []);
 
+  const readBusyRef = useRef(false);
+  const writeBusyRef = useRef(false);
+  const enhanceBusyRef = useRef(false);
+  const liveBusyRef = useRef(false);
+  const extractSeqRef = useRef(0);
+  const extractAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      extractAbortRef.current?.abort();
+      extractAbortRef.current = null;
+    };
+  }, []);
+
   async function runExtract(path: string) {
+    const seq = ++extractSeqRef.current;
+    extractAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    extractAbortRef.current = ctrl;
+    readBusyRef.current = true;
     setReadBusy(true);
     setReadError(null);
     setReadOffline(false);
     try {
       const data = await get<DocumentRead>(
         `/documents/read?path=${encodeURIComponent(path)}`,
+        { signal: ctrl.signal },
       );
+      if (!mountedRef.current || seq !== extractSeqRef.current || ctrl.signal.aborted) return;
       setReadText(data.text ?? "");
       setReadNote(data.note ?? "");
       setReadDoneType(docTypeFor(data.path || path));
       setReadName(baseName(data.path || path));
     } catch (err) {
+      if (!mountedRef.current || seq !== extractSeqRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiError && err.cancelled) return;
       if (err instanceof ApiError && err.status === 0) setReadOffline(true);
       else setReadError(err instanceof ApiError ? err.message : String(err));
       setReadText(null);
@@ -580,19 +606,24 @@ export default function DocumentsPage() {
       setReadDoneType(null);
       setReadName(null);
     } finally {
-      setReadBusy(false);
+      if (extractAbortRef.current === ctrl) extractAbortRef.current = null;
+      if (seq === extractSeqRef.current) {
+        readBusyRef.current = false;
+        if (mountedRef.current) setReadBusy(false);
+      }
     }
   }
 
   function extract(e: React.FormEvent) {
     e.preventDefault();
+    if (readBusy || readBusyRef.current || uploadBusy) return;
     if (!readPath.trim()) return;
     void runExtract(readPath.trim());
   }
 
   /** Drop-zone flow: upload the local file, then read it straight away. */
   async function uploadAndRead(file: File) {
-    if (uploadBusy || readBusy) return;
+    if (uploadBusy || readBusy || readBusyRef.current) return;
     setUploadBusy(true);
     setReadError(null);
     setReadOffline(false);
@@ -627,7 +658,9 @@ export default function DocumentsPage() {
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
+    if (writeBusy || writeBusyRef.current) return;
     if (!name.trim() || !content.trim()) return;
+    writeBusyRef.current = true;
     setWriteBusy(true);
     setWriteError(null);
     setWriteOk(null);
@@ -637,18 +670,22 @@ export default function DocumentsPage() {
         path: name.trim(),
         content,
       });
-      setWriteOk(res);
+      if (mountedRef.current) setWriteOk(res);
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setWriteOffline(true);
       else setWriteError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setWriteBusy(false);
+      writeBusyRef.current = false;
+      if (mountedRef.current) setWriteBusy(false);
     }
   }
 
   /** Ask the daemon's AI for a polished draft — never applied without review. */
   async function enhance() {
+    if (enhanceBusy || enhanceBusyRef.current) return;
     if (!name.trim() || !content.trim()) return;
+    enhanceBusyRef.current = true;
     setEnhanceBusy(true);
     setEnhanceError(null);
     setSuggestion(null);
@@ -658,12 +695,14 @@ export default function DocumentsPage() {
         filename: name.trim(),
         content,
       });
-      setSuggestion(res);
+      if (mountedRef.current) setSuggestion(res);
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setWriteOffline(true);
       else setEnhanceError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setEnhanceBusy(false);
+      enhanceBusyRef.current = false;
+      if (mountedRef.current) setEnhanceBusy(false);
     }
   }
 
@@ -677,7 +716,9 @@ export default function DocumentsPage() {
   /** Create a living document — the daemon generates the first version inline. */
   async function createLive(e: React.FormEvent) {
     e.preventDefault();
+    if (liveBusy || liveBusyRef.current) return;
     if (!liveName.trim() || !livePrompt.trim()) return;
+    liveBusyRef.current = true;
     setLiveBusy(true);
     setLiveError(null);
     setLiveOk(null);
@@ -690,6 +731,7 @@ export default function DocumentsPage() {
         ...refreshFields(liveRefresh),
       };
       const res = await post<LivePathResult>("/documents/live", body);
+      if (!mountedRef.current) return;
       setLiveOk(res.path);
       setLiveName("");
       setLivePrompt("");
@@ -697,10 +739,12 @@ export default function DocumentsPage() {
       setLiveRefresh("manual");
       live.reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setLiveOffline(true);
       else setLiveError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setLiveBusy(false);
+      liveBusyRef.current = false;
+      if (mountedRef.current) setLiveBusy(false);
     }
   }
 

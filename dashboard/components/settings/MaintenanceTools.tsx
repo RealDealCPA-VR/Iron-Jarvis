@@ -30,6 +30,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArchiveRestore, ClipboardCopy, FolderOpen, HardDrive } from "lucide-react";
 import { get, post, put, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { requestTidyRestart } from "@/lib/desktopShell";
 import { hasOpenModal } from "@/components/Modal";
 import { ErrorNote, LoaderInline, SectionLabel } from "@/components/ui";
@@ -214,23 +215,38 @@ export interface StorageReport {
  * move itself rather than a promise the journal cannot keep.
  */
 function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refreshKey?: number }) {
+  const epoch = useDaemonEpoch();
   const [report, setReport] = useState<StorageReport | null>(null);
   const [busy, setBusy] = useState<"" | "clear" | "purge">("");
   const [confirming, setConfirming] = useState<"clear" | "purge" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      setReport(await get<StorageReport>("/maintenance/storage"));
+      const next = await get<StorageReport>("/maintenance/storage");
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setReport(next);
+      setErr(null);
     } catch (e) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErr(errorText(e));
     }
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, epoch]);
 
   const run = useCallback(
     async (action: "clear_media" | "purge_trash") => {
@@ -444,19 +460,45 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
           {note}
         </p>
       )}
-      {err && <ErrorNote>{err}</ErrorNote>}
+      {err && (
+        <ErrorNote>
+          <span className="flex flex-wrap items-center gap-2">
+            <span>{err}</span>
+            <button
+              type="button"
+              data-testid="storage-retry"
+              onClick={() => void load()}
+              className="underline underline-offset-2 hover:text-zinc-100"
+            >
+              Try again
+            </button>
+          </span>
+        </ErrorNote>
+      )}
     </div>
   );
 }
 
 function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?: number }) {
+  const epoch = useDaemonEpoch();
   const [dir, setDir] = useState("");
   const [media, setMedia] = useState(true);
   const [saved, setSaved] = useState<{ dir: string; media: boolean } | null>(null);
   const [status, setStatus] = useState<MirrorStatus | null>(null);
+  const [statusErr, setStatusErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const settingsSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // What the user has typed is never overwritten by a load that lands late
   // (measured on the live check: the settings GET resolved AFTER the folder
@@ -465,8 +507,10 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   const touched = useRef(false);
 
   const loadSettings = useCallback(async () => {
+    const seq = ++settingsSeqRef.current;
     try {
       const r = await get<{ settings?: Record<string, unknown> }>("/settings");
+      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       const s = r?.settings ?? {};
       const d = typeof s.backup_mirror_dir === "string" ? s.backup_mirror_dir : "";
       const m = s.backup_mirror_media !== false;
@@ -481,20 +525,24 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   }, []);
 
   const loadStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     try {
       const r = await get<{ mirror?: MirrorStatus }>("/maintenance/backups");
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
       setStatus(r?.mirror ?? null);
-    } catch {
-      setStatus(null);
+      setStatusErr(null);
+    } catch (e) {
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
+      setStatusErr(errorText(e));
     }
   }, []);
 
   useEffect(() => {
     void loadSettings();
-  }, [loadSettings]);
+  }, [loadSettings, epoch]);
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus, refreshKey]);
+  }, [loadStatus, refreshKey, epoch]);
 
   const trimmed = dir.trim();
   const dirty = !saved || saved.dir !== trimmed || saved.media !== media;
@@ -560,9 +608,26 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
       </div>
       {/* v1.314.0: the status line sits right under the folder it describes,
           not under the media checkbox (it read as that box's state). */}
-      <p data-testid="backup-mirror-status" className={`mt-1.5 text-[11px] ${TONE_CLASS[line.tone]}`}>
-        {line.text}
-      </p>
+      {statusErr ? (
+        <p
+          data-testid="backup-mirror-status"
+          className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-amber-300/80"
+        >
+          <span>Couldn’t read backup copy status: {statusErr}</span>
+          <button
+            type="button"
+            data-testid="backup-mirror-retry"
+            onClick={() => void loadStatus()}
+            className="underline underline-offset-2 hover:text-amber-100"
+          >
+            Try again
+          </button>
+        </p>
+      ) : (
+        <p data-testid="backup-mirror-status" className={`mt-1.5 text-[11px] ${TONE_CLASS[line.tone]}`}>
+          {line.text}
+        </p>
+      )}
       <label className="mt-2 flex items-center gap-2 text-[12px] text-zinc-400">
         <input
           id="backup-mirror-media"
@@ -616,18 +681,41 @@ export function MaintenanceTools({
   /** v1.249.0: bumped by the page after "Back up now" — re-reads the copy status. */
   refreshKey?: number;
 }) {
+  const epoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // --- Copy diagnostics ----------------------------------------------------
   const [copyState, setCopyState] = useState<"idle" | "busy" | "copied" | "unavailable">("idle");
   const [fallbackText, setFallbackText] = useState<string | null>(null);
 
   const copyDiagnostics = useCallback(async () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setCopyState("busy");
     setFallbackText(null);
     const text = await collectDiagnostics();
     const outcome = await copyPlain(text);
+    if (!mountedRef.current) return;
     if (outcome === "copied") {
       setCopyState("copied");
-      window.setTimeout(() => setCopyState("idle"), 2500);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopyState("idle");
+      }, 2500);
     } else {
       setFallbackText(text);
       setCopyState("unavailable");
@@ -657,7 +745,9 @@ export function MaintenanceTools({
 
   // --- Restore from backup ---------------------------------------------------
   const [backups, setBackups] = useState<BackupRow[] | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
   const [backupsErr, setBackupsErr] = useState<string | null>(null);
+  const backupsSeqRef = useRef(0);
   const [picked, setPicked] = useState<string>("");
   const [confirming, setConfirming] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
@@ -677,21 +767,26 @@ export function MaintenanceTools({
   }, [confirming, restoreBusy]);
 
   const loadBackups = useCallback(async () => {
-    setBackupsErr(null);
+    const seq = ++backupsSeqRef.current;
+    setBackupsLoading(true);
     try {
       const r = await get<{ backups: BackupRow[] }>("/maintenance/backups");
+      if (!mountedRef.current || seq !== backupsSeqRef.current) return;
       const rows = Array.isArray(r?.backups) ? r.backups : [];
       setBackups(rows);
+      setBackupsErr(null);
       setPicked((cur) => (cur && rows.some((b) => b.name === cur) ? cur : (rows[0]?.name ?? "")));
     } catch (err) {
-      setBackups([]);
+      if (!mountedRef.current || seq !== backupsSeqRef.current) return;
       setBackupsErr(errorText(err));
+    } finally {
+      if (mountedRef.current && seq === backupsSeqRef.current) setBackupsLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void loadBackups();
-  }, [loadBackups]);
+  }, [loadBackups, refreshKey, epoch]);
 
   const pickedRow = backups?.find((b) => b.name === picked) ?? null;
 
@@ -792,8 +887,20 @@ export function MaintenanceTools({
           as a backup first, so you can undo it. Iron Jarvis restarts right after, and won’t
           restore while something is still running.
         </p>
-        {backupsErr && <p className="mt-2 text-[11px] text-amber-300/80">Couldn’t list backups: {backupsErr}</p>}
-        {backups && backups.length === 0 && !backupsErr && (
+        {backupsErr && (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-amber-300/80">
+            <span>Couldn’t list backups: {backupsErr}</span>
+            <button
+              type="button"
+              data-testid="backups-retry"
+              onClick={() => void loadBackups()}
+              className="underline underline-offset-2 hover:text-amber-100"
+            >
+              Try again
+            </button>
+          </p>
+        )}
+        {!backupsLoading && backups && backups.length === 0 && !backupsErr && (
           <p className="mt-2 text-[11px] text-zinc-500">No backups yet — “Back up now” writes the first one.</p>
         )}
         {backups && backups.length > 0 && (

@@ -85,12 +85,21 @@ export function RecordingCard({
 }) {
   const [card, setCard] = useState<Card>(initial);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const settled = useRef(onSettle);
   settled.current = onSettle;
   const card0 = useRef(card);
   card0.current = card;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // `initial` is read once: the card then follows its job (a reopened chat
   // mounts it again from the message, where each settled state is kept).
@@ -102,49 +111,81 @@ export function RecordingCard({
   useEffect(() => {
     if (!working) return;
     let stopped = false;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const isVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+    let pausedByVis = !isVisible();
+    const schedule = () => {
+      if (stopped || pausedByVis || timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void tick();
+      }, RECORDING_POLL_MS);
+    };
     const tick = async () => {
-      if (stopped) return;
-      if (typeof document === "undefined" || document.visibilityState === "visible") {
-        try {
-          const fresh = decodeRecordingCard(await get<unknown>(`/documents/recording/${encodeURIComponent(id)}`));
-          if (!stopped && fresh) {
-            setCard(fresh);
-            if (!stillWorking(fresh)) {
-              settled.current(fresh);
-              return;
-            }
-          }
-        } catch (err) {
-          // Its record is gone (kept 30 days): say so and stop reading. Any
-          // other miss is retried on the next tick; the card keeps its words.
-          if ((err as { status?: unknown })?.status === 404) {
-            const gone: Card = {
-              ...card0.current,
-              status: "failed",
-              error: `This recording's record is no longer kept. Its transcript and notes, if they were made, are in the chat's folder.`,
-            };
-            if (!stopped) setCard(gone);
-            return;
+      if (stopped || inFlight || pausedByVis) return;
+      if (!isVisible()) {
+        schedule();
+        return;
+      }
+      inFlight = true;
+      let keepGoing = true;
+      try {
+        const fresh = decodeRecordingCard(await get<unknown>(`/documents/recording/${encodeURIComponent(id)}`));
+        if (!stopped && fresh) {
+          setCard(fresh);
+          if (!stillWorking(fresh)) {
+            settled.current(fresh);
+            keepGoing = false;
           }
         }
+      } catch (err) {
+        // Its record is gone (kept 30 days): say so and stop reading. Any
+        // other miss is retried on the next tick; the card keeps its words.
+        if ((err as { status?: unknown })?.status === 404) {
+          const gone: Card = {
+            ...card0.current,
+            status: "failed",
+            error: `This recording's record is no longer kept. Its transcript and notes, if they were made, are in the chat's folder.`,
+          };
+          if (!stopped) setCard(gone);
+          keepGoing = false;
+        }
+      } finally {
+        inFlight = false;
       }
-      if (!stopped) timer = setTimeout(() => void tick(), RECORDING_POLL_MS);
+      if (keepGoing && !stopped && !pausedByVis) schedule();
     };
-    timer = setTimeout(() => void tick(), RECORDING_POLL_MS);
+    if (!pausedByVis) schedule();
     const onShow = () => {
-      if (document.visibilityState === "visible" && timer == null) void tick();
+      if (!isVisible()) {
+        pausedByVis = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      pausedByVis = false;
+      if (!stopped && !inFlight) {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        void tick();
+      }
     };
     document.addEventListener("visibilitychange", onShow);
     return () => {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onShow);
     };
   }, [id, working]);
 
   async function writeNotes() {
-    if (!card.offer) return;
+    if (!card.offer || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     setNote("");
@@ -153,6 +194,7 @@ export function RecordingCard({
         `/documents/recording/${encodeURIComponent(id)}/notes`,
         notesBody(card, scope?.() ?? null),
       );
+      if (!mountedRef.current) return;
       const fresh = decodeRecordingCard(res.card);
       if (res.changed && fresh?.offer) {
         setNote(`Nothing was sent. The notes would now be written with ${fresh.offer.name}.`);
@@ -164,9 +206,12 @@ export function RecordingCard({
         settled.current(fresh);
       }
     } catch (err) {
-      setError(errorWords(err, "The notes were not started. Nothing was sent."));
+      if (mountedRef.current) {
+        setError(errorWords(err, "The notes were not started. Nothing was sent."));
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -180,6 +225,8 @@ export function RecordingCard({
   /** 33-b: the card's Stop. The record answers at once ("Stopping…"); the
    *  card goes on reading it until the recording has ended. */
   async function stopIt() {
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     setNote("");
@@ -188,6 +235,7 @@ export function RecordingCard({
         `/documents/recording/${encodeURIComponent(id)}/stop`,
         {},
       );
+      if (!mountedRef.current) return;
       const fresh = decodeRecordingCard(res.card);
       if (!res.ok && res.why) setNote(res.why);
       if (fresh) {
@@ -195,9 +243,12 @@ export function RecordingCard({
         if (!stillWorking(fresh)) settled.current(fresh);
       }
     } catch (err) {
-      setError(errorWords(err, "It was not stopped. Try again."));
+      if (mountedRef.current) {
+        setError(errorWords(err, "It was not stopped. Try again."));
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -219,7 +270,7 @@ export function RecordingCard({
   if (card.status === "undone") {
     return (
       <div data-testid="recording-card-undone" className="min-w-0 text-[12px] text-zinc-500 [overflow-wrap:anywhere]">
-        Undone — the transcript and notes of {card.source_name} were taken back.
+        Undone: the transcript and notes of {card.source_name} were taken back.
       </div>
     );
   }

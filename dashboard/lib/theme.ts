@@ -40,7 +40,7 @@ export const THEMES: Mark[] = [
     id: "mark1",
     mark: "Mark 1",
     name: "Daylight",
-    flavor: "Dark work on a bright canvas — full light mode.",
+    flavor: "Dark work on a bright canvas, in full light mode.",
     accent: "#0891b2",
     onLight: "#155e75",
   },
@@ -56,7 +56,7 @@ export const THEMES: Mark[] = [
     id: "mark8",
     mark: "Mark 8",
     name: "Liquid Glass",
-    flavor: "Frosted glass on silver light — clean, airy, unmistakably modern.",
+    flavor: "Frosted glass on silver light: clean, airy, unmistakably modern.",
     accent: "#0a84ff",
     onLight: "#0062cc",
   },
@@ -64,7 +64,7 @@ export const THEMES: Mark[] = [
     id: "mark23",
     mark: "Mark 23",
     name: "Gold & Red",
-    flavor: "The classic hero colors — powered up.",
+    flavor: "The classic hero colors, powered up.",
     accent: "#f5b731",
     onLight: "#92600a",
   },
@@ -119,10 +119,10 @@ export function isCustomTheme(id: string): boolean {
 export function paletteMark(p: CustomPalette): Mark {
   const flavor =
     p.mode === "system"
-      ? "Your theme — follows Windows' light or dark setting."
+      ? "Your theme: follows Windows' light or dark setting."
       : p.mode === "light"
-        ? "Your theme — light version."
-        : "Your theme — dark version.";
+        ? "Your theme: light version."
+        : "Your theme: dark version.";
   return {
     id: p.id,
     mark: "Your theme",

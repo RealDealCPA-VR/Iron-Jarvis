@@ -173,15 +173,15 @@ export function wordsBack(typed: string, items: readonly QueuedMessage[]): strin
 
 export function queuedBackWords(toolName: string, n: number): string {
   return n === 1
-    ? `${toolName} stopped before your waiting message went — it is back in your message box.`
-    : `${toolName} stopped before your ${n} waiting messages went — they are back in your message box.`;
+    ? `${toolName} stopped before your waiting message went; it is back in your message box.`
+    : `${toolName} stopped before your ${n} waiting messages went; they are back in your message box.`;
 }
 
 /** The box's placeholder while the tool works (v1.791.0 unified keys: Enter
  *  queues, Ctrl+Enter sends a note to the running reply, Shift+Enter inserts a
  *  newline). */
 export function workingPlaceholder(toolName: string): string {
-  return `${toolName} is working — Enter queues your message for when it finishes; Ctrl+Enter sends it a note now.`;
+  return `${toolName} is working. Enter queues your message for when it finishes; Ctrl+Enter sends it a note now.`;
 }
 
 /** A queued row's one line. */
@@ -299,7 +299,7 @@ export function modelWhileRunning(tool: string, toolName: string, running: boole
   return {
     held: false,
     defaultHeld,
-    title: defaultHeld ? `Going back to ${toolName}'s default starts it again — choose it once this reply ends.` : "",
+    title: defaultHeld ? `Going back to ${toolName}'s default starts it again; choose it once this reply ends.` : "",
   };
 }
 
@@ -316,13 +316,13 @@ export function effortWhileRunning(
     return {
       held: true,
       defaultHeld: true,
-      title: `${toolName} takes a new effort when it starts again — change it once this reply ends.`,
+      title: `${toolName} takes a new effort when it starts again; change it once this reply ends.`,
     };
   }
   const defaultHeld = RESTART_FOR_DEFAULT_EFFORT.has(tool);
   return {
     held: false,
     defaultHeld,
-    title: defaultHeld ? `Going back to ${toolName}'s default effort starts it again — choose it once this reply ends.` : "",
+    title: defaultHeld ? `Going back to ${toolName}'s default effort starts it again; choose it once this reply ends.` : "",
   };
 }

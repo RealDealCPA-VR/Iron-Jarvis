@@ -45,6 +45,7 @@ import Link from "next/link";
 import { Check, Pencil, Plus, SlidersHorizontal, X } from "lucide-react";
 
 import { get, patch } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import { formatAge } from "@/lib/threadStatus";
 import {
   PaneDot,
@@ -314,15 +315,41 @@ export function PaneRail({
   // Optimistic, per pane, so a box responds to the click; the daemon is the
   // truth and the next list refresh replaces it. A refused PATCH puts it back.
   const [overlay, setOverlay] = useState<Record<string, RailPaneCapabilities>>({});
+  const overlayRef = useRef<Record<string, RailPaneCapabilities>>(overlay);
+  overlayRef.current = overlay;
+  const mountedRef = useRef(true);
+  const capsOpenRef = useRef<string | null>(capsOpen);
+  capsOpenRef.current = capsOpen;
+  const capsSeqRef = useRef(0);
+  const capsTriggerRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const capBusyRef = useRef<Set<string>>(new Set());
+  const [capBusy, setCapBusy] = useState<Set<string>>(() => new Set());
+  const termsSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const openCaps = useCallback((id: string) => {
+    const seq = ++capsSeqRef.current;
+    const termsSeq = ++termsSeqRef.current;
+    capsOpenRef.current = id;
     setCapsOpen(id);
     setCapsError(null);
     setAccessFailed(false);
     setAccess("");
     get<BrowserStatus>("/browser/status")
-      .then((s) => setAccess(String(s?.access || "off")))
-      .catch(() => setAccessFailed(true));
+      .then((s) => {
+        if (!mountedRef.current || capsSeqRef.current !== seq || capsOpenRef.current !== id) return;
+        setAccess(String(s?.access || "off"));
+      })
+      .catch(() => {
+        if (!mountedRef.current || capsSeqRef.current !== seq || capsOpenRef.current !== id) return;
+        setAccessFailed(true);
+      });
     // RE-READ THE PANE, every open. `panes` comes from the Build page, which
     // fetches /terminals once on mount and never polls — so after a tick, a
     // close and a reopen, `p.capabilities` is the value from page load and the
@@ -335,9 +362,14 @@ export function PaneRail({
       "/terminals",
     )
       .then((r) => {
+        if (!mountedRef.current || termsSeqRef.current !== termsSeq || capsOpenRef.current !== id) return;
         const row = (r?.terminals || []).find((t) => t?.id === id);
         if (!row) return;
-        setOverlay((o) => ({ ...o, [id]: fullCapabilities(row.capabilities) }));
+        setOverlay((o) => {
+          const next = { ...o, [id]: fullCapabilities(row.capabilities) };
+          overlayRef.current = next;
+          return next;
+        });
       })
       .catch(() => {
         // The props are still the best answer available, and the boxes render
@@ -346,46 +378,97 @@ export function PaneRail({
   }, []);
 
   const closeCaps = useCallback(() => {
+    capsSeqRef.current += 1;
+    termsSeqRef.current += 1;
+    capsOpenRef.current = null;
     setCapsOpen(null);
     setCapsError(null);
     // The overlay is DROPPED on close and re-seeded from the daemon on the next
     // open (see `openCaps`), so it can never become a long-lived second copy of
     // the truth that quietly diverges from the pane.
+    overlayRef.current = {};
     setOverlay({});
   }, []);
 
-  const toggleCap = useCallback(
-    async (p: RailPane, key: RailCapabilityKey) => {
-      const before = fullCapabilities(p.capabilities, overlay[p.id]);
-      const next = { ...before, [key]: !before[key] };
-      setOverlay((o) => ({ ...o, [p.id]: next }));
-      setCapsError(null);
-      try {
-        // ONLY THE KEY THAT CHANGED. `TerminalSession.update_capabilities` is a
-        // real partial merge, and sending the whole five-key map made this
-        // client's cached idea of the other four AUTHORITATIVE: with a stale
-        // `before` — which is what a reopened popover had — ticking Shell
-        // shipped `browser: false` alongside it and revoked, silently, a
-        // capability the user had granted and the daemon had stored. One key is
-        // the only body that can say what the click meant.
-        const body = await patch<{ capabilities?: RailPaneCapabilities | null }>(
-          `/terminals/${p.id}`,
-          { capabilities: { [key]: next[key] } },
-        );
-        // The daemon answers with the pane's whole merged map. Adopt it: it is
-        // the truth, and it is how a value changed by another surface between
-        // the read and the write stops being wrong on screen.
-        if (body && body.capabilities) {
-          const merged = fullCapabilities(body.capabilities);
-          setOverlay((o) => ({ ...o, [p.id]: merged }));
-        }
-      } catch {
-        setOverlay((o) => ({ ...o, [p.id]: before }));
-        setCapsError("Could not save that — the terminal still has the capabilities it had.");
+  useEffect(() => {
+    if (!capsOpen) return;
+    const openId = capsOpen;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      if (hasOpenModal()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeCaps();
+      capsTriggerRefs.current.get(openId)?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [capsOpen, closeCaps]);
+
+  const toggleCap = useCallback(async (p: RailPane, key: RailCapabilityKey) => {
+    const busyKey = `${p.id}:${key}`;
+    if (capBusyRef.current.has(busyKey)) return;
+    termsSeqRef.current += 1;
+    const before = fullCapabilities(p.capabilities, overlayRef.current[p.id]);
+    const prevVal = before[key];
+    const nextVal = !prevVal;
+    capBusyRef.current.add(busyKey);
+    setCapBusy(new Set(capBusyRef.current));
+    setOverlay((o) => {
+      const base = fullCapabilities(p.capabilities, o[p.id]);
+      const next = { ...o, [p.id]: { ...base, [key]: nextVal } };
+      overlayRef.current = next;
+      return next;
+    });
+    setCapsError(null);
+    try {
+      // ONLY THE KEY THAT CHANGED. `TerminalSession.update_capabilities` is a
+      // real partial merge, and sending the whole five-key map made this
+      // client's cached idea of the other four AUTHORITATIVE: with a stale
+      // `before` — which is what a reopened popover had — ticking Shell
+      // shipped `browser: false` alongside it and revoked, silently, a
+      // capability the user had granted and the daemon had stored. One key is
+      // the only body that can say what the click meant.
+      const body = await patch<{ capabilities?: RailPaneCapabilities | null }>(
+        `/terminals/${p.id}`,
+        { capabilities: { [key]: nextVal } },
+      );
+      if (!mountedRef.current || capsOpenRef.current !== p.id) return;
+      // The daemon answers with the pane's whole merged map. Adopt it: it is
+      // the truth, and it is how a value changed by another surface between
+      // the read and the write stops being wrong on screen.
+      if (body && body.capabilities) {
+        const merged = fullCapabilities(body.capabilities);
+        setOverlay((o) => {
+          const existing = o[p.id];
+          const nextMap = { ...merged };
+          if (existing) {
+            for (const cap of PANE_CAPABILITIES) {
+              const held = existing[cap.key];
+              if (cap.key !== key && capBusyRef.current.has(`${p.id}:${cap.key}`) && typeof held === "boolean") {
+                nextMap[cap.key] = held;
+              }
+            }
+          }
+          const next = { ...o, [p.id]: nextMap };
+          overlayRef.current = next;
+          return next;
+        });
       }
-    },
-    [overlay],
-  );
+    } catch {
+      if (!mountedRef.current || capsOpenRef.current !== p.id) return;
+      setOverlay((o) => {
+        const base = fullCapabilities(p.capabilities, o[p.id]);
+        const next = { ...o, [p.id]: { ...base, [key]: prevVal } };
+        overlayRef.current = next;
+        return next;
+      });
+      setCapsError("Could not save that. The terminal still has the capabilities it had.");
+    } finally {
+      capBusyRef.current.delete(busyKey);
+      if (mountedRef.current) setCapBusy(new Set(capBusyRef.current));
+    }
+  }, []);
 
   return (
     <div
@@ -573,6 +656,10 @@ export function PaneRail({
                 {editing === p.id ? null : (
                   <span className="absolute right-1 top-1 flex items-center gap-0.5">
                     <button
+                      ref={(el) => {
+                        if (el) capsTriggerRefs.current.set(p.id, el);
+                        else capsTriggerRefs.current.delete(p.id);
+                      }}
                       type="button"
                       onClick={() => (capsOpen === p.id ? closeCaps() : openCaps(p.id))}
                       title="Capabilities for this terminal"
@@ -649,7 +736,7 @@ export function PaneRail({
                               type="button"
                               role="checkbox"
                               aria-checked={on}
-                              disabled={!clickable}
+                              disabled={!clickable || capBusy.has(`${p.id}:${cap.key}`)}
                               data-testid={`rail-cap-${p.id}-${cap.key}`}
                               onClick={() => toggleCap(p, cap.key)}
                               className={`flex w-full items-start gap-2 rounded-lg border px-2 py-1.5 text-left transition-colors ${
