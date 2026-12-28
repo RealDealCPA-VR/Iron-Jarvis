@@ -654,7 +654,7 @@ function ConnectionCard({
       } catch {
         /* daemon hiccup — keep polling until the cap */
       } finally {
-        pollInFlightRef.current = false;
+        if (pollRef.current === myPoll) pollInFlightRef.current = false;
       }
     }, 2000);
     pollRef.current = myPoll;

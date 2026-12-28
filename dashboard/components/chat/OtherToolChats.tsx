@@ -273,7 +273,6 @@ export default function OtherToolChats({
     if (wasHiddenWorkingRef.current) {
       wasHiddenWorkingRef.current = false;
       void read();
-      return;
     }
     const timer = setTimeout(() => void read(), WORKING_REREAD_MS);
     return () => clearTimeout(timer);
@@ -308,7 +307,6 @@ export default function OtherToolChats({
     if (wasHiddenWatchRef.current) {
       wasHiddenWatchRef.current = false;
       void readSteps(openTool, id);
-      return;
     }
     const timer = setTimeout(() => void readSteps(openTool, id), WATCH_REREAD_MS);
     return () => clearTimeout(timer);

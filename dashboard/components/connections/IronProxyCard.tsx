@@ -373,6 +373,7 @@ function IronProxyBody({
         `/iron-proxy/accounts/${enc(id)}/signin`,
       );
       if (!res?.terminal_id) throw new Error("Iron Jarvis did not open a sign-in terminal.");
+      if (!mountedRef.current) return;
       // v1.303.3: watch a signed-out account so its chip flips to Ready on
       // its own (an account that is already usable has nothing to wait for).
       const acc = accounts.find((a) => a.id === id);
@@ -402,6 +403,7 @@ function IronProxyBody({
       const res = await post<unknown>(`/iron-proxy/accounts/${enc(id)}/open`);
       const paneId = openedPaneId(res);
       if (!paneId) throw new Error("Iron Jarvis did not open a Build terminal.");
+      if (!mountedRef.current) return;
       router.push(terminalsHref(paneId));
     });
   }
@@ -439,6 +441,7 @@ function IronProxyBody({
       `${a.id}:group`,
       async () => {
         await put("/settings/values", { values: { account_groups: next } });
+        if (!mountedRef.current) return;
         setSavedGroups({ groups: next, over });
       },
       into ? `${a.title} is in the “${into}” group.` : `${a.title} is in no group.`,

@@ -140,6 +140,7 @@ export const ReplyGit = memo(function ReplyGit({
   const titleEdited = useRef(false);
   const seq = useRef(0);
   const draftSeq = useRef(0);
+  const actSeqRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const sessionIdRef = useRef(sessionId);
@@ -152,6 +153,7 @@ export const ReplyGit = memo(function ReplyGit({
       mountedRef.current = false;
       seq.current += 1;
       draftSeq.current += 1;
+      actSeqRef.current += 1;
     };
   }, []);
 
@@ -187,6 +189,9 @@ export const ReplyGit = memo(function ReplyGit({
     if (switched) {
       seq.current += 1;
       draftSeq.current += 1;
+      actSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy("");
       setGit(null);
       setTicked(new Set());
       setMessage("");
@@ -230,23 +235,26 @@ export const ReplyGit = memo(function ReplyGit({
     if (busyRef.current || !git || busy) return;
     busyRef.current = true;
     const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     setBusy("commit");
     setRefusal(null);
     setNote("");
     try {
       const done = await api.commit(startedSession, message, git.kind === "folder" ? Array.from(ticked) : null);
-      if (!mountedRef.current || sessionIdRef.current !== startedSession) return;
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       edited.current = false;
       setNote(`Committed ${done.sha}: ${done.subject}${done.note ? ` ${done.note}` : ""}`);
       onChanged?.();
       await readRef.current();
     } catch (e) {
-      if (mountedRef.current && sessionIdRef.current === startedSession) {
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
         setRefusal(gitRefusal(e, "The commit did not go through."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 
@@ -254,23 +262,26 @@ export const ReplyGit = memo(function ReplyGit({
     if (busyRef.current || !git || busy) return;
     busyRef.current = true;
     const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     setBusy("pr");
     setRefusal(null);
     setNote("");
     try {
       const made = await api.openPr(startedSession, title, git.prDraft.body);
-      if (!mountedRef.current || sessionIdRef.current !== startedSession) return;
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       setOpenedUrl(made.url);
       setNote(made.number ? `Pull request #${made.number} is open.` : "The pull request is open.");
       onChanged?.();
       await readRef.current();
     } catch (e) {
-      if (mountedRef.current && sessionIdRef.current === startedSession) {
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
         setRefusal(gitRefusal(e, "The pull request was not opened."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 
@@ -278,23 +289,26 @@ export const ReplyGit = memo(function ReplyGit({
     if (busyRef.current || !git || busy) return;
     busyRef.current = true;
     const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     const n = git.unpushed;
     setBusy("push");
     setRefusal(null);
     setNote("");
     try {
       const done = await api.push(startedSession);
-      if (!mountedRef.current || sessionIdRef.current !== startedSession) return;
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       setNote(pushedWords(done.branch || git.branch, done.remote || git.remote, n));
       onChanged?.();
       await readRef.current();
     } catch (e) {
-      if (mountedRef.current && sessionIdRef.current === startedSession) {
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
         setRefusal(gitRefusal(e, "The push did not go through."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 

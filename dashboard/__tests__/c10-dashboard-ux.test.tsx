@@ -351,6 +351,7 @@ describe("C10-D1 (P0): EmailComposeDialog & SendToComputer double-submit and rec
 
   it("SendToComputer locks double-click Send and recovers preview 500 via Try again and epoch bump", async () => {
     let previewFail = true;
+    let previewGets = 0;
     const sendGate = deferred<Response>();
     let handOverPosts = 0;
 
@@ -360,6 +361,7 @@ describe("C10-D1 (P0): EmailComposeDialog & SendToComputer double-submit and rec
         const url = reqUrl(input);
         const method = reqMethod(init);
         if (url.includes("/peers/desk/hand-over?") && method === "GET") {
+          previewGets += 1;
           if (previewFail) return jsonRes({ detail: "Preview unavailable" }, 500);
           return jsonRes({
             messages: 3,
@@ -379,22 +381,32 @@ describe("C10-D1 (P0): EmailComposeDialog & SendToComputer double-submit and rec
     );
 
     const onSent = vi.fn();
-    const { rerender } = render(
+    // 1. Clicking Try again fires a fresh GET and recovers once daemon succeeds.
+    const first = render(
       <DaemonEpochContext.Provider value={0}>
         <SendToComputer peer="desk" threadId="thr_1" onClose={() => {}} onSent={onSent} />
       </DaemonEpochContext.Provider>,
     );
-
-    // Preview 500 renders Try again button.
     const retryBtn = await screen.findByTestId("send-to-retry");
+    expect(previewGets).toBe(1);
+    previewFail = false;
     fireEvent.click(retryBtn);
-    await screen.findByTestId("send-to-retry");
+    await screen.findByTestId("send-to-send");
+    expect(previewGets).toBe(2);
+    first.unmount();
 
-    // Epoch bump recovers preview automatically when daemon is back.
+    // 2. Separate render verifies DaemonEpochContext bump recovers automatically.
+    previewFail = true;
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <SendToComputer peer="desk" threadId="thr_2" onClose={() => {}} onSent={onSent} />
+      </DaemonEpochContext.Provider>,
+    );
+    await screen.findByTestId("send-to-retry");
     previewFail = false;
     rerender(
       <DaemonEpochContext.Provider value={1}>
-        <SendToComputer peer="desk" threadId="thr_1" onClose={() => {}} onSent={onSent} />
+        <SendToComputer peer="desk" threadId="thr_2" onClose={() => {}} onSent={onSent} />
       </DaemonEpochContext.Provider>,
     );
 
@@ -999,11 +1011,13 @@ describe("C10-D4 (P0): DayRewind cross-day stale closure & concurrent undo, Repl
 
   it("BeforeAfter recovers from 500 via Try again button and DaemonEpochContext bump", async () => {
     let fail = true;
+    let gets = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = reqUrl(input);
-        if (url.includes("/changes/chg_9/before-after")) {
+        if (url.includes("/before-after")) {
+          gets += 1;
           if (fail) return jsonRes({ detail: "Disk busy" }, 500);
           return jsonRes({
             id: "chg_9",
@@ -1024,20 +1038,32 @@ describe("C10-D4 (P0): DayRewind cross-day stale closure & concurrent undo, Repl
       }),
     );
 
-    const { rerender } = render(
+    // 1. Clicking Try again fires a fresh GET and renders the diff once daemon recovers.
+    const first = render(
       <DaemonEpochContext.Provider value={0}>
         <BeforeAfter id="chg_9" />
       </DaemonEpochContext.Provider>,
     );
-
     const retryBtn = await screen.findByTestId("before-after-retry");
+    expect(gets).toBe(1);
+    fail = false;
     fireEvent.click(retryBtn);
-    await screen.findByTestId("before-after-retry");
+    await screen.findByTestId("before-after-diff");
+    expect(gets).toBe(2);
+    first.unmount();
 
+    // 2. Separate render verifies DaemonEpochContext bump recovers automatically.
+    fail = true;
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <BeforeAfter id="chg_10" />
+      </DaemonEpochContext.Provider>,
+    );
+    await screen.findByTestId("before-after-retry");
     fail = false;
     rerender(
       <DaemonEpochContext.Provider value={1}>
-        <BeforeAfter id="chg_9" />
+        <BeforeAfter id="chg_10" />
       </DaemonEpochContext.Provider>,
     );
     await screen.findByTestId("before-after-diff");
@@ -1070,9 +1096,11 @@ describe("C10-D5 (P0): ClientPage cross-client draft reset/stale-closure guard a
     };
   }
 
-  it("ClientPage resets Header/Folders/Preferences drafts on id switch, drops late Client A press(), and locks Add folder double-submit", async () => {
-    const addFolderGate = deferred<Response>();
-    let addFolderPosts = 0;
+  it("ClientPage resets Header/Folders/Preferences drafts on id switch, unlocks Client B while Client A press() is pending, and isolates busy finally", async () => {
+    const addFolderGateA = deferred<Response>();
+    const addFolderGateB = deferred<Response>();
+    let addFolderPostsA = 0;
+    let addFolderPostsB = 0;
     const ID_A = "client_aaaaaaaaaaaa";
     const ID_B = "client_bbbbbbbbbbbb";
 
@@ -1088,8 +1116,12 @@ describe("C10-D5 (P0): ClientPage cross-client draft reset/stale-closure guard a
           return jsonRes(clientPayload(ID_B, "Beta LLC"));
         }
         if (url.includes(`/clients/${ID_A}/folders`) && method === "POST") {
-          addFolderPosts += 1;
-          return addFolderGate.promise;
+          addFolderPostsA += 1;
+          return addFolderGateA.promise;
+        }
+        if (url.includes(`/clients/${ID_B}/folders`) && method === "POST") {
+          addFolderPostsB += 1;
+          return addFolderGateB.promise;
         }
         return jsonRes({});
       }),
@@ -1109,7 +1141,7 @@ describe("C10-D5 (P0): ClientPage cross-client draft reset/stale-closure guard a
     const addSubmit = screen.getByTestId("client-folder-add");
     fireEvent.click(addSubmit);
     fireEvent.click(addSubmit);
-    expect(addFolderPosts).toBe(1);
+    expect(addFolderPostsA).toBe(1);
 
     // Switch to Client B while Client A's Add folder POST is still pending.
     rerender(<ClientPage id={ID_B} />);
@@ -1117,11 +1149,33 @@ describe("C10-D5 (P0): ClientPage cross-client draft reset/stale-closure guard a
     // Rename draft from Client A must be gone (Header keyed on c.id).
     expect(screen.queryByDisplayValue("Alpha Renamed Draft")).not.toBeInTheDocument();
 
-    // Now Client A's pending POST settles -> Client B MUST stay rendered.
-    addFolderGate.resolve(jsonRes({ ok: true }));
+    // Client B's Add folder button MUST NOT be stuck disabled while Client A's POST is pending.
+    const folderInputB = screen.getByTestId("client-folder-add-input");
+    fireEvent.change(folderInputB, { target: { value: "C:\\Clients\\Beta" } });
+    const addSubmitB = screen.getByTestId("client-folder-add");
+    expect(addSubmitB).not.toBeDisabled();
+
+    // Submit Client B's Add folder -> locks Client B while pending.
+    fireEvent.click(addSubmitB);
+    expect(addFolderPostsB).toBe(1);
+    await waitFor(() => expect(addSubmitB).toBeDisabled());
+
+    // Now Client A's pending POST settles -> Client B MUST stay rendered AND stay locked (no finally clobber).
+    await act(async () => {
+      addFolderGateA.resolve(jsonRes({ ok: true }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Beta LLC")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha Corp")).not.toBeInTheDocument();
+    expect(addSubmitB).toBeDisabled();
+    fireEvent.click(addSubmitB);
+    expect(addFolderPostsB).toBe(1);
+
+    // Resolve Client B's pending POST -> Client B settles cleanly.
+    addFolderGateB.resolve(jsonRes({ ok: true }));
     await waitFor(() => {
       expect(screen.getByText("Beta LLC")).toBeInTheDocument();
-      expect(screen.queryByText("Alpha Corp")).not.toBeInTheDocument();
+      expect(screen.getByTestId("client-note").textContent).toContain("Added");
     });
   });
 
@@ -2058,7 +2112,7 @@ describe("C10-D11 (P1): ImprovementsInbox mutation locks & ProposalsCard offline
     const rehearseGate = deferred<Response>();
     const undoGate = deferred<Response>();
     const againGate = deferred<Response>();
-    const counts = { accept: 0, rehearse: 0, undo: 0, again: 0 };
+    const counts = { accept: 0, decline: 0, rehearse: 0, undo: 0, again: 0 };
 
     vi.stubGlobal(
       "fetch",
@@ -2141,6 +2195,10 @@ describe("C10-D11 (P1): ImprovementsInbox mutation locks & ProposalsCard offline
           counts.accept += 1;
           return acceptGate.promise;
         }
+        if (url.includes("/schedules/offers/ref_1/decline") && method === "POST") {
+          counts.decline += 1;
+          return jsonRes({ ok: true });
+        }
         if (url.includes("/schedules/offers/ref_1/rehearse") && method === "POST") {
           counts.rehearse += 1;
           return rehearseGate.promise;
@@ -2159,6 +2217,7 @@ describe("C10-D11 (P1): ImprovementsInbox mutation locks & ProposalsCard offline
 
     render(<ImprovementsInbox />);
     const acceptBtn = await screen.findByRole("button", { name: /^Accept$/i });
+    const declineBtn = screen.getByRole("button", { name: /^Decline$/i });
     const rehearseBtn = screen.getByRole("button", { name: /^Rehearse$/i });
     const undoBtn = screen.getByRole("button", { name: /^Undo this change$/i });
     const againBtn = screen.getByRole("button", { name: /^Suggest again$/i });
@@ -2166,6 +2225,16 @@ describe("C10-D11 (P1): ImprovementsInbox mutation locks & ProposalsCard offline
     fireEvent.click(rehearseBtn);
     fireEvent.click(rehearseBtn);
     expect(counts.rehearse).toBe(1);
+
+    // While Rehearse is pending, Accept and Decline MUST be disabled and fire 0 POSTs.
+    await waitFor(() => {
+      expect(acceptBtn).toBeDisabled();
+      expect(declineBtn).toBeDisabled();
+    });
+    fireEvent.click(acceptBtn);
+    fireEvent.click(declineBtn);
+    expect(counts.accept).toBe(0);
+    expect(counts.decline).toBe(0);
 
     fireEvent.click(undoBtn);
     fireEvent.click(undoBtn);
@@ -2329,12 +2398,20 @@ describe("C10-D12 (P1): OtherToolChats hidden-tab pause/epoch recovery & LiveRun
     });
     expect(reads).toBe(readsBeforeHide);
 
-    // Becoming visible catches up immediately.
+    // Becoming visible catches up immediately; even if that catch-up fails (500),
+    // the fallback WORKING_REREAD_MS timer MUST stay armed and retry instead of dying.
+    fail = true;
     await act(async () => {
       setDocHidden(false);
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(reads).toBeGreaterThan(readsBeforeHide);
+    expect(reads).toBe(readsBeforeHide + 1);
+
+    fail = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_100);
+    });
+    expect(reads).toBeGreaterThan(readsBeforeHide + 1);
   });
 
   it("LiveRunCard reloads on run.id change and epoch bump, drops stale out-of-order poll, and locks Stop/Send note", async () => {
@@ -2560,6 +2637,32 @@ describe("C10-D13 (P1): Epoch recovery across 6 components & double-submit locks
       expect(screen.getByTestId("measured-endpoints")).toBeInTheDocument();
       expect(screen.queryByTestId("desktop-task-retry-sched-desk")).not.toBeInTheDocument();
       expect(screen.queryByTestId("recorded-task-retry-sched-rec")).not.toBeInTheDocument();
+    });
+  });
+
+  it("DesktopTaskRow check() clears stale load-failure Try again so note text stays exact", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = reqMethod(init);
+        if (url.includes("/desktop/replays/sched-stale") && method === "GET") {
+          return jsonRes({ detail: "Daemon booting" }, 500);
+        }
+        if (url.includes("/desktop/precheck") && method === "POST") {
+          return jsonRes({ ok: true, words: "Window found and ready." });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    render(<DesktopTaskRow name="sched-stale" task="open-excel" proof={null} />);
+    await screen.findByTestId("desktop-task-retry-sched-stale");
+
+    fireEvent.click(screen.getByTestId("desktop-task-check-sched-stale"));
+    await waitFor(() => {
+      expect(screen.getByTestId("desktop-task-note-sched-stale").textContent).toBe("Window found and ready.");
+      expect(screen.queryByTestId("desktop-task-retry-sched-stale")).not.toBeInTheDocument();
     });
   });
 
@@ -2846,7 +2949,7 @@ describe("C10-D14 (P2): IME composition guards across Enter controls & WaitingRu
     answerGate.resolve(jsonRes({ ok: true }));
   });
 
-  it("sessions/[id] follow-up, WorkflowBuilderChat, FilePickerModal, and CodeAskCard all ignore IME Enter", async () => {
+  it("sessions/[id] follow-up, WorkflowBuilderChat, and FilePickerModal ignore IME Enter and submit on plain Enter", async () => {
     let followPosts = 0;
     let builderPosts = 0;
     let fsLists = 0;
@@ -2883,7 +2986,6 @@ describe("C10-D14 (P2): IME composition guards across Enter controls & WaitingRu
       }),
     );
 
-    const onCodeAnswer = vi.fn();
     let unmount!: () => void;
     await act(async () => {
       ({ unmount } = render(
@@ -2893,31 +2995,6 @@ describe("C10-D14 (P2): IME composition guards across Enter controls & WaitingRu
           </Suspense>
           <WorkflowsPage />
           <FilePickerModal open onClose={() => {}} onPick={() => {}} />
-          <CodeAskCard
-            asks={[
-              {
-                type: "approval",
-                at: "2026-12-27T10:00:00Z",
-                requestId: "ask_ime",
-                kind: "command",
-                title: "Run echo",
-                detail: "",
-                command: "echo hi",
-                path: "",
-                diff: "",
-                canSession: true,
-                onceOnly: false,
-                tool: "bash",
-                canAllCommands: false,
-                plan: "",
-                onceReason: "",
-              },
-            ]}
-            toolName="Claude Code"
-            dangerousMode={false}
-            armDelayMs={0}
-            onAnswer={onCodeAnswer}
-          />
         </div>,
       ));
     });
@@ -2951,13 +3028,57 @@ describe("C10-D14 (P2): IME composition guards across Enter controls & WaitingRu
     fireEvent.keyDown(pathInput, { key: "Enter" });
     await waitFor(() => expect(fsLists).toBe(listsBefore + 1));
 
-    // 4. CodeAskCard window onKey ignores IME composition Enter & Escape
+    unmount();
+  });
+
+  it("CodeAskCard window onKey ignores IME composition Enter in isolation and submits on plain Enter", async () => {
+    const onCodeAnswer = vi.fn(async () => {});
+    const { unmount } = render(
+      <CodeAskCard
+        asks={[
+          {
+            type: "approval",
+            at: "2026-12-27T10:00:00Z",
+            requestId: "ask_ime",
+            kind: "command",
+            title: "Run echo",
+            detail: "",
+            command: "echo hi",
+            path: "",
+            diff: "",
+            canSession: true,
+            onceOnly: false,
+            tool: "bash",
+            canAllCommands: false,
+            plan: "",
+            onceReason: "",
+          },
+        ]}
+        toolName="Claude Code"
+        dangerousMode={false}
+        armDelayMs={0}
+        onAnswer={onCodeAnswer}
+      />,
+    );
+
+    // Ensure CodeAskCard's window listener is truly reachable (no modal open, body focused).
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+    expect(document.activeElement).toBe(document.body);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // IME Enter (isComposing: true and keyCode: 229) MUST NOT trigger onAnswer.
     const imeEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
     Object.defineProperty(imeEnter, "isComposing", { value: true });
     window.dispatchEvent(imeEnter);
     const ime229 = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true });
     window.dispatchEvent(ime229);
     expect(onCodeAnswer).not.toHaveBeenCalled();
+
+    // Plain Enter with the exact same DOM/focus conditions MUST trigger onAnswer once (proving falsifiability).
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitFor(() => expect(onCodeAnswer).toHaveBeenCalledTimes(1));
 
     unmount();
   });

@@ -178,9 +178,9 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
       wasHiddenBuildRef.current = false;
       rereads.current += 1;
       read();
-      return;
     }
     const t = setTimeout(() => {
+      if (rereads.current >= WORK_BUILD_REREADS) return;
       rereads.current += 1;
       read();
     }, WORK_BUILD_REREAD_MS);

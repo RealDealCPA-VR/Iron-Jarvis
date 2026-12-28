@@ -519,6 +519,7 @@ export function PrCommentsLine({
                 "answer",
                 async () => {
                   const turn = await answerPrComments(threadId, chosen);
+                  if (!mountedRef.current) return;
                   setTicks(null);
                   if (turn) onAnswered?.(turn);
                 },

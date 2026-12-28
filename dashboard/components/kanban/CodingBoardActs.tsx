@@ -97,6 +97,8 @@ export function TonightCard({
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const pressSeqRef = useRef(0);
+  const prevCardIdRef = useRef(card.id);
   const cardIdRef = useRef(card.id);
   cardIdRef.current = card.id;
   const hasLookRef = useRef(false);
@@ -109,6 +111,7 @@ export function TonightCard({
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      pressSeqRef.current += 1;
     };
   }, []);
 
@@ -121,6 +124,12 @@ export function TonightCard({
   }, [epoch]);
 
   useEffect(() => {
+    if (prevCardIdRef.current !== card.id) {
+      prevCardIdRef.current = card.id;
+      pressSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+    }
     const seq = ++seqRef.current;
     setLook(null);
     setProblem(null);
@@ -141,17 +150,22 @@ export function TonightCard({
     if (busyRef.current || busy || !look?.from) return;
     busyRef.current = true;
     const startedCard = cardIdRef.current;
+    const myPress = ++pressSeqRef.current;
     setBusy(true);
     setProblem(null);
     try {
       await queueTonight(look.from);
-      if (!mountedRef.current || cardIdRef.current !== startedCard) return;
+      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
       onDone(TONIGHT_DONE);
     } catch (e) {
-      if (mountedRef.current && cardIdRef.current === startedCard) setProblem(errorWords(e));
+      if (mountedRef.current && cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
+        setProblem(errorWords(e));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -224,6 +238,9 @@ export function MergeCard({
   const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const pressSeqRef = useRef(0);
+  const pollSeqRef = useRef(0);
+  const prevCardIdRef = useRef(card.id);
   const cardIdRef = useRef(card.id);
   cardIdRef.current = card.id;
   const pollInFlightRef = useRef(false);
@@ -239,6 +256,8 @@ export function MergeCard({
     return () => {
       mountedRef.current = false;
       seqRef.current += 1;
+      pressSeqRef.current += 1;
+      pollSeqRef.current += 1;
     };
   }, []);
 
@@ -251,6 +270,14 @@ export function MergeCard({
   }, [epoch]);
 
   useEffect(() => {
+    if (prevCardIdRef.current !== card.id) {
+      prevCardIdRef.current = card.id;
+      pressSeqRef.current += 1;
+      pollSeqRef.current += 1;
+      busyRef.current = false;
+      pollInFlightRef.current = false;
+      setBusy(false);
+    }
     const seq = ++seqRef.current;
     setLook(null);
     setProblem(null);
@@ -276,10 +303,11 @@ export function MergeCard({
     if (!merge || pollInFlightRef.current) return;
     pollInFlightRef.current = true;
     const startedCard = cardIdRef.current;
+    const pollSeq = ++pollSeqRef.current;
     const mergeId = merge.id;
     try {
       const now = await readMerge(mergeId);
-      if (!mountedRef.current || cardIdRef.current !== startedCard) return;
+      if (!mountedRef.current || cardIdRef.current !== startedCard || pollSeq !== pollSeqRef.current) return;
       pollFailsRef.current = 0;
       if (now) {
         setMerge(now);
@@ -289,14 +317,14 @@ export function MergeCard({
         }
       }
     } catch (e) {
-      if (!mountedRef.current || cardIdRef.current !== startedCard) return;
+      if (!mountedRef.current || cardIdRef.current !== startedCard || pollSeq !== pollSeqRef.current) return;
       pollFailsRef.current += 1;
       if (pollFailsRef.current >= POLL_MAX_FAILS) {
         setPollStopped(true);
         setProblem(errorWords(e) || "Could not check merge status. Try again.");
       }
     } finally {
-      pollInFlightRef.current = false;
+      if (pollSeq === pollSeqRef.current) pollInFlightRef.current = false;
     }
   }, [merge, onChanged]);
   useVisibleInterval(() => void poll(), MERGE_POLL_MS, running);
@@ -307,11 +335,12 @@ export function MergeCard({
     if (!id) return;
     busyRef.current = true;
     const startedCard = cardIdRef.current;
+    const myPress = ++pressSeqRef.current;
     setBusy(true);
     setProblem(null);
     try {
       const started = await startBoardMerge(startedCard, id);
-      if (!mountedRef.current || cardIdRef.current !== startedCard) return;
+      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
       if (started) {
         pollFailsRef.current = 0;
         setPollStopped(false);
@@ -322,15 +351,17 @@ export function MergeCard({
         }
       }
     } catch (e) {
-      if (!mountedRef.current || cardIdRef.current !== startedCard) return;
+      if (!mountedRef.current || cardIdRef.current !== startedCard || pressSeqRef.current !== myPress) return;
       setProblem(errorWords(e));
       // "Changed since you looked": the card shows what is true now.
       const body = e instanceof ApiError && e.body && typeof e.body === "object" ? (e.body as Record<string, unknown>) : null;
       const fresh = body?.preview && typeof body.preview === "object" ? (body.preview as Record<string, unknown>) : null;
       if (fresh && look) setLook({ ...look, landing: decodeLanding(fresh.landing) });
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (cardIdRef.current === startedCard && pressSeqRef.current === myPress) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

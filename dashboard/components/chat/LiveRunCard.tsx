@@ -323,6 +323,7 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       ) : null}
       {!readOnly && !ended && !gone ? (
         <NoteBox
+          key={run.id}
           send={async (text) => {
             await post(`/sessions/${encodeURIComponent(run.id)}/note`, { text });
           }}
@@ -331,6 +332,7 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {!readOnly && !ended && !gone ? (
           <StopButton
+            key={run.id}
             stop={async () => {
               await post(`/sessions/${encodeURIComponent(run.id)}/cancel`);
               await load();
@@ -424,6 +426,7 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
       ) : null}
       {!readOnly && !ended && !gone && turn ? (
         <NoteBox
+          key={runKey}
           send={async (text) => {
             try {
               await post(`/chat/turns/${encodeURIComponent(turn)}/steer`, { text });
@@ -441,6 +444,7 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {!readOnly && !ended && !gone && turn ? (
           <StopButton
+            key={runKey}
             stop={async () => {
               await post(`/chat/turns/${encodeURIComponent(turn)}/stop`);
               await load();

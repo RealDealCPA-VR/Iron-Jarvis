@@ -108,6 +108,7 @@ export function DesktopTaskRow({
     busyRef.current = true;
     setBusy("allow");
     setNote(null);
+    setLoadFailed(false);
     try {
       await post(`/desktop/replays/${encodeURIComponent(name)}/allow`, {
         programs: programs.map((p) => p.path),
@@ -133,6 +134,7 @@ export function DesktopTaskRow({
     busyRef.current = true;
     setBusy("check");
     setNote(null);
+    setLoadFailed(false);
     try {
       const out = await post<{ ok?: boolean; words?: string }>("/desktop/precheck", { task });
       if (mountedRef.current) setNote(out?.words || null);

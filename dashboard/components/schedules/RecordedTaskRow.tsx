@@ -119,6 +119,7 @@ export function RecordedTaskRow({
     busyRef.current = true;
     setBusy("allow");
     setNote(null);
+    setLoadFailed(false);
     try {
       await post(`/browser/jarvis/replays/${encodeURIComponent(name)}/allow`, {
         sites: sites.map((s) => s.host),
@@ -139,6 +140,7 @@ export function RecordedTaskRow({
     busyRef.current = true;
     setBusy("check");
     setNote(null);
+    setLoadFailed(false);
     try {
       const out = await post<{ ok?: boolean; words?: string }>("/browser/jarvis/precheck", { skill });
       if (mountedRef.current) setNote(out?.words || null);

@@ -268,6 +268,8 @@ export function BranchView({
   }, [ghLive, readGithub, refreshKey]);
   useVisibleInterval(() => void readGithub(), PR_POLL_MS, ghLive);
 
+  const actSeqRef = useRef(0);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -276,6 +278,7 @@ export function BranchView({
       prSeq.current += 1;
       ciSeq.current += 1;
       ghSeq.current += 1;
+      actSeqRef.current += 1;
     };
   }, []);
 
@@ -286,6 +289,9 @@ export function BranchView({
     prSeq.current += 1;
     ciSeq.current += 1;
     ghSeq.current += 1;
+    actSeqRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
     setStatus(null);
     setChanges(null);
     setMore(false);
@@ -306,39 +312,46 @@ export function BranchView({
     setGithub([]);
   }, [sessionId, git.prUrl]);
 
-  async function act(name: string, fn: () => Promise<string | null>) {
+  async function act(name: string, fn: (stillLive: () => boolean) => Promise<string | null>) {
     if (busyRef.current) return;
     busyRef.current = true;
     const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
+    const stillLive = () =>
+      mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct;
     setBusy(name);
     setRefusal(null);
     setNote(null);
     let said: string | null = null;
     try {
-      said = await fn();
+      said = await fn(stillLive);
     } catch (e) {
-      if (mountedRef.current && sessionIdRef.current === startedSession) setRefusal(gitRefusal(e));
+      if (stillLive()) setRefusal(gitRefusal(e));
     }
     // Review (v1.378.0, the walkthrough): the branch is read again BEFORE the
     // note says what happened, so "Committed …" never sits beside the line
     // from before the commit (and a grey Push).
     try {
-      if (mountedRef.current && sessionIdRef.current === startedSession) await loadRef.current();
+      if (stillLive()) await loadRef.current();
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) {
-        if (said && sessionIdRef.current === startedSession) setNote(said);
-        setBusy(null);
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) {
+          if (said) setNote(said);
+          setBusy(null);
+        }
       }
     }
   }
 
   async function startCommit() {
+    if (busyRef.current) return;
     setMode("commit");
     setMessage("");
     setDraftNote("");
-    await act("draft", async () => {
+    await act("draft", async (stillLive) => {
       const d = await draftCommit(sessionId, root);
+      if (!stillLive()) return null;
       setMessage(d.message);
       setDraftNote(d.drafted ? "" : d.note);
       return null;
@@ -346,8 +359,9 @@ export function BranchView({
   }
 
   async function doCommit() {
-    await act("commit", async () => {
+    await act("commit", async (stillLive) => {
       const done = await commitBranch(sessionId, message, root);
+      if (!stillLive()) return null;
       setMode("idle");
       onChanged?.();
       return `Committed ${done.sha}: ${done.subject}${done.note ? ` ${done.note}` : ""}`;
@@ -370,8 +384,9 @@ export function BranchView({
   }
 
   async function doPr() {
-    await act("pr", async () => {
+    await act("pr", async (stillLive) => {
       const made = await createPr(sessionId, title, body, root);
+      if (!stillLive()) return null;
       setMode("idle");
       setPrUrl(made.url);
       onChanged?.();
@@ -386,14 +401,16 @@ export function BranchView({
   // merge that cannot go through cleanly changes nothing. A commit that
   // landed before a refused merge is said beside the refusal.
   async function keep() {
-    await act("keep", async () => {
+    await act("keep", async (stillLive) => {
       let committed = "";
       if ((status?.uncommitted ?? 0) > 0) {
         const c = await commitBranch(sessionId, keepCommitMessage(status?.prDraft.title ?? ""), root);
+        if (!stillLive()) return null;
         committed = `Committed ${c.sha}.`;
       }
       try {
         const done = await mergeBranch(sessionId, root);
+        if (!stillLive()) return null;
         setMerged({ into: done.into, where: done.where });
         onChanged?.();
         const kept = done.where
@@ -401,6 +418,7 @@ export function BranchView({
           : `Kept: the changes are in ${done.into}. It is not checked out anywhere, so no folder changed.`;
         return committed ? `${committed} ${kept}` : kept;
       } catch (e) {
+        if (!stillLive()) return null;
         if (!committed) throw e;
         const r = gitRefusal(e);
         setRefusal({ ...r, detail: `${committed} ${r.detail}` });
@@ -538,8 +556,9 @@ export function BranchView({
                 : `Push ${git.branch}`
           }
           onClick={() =>
-            void act("push", async () => {
+            void act("push", async (stillLive) => {
               const done = await pushBranch(sessionId, root);
+              if (!stillLive()) return null;
               onChanged?.();
               return `Pushed ${done.branch || git.branch} to ${done.remote}.`;
             })
@@ -574,8 +593,9 @@ export function BranchView({
         <ConfirmButton
           disabled={!!busy}
           onConfirm={() =>
-            act("discard", async () => {
+            act("discard", async (stillLive) => {
               const done = await discardBranch(sessionId, false, root);
+              if (!stillLive()) return null;
               onArchived?.();
               return done.note || "Its copy of the folder is in the trash.";
             })
@@ -773,8 +793,9 @@ export function BranchView({
           <ConfirmButton
             disabled={!!busy}
             onConfirm={() =>
-              act("remove", async () => {
+              act("remove", async (stillLive) => {
                 const done = await discardBranch(sessionId, true, root);
+                if (!stillLive()) return null;
                 onArchived?.();
                 return done.note || "Its copy of the folder is in the trash.";
               })

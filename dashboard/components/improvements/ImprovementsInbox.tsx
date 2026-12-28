@@ -431,7 +431,7 @@ function ImprovementCard({
   }, []);
 
   async function press(action: ImprovementAction, accepted: boolean, stopped = false) {
-    if (busyRef.current) return;
+    if (busyRef.current || rehearsingRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -592,7 +592,7 @@ function ImprovementCard({
             action={accept}
             testId="improvement-accept"
             className={ACCEPT_CLASS}
-            busy={busy}
+            busy={busy || rehearsing}
             onPress={() => void press(accept, true)}
           />
         ) : null}
@@ -601,7 +601,7 @@ function ImprovementCard({
             action={item.decline}
             testId="improvement-decline"
             className={DECLINE_CLASS}
-            busy={busy}
+            busy={busy || rehearsing}
             onPress={() => void press(item.decline!, false)}
           />
         ) : null}
@@ -611,7 +611,7 @@ function ImprovementCard({
             action={item.stop}
             testId="improvement-stop"
             className={DECLINE_CLASS}
-            busy={busy}
+            busy={busy || rehearsing}
             onPress={() => void press(item.stop!, false, true)}
           />
         ) : null}

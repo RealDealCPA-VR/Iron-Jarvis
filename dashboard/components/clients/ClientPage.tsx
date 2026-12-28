@@ -149,6 +149,7 @@ export function ClientPage({ id }: { id: string }) {
   const alive = useRef(true);
   const seq = useRef(0);
   const busyRef = useRef(false);
+  const pressSeqRef = useRef(0);
   const idRef = useRef(id);
   idRef.current = id;
   // Next leaps 13-b (review 3): a chat reply's Decisions opens this page AT a
@@ -187,11 +188,15 @@ export function ClientPage({ id }: { id: string }) {
     return () => {
       alive.current = false;
       seq.current += 1;
+      pressSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     seq.current += 1;
+    pressSeqRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     setNote(null);
     setPage(isClientId(id) ? { state: "loading" } : { state: "missing" });
     read();
@@ -220,21 +225,24 @@ export function ClientPage({ id }: { id: string }) {
       if (busyRef.current) return false;
       busyRef.current = true;
       const startedId = idRef.current;
+      const myPress = ++pressSeqRef.current;
       setBusy(true);
       setNote(null);
       try {
         const words = await run();
-        if (!alive.current || idRef.current !== startedId) return true;
+        if (!alive.current || idRef.current !== startedId || pressSeqRef.current !== myPress) return true;
         setNote({ words, failed: false });
         readRef.current();
         return true;
       } catch (e) {
-        if (!alive.current || idRef.current !== startedId) return false;
+        if (!alive.current || idRef.current !== startedId || pressSeqRef.current !== myPress) return false;
         setNote({ words: pressFailed(failureOf(e), action), failed: true });
         return false;
       } finally {
-        busyRef.current = false;
-        if (alive.current) setBusy(false);
+        if (idRef.current === startedId && pressSeqRef.current === myPress) {
+          busyRef.current = false;
+          if (alive.current) setBusy(false);
+        }
       }
     },
     [],
