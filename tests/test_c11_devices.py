@@ -56,6 +56,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -143,6 +144,19 @@ pytestmark = [pytest.mark.timeout(120)]
             "postgres://db.internal:5432/app",
             "postgres://alice@corp.test:***@db.internal:5432/app",
             ("p@ss", "word"),
+        ),
+        # RFC 3986 sub-delims: single quote `'` inside single- and multi-`@` passwords
+        (
+            "postgres://alice:p'ssword@db.internal:5432/app",
+            "postgres://db.internal:5432/app",
+            "postgres://alice:***@db.internal:5432/app",
+            ("p'ssword",),
+        ),
+        (
+            "postgres://alice:p'ss@word@db.internal:5432/app",
+            "postgres://db.internal:5432/app",
+            "postgres://alice:***@db.internal:5432/app",
+            ("p'ss", "word"),
         ),
     ],
 )
@@ -284,7 +298,14 @@ def test_c11_c4_store_snippet_blocks_symlink_and_junction_escapes(
         assert note and " — " not in note and " – " not in note
         monkeypatch.undo()
 
-    # 3. Positive control: normal clean repo still stores in pane folder with .gitignore.
+    # 3. Traversal / non-basename `name` must fail closed before writing anywhere.
+    for bad_name in ("", ".", "..", "../../escape.png", "..\\..\\escape.png", "sub/file.png", "a\x00b.png"):
+        with pytest.raises(ValueError, match="unsafe snippet"):
+            term_routes._store_snippet(str(repo), uploads, bad_name, b"escape-bytes")
+    assert not (repo / "escape.png").exists()
+    assert not (tmp_path / "escape.png").exists()
+
+    # 4. Positive control: normal clean repo still stores in pane folder with .gitignore.
     clean_repo = tmp_path / "clean_repo"
     clean_repo.mkdir()
     target, where, note = term_routes._store_snippet(str(clean_repo), uploads, "ok.png", b"png-data")
@@ -550,7 +571,40 @@ def test_c11_c6_recent_errors_and_query_filter_redact_all_secrets(tmp_path: Path
         assert secret not in formatted, f"leaked {secret!r} in formatted record: {formatted}"
         assert secret not in str(rec.exc_info[1])  # type: ignore[index]
 
-    # 3. configure_logging installs QueryCredentialRedactionFilter on app & root stderr handlers
+    # 3. Format-placeholder-adjacent labels (%s) must never crash getMessage()
+    #    with TypeError, and split-arg secrets (`"%s=%s"`, ("token", val)) must
+    #    still be redacted!
+    fmt_cases = [
+        ("GET /v1?key=%s", ("demo-secret-123",), "demo-secret-123", "key=REDACTED"),
+        ("Authorization: Bearer %s", ("demo-bearer-789",), "demo-bearer-789", "Bearer ***"),
+        ("token=%s failed", ("demo-tok-456",), "demo-tok-456", "token=***"),
+        ("https://alice:%s@db.internal/app", ("demo-pw-999",), "demo-pw-999", "alice:***@db.internal"),
+        ("request failed: %s=%s", ("token", "demo-split-secret"), "demo-split-secret", "token=***"),
+    ]
+    for msg_fmt, args, secret, expected_marker in fmt_cases:
+        r_fmt = logging.LogRecord("iron_jarvis.test", logging.WARNING, __file__, 1, msg_fmt, args, None)
+        assert flt.filter(r_fmt) is True
+        rendered = r_fmt.getMessage()
+        assert secret not in rendered, (msg_fmt, rendered)
+        assert expected_marker in rendered, (msg_fmt, rendered)
+
+    # Uvicorn 5-tuple args must remain a 5-tuple when per-arg redaction matches.
+    uv_rec = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:50000", "GET", "/events?token=demo-uv-tok&key=demo-uv-key", "1.1", 200),
+        None,
+    )
+    assert flt.filter(uv_rec) is True
+    assert isinstance(uv_rec.args, tuple) and len(uv_rec.args) == 5
+    uv_msg = uv_rec.getMessage()
+    assert "demo-uv-tok" not in uv_msg and "demo-uv-key" not in uv_msg
+    assert "token=REDACTED&key=REDACTED" in uv_msg
+
+    # 4. configure_logging installs QueryCredentialRedactionFilter on app & root stderr handlers
     app_stream_handlers = [
         h for h in logging.getLogger("ironjarvis").handlers if isinstance(h, logging.StreamHandler)
     ]
@@ -767,24 +821,37 @@ def test_c11_c9_pipe_backend_queue_is_bounded_and_drops_oldest() -> None:
 
 @_POSIX_ONLY
 def test_c11_c9_real_posix_pipe_backend_kills_grandchild(tmp_path: Path) -> None:
+    tmp_pid_file = tmp_path / "grandchild.pid.tmp"
     pid_file = tmp_path / "grandchild.pid"
     b = PipeBackend()
     b.start(
-        ["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"],
+        [
+            "sh",
+            "-c",
+            (
+                f"sleep 60 & echo $! > {shlex.quote(str(tmp_pid_file))} "
+                f"&& mv {shlex.quote(str(tmp_pid_file))} {shlex.quote(str(pid_file))}; wait"
+            ),
+        ],
         str(tmp_path),
         None,
         80,
         24,
     )
     try:
-        # Wait briefly for grandchild PID file to appear (bounded spin, no fixed sleep).
+        # Wait briefly for atomic grandchild PID file with valid digits.
         import time
 
+        gc_pid: int | None = None
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not pid_file.exists():
+        while time.monotonic() < deadline:
+            if pid_file.exists():
+                raw = pid_file.read_text(encoding="utf-8").strip()
+                if raw.isdigit():
+                    gc_pid = int(raw)
+                    break
             time.sleep(0.02)
-        assert pid_file.exists(), "grandchild pid file was not written"
-        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert gc_pid is not None, "grandchild pid file was not written with valid digits"
         os.kill(gc_pid, 0)  # grandchild is alive before kill()
         b.kill()
         deadline = time.monotonic() + 5.0
@@ -938,6 +1005,40 @@ async def test_c11_c10_terminal_ws_send_bytes_timeout_closes_and_unsubscribes(
     assert ws_replay.stalled_hits == 1
     assert 1013 in ws_replay.closed_codes
     assert len(sess._subscribers) == 0
+
+    # 3. When `out` finishes on the same tick as `recv_task`, terminal_ws breaks
+    #    immediately instead of looping on further receive() frames.
+    be_dead = _PushingStub()
+    sess_dead = TerminalSession(backend=be_dead, cols=80, rows=24)
+    sess_dead.start()
+    sess_dead.kill()
+    app.state.platform.terminals._sessions[sess_dead.id] = sess_dead
+
+    class _ChattyWS:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.query_params: dict[str, str] = {}
+            self.recv_calls = 0
+            self.closed_codes: list[int | None] = []
+
+        async def accept(self) -> None:
+            return None
+
+        async def send_bytes(self, _data: bytes) -> None:
+            return None
+
+        async def receive(self) -> dict[str, Any]:
+            self.recv_calls += 1
+            await asyncio.sleep(0)
+            return {"type": "websocket.receive", "bytes": b"late-input\n"}
+
+        async def close(self, code: int = 1000) -> None:
+            self.closed_codes.append(code)
+
+    ws_chatty = _ChattyWS()
+    await asyncio.wait_for(ws_route.endpoint(ws_chatty, sess_dead.id), timeout=2.0)
+    assert ws_chatty.recv_calls <= 2, f"loop did not exit when out finished: {ws_chatty.recv_calls}"
+    assert len(sess_dead._subscribers) == 0
 
 
 def test_c11_c10_terminal_ws_clamps_extreme_resize_frames(

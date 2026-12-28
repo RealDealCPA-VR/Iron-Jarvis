@@ -434,7 +434,7 @@ def secret_name(name: str) -> bool:
 #: ``DATABASE_URL`` could fall back to another database; without the sign-in
 #: the tool fails to sign in, which is the honest failure.
 _URL_USERINFO_RX = re.compile(
-    r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"'<>]*:[^/\s?#"'<>]*@|((?:git\+)?https?://)[^/\s?#"'<>]+@)"""
+    r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"<>]*:[^/\s?#"<>]*@|((?:git\+)?https?://)[^/\s?#"<>]+@)"""
 )
 #: Credential shapes ``detections.redact.mask`` does not know, read in an
 #: environment VALUE: an Azure storage key / SAS signature, a webhook address

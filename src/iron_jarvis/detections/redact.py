@@ -125,7 +125,7 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 # stays in exact lockstep with `dashboard/lib/stepDetail.ts` and linear fuzz
 # pins while `mask()` closes the multi-'@' truncation leak in O(N) time.
 _URL_MULTI_AT_RX = re.compile(
-    r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://[^/\s:?#"'<>]*:)[^\s/?#"'<>]+(@)""",
+    r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://[^/\s:?#"<>]*:)[^\s/?#"<>]+(@)""",
     re.IGNORECASE,
 )
 

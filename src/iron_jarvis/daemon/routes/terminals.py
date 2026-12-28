@@ -323,6 +323,20 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
     """
     from ...core.fs_policy import is_protected_path
 
+    # C11-C4: fail closed unless `name` is a single safe basename (no path
+    # separators, traversal segments, or NUL bytes) so neither `.ironjarvis/
+    # snippets` nor the `uploads` fallback can ever be escaped.
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or Path(name).name != name
+    ):
+        raise ValueError(f"unsafe snippet filename: {name!r}")
+
     note = ""
     if (cwd or "").strip():
         base = Path(cwd)
@@ -347,8 +361,8 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
                     # C11-C4: reject symlinks/Windows NTFS junctions at every
                     # component of `.ironjarvis/snippets`, `.gitignore`, and the
                     # snippet target before creating or writing anything, and
-                    # confirm resolved paths stay inside `base_resolved` and out
-                    # of protected directories.
+                    # confirm resolved paths stay inside exact expected parents
+                    # and out of protected directories.
                     cur = base
                     unsafe_reason = ""
                     for part in parts:
@@ -374,19 +388,25 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
                     if unsafe_reason:
                         note = unsafe_reason
                     else:
+                        dot_dir_resolved = (base / parts[0]).resolve(strict=True)
                         folder = cur
+                        folder_resolved = folder.resolve(strict=True)
                         ignore = base / parts[0] / ".gitignore"
                         target = folder / name
+                        ignore_resolved = ignore.resolve()
+                        target_resolved = target.resolve()
                         if (
                             _is_link_or_junction(ignore)
-                            or not ignore.resolve().is_relative_to(base_resolved)
-                            or is_protected_path(str(ignore.resolve()))
+                            or ignore_resolved.parent != dot_dir_resolved
+                            or not ignore_resolved.is_relative_to(base_resolved)
+                            or is_protected_path(str(ignore_resolved))
                         ):
                             note = "the terminal's snippet .gitignore path is unsafe"
                         elif (
                             _is_link_or_junction(target)
-                            or not target.resolve().is_relative_to(base_resolved)
-                            or is_protected_path(str(target.resolve()))
+                            or target_resolved.parent != folder_resolved
+                            or not target_resolved.is_relative_to(base_resolved)
+                            or is_protected_path(str(target_resolved))
                         ):
                             note = "the terminal's snippet target path is unsafe"
                         else:
@@ -398,8 +418,13 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
                     note = f"the terminal's folder is not writable ({exc.__class__.__name__})"
     else:
         note = "this terminal has no working directory"
-    uploads.mkdir(parents=True, exist_ok=True)
-    target = uploads / name
+    uploads_path = Path(uploads)
+    uploads_path.mkdir(parents=True, exist_ok=True)
+    uploads_resolved = uploads_path.resolve(strict=True)
+    target = uploads_path / name
+    target_resolved = target.resolve()
+    if _is_link_or_junction(target) or target_resolved.parent != uploads_resolved:
+        raise ValueError(f"unsafe snippet fallback path: {name!r}")
     target.write_bytes(blob)
     return target, "uploads", note
 
@@ -1866,7 +1891,7 @@ def register(app: FastAPI, d) -> None:
                 done, _ = await asyncio.wait(
                     {recv_task, out}, return_when=asyncio.FIRST_COMPLETED
                 )
-                if out in done and recv_task not in done:
+                if out in done:
                     break
                 cur_recv, recv_task = recv_task, None
                 if cur_recv.cancelled():

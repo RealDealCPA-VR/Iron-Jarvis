@@ -358,11 +358,34 @@ class QueryCredentialRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             args = record.args
-            if isinstance(args, tuple) and args:
-                record.args = tuple(_redact_log_value(a) for a in args)
-            elif isinstance(args, dict) and args:
-                record.args = {k: _redact_log_value(v) for k, v in args.items()}
-            record.msg = _redact_log_value(record.msg)
+            if args:
+                # Render first so split-arg secrets (`("%s=%s", ("token", secret))`)
+                # and placeholder-adjacent labels (`("key=%s", (secret,))`) are
+                # caught without corrupting format placeholders or crashing
+                # `record.getMessage()` (C11-C6).
+                rendered = record.getMessage()
+                red_rendered = _redact_text(rendered)
+                if isinstance(args, tuple):
+                    red_args: Any = tuple(_redact_log_value(a) for a in args)
+                elif isinstance(args, dict):
+                    red_args = {k: _redact_log_value(v) for k, v in args.items()}
+                else:
+                    red_args = _redact_log_value(args)
+                red_msg = _redact_log_value(record.msg)
+                preserve = False
+                try:
+                    if (str(red_msg) % red_args) == red_rendered:
+                        preserve = True
+                except Exception:  # noqa: BLE001
+                    preserve = False
+                if preserve:
+                    record.msg = red_msg
+                    record.args = red_args
+                else:
+                    record.msg = red_rendered
+                    record.args = ()
+            else:
+                record.msg = _redact_log_value(record.msg)
             # C11-C6: Scrub secrets from exception text and exc_info so
             # upstream HTTP errors or tracebacks carrying query credentials,
             # URL passwords, or Bearer headers never leak to logs.
