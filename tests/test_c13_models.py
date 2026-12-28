@@ -666,12 +666,27 @@ def test_c13_b5_excel_outside_and_workbook_link_guards(
     assert "may not read" in XF.link_reason(rel_to_secret, workbook_path=allowed / "book.xlsx")
 
     # Subtraction / unary-minus and unquoted dot-prefixed forward-slash paths.
-    sub_win_secret = f"=A1-{secret}\\[taxes.xlsx]Sheet1!A1"
-    links_win = W.workbook_links(sub_win_secret)
-    assert links_win and links_win[0]["dir"] == f"{secret}\\"
-    assert "may not read" in XF.link_reason(sub_win_secret)
+    sub_native_secret = f"=A1-{secret}{os.sep}[taxes.xlsx]Sheet1!A1"
+    links_native = W.workbook_links(sub_native_secret)
+    assert links_native and links_native[0]["dir"] == f"{secret}{os.sep}"
+    assert "may not read" in XF.link_reason(sub_native_secret)
     with pytest.raises(XF.OutsideFormula):
-        XF.for_file(sub_win_secret)
+        XF.for_file(sub_native_secret)
+
+    # Portable Windows-drive & mixed-slash POSIX literals (identical on Windows + Linux).
+    sub_win_lit = r"=A1-C:\Users\alice\.ironjarvis\[taxes.xlsx]Sheet1!A1"
+    links_win_lit = W.workbook_links(sub_win_lit)
+    assert links_win_lit and links_win_lit[0]["dir"] == "C:\\Users\\alice\\.ironjarvis\\"
+    assert "may not read" in XF.link_reason(sub_win_lit)
+    with pytest.raises(XF.OutsideFormula):
+        XF.for_file(sub_win_lit)
+
+    sub_mixed_posix = r"=A1-/tmp/alice/.ironjarvis\[taxes.xlsx]Sheet1!A1"
+    links_mixed = W.workbook_links(sub_mixed_posix)
+    assert links_mixed and links_mixed[0]["dir"] == "/tmp/alice/.ironjarvis\\"
+    assert "may not read" in XF.link_reason(sub_mixed_posix)
+    with pytest.raises(XF.OutsideFormula):
+        XF.for_file(sub_mixed_posix)
 
     sub_rel_win = r"=A1-..\secret\[taxes.xlsx]Sheet1!A1"
     links_rel_win = W.workbook_links(sub_rel_win)

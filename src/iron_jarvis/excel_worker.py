@@ -258,8 +258,14 @@ def workbook_links(text: Any) -> "list[dict[str, Any]]":
                 j -= 1
             cand = seg[j:k]
             if "\\" in cand:
-                m_win = re.search(r"(?:^|[-/])(\\\\|[A-Za-z]:\\|\\|\.\.?\\|\.(?!\d+\\\Z)[^\\]+\\)", cand)
-                folder = cand[m_win.start(1):] if m_win else cand
+                m_win = re.search(
+                    r"(?:^|[-/])(\\\\|[A-Za-z]:[\\/]|\\|\.\.?[\\/]|\.(?!\d+[\\/]\Z)[^\\/]+[\\/])|-(/.*)",
+                    cand,
+                )
+                if m_win:
+                    folder = cand[m_win.start(1 if m_win.group(1) is not None else 2):]
+                else:
+                    folder = cand
             elif "/" in cand:
                 # C13-B5: recognize forward-slash UNC (//host/share/), Windows
                 # drive (C:/dir/), POSIX absolute (/dir/ or after subtraction -/dir/),
