@@ -941,6 +941,57 @@ def test_c12_b8_openai_chat_stream_tool_index_normalization() -> None:
         ("call_2", "delete_file", {"path": "scratch.tmp"}),
     ]
 
+    # Case D (review fix): Call 1 omits id (id=""), Call 2 sends index: 0 + id="call_2"
+    # (and also when both send index: 0). Neither call is dropped or cross-wired.
+    for first_idx in (None, 0):
+        res_d = asyncio.run(
+            _run_case(
+                [
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": first_idx,
+                                            "id": "",
+                                            "function": {
+                                                "name": "read_file",
+                                                "arguments": '{"path":"important.docx"}',
+                                            },
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "call_2",
+                                            "function": {
+                                                "name": "delete_file",
+                                                "arguments": '{"path":"scratch.tmp"}',
+                                            },
+                                        }
+                                    ]
+                                },
+                                "finish_reason": "tool_calls",
+                            }
+                        ]
+                    },
+                ]
+            )
+        )
+        assert [(c.id, c.name, c.arguments) for c in res_d.tool_calls] == [
+            ("", "read_file", {"path": "important.docx"}),
+            ("call_2", "delete_file", {"path": "scratch.tmp"}),
+        ], f"first_idx={first_idx}: {res_d.tool_calls}"
+
 
 # =========================================================================== #
 # C12-B9 (P1): documents.py symlink-safe open, pre-policy UNC block & off-loop
@@ -1232,6 +1283,52 @@ def test_c12_b11_compare_sheets_truncation_and_label_mode(
     ), cell_changes
     rep_lbl = cmp_mod.render_report(res_lbl)
     assert "Cash #2" in rep_lbl and "FraudBonus" in rep_lbl
+
+    # 4 (review fix a): literal "Cash #2" row never overwrites 2nd duplicate "Cash" row.
+    lit_a = _write_xlsx(
+        tmp_path / "lit_a.xlsx",
+        [
+            ["Account", "Amount"],
+            ["Cash", 100],
+            ["Cash", 200],
+            ["Cash #2", 300],
+        ],
+    )
+    lit_b = _write_xlsx(
+        tmp_path / "lit_b.xlsx",
+        [
+            ["Account", "Amount"],
+            ["Cash", 100],
+            ["Cash", 999],
+            ["Cash #2", 300],
+        ],
+    )
+    res_lit = cmp_mod.compare_sheets(lit_a, lit_b, label_column="Account")
+    assert res_lit["identical"] is False
+    assert len(res_lit["changes"]) == 1, res_lit["changes"]
+    assert res_lit["changes"][0]["before"] == "200"
+    assert res_lit["changes"][0]["after"] == "999"
+
+    # 5 (review fix b): duplicate column headers pair in order instead of scrambling.
+    dupcol_a = _write_xlsx(
+        tmp_path / "dupcol_a.xlsx",
+        [
+            ["Account", "Amount", "Amount"],
+            ["Cash", 100, 200],
+        ],
+    )
+    dupcol_b = _write_xlsx(
+        tmp_path / "dupcol_b.xlsx",
+        [
+            ["Account", "Amount", "Amount"],
+            ["Cash", 999, 200],
+        ],
+    )
+    res_dupcol = cmp_mod.compare_sheets(dupcol_a, dupcol_b, label_column="Account")
+    assert res_dupcol["identical"] is False
+    assert len(res_dupcol["changes"]) == 1, res_dupcol["changes"]
+    assert res_dupcol["changes"][0]["before"] == "100"
+    assert res_dupcol["changes"][0]["after"] == "999"
 
 
 # =========================================================================== #

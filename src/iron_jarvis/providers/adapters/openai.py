@@ -2244,20 +2244,15 @@ class OpenAIAdapter(LLMAdapter):
                     else:
                         mapped = index_remap.get(raw_idx, raw_idx)
                         existing = tool_accum.get(mapped)
-                        if (
-                            existing is not None
-                            and tc_id
-                            and existing["id"]
-                            and existing["id"] != tc_id
-                        ):
-                            idx = max(tool_accum, default=-1) + 1
-                            index_remap[raw_idx] = idx
-                        elif (
-                            existing is not None
-                            and not tc_id
-                            and fn_name
-                            and existing["name"]
-                            and existing["name"] != fn_name
+                        if existing is not None and (
+                            (
+                                tc_id
+                                and (
+                                    (existing["id"] and existing["id"] != tc_id)
+                                    or (not existing["id"] and (existing["name"] or existing["args"]))
+                                )
+                            )
+                            or (fn_name and existing["name"] and existing["name"] != fn_name)
                         ):
                             idx = max(tool_accum, default=-1) + 1
                             index_remap[raw_idx] = idx

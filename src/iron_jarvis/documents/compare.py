@@ -305,52 +305,84 @@ def _diff_by_label(rows_a: list[list[Any]], rows_b: list[list[Any]], sheet: str,
     ia = _label_index(header_a, label_column)
     ib = _label_index(header_b, label_column)
 
-    # C12-B11: pair duplicate label rows by occurrence index ("Cash", "Cash #2")
-    # instead of silently discarding duplicates with setdefault().
-    def keyed(rows: list[list[Any]], idx: int) -> dict[str, list[Any]]:
+    # C12-B11: key duplicate label rows internally by (base, occurrence) tuple
+    # so a literal "Cash #2" row can never overwrite the 2nd "Cash" row.
+    def keyed(rows: list[list[Any]], idx: int) -> dict[tuple[str, int], list[Any]]:
         seen_counts: dict[str, int] = {}
-        out: dict[str, list[Any]] = {}
+        out: dict[tuple[str, int], list[Any]] = {}
         for row in rows[1:]:
             base = str(_show(row[idx] if idx < len(row) else "")).strip()
             if base and base != "(empty)":
                 n = seen_counts.get(base, 0) + 1
                 seen_counts[base] = n
-                key = base if n == 1 else f"{base} #{n}"
-                out[key] = row
+                out[(base, n)] = row
         return out
 
+    def _fmt_row_key(key: tuple[str, int]) -> str:
+        base, occ = key
+        return base if occ == 1 else f"{base} #{occ}"
+
     ka, kb = keyed(rows_a, ia), keyed(rows_b, ib)
-    names_b = {str(h).strip().casefold(): j for j, h in enumerate(header_b) if str(h).strip()}
+    # Map each casefolded header in header_b (excluding ib) to a queue of indices
+    # so duplicate column headers pair in order rather than scrambling.
+    names_b: dict[str, list[int]] = {}
+    for jb, hb in enumerate(header_b):
+        if jb == ib:
+            continue
+        h_norm = str(hb).strip().casefold()
+        if h_norm:
+            names_b.setdefault(h_norm, []).append(jb)
+
     # Match columns from header_a to header_b, and collect columns added in header_b.
     col_pairs: list[tuple[int, int | None, str]] = []
     matched_b: set[int] = {ib}
+    col_seen_a: dict[str, int] = {}
     for j, h in enumerate(header_a):
         if j == ia:
             continue
         name = str(h).strip()
         if name:
-            jb = names_b.get(name.casefold())
-            if jb is not None and jb != ib:
+            cf = name.casefold()
+            c_occ = col_seen_a.get(cf, 0) + 1
+            col_seen_a[cf] = c_occ
+            shown_col = name if c_occ == 1 else f"{name} #{c_occ}"
+            bucket = names_b.get(cf)
+            jb = bucket.pop(0) if bucket else None
+            if jb is not None:
                 matched_b.add(jb)
-            elif jb == ib:
-                jb = None
-            col_pairs.append((j, jb, name))
+            col_pairs.append((j, jb, shown_col))
         else:
-            jb = j if j < len(header_b) and j != ib and not str(header_b[j]).strip() else None
+            jb = (
+                j
+                if j < len(header_b)
+                and j != ib
+                and j not in matched_b
+                and not str(header_b[j]).strip()
+                else None
+            )
             if jb is not None:
                 matched_b.add(jb)
             col_pairs.append((j, jb, _col_letter(j)))
-    extra_b: list[tuple[int, str]] = [
-        (jb, str(hb).strip() or _col_letter(jb))
-        for jb, hb in enumerate(header_b)
-        if jb not in matched_b
-    ]
+    extra_b: list[tuple[int, str]] = []
+    for jb, hb in enumerate(header_b):
+        if jb in matched_b:
+            continue
+        name = str(hb).strip()
+        if name:
+            cf = name.casefold()
+            c_occ = col_seen_a.get(cf, 0) + 1
+            col_seen_a[cf] = c_occ
+            shown_col = name if c_occ == 1 else f"{name} #{c_occ}"
+        else:
+            shown_col = _col_letter(jb)
+        extra_b.append((jb, shown_col))
     extra_b_emitted: set[int] = set()
 
     out: list[dict[str, Any]] = []
     for key, row_a in ka.items():
+        row_label = _fmt_row_key(key)
         if key not in kb:
-            out.append({"kind": "row_removed", "sheet": sheet, "row": key})
+            out.append({"kind": "row_removed", "sheet": sheet, "row": row_label})
             if len(out) > MAX_CHANGES:
                 return out
             continue
@@ -360,7 +392,7 @@ def _diff_by_label(rows_a: list[list[Any]], rows_b: list[list[Any]], sheet: str,
             vb = row_b[jb] if jb is not None and jb < len(row_b) else None
             if _norm(va) != _norm(vb):
                 out.append({
-                    "kind": "cell", "sheet": sheet, "row": key, "column": col_name,
+                    "kind": "cell", "sheet": sheet, "row": row_label, "column": col_name,
                     "before": _show(va), "after": _show(vb),
                     "change": _fmt_delta(_show(va), _show(vb)) if _norm(va) != "" and _norm(vb) != "" else "",
                 })
@@ -371,7 +403,7 @@ def _diff_by_label(rows_a: list[list[Any]], rows_b: list[list[Any]], sheet: str,
             if _norm(vb) != "":
                 extra_b_emitted.add(jb)
                 out.append({
-                    "kind": "cell", "sheet": sheet, "row": key, "column": col_name,
+                    "kind": "cell", "sheet": sheet, "row": row_label, "column": col_name,
                     "before": _show(None), "after": _show(vb),
                     "change": "",
                 })
@@ -384,7 +416,7 @@ def _diff_by_label(rows_a: list[list[Any]], rows_b: list[list[Any]], sheet: str,
                 return out
     for key in kb:
         if key not in ka:
-            out.append({"kind": "row_added", "sheet": sheet, "row": key})
+            out.append({"kind": "row_added", "sheet": sheet, "row": _fmt_row_key(key)})
             if len(out) > MAX_CHANGES:
                 return out
     return out

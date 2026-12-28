@@ -52,9 +52,9 @@ async def _read_capped_body(request: Request, max_bytes: int, detail: str) -> by
     async for chunk in request.stream():
         if not chunk:
             continue
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
+        if len(buf) + len(chunk) > max_bytes:
             raise HTTPException(status_code=413, detail=detail)
+        buf.extend(chunk)
     return bytes(buf)
 
 #: v1.358.0 (G61): the setting that lets another computer reach this one —
