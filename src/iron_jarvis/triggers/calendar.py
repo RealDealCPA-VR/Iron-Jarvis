@@ -633,21 +633,37 @@ def _split_property(line: str) -> tuple[str, str] | None:
 
 
 def _parse_vevents(text: str) -> list[dict[str, Any]]:
-    """Split BEGIN:VEVENT..END:VEVENT blocks and read the fields we trigger on."""
+    """Split BEGIN:VEVENT..END:VEVENT blocks and read the fields we trigger on.
+
+    Tracks nested subcomponent depth (e.g. ``BEGIN:VALARM``..``END:VALARM``)
+    so alarm reminder ``SUMMARY``/``DESCRIPTION`` properties never overwrite
+    the parent ``VEVENT`` fields (C9-B12)."""
     events: list[dict[str, Any]] = []
     cur: dict[str, Any] | None = None
+    sub_depth = 0
     for raw in _unfold(text):
         line = raw.strip()
         upper = line.upper()
         if upper == "BEGIN:VEVENT":
             cur = {}
+            sub_depth = 0
             continue
         if upper == "END:VEVENT":
             if cur is not None:
                 events.append(cur)
             cur = None
+            sub_depth = 0
             continue
         if cur is None:
+            continue
+        if upper.startswith("BEGIN:"):
+            sub_depth += 1
+            continue
+        if upper.startswith("END:"):
+            if sub_depth > 0:
+                sub_depth -= 1
+            continue
+        if sub_depth > 0:
             continue
         split = _split_property(line)
         if split is None:

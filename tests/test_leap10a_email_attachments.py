@@ -99,6 +99,7 @@ def _rig(platform, tmp_path, monkeypatch, mails: list[EmailMessage], *, voice_de
     ch = EmailChannel(dict(CFG), secret_resolver=lambda n: "pw-test" if n == "imap_pw" else None)
     turn = fake_turn("Filed under March.")
     poll = poller(platform, ch, name="mail", turn=turn)
+    poll._set_offset("mail", 1)  # C9-B9: offset=0 seeds high-water UID
     poll.voice_deps = voice_deps
 
     async def go():

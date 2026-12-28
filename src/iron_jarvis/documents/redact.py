@@ -411,7 +411,16 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
         from pikepdf import Array, Dictionary, Pdf, Stream, String
     except ImportError:
         return ""
-    from .pdf_redact import _iter_outline_items
+    from .pdf_redact import (
+        _FILESPEC_TEXT_KEYS,
+        _STRUCT_TEXT_KEYS,
+        _embedded_stream_texts,
+        _iter_embedded_file_streams,
+        _iter_embedded_name_tree_entries,
+        _iter_filespecs,
+        _iter_outline_items,
+        _iter_struct_elems,
+    )
 
     lines: list[str] = []
 
@@ -503,6 +512,24 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
                 if isinstance(uri, String):
                     lines.append(str(uri))
                 _collect_action_uris(item.get("/A"))
+            # C9-B4: Tagged-PDF /StructTreeRoot accessibility text (/Alt, /ActualText, /E, /T).
+            for elem in _iter_struct_elems(pdf):
+                for skey in _STRUCT_TEXT_KEYS:
+                    sval = elem.get(skey)
+                    if isinstance(sval, String):
+                        lines.append(str(sval))
+            # C9-B2: /Names/EmbeddedFiles keys, /Filespec metadata, and text-decodable
+            # /EmbeddedFile streams (including /FileAttachment /FS /EF).
+            for _arr, _idx, key_obj, _val in _iter_embedded_name_tree_entries(pdf):
+                if isinstance(key_obj, String):
+                    lines.append(str(key_obj))
+            for fs in _iter_filespecs(pdf):
+                for fkey in _FILESPEC_TEXT_KEYS:
+                    fval = fs.get(fkey)
+                    if isinstance(fval, String):
+                        lines.append(str(fval))
+            for stream in _iter_embedded_file_streams(pdf):
+                lines.extend(_embedded_stream_texts(stream, for_scan=True))
             for page in pdf.pages:
                 for annot in page.get("/Annots") or []:
                     if not isinstance(annot, Dictionary):
@@ -530,7 +557,6 @@ _OFFICE_SKIP_SCAN_PARTS = frozenset({
     "word/styles.xml",
     "word/fonttable.xml",
     "word/numbering.xml",
-    "word/settings.xml",
     "word/websettings.xml",
     "xl/styles.xml",
     "xl/calcchain.xml",
@@ -572,6 +598,18 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                 name = info.filename
                 low = name.lower()
                 if not low.endswith(_XML_PART_SUFFIXES):
+                    if suffix == ".xlsx" and _is_embedded(low):
+                        try:
+                            emb_data = zf.read(info)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if (
+                            emb_data
+                            and emb_data[:2] != b"PK"
+                            and len(emb_data) <= 2_000_000
+                            and b"\x00" not in emb_data
+                        ):
+                            raw_items.append(emb_data.decode("utf-8", errors="replace"))
                     continue
                 if (
                     low in _OFFICE_SKIP_SCAN_PARTS
@@ -814,6 +852,18 @@ _ATTR_PERSON_LOCAL = frozenset({"author", "initials", "userId"})
 _W_ALIAS_TAG = _qtags(_W_NSS, "alias", "tag")
 _W_LIST_ITEM = _qtags(_W_NSS, "listItem")
 _W_DISPLAY = tuple(f"{{{ns}}}{n}" for ns in _W_NSS for n in ("displayText", "value"))
+#: Word ``word/settings.xml`` ``<w:mailMerge>`` descendant elements whose
+#: ``w:val`` attribute can carry SQL queries, connection strings, or PII (C9-B3).
+_MAIL_MERGE_VAL_LOCALS = frozenset({
+    "query",
+    "connectString",
+    "dataSource",
+    "headerSource",
+    "udl",
+    "table",
+    "name",
+    "mappedName",
+})
 #: Shortest value looked for in a part's raw bytes (see _zip_survivors).
 _RAW_MIN_LEN = 6
 
@@ -948,7 +998,19 @@ def _text_attr_keys(el: Any) -> list[str]:
         for k in ("location", "display"):
             if k in el.attrib:
                 keys.append(k)
-    return keys
+    # C9-B3: docProps/custom.xml custom property names and Word mailMerge values.
+    if local == "property" and "name" in el.attrib:
+        keys.append("name")
+    if local in _MAIL_MERGE_VAL_LOCALS:
+        in_mm = any(
+            isinstance(a.tag, str) and etree.QName(a).localname == "mailMerge"
+            for a in el.iterancestors()
+        )
+        if in_mm:
+            for k in el.attrib:
+                if k in _W_VAL or k == "val":
+                    keys.append(k)
+    return list(dict.fromkeys(keys))
 
 
 def _xml_layout(root: Any) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any, str]]]:
@@ -1137,6 +1199,12 @@ def _part_label(name: str) -> str:
         return "the document properties"
     if n == "xl/workbook.xml":
         return "the workbook structure"
+    if n.startswith(("xl/pivotcache/", "xl/pivottables/")):
+        return "a pivot table"
+    if n.startswith("xl/externallinks/"):
+        return "an external link"
+    if n == "word/settings.xml":
+        return "the document settings"
     return "another part of the file"
 
 
@@ -1435,7 +1503,7 @@ _XLSX_RICH_CONTAINERS = frozenset({"si", "text", "is", "rph"})
 _XLSX_PLAIN_TEXT_TAGS = frozenset({"t", "author", "text", "definedname", "comment", "lpwstr", "lpstr", "bstr"})
 _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "sheet": ("name",),
-    "definedname": ("name",),
+    "definedname": ("name", "refersto"),
     "tablecolumn": ("name", "totalsrowlabel"),
     "table": ("name", "displayname"),
     "person": ("displayname", "userid", "providerid"),
@@ -1445,7 +1513,30 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "sheetname": ("val",),
     "hyperlink": ("location", "display", "tooltip"),
     "datavalidation": ("prompt", "prompttitle", "error", "errortitle"),
+    # C9-B1: PivotCache / PivotTable string items and metadata attributes.
+    "s": ("v",),
+    "pivotcachedefinition": ("refreshedby",),
+    "cachefield": ("name", "caption"),
+    "pivottabledefinition": ("name", "datacaption", "rowheadercaption", "colheadercaption"),
+    "pivotfield": ("name",),
+    "datafield": ("name",),
+    "pagefield": ("name",),
+    "item": ("n",),
+    # Uneditable connection / queryTable metadata still checked on read-back.
+    "connection": ("name", "description", "ssoid"),
+    "dbpr": ("connection", "command"),
+    "querytable": ("name",),
 }
+_XLSX_PIVOT_ATTR_LOCALS = frozenset({
+    "s",
+    "pivotcachedefinition",
+    "cachefield",
+    "pivottabledefinition",
+    "pivotfield",
+    "datafield",
+    "pagefield",
+    "item",
+})
 
 
 def _xlsx_joined_runs(el: Any) -> str:
@@ -1577,6 +1668,8 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
     from lxml import etree
 
     plain, coded = _xml_texts(root, part_name)
+    low_part = part_name.lower()
+    is_ext_link = low_part.startswith("xl/externallinks/")
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
@@ -1586,6 +1679,8 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
             if joined:
                 plain.append(joined)
         if local in _XLSX_PLAIN_TEXT_TAGS and el.text and el.text.strip():
+            plain.append(el.text)
+        if is_ext_link and local == "v" and el.text and el.text.strip():
             plain.append(el.text)
         for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
             for raw_k, raw_v in el.attrib.items():
@@ -1629,6 +1724,31 @@ def _check_xlsx_output(
                 name = info.filename
                 low = name.lower()
                 if not low.endswith(_XML_PART_SUFFIXES):
+                    # C9-B1: mirror _check_office_output's non-XML and embedded-file
+                    # read-back so PII inside xl/embeddings/* fails closed.
+                    data = zf.read(info)
+                    if data[:2] == b"PK":
+                        try:
+                            for v, _inner in _zip_survivors(data, list(needles), depth=1):
+                                survivors.add(v)
+                                label = _part_label(name)
+                                if label not in where:
+                                    where.append(label)
+                        except Exception:  # noqa: BLE001 — unreadable embedded zip
+                            pass
+                        continue
+                    raw = data.lower()
+                    is_text_emb = _is_embedded(low) and b"\x00" not in data
+                    for v in needles:
+                        if not is_text_emb and len(v) < _RAW_MIN_LEN:
+                            continue
+                        if v.encode("utf-8") in raw or (
+                            not is_text_emb and v.encode("utf-16-le") in raw
+                        ):
+                            survivors.add(v)
+                            label = _part_label(name)
+                            if label not in where:
+                                where.append(label)
                     continue
                 data = zf.read(info)
                 root = _parse_part(data)
@@ -2085,6 +2205,10 @@ def _redact_xlsx(
             or low.startswith("xl/drawings/")
             or low.startswith("xl/threadedcomments/")
             or low.startswith("xl/persons/")
+            or low.startswith("xl/pivotcache/")
+            or low.startswith("xl/pivottables/")
+            or low.startswith("xl/externallinks/")
+            or (low.startswith("customxml/item") and not low.startswith("customxml/itemprops"))
             or low == "docprops/custom.xml"
             or low == "docprops/app.xml"
             or low.endswith(".rels")
@@ -2099,6 +2223,8 @@ def _redact_xlsx(
             _merge_counts(counts, part_counts)
             changed_here = True
         low = part_name.lower()
+        is_pivot = low.startswith(("xl/pivotcache/", "xl/pivottables/"))
+        is_ext_link = low.startswith("xl/externallinks/")
         for el in root.iter():
             if not isinstance(el.tag, str):
                 continue
@@ -2111,6 +2237,8 @@ def _redact_xlsx(
             if (
                 (low.startswith("xl/threadedcomments/") and local == "text")
                 or (low == "docprops/custom.xml" and local in ("lpwstr", "lpstr", "bstr"))
+                or (is_pivot and local in ("t", "text"))
+                or (is_ext_link and local in ("v", "t"))
             ) and el.text and el.text.strip():
                 masked_el, part_el = _apply_spans(el.text, fn(el.text))
                 if part_el:
@@ -2126,6 +2254,28 @@ def _redact_xlsx(
                             if part_p:
                                 el.set(attr_k, masked_p)
                                 _merge_counts(counts, part_p)
+                                changed_here = True
+            if is_pivot and local in _XLSX_PIVOT_ATTR_LOCALS:
+                target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_pv, part_pv = _apply_spans(raw_v, fn(raw_v))
+                            if part_pv:
+                                el.set(attr_k, masked_pv)
+                                _merge_counts(counts, part_pv)
+                                changed_here = True
+            if is_ext_link and local in ("sheetname", "definedname"):
+                target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_ex, part_ex = _apply_spans(raw_v, fn(raw_v))
+                            if part_ex:
+                                el.set(attr_k, masked_ex)
+                                _merge_counts(counts, part_ex)
                                 changed_here = True
             if low == "docprops/custom.xml" and local == "property":
                 pname = el.get("name") or ""
@@ -2151,6 +2301,18 @@ def _redact_xlsx(
                     if root is not None and _scrub_aux_xml_part(root, info.filename, recording):
                         part_changed = True
                         any_xml_changed = True
+                elif (
+                    not info.is_dir()
+                    and confirmed is None
+                    and _is_embedded(info.filename)
+                    and data
+                    and data[:2] != b"PK"
+                    and len(data) <= 2_000_000
+                    and b"\x00" not in data
+                ):
+                    # Record auto-detected PII in embedded files so _check_xlsx_output
+                    # fails closed rather than certifying the copy clean (C9-B1).
+                    recording(data.decode("utf-8", errors="replace"))
                 entries.append([info, data, root, part_changed])
         if removed and confirmed is None:
             lit_fn = _make_literal_fn()
@@ -2375,6 +2537,7 @@ def _redact_pdf(
         # Still scrub them in place and run pdf_redact._verify, failing closed
         # on any survivor.
         from .pdf_redact import (
+            EmbeddedFileContainsTarget,
             RedactionUnverified,
             UnsupportedPdf,
             ValueOnPicture,
@@ -2392,7 +2555,7 @@ def _redact_pdf(
             pdf_counts = redact_pdf(
                 src, dst, values=confirmed_terms, replacement=repl_fn
             )
-        except ValueOnPicture as exc:
+        except (ValueOnPicture, EmbeddedFileContainsTarget) as exc:
             dst.unlink(missing_ok=True)
             raise ValueError(str(exc)) from exc
         except RedactionUnverified as exc:
@@ -2467,6 +2630,7 @@ def _redact_pdf(
     elif values:
         try:
             from .pdf_redact import (
+                EmbeddedFileContainsTarget,
                 RedactionUnverified,
                 UnsupportedPdf,
                 ValueOnPicture,
@@ -2495,14 +2659,10 @@ def _redact_pdf(
                     "are untouched, and the removed text is verified gone from the "
                     "output (not merely covered)."
                 )
-            except ValueOnPicture as exc:
-                # A SCANNED PAGE with its words laid over the picture: the
-                # words can be removed but the picture still shows the value,
-                # and the check after writing reads text, not pixels. Neither
-                # the in-place copy ("verified gone" over a box on a picture)
-                # nor the rebuild (a scan rebuilt from its transcribed words,
-                # refused for the same reason as NO_TEXT_LAYER_ERROR) is an
-                # honest redaction, so nothing is handed back.
+            except (ValueOnPicture, EmbeddedFileContainsTarget) as exc:
+                # A SCANNED PAGE with its words laid over the picture, or an
+                # unredactable embedded file holding a value to remove: refuse
+                # honestly without handing back a partial or rebuilt copy.
                 dst.unlink(missing_ok=True)
                 raise ValueError(str(exc)) from exc
             except UnsupportedPdf as exc:

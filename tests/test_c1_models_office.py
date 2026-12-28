@@ -1238,7 +1238,7 @@ def test_email_smtps_465_vault_fail_fast_and_unverified_status(tmp_path, monkeyp
         },
         secret_resolver=lambda _k: "pw-test-val",
     )
-    msgs, _nxt = ch_in.poll(0)
+    msgs, _nxt = ch_in.poll(1)  # C9-B9: offset=0 seeds high-water UID; start at 1 to read UID 10
     assert len(msgs) == 1
     assert msgs[0].sender_id.startswith("unverified:")
     assert ch_in.last_unverified_at is not None

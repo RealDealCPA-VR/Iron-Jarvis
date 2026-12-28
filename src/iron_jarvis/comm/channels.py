@@ -1554,19 +1554,21 @@ class EmailChannel(Channel):
             return [self._fail(why) if r.get("ok") else r for r in out]
         return out
 
+    #: C9-B9: cap per-poll IMAP fetches so large bursts cannot OOM or stall.
+    MAX_FETCH_PER_POLL = 50
+
     def poll(
         self, offset: int = 0, *, timeout: int = 0
     ) -> tuple[list[InboundMessage], int]:
         """Fetch new inbox mail from ``offset`` (next-expected IMAP UID, inclusive) via IMAP4_SSL.
 
-        Searches for UIDs ``>= max(1, offset)`` (``UID {min_uid}:*``), parses
-        each message's sender / subject / text body, and returns
-        ``(messages sorted by UID asc, max_uid + 1)`` — or ``([], offset)`` when
-        there is nothing new. Each message carries ``update_id = UID`` (so the
-        durable offset dedupes across restarts without skipping consecutive UIDs)
-        and ``reply_to = sender`` (so the poller's private-chat guard passes and
-        a reply reaches the sender via :meth:`send`). Loop protection is the
-        From-address allowlist upstream.
+        Opens the mailbox read-only (``readonly=True``) and fetches via
+        ``BODY.PEEK[]`` so polling never mutates ``\\Seen`` flags (C9-B9). On
+        initial connect (``offset <= 0``), seeds the high-water UID via
+        ``UID SEARCH ALL`` and returns ``([], max_uid + 1)`` (or ``([], 1)``
+        for an empty mailbox) without executing historical backlog. Subsequent
+        polls search ``UID {offset}:*`` and fetch at most
+        :attr:`MAX_FETCH_PER_POLL` messages per pass.
 
         ``imaplib``/``email`` are imported lazily and the whole pass is wrapped:
         on ANY error it returns ``([], offset)`` (mirrors :meth:`Channel.poll`),
@@ -1584,6 +1586,7 @@ class EmailChannel(Channel):
         conn = None
         try:
             import email
+            import imaplib
             from email.utils import getaddresses, parseaddr
 
             # Parse the port INSIDE the guard so a non-numeric `imap_port` config
@@ -1601,11 +1604,31 @@ class EmailChannel(Channel):
                     f"email: IMAP login refused for {username} at {host}: "
                     f"{str(exc)[:200] or type(exc).__name__}"
                 ) from exc
-            conn.select(mailbox)
+            try:
+                sel_res = conn.select(mailbox, readonly=True)
+            except TypeError:
+                if isinstance(conn, imaplib.IMAP4):
+                    raise
+                sel_res = conn.select(mailbox)
+            if isinstance(sel_res, tuple) and sel_res and sel_res[0] != "OK":
+                return [], offset
+
+            # C9-B9: on first connect (offset <= 0), seed the high-water UID
+            # without fetching or executing pre-existing INBOX backlog.
+            cur_offset = int(offset or 0)
+            if cur_offset <= 0:
+                typ, search_data = conn.uid("SEARCH", None, "ALL")
+                if typ != "OK":
+                    return [], offset
+                raw_ids = (search_data[0] or b"").split() if search_data else []
+                existing = [int(x) for x in raw_ids if x.isdigit()]
+                next_uid = (max(existing) + 1) if existing else 1
+                return [], next_uid
+
             # Treat ``offset`` as next-expected UID inclusive (matching
             # InboundPoller and TelegramChannel) so consecutive UIDs are never
             # skipped while clamping at >= 1 for IMAP RFC 3501 UID ranges.
-            min_uid = max(1, int(offset or 0))
+            min_uid = max(1, cur_offset)
             typ, search_data = conn.uid("SEARCH", None, f"UID {min_uid}:*")
             if typ != "OK":
                 return [], offset
@@ -1613,11 +1636,11 @@ class EmailChannel(Channel):
             # `UID n:*` clamps to the highest UID when n exceeds it, so filter
             # to UIDs >= min_uid — otherwise we'd refetch the last seen mail.
             uids = sorted({int(x) for x in raw_ids if x.isdigit()})
-            uids = [u for u in uids if u >= min_uid]
+            uids = [u for u in uids if u >= min_uid][: self.MAX_FETCH_PER_POLL]
 
             messages: list[InboundMessage] = []
             for uid in uids:
-                typ, fetch_data = conn.uid("FETCH", str(uid), "(RFC822)")
+                typ, fetch_data = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
                 if typ != "OK" or not fetch_data:
                     continue
                 raw = next(

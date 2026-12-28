@@ -10,6 +10,8 @@ list; discovery must never break the picker.
 
 from __future__ import annotations
 
+import contextvars
+import json
 import logging
 import threading
 import time
@@ -53,17 +55,93 @@ def generation() -> int:
 _TIMEOUT = httpx.Timeout(4.0, connect=1.5)
 
 
+_DISCOVERY_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _is_local_target(provider: str, base_url: str) -> bool:
+    """True only when *provider*/*base_url* targets a server on this network (C9-B11)."""
+    from . import egress as _egress
+
+    if provider in ("ollama", "custom") or provider.startswith("fleet-"):
+        return bool(base_url) and _egress.private_host(base_url)
+    return False
+
+
 def _get_json(url: str, headers: dict[str, str]) -> Any:
     from ..core import http as _http
     from . import egress as _egress
 
+    local_only = _egress.local_only_now()
+    is_private = _egress.private_host(url)
+    if local_only and not is_private:
+        raise RuntimeError("Local only is on: skipping cloud model discovery")
+
+    # C7-B1 / C9-B11: never route local/LAN/loopback/Tailscale or Local-only
+    # discovery probes through ambient HTTP_PROXY/HTTPS_PROXY, and cap response
+    # payloads to _DISCOVERY_MAX_BYTES (4 MB).
+    no_proxy = local_only or is_private
+    real_get = (
+        getattr(_http.get, "__module__", "") == "iron_jarvis.core.http"
+        and getattr(httpx.get, "__module__", "").startswith("httpx")
+    )
+    if real_get:
+        client_kw: dict[str, Any] = {"timeout": _TIMEOUT}
+        if no_proxy:
+            client_kw["trust_env"] = False
+        try:
+            client_cm = _http.client(**client_kw)
+        except TypeError:
+            if getattr(httpx.Client, "__module__", "").startswith("httpx"):
+                raise
+            client_kw.pop("trust_env", None)
+            client_cm = _http.client(**client_kw)
+        with client_cm as client:
+            if hasattr(client, "stream"):
+                with client.stream("GET", url, headers=headers) as resp:
+                    resp.raise_for_status()
+                    try:
+                        cl = int((getattr(resp, "headers", None) or {}).get("content-length") or 0)
+                    except (TypeError, ValueError):
+                        cl = 0
+                    if cl > _DISCOVERY_MAX_BYTES:
+                        raise ValueError("model discovery response exceeded size limit")
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        if len(buf) > _DISCOVERY_MAX_BYTES:
+                            raise ValueError("model discovery response exceeded size limit")
+                    return json.loads(bytes(buf) or b"{}")
+            resp = client.get(url, headers=headers)
+            resp.raise_for_status()
+            raw = getattr(resp, "content", None)
+            if isinstance(raw, (bytes, bytearray)) and len(raw) > _DISCOVERY_MAX_BYTES:
+                raise ValueError("model discovery response exceeded size limit")
+            return resp.json()
+
     kw: dict[str, Any] = {"headers": headers, "timeout": _TIMEOUT}
-    # C7-B1: never route local/LAN/loopback/Tailscale or Local-only discovery
-    # probes (or local gateway keys) through ambient HTTP_PROXY/HTTPS_PROXY.
-    if _egress.local_only_now() or _egress.private_host(url):
+    if no_proxy:
         kw["trust_env"] = False
-    resp = _http.get(url, **kw)
+    try:
+        resp = _http.get(url, **kw)
+    except TypeError:
+        if getattr(httpx.get, "__module__", "").startswith("httpx") and getattr(
+            _http.get, "__module__", ""
+        ) == "iron_jarvis.core.http":
+            raise
+        kw.pop("trust_env", None)
+        resp = _http.get(url, **kw)
     resp.raise_for_status()
+    try:
+        cl = int((getattr(resp, "headers", None) or {}).get("content-length") or 0)
+    except (TypeError, ValueError):
+        cl = 0
+    if cl > _DISCOVERY_MAX_BYTES:
+        raise ValueError("model discovery response exceeded size limit")
+    raw = getattr(resp, "content", None)
+    if isinstance(raw, (bytes, bytearray)) and len(raw) > _DISCOVERY_MAX_BYTES:
+        raise ValueError("model discovery response exceeded size limit")
     return resp.json()
 
 
@@ -437,6 +515,10 @@ def _fetch(
     ollama_ok: bool | None = None,
 ) -> list[str]:
     """Ask the provider NOW. Never raises: a failure is ``[]`` (nothing learned)."""
+    from . import egress as _egress
+
+    if _egress.local_only_now() and not _is_local_target(provider, base_url):
+        return []
     ids: list[str] = []
     try:
         if provider == "ollama" and base_url:
@@ -504,8 +586,14 @@ def _refresh_in_background(
             with _lock:
                 _refreshing.discard(cache_key)
 
+    ctx = contextvars.copy_context()
     try:
-        threading.Thread(target=_run, name=f"discover-{provider}", daemon=True).start()
+        threading.Thread(
+            target=ctx.run,
+            args=(_run,),
+            name=f"discover-{provider}",
+            daemon=True,
+        ).start()
     except Exception:  # noqa: BLE001 — no thread: the next caller tries again
         with _lock:
             _refreshing.discard(cache_key)
@@ -530,6 +618,10 @@ def discover_models(
     (``FleetNode.protocol``); ``ollama_ok`` (the gateway-key fix) is the
     registry's ``ollama_style_ok`` for its address — whether a failed listing
     may be retried at Ollama's ``/api/tags``."""
+    from . import egress as _egress
+
+    if _egress.local_only_now() and not _is_local_target(provider, base_url):
+        return []
     now = time.monotonic()
     # Key by provider AND endpoint URL: a re-pointed local/custom endpoint is a
     # DIFFERENT server, so its cache entry must miss — with a provider-only key

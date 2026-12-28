@@ -587,6 +587,7 @@ def _email_rig(platform, monkeypatch, mails: list[EmailMessage]):
     turn = _turn()
     clock = _Clock()
     poller = _poller(platform, "mail", ch, turn, clock)
+    poller._set_offset("mail", 1)  # C9-B9: offset=0 seeds high-water UID
 
     async def run():
         res = await poller.poll_once()
@@ -799,7 +800,7 @@ def test_the_poll_carries_the_count(monkeypatch):
     fake = _FakeIMAP([(5, _mail(pdfs=2).as_bytes()), (6, _mail(pdfs=0).as_bytes())])
     monkeypatch.setattr("iron_jarvis.comm.channels._imap_connect", lambda host, port: fake)
     ch = EmailChannel(dict(_EMAIL_CFG), secret_resolver=lambda n: "pw-test")
-    messages, _offset = ch.poll(0)
+    messages, _offset = ch.poll(1)  # C9-B9: offset=0 seeds high-water UID
     # 10-a: a proven, allowed sender's attachments are listed (not counted).
     assert [len(m.files) for m in messages] == [2, 0]
     assert [m.files_not_read for m in messages] == [0, 0]

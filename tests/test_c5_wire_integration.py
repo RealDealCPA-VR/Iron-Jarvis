@@ -842,20 +842,39 @@ def test_c5_a4_a5_a6_b10_wire_document_confidentiality_client_wall_and_xlsx_reda
         with zipfile.ZipFile(str(tname_dst)) as zf:
             assert "betaco" not in zf.read("xl/tables/table1.xml").decode("utf-8").lower()
 
-        # Falsifiability: an uneditable XML survivor (externalLink1.xml) MUST still fail
+        # External links (externalLink1.xml) are now actively redacted (C9-B1), while
+        # falsifiability: an uneditable XML survivor (xl/connections.xml) MUST still fail
         # read-back & delete dst.
-        leak_src = beta_dir / "uneditable_ext_link.xlsx"
-        leak_dst = beta_dir / "uneditable_ext_link.redacted.xlsx"
-        wb_leak = openpyxl.Workbook()
-        wb_leak.active["A1"] = "Clean cell"
-        wb_leak.save(str(leak_src))
-        with zipfile.ZipFile(str(leak_src), "a") as zf:
+        ext_src = beta_dir / "ext_link_scrub.xlsx"
+        ext_dst = beta_dir / "ext_link_scrub.redacted.xlsx"
+        wb_ext = openpyxl.Workbook()
+        wb_ext.active["A1"] = "Clean cell"
+        wb_ext.save(str(ext_src))
+        with zipfile.ZipFile(str(ext_src), "a") as zf:
             zf.writestr(
                 "xl/externalLinks/externalLink1.xml",
                 '<?xml version="1.0" encoding="UTF-8"?>'
                 '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
                 '<externalBook><sheetNames><sheetName val="BetaCo"/></sheetNames></externalBook>'
                 "</externalLink>",
+            )
+        ext_counts, _ = redact_file(ext_src, ext_dst, style="label", only_terms=["BetaCo"])
+        assert sum(ext_counts.values()) >= 1
+        with zipfile.ZipFile(str(ext_dst)) as zf:
+            assert "betaco" not in zf.read("xl/externalLinks/externalLink1.xml").decode("utf-8").lower()
+
+        leak_src = beta_dir / "uneditable_connections.xlsx"
+        leak_dst = beta_dir / "uneditable_connections.redacted.xlsx"
+        wb_leak = openpyxl.Workbook()
+        wb_leak.active["A1"] = "Clean cell"
+        wb_leak.save(str(leak_src))
+        with zipfile.ZipFile(str(leak_src), "a") as zf:
+            zf.writestr(
+                "xl/connections.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<connection id="1" name="BetaCo" type="1"/>'
+                "</connections>",
             )
 
         with pytest.raises(ValueError, match="still in the copy"):

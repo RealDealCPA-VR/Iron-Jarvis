@@ -430,7 +430,14 @@ class GoalEngine:
                     goal_id,
                     running_sid,
                 )
-        await self.p.event_bus.publish(GOAL_STOPPED, {"goal_id": goal_id})
+        stopped_home = (
+            getattr(record, "local_only", False) is True
+            or getattr(before, "local_only", False) is True
+        )
+        stopped_payload: dict[str, Any] = {"goal_id": goal_id}
+        if stopped_home:
+            stopped_payload["local_only"] = True
+        await self.p.event_bus.publish(GOAL_STOPPED, stopped_payload)
         return record
 
     def resume_goal(self, goal_id: str) -> GoalContractRecord:
@@ -1195,12 +1202,12 @@ class GoalEngine:
         if record is None or not now:
             return record
         words = budget_reached_words(record.decoded_budget(), record.decoded_spent())
-        home = bool(getattr(record, "local_only", False))
         payload: dict[str, Any] = {
             "goal_id": record.id,
-            # H-1: a goal Local only work made is never named on a notice
-            # (its name was written by that work, and a notice may travel).
-            "name": "" if home else record.name,
+            # H-1 / C9-B7: a Local only goal is never named on a notice and
+            # stamps local_only=True so outbound webhooks and cloud channels
+            # suppress it.
+            **_notice_name(record),
             "words": words,
             "budget": record.decoded_budget(),
             "spent": record.decoded_spent(),
@@ -1627,6 +1634,9 @@ class GoalEngine:
         if wake:
             # Leap 08-c: "woke N times, ran M": counted once a try exists.
             await asyncio.to_thread(self._note_wake_ran, goal.id)
+        _goal_local_stamp: dict[str, Any] = (
+            {"local_only": True} if getattr(goal, "local_only", False) is True else {}
+        )
         await self.p.event_bus.publish(
             GOAL_ITERATION_STARTED,
             {
@@ -1638,6 +1648,7 @@ class GoalEngine:
                 ),
                 # Leap 08-c: why it started, composed by code (no outside words).
                 **({"woke": str(wake.get("words") or "")[:300]} if wake else {}),
+                **_goal_local_stamp,
             },
             session_id=session.id,
         )
@@ -1673,6 +1684,7 @@ class GoalEngine:
                     "iteration": iteration,
                     "ok": False,
                     "status": "cancelled",
+                    **_goal_local_stamp,
                 },
                 session_id=session.id,
             )
@@ -1735,6 +1747,7 @@ class GoalEngine:
                     "status": "failed",
                     "error": reason,
                     **_chat_of(goal),
+                    **_goal_local_stamp,
                 },
                 session_id=session.id,
             )
@@ -1871,6 +1884,7 @@ class GoalEngine:
                 **({"error": failed_member} if failed_member else {}),
                 # Idea 39 (39-a): a goal set up from a chat names it.
                 **_chat_of(goal),
+                **_goal_local_stamp,
             },
             session_id=session.id,
         )

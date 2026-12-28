@@ -287,6 +287,7 @@ class ModelDownloadTool(Tool):
     }
     reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.EXTERNAL_COMMIT
+    spend_check_reaches_outside = True
 
     def __init__(self, platform: Any) -> None:
         self.platform = platform
@@ -299,6 +300,36 @@ class ModelDownloadTool(Tool):
         # 43-c: on a paired computer, that computer reads the size and its room.
         return await LD.preview(d, target.id, str((args or {}).get("model") or ""))
 
+    def _local_only_spend_check(self, args: dict[str, Any]) -> SpendCheck:
+        """Offline card returned when Local only or rehearsal is active (C9-B5):
+        never queries external registries before user approval."""
+        raw = str((args or {}).get("model") or "")
+        from ..fleet import speech_model as SM
+
+        if SM.is_name(raw):
+            return SpendCheck(
+                ask=True,
+                words="Downloads the large speech model. Size is checked only after you approve.",
+                cost_note="",
+                once_only=True,
+                dont_ask_skips=False,
+                attended_only=True,
+                irreversible=True,
+            )
+        entry = L.entry_for(raw)
+        name = entry.ollama if entry is not None else L.clean_model_name(raw)
+        if not name or L.is_cloud_name(name):
+            return SpendCheck(ask=False, cost_note="refused before it starts")
+        return SpendCheck(
+            ask=True,
+            words=f"Downloads {name}. Size and free space are checked only after you approve.",
+            cost_note="",
+            once_only=True,
+            dont_ask_skips=False,
+            attended_only=True,
+            irreversible=True,
+        )
+
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
         """The card's words: name, source, the exact size and the free space
         after. A once-only card every time, never skipped by "Don't ask", and
@@ -307,6 +338,11 @@ class ModelDownloadTool(Tool):
         checks that ``execute`` repeats and that cannot change in between)
         gets no card; anything else that could not be read still asks, so a
         download never starts without a card."""
+        from ..providers import egress as _egress
+        from ..tools import rehearsal as _rehearsal
+
+        if _egress.local_only_now() or _rehearsal.current() or getattr(ctx, "rehearsal_id", ""):
+            return self._local_only_spend_check(args)
         raw = str((args or {}).get("model") or "")
         from ..fleet import speech_model as SM
 

@@ -115,7 +115,9 @@ def test_poll_returns_parsed_messages_and_advances_offset(monkeypatch):
     monkeypatch.setattr("iron_jarvis.comm.channels._imap_connect", lambda host, port: fake)
 
     ch = _email_channel(_INBOUND_CFG)
-    messages, next_offset = ch.poll(0)
+    # C9-B9: first poll (offset=0) seeds high-water UID without replaying historical backlog.
+    assert ch.poll(0) == ([], 13)
+    messages, next_offset = ch.poll(1)
 
     # Two InboundMessages, sorted by UID ascending.
     assert len(messages) == 2

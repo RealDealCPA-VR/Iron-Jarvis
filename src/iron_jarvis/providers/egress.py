@@ -81,7 +81,7 @@ _HOSTNAME_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,62})(?:\.[a-z0-9_](?:[a-z0
 #: ``delegate_remote`` hands the task to another machine's agent; the Pixio
 #: tools send prompts and media to a hosted generation service.
 INTERNET_TOOLS: frozenset[str] = frozenset({
-    "web_search", "web_fetch", "delegate_remote",
+    "web_search", "web_fetch", "delegate_remote", "model_download",
     "pixio_generate", "pixio_upload", "pixio_models", "pixio_params", "pixio_status",
 })
 
@@ -953,7 +953,8 @@ def reaches_outside(tool: Any, registry: Any = None) -> bool:
     try:
         name = str(getattr(tool, "name", "") or "")
         if (
-            name in RUNS_COMMANDS_TOOLS
+            name in INTERNET_TOOLS
+            or name in RUNS_COMMANDS_TOOLS
             or name in SETS_OUTSIDE_ADDRESS_TOOLS
             or name in GENERATES_MEDIA_TOOLS
             or name in CALLS_YOUR_SERVICES_TOOLS

@@ -619,7 +619,7 @@ def test_c5_b3_email_poll_and_sender_proof_reject_duplicate_and_multi_address_fr
             },
             secret_resolver=lambda name: "pw" if name == "imap_pw" else None,
         )
-        msgs, next_off = ch.poll(0)
+        msgs, next_off = ch.poll(1)  # C9-B9: offset=0 seeds high-water UID; start at 1 to read UID 7
         return ch, msgs, next_off
 
     # Case A: Duplicate From headers (boss@acme.com + attacker@evil.com)
@@ -1289,7 +1289,26 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
             if info.filename.lower().endswith(".xml"):
                 assert ssn not in zf.read(info).decode("utf-8", errors="ignore")
 
-    # Read-back STILL catches any uneditable XML survivor and deletes dst.
+    # External links (xl/externalLinks/externalLink1.xml) are now redacted cleanly (C9-B1),
+    # while read-back STILL catches any uneditable XML survivor (e.g. xl/connections.xml) and deletes dst.
+    src_ext = tmp_path / "ext_link_scrub.xlsx"
+    dst_ext = tmp_path / "ext_link_scrub.redacted.xlsx"
+    wb_ext = openpyxl.Workbook()
+    wb_ext.active["A1"] = "Clean cell"
+    wb_ext.save(str(src_ext))
+    with zipfile.ZipFile(str(src_ext), "a") as zf:
+        zf.writestr(
+            "xl/externalLinks/externalLink1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<externalBook><sheetNames><sheetName val=\"{ssn}\"/></sheetNames></externalBook>"
+            "</externalLink>",
+        )
+    ext_counts, _ = redact_file(src_ext, dst_ext, style="label", only_terms=[ssn])
+    assert sum(ext_counts.values()) >= 1
+    with zipfile.ZipFile(str(dst_ext)) as zf:
+        assert ssn not in zf.read("xl/externalLinks/externalLink1.xml").decode("utf-8")
+
     src_unedit = tmp_path / "uneditable_leak.xlsx"
     dst_unedit = tmp_path / "uneditable_leak.redacted.xlsx"
     wb_unedit = openpyxl.Workbook()
@@ -1297,11 +1316,11 @@ def test_c5_b10_redact_xlsx_scrubs_comments_headers_footers_properties_and_verif
     wb_unedit.save(str(src_unedit))
     with zipfile.ZipFile(str(src_unedit), "a") as zf:
         zf.writestr(
-            "xl/externalLinks/externalLink1.xml",
+            "xl/connections.xml",
             '<?xml version="1.0" encoding="UTF-8"?>'
-            '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-            f"<externalBook><sheetNames><sheetName val=\"{ssn}\"/></sheetNames></externalBook>"
-            "</externalLink>",
+            '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<connection id="1" name="{ssn}" type="1"/>'
+            "</connections>",
         )
     with pytest.raises(ValueError, match="still in the copy"):
         redact_file(src_unedit, dst_unedit, style="label", only_terms=[ssn])
