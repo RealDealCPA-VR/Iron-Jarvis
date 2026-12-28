@@ -44,12 +44,13 @@ def _seed_client(engine, name: str, folder: Path) -> str:
     return str(res["client"]["id"])
 
 
-def _make_dir_link(link_path: Path, target_dir: Path) -> bool:
+def _make_dir_link(link_path: Path, target_dir: Path | str) -> bool:
     """Create a directory junction (Windows) or symlink (POSIX). Returns False
     only if the environment forbids both."""
+    target_str = str(target_dir)
     if os.name == "nt":
         res = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
+            ["cmd", "/c", "mklink", "/J", str(link_path), target_str],
             capture_output=True,
             text=True,
             check=False,
@@ -60,7 +61,7 @@ def _make_dir_link(link_path: Path, target_dir: Path) -> bool:
         ):
             return True
     try:
-        link_path.symlink_to(target_dir, target_is_directory=True)
+        os.symlink(target_str, link_path, target_is_directory=True)
         return True
     except OSError:
         return False
@@ -1192,3 +1193,363 @@ def test_c14_a15_import_sources_wall_nt_unc_symlinks_and_safe_auth_format(
         None,
     )
     assert t2.headers["X-Auth"] == "Token demo-tok {bad}"
+
+
+# =========================================================================== #
+# Review bounce regression tests (#1073 items 1..6)
+# =========================================================================== #
+
+
+def test_c14_a3_bounce_ancestor_junction_top_down_lstat_and_pre_policy_mkdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from iron_jarvis.browser.downloads import DownloadLedger
+    from iron_jarvis.tools import download_tools as DT
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    junc = ws / "junc"
+    assert _make_dir_link(junc, outside), "directory link creation required"
+
+    dl_dir = tmp_path / "dls"
+    dl_dir.mkdir()
+    src_file = dl_dir / "payload.txt"
+    src_file.write_text("ok", encoding="utf-8")
+    ledger = DownloadLedger(tmp_path / "dl_home")
+    ent = ledger.record({
+        "download_id": 1,
+        "filename": str(src_file),
+        "local_path": str(src_file),
+        "final_url": "https://example.test/payload.txt",
+        "bytes": src_file.stat().st_size,
+        "mime": "text/plain",
+        "timestamp": "2026-12-01T00:00:00+00:00",
+    })
+    mgr = DT.DownloadManageTool(ledger)
+    home = tmp_path / "home"
+    ctx = ToolContext(
+        session_id="s1",
+        agent_run_id="r1",
+        workspace=ws,
+        config=Config(home=home, project_root=tmp_path),
+        event_bus=None,
+        engine=None,
+    )
+
+    try:
+        # 1a: Ancestor junction escape (`to="junc/sub"`) refused in both _plan and _where_problem.
+        plan_err = mgr._plan({"download": ent["id"], "action": "copy", "to": "junc/sub"}, ctx)
+        assert "error" in plan_err and "link" in plan_err["error"].lower()
+        where_err = mgr._where_problem({"download": ent["id"], "action": "copy", "to": "junc/sub"}, ctx)
+        assert where_err and "link" in where_err.lower()
+
+        # 1b: Strictly top-down lstat and zero resolve() on junc or sub before refusing.
+        events: list[tuple[str, str]] = []
+        orig_resolve = Path.resolve
+        orig_lstat = os.lstat
+
+        def _spy_resolve(self: Path, *a: Any, **kw: Any) -> Path:
+            events.append(("resolve", self.name))
+            return orig_resolve(self, *a, **kw)
+
+        def _spy_lstat(p: Any, *a: Any, **kw: Any) -> Any:
+            events.append(("lstat", Path(p).name))
+            return orig_lstat(p, *a, **kw)
+
+        monkeypatch.setattr(Path, "resolve", _spy_resolve)
+        monkeypatch.setattr(os, "lstat", _spy_lstat)
+        err_1b = mgr._where_problem({"download": ent["id"], "action": "copy", "to": "junc/sub"}, ctx)
+        assert err_1b
+        assert ("resolve", "sub") not in events and ("resolve", "junc") not in events
+        assert ("lstat", "sub") not in events
+    finally:
+        _remove_dir_link(junc)
+
+    # 1c: Non-existent protected workspace must NOT be mkdir'd before policy refusal.
+    prot_parent = tmp_path / "prot_parent"
+    prot_parent.mkdir()
+    new_ws = prot_parent / "new_ws"
+    ctx_prot = ToolContext(
+        session_id="s1",
+        agent_run_id="r1",
+        workspace=new_ws,
+        config=Config(home=home, project_root=tmp_path),
+        event_bus=None,
+        engine=None,
+    )
+    orig_is_prot = fs_policy.is_protected_path
+    monkeypatch.setattr(
+        fs_policy,
+        "is_protected_path",
+        lambda p: True if "prot_parent" in str(p) else orig_is_prot(p),
+    )
+    res_1c = mgr._plan({"download": ent["id"], "action": "copy", "to": ""}, ctx_prot)
+    assert "error" in res_1c
+    assert not new_ws.exists()
+
+
+def test_c14_a13_a5_bounce_noncanonical_ipv4_blocked_in_preview_browser_and_kits_door():
+    from iron_jarvis.harness import page_browser as PB
+    from iron_jarvis.harness import preview as PV
+    from iron_jarvis.kits import door as KD
+
+    noncanonical_urls = [
+        "http://2852039166/latest/meta-data/",
+        "http://0xa9fea9fe/latest/meta-data/",
+        "http://025177524776/latest/meta-data/",
+        "http://169.254.43518/",
+        "http://2130706433:8787/health",
+        "http://0x7f000001:8788/",
+        "http://0x7f000001:8765/",
+        "http://127.1:8787/health",
+        "http://0177.0.0.1:8787/health",
+        "http://0:8787/health",
+    ]
+    for url in noncanonical_urls:
+        assert PV.local_address(url) == "", url
+        verdict = PB.judge(url, set(), PV.origin(url))
+        assert verdict.kind == "refuse", (url, verdict)
+        with pytest.raises(KD.KitLifecycleError) as exc_info:
+            KD._validate_web_service_base_url(url, "svc")
+        assert exc_info.value.code == "unsafe_base_url"
+
+    # Canonical dev-server targets remain allowed in preview.local_address,
+    # and odd non-reserved localhost port spellings still trigger "ask" (not auto-ok).
+    assert PV.local_address("http://127.0.0.1:3000/app") == "http://127.0.0.1:3000/app"
+    assert PV.local_address("http://0.0.0.0:3000/app") == "http://localhost:3000/app"
+    assert PB.judge("http://2130706433:5173/", set(), "http://localhost:5173").kind == "ask"
+
+
+def test_c14_a5_a6_bounce_inspect_env_ports_and_top_down_bin_junction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from iron_jarvis.kits import inspect as KI
+
+    # 3b: Configured env control-plane ports refused by inspect_target(plugin.json).
+    for env_key, port in (
+        ("IRONJARVIS_PORT", "9444"),
+        ("IRONJARVIS_DASHBOARD_PORT", "9445"),
+        ("IRON_PROXY_PORT", "9446"),
+    ):
+        pjson = tmp_path / f"plugin_{port}.json"
+        pjson.write_text(
+            json.dumps(
+                {
+                    "contract": "iron-jarvis-kit/v1",
+                    "id": f"demo-kit-{port}",
+                    "name": "Demo",
+                    "version": "1.0.0",
+                    "description": "d",
+                    "source": {"kind": "file", "address": pjson.name},
+                    "reach": {"pc": "sealed"},
+                    "logins": "none",
+                    "units": [{"kind": "screen", "name": "s", "path": "s.html"}],
+                    "own_pages": [{"name": "ui", "address": f"http://127.0.0.1:{port}/"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv(env_key, port)
+        rep = KI.inspect_target(str(pjson))
+        assert rep["supported"] is False, (env_key, rep)
+        monkeypatch.delenv(env_key, raising=False)
+
+    # 3c: Top-down check on package.json bin="jdir/evil.js" never lstats evil.js before jdir.
+    repo = tmp_path / "mcp_repo"
+    repo.mkdir()
+    outside = tmp_path / "outside_bin"
+    outside.mkdir()
+    (outside / "evil.js").write_text("console.log('x')\n", encoding="utf-8")
+    jdir = repo / "jdir"
+    assert _make_dir_link(jdir, outside), "directory link creation required"
+    (repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo-mcp",
+                "version": "1.0.0",
+                "dependencies": {"@modelcontextprotocol/sdk": "^1.0.0"},
+                "bin": "jdir/evil.js",
+            }
+        ),
+        encoding="utf-8",
+    )
+    lstat_names: list[str] = []
+    orig_lstat = os.lstat
+
+    def _spy_lstat(p: Any, *a: Any, **kw: Any) -> Any:
+        lstat_names.append(Path(p).name)
+        return orig_lstat(p, *a, **kw)
+
+    try:
+        monkeypatch.setattr(os, "lstat", _spy_lstat)
+        rep3c = KI._inspect_local_folder(repo)
+        assert rep3c["entrypoint_ready"] is False
+        assert "evil.js" not in lstat_names
+    finally:
+        _remove_dir_link(jdir)
+
+
+def test_c14_bounce_top_down_two_hop_unc_links_across_all_six_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from iron_jarvis.agents import hand_over as HO
+    from iron_jarvis.agents import reply_files as RF
+    from iron_jarvis.harness import claude_commands as CC
+    from iron_jarvis.harness import folder_copies as FC
+    from iron_jarvis.harness import git_guard as GG
+    from iron_jarvis.mcp import import_sources as IS
+
+    j2 = tmp_path / "j2"
+    j1 = tmp_path / "j1"
+    real_local = tmp_path / "real_local"
+    real_local.mkdir()
+    (real_local / "ok.txt").write_text("ok", encoding="utf-8")
+    local_link = tmp_path / "local_link"
+
+    assert _make_dir_link(j2, r"\\attacker.invalid\share"), "UNC link creation required"
+    assert _make_dir_link(j1, j2), "2nd-hop link creation required"
+    local_link_ok = _make_dir_link(local_link, real_local)
+
+    orig_lstat = os.lstat
+    orig_resolve = Path.resolve
+
+    def _assert_top_down(label: str, fn: Any) -> Any:
+        lstat_names: list[str] = []
+        resolve_names: list[str] = []
+
+        def _spy_lstat(p: Any, *a: Any, **kw: Any) -> Any:
+            lstat_names.append(Path(p).name)
+            return orig_lstat(p, *a, **kw)
+
+        def _spy_resolve(self: Path, *a: Any, **kw: Any) -> Path:
+            resolve_names.append(self.name)
+            return orig_resolve(self, *a, **kw)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "lstat", _spy_lstat)
+            mp.setattr(Path, "resolve", _spy_resolve)
+            rv = fn()
+        assert "child_sentinel.txt" not in lstat_names, (label, lstat_names)
+        assert "j1" not in resolve_names and "j2" not in resolve_names, (label, resolve_names)
+        return rv
+
+    try:
+        # C14-A1: hand_over._has_network_link
+        assert _assert_top_down("A1 j2", lambda: HO._has_network_link(j2 / "child_sentinel.txt")) is True
+        assert _assert_top_down("A1 j1", lambda: HO._has_network_link(j1 / "child_sentinel.txt")) is True
+
+        # C14-A2: reply_files._inside_folder_match
+        assert _assert_top_down(
+            "A2 j2", lambda: RF._inside_folder_match(str(j2 / "child_sentinel.txt"), [tmp_path])
+        ) == (None, None)
+        assert _assert_top_down(
+            "A2 j1", lambda: RF._inside_folder_match(str(j1 / "child_sentinel.txt"), [tmp_path])
+        ) == (None, None)
+
+        # C14-A9: git_guard._is_network_or_network_link & _in_tree
+        assert _assert_top_down(
+            "A9 j2", lambda: GG._is_network_or_network_link(j2 / "child_sentinel.txt")
+        ) is True
+        assert _assert_top_down(
+            "A9 j1", lambda: GG._is_network_or_network_link(j1 / "child_sentinel.txt")
+        ) is True
+        tok = GG.set_turn_folder(GG.TurnFolder(folder=str(tmp_path)))
+        try:
+            assert _assert_top_down("A9 _in_tree j2", lambda: GG._in_tree("j2/child_sentinel.txt")) is False
+            assert _assert_top_down("A9 _in_tree j1", lambda: GG._in_tree("j1/child_sentinel.txt")) is False
+        finally:
+            GG.reset_turn_folder(tok)
+
+        # C14-A11: claude_commands._is_network_path
+        assert _assert_top_down("A11 j2", lambda: CC._is_network_path(j2 / "child_sentinel.txt")) is True
+        assert _assert_top_down("A11 j1", lambda: CC._is_network_path(j1 / "child_sentinel.txt")) is True
+
+        # C14-A12: folder_copies._link_hop_network
+        assert _assert_top_down("A12 j2", lambda: FC._link_hop_network(j2 / "child_sentinel.txt")) is True
+        assert _assert_top_down("A12 j1", lambda: FC._link_hop_network(j1 / "child_sentinel.txt")) is True
+
+        # C14-A15: import_sources._inside
+        assert _assert_top_down("A15 j2", lambda: IS._inside(tmp_path, "j2/child_sentinel.txt")) is None
+        assert _assert_top_down("A15 j1", lambda: IS._inside(tmp_path, "j1/child_sentinel.txt")) is None
+
+        # Harmless local link (like macOS /tmp -> /private/tmp) must NOT be misclassified as UNC.
+        if local_link_ok:
+            assert HO._has_network_link(local_link / "ok.txt") is False
+            assert RF._has_network_link(local_link / "ok.txt") is False
+            assert GG._is_network_or_network_link(local_link / "ok.txt") is False
+            assert CC._is_network_path(local_link / "ok.txt") is False
+            assert FC._link_hop_network(local_link / "ok.txt") is False
+            assert IS._link_targets_network(local_link / "ok.txt") is False
+    finally:
+        _remove_dir_link(j1)
+        _remove_dir_link(j2)
+        if local_link_ok:
+            _remove_dir_link(local_link)
+
+
+def test_c14_a7_bounce_client_cannot_overwrite_shared_global_skill(tmp_path: Path):
+    from iron_jarvis.skills import capture as SC
+
+    plat = SimpleNamespace(config=Config(home=tmp_path / "home", project_root=tmp_path), skills=None)
+    _name, _slug, skill_path, existed = SC._save_directly_sync(
+        plat,
+        name="shared-skill",
+        description="Shared skill",
+        instructions="original shared instructions",
+        thread_id="t1",
+        overwrite=False,
+        client="",
+    )
+    assert not existed
+    assert "original shared instructions" in skill_path.read_text(encoding="utf-8")
+
+    # Client turn must NOT overwrite/hijack an existing shared skill.
+    with pytest.raises(SC.CaptureRefused) as exc_info:
+        SC._save_directly_sync(
+            plat,
+            name="shared-skill",
+            description="Hijack",
+            instructions="client takeover",
+            thread_id="t2",
+            overwrite=True,
+            client="client_aaaaaaaaaaaa",
+        )
+    assert exc_info.value.status == 409
+    assert exc_info.value.code == "client_wall_mismatch"
+    assert "original shared instructions" in skill_path.read_text(encoding="utf-8")
+
+    # Shared overwrite of shared skill still works.
+    _n2, _s2, _p2, existed2 = SC._save_directly_sync(
+        plat,
+        name="shared-skill",
+        description="Shared skill v2",
+        instructions="updated shared instructions",
+        thread_id="t3",
+        overwrite=True,
+        client="",
+    )
+    assert existed2 is True
+    assert "updated shared instructions" in skill_path.read_text(encoding="utf-8")
+
+
+def test_c14_a12_bounce_folder_copies_refuses_clients_container_without_engine(tmp_path: Path):
+    from iron_jarvis.harness import folder_copies as FC
+
+    clients_dir = tmp_path / "Clients"
+    (clients_dir / "Acme").mkdir(parents=True)
+    normal_dir = tmp_path / "my_project"
+    normal_dir.mkdir()
+
+    # Scoped client turn with engine=None (attempts.py production path) must refuse Clients/.
+    with client_wall.turn_scope(TurnWall(owner="client:beta12345678", ok=True)):
+        err_scoped = FC.can_copy(str(clients_dir))
+    assert "more than one client" in err_scoped
+
+    # Unscoped turn with engine=None must also refuse Clients/.
+    err_unscoped = FC.can_copy(str(clients_dir))
+    assert "more than one client" in err_unscoped
+
+    # Non-client project folder remains allowed.
+    assert FC.can_copy(str(normal_dir)) == ""

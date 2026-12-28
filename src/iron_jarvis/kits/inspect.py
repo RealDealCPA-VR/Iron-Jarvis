@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,17 @@ _CLAUDE_ARTIFACT_HOOKS: tuple[tuple[str, str], ...] = (
 )
 _READ_HTTP_METHODS = frozenset({"get", "head", "options"})
 _WRITE_HTTP_METHODS = frozenset({"post", "put", "patch", "delete"})
+
+
+def _extra_reserved_own_page_ports() -> frozenset[int]:
+    ports: set[int] = set()
+    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
 
 
 def _safe_id(raw: str) -> str:
@@ -456,9 +468,12 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
                 refusals = list(validate_manifest(parsed))
                 raw_pages = parsed.get("own_pages")
                 if isinstance(raw_pages, list):
+                    extra_ports = _extra_reserved_own_page_ports()
                     for idx, page in enumerate(raw_pages):
                         addr = page.get("address") if isinstance(page, dict) else None
-                        if isinstance(addr, str) and not valid_own_page_url(addr):
+                        if isinstance(addr, str) and not valid_own_page_url(
+                            addr, extra_reserved_ports=extra_ports
+                        ):
                             loc = f"/own_pages/{idx}/address"
                             if not any(r.code == "bad_address" and r.where == loc for r in refusals):
                                 refusals.append(
@@ -763,13 +778,28 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
                     f"Entrypoint '{_clean_text(raw_ep, 80)}' is not a safe relative path inside this project."
                 )
             else:
-                ep_cand = folder / raw_ep
-                if _child_is_link(ep_cand):
+                # Walk relative entrypoint segments strictly top-down from folder
+                # before touching any child segment so a directory junction/symlink
+                # (e.g. jdir/evil.js) is refused before lstat'ing inside it (C14-A5).
+                link_bad = False
+                cur = folder
+                for part in Path(raw_ep).parts:
+                    if part in ("", "."):
+                        continue
+                    if part == "..":
+                        link_bad = True
+                        break
+                    cur = cur / part
+                    if is_link_or_junction(cur):
+                        link_bad = True
+                        break
+                if link_bad:
                     entrypoint_ready = False
                     warnings.append(
                         f"Entrypoint '{_clean_text(raw_ep, 80)}' is a symbolic link or junction and was refused."
                     )
                 else:
+                    ep_cand = folder / raw_ep
                     ep = ep_cand.resolve()
                     if not pathcase.within(ep, folder.resolve()) or not ep.is_file():
                         entrypoint_ready = False

@@ -448,6 +448,8 @@ def claude_plugins_file() -> Path | None:
 
 def _read_json_object(path: Path) -> dict[str, Any] | None:
     """A small JSON object off the disk (read-only, size-capped), or None."""
+    if _network_spelling(str(path)) or _link_targets_network(path):
+        return None
     try:
         if not path.is_file():
             return None
@@ -504,24 +506,60 @@ def _is_link_or_junction(path: Path) -> bool:
         return True
 
 
-def _link_targets_network(path: Path) -> bool:
-    """Walk up to 16 link/junction hops from ``path`` checking each target's
-    text for UNC/SMB/device paths BEFORE any ``resolve()``."""
-    cur = path
-    for _ in range(16):
-        if _network_spelling(str(cur)):
-            return True
-        if not _is_link_or_junction(cur):
-            return False
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _link_targets_network(path: Path | str, *, _hops: int = 16) -> bool:
+    """Walk components strictly top-down and follow up to 16 link/junction hops
+    checking each target's text for UNC/SMB/device paths BEFORE any
+    ``resolve()`` or child ``lstat()`` (C14-A15)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    if _network_spelling(raw):
+        return True
+    p = Path(raw)
+    if not p.is_absolute():
         try:
-            raw_target = os.readlink(cur)
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
         except OSError:
             return True
-        if _network_spelling(raw_target):
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
             return True
-        nxt = Path(raw_target)
-        cur = nxt if nxt.is_absolute() else (cur.parent / nxt)
-    return True
+        if _is_link_or_junction(cur):
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _link_targets_network(next_full, _hops=_hops - 1)
+    return False
 
 
 def _inside(root: Path, rel: str) -> Path | None:
@@ -546,18 +584,21 @@ def _inside(root: Path, rel: str) -> Path | None:
         return None
     if _network_spelling(str(base)):
         return None
-    cand = root / rel
-    # Inspect every component from ``cand`` up to ``root`` BEFORE resolving so
-    # a symlink/junction targeting a UNC share or outside ``root`` never probes SMB
-    # or reads outside the plugin folder.
-    root_abs = Path(os.path.abspath(str(root)))
-    cur = Path(os.path.abspath(str(cand)))
-    seen: set[str] = set()
-    while True:
-        key = os.path.normcase(str(cur))
-        if key in seen or key == os.path.normcase(str(root_abs)):
-            break
-        seen.add(key)
+    # Walk ``rel`` strictly top-down from ``root`` BEFORE touching any child
+    # segment so a symlink/junction targeting UNC or outside ``root`` is refused
+    # before ``lstat``/``resolve`` ever descends into it.
+    cur = root
+    for part in Path(rel).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if os.path.normcase(str(cur)) == os.path.normcase(str(root)):
+                return None
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return None
         if _is_link_or_junction(cur):
             if _link_targets_network(cur):
                 return None
@@ -567,12 +608,9 @@ def _inside(root: Path, rel: str) -> Path | None:
                 return None
             if _network_spelling(str(cur_real)) or not pathcase.within(cur_real, base):
                 return None
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
+            cur = cur_real
     try:
-        target = cand.resolve()
+        target = cur.resolve()
     except (OSError, RuntimeError, ValueError):
         return None
     if _network_spelling(str(target)) or not pathcase.within(target, base):

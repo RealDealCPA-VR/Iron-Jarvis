@@ -917,9 +917,15 @@ def _save_directly_sync(
                 code="unreadable_skill",
             ) from exc
         existing_client = str((existing_meta or {}).get("client") or "").strip()
-        if existing_client and existing_client != str(client or "").strip():
+        caller_client = str(client or "").strip()
+        if existing_client != caller_client:
+            msg = (
+                "That skill belongs to a different client and cannot be overwritten here."
+                if existing_client
+                else "That is a shared skill and cannot be overwritten from a client folder."
+            )
             raise CaptureRefused(
-                "That skill belongs to a different client and cannot be overwritten here.",
+                msg,
                 status=409,
                 code="client_wall_mismatch",
             )

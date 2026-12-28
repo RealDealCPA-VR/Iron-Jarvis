@@ -25,6 +25,7 @@ Everything here is BLOCKING (rows and the disk): call it through
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 from typing import Any
 
@@ -126,17 +127,92 @@ def _mb(n: float) -> str:
     return f"{mb:.0f} MB" if mb >= 1 else f"{max(mb, 0.1):.1f} MB"
 
 
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _has_network_link(path: Path | str, *, _hops: int = 16) -> bool:
+    """True when ``path``, any ancestor component, or any symlink/junction
+    chain (walked strictly top-down up to 16 hops) spells or points to a
+    UNC/SMB/device path. Checked BEFORE any ``resolve()`` or ``safe_path()``
+    so Windows never opens an SMB/NTLM connection (C14-A2)."""
+    from ..tools.base import _network_spelling
+
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    if _network_spelling(raw):
+        return True
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    p = Path(raw)
+    if not p.is_absolute():
+        try:
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
+        except OSError:
+            return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return True
+        try:
+            is_link = cur.is_symlink() or bool(is_junction(cur))
+        except OSError:
+            return True
+        if is_link:
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _has_network_link(next_full, _hops=_hops - 1)
+    return False
+
+
 def _inside_folder_match(raw: str, folders: list[Path]) -> tuple[Path | None, Path | None]:
     """``(resolved_path, matched_folder)`` when ``raw`` is not a network/device
-    spelling and resolves inside one of ``folders``, else ``(None, None)``."""
+    spelling or network-targeting symlink/junction and resolves inside one of
+    ``folders``, else ``(None, None)``."""
+    from ..core.model_cwd import remap
     from ..tools.base import _network_spelling, safe_path
 
     if _network_spelling(raw):
         return None, None
+    raw_p = Path(raw)
+    if (raw_p.is_absolute() or raw_p.drive) and _has_network_link(raw_p):
+        return None, None
     for folder in folders:
-        if _network_spelling(str(folder)):
+        if _network_spelling(str(folder)) or _has_network_link(folder):
             continue
         try:
+            remapped = remap(raw, folder)
+            if _network_spelling(remapped):
+                continue
+            cand = Path(remapped) if Path(remapped).is_absolute() else (folder / remapped)
+            if _network_spelling(str(cand)) or _has_network_link(cand):
+                continue
             resolved = safe_path(folder, raw)
             if _network_spelling(str(resolved)):
                 continue

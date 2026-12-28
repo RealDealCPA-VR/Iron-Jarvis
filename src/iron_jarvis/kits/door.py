@@ -14,6 +14,7 @@ import inspect
 import ipaddress
 import json
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -59,10 +60,55 @@ def _control_plane_ports() -> frozenset[int]:
     return frozenset(ports)
 
 
+_NUMERIC_LABEL_RX = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
+
+
+def _parse_lenient_ipv4(host: str) -> tuple[ipaddress.IPv4Address | None, bool]:
+    """Parse WHATWG/``inet_aton`` non-canonical IPv4 spellings (decimal/hex/octal
+    integers and shorthand/octal/hex dotted forms). Returns
+    ``(ipv4_or_none, malformed_numeric)``."""
+    if not host or ":" in host:
+        return None, False
+    labels = host.split(".")
+    if not labels or not all(_NUMERIC_LABEL_RX.fullmatch(lbl) for lbl in labels):
+        return None, False
+    if len(labels) > 4:
+        return None, True
+    vals: list[int] = []
+    for lbl in labels:
+        low = lbl.lower()
+        try:
+            if low.startswith("0x"):
+                if len(low) <= 2:
+                    return None, True
+                val = int(low, 16)
+            elif len(low) > 1 and low.startswith("0"):
+                if any(ch not in "01234567" for ch in low):
+                    return None, True
+                val = int(low, 8)
+            else:
+                val = int(low, 10)
+        except ValueError:
+            return None, True
+        vals.append(val)
+    for v in vals[:-1]:
+        if v < 0 or v > 255:
+            return None, True
+    last_bits = 8 * (5 - len(vals))
+    if vals[-1] < 0 or vals[-1] >= (1 << last_bits):
+        return None, True
+    acc = 0
+    for v in vals[:-1]:
+        acc = (acc << 8) | v
+    acc = (acc << last_bits) | vals[-1]
+    return ipaddress.IPv4Address(acc), False
+
+
 def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
     """Reject non-HTTP(S) schemes, credentials in URL, cloud metadata/link-local
-    IPs, unspecified/multicast IPs, and Iron Jarvis's own control-plane ports
-    before registering a web service hookup (C14-A5)."""
+    IPs, non-canonical IPv4 spellings, unspecified/multicast IPs, and Iron
+    Jarvis's own control-plane ports before registering a web service hookup
+    (C14-A5)."""
     raw = str(base_url or "").strip()
     try:
         parts = urlsplit(raw)
@@ -90,6 +136,11 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
         ) from exc
     eff_port = port or (443 if parts.scheme.lower() == "https" else 80)
     host = (parts.hostname or "").strip().lower().rstrip(".")
+    if "%" in host and ":" not in host:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' has an invalid percent-encoded host name.",
+        )
     bare_host = host.split("%", 1)[0]
     if bare_host in _IMDS_HOSTS:
         raise KitLifecycleError(
@@ -97,12 +148,35 @@ def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
             f"'{svc_name}' points at a blocked cloud metadata host.",
         )
     try:
-        ip = ipaddress.ip_address(bare_host)
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(bare_host)
     except ValueError:
         ip = None
+    if ip is None:
+        lenient_ip, bad_num = _parse_lenient_ipv4(bare_host)
+        if bad_num or lenient_ip is not None:
+            raise KitLifecycleError(
+                "unsafe_base_url",
+                f"'{svc_name}' must use a standard host name or canonical IP address.",
+            )
     if ip is not None:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            else:
+                embedded = [x for x in (ip.sixtofour,) if x is not None]
+                if ip.teredo is not None:
+                    embedded.extend(ip.teredo)
+                for emb in embedded:
+                    if emb.is_link_local or emb.is_multicast or emb.is_unspecified or str(emb) in _IMDS_HOSTS:
+                        raise KitLifecycleError(
+                            "unsafe_base_url",
+                            f"'{svc_name}' points at a blocked link-local or metadata address.",
+                        )
+                    if emb.is_loopback and eff_port in _control_plane_ports():
+                        raise KitLifecycleError(
+                            "unsafe_base_url",
+                            f"'{svc_name}' cannot target Iron Jarvis's own local service port.",
+                        )
         if ip.is_link_local or ip.is_multicast or ip.is_unspecified or str(ip) in _IMDS_HOSTS:
             raise KitLifecycleError(
                 "unsafe_base_url",

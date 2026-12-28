@@ -171,9 +171,16 @@ def plugins_root() -> Path:
     return Path(raw).expanduser() if raw else config_dir() / "plugins"
 
 
-def _is_network_path(path: Path | str) -> bool:
-    """True if ``path`` spells a UNC/SMB/device location or is a symlink or
-    junction targeting one. Checked BEFORE any ``resolve()``/``stat()`` (C14-A11)."""
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _is_network_path(path: Path | str, *, _hops: int = 16) -> bool:
+    """True if ``path``, any ancestor component, or any symlink/junction chain
+    (walked strictly top-down up to 16 hops) spells or targets a UNC/SMB/device
+    location. Checked BEFORE any ``resolve()``/``stat()``/``is_dir()`` (C14-A11)."""
     from ..tools.base import _network_spelling
 
     raw = str(path or "").strip()
@@ -184,15 +191,46 @@ def _is_network_path(path: Path | str) -> bool:
     is_junction = getattr(os.path, "isjunction", lambda _p: False)
     try:
         p = Path(raw)
-        if p.is_symlink() or bool(is_junction(p)):
-            try:
-                target = os.readlink(p)
-            except OSError:
-                return True
-            if _network_spelling(target):
-                return True
+        if not p.is_absolute():
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
     except (OSError, ValueError):
         return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return True
+        try:
+            is_link = cur.is_symlink() or bool(is_junction(cur))
+        except (OSError, ValueError):
+            return True
+        if is_link:
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _is_network_path(next_full, _hops=_hops - 1)
     return False
 
 
@@ -401,7 +439,7 @@ def _walk(base: Path, budget: list[int]) -> list[tuple[Path, list[str]]]:
     its folder parts — sorted, links never followed out, dot folders skipped.
     ``budget`` is the shared count of files still allowed."""
     out: list[tuple[Path, list[str]]] = []
-    if not base.is_dir():
+    if _is_network_path(base) or not base.is_dir():
         return out
     root = base
 
@@ -416,6 +454,8 @@ def _walk(base: Path, budget: list[int]) -> list[tuple[Path, list[str]]]:
             if budget[0] <= 0:
                 return
             if entry.name.startswith("."):
+                continue
+            if _is_network_path(entry):
                 continue
             try:
                 if entry.is_dir():

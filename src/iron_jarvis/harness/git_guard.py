@@ -219,6 +219,8 @@ def folder_facts(folder: Any) -> "TurnFolder | None":
     text = str(folder or "").strip()
     if not text:
         return None
+    if _is_network_or_network_link(text):
+        return TurnFolder(folder=text, repo="", config="")
     repo = ""
     try:
         here = Path(text).resolve()
@@ -262,9 +264,16 @@ def _work_folder() -> str:
 _GLOB_RX = re.compile(r"[*?\[]")
 
 
-def _is_network_or_network_link(path: Path | str) -> bool:
-    """True if ``path`` is spelled as a UNC/SMB/device path or is a symlink or
-    junction targeting one. Checked BEFORE any stat/is_file/lexists call (C14-A9)."""
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _is_network_or_network_link(path: Path | str, *, _hops: int = 16) -> bool:
+    """True if ``path``, any ancestor component, or any symlink/junction chain
+    (walked strictly top-down up to 16 hops) spells or points to a UNC/SMB/device
+    path. Checked BEFORE any stat/is_file/lexists/resolve call (C14-A9)."""
     from ..tools.base import _network_spelling
 
     raw = str(path or "").strip()
@@ -275,15 +284,46 @@ def _is_network_or_network_link(path: Path | str) -> bool:
     is_junction = getattr(os.path, "isjunction", lambda _p: False)
     try:
         p = Path(raw)
-        if p.is_symlink() or bool(is_junction(p)):
-            try:
-                target = os.readlink(p)
-            except OSError:
-                return True
-            if _network_spelling(target):
-                return True
+        if not p.is_absolute():
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
     except (OSError, ValueError):
         return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return True
+        try:
+            is_link = cur.is_symlink() or bool(is_junction(cur))
+        except (OSError, ValueError):
+            return True
+        if is_link:
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _is_network_or_network_link(next_full, _hops=_hops - 1)
     return False
 
 
@@ -300,11 +340,11 @@ def _in_tree(word: str) -> bool:
     if _GLOB_RX.search(word):
         return True
     folder = _work_folder()
-    if not folder or _network_spelling(folder):
+    if not folder or _is_network_or_network_link(folder):
         return False
     try:
         path = word if os.path.isabs(word) else os.path.join(folder, word)
-        if _network_spelling(path):
+        if _is_network_or_network_link(path):
             return False
         return os.path.lexists(path)
     except (OSError, ValueError):

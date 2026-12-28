@@ -433,6 +433,11 @@ class DownloadManageTool(Tool):
             folder = Path(ctx.workspace)
         else:
             return {"error": "give the folder to move it to in `to`"}
+        problem = _dest_policy_problem(
+            folder, Path(ctx.workspace), require_exists=False, leaf_name=src.name
+        )
+        if problem:
+            return {"error": problem}
         if wall_active and not _download_path_allowed(folder / src.name, turn, cmap, name=src.name):
             return {"error": "That destination belongs to a client and cannot be written to here."}
         if action == "copy" and not to:
@@ -658,6 +663,18 @@ class DownloadManageTool(Tool):
             return ToolResult(ok=False, error=f"undo: could not put it back: {exc}")
 
 
+#: Standard POSIX top-level system directories that are OS symlinks on macOS
+#: (e.g. /var -> /private/var, /tmp -> /private/tmp). Never skipped on Windows.
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _strip_local_win_prefix(text: str) -> str:
+    """Strip ``\\?\\`` or ``\\??\\`` when it wraps a local drive path (``X:\\``)."""
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
 def _is_link_or_junction(path: Path) -> bool:
     """True when ``path`` is a symbolic link or Windows NTFS directory junction."""
     is_junction = getattr(os.path, "isjunction", lambda _p: False)
@@ -667,38 +684,105 @@ def _is_link_or_junction(path: Path) -> bool:
         return True
 
 
+def _link_reaches_network(path: Path | str, *, _hops: int = 16) -> bool:
+    """Walk components top-down and follow up to 16 symlink/junction hops
+    without calling ``resolve()``; return True if any target spells a network
+    or device path (or if the link chain loops / cannot be read)."""
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    if _network_or_device(raw):
+        return True
+    p = Path(raw)
+    if not p.is_absolute():
+        try:
+            p = (
+                Path(os.path.abspath(raw))
+                if ".." not in p.parts
+                else (Path(os.getcwd()) / p)
+            )
+        except OSError:
+            return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_or_device(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_or_device(str(cur)):
+            return True
+        if _is_link_or_junction(cur):
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            if _network_or_device(clean):
+                return True
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _link_reaches_network(next_full, _hops=_hops - 1)
+    return False
+
+
 def _link_chain_problem(folder: Path, *, stop_at: Path | None = None, leaf_name: str = "") -> str:
-    """Refuse symlinks/junctions on destination folders or targets (and any
-    link pointing to a network/device spelling BEFORE resolving)."""
-    candidates = [folder]
+    """Walk ``folder`` strictly top-down from anchor/root BEFORE any ``resolve()``
+    or child ``lstat()`` so an ancestor symlink/junction (whether inside or
+    outside ``workspace``) never escapes policy or probes SMB (C14-A3)."""
+    del stop_at  # All ancestors (except macOS OS system symlinks on POSIX) are checked top-down.
+    raw = str(folder)
+    if _network_or_device(raw):
+        return "Iron Jarvis does not work with files on a network share or device path here"
+    base = folder
+    if not base.is_absolute():
+        try:
+            base = (
+                Path(os.path.abspath(raw))
+                if ".." not in base.parts
+                else (Path(os.getcwd()) / base)
+            )
+        except OSError:
+            return f"{folder} could not be checked"
+    parts = base.parts
+    if parts:
+        cur = Path(parts[0])
+        for idx in range(1, len(parts)):
+            part = parts[idx]
+            if part in ("", "."):
+                continue
+            if part == "..":
+                cur = cur.parent
+                continue
+            cur = cur / part
+            if _network_or_device(str(cur)):
+                return "Iron Jarvis does not work with files on a network share or device path here"
+            if os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+                continue
+            if _is_link_or_junction(cur):
+                if _link_reaches_network(cur):
+                    return "Iron Jarvis does not work with files on a network share or device path here"
+                return f"{cur} is a symbolic link or junction and cannot be used here"
     if leaf_name:
-        candidates.append(folder / leaf_name)
-    for cand in candidates:
+        cand = folder / leaf_name
         if _network_or_device(str(cand)):
             return "Iron Jarvis does not work with files on a network share or device path here"
         if _is_link_or_junction(cand):
-            try:
-                raw_target = os.readlink(cand)
-            except OSError:
-                return f"{cand} is a symbolic link or junction and cannot be used here"
-            if _network_or_device(raw_target):
+            if _link_reaches_network(cand):
                 return "Iron Jarvis does not work with files on a network share or device path here"
             return f"{cand} is a symbolic link or junction and cannot be used here"
-    if stop_at is not None:
-        stop_abs = Path(os.path.abspath(str(stop_at)))
-        cur = Path(os.path.abspath(str(folder)))
-        seen: set[str] = set()
-        while True:
-            key = os.path.normcase(str(cur))
-            if key in seen or key == os.path.normcase(str(stop_abs)):
-                break
-            seen.add(key)
-            if _is_link_or_junction(cur):
-                return f"{cur} is a symbolic link or junction and cannot be used here"
-            parent = cur.parent
-            if parent == cur:
-                break
-            cur = parent
     return ""
 
 
@@ -710,14 +794,14 @@ def _dest_policy_problem(
     leaf_name: str = "",
 ) -> str:
     """Unconditional policy check for move/copy destinations (C14-A3): enforces
-    symlink/junction safety, ``is_protected_path``, ``fs_read_ok``, and
-    ``root_problem`` even when ``folder`` lies inside ``workspace``. Fails closed."""
+    top-down symlink/junction safety BEFORE any ``resolve()`` or ``_within()``,
+    then ``is_protected_path``, ``fs_read_ok``, and ``root_problem`` even when
+    ``folder`` lies inside ``workspace``. Fails closed."""
     from ..core.fs_policy import fs_read_ok, is_protected_path, root_problem
 
     if _network_or_device(str(folder)):
         return "Iron Jarvis does not work with files on a network share or device path here"
-    in_work = same_path(str(folder), str(workspace)) or _within(folder, workspace)
-    link_err = _link_chain_problem(folder, stop_at=workspace if in_work else None, leaf_name=leaf_name)
+    link_err = _link_chain_problem(folder, leaf_name=leaf_name)
     if link_err:
         return link_err
     try:
@@ -726,15 +810,22 @@ def _dest_policy_problem(
         return f"{folder} could not be checked"
     if _network_or_device(str(resolved)):
         return "Iron Jarvis does not work with files on a network share or device path here"
+    in_work = (
+        not _network_or_device(str(workspace))
+        and not _link_reaches_network(workspace)
+        and (same_path(str(folder), str(workspace)) or _within(folder, workspace))
+    )
     try:
         if is_protected_path(folder) or is_protected_path(resolved):
             return f"folder is protected and cannot be written to here: {folder}"
         ok, why = fs_read_ok(str(resolved))
         if not ok:
             return why or f"folder is not allowed here: {folder}"
+        if require_exists:
+            return root_problem(folder) or ""
         if not in_work:
             return root_problem(folder) or ""
-        if require_exists or folder.is_dir():
+        if folder.is_dir():
             return root_problem(folder) or ""
         return root_problem(folder, for_reading=True, _must_exist=False) or ""
     except Exception:  # noqa: BLE001 — fail closed on policy check error
