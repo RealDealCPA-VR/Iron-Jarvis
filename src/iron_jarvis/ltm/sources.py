@@ -31,7 +31,7 @@ from .base import LTMConnector
 from .brain import MarkdownBrainConnector
 from .dropbox import DropboxConnector
 from .gdrive import GoogleDriveConnector
-from .http_rag import HttpRagConfig, HttpRagConnector
+from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
 from .notion import NotionConnector
 from .onedrive import OneDriveConnector
 from .ssh import SSHBrainConnector
@@ -127,8 +127,40 @@ class CustomSourceStore:
             )
         if kind == "ssh" and not (host.strip() and path.strip()):
             raise ValueError("an ssh source needs a host and a remote path")
-        if kind == "http_rag" and not endpoint_url.strip():
-            raise ValueError("an http_rag source needs an endpoint_url")
+        if kind == "http_rag":
+            if not endpoint_url.strip():
+                raise ValueError("an http_rag source needs an endpoint_url")
+            import json as _json
+
+            cfg_data: dict[str, Any] = {}
+            if config_json:
+                try:
+                    parsed_cfg = _json.loads(config_json)
+                    if isinstance(parsed_cfg, dict):
+                        cfg_data = parsed_cfg
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"invalid http_rag config_json: {exc}") from exc
+            allow_local = bool(cfg_data.get("allow_local", False))
+            has_auth = has_auth_headers(
+                cfg_data.get("extra_headers") if isinstance(cfg_data.get("extra_headers"), dict) else None,
+                auth_scheme=str(cfg_data.get("auth_scheme", "bearer") or "bearer"),
+                auth_header=str(cfg_data.get("auth_header", "Authorization") or "Authorization"),
+                has_token=bool(str(token_secret or "").strip()),
+            )
+            validate_rag_url(
+                endpoint_url,
+                allow_local=allow_local,
+                has_auth=has_auth,
+                resolve_dns=False,
+            )
+            ingest_url = str(cfg_data.get("ingest_url") or "").strip()
+            if ingest_url:
+                validate_rag_url(
+                    ingest_url,
+                    allow_local=allow_local,
+                    has_auth=has_auth,
+                    resolve_dns=False,
+                )
         with session_scope(self.engine) as db:
             record = self._fetch(db, name)
             if record is None:

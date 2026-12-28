@@ -46,33 +46,70 @@ def ssl_context() -> ssl.SSLContext:
         return _ctx
 
 
+def _is_real_httpx(target: Any) -> bool:
+    return getattr(target, "__module__", "").startswith("httpx")
+
+
 def _with_context(
-    kw: dict[str, Any], *, trust_env: bool | None = None
+    kw: dict[str, Any], *, trust_env: bool | None = False
 ) -> dict[str, Any]:
     # A caller's own ``verify`` (False, a path, its own context) always wins.
     if "verify" not in kw:
         kw["verify"] = ssl_context()
+    # C11-A7 (P1): Default trust_env=False so ambient HTTP_PROXY/HTTPS_PROXY
+    # variables cannot silently intercept vaulted credentials; callers that
+    # explicitly want proxy inheritance pass trust_env=True.
     if trust_env is not None and "trust_env" not in kw:
         kw["trust_env"] = bool(trust_env)
     return kw
 
 
-def client(*, trust_env: bool | None = None, **kw: Any) -> Any:
-    """``httpx.Client(**kw)`` on the shared TLS context."""
+def client(*, trust_env: bool | None = False, **kw: Any) -> Any:
+    """``httpx.Client(**kw)`` on the shared TLS context (``trust_env=False`` by default)."""
     import httpx
 
-    return httpx.Client(**_with_context(kw, trust_env=trust_env))
+    target = httpx.Client
+    call_kw = _with_context(dict(kw), trust_env=trust_env)
+    try:
+        return target(**call_kw)
+    except TypeError:
+        if _is_real_httpx(target) or "trust_env" not in call_kw:
+            raise
+        call_kw.pop("trust_env", None)
+        return target(**call_kw)
 
 
 def async_client(*, trust_env: bool | None = None, **kw: Any) -> Any:
-    """``httpx.AsyncClient(**kw)`` on the shared TLS context."""
+    """``httpx.AsyncClient(**kw)`` on the shared TLS context.
+
+    ``trust_env`` defaults to ``None`` here because ``providers.adapters.base``
+    (``_loop_http_client``, C7-B1) explicitly passes ``trust_env=False`` for
+    local/LAN/Local-only endpoints and relies on proxy inheritance for public
+    cloud API adapters outside Local-only scope.
+    """
     import httpx
 
-    return httpx.AsyncClient(**_with_context(kw, trust_env=trust_env))
+    target = httpx.AsyncClient
+    call_kw = _with_context(dict(kw), trust_env=trust_env)
+    try:
+        return target(**call_kw)
+    except TypeError:
+        if _is_real_httpx(target) or "trust_env" not in call_kw:
+            raise
+        call_kw.pop("trust_env", None)
+        return target(**call_kw)
 
 
-def get(url: str, *, trust_env: bool | None = None, **kw: Any) -> Any:
-    """``httpx.get`` on the shared TLS context (one request, one client)."""
+def get(url: str, *, trust_env: bool | None = False, **kw: Any) -> Any:
+    """``httpx.get`` on the shared TLS context (one request, one client; ``trust_env=False`` by default)."""
     import httpx
 
-    return httpx.get(url, **_with_context(kw, trust_env=trust_env))
+    target = httpx.get
+    call_kw = _with_context(dict(kw), trust_env=trust_env)
+    try:
+        return target(url, **call_kw)
+    except TypeError:
+        if _is_real_httpx(target) or "trust_env" not in call_kw:
+            raise
+        call_kw.pop("trust_env", None)
+        return target(url, **call_kw)

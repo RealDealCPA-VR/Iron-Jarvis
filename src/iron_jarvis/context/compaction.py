@@ -181,6 +181,34 @@ def _claims(text: str) -> tuple[set[str], set[str]]:
     return paths, quotes
 
 
+def _prune_empty_sections(lines: list[str]) -> list[str]:
+    """C11-A10 (P1): Drop uppercase section headers (e.g. ``GOAL:``, ``DONE:``,
+    ``FACTS:``) that have zero surviving non-header content lines beneath them."""
+    pruned: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        probe = line.strip()
+        if probe and probe.endswith(":") and probe.isupper():
+            j = i + 1
+            has_content = False
+            while j < n:
+                nxt = lines[j].strip()
+                if nxt and nxt.endswith(":") and nxt.isupper():
+                    break
+                if nxt:
+                    has_content = True
+                    break
+                j += 1
+            if not has_content:
+                i = j
+                continue
+        pruned.append(line)
+        i += 1
+    return pruned
+
+
 def verify(
     summary: str,
     *,
@@ -248,7 +276,11 @@ def verify(
             continue
         kept.append(line)
 
-    return "\n".join(kept).strip(), stripped
+    # C11-A10 (P1): When verification stripped lines, drop any uppercase section
+    # headers left with zero surviving content beneath them (preserving bare
+    # header unit calls when nothing was stripped).
+    final = _prune_empty_sections(kept) if stripped else kept
+    return "\n".join(final).strip(), stripped
 
 
 def build_prompt(
@@ -410,6 +442,9 @@ async def compact_messages(
         ledger_paths=ledger_paths,
         ledger_tools=ledger_tools,
     )
+    # C11-A10 (P1): Even if the model emitted a bare header skeleton with zero
+    # content lines (nothing stripped), never accept an empty-section skeleton.
+    clean = "\n".join(_prune_empty_sections(clean.splitlines())).strip()
     if not clean.strip():
         # Everything the model wrote failed corroboration. Presenting nothing is
         # correct here — a summary that survived nothing is not a summary.

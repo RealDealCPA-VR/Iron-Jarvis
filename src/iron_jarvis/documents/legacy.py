@@ -391,7 +391,11 @@ def convert_doc_to_docx(src: Path, dst: Path, *, timeout: float = DOC_CONVERT_TI
         )
     dst.parent.mkdir(parents=True, exist_ok=True)
     encoded = base64.b64encode(_WORD_SCRIPT.encode("utf-16-le")).decode("ascii")
-    env = dict(os.environ)
+    # C11-A11 (P1): Scrub daemon secrets/API keys before spawning powershell.exe
+    # + Word COM on an untrusted .doc file while retaining OS/COM essentials.
+    from ..sandbox.native import build_env
+
+    env = build_env()
     env["IJ_LEGACY_SRC"] = str(src.resolve())
     env["IJ_LEGACY_DST"] = str(dst.resolve())
     started = time.time()

@@ -578,7 +578,13 @@ def register(app: FastAPI, d) -> None:
 
         def _plan_and_scope() -> tuple[dict[str, Any] | None, bool]:
             p = _plan(steward)
-            if p is None or not str(p.get("task") or "").strip():
+            # C11-A5 (P0): Fail closed to local_only=True when steward.plan()
+            # raises or returns None (matching plan_is_local_only(engine, None)).
+            # Only return False for a valid empty-window dict that returns
+            # started=False without creating a session.
+            if p is None:
+                return None, True
+            if not str(p.get("task") or "").strip():
                 return p, False
             from ...memory.steward import plan_is_local_only
 

@@ -360,30 +360,60 @@ class CloudDriveConnector(LTMConnector):
         self,
         url: str,
         *,
+        method: str = "GET",
         headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        content: bytes | None = None,
         max_bytes: int | None = None,
         max_redirects: int | None = None,
         validate_initial: bool = True,
     ) -> bytes:
-        """C10-A7 (P1): Download *url* with bounded manual HTTPS redirect
-        validation, cross-origin ``Authorization`` stripping, and a hard
-        streaming byte cap (``max_bytes``).
+        """C10-A7 / C11-A8 (P1): Download *url* with bounded manual HTTPS
+        redirect validation, cross-origin ``Authorization`` stripping, and a
+        hard streaming byte cap (``max_bytes``). Supports GET and POST
+        (used by OneDrive, Google Drive, and Dropbox).
         """
         from urllib.parse import urljoin
 
         byte_cap = MAX_CLOUD_FILE_BYTES if max_bytes is None else int(max_bytes)
         redirect_cap = MAX_CLOUD_REDIRECTS if max_redirects is None else int(max_redirects)
+        verb = (method or "GET").upper()
         client = self._client()
         resolve_dns = not _uses_mock_transport(client)
+        is_real_httpx = False
+        try:
+            import httpx as _httpx
+
+            real_cls = getattr(getattr(_httpx, "_client", None), "Client", None)
+            is_real_httpx = real_cls is not None and isinstance(client, real_cls)
+        except Exception:  # noqa: BLE001
+            is_real_httpx = False
         cur_url = str(url or "").strip()
         if validate_initial:
             validate_public_https_url(cur_url, resolve_dns=resolve_dns)
         cur_headers: dict[str, str] = dict(headers) if headers else {}
 
         for hop in range(redirect_cap + 1):
+            hop_params = params if hop == 0 else None
+            hop_content = content if hop == 0 else None
             stream_fn = getattr(client, "stream", None)
             if callable(stream_fn):
-                with stream_fn("GET", cur_url, headers=cur_headers or None) as resp:
+                s_kw: dict[str, Any] = {
+                    "headers": cur_headers or None,
+                    "follow_redirects": False,
+                }
+                if hop_params is not None:
+                    s_kw["params"] = hop_params
+                if hop_content is not None:
+                    s_kw["content"] = hop_content
+                try:
+                    stream_cm = stream_fn(verb, cur_url, **s_kw)
+                except TypeError:
+                    if is_real_httpx:
+                        raise
+                    s_kw.pop("follow_redirects", None)
+                    stream_cm = stream_fn(verb, cur_url, **s_kw)
+                with stream_cm as resp:
                     status = int(getattr(resp, "status_code", 200))
                     if 300 <= status < 400:
                         resp_headers = getattr(resp, "headers", None) or {}
@@ -399,6 +429,7 @@ class CloudDriveConnector(LTMConnector):
                                 k: v for k, v in cur_headers.items() if k.lower() != "authorization"
                             }
                         cur_url = next_url
+                        verb = "GET"
                         continue
                     self._raise(resp)
                     resp_headers = getattr(resp, "headers", None) or {}
@@ -419,7 +450,36 @@ class CloudDriveConnector(LTMConnector):
                         buf.extend(chunk)
                     return bytes(buf)
             else:
-                resp = client.get(cur_url, headers=cur_headers or None)
+                if verb == "POST":
+                    p_kw: dict[str, Any] = {
+                        "headers": cur_headers or None,
+                        "follow_redirects": False,
+                    }
+                    if hop_content is not None:
+                        p_kw["content"] = hop_content
+                    if hop_params is not None:
+                        p_kw["params"] = hop_params
+                    try:
+                        resp = client.post(cur_url, **p_kw)
+                    except TypeError:
+                        if is_real_httpx:
+                            raise
+                        p_kw.pop("follow_redirects", None)
+                        resp = client.post(cur_url, **p_kw)
+                else:
+                    g_kw: dict[str, Any] = {
+                        "headers": cur_headers or None,
+                        "follow_redirects": False,
+                    }
+                    if hop_params is not None:
+                        g_kw["params"] = hop_params
+                    try:
+                        resp = client.get(cur_url, **g_kw)
+                    except TypeError:
+                        if is_real_httpx:
+                            raise
+                        g_kw.pop("follow_redirects", None)
+                        resp = client.get(cur_url, **g_kw)
                 status = int(getattr(resp, "status_code", 200))
                 if 300 <= status < 400:
                     resp_headers = getattr(resp, "headers", None) or {}
@@ -435,6 +495,7 @@ class CloudDriveConnector(LTMConnector):
                             k: v for k, v in cur_headers.items() if k.lower() != "authorization"
                         }
                     cur_url = next_url
+                    verb = "GET"
                     continue
                 self._raise(resp)
                 raw = bytes(getattr(resp, "content", b""))

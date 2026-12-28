@@ -57,23 +57,38 @@ def register(app: FastAPI, d) -> None:
                 out["note"] = "no real model connected — deterministic dedup only" + (getattr(d, "_paid_only_note", None) or (lambda: ""))()
             return out
 
+        from ...providers import egress as _egress
         from ...providers.adapters.base import LLMMessage
 
+        is_local = _egress.stays_on_this_network(
+            used,
+            getattr(d.platform, "providers", None),
+            getattr(d.platform, "config", None),
+            str(getattr(adapter, "model", "") or ""),
+        )
+
         async def _complete(prompt: str) -> str:
-            resp, _, _ = await d._one_shot_complete(
-                used,
-                adapter,
-                system=(
-                    "You distill working notes into short, general, reusable "
-                    "lessons. Reply with ONLY a JSON array of strings."
-                ),
-                messages=[LLMMessage(role="user", content=prompt)],
-            )
+            import contextlib
+
+            scope_cm = _egress.local_only_scope(True) if is_local else contextlib.nullcontext()
+            with scope_cm:
+                resp, _, _ = await d._one_shot_complete(
+                    used,
+                    adapter,
+                    system=(
+                        "You distill working notes into short, general, reusable "
+                        "lessons. Reply with ONLY a JSON array of strings."
+                    ),
+                    messages=[LLMMessage(role="user", content=prompt)],
+                )
             return resp.text or ""
 
         try:
             res = await tidy_pass(
-                d.platform.learning, event_bus=d.platform.event_bus, complete=_complete
+                d.platform.learning,
+                event_bus=d.platform.event_bus,
+                complete=_complete,
+                is_local_provider=is_local,
             )
         except HTTPException:
             raise

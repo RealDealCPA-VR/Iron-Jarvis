@@ -3821,6 +3821,20 @@ class WorkflowEngine:
             from ..workmap.clients import wall as _wall
 
             behind = _wall.turn_scope(app_wall)
+        elif workspace_root:
+            # C11-A6 (P1): Owner-run and scheduled workflows pinned to a folder
+            # or project run tool steps inside that folder's Client Wall scope
+            # so memory_write stamps origin_folder (blocking cross-client leaks)
+            # and memory_search/recall can read the client's own memories.
+            from ..workmap.clients import wall as _wall
+
+            wf_wall = await asyncio.to_thread(
+                _wall.turn_wall, getattr(self.platform, "engine", None), workspace_root, ""
+            )
+            parent_wall = _wall.inherited()
+            if parent_wall is not None:
+                wf_wall = _wall.narrowed(parent_wall, wf_wall)
+            behind = _wall.turn_scope(wf_wall)
         with behind:
             call = asyncio.ensure_future(
                 self.platform.registry.invoke(

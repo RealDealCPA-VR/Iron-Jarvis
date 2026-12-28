@@ -34,13 +34,275 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
+import json as _json
 import logging
+import os
+import re
+import socket
 from dataclasses import dataclass, field, fields
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from .base import LTMConnector
+from .cloud_base import _is_noncanonical_ipv4_host
 
 log = logging.getLogger(__name__)
+
+#: C11-A7 (P1): Hard cap on HTTP RAG response payloads (4 MiB).
+MAX_RAG_RESPONSE_BYTES = 4 * 1024 * 1024
+#: Loopback daemon/dashboard ports that an HTTP RAG source may never target.
+_DAEMON_PORTS: frozenset[int] = frozenset({8787, 8788})
+#: Cloud metadata hostnames always blocked regardless of configuration.
+_METADATA_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+})
+#: Special IPv4 ranges always/conditionally gated.
+_THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
+_CGNAT_NET_V4 = ipaddress.ip_network("100.64.0.0/10")
+#: Auth-bearing header names checked in extra_headers and resolved request headers.
+_AUTH_HEADER_NAMES: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "api-key",
+})
+
+
+def has_auth_headers(
+    extra_headers: dict[str, Any] | None = None,
+    *,
+    auth_scheme: str = "bearer",
+    auth_header: str = "Authorization",
+    has_token: bool = False,
+) -> bool:
+    """Return True if request configuration carries any auth credential header
+    (vaulted token OR auth-bearing keys inside ``extra_headers``)."""
+    scheme = str(auth_scheme or "none").strip().lower()
+    if has_token and scheme != "none":
+        return True
+    auth_names = set(_AUTH_HEADER_NAMES)
+    custom = str(auth_header or "").strip().lower()
+    if custom:
+        auth_names.add(custom)
+    if isinstance(extra_headers, dict):
+        for k, v in extra_headers.items():
+            if str(k or "").strip().lower() in auth_names and str(v or "").strip():
+                return True
+    return False
+
+
+def _daemon_ports() -> frozenset[int]:
+    ports = set(_DAEMON_PORTS)
+    raw = os.environ.get("IRONJARVIS_PORT", "").strip()
+    if raw:
+        try:
+            p = int(raw)
+            if 1 <= p <= 65535:
+                ports.add(p)
+        except ValueError:
+            pass
+    return frozenset(ports)
+
+
+def _check_rag_ip(
+    ip: Any,
+    *,
+    port: int | None,
+    allow_local: bool,
+    has_auth: bool,
+    require_private: bool = False,
+) -> str | None:
+    """Return a refusal reason if *ip* is disallowed for HTTP RAG, else None."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            why = _check_rag_ip(
+                inner,
+                port=port,
+                allow_local=allow_local,
+                has_auth=has_auth,
+                require_private=require_private,
+            )
+            if why:
+                return f"{why} (via {ip})"
+    if ip.is_link_local:
+        return "link-local/cloud metadata address is blocked"
+    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
+        return "unspecified/this-network address is blocked"
+    if ip.is_multicast:
+        return "multicast address is blocked"
+    if ip.is_reserved:
+        return "reserved address is blocked"
+    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
+    if ip.is_loopback:
+        if port in _daemon_ports():
+            return "daemon loopback port is blocked"
+        if not allow_local:
+            return "loopback address requires explicit allow_local=True"
+        if has_auth:
+            return "loopback address is blocked when authentication credentials are attached"
+        return None
+    is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
+    if is_private_or_local:
+        if not allow_local:
+            return "private/LAN/CGNAT address requires explicit allow_local=True"
+        return None
+    if require_private:
+        return "public IP is blocked while Local only is active"
+    return None
+
+
+def validate_rag_url(
+    url: str,
+    *,
+    allow_local: bool = False,
+    has_auth: bool = False,
+    require_private: bool = False,
+    resolve_dns: bool = True,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> str:
+    """C11-A7 (P1): Validate an ``http_rag`` endpoint or ingest URL.
+
+    * Allows only ``http://`` and ``https://`` schemes.
+    * Rejects backslashes in the authority, control characters, and
+      non-canonical IPv4 literals (hex/octal/shorthand/integer).
+    * Always blocks cloud metadata / link-local (``169.254.0.0/16``,
+      ``fe80::/10``, ``metadata.google.internal``), ``0.0.0.0/8``, ``::``,
+      multicast, reserved, and daemon loopback ports (``8787``, ``8788``).
+    * Blocks loopback, RFC1918, ULA, and CGNAT (``100.64.0.0/10``) unless
+      ``allow_local=True`` (and blocks loopback whenever auth credentials are
+      attached).
+    * When ``require_private=True`` (Local only), rejects any resolved public
+      IP to prevent ``.local``/LAN DNS-rebinding egress.
+    * When ``resolve_dns=True``, resolves hostnames and enforces the same IP
+      checks on every returned address to prevent DNS-rebinding SSRF.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("HTTP RAG URL is required")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("HTTP RAG URL contains control characters")
+    if "://" not in raw:
+        raise ValueError("HTTP RAG URL must include http:// or https:// scheme")
+    after_scheme = raw.split("://", 1)[1]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    if "\\" in authority:
+        raise ValueError("HTTP RAG URL authority contains backslash")
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"HTTP RAG URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
+        )
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("HTTP RAG URL has no host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"HTTP RAG URL has invalid port: {exc}") from exc
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+
+    if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
+        raise ValueError(f"HTTP RAG URL host {host!r} is a blocked metadata host")
+    if _is_noncanonical_ipv4_host(host):
+        raise ValueError(f"HTTP RAG URL uses non-canonical IPv4 host {host!r}")
+
+    if host == "localhost" or host.endswith(".localhost"):
+        why = _check_rag_ip(
+            ipaddress.IPv4Address("127.0.0.1"),
+            port=eff_port,
+            allow_local=allow_local,
+            has_auth=has_auth,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"HTTP RAG URL host {host!r} refused: {why}")
+        return raw
+
+    bare_host = host.split("%", 1)[0] if ":" in host else host
+    try:
+        literal = ipaddress.ip_address(bare_host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        why = _check_rag_ip(
+            literal,
+            port=eff_port,
+            allow_local=allow_local,
+            has_auth=has_auth,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"HTTP RAG URL IP {host!r} refused: {why}")
+        return raw
+
+    if not resolve_dns:
+        return raw
+
+    try:
+        if resolver is not None:
+            addrs = list(resolver(host))
+        else:
+            infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
+            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
+    except OSError as exc:
+        raise ValueError(f"could not resolve HTTP RAG host {host!r}: {exc}") from exc
+    if not addrs:
+        raise ValueError(f"HTTP RAG host {host!r} resolved to no addresses")
+    for raw_addr in addrs:
+        try:
+            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
+        except ValueError as exc:
+            raise ValueError(
+                f"HTTP RAG host {host!r} resolved to invalid IP {raw_addr!r}"
+            ) from exc
+        why = _check_rag_ip(
+            ip,
+            port=eff_port,
+            allow_local=allow_local,
+            has_auth=has_auth,
+            require_private=require_private,
+        )
+        if why:
+            raise ValueError(f"HTTP RAG host {host!r} resolves to refused IP {ip}: {why}")
+    return raw
+
+
+def _uses_mock_or_double_client(client: Any) -> bool:
+    """True only for offline ``httpx.MockTransport`` or non-httpx test doubles,
+    NEVER for a real network ``httpx.Client`` or ``httpx.AsyncClient``."""
+    try:
+        import httpx
+
+        transport = getattr(client, "_transport", None)
+        if isinstance(transport, httpx.MockTransport):
+            return True
+        real_sync = getattr(getattr(httpx, "_client", None), "Client", None)
+        real_async = getattr(getattr(httpx, "_client", None), "AsyncClient", None)
+        real_types = tuple(t for t in (real_sync, real_async) if t is not None)
+        if real_types and not isinstance(client, real_types):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+class _BoundedResponse:
+    """Lightweight response wrapper holding bounded, already-read body bytes."""
+
+    def __init__(self, status_code: int, headers: Any, body: bytes) -> None:
+        self.status_code = int(status_code)
+        self.headers = headers or {}
+        self.content = body
+
+    def json(self) -> Any:
+        return _json.loads(self.content.decode("utf-8"))
 
 # Common keys to try when the config doesn't pin an exact path/field. Ordered by
 # how canonical they are; the configured value is always tried first.
@@ -94,6 +356,8 @@ class HttpRagConfig:
 
     # -- optional write path --------------------------------------------------
     ingest_url: str = ""  # POST {title, content} here; "" => source is read-only
+    # -- SSRF opt-in for local unauthenticated RAG endpoints ------------------
+    allow_local: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "HttpRagConfig":
@@ -210,11 +474,68 @@ class HttpRagConnector(LTMConnector):
         json: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
     ) -> Any:
-        headers = self._headers()
+        from ..providers import egress as _egress
+
+        # C11-A7 (P1): Enforce Local-only egress guard BEFORE resolving tokens
+        # or opening sockets.
+        try:
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed
+            local_only_on = True
+        if local_only_on and not _egress.private_host(url):
+            raise ValueError(
+                f"HTTP RAG endpoint '{self.name}' is outside this network and blocked by Local only"
+            )
+
+        # Pre-validate syntactically BEFORE creating a client or calling
+        # self._headers() so blocked SSRF URLs never read vaulted secrets.
+        allow_local = bool(self.config.allow_local)
+        prelim_has_auth = has_auth_headers(
+            self.config.extra_headers,
+            auth_scheme=self.config.auth_scheme,
+            auth_header=self.config.auth_header,
+            has_token=False,
+        )
+        validate_rag_url(
+            url,
+            allow_local=allow_local,
+            has_auth=prelim_has_auth,
+            require_private=local_only_on,
+            resolve_dns=False,
+        )
+
         client, created = self._client()
         try:
-            raw = self._call(client, method.upper(), url, json=json, params=params, headers=headers)
-            return self._drive(raw)
+            resolve_dns = not _uses_mock_or_double_client(client)
+            if resolve_dns:
+                # Resolve DNS BEFORE reading vaulted tokens so DNS-rebound URLs
+                # (or .local -> public IP under Local only) never read secrets.
+                validate_rag_url(
+                    url,
+                    allow_local=allow_local,
+                    has_auth=prelim_has_auth,
+                    require_private=local_only_on,
+                    resolve_dns=True,
+                )
+            headers = self._headers()
+            has_auth = has_auth_headers(
+                headers,
+                auth_scheme=self.config.auth_scheme,
+                auth_header=self.config.auth_header,
+                has_token=False,
+            )
+            if allow_local and has_auth and not prelim_has_auth:
+                validate_rag_url(
+                    url,
+                    allow_local=allow_local,
+                    has_auth=True,
+                    require_private=local_only_on,
+                    resolve_dns=resolve_dns,
+                )
+            return self._call_bounded(
+                client, method.upper(), url, json=json, params=params, headers=headers
+            )
         finally:
             if created:
                 self._close(client)
@@ -229,6 +550,106 @@ class HttpRagConnector(LTMConnector):
             return self.http(), True
         return self.http, False
 
+    def _call_bounded(
+        self,
+        client: Any,
+        method: str,
+        url: str,
+        *,
+        json: dict[str, Any] | None,
+        params: dict[str, Any] | None,
+        headers: dict[str, str],
+    ) -> Any:
+        """Execute one non-redirecting request with a hard response byte cap."""
+        is_mock_or_double = _uses_mock_or_double_client(client)
+        stream_fn = getattr(client, "stream", None)
+        if callable(stream_fn):
+            stream_kw: dict[str, Any] = {
+                "json": json,
+                "params": params,
+                "headers": headers,
+                "timeout": self.config.timeout,
+                "follow_redirects": False,
+            }
+            try:
+                cm = stream_fn(method, url, **stream_kw)
+            except TypeError:
+                if not is_mock_or_double:
+                    raise
+                stream_kw.pop("follow_redirects", None)
+                cm = stream_fn(method, url, **stream_kw)
+            if hasattr(cm, "__aenter__"):
+                async def _read_async() -> _BoundedResponse:
+                    async with cm as resp:
+                        status = int(getattr(resp, "status_code", 200) or 200)
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        if 300 <= status < 400:
+                            raise ValueError(
+                                f"http_rag redirects are disabled (HTTP {status})"
+                            )
+                        self._check_content_length(resp_headers)
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            if not chunk:
+                                continue
+                            if len(buf) + len(chunk) > MAX_RAG_RESPONSE_BYTES:
+                                raise ValueError(
+                                    f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
+                                )
+                            buf.extend(chunk)
+                        return _BoundedResponse(status, resp_headers, bytes(buf))
+
+                return self._drive(_read_async())
+            if hasattr(cm, "__enter__"):
+                with cm as resp:
+                    status = int(getattr(resp, "status_code", 200) or 200)
+                    resp_headers = getattr(resp, "headers", None) or {}
+                    if 300 <= status < 400:
+                        raise ValueError(
+                            f"http_rag redirects are disabled (HTTP {status})"
+                        )
+                    self._check_content_length(resp_headers)
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        if len(buf) + len(chunk) > MAX_RAG_RESPONSE_BYTES:
+                            raise ValueError(
+                                f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
+                            )
+                        buf.extend(chunk)
+                    return _BoundedResponse(status, resp_headers, bytes(buf))
+
+        raw = self._call(client, method, url, json=json, params=params, headers=headers)
+        resp = self._drive(raw)
+        status = int(getattr(resp, "status_code", 200) or 200)
+        if 300 <= status < 400:
+            raise ValueError(f"http_rag redirects are disabled (HTTP {status})")
+        resp_headers = getattr(resp, "headers", None) or {}
+        self._check_content_length(resp_headers)
+        body = getattr(resp, "content", None)
+        if isinstance(body, (bytes, bytearray)) and len(body) > MAX_RAG_RESPONSE_BYTES:
+            raise ValueError(
+                f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
+            )
+        return resp
+
+    @staticmethod
+    def _check_content_length(headers: Any) -> None:
+        if not headers or not hasattr(headers, "get"):
+            return
+        cl_raw = headers.get("content-length") or headers.get("Content-Length")
+        if cl_raw is None:
+            return
+        try:
+            cl_val = int(str(cl_raw).strip())
+        except ValueError:
+            return
+        if cl_val > MAX_RAG_RESPONSE_BYTES:
+            raise ValueError(
+                f"http_rag response exceeded {MAX_RAG_RESPONSE_BYTES} byte cap"
+            )
+
     def _call(
         self,
         client: Any,
@@ -239,16 +660,23 @@ class HttpRagConnector(LTMConnector):
         params: dict[str, Any] | None,
         headers: dict[str, str],
     ) -> Any:
+        is_mock_or_double = _uses_mock_or_double_client(client)
         request = getattr(client, "request", None)
         if callable(request):
-            return request(
-                method,
-                url,
-                json=json,
-                params=params,
-                headers=headers,
-                timeout=self.config.timeout,
-            )
+            kw: dict[str, Any] = {
+                "json": json,
+                "params": params,
+                "headers": headers,
+                "timeout": self.config.timeout,
+                "follow_redirects": False,
+            }
+            try:
+                return request(method, url, **kw)
+            except TypeError:
+                if not is_mock_or_double:
+                    raise
+                kw.pop("follow_redirects", None)
+                return request(method, url, **kw)
         # Minimal fake clients may only expose post/get (Notion-style).
         if method == "GET":
             return client.get(url, params=params, headers=headers)

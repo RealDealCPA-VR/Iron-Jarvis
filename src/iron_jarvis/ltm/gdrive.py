@@ -15,14 +15,25 @@ read-only deployment can use ``.../auth/drive.readonly``, but then ``append`` 40
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 from .cloud_base import CloudDriveConnector
 
 FILES_URL = "https://www.googleapis.com/drive/v3/files"
 UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 _GOOGLE_APPS_PREFIX = "application/vnd.google-apps"
+#: C11-A8 (P1): Strict Drive file/folder ID syntax (blocks query injection & URL path traversal).
+_DRIVE_ID_RX = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+
+
+def _validate_drive_id(raw: Any, *, label: str = "file id") -> str:
+    val = str(raw or "").strip()
+    if not val or ".." in val or "/" in val or "\\" in val or not _DRIVE_ID_RX.fullmatch(val):
+        raise ValueError(f"invalid Google Drive {label}: {val[:60]!r}")
+    return val
 
 
 class GoogleDriveConnector(CloudDriveConnector):
@@ -39,7 +50,9 @@ class GoogleDriveConnector(CloudDriveConnector):
         if q.strip():
             terms.append(f"(name contains '{q}' or fullText contains '{q}')")
         if self.folder:
-            terms.append(f"'{self.folder}' in parents")
+            folder_id = _validate_drive_id(self.folder, label="folder id")
+            safe_folder = folder_id.replace("\\", "\\\\").replace("'", "\\'")
+            terms.append(f"'{safe_folder}' in parents")
         terms.append("trashed = false")
         params = {
             "q": " and ".join(terms),
@@ -66,27 +79,29 @@ class GoogleDriveConnector(CloudDriveConnector):
         return out
 
     def _download(self, meta: dict[str, Any], headers: dict[str, str]) -> bytes:
-        fid = meta.get("id")
+        fid = quote(_validate_drive_id(meta.get("id"), label="file id"), safe="")
         mime = str(meta.get("mime") or "")
         if mime.startswith(_GOOGLE_APPS_PREFIX):
             # Native Docs/Sheets/Slides aren't downloadable as-is; export to text.
-            resp = self._client().get(
-                f"{FILES_URL}/{fid}/export",
-                headers=headers,
-                params={"mimeType": "text/plain"},
-            )
+            url = f"{FILES_URL}/{fid}/export"
+            params = {"mimeType": "text/plain"}
         else:
-            resp = self._client().get(
-                f"{FILES_URL}/{fid}", headers=headers, params={"alt": "media"}
-            )
-        self._raise(resp)
-        return resp.content
+            url = f"{FILES_URL}/{fid}"
+            params = {"alt": "media"}
+        return self._download_url_bounded(
+            url,
+            method="GET",
+            headers=headers,
+            params=params,
+            max_redirects=0,
+            validate_initial=False,
+        )
 
     def _upload(self, title: str, content: str, headers: dict[str, str]) -> str:
         boundary = "ironjarvis-" + uuid.uuid4().hex
         metadata: dict[str, Any] = {"name": self._note_name(title)}
         if self.folder:
-            metadata["parents"] = [self.folder]
+            metadata["parents"] = [_validate_drive_id(self.folder, label="folder id")]
         body = (
             f"--{boundary}\r\n"
             "Content-Type: application/json; charset=UTF-8\r\n\r\n"

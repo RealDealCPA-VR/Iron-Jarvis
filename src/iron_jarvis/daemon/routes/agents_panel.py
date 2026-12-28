@@ -564,8 +564,47 @@ def register_panel(
             for who, n in saved_earlier.items():
                 history_earlier[who] = history_earlier.get(who, 0) + n
 
+        # C11-A12 (P1): Compute Client Wall turn_scope for chat panels tied to
+        # a folder or client project (off the event loop).
+        import contextlib
+
+        def _panel_wall() -> Any:
+            from ...workmap.clients import store as _cstore
+            from ...workmap.clients import wall as _wall
+
+            folder = str(body.get("folder") or "").strip()
+            if not folder:
+                tid = saved_thread_id or chat_thread_id
+                if tid:
+                    owners = _wall.thread_owners(
+                        d.platform.engine, _cstore.EMPTY_MAP, [tid]
+                    )
+                    if owners and owners.get(tid):
+                        folder = str(owners[tid])
+            if not folder:
+                pid = str(body.get("project_id") or "").strip()
+                if pid:
+                    from ...core.models import Project
+
+                    with session_scope(d.platform.engine) as db:
+                        proj = db.get(Project, pid)
+                        if proj is not None and str(getattr(proj, "root", "") or "").strip():
+                            folder = str(proj.root).strip()
+            if not folder:
+                return None
+            return _wall.turn_wall(d.platform.engine, folder, message)
+
+        panel_wall = await asyncio.to_thread(_panel_wall)
+
         async def _round() -> dict[str, Any]:
-            with _egress.local_only_scope(local_only):
+            from ...workmap.clients import wall as _wall
+
+            wall_cm: Any = (
+                _wall.turn_scope(panel_wall)
+                if panel_wall is not None
+                else contextlib.nullcontext()
+            )
+            with _egress.local_only_scope(local_only), wall_cm:
                 return await threads.run_round(
                     rec.id,
                     message,

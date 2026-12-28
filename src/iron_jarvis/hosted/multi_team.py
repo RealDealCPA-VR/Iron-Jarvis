@@ -102,6 +102,7 @@ MAX_BOARD_HEAD_BYTES = 64 * 1024
 
 DEFAULT_HELPER_TIMEOUT_S = 300.0
 DELEGATE_TIMEOUT_S = 180.0
+MAX_CONCURRENT_DELEGATES = 3
 EMERGENCY_POLL_S = 1.0
 
 _PRESET_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -459,26 +460,95 @@ def normalize_team_roster(
     return lead, workers, reviewer, max_rounds
 
 
-def _resolve_seat_mode(harness: str, requested_mode: str, *, read_only: bool) -> str:
-    """Resolve a safe runtime mode for *harness*. NEVER returns ``"full"``."""
-    from .service import default_mode, modes_for
+def _resolve_seat_mode(
+    harness: str,
+    requested_mode: str,
+    *,
+    read_only: bool,
+    parent_harness: str | None = None,
+    parent_mode: str | None = None,
+    strict_read_only: bool = False,
+) -> str:
+    """Resolve a safe runtime mode for *harness*. NEVER returns ``"full"``.
+
+    C11-A2 (P0): Enforces :data:`handoff.MODE_STRICTNESS` ceilings so read-only
+    seats never run in a write/auto mode and helper turns never exceed their
+    parent session's strictness (refusing via :class:`MultiTeamError` when the
+    target harness has no mode at or below the required strictness).
+    """
+    from . import handoff as HO
+    from . import words as W
+    from .service import MODE_ORDER, default_mode, mode_label, modes_for
 
     offered = modes_for(harness)
     req = str(requested_mode or "").strip().lower()
     if req == "full":
         raise MultiTeamError("Full access is never allowed for multi-tool team turns.", 400)
-    if read_only:
-        if req and req in offered and req != "full":
+    table = HO.MODE_STRICTNESS.get(harness, {})
+    safe_offered = [m for m in MODE_ORDER if m in offered and m != "full"]
+    if not safe_offered:
+        safe_offered = [m for m in offered if m != "full"]
+
+    def _mode_strictness(m: str) -> int:
+        return table.get(m, HO.DOES_NOT_ASK)
+
+    enforce_ro = bool(read_only and (strict_read_only or parent_harness is not None))
+    ceiling: int | None = None
+    if parent_harness is not None:
+        ceiling = HO.strictness(parent_harness, str(parent_mode or ""))
+    if enforce_ro:
+        ceiling = HO.READS_ONLY if ceiling is None else min(ceiling, HO.READS_ONLY)
+
+    if ceiling is not None:
+        if req and req in safe_offered and _mode_strictness(req) <= ceiling:
             return req
-        if "plan" in offered:
-            return "plan"
-        return default_mode(harness)
-    if req and req in offered and req != "full":
+        if read_only:
+            ro_candidates = [m for m in safe_offered if _mode_strictness(m) <= ceiling]
+            if ro_candidates:
+                ro_candidates.sort(key=_mode_strictness)
+                return ro_candidates[0]
+            why = HO.CANNOT_BE_AS_STRICT[HO.READS_ONLY].format(label=W.label(harness))
+            raise MultiTeamError(
+                f"{why}, so it cannot run a read-only turn. Choose a tool with a read-only plan mode.",
+                400,
+            )
+        if ceiling >= HO.DOES_NOT_ASK:
+            if req and req in safe_offered:
+                return req
+            mode = default_mode(harness)
+            if mode == "full":
+                return safe_offered[0] if safe_offered else "ask"
+            return mode
+        floor = HO.READS_ONLY if ceiling == HO.READS_ONLY else HO.ASKS
+        for level in range(ceiling, floor - 1, -1):
+            for m in safe_offered:
+                if _mode_strictness(m) == level:
+                    return m
+        why = HO.CANNOT_BE_AS_STRICT[ceiling].format(label=W.label(harness))
+        p_label = mode_label(parent_harness or harness, str(parent_mode or ""))
+        raise MultiTeamError(
+            f"{why}, and this session is on {p_label}. Hand this to a tool that can operate "
+            "within that mode, or change this session's mode.",
+            400,
+        )
+
+    if read_only:
+        if safe_offered:
+            min_level = min(_mode_strictness(m) for m in safe_offered)
+            if req and req in safe_offered and _mode_strictness(req) <= min_level:
+                return req
+            if "plan" in safe_offered and _mode_strictness("plan") <= min_level:
+                return "plan"
+            strictest = [m for m in safe_offered if _mode_strictness(m) == min_level]
+            return strictest[0]
+        mode = default_mode(harness)
+        return mode if mode != "full" else "ask"
+
+    if req and req in safe_offered:
         return req
     mode = default_mode(harness)
     if mode == "full":
-        safe = [m for m in offered if m != "full"]
-        return safe[0] if safe else "ask"
+        return safe_offered[0] if safe_offered else "ask"
     return mode
 
 
@@ -1210,7 +1280,14 @@ async def run_hosted_helper_turn(
 
     try:
         prow = await svc._row(req.parent_sid)
-        mode = _resolve_seat_mode(req.harness, req.mode, read_only=req.read_only)
+        mode = _resolve_seat_mode(
+            req.harness,
+            req.mode,
+            read_only=req.read_only,
+            parent_harness=str(getattr(prow, "harness", "") or ""),
+            parent_mode=str(getattr(prow, "mode", "") or ""),
+            strict_read_only=True,
+        )
         account = await asyncio.to_thread(HO.helper_account, svc, prow, req.harness)
         title = f"Team {req.seat_name}: {first_message_title(req.prompt) or req.role}"[:120]
         made = await svc.create({
@@ -1499,6 +1576,8 @@ class MultiTeamManager:
         self.delegated_helper_sids: set[str] = set()
         #: Active MCP delegation cancel events (interrupted on shutdown).
         self._delegate_cancels: set[asyncio.Event] = set()
+        #: Active MCP delegation cancel events grouped by parent session id.
+        self._active_delegates_by_parent: dict[str, set[asyncio.Event]] = {}
         #: Per-session locks serializing start/stop transitions.
         self._session_locks: dict[str, asyncio.Lock] = {}
 
@@ -2308,9 +2387,38 @@ async def execute_delegate_tool(
         seat_name = f"delegate-{target_harness}"[:24]
         task_line = _one_line(masked_task, 200)
 
+    # C11-A2 (P0): Enforce parent strictness & read-only mode ceilings on
+    # delegation and review calls before logging or starting any helper turn.
+    parent_harness = str(getattr(prow, "harness", "") or "")
+    parent_mode = str(getattr(prow, "mode", "") or "")
+    parent_strict = HO.strictness(parent_harness, parent_mode)
+    explicit_looser = bool(
+        not is_review and mode and HO.strictness(target_harness, mode) > parent_strict
+    )
+    if mgr.runner is run_hosted_helper_turn or parent_strict <= HO.READS_ONLY or explicit_looser:
+        try:
+            mode = _resolve_seat_mode(
+                target_harness,
+                mode,
+                read_only=is_review,
+                parent_harness=parent_harness,
+                parent_mode=parent_mode,
+                strict_read_only=True,
+            )
+        except MultiTeamError as exc:
+            return _mcp_err(exc.sentence)
+
+    active_for_parent = mgr._active_delegates_by_parent.setdefault(parent_sid, set())
+    if len(active_for_parent) >= MAX_CONCURRENT_DELEGATES:
+        return _mcp_err(
+            f"{len(active_for_parent)} delegated helpers of this session are already working; "
+            f"the limit is {MAX_CONCURRENT_DELEGATES}. Wait for one to finish first."
+        )
+
     run_id = f"del_{uuid.uuid4().hex[:10]}"
     cancel_event = asyncio.Event()
     mgr._delegate_cancels.add(cancel_event)
+    active_for_parent.add(cancel_event)
     try:
         await asyncio.to_thread(
             _log_delegation_to_swarm,
@@ -2396,6 +2504,11 @@ async def execute_delegate_tool(
         return _mcp_err(fail_text)
     finally:
         mgr._delegate_cancels.discard(cancel_event)
+        bucket = mgr._active_delegates_by_parent.get(parent_sid)
+        if bucket is not None:
+            bucket.discard(cancel_event)
+            if not bucket:
+                mgr._active_delegates_by_parent.pop(parent_sid, None)
 
 
 __all__ = [

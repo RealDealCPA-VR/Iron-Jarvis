@@ -156,6 +156,28 @@ def read_back(d: Any, name: str, *, budget: float | None = None) -> dict[str, An
             "words": added_words(answering if isinstance(answering, bool) else None, detail)}
 
 
+def _safe_ltm_http_client(timeout: float = 30.0) -> Any:
+    """C11-A7 (P1): Build a sync HTTP client for custom LTM connectors with
+    ``trust_env=False`` and ``follow_redirects=False`` so ambient proxy vars
+    and HTTP redirects cannot exfiltrate vaulted LTM tokens. Falls back ONLY
+    for monkeypatched non-httpx test doubles that omit those kwargs."""
+    target = httpx.Client
+    is_real = getattr(target, "__module__", "").startswith("httpx")
+    kw: dict[str, Any] = {
+        "timeout": timeout,
+        "trust_env": False,
+        "follow_redirects": False,
+    }
+    try:
+        return target(**kw)
+    except TypeError:
+        if is_real:
+            raise
+        kw.pop("trust_env", None)
+        kw.pop("follow_redirects", None)
+        return target(**kw)
+
+
 def add_ltm_source_record(d: Any, body: LTMSourceBody) -> dict[str, Any]:
     """THE add of a custom memory base (v1.438.0: lifted out of ``POST
     /ltm/sources`` so chat's ``memory_base_add`` adds the same way): a new
@@ -213,7 +235,7 @@ def add_ltm_source_record(d: Any, body: LTMSourceBody) -> dict[str, Any]:
         conn = connector_from_record(
             rec,
             secret_resolver=d.platform.secrets.get,
-            http_factory=lambda: httpx.Client(timeout=30),
+            http_factory=_safe_ltm_http_client,
             credential_resolver=d.platform.connections.credential,
             # The SHARED embedder (same as the boot-time sources) — falling
             # back to memory's mock only when the platform predates the field.

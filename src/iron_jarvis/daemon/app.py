@@ -2132,28 +2132,46 @@ def create_app(project_root: str | None = None) -> FastAPI:
                             platform.learning.raw_reflection_count
                         )
                         _complete = None
+                        _is_local = False
                         if getattr(platform.config, "autonomy_enabled", False) and raw >= 20:
                             adapter, used = _failover_adapter("mock")
                             if adapter is not None:
+                                import contextlib
+
+                                from ..providers import egress as _egress
                                 from ..providers.adapters.base import LLMMessage
 
+                                _is_local = _egress.stays_on_this_network(
+                                    used,
+                                    getattr(platform, "providers", None),
+                                    getattr(platform, "config", None),
+                                    str(getattr(adapter, "model", "") or ""),
+                                )
+
                                 async def _complete(prompt: str) -> str:
-                                    resp, _, _ = await _one_shot_complete(
-                                        used,
-                                        adapter,
-                                        system=(
-                                            "You distill working notes into short, "
-                                            "general, reusable lessons. Reply with "
-                                            "ONLY a JSON array of strings."
-                                        ),
-                                        messages=[LLMMessage(role="user", content=prompt)],
-                                        named=False,  # a stand-in nobody named
+                                    scope_cm = (
+                                        _egress.local_only_scope(True)
+                                        if _is_local
+                                        else contextlib.nullcontext()
                                     )
+                                    with scope_cm:
+                                        resp, _, _ = await _one_shot_complete(
+                                            used,
+                                            adapter,
+                                            system=(
+                                                "You distill working notes into short, "
+                                                "general, reusable lessons. Reply with "
+                                                "ONLY a JSON array of strings."
+                                            ),
+                                            messages=[LLMMessage(role="user", content=prompt)],
+                                            named=False,  # a stand-in nobody named
+                                        )
                                     return resp.text or ""
 
                         res = await tidy_pass(
                             platform.learning, event_bus=platform.event_bus,
                             complete=_complete, min_notes=20,
+                            is_local_provider=_is_local,
                         )
                         if res["deduped"] or res["suggested"]:
                             log.info(

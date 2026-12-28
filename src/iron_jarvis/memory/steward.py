@@ -846,6 +846,7 @@ class MemorySteward:
                     "title": _one_line(row[3]),
                     "project_id": str(row[6] or ""),
                     "parts": [],
+                    "texts": [],
                     "at": None,
                     "seq": 0,
                     "count": 0,
@@ -860,7 +861,10 @@ class MemorySteward:
                 group["seq"] = int(row[7] or 0)
             except (TypeError, ValueError):
                 pass
-            part = (str(row[4] or ""), str(row[8] or ""))
+            msg_text = str(row[8] or "")
+            if msg_text:
+                group["texts"].append(msg_text)
+            part = (str(row[4] or ""), msg_text)
             # Preview = the FIRST message and the LATEST one, nothing between:
             # deterministic, bounded, and enough for the session to decide
             # whether this conversation deserves a deeper history_search.
@@ -877,7 +881,18 @@ class MemorySteward:
             win.truncated = True
         if last is not None:
             win.cursor = make_cursor(last[0], last[1])
+        # C11-A5 (P0): Exclude Client-Wall-owned conversations from the global
+        # steward window so client-confidential facts are never laundered into
+        # global LTM. Fails closed if the client wall map cannot be read.
+        excluded_keys = self._client_owned_keys(engine, order, groups)
+        if excluded_keys is None:
+            return StewardWindow(
+                since=win.since,
+                reason="the Client Wall could not be verified",
+            )
         for key in order:
+            if key in excluded_keys:
+                continue
             group = groups[key]
             win.message_counts[f"{key[0]}:{key[1]}"] = group["count"]
             win.hits.append(
@@ -898,6 +913,128 @@ class MemorySteward:
         if not win.hits and not win.reason:
             win.reason = "no unreviewed conversations"
         return win
+
+    @staticmethod
+    def _client_owned_keys(
+        engine: Any, order: list[tuple], groups: dict[tuple, dict]
+    ) -> "set[tuple] | None":
+        """C11-A5 (P0): Return the subset of conversation ``order`` keys owned
+        by a Client Wall folder, project, file, or named confirmed client.
+        Returns ``None`` on unreadable wall state (caller fails closed)."""
+        if not order:
+            return set()
+        try:
+            from ..workmap.clients import NO_CLIENT
+            from ..workmap.clients import store as client_store
+            from ..workmap.clients import wall
+
+            cmap = client_store.load_map(engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                return None
+            cmap = wall.map_for(NO_CLIENT, cmap)
+        except Exception:  # noqa: BLE001 — fail closed when Client Wall unreadable
+            log.warning("memory steward: Client Wall could not be read", exc_info=True)
+            return None
+
+        chat_ids: list[str] = []
+        session_ids: list[str] = []
+        project_ids: set[str] = set()
+        for key in order:
+            g = groups[key]
+            kind = str(g.get("kind") or "")
+            ref = str(g.get("ref") or "")
+            tid = str(g.get("thread_id") or "")
+            pid = str(g.get("project_id") or "").strip()
+            if pid:
+                project_ids.add(pid)
+            if kind in ("chat", "comm"):
+                cid = tid or ref
+                if cid:
+                    chat_ids.append(cid)
+            elif kind == "session" and ref:
+                session_ids.append(ref)
+
+        chat_folders = wall.thread_owners(engine, cmap, chat_ids) if chat_ids else {}
+        session_folders = wall.session_owners(engine, cmap, session_ids) if session_ids else {}
+        chat_files = wall.work_files(engine, wall.PASSAGE_CHAT, chat_ids) if chat_ids else {}
+        session_files = wall.work_files(engine, wall.PASSAGE_RUN, session_ids) if session_ids else {}
+        if (
+            chat_folders is None
+            or session_folders is None
+            or chat_files is None
+            or session_files is None
+        ):
+            return None
+
+        proj_roots: dict[str, str] = {}
+        if project_ids:
+            try:
+                from sqlmodel import select
+
+                from ..core.db import session_scope
+                from ..core.models import Project
+
+                wanted = sorted(project_ids)
+                with session_scope(engine) as db:
+                    for i in range(0, len(wanted), 400):
+                        stmt = select(Project.id, Project.root).where(
+                            Project.id.in_(wanted[i : i + 400])  # type: ignore[attr-defined]
+                        )
+                        for pid, root in db.exec(stmt):
+                            if str(root or "").strip():
+                                proj_roots[str(pid)] = str(root).strip()
+            except Exception:  # noqa: BLE001 — fail closed on project lookup failure
+                log.warning("memory steward: project folders could not be read", exc_info=True)
+                return None
+
+        owned: set[tuple] = set()
+        chunk_chars = 3500
+        chunk_step = 3300
+        for key in order:
+            g = groups[key]
+            kind = str(g.get("kind") or "")
+            ref = str(g.get("ref") or "")
+            tid = str(g.get("thread_id") or "")
+            pid = str(g.get("project_id") or "").strip()
+            if kind in ("chat", "comm"):
+                cid = tid or ref
+                folder = chat_folders.get(cid, "") or proj_roots.get(pid, "")
+                files = chat_files.get(cid, ())
+            elif kind == "session":
+                folder = session_folders.get(ref, "") or proj_roots.get(pid, "")
+                files = session_files.get(ref, ())
+            else:
+                folder = proj_roots.get(pid, "")
+                files = ()
+            all_texts = [t for t in (g.get("texts") or ()) if t]
+            full_text = "\n".join(all_texts) if all_texts else _preview(g.get("parts") or [])
+            owners = wall.owners_of(
+                cmap,
+                folder=folder,
+                title=str(g.get("title") or ""),
+                files=files,
+                snippet=full_text[:chunk_chars],
+                waiting=False,
+            )
+            if owners is None or bool(owners):
+                owned.add(key)
+                continue
+            if len(full_text) > chunk_chars:
+                pos = chunk_step
+                while pos < len(full_text):
+                    chunk_owners = wall.owners_of(
+                        cmap,
+                        folder="",
+                        title="",
+                        files=(),
+                        snippet=full_text[pos : pos + chunk_chars],
+                        waiting=False,
+                    )
+                    if chunk_owners is None or bool(chunk_owners):
+                        owned.add(key)
+                        break
+                    pos += chunk_step
+        return owned
 
     @staticmethod
     def _read_docs(engine: Any, parsed: Any, scan: int) -> list:

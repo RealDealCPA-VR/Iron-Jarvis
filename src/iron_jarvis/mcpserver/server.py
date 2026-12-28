@@ -2128,6 +2128,7 @@ def _office_args_wall_refusal(
     against the outside-app Client Wall before execution (fail closed).
     BLOCKING."""
     from ..core.model_cwd import remap as _remap_cwd
+    from ..tools.base import _network_spelling
     from ..workmap.clients import wall
 
     if not getattr(turn, "ok", False):
@@ -2139,10 +2140,21 @@ def _office_args_wall_refusal(
         raw = val.strip()
         if raw.lower().startswith("live:"):
             return "Live Excel workbooks on this PC cannot be shared with an external API token."
+        # C11-A9 (P1): Reject UNC, Win32 device/pipe, and file:// paths strictly
+        # from TEXT before constructing or resolving Path / calling is_dir(),
+        # preventing pre-policy SMB/WebDAV egress and NTLMv2 credential leaks.
+        if _network_spelling(raw) or raw.lower().startswith("file:"):
+            return "Network and device paths cannot be read through an external API token."
         remapped = _remap_cwd(raw, workspace) if workspace else raw
+        if _network_spelling(remapped) or remapped.lower().startswith("file:"):
+            return "Network and device paths cannot be read through an external API token."
         p = Path(remapped)
         if not p.is_absolute() and workspace:
+            if _network_spelling(workspace):
+                return "Network and device paths cannot be read through an external API token."
             p = Path(workspace) / remapped
+        if _network_spelling(str(p)):
+            return "Network and device paths cannot be read through an external API token."
         try:
             rp = p.resolve()
         except OSError:

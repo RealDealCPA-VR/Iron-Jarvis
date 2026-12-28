@@ -441,6 +441,24 @@ def project_room_defaults(platform: Any, project_id: str) -> tuple[str, str]:
         return "", ""
 
 
+def project_room_folder(platform: Any, project_id: str) -> str:
+    """C11-A12 (P1): The working folder (``Project.root``) of a room's project,
+    or ``""``. BLOCKING (one DB read) — callers hop off the loop."""
+    pid = (project_id or "").strip()
+    if not pid:
+        return ""
+    try:
+        from ..core.models import Project
+
+        with session_scope(platform.engine) as db:
+            row = db.get(Project, pid)
+            if row is None:
+                return ""
+            return str(getattr(row, "root", "") or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def project_room_context(
     platform: Any, project_id: str, query: str = "", with_block: bool = True
 ) -> tuple[str, str, str]:
@@ -1735,172 +1753,200 @@ class AgentThreads:
         project_block = ""
         proj_provider = proj_model = ""
         room_project = project_of(rec)
-        if room_project:
-            wants_block = any(p.get("source") != "remote" for p in speakers)
-            query = (user_message or "").strip() or self._transcript(messages, participants)[-600:]
-            try:
-                project_block, proj_provider, proj_model = await asyncio.to_thread(
-                    project_room_context, d.platform, room_project, query, wants_block
-                )
-            except Exception:  # noqa: BLE001 — grounding must never sink a round
-                log.warning("project room grounding failed", exc_info=True)
-                project_block, proj_provider, proj_model = "", "", ""
+        # C11-A12 (P1): Enter Client Wall turn_scope for client-project rooms
+        # so panelists receive the client's own learned preferences and @guide
+        # lookups while remaining isolated from other clients.
+        import contextlib
 
-        for p in speakers:
-            others = [o for o in participants if o["key"] != p["key"]]
-            # WHO MAY SEE THE ROOM (v1.304.0, privacy). In a project room the
-            # local seats' replies are grounded in the project (its
-            # instructions, its files), so a seat that does not get the project
-            # block must not read them second-hand either: a REMOTE seat (another
-            # machine) and a local seat pinned off the project's LOCAL model
-            # see only the user's lines and their own. A general room: as before.
-            seat = p
-            withheld = ""
-            restricted = bool(room_project) and p["source"] == "remote"
-            if room_project and p["source"] != "remote":
-                own_provider = await asyncio.to_thread(self._own_provider, p, d)
-                if not own_provider and proj_provider:
-                    # No pin of its own: the seat runs on the PROJECT's model,
-                    # as a project task does.
-                    seat = {**p, "provider": proj_provider, "model": proj_model}
-                elif (
-                    own_provider
-                    and proj_provider
-                    and own_provider != proj_provider
-                    and _is_local_provider(proj_provider)
-                ):
-                    # The project keeps its work on the user's own hardware;
-                    # a seat pinned elsewhere is not handed the project.
-                    withheld = ungrounded_reason(own_provider)
-                    restricted = True
-            if restricted:
-                keep = ("user", p["key"])
-                seen_msgs = [m for m in messages if str(m.get("who") or "user") in keep]
-                seen_round = [e for e in new_entries if str(e.get("who") or "user") in keep]
-                seen_history = (
-                    [r for r in chat_history if str(r.get("who") or "user") in keep]
-                    if chat_history is not None
-                    else None
+        room_wall_cm: Any = contextlib.nullcontext()
+        if room_project:
+            try:
+                from ..workmap.clients import wall as _wall
+
+                room_folder = await asyncio.to_thread(
+                    project_room_folder, d.platform, room_project
                 )
-            else:
-                seen_msgs, seen_round, seen_history = messages, new_entries, chat_history
-            if seen_history is not None:
-                # THE CHAT IS THE SPINE (v1.284.0): everything the user and
-                # Iron Jarvis said, plus earlier panel replies as they landed in
-                # chat, then this round's entries so the second speaker sees
-                # the first's answer. Budgeting + rendering is real work over
-                # a possibly long conversation — off the loop (v1.153.1 rule).
-                transcript, dropped = await asyncio.to_thread(
-                    self._transcript_for, seat, d, seen_history, seen_round, participants
+                if room_folder:
+                    room_wall = await asyncio.to_thread(
+                        _wall.turn_wall,
+                        getattr(d.platform, "engine", None),
+                        room_folder,
+                        user_message or "",
+                    )
+                    parent_wall = _wall.inherited()
+                    if parent_wall is not None:
+                        room_wall = _wall.narrowed(parent_wall, room_wall)
+                    room_wall_cm = _wall.turn_scope(room_wall)
+            except Exception:  # noqa: BLE001 — never sink a round
+                log.debug("project room wall setup failed", exc_info=True)
+
+        with room_wall_cm:
+            if room_project:
+                wants_block = any(p.get("source") != "remote" for p in speakers)
+                query = (user_message or "").strip() or self._transcript(messages, participants)[-600:]
+                try:
+                    project_block, proj_provider, proj_model = await asyncio.to_thread(
+                        project_room_context, d.platform, room_project, query, wants_block
+                    )
+                except Exception:  # noqa: BLE001 — grounding must never sink a round
+                    log.warning("project room grounding failed", exc_info=True)
+                    project_block, proj_provider, proj_model = "", "", ""
+
+            for p in speakers:
+                others = [o for o in participants if o["key"] != p["key"]]
+                # WHO MAY SEE THE ROOM (v1.304.0, privacy). In a project room the
+                # local seats' replies are grounded in the project (its
+                # instructions, its files), so a seat that does not get the project
+                # block must not read them second-hand either: a REMOTE seat (another
+                # machine) and a local seat pinned off the project's LOCAL model
+                # see only the user's lines and their own. A general room: as before.
+                seat = p
+                withheld = ""
+                restricted = bool(room_project) and p["source"] == "remote"
+                if room_project and p["source"] != "remote":
+                    own_provider = await asyncio.to_thread(self._own_provider, p, d)
+                    if not own_provider and proj_provider:
+                        # No pin of its own: the seat runs on the PROJECT's model,
+                        # as a project task does.
+                        seat = {**p, "provider": proj_provider, "model": proj_model}
+                    elif (
+                        own_provider
+                        and proj_provider
+                        and own_provider != proj_provider
+                        and _is_local_provider(proj_provider)
+                    ):
+                        # The project keeps its work on the user's own hardware;
+                        # a seat pinned elsewhere is not handed the project.
+                        withheld = ungrounded_reason(own_provider)
+                        restricted = True
+                if restricted:
+                    keep = ("user", p["key"])
+                    seen_msgs = [m for m in messages if str(m.get("who") or "user") in keep]
+                    seen_round = [e for e in new_entries if str(e.get("who") or "user") in keep]
+                    seen_history = (
+                        [r for r in chat_history if str(r.get("who") or "user") in keep]
+                        if chat_history is not None
+                        else None
+                    )
+                else:
+                    seen_msgs, seen_round, seen_history = messages, new_entries, chat_history
+                if seen_history is not None:
+                    # THE CHAT IS THE SPINE (v1.284.0): everything the user and
+                    # Iron Jarvis said, plus earlier panel replies as they landed in
+                    # chat, then this round's entries so the second speaker sees
+                    # the first's answer. Budgeting + rendering is real work over
+                    # a possibly long conversation — off the loop (v1.153.1 rule).
+                    transcript, dropped = await asyncio.to_thread(
+                        self._transcript_for, seat, d, seen_history, seen_round, participants
+                    )
+                    chat_dropped = max(chat_dropped, dropped)
+                else:
+                    transcript = self._transcript(seen_msgs, participants)
+                entry: dict[str, Any] = {
+                    "who": p["key"],
+                    "role": p["role"],
+                    "source": p["source"],
+                    "at": utcnow().isoformat(),
+                }
+                if withheld:
+                    entry["ungrounded"] = True
+                    entry["ungrounded_reason"] = withheld
+                remote_record = None
+                if p["source"] == "remote":
+                    remote_record = await asyncio.to_thread(self._remote_record, p["name"], d)
+                    if remote_record is None or not remote_record.enabled:
+                        # Offline fast-path: an honest skip beats a doomed call.
+                        state = "disabled" if remote_record is not None else "not registered"
+                        entry["content"] = ""
+                        entry["error"] = f"{p['name']} is offline ({state}) — skipped."
+                        skipped.append(p["key"])
+                        messages.append(entry)
+                        new_entries.append(entry)
+                        count = await asyncio.to_thread(self._append, thread_id, [entry])
+                        await self._publish_updated(thread_id, p["key"], count, d)
+                        continue
+                # LOCAL ONLY (v1.332.0): in a local-only chat a seat whose model
+                # runs off this network does not speak — no adapter call, no
+                # network hop — and says so in one plain line instead. A remote
+                # seat speaks only when its machine's address is on this network.
+                sat_out = await asyncio.to_thread(
+                    self._local_only_sat_out, p, seat, d, remote_record
                 )
-                chat_dropped = max(chat_dropped, dropped)
-            else:
-                transcript = self._transcript(seen_msgs, participants)
-            entry: dict[str, Any] = {
-                "who": p["key"],
-                "role": p["role"],
-                "source": p["source"],
-                "at": utcnow().isoformat(),
-            }
-            if withheld:
-                entry["ungrounded"] = True
-                entry["ungrounded_reason"] = withheld
-            remote_record = None
-            if p["source"] == "remote":
-                remote_record = await asyncio.to_thread(self._remote_record, p["name"], d)
-                if remote_record is None or not remote_record.enabled:
-                    # Offline fast-path: an honest skip beats a doomed call.
-                    state = "disabled" if remote_record is not None else "not registered"
-                    entry["content"] = ""
-                    entry["error"] = f"{p['name']} is offline ({state}) — skipped."
-                    skipped.append(p["key"])
+                if sat_out:
+                    entry["content"] = sat_out
+                    entry["sat_out"] = "local_only"
                     messages.append(entry)
                     new_entries.append(entry)
                     count = await asyncio.to_thread(self._append, thread_id, [entry])
                     await self._publish_updated(thread_id, p["key"], count, d)
                     continue
-            # LOCAL ONLY (v1.332.0): in a local-only chat a seat whose model
-            # runs off this network does not speak — no adapter call, no
-            # network hop — and says so in one plain line instead. A remote
-            # seat speaks only when its machine's address is on this network.
-            sat_out = await asyncio.to_thread(
-                self._local_only_sat_out, p, seat, d, remote_record
-            )
-            if sat_out:
-                entry["content"] = sat_out
-                entry["sat_out"] = "local_only"
+                try:
+                    if p["source"] == "remote":
+                        # A CONVERSATION for the remote (v1.285.0): the chat rows
+                        # when the round has them, else the room before this
+                        # round, plus this round's earlier speakers — and the
+                        # user's own line as the task. In a project room, only
+                        # the user's lines and its own (see WHO MAY SEE above).
+                        prior = (
+                            chat_history
+                            if chat_history is not None
+                            else messages[: len(messages) - len(new_entries)]
+                        )
+                        others_this_round = [e for e in new_entries if e.get("who") != "user"]
+                        shown = list(prior) + others_this_round
+                        if restricted:
+                            shown = [e for e in shown if str(e.get("who") or "user") in keep]
+                        rows = self.remote_history(shown, p, participants)
+                        if chat_history is not None:
+                            earlier = self._earlier_for(chat_earlier, keep if restricted else None)
+                        else:
+                            # 48-b: the room's own older messages (kept beyond
+                            # its live 400) are never passed either: counted,
+                            # once a round, off the loop (a read of them). Only
+                            # the ones older when the round read the room: one
+                            # this round's appends moved since is in ``prior``.
+                            if room_older is None:
+                                room_older = await asyncio.to_thread(
+                                    self.older_by_who, thread_id, older_at
+                                )
+                            earlier = self._earlier_for(room_older, keep if restricted else None)
+                        reply, extra = await self._speak_remote(
+                            p,
+                            transcript,
+                            d,
+                            record=remote_record,
+                            history=rows,
+                            message=(user_message or "").strip(),
+                            conversation_id=thread_id,
+                            **({"project_room": True} if room_project else {}),
+                            **({"history_earlier": earlier} if earlier else {}),
+                        )
+                        entry.update(extra)
+                    else:
+                        # A REMOTE never receives the project block: it is another
+                        # machine, and the project's instructions and knowledge
+                        # are the user's material (the low-trust rule keeps
+                        # flagged content off ``delegate_remote`` for the same
+                        # reason). Local seats only — and only those on the
+                        # project's own model when that model is local.
+                        if withheld:
+                            local_kw: dict[str, Any] = {"seat_note": PROJECT_ROOM_PRIVATE_NOTE}
+                        elif project_block:
+                            local_kw = {"project_block": project_block}
+                        else:
+                            local_kw = {}
+                        reply = await self._speak_local(seat, others, transcript, d, **local_kw)
+                    entry["content"] = reply
+                except Exception as exc:  # noqa: BLE001 — honest error, round continues
+                    entry["content"] = ""
+                    entry["error"] = f"{p['name']} couldn't answer: {str(exc)[:300]}"
+                    entry["error_words"] = seat_error_words(exc, manager=getattr(
+                        getattr(d, "platform", None), "providers", None))
+                spoke.append(p["key"])
                 messages.append(entry)
                 new_entries.append(entry)
                 count = await asyncio.to_thread(self._append, thread_id, [entry])
                 await self._publish_updated(thread_id, p["key"], count, d)
-                continue
-            try:
-                if p["source"] == "remote":
-                    # A CONVERSATION for the remote (v1.285.0): the chat rows
-                    # when the round has them, else the room before this
-                    # round, plus this round's earlier speakers — and the
-                    # user's own line as the task. In a project room, only
-                    # the user's lines and its own (see WHO MAY SEE above).
-                    prior = (
-                        chat_history
-                        if chat_history is not None
-                        else messages[: len(messages) - len(new_entries)]
-                    )
-                    others_this_round = [e for e in new_entries if e.get("who") != "user"]
-                    shown = list(prior) + others_this_round
-                    if restricted:
-                        shown = [e for e in shown if str(e.get("who") or "user") in keep]
-                    rows = self.remote_history(shown, p, participants)
-                    if chat_history is not None:
-                        earlier = self._earlier_for(chat_earlier, keep if restricted else None)
-                    else:
-                        # 48-b: the room's own older messages (kept beyond
-                        # its live 400) are never passed either: counted,
-                        # once a round, off the loop (a read of them). Only
-                        # the ones older when the round read the room: one
-                        # this round's appends moved since is in ``prior``.
-                        if room_older is None:
-                            room_older = await asyncio.to_thread(
-                                self.older_by_who, thread_id, older_at
-                            )
-                        earlier = self._earlier_for(room_older, keep if restricted else None)
-                    reply, extra = await self._speak_remote(
-                        p,
-                        transcript,
-                        d,
-                        record=remote_record,
-                        history=rows,
-                        message=(user_message or "").strip(),
-                        conversation_id=thread_id,
-                        **({"project_room": True} if room_project else {}),
-                        **({"history_earlier": earlier} if earlier else {}),
-                    )
-                    entry.update(extra)
-                else:
-                    # A REMOTE never receives the project block: it is another
-                    # machine, and the project's instructions and knowledge
-                    # are the user's material (the low-trust rule keeps
-                    # flagged content off ``delegate_remote`` for the same
-                    # reason). Local seats only — and only those on the
-                    # project's own model when that model is local.
-                    if withheld:
-                        local_kw: dict[str, Any] = {"seat_note": PROJECT_ROOM_PRIVATE_NOTE}
-                    elif project_block:
-                        local_kw = {"project_block": project_block}
-                    else:
-                        local_kw = {}
-                    reply = await self._speak_local(seat, others, transcript, d, **local_kw)
-                entry["content"] = reply
-            except Exception as exc:  # noqa: BLE001 — honest error, round continues
-                entry["content"] = ""
-                entry["error"] = f"{p['name']} couldn't answer: {str(exc)[:300]}"
-                entry["error_words"] = seat_error_words(exc, manager=getattr(
-                    getattr(d, "platform", None), "providers", None))
-            spoke.append(p["key"])
-            messages.append(entry)
-            new_entries.append(entry)
-            count = await asyncio.to_thread(self._append, thread_id, [entry])
-            await self._publish_updated(thread_id, p["key"], count, d)
 
         out: dict[str, Any] = {"entries": new_entries, "spoke": spoke, "skipped": skipped}
         if chat_history is not None:
@@ -1941,13 +1987,32 @@ class AgentThreads:
                 row = registry.get(p["name"])
                 if row is None:
                     return None, "", ""
-                # THE DAY OFF (v1.295.0): a paused custom agent's seat answers
-                # with the pause sentence as its line — no model call, no spend.
-                from .allowance import paused_sentence
+                # THE DAY OFF + MONTHLY ALLOWANCE + MODEL TEAM GUARDS (C11-A12):
+                # check pause, monthly USD/token allowance cap, and model-team
+                # pay/account/floor rules BEFORE any LLM call or spend.
+                from . import allowance as _allowance
+                from . import model_team as _mt
 
-                paused = paused_sentence(row)
-                if paused:
-                    return row, paused, ""
+                refusal = _allowance.refusal_for(row, getattr(d.platform, "engine", None))
+                if refusal:
+                    return row, refusal, ""
+                pay = _mt.pay_refusal(d.platform, row, tail=_mt.QUESTION_TAIL)
+                if pay:
+                    return row, pay, ""
+                acct_ref = _mt.account_refusal(d.platform, row)
+                if acct_ref:
+                    return row, acct_ref, ""
+                if _mt.runs_elsewhere(row):
+                    from ..iron_proxy.pin import current as _current_pin
+
+                    pin, _why = _mt.member_account(
+                        d.platform, row, _current_pin(), coding=False
+                    )
+                    floor = _mt.floor_refusal(
+                        d.platform, row, pin, tail=_mt.QUESTION_TAIL
+                    )
+                    if floor:
+                        return row, floor, ""
                 # The COMPOSED definition, not the raw row — the identity anchor is
                 # applied at composition time (v1.193.0). The pinned provider/model
                 # (which the definition does not carry) come from the ONE resolver
@@ -1974,7 +2039,7 @@ class AgentThreads:
         try:
             from ..profile import profile_block
 
-            _prefs = profile_block(d.platform, include=("how",))
+            _prefs = await asyncio.to_thread(profile_block, d.platform, include=("how",))
             if _prefs:
                 system += "\n\n" + _prefs
         except Exception:  # noqa: BLE001 — never break a round
@@ -1995,7 +2060,7 @@ class AgentThreads:
         learning = getattr(d.platform, "learning", None)
         if learning is not None:
             try:
-                system = learning.apply_to_prompt(system)
+                system = await asyncio.to_thread(learning.apply_to_prompt, system)
             except Exception:  # noqa: BLE001 — never break a round
                 pass
 
@@ -2087,7 +2152,7 @@ class AgentThreads:
         try:
             from ..guide import ground
 
-            block = ground(d.platform, query)
+            block = await asyncio.to_thread(ground, d.platform, query)
             if block:
                 out += "\n\n" + block
         except Exception:  # noqa: BLE001
