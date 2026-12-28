@@ -873,7 +873,7 @@ def test_c8_c8_posix_plain_tree_kill_never_kills_own_process_group(
     own_pgid = 1234
 
     def _fake_getpgid(pid: int) -> int:
-        if pid == 0:
+        if pid in (0, own_pgid):
             return own_pgid
         if pid == 5555:
             return own_pgid  # child shares daemon's own process group!
@@ -883,6 +883,10 @@ def test_c8_c8_posix_plain_tree_kill_never_kills_own_process_group(
             return 8888  # child leads its own distinct process group
         raise ProcessLookupError(3, "No such process")
 
+    # Patch os.getpgrp and os.getpid up front so real Linux process-group/PID
+    # values never leak into this test.
+    monkeypatch.setattr(procs_mod.os, "getpid", lambda: 424242)
+    monkeypatch.setattr(procs_mod.os, "getpgrp", lambda: own_pgid, raising=False)
     monkeypatch.setattr(procs_mod.os, "getpgid", _fake_getpgid, raising=False)
     monkeypatch.setattr(
         procs_mod.os,
@@ -899,11 +903,17 @@ def test_c8_c8_posix_plain_tree_kill_never_kills_own_process_group(
         def kill(self) -> None:
             self.killed = True
 
-    # 1. Unstamped child sharing daemon's own pgrp -> MUST NOT call os.killpg!
+    # 1. Unstamped child sharing daemon's own pgrp (both non-leader and
+    # proc.pid == own_pgid leader case) -> MUST NOT call os.killpg!
     p_same = _Proc(5555)
     procs_mod._plain_tree_kill(p_same)
     assert killpg_calls == []
     assert p_same.killed is True
+
+    p_same_leader = _Proc(own_pgid)
+    procs_mod._plain_tree_kill(p_same_leader)
+    assert killpg_calls == []
+    assert p_same_leader.killed is True
 
     # 2. Unstamped child not leading its pgrp -> MUST NOT call os.killpg!
     p_other = _Proc(6666)
@@ -917,18 +927,22 @@ def test_c8_c8_posix_plain_tree_kill_never_kills_own_process_group(
     assert killpg_calls == [(8888, fake_sigkill)]
     assert p_leader.killed is True
 
-    # 4. Stamped proc._ij_pgid matching os.getpgid(0) (even when os.getpgrp is absent)
-    # MUST NOT call os.killpg on our own process group!
+    # 4. Stamped proc._ij_pgid matching os.getpgid(0) when os.getpgrp is absent
+    # MUST NOT call os.killpg on our own process group (tested on both Windows
+    # and Linux by removing os.getpgrp inside a scoped monkeypatch context)!
     killpg_calls.clear()
-    p_stamped_own = _Proc(1234)
-    p_stamped_own._ij_pgid = own_pgid  # type: ignore[attr-defined]
-    procs_mod._plain_tree_kill(p_stamped_own)
+    with monkeypatch.context() as mp:
+        mp.delattr(procs_mod.os, "getpgrp", raising=False)
+        assert not hasattr(procs_mod.os, "getpgrp")
+        p_stamped_own = _Proc(1234)
+        p_stamped_own._ij_pgid = own_pgid  # type: ignore[attr-defined]
+        procs_mod._plain_tree_kill(p_stamped_own)
     assert killpg_calls == []
     assert p_stamped_own.killed is True
 
     # 5. Stamped proc._ij_pgid matching os.getpgrp() (including spawn-stamped)
     # MUST NOT call os.killpg on our own process group!
-    monkeypatch.setattr(procs_mod.os, "getpgrp", lambda: own_pgid, raising=False)
+    assert procs_mod.os.getpgrp() == own_pgid
     p_spawn_own = _Proc(1234)
     p_spawn_own._ij_pgid = own_pgid  # type: ignore[attr-defined]
     p_spawn_own._ij_pgid_from_spawn = True  # type: ignore[attr-defined]
