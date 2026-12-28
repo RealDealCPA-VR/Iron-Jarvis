@@ -389,6 +389,77 @@ def _chatgpt_account_id(token: str) -> str:
     return ""
 
 
+def _responses_sse_error(
+    provider: str, err: Any, resp: Any = None
+) -> ProviderError:
+    """Map a Responses-API ``response.failed`` or top-level ``error`` SSE
+    payload to a typed :class:`ProviderError` with accurate HTTP status and
+    transient classification so router retry/failover and ``failure_words``
+    handle mid-stream failures cleanly (C12-B12)."""
+    code_str = ""
+    err_type = ""
+    msg = ""
+    status: int | None = None
+    if isinstance(err, dict):
+        inner = err.get("error") if isinstance(err.get("error"), dict) else err
+        code_raw = inner.get("code")
+        type_raw = inner.get("type")
+        msg_raw = inner.get("message")
+        code_str = str(code_raw or "").strip()
+        err_type = str(type_raw or "").strip()
+        msg = str(msg_raw or "").strip()
+        for candidate in (inner.get("status"), inner.get("status_code"), code_raw):
+            try:
+                num = int(str(candidate or "").strip())
+            except (TypeError, ValueError):
+                num = 0
+            if 400 <= num <= 599:
+                status = num
+                break
+        if not msg and isinstance(err.get("error"), str):
+            msg = err["error"].strip()
+    elif isinstance(err, str):
+        msg = err.strip()
+    tag = f"{code_str} {err_type}".lower()
+    if status is None:
+        if any(k in tag for k in ("rate_limit", "too_many_requests")):
+            status = 429
+        elif any(
+            k in tag
+            for k in (
+                "server_error",
+                "overloaded",
+                "service_unavailable",
+                "unavailable",
+                "internal_error",
+                "internal_server_error",
+                "timeout",
+                "bad_gateway",
+                "gateway_timeout",
+            )
+        ):
+            status = 503
+        elif any(k in tag for k in ("invalid_api_key", "authentication", "unauthorized", "token_expired")):
+            status = 401
+        elif any(k in tag for k in ("permission", "forbidden")):
+            status = 403
+        elif any(k in tag for k in ("insufficient_quota", "billing_hard_limit")):
+            status = 402
+        elif any(k in tag for k in ("not_found", "model_not_found")):
+            status = 404
+        elif code_str or (err_type and err_type.lower() != "error"):
+            status = 400
+        else:
+            status = 502
+    label = code_str or (err_type if err_type.lower() != "error" else "")
+    detail = f"{label}: {msg}" if (label and msg and label.lower() not in msg.lower()) else (msg or label or "stream failed")
+    if resp is not None:
+        detail = scrub_sent_credentials(detail[:500], resp)
+    else:
+        detail = detail[:500]
+    return ProviderError(f"{provider} API error {status}: {detail}", status_code=status)
+
+
 def _stream_error(provider: str, err: Any, resp: Any) -> ProviderError:
     """A ProviderError for an ``{"error": ...}`` object a server sent INSIDE a
     stream (v1.387.0 review): its message (credentials the request carried
@@ -1271,7 +1342,11 @@ class OpenAIAdapter(LLMAdapter):
         incomplete_reason: Any,
         incomplete_text: str,
         raw_preview: str,
+        *,
+        failed_error: ProviderError | None = None,
     ) -> LLMResponse:
+        if completed is None and failed_error is not None:
+            raise failed_error
         if completed is None and incomplete_reason == "content_filter":
             # v1.378.0: the backend's content filter stopped the answer (any
             # text it had written first stays the user's: `partial`).
@@ -1404,6 +1479,7 @@ class OpenAIAdapter(LLMAdapter):
         #: ended (a content filter is a typed refusal below).
         incomplete_reason: Any = None
         incomplete_text = ""
+        failed_error: ProviderError | None = None
         for line in raw.splitlines():
             line = line.strip()
             if not line.startswith("data:"):
@@ -1415,9 +1491,22 @@ class OpenAIAdapter(LLMAdapter):
                 event = json.loads(payload)
             except json.JSONDecodeError:
                 continue
-            if event.get("type") == "response.completed":
+            etype = event.get("type")
+            if etype == "response.completed":
                 completed = event.get("response") or {}
-            elif event.get("type") == "response.incomplete":
+            elif etype == "response.failed":
+                resp_obj = event.get("response") or {}
+                err_obj = (
+                    resp_obj.get("error")
+                    if isinstance(resp_obj, dict) and resp_obj.get("error") is not None
+                    else event.get("error") or event
+                )
+                failed_error = _responses_sse_error("openai (ChatGPT backend)", err_obj)
+            elif etype == "error":
+                failed_error = _responses_sse_error(
+                    "openai (ChatGPT backend)", event.get("error") or event
+                )
+            elif etype == "response.incomplete":
                 # v1.323.0: a response the backend stopped for running out of
                 # output tokens ends with `response.incomplete`, not
                 # `.completed` — that is a (truncated) answer, said as
@@ -1432,7 +1521,7 @@ class OpenAIAdapter(LLMAdapter):
                         incomplete_reason = details.get("reason")
                     incomplete_text = OpenAIAdapter._incomplete_text_from(resp_obj)
         return OpenAIAdapter._parse_completed_response(
-            completed, incomplete_reason, incomplete_text, raw
+            completed, incomplete_reason, incomplete_text, raw, failed_error=failed_error
         )
 
     async def _complete_chatgpt(
@@ -2062,6 +2151,9 @@ class OpenAIAdapter(LLMAdapter):
         #: the message so _parse raises the typed refusal like complete().
         refusal_parts: list[str] = []
         tool_accum: dict[int, dict[str, str]] = {}
+        last_tool_idx: int | None = None
+        id_to_idx: dict[str, int] = {}
+        index_remap: dict[int, int] = {}
         finish_reason: str | None = None
         usage: dict[str, Any] = {}
         timings: dict[str, Any] | None = None
@@ -2138,15 +2230,66 @@ class OpenAIAdapter(LLMAdapter):
             if isinstance(delta.get("refusal"), str) and delta["refusal"]:
                 refusal_parts.append(delta["refusal"])
             for tc in delta.get("tool_calls") or []:
-                idx = tc.get("index", 0)
-                slot = tool_accum.setdefault(idx, {"id": "", "name": "", "args": ""})
-                if tc.get("id"):
-                    slot["id"] = tc["id"]
+                if not isinstance(tc, dict):
+                    continue
+                # C12-B8: normalize missing/null/colliding tool-call indices so
+                # distinct calls never cross-wire arguments or crash sorted().
+                tc_id = str(tc.get("id") or "")
+                raw_idx = tc.get("index")
                 fn = tc.get("function") or {}
-                if fn.get("name"):
-                    slot["name"] = fn["name"]
-                if fn.get("arguments"):
-                    slot["args"] += fn["arguments"]
+                fn_name = fn.get("name") if isinstance(fn, dict) else ""
+                if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+                    if tc_id and tc_id in id_to_idx:
+                        idx = id_to_idx[tc_id]
+                    else:
+                        mapped = index_remap.get(raw_idx, raw_idx)
+                        existing = tool_accum.get(mapped)
+                        if existing is not None and (
+                            (
+                                tc_id
+                                and (
+                                    (existing["id"] and existing["id"] != tc_id)
+                                    or (not existing["id"] and (existing["name"] or existing["args"]))
+                                )
+                            )
+                            or (fn_name and existing["name"] and existing["name"] != fn_name)
+                        ):
+                            idx = max(tool_accum, default=-1) + 1
+                            index_remap[raw_idx] = idx
+                        else:
+                            idx = mapped
+                            index_remap[raw_idx] = idx
+                else:
+                    if tc_id and tc_id in id_to_idx:
+                        idx = id_to_idx[tc_id]
+                    elif tc_id:
+                        if (
+                            last_tool_idx is not None
+                            and last_tool_idx in tool_accum
+                            and not tool_accum[last_tool_idx]["id"]
+                            and not tool_accum[last_tool_idx]["name"]
+                            and not tool_accum[last_tool_idx]["args"]
+                        ):
+                            idx = last_tool_idx
+                        else:
+                            idx = max(tool_accum, default=-1) + 1
+                    elif last_tool_idx is not None and last_tool_idx in tool_accum:
+                        if fn_name and tool_accum[last_tool_idx]["name"]:
+                            idx = max(tool_accum, default=-1) + 1
+                        else:
+                            idx = last_tool_idx
+                    else:
+                        idx = 0
+                slot = tool_accum.setdefault(idx, {"id": "", "name": "", "args": ""})
+                if tc_id and not slot["id"]:
+                    slot["id"] = tc_id
+                    id_to_idx[tc_id] = idx
+                if isinstance(fn, dict):
+                    if fn.get("name") and not slot["name"]:
+                        slot["name"] = fn["name"]
+                    if fn.get("arguments"):
+                        slot["args"] += fn["arguments"]
+                last_tool_idx = idx
             if choices[0].get("finish_reason"):
                 finish_reason = choices[0]["finish_reason"]
         # NON-SSE FALLBACK: the server ignored `stream:true` and answered with
@@ -2377,6 +2520,7 @@ class OpenAIAdapter(LLMAdapter):
         completed: dict[str, Any] | None = None
         incomplete_reason: Any = None
         incomplete_text = ""
+        failed_error: ProviderError | None = None
         preview_chunks: list[str] = []
         preview_len = 0
         async for line in resp.aiter_lines():
@@ -2409,6 +2553,18 @@ class OpenAIAdapter(LLMAdapter):
                     yield {"type": "thinking", "text": delta}
             elif etype == "response.completed":
                 completed = event.get("response") or {}
+            elif etype == "response.failed":
+                resp_obj = event.get("response") or {}
+                err_obj = (
+                    resp_obj.get("error")
+                    if isinstance(resp_obj, dict) and resp_obj.get("error") is not None
+                    else event.get("error") or event
+                )
+                failed_error = _responses_sse_error("openai (ChatGPT backend)", err_obj, resp)
+            elif etype == "error":
+                failed_error = _responses_sse_error(
+                    "openai (ChatGPT backend)", event.get("error") or event, resp
+                )
             elif etype == "response.incomplete":
                 resp_obj = event.get("response") or {}
                 if _incomplete_for_tokens(resp_obj):
@@ -2419,6 +2575,10 @@ class OpenAIAdapter(LLMAdapter):
                         incomplete_reason = details.get("reason")
                     incomplete_text = self._incomplete_text_from(resp_obj)
         final = self._parse_completed_response(
-            completed, incomplete_reason, incomplete_text, "\n".join(preview_chunks)
+            completed,
+            incomplete_reason,
+            incomplete_text,
+            "\n".join(preview_chunks),
+            failed_error=failed_error,
         )
         yield {"type": "final", "response": final}

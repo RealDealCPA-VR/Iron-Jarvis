@@ -348,7 +348,10 @@ class GrokCliAdapter(LLMAdapter):
         That single event's ``response.output`` is the fully-accumulated result
         — equivalent to summing every delta.
         """
+        from .openai import _responses_sse_error
+
         completed: dict[str, Any] | None = None
+        failed_error: ProviderError | None = None
         for line in raw.splitlines():
             line = line.strip()
             if not line.startswith("data:"):
@@ -360,14 +363,27 @@ class GrokCliAdapter(LLMAdapter):
                 event = json.loads(payload)
             except json.JSONDecodeError:
                 continue
-            if event.get("type") == "response.completed":
+            etype = event.get("type")
+            if etype == "response.completed":
                 completed = event.get("response") or {}
-            elif event.get("type") == "response.incomplete" and _cut_for_tokens(event.get("response")):
+            elif etype == "response.failed":
+                resp_obj = event.get("response") or {}
+                err_obj = (
+                    resp_obj.get("error")
+                    if isinstance(resp_obj, dict) and resp_obj.get("error") is not None
+                    else event.get("error") or event
+                )
+                failed_error = _responses_sse_error("grok-cli", err_obj)
+            elif etype == "error":
+                failed_error = _responses_sse_error("grok-cli", event.get("error") or event)
+            elif etype == "response.incomplete" and _cut_for_tokens(event.get("response")):
                 # v1.424.0 (D7): an answer that ran out of output tokens ends
                 # here, not in `.completed` — a (cut) answer, said as
                 # `max_tokens` below. Any OTHER incomplete reason still ends
                 # in the honest "ended without" error.
                 completed = event.get("response") or {}
+        if completed is None and failed_error is not None:
+            raise failed_error
         if completed is None:
             raise RuntimeError(
                 "grok-cli: stream ended without response.completed: " + raw[:300]

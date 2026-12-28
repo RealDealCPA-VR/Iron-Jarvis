@@ -137,6 +137,11 @@ def register(app: FastAPI, d) -> None:
         kind = body.kind if body.kind is not None else rec.kind
         before = rec.decoded_payload()
         merged = _knobs.merge_payload(before, body.payload_set, body.payload_unset)
+        # C12-B6: preserve the monotonic Local-only latch BEFORE pre-update
+        # checks and _understood_for() so unsetting/falsing local_only in PATCH
+        # cannot send the edited task prompt to a cloud model.
+        if isinstance(before, dict) and before.get("local_only") is True and isinstance(merged, dict):
+            merged["local_only"] = True
         await asyncio.to_thread(_check_schedule_payload, name, kind, merged)
         understood: Any = _KEEP_UNDERSTOOD
         old_task = before.get("task") if isinstance(before, dict) else None

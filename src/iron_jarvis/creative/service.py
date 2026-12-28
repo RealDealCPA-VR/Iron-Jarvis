@@ -21,11 +21,19 @@ from ..core.logging import get_logger
 log = get_logger("creative")
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+#: Active-content vector image extensions that must never be served inline
+#: without sandbox CSP + nosniff + attachment disposition (C12-B7).
+SVG_EXTS = frozenset({".svg", ".svgz"})
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"}
 AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac", ".opus"}
 
 #: Artifact ``kind`` values that count as media even without a media extension.
 _MEDIA_KINDS = {"image", "video", "audio", "screenshot"}
+
+
+def is_svg(name: str) -> bool:
+    """True when *name* has an SVG/SVGZ extension requiring hardened headers."""
+    return Path(str(name)).suffix.lower() in SVG_EXTS
 
 
 def media_kind(name: str) -> str | None:
@@ -41,6 +49,8 @@ def media_kind(name: str) -> str | None:
 
 
 def mime_for(name: str) -> str:
+    if Path(str(name)).suffix.lower() == ".svg":
+        return "image/svg+xml"
     guessed, _ = mimetypes.guess_type(str(name))
     return guessed or "application/octet-stream"
 

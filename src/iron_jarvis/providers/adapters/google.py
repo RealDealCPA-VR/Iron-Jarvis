@@ -40,8 +40,30 @@ _REFUSAL_FINISH_REASONS: frozenset[str] = frozenset(
         "SPII",
         "IMAGE_SAFETY",
         "MALFORMED_FUNCTION_CALL",
+        "UNEXPECTED_TOOL_CALL",
         "LANGUAGE",
         "OTHER",
+    }
+)
+
+#: Abnormal non-safety finish reasons where Gemini aborted mid-generation
+#: (malformed/unexpected tool call, copyright recitation, unsupported language,
+#: or unspecified stop) — must raise a typed ProviderError even when partial
+#: preamble text was emitted before the abort (C12-B13).
+_ABNORMAL_FINISH_REASONS: frozenset[str] = frozenset(
+    {
+        "MALFORMED_FUNCTION_CALL",
+        "UNEXPECTED_TOOL_CALL",
+        "RECITATION",
+        "LANGUAGE",
+        "OTHER",
+    }
+)
+#: Model-generation glitches that may succeed on a retry.
+_RETRIABLE_ABNORMAL_FINISH_REASONS: frozenset[str] = frozenset(
+    {
+        "MALFORMED_FUNCTION_CALL",
+        "UNEXPECTED_TOOL_CALL",
     }
 )
 
@@ -374,7 +396,14 @@ class GoogleAdapter(LLMAdapter):
         elif finish.upper() in _SAFETY_FINISH_REASONS:
             return _safety_refusal(f"finishReason={finish}", whole=False)
         elif finish.upper() in _REFUSAL_FINISH_REASONS:
-            why = f"finishReason={finish}"
+            retriable = finish.upper() in _RETRIABLE_ABNORMAL_FINISH_REASONS
+            err = ProviderError(
+                f"google returned no usable content (finishReason={finish})",
+                status_code=200,
+                transient=retriable,
+            )
+            err.blocked = True
+            return err
         elif not cands:
             why = "the response carried no candidates"
             blocked = False
@@ -386,6 +415,30 @@ class GoogleAdapter(LLMAdapter):
             transient=False,
         )
         err.blocked = blocked
+        return err
+
+    @staticmethod
+    def _abnormal_finish_error(
+        finish_reason: Any, *, partial: bool = False
+    ) -> ProviderError | None:
+        """Typed error for abnormal non-safety Gemini ``finishReason`` values
+        even when partial text was emitted before the abort (C12-B13)."""
+        reason = str(finish_reason or "").strip()
+        upper = reason.upper()
+        if upper not in _ABNORMAL_FINISH_REASONS:
+            return None
+        retriable = upper in _RETRIABLE_ABNORMAL_FINISH_REASONS
+        prefix = (
+            "google stopped mid-response"
+            if partial
+            else "google returned no usable content"
+        )
+        err = ProviderError(
+            f"{prefix} (finishReason={reason})",
+            status_code=200,
+            transient=retriable,
+        )
+        err.blocked = True  # type: ignore[attr-defined] — never silently degrade to complete()
         return err
 
     @staticmethod
@@ -454,6 +507,12 @@ class GoogleAdapter(LLMAdapter):
             raise _safety_refusal(
                 f"finishReason={candidate.get('finishReason')}", whole=False, partial=bool(text),
             )
+        else:
+            abn = GoogleAdapter._abnormal_finish_error(
+                candidate.get("finishReason"), partial=bool(text)
+            )
+            if abn is not None:
+                raise abn
         finish = _finish(candidate.get("finishReason"), bool(tool_calls))
         usage_dict = GoogleAdapter._usage_from_meta(data.get("usageMetadata"))
         return LLMResponse(
@@ -703,6 +762,10 @@ class GoogleAdapter(LLMAdapter):
             raise _safety_refusal(
                 f"finishReason={last_finish}", whole=False, partial=bool(text),
             )
+        else:
+            abn = self._abnormal_finish_error(last_finish, partial=bool(text))
+            if abn is not None:
+                raise abn
         if last_finish is None:
             import httpx
 

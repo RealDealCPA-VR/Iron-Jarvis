@@ -1229,6 +1229,20 @@ def _turn_being_looked_at(payload: dict) -> bool:
         return False
 
 
+def _turn_engine(payload: dict) -> Any:
+    """Best-effort engine for a live chat turn when ``Notifier.engine`` is unset."""
+    try:
+        tid = _text(payload.get("turn_id"))
+        if not tid:
+            return None
+        from ..daemon import durable_turns as _dt
+
+        lg = _dt._LIVE.get(tid)
+        return getattr(lg, "engine", None) if lg is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _with_chat(event: Any, payload: dict) -> Any:
     """*event* with its chat's title and surface on the payload
     (``chat_title``, ``chat_surface``) for the line. BLOCKING (the title is
@@ -1646,6 +1660,9 @@ class Notifier:
                 if self._said_at_turn_end(etype, event, payload):
                     return {}
                 event = _with_chat(event, payload)
+                # C12-B5: re-evaluate Local only AFTER _with_chat resolves
+                # thread_id/chat_title so Local-only titles never leak out.
+                event = _local_only_stamped(event, self.engine or _turn_engine(payload))
         return self._fan_out(etype, event)
 
     def _said_at_turn_end(self, etype: str, event: Any, payload: dict) -> bool:
@@ -1666,6 +1683,9 @@ class Notifier:
             if status != "error" or looked or pl.get("looked_at") is True:
                 return
             enriched = _with_chat(ev, pl)
+            # C12-B5: a held turn may link its Local-only thread_id via
+            # link_later before ending; re-stamp AFTER _with_chat resolves it.
+            enriched = _local_only_stamped(enriched, self.engine or _turn_engine(pl))
 
             def _deliver() -> None:
                 try:
@@ -1832,6 +1852,9 @@ class Notifier:
                 if self._said_at_turn_end(etype, event, payload):
                     return False
                 event = _with_chat(event, payload)
+                # C12-B5: re-evaluate Local only AFTER _with_chat resolves
+                # thread_id/chat_title so Local-only titles never leak out.
+                event = _local_only_stamped(event, self.engine or _turn_engine(payload))
         elif etype in RUN_OUTCOME_EVENTS and isinstance(payload, dict):
             if (
                 is_rehearsal_run(payload)

@@ -1315,6 +1315,12 @@ def _part_label(name: str) -> str:
         return "a timeline"
     if n.startswith("xl/externallinks/"):
         return "an external link"
+    if n == "xl/connections.xml":
+        return "a data connection"
+    if n.startswith("xl/querytables/"):
+        return "a query table"
+    if n.startswith("xl/richdata/"):
+        return "rich cell data"
     if n == "word/settings.xml":
         return "the document settings"
     return "another part of the file"
@@ -1720,11 +1726,29 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "level": ("uniquename", "sourcecaption"),
     "timeline": ("name", "caption", "cache"),
     "timelinecachedefinition": ("name", "sourcename"),
-    # Uneditable connection / queryTable metadata still checked on read-back.
-    "connection": ("name", "description", "ssoid"),
+    # C12-B2: connection, queryTable, and richData metadata (scanned, scrubbed,
+    # and verified on read-back).
+    "connection": ("name", "description", "ssoid", "odcfile", "sourcefile"),
     "dbpr": ("connection", "command"),
+    "olappr": ("connection",),
+    "webpr": ("url", "post", "editpage", "tables"),
+    "textpr": ("sourcefile",),
+    "parameter": ("name", "prompt", "cell"),
     "querytable": ("name",),
+    "querytablefield": ("name",),
+    "k": ("n",),
 }
+_XLSX_CONN_QT_ATTR_LOCALS = frozenset({
+    "connection",
+    "dbpr",
+    "olappr",
+    "webpr",
+    "textpr",
+    "parameter",
+    "querytable",
+    "querytablefield",
+})
+_XLSX_RICHDATA_ATTR_LOCALS = frozenset({"k"})
 _XLSX_PIVOT_ATTR_LOCALS = frozenset({
     "s",
     "pivotcachedefinition",
@@ -1904,6 +1928,7 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
     plain, coded = _xml_texts(root, part_name)
     low_part = part_name.lower()
     is_ext_link = low_part.startswith("xl/externallinks/")
+    is_rich_data = low_part.startswith("xl/richdata/")
     is_custom_item = low_part.startswith("customxml/item") and not low_part.startswith(
         "customxml/itemprops"
     )
@@ -1917,7 +1942,7 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
                 plain.append(joined)
         if local in _XLSX_PLAIN_TEXT_TAGS and el.text and el.text.strip():
             plain.append(el.text)
-        if is_ext_link and local == "v" and el.text and el.text.strip():
+        if (is_ext_link or is_rich_data) and local == "v" and el.text and el.text.strip():
             plain.append(el.text)
         for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
             for raw_k, raw_v in el.attrib.items():
@@ -2493,6 +2518,9 @@ def _redact_xlsx(
             or low.startswith("xl/pivottables/")
             or low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
             or low.startswith("xl/externallinks/")
+            or low == "xl/connections.xml"
+            or low.startswith("xl/querytables/")
+            or low.startswith("xl/richdata/")
             or (low.startswith("customxml/item") and not low.startswith("customxml/itemprops"))
             or low == "docprops/custom.xml"
             or low == "docprops/app.xml"
@@ -2511,6 +2539,8 @@ def _redact_xlsx(
         is_pivot = low.startswith(("xl/pivotcache/", "xl/pivottables/"))
         is_slicer_timeline = low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
         is_ext_link = low.startswith("xl/externallinks/")
+        is_conn_qt = low == "xl/connections.xml" or low.startswith("xl/querytables/")
+        is_rich_data = low.startswith("xl/richdata/")
         is_custom_item = low.startswith("customxml/item") and not low.startswith(
             "customxml/itemprops"
         )
@@ -2529,6 +2559,7 @@ def _redact_xlsx(
                 or (is_pivot and local in ("t", "text"))
                 or (is_slicer_timeline and local in ("t", "text"))
                 or (is_ext_link and local in ("v", "t"))
+                or (is_rich_data and local in ("v", "t"))
             ) and el.text and el.text.strip():
                 masked_el, part_el = _apply_spans(el.text, fn(el.text))
                 if part_el:
@@ -2577,6 +2608,28 @@ def _redact_xlsx(
                             if part_ex:
                                 el.set(attr_k, masked_ex)
                                 _merge_counts(counts, part_ex)
+                                changed_here = True
+            if is_conn_qt and local in _XLSX_CONN_QT_ATTR_LOCALS:
+                target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_cq, part_cq = _apply_spans(raw_v, fn(raw_v))
+                            if part_cq:
+                                el.set(attr_k, masked_cq)
+                                _merge_counts(counts, part_cq)
+                                changed_here = True
+            if is_rich_data and local in _XLSX_RICHDATA_ATTR_LOCALS:
+                target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_rd, part_rd = _apply_spans(raw_v, fn(raw_v))
+                            if part_rd:
+                                el.set(attr_k, masked_rd)
+                                _merge_counts(counts, part_rd)
                                 changed_here = True
             if low == "docprops/custom.xml" and local == "property":
                 pname = el.get("name") or ""
@@ -2687,7 +2740,23 @@ def _redact_xlsx(
         dst.unlink(missing_ok=True)
         raise
 
-    _check_xlsx_output(dst, removed, confirmed, renamed_old=renamed_sheets.keys())
+    # C12-B2: fail-closed auto-detect verification across every remaining XML
+    # part of *dst* so uneditable parts carrying auto-detectable PII can never
+    # pass as "nothing was found to remove" or "verified on read-back".
+    verify_removed = dict(removed)
+    if confirmed is None:
+        leftover_aux = _office_aux_scan_text(dst, "")
+        if leftover_aux:
+            emitted_labels = [r.lower() for _c, r in removed.values() if r]
+            for s, e, cat, repl in spans_for(leftover_aux):
+                if e <= s:
+                    continue
+                val_low = leftover_aux[s:e].lower()
+                if any(val_low in lab for lab in emitted_labels):
+                    continue
+                verify_removed.setdefault(val_low, (cat, repl))
+
+    _check_xlsx_output(dst, verify_removed, confirmed, renamed_old=renamed_sheets.keys())
 
     extra = ""
     if pictures or embedded:
