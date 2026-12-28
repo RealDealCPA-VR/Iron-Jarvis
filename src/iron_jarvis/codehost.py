@@ -927,11 +927,89 @@ class _Single:
         return True
 
 
+def _is_link_path(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        if os.name == "nt" and os.path.lexists(path):
+            st = os.lstat(path)
+            if bool(getattr(st, "st_file_attributes", 0) & 0x400):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+#: C13-C7: daemon credentials and ambient provider/cloud secrets stripped from
+#: the detached Code Host process environment (case-insensitive, stdlib-only).
+_DAEMON_ONLY_ENV_UPPER: frozenset[str] = frozenset({
+    "IRONJARVIS_TOKEN",
+    "IRONJARVIS_MCP_TOKEN",
+    "IRONJARVIS_INSTALL_TOKEN",
+})
+_SECRET_ENV_RX = None
+
+
+def _is_secret_env_name(name: str) -> bool:
+    global _SECRET_ENV_RX
+    import re
+
+    up = str(name or "").upper()
+    if up in _DAEMON_ONLY_ENV_UPPER:
+        return True
+    if up.startswith("IRONJARVIS_CODEHOST_") or up == PARENT_HANDLE_ENV:
+        return False
+    if _SECRET_ENV_RX is None:
+        _SECRET_ENV_RX = re.compile(
+            r"(?:^|_)(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|AUTH_KEY)(?:$|_)"
+        )
+    return bool(_SECRET_ENV_RX.search(up))
+
+
+def _clean_host_env(source: Any) -> dict[str, str]:
+    """Return a copy of *source* with daemon tokens and ambient secret env vars
+    scrubbed case-insensitively (C13-C7)."""
+    return {str(k): str(v) for k, v in dict(source).items() if not _is_secret_env_name(str(k))}
+
+
 def write_record(home: Any, rec: dict[str, Any]) -> None:
+    """Write ``hosted/codehost.json`` owner-only (``0o600`` inside ``0o700`` on
+    POSIX) with symlink/``O_NOFOLLOW`` guards before atomic replace (C13-C7)."""
     path = record_path(home)
+    if _is_link_path(path.parent) or _is_link_path(path):
+        raise OSError("refusing to write codehost record through a symlink")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(rec), encoding="utf-8")
+    if _is_link_path(tmp):
+        raise OSError("refusing to write codehost temp record through a symlink")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    payload = json.dumps(rec).encode("utf-8")
+    fd = os.open(str(tmp), flags, 0o600)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(payload)
+            fh.flush()
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if _is_link_path(path):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise OSError("refusing to replace symlinked codehost record")
     os.replace(tmp, path)
 
 
@@ -1009,7 +1087,7 @@ def _inheritable_self_handle() -> int | None:
 def launch(home: Any) -> int:
     """The LAUNCHER: start the host and exit at once (see the module
     docstring). Exit code 0 when the host was started."""
-    env = dict(os.environ)
+    env = _clean_host_env(os.environ)
     handle = _inheritable_self_handle()
     if handle:
         env[PARENT_HANDLE_ENV] = str(handle)

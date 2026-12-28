@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -739,11 +740,13 @@ _CHECK_SETUP_FILES: tuple[str, ...] = (
     "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "tsconfig.json",
     "eslint.config", ".eslintrc", "cargo.toml", ".cargo/", "go.mod", "build.rs",
 )
-#: Python startup/shadow files that could be imported by ``python -m py_compile``
-#: when ``-I`` (isolated mode) is not passed.
-_PY_SHADOW_FILES: tuple[str, ...] = (
-    "py_compile.py", "sitecustomize.py", "usercustomize.py",
+#: Python startup/shadow module names that could be imported by ``python -m
+#: py_compile`` when ``-I`` (isolated mode) is not passed — both ``<name>.py``
+#: files AND ``<name>/`` package directories (``<name>/__init__.py``) (C13-C4).
+_PY_SHADOW_NAMES: tuple[str, ...] = (
+    "py_compile", "sitecustomize", "usercustomize",
 )
+_PY_SHADOW_FILES: tuple[str, ...] = tuple(f"{n}.py" for n in _PY_SHADOW_NAMES)
 
 
 def _extract_check_programs(words: list[str]) -> tuple[list[str], str, list[str], list[str]] | None:
@@ -867,12 +870,11 @@ def _check_words_safe(words: list[str]) -> bool:
                 return False
         return True
 
-    # 1. `pnpm typecheck` / `pnpm run typecheck` / `pnpm exec tsc --noEmit ...`
+    # 1. `pnpm exec tsc --noEmit ...` (C13-C4: `pnpm [run] typecheck` executes
+    #    arbitrary scripts from `package.json` and must route to JUDGE, not PASS).
     if prog == "pnpm":
         if not rest_low:
             return False
-        if rest_low == ["typecheck"] or rest_low == ["run", "typecheck"]:
-            return True
         if len(rest_low) >= 3 and rest_low[0] == "exec" and _program(rest[1]) == "tsc":
             tsc_args = rest[2:]
             tsc_low = rest_low[2:]
@@ -1007,38 +1009,72 @@ def is_check_command(
                     except OSError:
                         return False
 
-        # `python -m py_compile` without `-I`: fail closed if shadow startup files exist or changed.
+        # `python -m py_compile` without `-I`: fail closed if shadow startup
+        # files (`<name>.py`) OR package dirs (`<name>/` / `<name>/__init__.py`)
+        # exist in workspace/cwd or were changed (C13-C4).
         if target_prog in ("python", "python3", "py") and not all(_py_compile_isolated(w) for w in readings):
             for folder in check_dirs:
-                for shadow in _PY_SHADOW_FILES:
-                    try:
-                        if (folder / shadow).exists():
+                for mod in _PY_SHADOW_NAMES:
+                    for candidate in (folder / f"{mod}.py", folder / mod):
+                        try:
+                            if os.path.lexists(candidate) or candidate.exists():
+                                return False
+                        except OSError:
                             return False
-                    except OSError:
-                        return False
             for item in changed or ():
-                low = str(item or "").replace("\\", "/").lower()
-                if any(low == s or low.endswith("/" + s) for s in _PY_SHADOW_FILES):
-                    return False
-
-        # `cargo check` compiles & executes `build.rs` (at root OR inside a
-        # Cargo workspace member): fail closed when any `build.rs` exists and
-        # any `.rs` file was changed this turn.
-        if target_prog == "cargo":
-            has_build_rs = False
-            for folder in check_dirs:
-                try:
+                low = str(item or "").replace("\\", "/").lstrip("./").lower()
+                for mod in _PY_SHADOW_NAMES:
                     if (
-                        (folder / "build.rs").exists()
-                        or any(folder.glob("*/build.rs"))
-                        or any(folder.glob("*/*/build.rs"))
+                        low == f"{mod}.py"
+                        or low.endswith(f"/{mod}.py")
+                        or low == mod
+                        or low.startswith(f"{mod}/")
+                        or f"/{mod}/" in low
+                        or low.endswith(f"/{mod}")
                     ):
-                        has_build_rs = True
-                        break
+                        return False
+
+        # `cargo check` compiles & executes `build.rs` (at root OR inside any
+        # nested Cargo workspace member) even on a fresh/untrusted repo with
+        # `changed=()` (C13-C4): fail closed whenever ANY `build.rs` exists in
+        # the workspace tree (or a `Cargo.toml` configures a custom `build =`
+        # script, or the walk cannot inspect the tree safely).
+        if target_prog == "cargo":
+            skip_dirs = frozenset({".git", "target", "node_modules", ".venv", "venv"})
+            max_walk_dirs = 2000
+            for folder in check_dirs:
+                walked = 0
+                try:
+                    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                        walked += 1
+                        if walked > max_walk_dirs:
+                            return False  # fail closed if tree is too large to verify
+                        pruned: list[str] = []
+                        for dn in dirnames:
+                            if dn.lower() in skip_dirs:
+                                continue
+                            full_d = os.path.join(dirpath, dn)
+                            if os.path.islink(full_d):
+                                return False  # fail closed on symlinked dir in Rust tree
+                            pruned.append(dn)
+                        dirnames[:] = pruned
+                        for fn in filenames:
+                            low_fn = fn.lower()
+                            if low_fn == "build.rs":
+                                return False
+                            if low_fn == "cargo.toml":
+                                try:
+                                    import tomllib
+
+                                    toml_text = Path(dirpath, fn).read_text(encoding="utf-8", errors="strict")
+                                    toml_data = tomllib.loads(toml_text)
+                                except Exception:  # noqa: BLE001 — fail closed on unreadable/invalid Cargo.toml
+                                    return False
+                                pkg = toml_data.get("package") if isinstance(toml_data, dict) else None
+                                if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
+                                    return False
                 except OSError:
                     return False
-            if has_build_rs and any(str(item or "").lower().endswith(".rs") for item in (changed or ())):
-                return False
 
         return True
     except Exception:  # noqa: BLE001 — fail closed

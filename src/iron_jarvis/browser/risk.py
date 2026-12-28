@@ -42,11 +42,18 @@ server.
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..computeruse.base import Action, Page, Selector
-from ..computeruse.policy import ComputerUsePolicy, Decision, escalate_browser
+from ..computeruse.policy import (
+    UNMATCHED_TYPE_REASON,
+    ComputerUsePolicy,
+    Decision,
+    escalate_browser,
+)
 from ..computeruse.safety import defang_fence_markers
 from ..tools.base import RiskClass
 from . import protocol as P
@@ -201,13 +208,32 @@ INJECTION_JUSTIFICATION_REASON = (
 #: ``{where}`` is ``host:port`` or "a file on this computer".
 LOCAL_PAGE_REASON = "this is a page on your own computer ({where})"
 
-#: v1.511.0 (B10): Iron Jarvis's own ports when nothing moved them: the daemon
-#: (8787) and the dashboard (8788). The desktop app moves them with
-#: ``IJ_DAEMON_PORT`` / ``IJ_DASHBOARD_PORT`` (``desktop/main.js``), and the
-#: daemon reads ``IRONJARVIS_PORT`` in some launches; every one named is added,
+#: v1.511.0 (B10) + C13-C8: Iron Jarvis's own ports when nothing moved them:
+#: the daemon (8787), the dashboard (8788), the Phone Door (8789), and
+#: Iron-Proxy (8765). Env overrides and active runtime ports are added on top;
 #: the defaults are never dropped.
-OWN_APP_DEFAULT_PORTS: tuple[int, ...] = (8787, 8788)
-OWN_APP_PORT_ENV: tuple[str, ...] = ("IJ_DAEMON_PORT", "IJ_DASHBOARD_PORT", "IRONJARVIS_PORT")
+OWN_APP_DEFAULT_PORTS: tuple[int, ...] = (8787, 8788, 8789, 8765)
+OWN_APP_PORT_ENV: tuple[str, ...] = (
+    "IJ_DAEMON_PORT",
+    "IJ_DASHBOARD_PORT",
+    "IRONJARVIS_PORT",
+    "IRONJARVIS_PHONE_PORT",
+    "IJ_PHONE_PORT",
+    "IRON_PROXY_PORT",
+)
+_LIVE_OWN_APP_PORTS: set[int] = set()
+
+
+def register_own_app_port(port: int | None) -> None:
+    """Register an ephemeral own-app port (e.g. live Iron-Proxy or Code Host)."""
+    if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= 65535:
+        _LIVE_OWN_APP_PORTS.add(port)
+
+
+def unregister_own_app_port(port: int | None) -> None:
+    """Remove a previously registered ephemeral own-app port."""
+    if isinstance(port, int) and not isinstance(port, bool):
+        _LIVE_OWN_APP_PORTS.discard(port)
 
 #: v1.511.0 (B10): the refusal for one of Iron Jarvis's own pages. A refusal,
 #: not a card: with Auto-allow on, a steered turn could open the dashboard and
@@ -225,20 +251,52 @@ OWN_APP_WORDS = (
 _REASON_NAME_CHARS = 80
 
 
-def own_app_ports() -> frozenset[int]:
-    """The ports Iron Jarvis's own daemon and dashboard answer on (B10)."""
-    ports = set(OWN_APP_DEFAULT_PORTS)
+def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
+    """The ports Iron Jarvis's own daemon, dashboard, Phone Door, Iron-Proxy,
+    and Code Host answer on (B10, C13-C8).
+
+    ``include_configured_phone`` defaults to ``False`` so callers like
+    ``folder_defaults.app_ports()`` (H-25) only read process/env/runtime ports
+    that a same-round ``config_change`` cannot move; :func:`own_app_refusal`
+    passes ``True`` so browser actions also refuse any custom ``phone_port``.
+    """
+    ports = set(OWN_APP_DEFAULT_PORTS) | set(_LIVE_OWN_APP_PORTS)
     for name in OWN_APP_PORT_ENV:
         raw = str(os.environ.get(name) or "").strip()
         if raw.isdigit():
-            ports.add(int(raw))
+            val = int(raw)
+            if 0 < val <= 65535:
+                ports.add(val)
+    if include_configured_phone:
+        # Include the active configured phone_port when a live Config is bound.
+        try:
+            from ..core.fs_policy import _bound_config
+
+            cfg = _bound_config()
+            phone_port = getattr(cfg, "phone_port", None) if cfg is not None else None
+            if isinstance(phone_port, int) and not isinstance(phone_port, bool) and 0 < phone_port <= 65535:
+                ports.add(phone_port)
+        except Exception:  # noqa: BLE001 — memory-only best effort
+            pass
+    # Include the active Iron-Proxy port when the service is already loaded.
+    try:
+        proxy_mod = sys.modules.get("iron_jarvis.iron_proxy.service")
+        cur_fn = getattr(proxy_mod, "current", None) if proxy_mod is not None else None
+        svc = cur_fn() if callable(cur_fn) else None
+        svc_url = getattr(svc, "_url", None) if svc is not None else None
+        if isinstance(svc_url, str) and svc_url:
+            p = urlsplit(svc_url).port
+            if isinstance(p, int) and 0 < p <= 65535:
+                ports.add(p)
+    except Exception:  # noqa: BLE001 — memory-only best effort
+        pass
     return frozenset(ports)
 
 
 def own_app_refusal(url: str) -> BrowserError | None:
     """The refusal for opening, reading or acting on one of Iron Jarvis's own
     pages, or ``None`` when ``url`` is not one (v1.511.0, B10)."""
-    if not P.own_app_page(url, own_app_ports()):
+    if not P.own_app_page(url, own_app_ports(include_configured_phone=True)):
         return None
     return BrowserError(
         BrowserErrorCode.UNSUPPORTED_PAGE,
@@ -573,6 +631,21 @@ def browser_risk_decision(
             )
 
     if decision.requires_approval:
+        # C13-C3: preserve UNCHECKED_TARGET_REASON when a CSS/unnamed target had
+        # neither label nor element row; otherwise return the policy decision
+        # (including UNMATCHED_TYPE_REASON for missed-snapshot role+name typing).
+        if (
+            decision.reason == UNMATCHED_TYPE_REASON
+            and base is RiskClass.PAGE_ACTION
+            and not str(target_label or "").strip()
+            and not target_element
+            and not (method == P.METHOD_NAVIGATE and str(url or "").strip())
+        ):
+            return Decision(
+                allowed=True,
+                requires_approval=True,
+                reason=UNCHECKED_TARGET_REASON,
+            )
         return decision
 
     # 35-b: THE DIALOG A DESKTOP CONTROL SITS IN. Its title meets the same
@@ -620,6 +693,16 @@ def browser_risk_decision(
             allowed=True,
             requires_approval=True,
             reason=UNCHECKED_TARGET_REASON,
+        )
+
+    # 0b) C13-C3: typing into a target absent from the cached snapshot (e.g.
+    # role+name past MAX_ELEMENTS or dynamically mounted) cannot verify DOM
+    # type/autocomplete/sensitivity; fail closed and require approval.
+    if base is RiskClass.PAGE_ACTION and method == P.METHOD_TYPE_TEXT and not target_element:
+        return Decision(
+            allowed=True,
+            requires_approval=True,
+            reason=UNMATCHED_TYPE_REASON,
         )
 
     # 1) The page's own sensitivity mark (D13B). The content script sets

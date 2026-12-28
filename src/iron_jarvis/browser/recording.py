@@ -67,6 +67,22 @@ PLACEHOLDER_CHARS = 40
 
 #: Field types whose contents the user always gives themselves.
 SENSITIVE_INPUT_TYPES = frozenset({"password", "file"})
+#: HTML autocomplete tokens marking credential / payment controls (C13-C9).
+_SENSITIVE_AUTOCOMPLETE = frozenset({
+    "current-password",
+    "new-password",
+    "one-time-code",
+    "cc-name",
+    "cc-given-name",
+    "cc-additional-name",
+    "cc-family-name",
+    "cc-number",
+    "cc-exp",
+    "cc-exp-month",
+    "cc-exp-year",
+    "cc-csc",
+    "cc-type",
+})
 
 _ROLE_RX = re.compile(r"^[a-z][a-z-]{0,39}$")
 _TAG_RX = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
@@ -173,8 +189,23 @@ def placeholder_name(raw: Any, fallback: str) -> str:
     return text[:PLACEHOLDER_CHARS].rstrip("_") or "value"
 
 
-def _sensitive(step: dict[str, Any], target: dict[str, Any]) -> bool:
-    return step.get("sensitive") is True or target["input_type"] in SENSITIVE_INPUT_TYPES
+def _sensitive(
+    step: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    raw_target: Any = None,
+) -> bool:
+    if step.get("sensitive") is True or target["input_type"] in SENSITIVE_INPUT_TYPES:
+        return True
+    raw_ac_values = [step.get("autocomplete"), target.get("autocomplete")]
+    if isinstance(raw_target, dict):
+        raw_ac_values.append(raw_target.get("autocomplete"))
+    for raw_ac in raw_ac_values:
+        if raw_ac:
+            tokens = set(str(raw_ac).strip().lower().split())
+            if tokens & _SENSITIVE_AUTOCOMPLETE:
+                return True
+    return False
 
 
 def _fixed_text(value: Any, number: int, sensitive: bool) -> str | None:
@@ -246,7 +277,7 @@ def clean_steps(raw: Any) -> list[dict[str, Any]]:
             )
         step: dict[str, Any] = {"kind": kind, "target": target}
         if kind in ("type", "select"):
-            sensitive = kind == "type" and _sensitive(item, target)
+            sensitive = _sensitive(item, target, raw_target=item.get("target"))
             fallback = target["name"] or target["text"] or f"value_{i}"
             step["sensitive"] = sensitive
             step["placeholder"] = placeholder_name(item.get("placeholder"), fallback)
@@ -326,6 +357,11 @@ def _step_line(n: int, step: dict[str, Any]) -> str:
         return (
             f"{n}. Ask the user to type into {element} themselves (a password, payment or file"
             " field), and wait until they say it is done. Never type into it yourself."
+        )
+    if kind == "select" and step.get("sensitive"):
+        return (
+            f"{n}. Ask the user to choose the option in {element} themselves (a password, payment"
+            " or file field), and wait until they say it is done. Never select it yourself."
         )
     text = step["fixed"] if step.get("fixed") is not None else value
     if kind == "select":
@@ -423,8 +459,10 @@ def _scan_steps(steps: list[dict[str, Any]]) -> None:
             str(x)
             for x in (
                 step.get("url"),
+                target.get("role"),
                 target.get("name"),
                 target.get("text"),
+                target.get("css"),
                 step.get("fixed"),
             )
             if x

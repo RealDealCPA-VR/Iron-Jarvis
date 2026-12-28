@@ -190,6 +190,33 @@ REFUSED: tuple[Refusal, ...] = (
        _CONNECTIONS),
     _r("accounts", WRITES, r"^/agents/remote(/\{name\}(/inbound(/(enable|disable))?)?)?$",
        "Remote agents are added, changed and removed on your PC. Open this on your PC: Agents.", "/agents"),
+    # C13-C1: close paired-phone census drift across LTM sources (stdio MCP RCE
+    # + vault write), night sealed room disable, standing goal grants, remote
+    # GitHub skill installs, host file write/copy/read/open/mkdir, external CLI
+    # overwrite, and default-provider / fleet coding route redirection.
+    _r("accounts", WRITES, r"^/ltm/sources(/.*)?$",
+       "Memory bases are added, changed and removed on your PC. Open this on your PC: Memory.", "/memory"),
+    _r("accounts", WRITES, r"^/connections/\{provider\}/default$",
+       "The default AI service is changed on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
+    _r("model_servers", WRITES, r"^/fleet/code-route$",
+       "Coding model routing is changed on your PC. Open this on your PC: Model servers.", "/fleet"),
+    _r("sealed_room", WRITES, r"^/build/night/room$",
+       "The night shift's sealed room is changed on your PC. Open this on your PC: Settings › Agents & automation › Night shift.",
+       "/settings?focus=night_sealed"),
+    _r("cards", WRITES, r"^/goals/\{goal_id\}/grants$",
+       "Standing permissions for a goal are changed on your PC. Open this on your PC: Goals.", "/goals"),
+    _r("apps", WRITES, r"^/templates/skill-bundles/github/load$",
+       "Remote skill bundles are installed on your PC. Open this on your PC: Skills.", "/skills"),
+    _r("programs", WRITES, r"^/agents/\{name\}/files/open$",
+       "Files and folders open on your PC only. Open this on your PC: Agents.", "/agents"),
+    _r("programs", WRITES, r"^/documents/(save-copy|write|redact/apply)$",
+       "Local files are written and changed directly on your PC only. Open this on your PC: Documents.", "/documents"),
+    _r("programs", WRITES, r"^/fs/mkdir$",
+       "Local folders are created on your PC only. Open this on your PC: Documents.", "/documents"),
+    _r("programs", {"GET"}, r"^/creative/file-by-path$",
+       "Local files are opened and read directly on your PC only. Open this on your PC: Creative.", "/creative"),
+    _r("programs", WRITES, r"^/profile/share/\{cli\}/overwrite$",
+       "External tool files on this PC are overwritten on your PC only. Open this on your PC: Settings.", "/settings"),
     # Second review (11-a): a route that lets another computer, app or service
     # in (it mints or rotates a key, or opens a door) or sends a key or data
     # to a new place is set up on the PC. ``tests/test_leap11a_phone_refusals

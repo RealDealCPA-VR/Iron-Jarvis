@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tarfile
 import tempfile
 import time
@@ -249,12 +250,14 @@ def create_backup(
     # restore, with empty history), without the copies of their output the
     # shutdown snapshot writes into it (``scrollback_b64``).
     terminal_output_dir = (home / "terminals-scrollback").resolve()
-    # C12-C4: live Code Host credentials (hosted/codehost.json), per-pane MCP
-    # bearer metadata (terminals-mcp/), Playwright/browser cookies & vault key
-    # material (browser/), and Iron-Proxy admin-token logs stay OUT of backups.
+    # C12-C4 & C13-C5: live Code Host credentials (hosted/codehost.json),
+    # per-pane MCP bearer metadata (terminals-mcp/), Playwright/browser cookies
+    # & vault key material (browser/), raw shell logs (shell-logs/), and
+    # Iron-Proxy admin-token logs stay OUT of backups.
     hosted_dir = (home / "hosted").resolve()
     terminals_mcp_dir = (home / "terminals-mcp").resolve()
     browser_dir = (home / "browser").resolve()
+    shell_logs_dir = (home / "shell-logs").resolve()
     iron_proxy_logs = (
         (home / "logs" / "iron-proxy.log").resolve(),
         (home / "logs" / "iron-proxy.log.1").resolve(),
@@ -293,6 +296,7 @@ def create_backup(
             "hosted",
             "terminals-mcp",
             "browser",
+            "shell-logs",
             _CLAUDE_SETUP,
             _JARVIS_BROWSER,
         )
@@ -312,6 +316,7 @@ def create_backup(
         hosted_dir,
         terminals_mcp_dir,
         browser_dir,
+        shell_logs_dir,
         claude_setup_dir.resolve(),
         jarvis_browser_dir.resolve(),
     )
@@ -439,6 +444,14 @@ def create_backup(
                         and p.name.lower() in ("iron-proxy.log", "iron-proxy.log.1")
                     ):
                         continue  # C12-C4: Iron-Proxy admin-token log
+                    # C13-C5: never archive quarantined corrupt SQLite copies
+                    # (e.g. ironjarvis.db.corrupt-YYYYMMDD-HHMMSS) into backups.
+                    pname_low = p.name.lower()
+                    if (
+                        pname_low.startswith((f"{_DB_NAME}.corrupt-", "iron_jarvis.db.corrupt-"))
+                        or (rp is not None and rp.name.lower().startswith((f"{_DB_NAME}.corrupt-", "iron_jarvis.db.corrupt-")))
+                    ):
+                        continue
                     if not include_keys and (
                         p.name.lower().startswith((".secrets.key", ".vault.key"))
                         or (rp is not None and rp.name.lower().startswith((".secrets.key", ".vault.key")))
@@ -1602,20 +1615,26 @@ def cleared_media_folders(home: Path) -> "list[Path]":
 
 
 def _cleared_media_files(home: Path) -> "list[tuple[Path, os.stat_result]]":
-    """Every file in :func:`cleared_media_folders`, with its stat: the one
-    selection both the count (:func:`storage_report`) and the delete
+    """Every regular file in :func:`cleared_media_folders`, with its ``lstat``:
+    the one selection both the count (:func:`storage_report`) and the delete
     (:func:`purge_trash`) use, so the number on the card is the number
-    deleted. A file that vanishes mid-walk is skipped."""
+    deleted. Symlinks/junctions are skipped without following (C13-C13) and a
+    file that vanishes mid-walk is skipped."""
     found: list[tuple[Path, os.stat_result]] = []
     for folder in cleared_media_folders(home):
         for dirpath, dirnames, filenames in os.walk(folder):
             dirnames[:] = [dn for dn in dirnames if not _is_link(Path(dirpath) / dn)]
             for fn in filenames:
                 p = Path(dirpath) / fn
+                if _is_link(p):
+                    continue
                 try:
-                    found.append((p, p.stat()))
+                    st = p.lstat()
                 except OSError:
                     continue
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                found.append((p, st))
     return found
 
 
@@ -1648,10 +1667,16 @@ def purge_trash(home: Path) -> dict:
     failed = 0
     errors: list[str] = []
     for path, st in _cleared_media_files(home):
+        if _is_link(path):
+            continue  # C13-C13: never unlink or chmod a symlink
         try:
             try:
                 os.unlink(path)
             except PermissionError:
+                # C13-C13: NEVER chmod a symlink (os.chmod follows symlinks and
+                # would make an arbitrary external host file world-writable).
+                if _is_link(path):
+                    raise
                 # A read-only file (Windows): clear the flag, then try once more.
                 os.chmod(path, 0o666)
                 os.unlink(path)

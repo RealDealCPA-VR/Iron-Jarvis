@@ -389,8 +389,9 @@ var TypedEmitter = class {
 
 // ../core/src/manager.ts
 import { homedir as homedir2 } from "os";
-import { isAbsolute, join as join6, relative, resolve, sep } from "path";
-import { rm as rm2, stat as stat2 } from "fs/promises";
+import { dirname as dirnameC13, isAbsolute, join as join6, relative, resolve, sep } from "path";
+import { lstat as lstatC13, realpath as realpathC13, rm as rm2, stat as stat2 } from "fs/promises";
+import { realpathSync as realpathSyncC13 } from "fs";
 
 // ../core/src/adapters/types.ts
 var LaneQuotaSignal = class extends Error {
@@ -4546,6 +4547,33 @@ function isStrictlyInside(parent, child, platform = process.platform) {
   const escapes = rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || platform === "win32" && rel.startsWith("..\\");
   return rel !== "" && !escapes && !isAbsolute(rel);
 }
+async function canonicalPathC13(p) {
+  if (typeof realpathSyncC13.native === "function") {
+    return realpathSyncC13.native(p);
+  }
+  return await realpathC13(p);
+}
+async function isSafeCliHomeToDeleteC13(cliHomesRoot, targetHome) {
+  if (!isStrictlyInside(cliHomesRoot, targetHome)) return false;
+  try {
+    let cur = resolve(targetHome);
+    const rootRes = resolve(cliHomesRoot);
+    for (let depth = 0; depth < 32; depth++) {
+      const lst = await lstatC13(cur);
+      if (lst.isSymbolicLink()) return false;
+      const parent = dirnameC13(cur);
+      if (samePath(parent, rootRes) || parent === cur) break;
+      cur = parent;
+    }
+    const realRoot = await canonicalPathC13(cliHomesRoot);
+    const realParent = await canonicalPathC13(dirnameC13(targetHome));
+    const realTarget = await canonicalPathC13(targetHome);
+    if (!samePath(realRoot, realParent) && !isStrictlyInside(realRoot, realParent)) return false;
+    return isStrictlyInside(realRoot, realTarget);
+  } catch {
+    return false;
+  }
+}
 async function isDirectory(path) {
   try {
     return (await stat2(path)).isDirectory();
@@ -4794,10 +4822,19 @@ var IronProxy = class {
     if (p.oauth?.secretRef) await this.vault.delete(p.oauth.secretRef).catch(() => {
     });
     const home = p.cli?.home;
-    if (home && !p.cli?.adopted && !opts.keepFiles && isStrictlyInside(join6(this.dataDir, "cli-homes"), home)) {
-      const shared = (await this.profiles.list()).some(
-        (o) => o.id !== id && !!o.cli?.home && (samePath(o.cli.home, home) || isStrictlyInside(home, o.cli.home))
-      );
+    const cliHomesRoot = join6(this.dataDir, "cli-homes");
+    if (home && !p.cli?.adopted && !opts.keepFiles && await isSafeCliHomeToDeleteC13(cliHomesRoot, home)) {
+      const realHome = await canonicalPathC13(home).catch(() => resolve(home));
+      const others = (await this.profiles.list()).filter((o) => o.id !== id && !!o.cli?.home);
+      let shared = false;
+      for (const o of others) {
+        const oh = o.cli.home;
+        const realOh = await canonicalPathC13(oh).catch(() => resolve(oh));
+        if (samePath(oh, home) || isStrictlyInside(home, oh) || samePath(realOh, realHome) || isStrictlyInside(realHome, realOh)) {
+          shared = true;
+          break;
+        }
+      }
       if (!shared) await rm2(home, { recursive: true, force: true }).catch(() => {
       });
     }

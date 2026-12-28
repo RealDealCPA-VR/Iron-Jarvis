@@ -192,22 +192,20 @@ def _eq(a: Any, b: Any) -> bool:
 def match_element(selector: Selector, el: dict[str, Any]) -> bool:
     """True if accessibility/field node ``el`` satisfies ``selector``.
 
-    Matching prefers exact role+name, then css/selector, then a name/text
-    substring. Used by the deterministic :class:`FakeBrowser` and by the policy
-    classifier to find the field a ``type`` action targets.
+    Follows the same target precedence as :func:`locator_for` (css, then
+    role+name, then name, then text) so a selector carrying both a CSS rule
+    and a decoy name cannot match a harmless node in policy classification
+    while Playwright targets the CSS node (C13-C3).
     """
     if selector.css:
-        if _eq(el.get("css"), selector.css) or _eq(el.get("selector"), selector.css):
-            return True
+        return _eq(el.get("css"), selector.css) or _eq(el.get("selector"), selector.css)
     if selector.role and selector.name:
-        if _eq(el.get("role"), selector.role) and _eq(el.get("name"), selector.name):
-            return True
-    if selector.name and _eq(el.get("name"), selector.name):
-        return True
+        return _eq(el.get("role"), selector.role) and _eq(el.get("name"), selector.name)
+    if selector.name:
+        return _eq(el.get("name"), selector.name)
     if selector.text:
         hay = f"{el.get('name', '')} {el.get('text', '')}".lower()
-        if selector.text.lower() in hay:
-            return True
+        return selector.text.lower() in hay
     return False
 
 

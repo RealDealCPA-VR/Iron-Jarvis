@@ -49,9 +49,19 @@ export const DETAIL_MASK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.-]{31,34}(?![A-Za-z0-9_~-])/g, MASK],
 ];
 
+// C13-C10: Pre-pass matching Python's detections/redact.py _URL_MULTI_AT_RX so
+// URL passwords containing '@' (e.g. https://alice:myP@ssWord99@api.example.com/v1)
+// are masked up to the final '@' in the authority component in O(N) time while
+// keeping DETAIL_MASK_RULES byte-for-byte identical to dashboard/lib/stepDetail.ts.
+const URL_MULTI_AT_RX =
+  /((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*:\/\/[^/\s:?#"<>]*:)[^\s/?#"<>]+(@)/gi;
+
 /** `text` with every secret-looking VALUE replaced by "***". */
 export function maskText(text: string): string {
   let out = String(text ?? "");
+  if (out.includes("://") && out.includes("@")) {
+    out = out.replace(URL_MULTI_AT_RX, `$1${MASK}$2`);
+  }
   for (const [rx, repl] of DETAIL_MASK_RULES) out = out.replace(rx, repl);
   return out;
 }

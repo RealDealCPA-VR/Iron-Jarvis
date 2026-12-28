@@ -814,6 +814,13 @@ def build_platform(
     register_protected_root(config.home / "hosted")
     register_protected_root(config.home / "logs" / "iron-proxy.log")
     register_protected_root(config.home / "logs" / "iron-proxy.log.1")
+    # C13-C5: raw shell logs, terminal scrollback/state, and trash (carried
+    # Claude conversations & set-aside files) are never agent-readable even
+    # when readable_folders includes config.home.
+    register_protected_root(config.home / "shell-logs")
+    register_protected_root(config.home / "terminals-scrollback")
+    register_protected_root(config.home / "terminals.json")
+    register_protected_root(config.home / "trash")
     register_protected_root(Path.home() / ".iron-proxy")
     _iron_proxy_dir_env = os.environ.get("IRON_PROXY_DATA_DIR", "").strip()
     if _iron_proxy_dir_env:

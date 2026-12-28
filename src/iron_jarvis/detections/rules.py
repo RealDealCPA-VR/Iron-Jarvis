@@ -173,9 +173,12 @@ def _as_list(value: Any) -> list[Any]:
 _HEREDOC = re.compile(r"""<<(-?)[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2""")
 #: Quoted heredoc delimiter (``<<'EOF'``, ``<<-"EOF"``, ``<<\EOF``): POSIX shell
 #: suppresses ``$(...)`` / backtick command substitution ONLY when the delimiter
-#: is quoted, so unquoted heredocs are never skipped (C8-C2).
+#: is quoted, so unquoted heredocs are never skipped (C8-C2). Require a shell
+#: token boundary immediately after the delimiter so POSIX adjacent-fragment
+#: concatenation (``<<'E'OF``, ``<<"E"OF``, ``<<\E'OF'``, ``<<'EOF'x``,
+#: ``<<'EOF'#x``) fails closed instead of mis-parsing the delimiter (C13-C2).
 _QUOTED_HEREDOC = re.compile(
-    r"""<<(-?)[ \t]*(?:(['"])([A-Za-z_][\w.-]*)\2|\\([A-Za-z_][\w.-]*))"""
+    r"""<<(-?)[ \t]*(?:(['"])([A-Za-z_][\w.-]*)\2|\\([A-Za-z_][\w.-]*))(?=$|[ \t<>;&|()])"""
 )
 #: The command a heredoc feeds is a plain file write (cat / tee).
 _DATA_SINK = re.compile(r"^\s*(sudo\s+)?(cat|tee)\b", re.IGNORECASE)

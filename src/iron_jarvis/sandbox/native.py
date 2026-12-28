@@ -577,6 +577,33 @@ def _user_path(path: str) -> str:
     return os.pathsep.join(kept)
 
 
+#: C13-C12: Explicit allowlist of standard search-path variables exempt from
+#: ``secret_value()`` scrubbing (so folders like ``sk-learn-env`` on PATH or
+#: PYTHONPATH are preserved, while unrelated vars whose names merely contain
+#: ``PATH`` like ``UPLOAD_PATH`` or ``SYNC_PATH`` still get secret values stripped).
+_SEARCH_PATH_VARS: frozenset[str] = frozenset({
+    "PATH",
+    "PATHEXT",
+    "PYTHONPATH",
+    "NODE_PATH",
+    "GOPATH",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "CLASSPATH",
+    "PKG_CONFIG_PATH",
+    "MANPATH",
+    "INFOPATH",
+    "PSMODULEPATH",
+    "HOMEPATH",
+    "CMAKE_PREFIX_PATH",
+    "CMAKE_MODULE_PATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+})
+
+
 def build_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
     """The environment a BUILD SESSION's commands run with (v1.377.0, the
     user's decision): the daemon's own environment (``base``; ``None`` = this
@@ -613,10 +640,11 @@ def build_env(base: "dict[str, str] | None" = None) -> dict[str, str]:
     own = _own_roots()
     for name in list(env):
         value = without_url_credentials(env[name])
-        # A FOLDER LIST (a name holding PATH) is never dropped by its value:
-        # a folder named like a key shape ("sk-learn-env" reads as an "sk-"
-        # key) would take PATH with it, and then nothing runs.
-        if "PATH" not in name.upper() and secret_value(value):
+        # Standard search-path folder lists (e.g. PATH, PYTHONPATH, PSMODULEPATH)
+        # are never dropped by value: a folder named like a key shape
+        # ("sk-learn-env") would take PATH with it. Unrelated vars whose names
+        # happen to contain "PATH" (UPLOAD_PATH, SYNC_PATH) ARE scrubbed (C13-C12).
+        if name.upper() not in _SEARCH_PATH_VARS and secret_value(value):
             env.pop(name, None)
             continue
         if name.upper() != "PATH":

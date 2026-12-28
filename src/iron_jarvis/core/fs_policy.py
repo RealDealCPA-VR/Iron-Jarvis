@@ -78,9 +78,30 @@ _CACHE_LOCK = threading.Lock()
 # platform via :func:`register_protected_root` at boot.
 _PROTECTED_ROOTS: set[Path] = set()
 
-#: Key files that are never agent-readable by NAME, as a belt-and-suspenders
-#: layer independent of directory containment (covers .bak/.new/.tmp siblings).
-_PROTECTED_NAME_PREFIXES = (".secrets.key", ".vault.key")
+#: Key and database files that are never agent-readable by NAME, as a
+#: belt-and-suspenders layer independent of directory containment (covers
+#: .bak/.new/.tmp siblings and quarantined ``ironjarvis.db.corrupt-*`` copies,
+#: mirroring ``desktop/main.js``; C13-C5).
+_PROTECTED_NAME_PREFIXES = (".secrets.key", ".vault.key", "ironjarvis.db", "iron_jarvis.db")
+
+#: Single-segment protected directory/file basenames matched on local-PC shares
+#: (``_share_kind(text) == "this_pc"``) where a custom share can be rooted
+#: directly at a protected folder (C13-C6).
+_THIS_PC_PROTECTED_SEGMENTS = frozenset({
+    "secrets",
+    "hosted",
+    "terminals-mcp",
+    "terminals-scrollback",
+    "shell-logs",
+    "jarvis-browser",
+    "trash",
+    ".iron-proxy",
+    ".ironjarvis",
+    "token.txt",
+    "terminals.json",
+    "iron-proxy.log",
+    "iron-proxy.log.1",
+})
 
 
 def _network_text(path: str | Path) -> bool:
@@ -206,28 +227,37 @@ def _protected_by_text(target: Path) -> bool:
         leaf = parts[-1]
         if any(leaf.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
             return True
+    resolved_local_admin: Path | None = None
     if len(parts) >= 2 and len(parts[1]) == 2 and parts[1][1] == "$" and parts[1][0].isalpha():
         drive = parts[1][0].upper()
         as_drive = Path(drive + ":\\" + "\\".join(parts[2:]))
         if any(_within(as_drive, root) for root in _PROTECTED_ROOTS):
             return True
-        resolved: Path | None = None
         if kind == "this_pc" or _is_local_drive(drive):
             try:
-                resolved = _canonical(as_drive)
+                resolved_local_admin = _canonical(as_drive)
             except Exception:
                 return True  # fail closed if local admin-share path cannot resolve
-            if _network_text(resolved):
+            if _network_text(resolved_local_admin):
                 return True  # local symlink redirecting to UNC/device path
-            rname = resolved.name.lower() if sys.platform == "win32" else resolved.name
+            rname = resolved_local_admin.name.lower()
             if any(rname.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
                 return True
-            if any(_within(resolved, root) for root in _PROTECTED_ROOTS):
+            if any(_within(resolved_local_admin, root) for root in _PROTECTED_ROOTS):
                 return True
-        # Fail closed when an admin share carries an unexpanded 8.3 short name
-        # (e.g. IRONJA~1 or SECRET~1.KEY) that cannot be verified without SMB.
-        if any(_SHORT_83_SEG.search(seg) for seg in parts[2:]):
-            if resolved is None or any(_SHORT_83_SEG.search(seg) for seg in resolved.parts):
+    # C13-C6: Fail closed on unexpanded Windows 8.3 short-name segments (e.g.
+    # IRONJA~1, SECRET~1.KEY, VAULT~1.JSO) across ALL UNC share paths — not
+    # only X$ admin shares — unless a local admin-share resolution already
+    # expanded every 8.3 segment and verified it outside protected roots.
+    if any(_SHORT_83_SEG.search(seg) for seg in parts[1:]):
+        if resolved_local_admin is None or any(_SHORT_83_SEG.search(seg) for seg in resolved_local_admin.parts):
+            return True
+    # C13-C6: On shares hosted on this PC (\\localhost\secrets\..., \\127.0.0.1\...),
+    # a share can be mounted directly at a protected directory/file without the
+    # parent `.ironjarvis` segment. Match protected single segments & prefixes.
+    if kind == "this_pc":
+        for seg in parts[1:]:
+            if seg in _THIS_PC_PROTECTED_SEGMENTS or any(seg.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
                 return True
     for root in _PROTECTED_ROOTS:
         tail = [p.casefold() for p in root.parts[-2:]]
@@ -652,7 +682,7 @@ def is_protected_path(path: str | Path) -> bool:
         target = _canonical(path)
     except Exception:
         return True  # un-resolvable → treat as protected (fail-closed)
-    name = target.name.lower() if sys.platform == "win32" else target.name
+    name = target.name.lower()
     if any(name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
         return True
     # A share or a device path (as typed, or as a mapped drive resolved to)

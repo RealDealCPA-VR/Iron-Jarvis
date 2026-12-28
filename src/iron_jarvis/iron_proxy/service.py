@@ -76,6 +76,25 @@ _LOG_MAX_BYTES = 2 * 1024 * 1024
 #: Never handed to the child: the daemon's own credentials (same list the
 #: terminals manager strips from a pane, ``terminals.manager._DAEMON_ONLY_ENV``).
 _DAEMON_ONLY_ENV = ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN")
+_DAEMON_ONLY_ENV_UPPER = frozenset(n.upper() for n in _DAEMON_ONLY_ENV) | {"IRONJARVIS_INSTALL_TOKEN"}
+#: C13-C11: ambient secret / provider-key env names stripped case-insensitively
+#: before spawning Iron-Proxy (stdlib-only so dependency graph stays unchanged).
+_AMBIENT_SECRET_ENV_RX = re.compile(
+    r"(?:^|_)(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|AUTH_KEY)(?:$|_)"
+)
+
+
+def _clean_proxy_env(source: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
+    """Scrub daemon tokens and ambient secret env vars case-insensitively
+    before applying Iron-Proxy's explicit launch *extra* env (C13-C11)."""
+    env: dict[str, str] = {}
+    for k, v in source.items():
+        up = str(k).upper()
+        if up in _DAEMON_ONLY_ENV_UPPER or _AMBIENT_SECRET_ENV_RX.search(up):
+            continue
+        env[str(k)] = str(v)
+    env.update(extra)
+    return env
 
 _CURRENT: "IronProxyService | None" = None
 
@@ -921,16 +940,25 @@ class IronProxyService:
                 os.replace(log_path, log_path.with_suffix(".log.1"))
         except OSError:
             pass
-        env = dict(os.environ)
-        for name in _DAEMON_ONLY_ENV:
-            env.pop(name, None)
-        env.update(extra)
+        env = _clean_proxy_env(dict(os.environ), extra)
         work_dir = Path(self._config.home) / "iron-proxy-work"
         work_dir.mkdir(parents=True, exist_ok=True)
         argv = [*prefix, "serve", "--port", "0", "--data-dir", str(data_dir)]
         from ..core import procs as _procs
 
-        with open(log_path, "ab") as logf:
+        # C13-C11: create/open iron-proxy.log owner-only (0o600 on POSIX,
+        # refusing symlinks) and ALWAYS mask the startup token in a finally
+        # block so early exits and timeouts never leave plaintext tokens on disk.
+        if log_path.is_symlink():
+            raise _StartProblem(f"Iron-Proxy log path {log_path} is a symbolic link and cannot be used.")
+        log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        log_fd = os.open(str(log_path), log_flags, 0o600)
+        if os.name != "nt":
+            try:
+                os.fchmod(log_fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(log_fd, "ab") as logf:
             logf.write(
                 f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} Iron Jarvis starting Iron-Proxy\n".encode()
             )
@@ -953,31 +981,35 @@ class IronProxyService:
         self._proc = proc
         deadline = time.monotonic() + START_TIMEOUT_S
         descriptor = data_dir / "proxy.json"
-        while time.monotonic() < deadline:
-            rc = proc.poll()
-            if rc is not None:
-                self._proc = None
-                _procs.release(proc)
-                raise _StartProblem(
-                    f"Iron-Proxy stopped right after starting (exit code {rc}); "
-                    f"its log is at {log_path}."
-                )
-            desc = _read_descriptor(descriptor)
-            if desc is not None and desc["pid"] in _family(proc.pid):
-                health = _health(desc["url"])
-                if health is not None:
-                    self._note_health(health)
-                    self._adopt(desc["url"], desc["token"], desc["pid"], owned=True)
-                    self._write_owned_record(proc, desc["pid"])
-                    log.info("iron-proxy started (pid %s) at %s", desc["pid"], desc["url"])
-                    self._mask_logs()  # v1.515.0 (A3): its start printed the token
-                    return
-            time.sleep(0.1)
-        self._kill_owned()
-        raise _StartProblem(
-            f"Iron-Proxy did not answer within {int(START_TIMEOUT_S)} seconds of starting; "
-            f"its log is at {log_path}."
-        )
+        try:
+            while time.monotonic() < deadline:
+                rc = proc.poll()
+                if rc is not None:
+                    self._proc = None
+                    _procs.release(proc)
+                    raise _StartProblem(
+                        f"Iron-Proxy stopped right after starting (exit code {rc}); "
+                        f"its log is at {log_path}."
+                    )
+                desc = _read_descriptor(descriptor)
+                if desc is not None and desc["pid"] in _family(proc.pid):
+                    health = _health(desc["url"])
+                    if health is not None:
+                        self._note_health(health)
+                        self._adopt(desc["url"], desc["token"], desc["pid"], owned=True)
+                        self._write_owned_record(proc, desc["pid"])
+                        log.info("iron-proxy started (pid %s) at %s", desc["pid"], desc["url"])
+                        return
+                time.sleep(0.1)
+            self._kill_owned()
+            raise _StartProblem(
+                f"Iron-Proxy did not answer within {int(START_TIMEOUT_S)} seconds of starting; "
+                f"its log is at {log_path}."
+            )
+        finally:
+            # v1.515.0 (A3) + C13-C11: Iron-Proxy prints its Control API token
+            # on start; mask logs on healthy start, early exit, and timeout alike.
+            self._mask_logs()
 
     # --------------------------------------------------------------- stop
     def _kill_owned(self) -> None:

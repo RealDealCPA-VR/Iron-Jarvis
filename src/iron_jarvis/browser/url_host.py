@@ -247,15 +247,35 @@ def parse(url: object) -> BrowserAddress:
     return BrowserAddress(text, scheme, host, port, True, bool(at), "; ".join(problems), bad_port)
 
 
+_WRAPPER_SCHEMES: tuple[str, ...] = ("blob:", "filesystem:")
+_MAX_UNWRAP_DEPTH = 32
+
+
+def unwrap_nested(url: object) -> str:
+    """Strip repeated ``blob:`` and ``filesystem:`` wrapper schemes (C13-C8).
+
+    Bounded so deeply nested wrappers remain O(N) while revealing the inner
+    origin for ``host_and_port`` and ``local_page_kind`` checks.
+    """
+    text = clean(url)
+    for _ in range(_MAX_UNWRAP_DEPTH):
+        low = text.lower()
+        for prefix in _WRAPPER_SCHEMES:
+            if low.startswith(prefix):
+                text = clean(text[len(prefix):])
+                break
+        else:
+            break
+    return text
+
+
 def host_and_port(url: object) -> tuple[str, int | None] | None:
     """The host and port a browser would go to for ``url`` (the scheme's
     own port when none is written), or ``None`` when it names no host or its
     port is not a port. An address with no scheme and no host
     (``localhost:3000``) is also read as ``http://`` the way a person typing
     it means it."""
-    text = clean(url)
-    if text.lower().startswith("blob:"):
-        text = clean(text[5:])
+    text = unwrap_nested(url)
     readings = [text] if "//" in text else [text, f"http://{text}"]
     for reading in readings:
         found = parse(reading)

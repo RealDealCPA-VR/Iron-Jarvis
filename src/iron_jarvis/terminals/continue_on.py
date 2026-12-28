@@ -455,7 +455,23 @@ def carry_over(
     dest_dir = root / "projects" / source.parent.name
     dest = dest_dir / source.name
     if not str(next_home or "").strip() or not _inside(dest, root):
-        return Carried(False, None, f"The conversation could not be carried over (its folder is outside the next account's) — {fresh_tail}")
+        return Carried(False, None, f"The conversation could not be carried over (its folder is outside the next account's). {fresh_tail}")
+    # C13-C13: refuse symlinked/junctioned primary conversation sources, parent
+    # folders, or destinations so carry_over can never dereference external host
+    # files into the destination account's home.
+    if (
+        _is_link_or_junction(source)
+        or _is_link_or_junction(source.parent)
+        or _is_link_or_junction(root)
+        or _is_link_or_junction(root / "projects")
+        or _is_link_or_junction(dest_dir)
+        or (os.path.lexists(dest) and _is_link_or_junction(dest))
+    ):
+        return Carried(
+            False,
+            None,
+            f"The conversation could not be carried over because a symbolic link was refused. {fresh_tail}",
+        )
     trash = (
         Path(trash_root) / datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f") / "claude-carry"
         / source.parent.name

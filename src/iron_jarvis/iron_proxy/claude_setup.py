@@ -241,10 +241,17 @@ def _key(path: str | Path) -> str:
 
 
 def _is_network(path: str | Path) -> bool:
-    raw = str(path).replace("/", "\\")
-    if raw.startswith("\\\\?\\UNC\\"):
-        return True
-    return raw.startswith("\\\\") and not raw.startswith("\\\\?\\")
+    """True when *path* is spelled as a network share or non-drive device path
+    (``\\\\server\\share``, ``\\\\?\\UNC\\...``, ``\\\\?\\unc\\...``,
+    ``\\\\.\\UNC\\...``, ``\\??\\UNC\\...``, or non-drive ``\\\\?\\``/``\\??\\``
+    device paths), while allowing local extended drive paths like
+    ``\\\\?\\C:\\dir`` (C13-C14, matching ``tools.base._network_spelling``)."""
+    raw = str(path or "").strip().replace("/", "\\")
+    if raw.startswith("\\??\\"):
+        return re.match(r"^\\\?\?\\[A-Za-z]:(\\|$)", raw) is None
+    if not raw.startswith("\\\\"):
+        return False
+    return re.match(r"^\\\\[?.]\\[A-Za-z]:(\\|$)", raw) is None
 
 
 def _mask(text: str) -> str:
