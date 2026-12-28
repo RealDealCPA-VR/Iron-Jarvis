@@ -54,34 +54,83 @@ def env_key_resolver() -> str | None:
     return os.environ.get("PIXIO_API_KEY") or None
 
 
+#: Hard cap on local files uploaded to Pixio's public CDN (200 MB, C8-B2).
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+
+
+def local_upload_problem(
+    path: Any, *, state: bool = True, max_bytes: int = MAX_UPLOAD_BYTES
+) -> str:
+    """Return why local file ``path`` cannot be uploaded to Pixio's public CDN,
+    or ``""`` when permitted (C8-B2). Shared across ``PixioUploadTool``,
+    ``GenerateMediaTool``, and ``PixioProvider.upload`` so Client Wall,
+    protected roots, media-type restriction, and size limits cannot drift.
+    BLOCKING when ``state=True``."""
+    from pathlib import Path
+
+    from ..core.fs_policy import fs_read_ok
+    from ..creative.service import media_kind
+    from ..tools.base import _network_spelling
+
+    p = Path(path)
+    # Refuse UNC/device spellings purely by text before ever stat'ing them.
+    if _network_spelling(str(p)):
+        ok, reason = fs_read_ok(str(p))
+        return "" if ok else f"blocked: {reason}"
+    if not state:
+        if media_kind(p.name) is None:
+            return (
+                f"'{p.suffix}' is not a media file — only image/video/audio "
+                "may be published to the public CDN"
+            )
+        ok, reason = fs_read_ok(str(p))
+        return "" if ok else f"blocked: {reason}"
+    if not p.is_file():
+        return f"no such file: {p}"
+    if media_kind(p.name) is None:
+        return (
+            f"'{p.suffix}' is not a media file — only image/video/audio "
+            "may be published to the public CDN"
+        )
+    ok, reason = fs_read_ok(str(p))
+    if not ok:
+        return f"blocked: {reason}"
+    if p.stat().st_size > max_bytes:
+        return "file too large to publish (200MB max)"
+    return ""
+
+
 def default_http(
     method: str, url: str, headers: dict[str, str], json_body: dict[str, Any] | None
 ) -> Any:
-    """Production transport — httpx imported lazily so import stays dependency-light."""
+    """Production transport — shared TLS context, no env proxy, no redirects (C8-B8)."""
     import httpx
+
+    from ..core import http as _http
 
     # Generous read timeout: media downloads can be tens of MB.
     timeout = httpx.Timeout(120.0, connect=10.0)
-    return httpx.request(
-        method, url, headers=headers, json=json_body, timeout=timeout, follow_redirects=True
-    )
+    with _http.client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        return client.request(method, url, headers=headers, json=json_body)
 
 
 def default_http_upload(
     url: str, headers: dict[str, str], blob: bytes, filename: str, mime: str
 ) -> Any:
-    """Production multipart transport (uploads can be large — generous timeout)."""
+    """Production multipart transport (uploads can be large — generous timeout;
+    shared TLS context, no env proxy, no redirects, C8-B8)."""
     import httpx
 
+    from ..core import http as _http
+
     timeout = httpx.Timeout(300.0, connect=10.0)
-    return httpx.request(
-        "POST",
-        url,
-        headers=headers,
-        files={"file": (filename, blob, mime or "application/octet-stream")},
-        timeout=timeout,
-        follow_redirects=True,
-    )
+    with _http.client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        return client.request(
+            "POST",
+            url,
+            headers=headers,
+            files={"file": (filename, blob, mime or "application/octet-stream")},
+        )
 
 
 def detail(payload: Any) -> str:

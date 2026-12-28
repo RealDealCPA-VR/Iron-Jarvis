@@ -538,11 +538,19 @@ class PixioProvider(MediaProvider):
         return True
 
     async def upload(self, path: Any, *, mime: str = "") -> str:
-        key = await asyncio.to_thread(self._need_key)
+        from .pixio_http import MAX_UPLOAD_BYTES, local_upload_problem
+
         p = Path(path)
 
-        def _read_and_publish() -> str:
-            blob = p.read_bytes()
+        def _validate_and_publish() -> str:
+            problem = local_upload_problem(p, max_bytes=MAX_UPLOAD_BYTES)
+            if problem:
+                raise MediaError("provider_error", problem)
+            key = self._need_key()
+            with p.open("rb") as fh:
+                blob = fh.read(MAX_UPLOAD_BYTES + 1)
+            if len(blob) > MAX_UPLOAD_BYTES:
+                raise MediaError("provider_error", "file too large to publish (200MB max)")
             return pixio_publish(
                 key,
                 blob=blob,
@@ -553,6 +561,8 @@ class PixioProvider(MediaProvider):
             )
 
         try:
-            return await asyncio.to_thread(_read_and_publish)
+            return await asyncio.to_thread(_validate_and_publish)
+        except MediaError:
+            raise
         except RuntimeError as exc:
             raise MediaError("provider_error", str(exc)) from exc

@@ -487,30 +487,9 @@ class PixioUploadTool(_PixioTool):
     def _local_problem(self, p: "Any", *, state: bool = True) -> str:
         """Why the local file ``p`` cannot be published, or "". ``state``:
         also test that it is there and its size. BLOCKING."""
-        from ..core.fs_policy import fs_read_ok
-        from ..creative.service import media_kind
+        from ..media.pixio_http import local_upload_problem
 
-        if not state:
-            if media_kind(p.name) is None:
-                return (
-                    f"'{p.suffix}' is not a media file — only image/video/audio "
-                    "may be published to the public CDN"
-                )
-            ok, reason = fs_read_ok(str(p))
-            return "" if ok else f"blocked: {reason}"
-        if not p.is_file():
-            return f"no such file: {p}"
-        if media_kind(p.name) is None:
-            return (
-                f"'{p.suffix}' is not a media file — only image/video/audio "
-                "may be published to the public CDN"
-            )
-        ok, reason = fs_read_ok(str(p))
-        if not ok:
-            return f"blocked: {reason}"
-        if p.stat().st_size > self._MAX_UPLOAD:
-            return "file too large to publish (200MB max)"
-        return ""
+        return local_upload_problem(p, state=state, max_bytes=self._MAX_UPLOAD)
 
     preflight_state_tests = ("the file is there", "its size")
 

@@ -332,12 +332,23 @@ class AnthropicAdapter(LLMAdapter):
 
     @staticmethod
     def _build(key: str):
+        import httpx
         from anthropic import AsyncAnthropic  # lazy import
+
+        from ...core import http as _http
 
         # A 60s request timeout (matching the OpenAI/Google adapters) so a slow or
         # half-open connection trips the router's PROVIDER_FAILED fallback promptly
         # instead of hanging a session on the SDK's ~600s default.
-        return AsyncAnthropic(api_key=key, timeout=60.0)
+        # C8-B10: disable ambient proxy env vars and automatic redirects, sharing
+        # the app TLS context so API keys never leak to HTTP_PROXY/HTTPS_PROXY.
+        http_client = httpx.AsyncClient(
+            timeout=60.0,
+            follow_redirects=False,
+            trust_env=False,
+            verify=_http.ssl_context(),
+        )
+        return AsyncAnthropic(api_key=key, timeout=60.0, http_client=http_client)
 
     def _client(self):
         """A NEW client for the current key (no reuse). The calls themselves go

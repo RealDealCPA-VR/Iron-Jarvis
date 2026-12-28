@@ -1587,6 +1587,8 @@ def build_platform(
                 client = _pooled_http_client(
                     timeout=httpx.Timeout(10.0, connect=2.0),
                     limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                    trust_env=False,
+                    follow_redirects=False,
                 )
                 outbound_webhooks._owned_http = client
             return client

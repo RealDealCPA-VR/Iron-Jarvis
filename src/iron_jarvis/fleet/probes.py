@@ -125,11 +125,16 @@ def _close_probe_http_client() -> None:
 atexit.register(_close_probe_http_client)
 
 
+#: Hard cap on bytes buffered from a single fleet probe HTTP response (C8-B14).
+MAX_PROBE_BYTES = 4 * 1024 * 1024
+
+
 def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     """Default transport. Short timeouts — probing runs on a loop and a hung
     node must never stall the sampler: each step within :data:`GET_STEP_S`,
     the whole request within :data:`GET_TOTAL_S` (read in pieces, the clock
-    checked after each). Returns a whole ``httpx.Response``."""
+    checked after each), and the body bounded by :data:`MAX_PROBE_BYTES`.
+    Returns a whole ``httpx.Response``."""
     import httpx
 
     deadline = time.monotonic() + GET_TOTAL_S
@@ -139,8 +144,19 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
         else _probe_http_client().stream
     )
     with stream_fn("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
+        declared = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
+        if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
+            raise httpx.ReadError(
+                f"probe response exceeded {MAX_PROBE_BYTES} bytes",
+                request=getattr(resp, "request", None),
+            )
         body = bytearray()
         for chunk in resp.iter_raw():
+            if len(body) + len(chunk) > MAX_PROBE_BYTES:
+                raise httpx.ReadError(
+                    f"probe response exceeded {MAX_PROBE_BYTES} bytes",
+                    request=getattr(resp, "request", None),
+                )
             body.extend(chunk)
             if time.monotonic() > deadline:
                 raise httpx.ReadTimeout(
@@ -181,8 +197,19 @@ def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = 
     with stream_fn(
         "POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S
     ) as resp:
+        declared = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
+        if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
+            raise httpx.ReadError(
+                f"probe response exceeded {MAX_PROBE_BYTES} bytes",
+                request=getattr(resp, "request", None),
+            )
         body = bytearray()
         for chunk in resp.iter_raw():
+            if len(body) + len(chunk) > MAX_PROBE_BYTES:
+                raise httpx.ReadError(
+                    f"probe response exceeded {MAX_PROBE_BYTES} bytes",
+                    request=getattr(resp, "request", None),
+                )
             body.extend(chunk)
             if time.monotonic() > deadline:
                 raise httpx.ReadTimeout(

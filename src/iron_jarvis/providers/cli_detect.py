@@ -436,7 +436,7 @@ def _probe_ollama_tags(api: str) -> Any:
     try:  # short, non-fatal reachability probe
         from ..core import http as _http
 
-        with _http.client(timeout=1.5) as c:
+        with _http.client(timeout=1.5, trust_env=False, follow_redirects=False) as c:
             r = c.get(f"{api}/api/tags")
             if r.status_code == 200:
                 tags = r.json()

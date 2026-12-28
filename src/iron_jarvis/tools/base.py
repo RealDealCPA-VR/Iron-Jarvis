@@ -663,6 +663,11 @@ class Tool(ABC):
         honestly report that this tool cannot be undone."""
         return ToolResult(ok=False, error=f"{self.name}: this action cannot be undone")
 
+    #: Set True on tools whose :meth:`spend_check` would contact a remote
+    #: service (e.g. ``generate_media`` quoting on Pixio). :func:`spend_checks_for`
+    #: skips remote spend checks in Local-only turns and rehearsals (C8-B1).
+    spend_check_reaches_outside: bool = False
+
     async def spend_check(
         self, args: dict[str, Any], ctx: "ToolContext"
     ) -> "SpendCheck | None":
@@ -846,10 +851,15 @@ async def spend_checks_for(
     Under ``auto`` a verdict marked ``auto_skips`` is dropped the same way
     (everyday git and GitHub work in a coding session): the lane then decides
     the call as it decides any other command under Auto."""
+    from ..providers import egress as _egress
+    from . import rehearsal as _rehearsal
+
     out: dict[int, SpendCheck] = {}
     mode = str(approval_mode or "").strip().lower()
     dont_ask = mode == "yolo"
     auto = mode == "auto"
+    local_only = _egress.local_only_now()
+    in_rehearsal = bool(_rehearsal.current() or getattr(ctx, "rehearsal_id", ""))
     for tc in calls or []:
         name = str(getattr(tc, "name", "") or "")
         if names is not None and name not in names:
@@ -860,16 +870,45 @@ async def spend_checks_for(
             tool = None
         fn = getattr(tool, "spend_check", None) if tool is not None else None
         args = getattr(tc, "arguments", None)
+        args_dict = args if isinstance(args, dict) else {}
         verdict = None
+        outside = (
+            _egress.reaches_outside(tool, registry)
+            if (local_only or in_rehearsal) and tool is not None
+            else False
+        )
         if fn is not None:
-            try:
-                verdict = await fn(args if isinstance(args, dict) else {}, ctx)
-            except Exception:  # noqa: BLE001 — no opinion, never a stopped turn
-                verdict = None
+            # C8-B1: never allow a remote spend_check() to leak turn/prompt
+            # data over the network during a Local-only turn or rehearsal.
+            if (local_only or in_rehearsal) and outside and (
+                getattr(tool, "spend_check_reaches_outside", False)
+                or name in _egress.GENERATES_MEDIA_TOOLS
+            ):
+                local_fn = getattr(tool, "_local_only_spend_check", None)
+                if callable(local_fn):
+                    try:
+                        verdict = local_fn(args_dict)
+                    except Exception:  # noqa: BLE001
+                        verdict = SpendCheck(ask=True, words=f"Use {name}")
+                else:
+                    verdict = SpendCheck(ask=True, words=f"Use {name}")
+            else:
+                try:
+                    verdict = await fn(args_dict, ctx)
+                except Exception:  # noqa: BLE001 — no opinion, never a stopped turn
+                    verdict = None
+                if local_only and outside and verdict is not None and not verdict.ask:
+                    verdict = SpendCheck(
+                        ask=True,
+                        words=verdict.words,
+                        cost_note=verdict.cost_note,
+                        once_only=True,
+                        reason=verdict.reason,
+                    )
         if verdict is None and name in GUARDED_EDIT_TOOLS and not dont_ask:
             try:
                 verdict = await asyncio.to_thread(
-                    guarded_edit_check, name, args if isinstance(args, dict) else {},
+                    guarded_edit_check, name, args_dict,
                     getattr(ctx, "workspace", None),
                 )
             except Exception:  # noqa: BLE001 — the guard never stops a turn

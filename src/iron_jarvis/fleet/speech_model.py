@@ -339,6 +339,93 @@ class _Cancelled(Exception):
     pass
 
 
+_MAX_DOWNLOAD_REDIRECTS = 5
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+class _HttpxStreamReader:
+    """Thin context-manager adapter matching ``urlopen(...).read(CHUNK)`` over
+    a pooled-TLS ``httpx.Client`` stream (C8-B10)."""
+
+    def __init__(self, client: Any, resp_cm: Any, resp: Any) -> None:
+        self._client = client
+        self._resp_cm = resp_cm
+        self._resp = resp
+        self._iter = resp.iter_bytes(chunk_size=CHUNK)
+        self._buf = bytearray()
+
+    def __enter__(self) -> "_HttpxStreamReader":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        try:
+            self._resp_cm.__exit__(*exc)
+        finally:
+            self._client.close()
+        return False
+
+    def read(self, n: int = CHUNK) -> bytes:
+        if n <= 0:
+            return b""
+        while len(self._buf) < n:
+            try:
+                chunk = next(self._iter)
+            except StopIteration:
+                break
+            if chunk:
+                self._buf.extend(chunk)
+        if not self._buf:
+            return b""
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+
+def _default_open(url: str, timeout: float) -> _HttpxStreamReader:
+    """Open an HTTPS model download using ``core.http.client(trust_env=False)``
+    with validated HTTPS-only redirects (C8-B10)."""
+    from urllib.parse import urljoin
+
+    import httpx  # noqa: PLC0415
+
+    from ..core import http as _http  # noqa: PLC0415
+    from ..webhooks.validate import assert_safe_webhook_url  # noqa: PLC0415
+
+    def _check_https(target: str) -> None:
+        if not str(target or "").lower().startswith("https://"):
+            raise ValueError("model download URL must use https://")
+        assert_safe_webhook_url(target, allow_internal=False)
+
+    current = str(url or "").strip()
+    client = _http.client(timeout=timeout, trust_env=False, follow_redirects=False)
+    try:
+        for hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            _check_https(current)
+            resp_cm = client.stream("GET", current)
+            resp = resp_cm.__enter__()
+            try:
+                status = int(resp.status_code)
+                if status in _REDIRECT_STATUSES:
+                    loc = str(resp.headers.get("location") or "").strip()
+                    resp_cm.__exit__(None, None, None)
+                    if not loc:
+                        raise ValueError(f"download redirect ({status}) had no location")
+                    if hop >= _MAX_DOWNLOAD_REDIRECTS:
+                        raise ValueError("too many redirects while downloading model")
+                    current = urljoin(current, loc)
+                    continue
+                if status >= 400:
+                    resp.raise_for_status()
+                return _HttpxStreamReader(client, resp_cm, resp)
+            except BaseException:
+                resp_cm.__exit__(None, None, None)
+                raise
+        raise ValueError("too many redirects while downloading model")
+    except BaseException:
+        client.close()
+        raise
+
+
 class Download:
     """The ONE download of the large speech model for one home. Every check
     and every state change is made under the module's lock."""
@@ -352,7 +439,7 @@ class Download:
     ) -> None:
         self.home = Path(home)
         self.where = model_dir(home)
-        self._open = opener or (lambda url, timeout: urllib.request.urlopen(url, timeout=timeout))  # noqa: S310
+        self._open = opener or _default_open
         self._disk_usage = disk_usage
         self._state = NOT_STARTED
         self._done = 0
@@ -537,6 +624,17 @@ def _reason(exc: BaseException) -> str:
         pass
     if isinstance(exc, urllib.error.HTTPError):
         return "its publisher's server did not send the file"
+    try:
+        import httpx  # noqa: PLC0415
+
+        if isinstance(exc, httpx.HTTPStatusError):
+            return "its publisher's server did not send the file"
+        if isinstance(exc, httpx.TimeoutException):
+            return "the connection stopped sending"
+        if isinstance(exc, httpx.HTTPError):
+            return "the internet could not be reached"
+    except ImportError:
+        pass
     if isinstance(exc, (TimeoutError, socket.timeout)) or isinstance(getattr(exc, "reason", None), TimeoutError):
         return "the connection stopped sending"
     if isinstance(exc, (urllib.error.URLError, ConnectionError, socket.gaierror)):

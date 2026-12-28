@@ -743,6 +743,118 @@ _TEXT_KEYS = ("/V", "/DV", "/Contents", "/RC")
 
 #: How deep a field tree or an appearance's nested forms are followed.
 _MAX_DEPTH = 12
+#: Outline bookmark tree limits (C8-B12): siblings walk at the same depth so
+#: flat packets with hundreds of bookmarks are never truncated.
+_MAX_OUTLINE_DEPTH = 32
+_MAX_OUTLINE_NODES = 10_000
+
+
+def _iter_outline_items(pdf: Any):
+    """Yield every ``/Outlines`` bookmark item dictionary reachable via
+    ``/First`` (child) and ``/Next`` (sibling), cycle-guarded by ``objgen``
+    and bounded in depth and total node count (C8-B12)."""
+    from pikepdf import Dictionary
+
+    try:
+        outlines = pdf.Root.get("/Outlines")
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(outlines, Dictionary):
+        return
+    first = outlines.get("/First")
+    if not isinstance(first, Dictionary):
+        return
+    seen_og: set[tuple[int, int]] = set()
+    seen_ids: set[int] = set()
+    stack: list[tuple[Any, int]] = [(first, 0)]
+    visited = 0
+    while stack and visited < _MAX_OUTLINE_NODES:
+        node, depth = stack.pop()
+        if not isinstance(node, Dictionary) or depth > _MAX_OUTLINE_DEPTH:
+            continue
+        og = getattr(node, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_og:
+                continue
+            seen_og.add(og)
+        else:
+            nid = id(node)
+            if nid in seen_ids:
+                continue
+            seen_ids.add(nid)
+        visited += 1
+        yield node
+        try:
+            nxt = node.get("/Next")
+            if isinstance(nxt, Dictionary):
+                stack.append((nxt, depth))
+        except Exception:  # noqa: BLE001
+            pass
+        if depth + 1 <= _MAX_OUTLINE_DEPTH:
+            try:
+                child = node.get("/First")
+                if isinstance(child, Dictionary):
+                    stack.append((child, depth + 1))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _xmp_text_pieces(raw_bytes: bytes) -> list[str]:
+    """Extract XML-entity-unescaped text and attributes from an XMP/XML stream
+    (C8-B4) so entities like ``Smith &amp; Sons`` or ``O&apos;Brien`` cannot
+    bypass matching or read-back verification. Also includes the raw decoded
+    text so literal XML substrings remain covered."""
+    import html as _html
+
+    out: list[str] = []
+    raw_xml = raw_bytes.decode("utf-8", errors="replace")
+    if raw_xml:
+        out.append(raw_xml)
+        unescaped_raw = _html.unescape(raw_xml)
+        if unescaped_raw != raw_xml:
+            out.append(unescaped_raw)
+    try:
+        from lxml import etree
+
+        parser = etree.XMLParser(
+            resolve_entities=False,
+            no_network=True,
+            recover=True,
+        )
+        root = etree.fromstring(raw_bytes, parser=parser)
+        if root is not None:
+            for el in root.iter():
+                if el.text and el.text.strip():
+                    txt = el.text.strip()
+                    out.append(txt)
+                    u = _html.unescape(txt)
+                    if u != txt:
+                        out.append(u)
+                if el.tail and el.tail.strip():
+                    tail = el.tail.strip()
+                    out.append(tail)
+                    u = _html.unescape(tail)
+                    if u != tail:
+                        out.append(u)
+                for ak, av in el.attrib.items():
+                    if isinstance(ak, str) and ak.startswith("xmlns"):
+                        continue
+                    if av and av.strip():
+                        val = av.strip()
+                        out.append(val)
+                        u = _html.unescape(val)
+                        if u != val:
+                            out.append(u)
+    except Exception:  # noqa: BLE001 — regex/html fallback below
+        for piece in re.split(r"<[^>]*>", raw_xml):
+            cleaned = _html.unescape(piece).strip()
+            if cleaned:
+                out.append(cleaned)
+        for m_attr in re.finditer(r'="([^"]+)"', raw_xml):
+            cleaned = _html.unescape(m_attr.group(1)).strip()
+            if cleaned:
+                out.append(cleaned)
+    return out
 
 
 def _string_values(obj: Any) -> list[str]:
@@ -1014,12 +1126,49 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
     return hits
 
 
+def _scrub_action_uris_with(
+    node: Any, replace: Callable[[str], "tuple[str, int]"], depth: int = 0
+) -> int:
+    """Scrub ``/URI`` on a PDF action dictionary and any chained ``/Next`` actions."""
+    from pikepdf import Array, Dictionary, String
+
+    if depth > _MAX_DEPTH or not isinstance(node, Dictionary):
+        return 0
+    hits = 0
+    uri = node.get("/URI")
+    if isinstance(uri, String):
+        masked, n = replace(str(uri))
+        if n:
+            node["/URI"] = String(masked)
+            hits += n
+    nxt = node.get("/Next")
+    if isinstance(nxt, Dictionary):
+        hits += _scrub_action_uris_with(nxt, replace, depth + 1)
+    elif isinstance(nxt, Array):
+        for item in nxt:
+            hits += _scrub_action_uris_with(item, replace, depth + 1)
+    return hits
+
+
+def _xmp_matched_targets(stream: Any, targets: list[str]) -> list[str]:
+    """Return targets matching any XML-entity-unescaped text inside *stream* (C8-B4)."""
+    raw_bytes = stream.read_bytes()
+    hay = [" ".join(p.split()).lower() for p in _xmp_text_pieces(raw_bytes) if p]
+    matched: list[str] = []
+    for t in targets:
+        needle = " ".join(t.split()).lower()
+        if needle and any(needle in h for h in hay):
+            matched.append(t)
+    return matched
+
+
 def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targets: list[str]) -> list[str]:
-    """The document's title/author/subject fields and its XMP packet: a client
-    name or SSN typed there is a copy outside every page. Returns the targets
-    removed from XMP ``/Metadata`` (``/Info`` hits are already counted by
-    *replace*)."""
-    from pikepdf import String
+    """The document's title/author/subject fields, ``/Outlines`` bookmarks
+    (C8-B12), and every XMP ``/Metadata`` stream on Root, pages, XObjects, or
+    any other PDF object (C8-B4): a client name or SSN typed there is a copy
+    outside every page. Returns the targets removed from XMP ``/Metadata``
+    (``/Info`` and ``/Outlines`` hits are already counted by *replace*)."""
+    from pikepdf import Dictionary, Stream, String
 
     xmp_removed: list[str] = []
     try:
@@ -1033,14 +1182,62 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
                         info[key] = String(masked)
     except Exception:  # noqa: BLE001 — the verification decides
         pass
+
+    # C8-B12: scrub /Outlines bookmark /Title and /A /URI strings in place.
     try:
-        meta = pdf.Root.get("/Metadata")
-        if meta is not None:
-            xml = meta.read_bytes().decode("utf-8", errors="replace").lower()
-            matched = [t for t in targets if " ".join(t.split()).lower() in xml]
-            if matched:
-                del pdf.Root["/Metadata"]
+        for item in _iter_outline_items(pdf):
+            title = item.get("/Title")
+            if isinstance(title, String):
+                masked, n = replace(str(title))
+                if n:
+                    item["/Title"] = String(masked)
+            uri = item.get("/URI")
+            if isinstance(uri, String):
+                masked, n = replace(str(uri))
+                if n:
+                    item["/URI"] = String(masked)
+            _scrub_action_uris_with(item.get("/A"), replace)
+    except Exception:  # noqa: BLE001 — the verification decides
+        pass
+
+    # C8-B4: scrub XML-entity-unescaped XMP /Metadata streams on Root, pages,
+    # XObjects, and any other object carrying a /Metadata stream reference.
+    def _scrub_meta_holder(holder: Any) -> None:
+        if not isinstance(holder, (Dictionary, Stream)):
+            return
+        try:
+            meta = holder.get("/Metadata")
+        except Exception:  # noqa: BLE001
+            return
+        if not isinstance(meta, Stream):
+            return
+        try:
+            matched = _xmp_matched_targets(meta, targets)
+        except Exception:  # noqa: BLE001
+            return
+        if matched:
+            try:
+                del holder["/Metadata"]
                 xmp_removed.extend(matched)
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        _scrub_meta_holder(pdf.Root)
+        for page in pdf.pages:
+            _scrub_meta_holder(page)
+            res = page.get("/Resources") or {}
+            xobjs = res.get("/XObject") or {}
+            for key in list(xobjs.keys()):
+                try:
+                    _scrub_meta_holder(xobjs.get(key))
+                except Exception:  # noqa: BLE001
+                    continue
+            for form in _iter_form_xobjects(page):
+                _scrub_meta_holder(form)
+        for obj in list(pdf.objects):
+            if isinstance(obj, (Dictionary, Stream)) and "/Metadata" in obj:
+                _scrub_meta_holder(obj)
     except Exception:  # noqa: BLE001
         pass
     return xmp_removed
@@ -1091,7 +1288,7 @@ def _every_string_in(pdf: Any) -> list[str]:
             if "/N" in obj and sub != "/Form":
                 continue  # a colour profile
             if sub == "/XML" or kind == "/Metadata":
-                out.append(obj.read_bytes().decode("utf-8", errors="replace"))
+                out.extend(_xmp_text_pieces(obj.read_bytes()))
                 continue
             try:
                 instructions = parse_content_stream(obj)

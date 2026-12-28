@@ -70,6 +70,57 @@ _CAL_HTTP_LOCK = threading.Lock()
 _CAL_HTTP_CLIENT: Any = None
 
 
+_MAX_CAL_REDIRECTS = 5
+_CAL_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
+    """Validate an ICS feed URL against SSRF (C8-B9).
+
+    Always rejects non-http(s) schemes, missing hosts, blocked IP literals
+    (loopback, RFC1918, link-local/metadata), and ``localhost``/private
+    suffixes. When ``resolve_dns=True`` (used immediately before every fetch
+    and every redirect hop), runs full fail-closed DNS validation via
+    :func:`~iron_jarvis.webhooks.validate.assert_safe_webhook_url`."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+
+    parts = urlsplit(str(url or "").strip())
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("calendar feed URL must use http:// or https://")
+    try:
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("calendar feed URL has an invalid host or port") from exc
+    if not host:
+        raise ValueError("calendar feed URL has no host")
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("calendar feed URL must not target a local/private host")
+    # Numeric integer/hex/octal IPv4 spellings (e.g. 0x7f000001, 2130706433).
+    if re.fullmatch(r"0x[0-9a-f]+|[0-9]+", host):
+        try:
+            num = int(host, 16) if host.startswith("0x") else (
+                int(host, 8) if len(host) > 1 and host.startswith("0") else int(host)
+            )
+            v4 = ipaddress.IPv4Address(num)
+        except (ValueError, ipaddress.AddressValueError) as exc:
+            raise ValueError("calendar feed URL has an invalid IP host") from exc
+        if _is_blocked_ip(v4):
+            raise ValueError("calendar feed URL must not target a private or loopback address")
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip = None
+    if ip is not None and _is_blocked_ip(ip):
+        raise ValueError("calendar feed URL must not target a private or loopback address")
+    if resolve_dns:
+        assert_safe_webhook_url(str(url or "").strip(), allow_internal=False)
+
+
 def _calendar_http_client() -> Any:
     global _CAL_HTTP_CLIENT
     client = _CAL_HTTP_CLIENT
@@ -82,7 +133,8 @@ def _calendar_http_client() -> Any:
 
             client = _http_client(
                 timeout=_FETCH_TIMEOUT,
-                follow_redirects=True,
+                trust_env=False,
+                follow_redirects=False,
             )
             _CAL_HTTP_CLIENT = client
         return client
@@ -198,9 +250,13 @@ class CalendarPoller:
             except Exception as exc:  # noqa: BLE001
                 raise RuntimeError(f"calendar parse failed: {_sanitize_error(exc, url)}") from None
 
-        if not url.lower().startswith(("http://", "https://")):
-            log.warning("calendar trigger: refusing non-http(s) ICS url")
-            raise ValueError("calendar feed URL must use http:// or https://")
+        from urllib.parse import urljoin
+
+        try:
+            validate_calendar_url(url, resolve_dns=True)
+        except ValueError as exc:
+            log.warning("calendar trigger: refusing unsafe ICS url (%s)", type(exc).__name__)
+            raise ValueError("calendar feed URL targets a blocked or invalid address") from None
 
         url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
         if url_hash != self._cached_url_hash:
@@ -215,38 +271,67 @@ class CalendarPoller:
         if self._last_modified and self._cached_events is not None:
             headers["If-Modified-Since"] = self._last_modified
 
+        current = url
+        buf: bytearray | None = None
+        etag = ""
+        last_mod = ""
         try:
-            with _calendar_http_client().stream(
-                "GET",
-                url,
-                headers=headers,
-                timeout=_FETCH_TIMEOUT,
-            ) as resp:
-                if resp.status_code == 304 and self._cached_events is not None:
-                    return self._cached_events
-                if resp.status_code >= 400:
-                    raise RuntimeError(
-                        f"calendar feed returned HTTP {resp.status_code}"
-                    )
-                buf = bytearray()
-                for chunk in resp.iter_bytes():
-                    buf.extend(chunk)
-                    if len(buf) > _MAX_ICS_BYTES:
-                        log.warning(
-                            "calendar trigger: ICS feed exceeds %d bytes — ignoring",
-                            _MAX_ICS_BYTES,
-                        )
+            client = _calendar_http_client()
+            for hop in range(_MAX_CAL_REDIRECTS + 1):
+                if hop > 0:
+                    try:
+                        validate_calendar_url(current, resolve_dns=True)
+                    except ValueError:
+                        log.warning("calendar trigger: refusing unsafe ICS redirect target")
                         raise ValueError(
-                            f"calendar feed exceeds {_MAX_ICS_BYTES} bytes"
+                            "calendar feed redirect targets a blocked or invalid address"
+                        ) from None
+                with client.stream(
+                    "GET",
+                    current,
+                    headers=headers,
+                    timeout=_FETCH_TIMEOUT,
+                ) as resp:
+                    if resp.status_code in _CAL_REDIRECT_STATUSES:
+                        loc = str(resp.headers.get("location") or "").strip()
+                        if not loc:
+                            raise RuntimeError(
+                                f"calendar feed redirect returned HTTP {resp.status_code} with no location"
+                            )
+                        if hop >= _MAX_CAL_REDIRECTS:
+                            raise ValueError("calendar feed redirected too many times")
+                        current = urljoin(current, loc)
+                        continue
+                    if resp.status_code == 304 and self._cached_events is not None:
+                        return self._cached_events
+                    if resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"calendar feed returned HTTP {resp.status_code}"
                         )
-                etag = str(resp.headers.get("etag") or "").strip()
-                last_mod = str(resp.headers.get("last-modified") or "").strip()
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > _MAX_ICS_BYTES:
+                            log.warning(
+                                "calendar trigger: ICS feed exceeds %d bytes — ignoring",
+                                _MAX_ICS_BYTES,
+                            )
+                            raise ValueError(
+                                f"calendar feed exceeds {_MAX_ICS_BYTES} bytes"
+                            )
+                    etag = str(resp.headers.get("etag") or "").strip()
+                    last_mod = str(resp.headers.get("last-modified") or "").strip()
+                    break
+            else:
+                raise ValueError("calendar feed redirected too many times")
         except ValueError:
             raise
         except RuntimeError:
             raise
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(_sanitize_error(exc, url)) from None
+        if buf is None:
+            return []
 
         text = bytes(buf).decode("utf-8", "replace")
         if not text:

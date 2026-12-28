@@ -114,6 +114,7 @@ class InboundWebhooks:
                     )
                 row.direction = "inbound"
                 row.secret_name = persisted_secret_name
+                row.enabled = True
                 db.add(row)
 
         with session_scope(self.engine) as db:
@@ -212,6 +213,28 @@ class InboundWebhooks:
             # secret is expected but unresolved -> the caller rejects (fail closed).
             return (True, None)
 
+    def _lookup_dispatch_state(self, slug: str) -> tuple[bool, bool, str | None]:
+        """Return ``(enabled, secret_expected, live_secret)`` for ``slug`` in
+        one indexed DB read (C8-B13). Enforces ``WebhookRecord.enabled`` so
+        disabled inbound webhooks cannot execute while still in memory."""
+        with session_scope(self.engine) as db:
+            rec = db.exec(
+                select(WebhookRecord).where(WebhookRecord.slug == slug)
+            ).first()
+            enabled = True if rec is None else bool(rec.enabled)
+            secret_name = rec.secret_name if rec else ""
+        if not enabled:
+            return (False, False, None)
+        if self._secret_resolver is None:
+            secret = self._secrets.get(slug)
+            return (True, secret is not None, secret)
+        if not secret_name:
+            return (True, False, None)
+        try:
+            return (True, True, self._secret_resolver(secret_name))
+        except Exception:
+            return (True, True, None)
+
     async def dispatch(
         self,
         slug: str,
@@ -247,10 +270,15 @@ class InboundWebhooks:
         if handler is None:
             return {"ok": False, "error": f"unknown webhook: {slug}", "rejected": "unknown_slug"}
 
-        if self._secret_resolver is not None:
-            secret_expected, secret = await asyncio.to_thread(self._resolve_secret, slug)
-        else:
-            secret_expected, secret = self._resolve_secret(slug)
+        enabled, secret_expected, secret = await asyncio.to_thread(
+            self._lookup_dispatch_state, slug
+        )
+        if not enabled:
+            return {
+                "ok": False,
+                "error": f"inbound webhook '{slug}' is disabled",
+                "rejected": "disabled",
+            }
         if secret:
             payload = raw if raw is not None else canonical_bytes(body)
             if timestamp is not None:

@@ -113,6 +113,7 @@ class GenerateMediaTool(Tool):
     }
     reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.EXTERNAL_COMMIT
+    spend_check_reaches_outside = True
 
     def __init__(
         self,
@@ -223,8 +224,38 @@ class GenerateMediaTool(Tool):
         self._quotes[key] = (now + QUOTE_CACHE_S, quote)
         return quote
 
+    def _local_only_spend_check(self, args: dict[str, Any]) -> SpendCheck | None:
+        """Pure-local spend check with ZERO network calls for Local-only turns
+        and rehearsals (C8-B1)."""
+        try:
+            kind = self._kind(args)
+            self._prompt(args)
+            registry = self._registry()
+            if registry is None:
+                return None
+            provider = registry.choose(str(args.get("provider") or ""))
+            if kind not in provider.kinds():
+                return None
+        except MediaError:
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+        refs = _clean_refs(args.get("reference_paths"))
+        words = f"Generate 1 {kind} on {provider.label}; {PRICE_UNKNOWN}"
+        if refs:
+            n = len(refs)
+            words = f"{words} (uploads {n} local file{'s' if n != 1 else ''} to a public CDN)"
+        return SpendCheck(ask=True, words=words, cost_note=PRICE_UNKNOWN)
+
     # ------------------------------------------------------------ the check
     async def spend_check(self, args: dict[str, Any], ctx: ToolContext) -> SpendCheck | None:
+        # C8-B1: Never send prompts or touch remote model/pricing/estimate
+        # endpoints during a Local-only turn or rehearsal before user approval.
+        from ..providers.egress import local_only_now
+        from . import rehearsal
+
+        if local_only_now() or rehearsal.current() or getattr(ctx, "rehearsal_id", ""):
+            return self._local_only_spend_check(args)
         try:
             provider, model, params, kind, refs = await self._resolve(args)
         except MediaError:
@@ -251,6 +282,12 @@ class GenerateMediaTool(Tool):
             )
         words = quote.words(kind, provider.label)
         note = quote.cost_note()
+        # C8-B2: Uploading local reference files to a public CDN must NEVER
+        # auto-approve under a free-generation quote.
+        if refs:
+            n = len(refs)
+            words = f"{words} (uploads {n} local file{'s' if n != 1 else ''} to a public CDN)"
+            return SpendCheck(ask=True, words=words, cost_note=note)
         if quote.free and not bool(self._setting("media_ask_when_free", False)):
             return SpendCheck(ask=False, words=words, cost_note=note)
         return SpendCheck(ask=True, words=words, cost_note=note)
@@ -279,13 +316,22 @@ class GenerateMediaTool(Tool):
                 return ToolResult(
                     ok=False, error=f"{provider.label} cannot take reference files"
                 )
+            from ..media.pixio_http import local_upload_problem
+
             urls: list[str] = []
             for rel in refs:
                 path = Path(rel)
                 if not path.is_absolute():
-                    path = (Path(ctx.workspace) / rel)
-                if not path.is_file():
-                    return ToolResult(ok=False, error=f"reference file not found: {rel}")
+                    path = Path(ctx.workspace) / rel
+                # C8-B2: enforce fs_read_ok (Client Wall & protected paths),
+                # media_kind, and max upload size before uploading to a public CDN.
+                problem = await asyncio.to_thread(local_upload_problem, path)
+                if problem:
+                    if problem.startswith("no such file:"):
+                        return ToolResult(ok=False, error=f"reference file not found: {rel}")
+                    return ToolResult(
+                        ok=False, error=f"reference file rejected ({rel}): {problem}"
+                    )
                 try:
                     urls.append(await provider.upload(path))
                 except MediaError as exc:

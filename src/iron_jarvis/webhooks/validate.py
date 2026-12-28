@@ -60,16 +60,35 @@ def assert_safe_webhook_url(url: str, *, allow_internal: bool = False) -> None:
     if allow_internal:
         return
 
+    # Reject blocked IP literals immediately without consulting DNS.
+    try:
+        literal_ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if _is_blocked_ip(literal_ip):
+            raise ValueError(
+                f"webhook url resolves to a non-public address ({literal_ip}); "
+                "refusing to deliver"
+            )
+        return
+
     try:
         infos = socket.getaddrinfo(
             host, parts.port or None, proto=socket.IPPROTO_TCP
         )
-    except socket.gaierror:
-        # Unresolvable host cannot reach an internal address; the real POST
-        # would fail to connect anyway, so this is not an SSRF block.
-        return
+    except socket.gaierror as exc:
+        # C8-B13: fail closed on DNS resolution failure rather than letting
+        # transient/split-horizon DNS failures bypass SSRF checks.
+        raise ValueError(
+            "webhook host could not be resolved; refusing to deliver"
+        ) from exc
     except ValueError as exc:  # e.g. out-of-range port
         raise ValueError(f"invalid webhook url: {exc}") from exc
+    if not infos:
+        raise ValueError(
+            "webhook host could not be resolved; refusing to deliver"
+        )
 
     for info in infos:
         raw_ip = info[4][0]

@@ -779,8 +779,24 @@ class Scheduler:
             late = (now - run_at).total_seconds()
             try:
                 if late <= self.CATCHUP_WINDOW_SECONDS:
-                    self._fire(task.name)  # reuse the normal fire + last_run path
-                self._finish_catch_up(task.name)
+                    # C8-B11: only disable the one-time task if _fire() actually
+                    # claimed/ran it (last_run stamped); fire_gate-held un-kept
+                    # tasks stay enabled so "Keep it" can run them later.
+                    try:
+                        self._fire(task.name)  # reuse the normal fire + last_run path
+                    finally:
+                        after = self.get(task.name)
+                        if after is not None and after.last_run is not None:
+                            self._finish_catch_up(task.name)
+                else:
+                    # C8-B11: stamp "missed" before disabling >24h overdue tasks,
+                    # matching _reconcile_recurring() and this method's docstring.
+                    self._stamp(
+                        task.name,
+                        "missed",
+                        f"the app was not running at {run_at:%Y-%m-%d %H:%M}",
+                    )
+                    self._finish_catch_up(task.name)
             except Exception:  # noqa: BLE001 — keep reconciling the rest
                 continue
 

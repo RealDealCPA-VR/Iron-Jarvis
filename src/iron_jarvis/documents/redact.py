@@ -358,16 +358,26 @@ def scan_document(
     if text is None:
         text = extract_text(path)
         _refuse_if_no_text_layer(Path(path), text)
-    if Path(path).suffix.lower() == ".pdf":
+    suffix = Path(path).suffix.lower()
+    if suffix == ".pdf":
         # Filled FORM FIELDS and notes live outside the page text (v1.499.3):
         # a typed SSN in a W-9 field was never scanned, so the list said
         # nothing about it. Read on every scan, supplied text or not.
         text = _with_pdf_form_text(Path(path), text)
-        # C7-B6: also include /Info metadata, XMP /Metadata, and /Annots /A /URI
-        # links so scan_document surfaces PII hidden outside page content.
+        # C7-B6 + C8-B12: also include /Info metadata, XMP /Metadata, /Outlines
+        # bookmarks, and /Annots /A /URI links so scan_document surfaces PII
+        # hidden outside page content.
         meta_text = _pdf_metadata_and_uri_text(Path(path))
         if meta_text:
             text = f"{text}\n{meta_text}" if text else meta_text
+    elif suffix in (".docx", ".xlsx", ".pptx") and Path(path).is_file():
+        # C8-B3: also scan Office non-body parts (core/app/custom properties,
+        # comments, headers/footers, data validations, defined names, charts,
+        # drawings, tracked deletions, textboxes, and hyperlink targets) so
+        # confirm-first redaction matches _redact_office / _redact_xlsx scope.
+        aux_text = _office_aux_scan_text(Path(path), text)
+        if aux_text:
+            text = f"{text}\n{aux_text}" if text else aux_text
     return scan_text(text, extra_terms=extra_terms, categories=categories)
 
 
@@ -386,8 +396,10 @@ _PDF_ACTION_MAX_DEPTH = 12
 
 
 def _pdf_metadata_and_uri_text(path: Path) -> str:
-    """Extract text from PDF ``/Info`` metadata, XMP ``/Metadata`` streams,
-    and ``/Annots`` ``/URI`` / ``/A`` ``/URI`` links (C7-B6).
+    """Extract text from PDF ``/Info`` metadata, XMP ``/Metadata`` streams
+    (Root, pages, XObjects, and any other object — C8-B4), ``/Outlines``
+    bookmarks (C8-B12), and ``/Annots`` ``/URI`` / ``/A`` ``/URI`` links
+    (C7-B6).
 
     Deduplicates non-empty lines while preserving order. Never weakens
     :func:`_refuse_if_no_text_layer` (callers evaluate the text layer on page
@@ -396,9 +408,11 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
     import html as _html
 
     try:
-        from pikepdf import Array, Dictionary, Pdf, String
+        from pikepdf import Array, Dictionary, Pdf, Stream, String
     except ImportError:
         return ""
+    from .pdf_redact import _iter_outline_items
+
     lines: list[str] = []
 
     def _collect_action_uris(node: Any, depth: int = 0) -> None:
@@ -414,6 +428,49 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
             for item in nxt:
                 _collect_action_uris(item, depth + 1)
 
+    def _collect_xmp_stream(meta: Any) -> None:
+        if not isinstance(meta, Stream):
+            return
+        try:
+            raw_bytes = meta.read_bytes()
+            extracted_xmp: list[str] = []
+            try:
+                from lxml import etree
+
+                parser = etree.XMLParser(
+                    resolve_entities=False,
+                    no_network=True,
+                    recover=True,
+                )
+                root = etree.fromstring(raw_bytes, parser=parser)
+                if root is not None:
+                    for el in root.iter():
+                        if el.text and el.text.strip():
+                            extracted_xmp.append(_html.unescape(el.text.strip()))
+                        if el.tail and el.tail.strip():
+                            extracted_xmp.append(_html.unescape(el.tail.strip()))
+                        for ak, av in el.attrib.items():
+                            if isinstance(ak, str) and ak.startswith("xmlns"):
+                                continue
+                            if av and av.strip():
+                                extracted_xmp.append(_html.unescape(av.strip()))
+            except Exception:  # noqa: BLE001 — fallback to regex below
+                extracted_xmp = []
+            if extracted_xmp:
+                lines.extend(extracted_xmp)
+            else:
+                raw_xml = raw_bytes.decode("utf-8", errors="replace")
+                for piece in re.split(r"<[^>]*>", raw_xml):
+                    cleaned = _html.unescape(piece).strip()
+                    if cleaned:
+                        lines.append(cleaned)
+                for m_attr in re.finditer(r'="([^"]+)"', raw_xml):
+                    cleaned = _html.unescape(m_attr.group(1)).strip()
+                    if cleaned:
+                        lines.append(cleaned)
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
         with Pdf.open(str(path)) as pdf:
             info = pdf.trailer.get("/Info")
@@ -422,47 +479,30 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
                     val = info.get(key)
                     if isinstance(val, String):
                         lines.append(str(val))
-            meta = pdf.Root.get("/Metadata")
-            if meta is not None:
+            seen_meta: set[tuple[int, int]] = set()
+            for obj in [pdf.Root, *list(pdf.pages), *list(pdf.objects)]:
+                if not isinstance(obj, (Dictionary, Stream)):
+                    continue
                 try:
-                    raw_bytes = meta.read_bytes()
-                    extracted_xmp: list[str] = []
-                    try:
-                        from lxml import etree
-
-                        parser = etree.XMLParser(
-                            resolve_entities=False,
-                            no_network=True,
-                            recover=True,
-                        )
-                        root = etree.fromstring(raw_bytes, parser=parser)
-                        if root is not None:
-                            for el in root.iter():
-                                if el.text and el.text.strip():
-                                    extracted_xmp.append(el.text.strip())
-                                if el.tail and el.tail.strip():
-                                    extracted_xmp.append(el.tail.strip())
-                                for ak, av in el.attrib.items():
-                                    if isinstance(ak, str) and ak.startswith("xmlns"):
-                                        continue
-                                    if av and av.strip():
-                                        extracted_xmp.append(av.strip())
-                    except Exception:  # noqa: BLE001 — fallback to regex below
-                        extracted_xmp = []
-                    if extracted_xmp:
-                        lines.extend(extracted_xmp)
-                    else:
-                        raw_xml = raw_bytes.decode("utf-8", errors="replace")
-                        for piece in re.split(r"<[^>]*>", raw_xml):
-                            cleaned = _html.unescape(piece).strip()
-                            if cleaned:
-                                lines.append(cleaned)
-                        for m_attr in re.finditer(r'="([^"]+)"', raw_xml):
-                            cleaned = _html.unescape(m_attr.group(1)).strip()
-                            if cleaned:
-                                lines.append(cleaned)
+                    meta = obj.get("/Metadata")
                 except Exception:  # noqa: BLE001
-                    pass
+                    continue
+                if isinstance(meta, Stream):
+                    og = getattr(meta, "objgen", (0, 0))
+                    if og != (0, 0):
+                        if og in seen_meta:
+                            continue
+                        seen_meta.add(og)
+                    _collect_xmp_stream(meta)
+            # C8-B12: /Outlines bookmarks (/Title and /A /URI).
+            for item in _iter_outline_items(pdf):
+                title = item.get("/Title")
+                if isinstance(title, String):
+                    lines.append(str(title))
+                uri = item.get("/URI")
+                if isinstance(uri, String):
+                    lines.append(str(uri))
+                _collect_action_uris(item.get("/A"))
             for page in pdf.pages:
                 for annot in page.get("/Annots") or []:
                     if not isinstance(annot, Dictionary):
@@ -482,6 +522,128 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
             if piece and piece not in seen:
                 seen.add(piece)
                 out.append(piece)
+    return "\n".join(out)
+
+
+_OFFICE_SKIP_SCAN_PARTS = frozenset({
+    "[content_types].xml",
+    "word/styles.xml",
+    "word/fonttable.xml",
+    "word/numbering.xml",
+    "word/settings.xml",
+    "word/websettings.xml",
+    "xl/styles.xml",
+    "xl/calcchain.xml",
+})
+_XLSX_HF_CODE_RE = re.compile(r'&"[^"]*"|&[0-9]+|&[LCRBIEUKSlcrbieuks]')
+
+
+def _clean_xlsx_hf_text(raw: str) -> str:
+    """Strip Excel header/footer formatting markers (``&L``, ``&C``, ``&R``,
+    ``&"Arial"``, ``&10``) so PII glued directly after ``&C`` matches cleanly."""
+    if "&" not in raw:
+        return raw
+    return _XLSX_HF_CODE_RE.sub("\n", raw)
+
+
+def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
+    """Extract non-body text from ``.docx``, ``.xlsx``, and ``.pptx`` XML parts
+    for :func:`scan_document` (C8-B3), matching ``_redact_office`` and
+    ``_redact_xlsx`` scope without double-counting lines already in
+    *body_text*."""
+    import zipfile
+
+    suffix = path.suffix.lower()
+    if suffix not in (".docx", ".xlsx", ".pptx"):
+        return ""
+    body_lines = {
+        " ".join(ln.split()).lower()
+        for ln in (body_text or "").splitlines()
+        if ln.strip()
+    }
+    body_lower = (body_text or "").lower()
+    raw_items: list[str] = []
+
+    try:
+        with zipfile.ZipFile(str(path)) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = info.filename
+                low = name.lower()
+                if not low.endswith(_XML_PART_SUFFIXES):
+                    continue
+                if (
+                    low in _OFFICE_SKIP_SCAN_PARTS
+                    or low.startswith("word/theme/")
+                    or low.startswith("ppt/theme/")
+                    or low.startswith("xl/theme/")
+                ):
+                    continue
+                try:
+                    data = zf.read(info)
+                except Exception:  # noqa: BLE001
+                    continue
+                root = _parse_part(data)
+                if root is None:
+                    continue
+                if suffix == ".xlsx":
+                    if low.startswith("xl/worksheets/") and not low.endswith(".rels"):
+                        for piece in _xlsx_worksheet_texts(root):
+                            norm = " ".join(piece.split()).lower()
+                            if norm and norm not in body_lines:
+                                raw_items.append(piece)
+                                cleaned = _clean_xlsx_hf_text(piece)
+                                if cleaned != piece:
+                                    raw_items.append(cleaned)
+                    else:
+                        plain, _enc = _xlsx_part_texts(root, name)
+                        is_shared = low == "xl/sharedstrings.xml"
+                        for piece in plain:
+                            norm = " ".join(piece.split()).lower()
+                            if not norm:
+                                continue
+                            if is_shared and (norm in body_lines or piece.lower() in body_lower):
+                                continue
+                            raw_items.append(piece)
+                else:
+                    # .docx / .pptx
+                    is_body_part = (
+                        low == "word/document.xml"
+                        or low.startswith("word/header")
+                        or low.startswith("word/footer")
+                        or low in ("word/footnotes.xml", "word/endnotes.xml")
+                        or low.startswith("ppt/slides/slide")
+                        or low.startswith("ppt/notesslides/notesslide")
+                    )
+                    if is_body_part:
+                        paragraphs, standalone, attrs = _xml_layout(root)
+                        for segs in paragraphs:
+                            joined = "".join(s.text for s in segs)
+                            norm = " ".join(joined.split()).lower()
+                            if norm and norm not in body_lines:
+                                raw_items.append(joined)
+                        for el in standalone:
+                            if _standalone_rewritable(el, name) and el.text and el.text.strip():
+                                raw_items.append(el.text)
+                        for el, key in attrs:
+                            val = el.get(key) or ""
+                            if val.strip():
+                                raw_items.append(val)
+                    else:
+                        plain, _enc = _xml_texts(root, name)
+                        raw_items.extend(plain)
+    except Exception:  # noqa: BLE001 — unreadable zip handled by extract_text
+        return ""
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_items:
+        for line in str(item).splitlines():
+            line = line.strip()
+            if line and line not in seen:
+                seen.add(line)
+                out.append(line)
     return "\n".join(out)
 
 
@@ -1282,6 +1444,7 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "property": ("name",),
     "sheetname": ("val",),
     "hyperlink": ("location", "display", "tooltip"),
+    "datavalidation": ("prompt", "prompttitle", "error", "errortitle"),
 }
 
 
@@ -1349,6 +1512,18 @@ def _xlsx_worksheet_texts(
         if local == "f":
             if el.text and el.text.strip():
                 out.extend(_xlsx_formula_segment_texts(el.text))
+                if renamed_old:
+                    low_f = el.text.lower()
+                    if any(old_name in low_f for old_name in renamed_old):
+                        out.append(el.text)
+            continue
+        if local in ("formula1", "formula2"):
+            if el.text and el.text.strip():
+                segs = _xlsx_formula_segment_texts(el.text)
+                if segs:
+                    out.extend(segs)
+                elif not el.text.strip().startswith("="):
+                    out.append(el.text)
                 if renamed_old:
                     low_f = el.text.lower()
                     if any(old_name in low_f for old_name in renamed_old):
@@ -1810,6 +1985,29 @@ def _redact_xlsx(
                             if part_t:
                                 col.totalsRowLabel = masked_t
                                 _merge_counts(counts, part_t)
+            dvs = getattr(getattr(ws, "data_validations", None), "dataValidation", None) or []
+            for dv in dvs:
+                for dv_attr in ("prompt", "promptTitle", "error", "errorTitle"):
+                    dval = getattr(dv, dv_attr, None)
+                    if isinstance(dval, str) and dval:
+                        masked_dv, part_dv = _apply_spans(dval, fn(dval))
+                        if part_dv:
+                            setattr(dv, dv_attr, masked_dv)
+                            _merge_counts(counts, part_dv)
+                for f_attr in ("formula1", "formula2"):
+                    fval = getattr(dv, f_attr, None)
+                    if isinstance(fval, str) and fval:
+                        updated_dv = _rewrite_sheet_refs(fval)
+                        if _XLSX_FORMULA_TEXT_RE.search(updated_dv):
+                            masked_dv, part_dv = _redact_formula(updated_dv)
+                        elif not updated_dv.strip().startswith("="):
+                            masked_dv, part_dv = _apply_spans(updated_dv, fn(updated_dv))
+                        else:
+                            masked_dv, part_dv = updated_dv, {}
+                        if part_dv:
+                            _merge_counts(counts, part_dv)
+                        if masked_dv != fval:
+                            setattr(dv, f_attr, masked_dv)
             ws_dn = getattr(ws, "defined_names", None)
             if ws_dn:
                 _scrub_defined_names(ws_dn, fn)
@@ -1888,6 +2086,7 @@ def _redact_xlsx(
             or low.startswith("xl/threadedcomments/")
             or low.startswith("xl/persons/")
             or low == "docprops/custom.xml"
+            or low == "docprops/app.xml"
             or low.endswith(".rels")
         )
 
@@ -1960,9 +2159,15 @@ def _redact_xlsx(
                     if entry[2] is not None and _scrub_aux_xml_part(entry[2], entry[0].filename, lit_fn):
                         entry[3] = True
                         any_xml_changed = True
+        has_thumbs = any(_is_thumbnail(e[0].filename) for e in entries)
+        if counts and has_thumbs:
+            for entry in entries:
+                fname_low = entry[0].filename.lower()
+                if fname_low in ("_rels/.rels", "[content_types].xml") and entry[2] is None:
+                    entry[2] = _parse_part(entry[1])
+            _drop_thumbnails(entries)
+            any_xml_changed = True
         if any_xml_changed:
-            if counts:
-                _drop_thumbnails(entries)
             tmp_dst = dst.with_name(f".{dst.name}.tmp")
             try:
                 with zipfile.ZipFile(str(tmp_dst), "w") as zout:
@@ -2040,6 +2245,42 @@ def _refuse_if_no_text_layer(src: Path, text: str) -> None:
         raise ValueError(NO_TEXT_LAYER_ERROR)
 
 
+def _literal_second_pass(
+    masked: str,
+    spans: list[_Span],
+    source_text: str,
+    counts: dict[str, int],
+    *,
+    extra_removed: dict[str, tuple[str, str]] | None = None,
+) -> str:
+    """Second literal pass for auto-detect redaction (C8-B6): context-gated
+    values found in pass 1 (e.g. ``SSN: 123456789``) are masked wherever the
+    same literal value repeats later without its label."""
+    removed: dict[str, tuple[str, str]] = dict(extra_removed or {})
+    for s, e, cat, repl in spans:
+        if e > s:
+            removed.setdefault(source_text[s:e].lower(), (cat, repl))
+    if not removed:
+        return masked
+    labels = [r.lower() for _c, r in removed.values()]
+    literal_values = [v for v in removed if not any(v in lab for lab in labels)]
+    if not literal_values:
+        return masked
+    literal_values.sort(key=len, reverse=True)
+    lit_hits = find_pii_spans(masked, only_terms=literal_values)
+    if not lit_hits:
+        return masked
+    lit_spans: list[_Span] = []
+    for s_, e_, cat in lit_hits:
+        rec_cat, repl = removed.get(masked[s_:e_].lower(), (cat, ""))
+        if repl and set(repl) == {"█"}:
+            repl = "█" * (e_ - s_)
+        lit_spans.append((s_, e_, rec_cat, repl))
+    updated, lit_counts = _apply_spans(masked, lit_spans)
+    _merge_counts(counts, lit_counts)
+    return updated
+
+
 def _redact_pdf(
     src: Path,
     dst: Path,
@@ -2083,9 +2324,9 @@ def _redact_pdf(
     masked, counts = _apply_spans(text, spans)
 
     # C7-B6: auto-detect redaction must also discover PII inside /Info
-    # metadata, XMP /Metadata, and /Annots /A /URI links (not just page body
-    # and AcroForm fields). Kept separate from `masked` so any rebuild fallback
-    # does not print raw metadata/XML lines onto PDF pages.
+    # metadata, XMP /Metadata, /Outlines, and /Annots /A /URI links (not just
+    # page body and AcroForm fields). Kept separate from `masked` so any rebuild
+    # fallback does not print raw metadata/XML lines onto PDF pages.
     meta_text = _pdf_metadata_and_uri_text(src)
     meta_spans = spans_for(meta_text) if meta_text else []
     meta_replacements: dict[str, str] = {}
@@ -2095,6 +2336,19 @@ def _redact_pdf(
         for s, e, _cat, repl in meta_spans:
             if e > s:
                 meta_replacements.setdefault(meta_text[s:e], repl)
+
+    # C8-B6: second literal pass in auto-detect mode so unlabeled repeats of
+    # context-gated values (ssn_labeled, bank_account, dob) are also masked in
+    # the rebuilt text and counted accurately.
+    if confirmed is None and (spans or meta_spans):
+        extra_removed = {
+            meta_text[s:e].lower(): (cat, repl)
+            for s, e, cat, repl in meta_spans
+            if e > s
+        }
+        masked = _literal_second_pass(
+            masked, spans, text, counts, extra_removed=extra_removed
+        )
 
     # The exact strings the caller's rules matched — the same values the
     # in-place path must remove and then fail to find.
@@ -2282,15 +2536,36 @@ def _redact_pdf(
         reason = ""
 
     write_document(dst, masked, kind="pdf")
-    if confirmed_terms:
+    # C8-B6: verify the rebuilt PDF unconditionally in BOTH confirmed and
+    # auto-detect modes so no detected or confirmed PII can survive rebuild.
+    emitted_labels = [
+        repl.lower()
+        for _s, _e, _c, repl in (*spans, *meta_spans)
+        if repl
+    ]
+    verify_targets = (
+        list(confirmed_terms)
+        if confirmed_terms
+        else [
+            v
+            for v in values
+            if not any(v.lower() in lab for lab in emitted_labels)
+        ]
+    )
+    if verify_targets:
         from .pdf_redact import RedactionUnverified, _verify
 
         try:
-            _verify(dst, confirmed_terms)
+            _verify(dst, verify_targets)
         except RedactionUnverified as exc:
             dst.unlink(missing_ok=True)
+            if confirmed_terms:
+                raise ValueError(
+                    f"confirmed term(s) still present after PDF rebuild, so no "
+                    f"redacted copy was kept: {exc}"
+                ) from exc
             raise ValueError(
-                f"confirmed term(s) still present after PDF rebuild, so no "
+                f"detected value(s) still present after PDF rebuild, so no "
                 f"redacted copy was kept: {exc}"
             ) from exc
     note = (
@@ -2347,7 +2622,12 @@ def redact_file(
 
         raw = src.read_bytes()
         text = _decode_bytes(raw)
-        masked, counts = _apply_spans(text, spans_for(text))
+        txt_spans = spans_for(text)
+        masked, counts = _apply_spans(text, txt_spans)
+        # C8-B6: second literal pass in auto-detect mode for unlabeled repeats
+        # of context-gated values (ssn_labeled, bank_account, dob).
+        if only_terms is None and counts:
+            masked = _literal_second_pass(masked, txt_spans, text, counts)
         # newline="" — the bytes decode carries the source's own CRLF/CR through
         # verbatim, and the default translation would re-expand each "\n" into
         # os.linesep (CR CR LF on Windows). Keep a UTF-8 BOM if the source had

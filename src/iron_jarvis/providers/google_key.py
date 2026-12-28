@@ -71,9 +71,12 @@ def probe_google_key(
     words. The key rides the header only -- never the URL, which a log or an
     error could carry."""
     if get is None:
-        import httpx  # lazy: only when a real probe runs
+        from ..core import http as _http
 
-        get = httpx.get
+        def _default_get(url: str, **kw: Any) -> Any:
+            return _http.get(url, trust_env=False, follow_redirects=False, **kw)
+
+        get = _default_get
     try:
         resp = get(
             GOOGLE_MODELS_URL,

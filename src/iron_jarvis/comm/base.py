@@ -426,6 +426,8 @@ def _comm_http_client() -> Any:
 
             client = _http_client(
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                trust_env=False,
+                follow_redirects=False,
             )
             _COMM_HTTP_CLIENT = client
         return client
@@ -515,44 +517,142 @@ def too_large_words(size: "int | None", max_bytes: int) -> str:
     return f"it is over the {_mb(max_bytes)} taken from your phone"
 
 
+_MAX_FILE_REDIRECTS = 5
+_FILE_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _validate_comm_download_url(
+    target: str,
+    *,
+    initial_scheme: str,
+    initial_host: str,
+    is_redirect: bool,
+    resolve_dns: bool,
+) -> tuple[str, str, int | None]:
+    """Validate a comm file-download URL (and any redirect hop) against SSRF,
+    scheme downgrade, and host-allowlist bypasses (C8-B9). Never includes
+    *target* in the raised :class:`FileNotTaken` message."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ..providers.egress import private_host
+    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+
+    parts = urlsplit(target)
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise FileNotTaken("the service sent an unsupported download address")
+    if initial_scheme == "https" and scheme != "https":
+        raise FileNotTaken("the service tried to redirect the download off HTTPS")
+    try:
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        raise FileNotTaken("the service sent an invalid download address") from None
+    if not host:
+        raise FileNotTaken("the service sent a download address with no host")
+
+    # Telegram file downloads must stay on Telegram's API host (never redirect
+    # a URL carrying the bot token to another host).
+    if is_redirect and initial_host == "api.telegram.org" and host != "api.telegram.org":
+        raise FileNotTaken("Telegram tried to redirect the download to another host")
+
+    if resolve_dns:
+        try:
+            assert_safe_webhook_url(target, allow_internal=False)
+        except ValueError:
+            raise FileNotTaken("the service sent an unsafe download address") from None
+    else:
+        try:
+            ip = ipaddress.ip_address(host.split("%", 1)[0])
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if _is_blocked_ip(ip):
+                raise FileNotTaken("the service sent a private download address")
+        elif private_host(target):
+            raise FileNotTaken("the service sent a private download address")
+    return scheme, host, port
+
+
 def httpx_get_bytes(url: str, headers: "dict[str, str] | None", max_bytes: int) -> bytes:
     """Default production transport for a file from the phone (10-a): GET
     ``url`` STREAMING, and stop the moment the body passes ``max_bytes``.
 
+    Validates initial URL and every redirect hop against private/loopback/
+    metadata IPs, prevents HTTPS downgrade, strips ``Authorization`` on
+    cross-origin redirects, and uses ``trust_env=False`` (C8-B9).
+
     Raises :class:`FileTooLarge` (the declared length or the bytes read
-    passed the cap) or :class:`FileNotTaken` (a refusing status, a dropped
-    connection). The words are Iron Jarvis's own: the URL may hold a token
-    (Telegram's file address holds the bot token), so neither it nor the
-    transport's own message is ever put in them, and ``from None`` keeps the
-    original exception out of any traceback that is logged. BLOCKING: run it
-    through ``asyncio.to_thread``. Imported lazily, like :func:`httpx_post`.
+    passed the cap) or :class:`FileNotTaken` (a refusing status, an unsafe
+    redirect, a dropped connection). The words are Iron Jarvis's own: the URL
+    may hold a token (Telegram's file address holds the bot token), so neither
+    it nor the transport's own message is ever put in them, and ``from None``
+    keeps the original exception out of any traceback that is logged. BLOCKING:
+    run it through ``asyncio.to_thread``. Imported lazily, like :func:`httpx_post`.
     """
+    import socket
+    from urllib.parse import urljoin, urlsplit
+
     import httpx
 
     try:
-        stream_fn = (
-            httpx.stream
-            if getattr(httpx.stream, "__module__", "") != "httpx"
-            else _comm_http_client().stream
-        )
-        with stream_fn(
-            "GET",
-            url,
-            headers=dict(headers) if headers else None,
-            timeout=httpx.Timeout(60.0, connect=5.0),
-            follow_redirects=True,
-        ) as resp:
-            if resp.status_code >= 400:
-                raise FileNotTaken(f"the service answered {resp.status_code}")
-            declared = resp.headers.get("content-length")
-            if declared and declared.isdigit() and int(declared) > max_bytes:
-                raise FileTooLarge(too_large_words(int(declared), max_bytes))
-            buf = bytearray()
-            for chunk in resp.iter_bytes():
-                buf += chunk
-                if len(buf) > max_bytes:
-                    raise FileTooLarge(too_large_words(None, max_bytes))
-            return bytes(buf)
+        stream_patched = getattr(httpx.stream, "__module__", "") != "httpx"
+        dns_patched = getattr(socket.getaddrinfo, "__module__", "") != "socket"
+        resolve_dns = (not stream_patched) or dns_patched
+        stream_fn = httpx.stream if stream_patched else _comm_http_client().stream
+
+        current = str(url or "").strip()
+        init_parts = urlsplit(current)
+        init_scheme = (init_parts.scheme or "").lower()
+        init_host = (init_parts.hostname or "").strip().lower().rstrip(".")
+        init_port = init_parts.port
+        req_headers = dict(headers) if headers else None
+
+        for hop in range(_MAX_FILE_REDIRECTS + 1):
+            cur_scheme, cur_host, cur_port = _validate_comm_download_url(
+                current,
+                initial_scheme=init_scheme,
+                initial_host=init_host,
+                is_redirect=(hop > 0),
+                resolve_dns=resolve_dns,
+            )
+            hop_headers = req_headers
+            if hop > 0 and hop_headers and (cur_scheme, cur_host, cur_port) != (
+                init_scheme,
+                init_host,
+                init_port,
+            ):
+                hop_headers = {
+                    k: v for k, v in hop_headers.items() if k.lower() != "authorization"
+                } or None
+            with stream_fn(
+                "GET",
+                current,
+                headers=hop_headers,
+                timeout=httpx.Timeout(60.0, connect=5.0),
+                follow_redirects=False,
+            ) as resp:
+                if resp.status_code in _FILE_REDIRECT_STATUSES:
+                    loc = str(resp.headers.get("location") or "").strip()
+                    if not loc:
+                        raise FileNotTaken(f"the service answered {resp.status_code}")
+                    if hop >= _MAX_FILE_REDIRECTS:
+                        raise FileNotTaken("the service redirected too many times")
+                    current = urljoin(current, loc)
+                    continue
+                if resp.status_code >= 400:
+                    raise FileNotTaken(f"the service answered {resp.status_code}")
+                declared = resp.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > max_bytes:
+                    raise FileTooLarge(too_large_words(int(declared), max_bytes))
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    buf += chunk
+                    if len(buf) > max_bytes:
+                        raise FileTooLarge(too_large_words(None, max_bytes))
+                return bytes(buf)
+        raise FileNotTaken("the service redirected too many times")
     except FileNotTaken:
         raise
     except Exception as exc:  # noqa: BLE001 — never the message: it may name the URL

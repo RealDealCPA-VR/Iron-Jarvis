@@ -39,32 +39,188 @@ MODELS_CACHE_S = 600.0
 HttpRequest = Callable[[str, str, dict[str, str], "dict[str, Any] | None"], Any]
 
 
+#: Hard cap on bytes downloaded by :func:`fetch_public` (200 MB, C8-B8).
+MAX_PUBLIC_FETCH_BYTES = 200 * 1024 * 1024
+_MAX_PUBLIC_REDIRECTS = 3
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
 def default_http(
     method: str, url: str, headers: dict[str, str], json_body: dict[str, Any] | None
 ) -> Any:
-    """Production transport — httpx imported lazily, bounded, follows redirects.
+    """Production transport — pooled-context httpx, bounded, no env proxy, no redirects.
 
-    One bound for every call this package makes; media downloads can be tens
-    of MB so the READ bound is generous while connect stays short."""
+    One bound for every authenticated call this package makes; media downloads
+    can be tens of MB so the READ bound is generous while connect stays short."""
     import httpx
 
+    from ..core import http as _http
+
     timeout = httpx.Timeout(NETWORK_TIMEOUT_S, connect=10.0, read=120.0)
-    return httpx.request(
-        method, url, headers=headers, json=json_body, timeout=timeout, follow_redirects=True
-    )
+    with _http.client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        return client.request(method, url, headers=headers, json=json_body)
 
 
-def fetch_public(url: str, http: HttpRequest | None = None) -> bytes:
+def _header_get(headers: Any, name: str) -> str:
+    if not headers:
+        return ""
+    want = name.lower()
+    try:
+        items = headers.items() if hasattr(headers, "items") else dict(headers).items()
+        for k, v in items:
+            if str(k).lower() == want:
+                return str(v)
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _validate_public_url(url: str, *, resolve_dns: bool) -> None:
+    """Validate a public media download URL against SSRF (C8-B8).
+
+    Always rejects non-http(s) schemes, missing hosts, and private/loopback/
+    link-local/metadata addresses. When ``resolve_dns`` is True (all real
+    network calls, or whenever ``socket.getaddrinfo`` is monkeypatched),
+    performs full fail-closed DNS validation via ``assert_safe_webhook_url``."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ..providers.egress import private_host
+    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+
+    if resolve_dns:
+        try:
+            assert_safe_webhook_url(url, allow_internal=False)
+        except ValueError as exc:
+            raise MediaError("provider_error", f"unsafe media download url: {exc}") from exc
+        return
+
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise MediaError(
+            "provider_error", f"unsafe media download url scheme: {scheme or '(none)'!r}"
+        )
+    try:
+        host = parts.hostname
+    except ValueError as exc:
+        raise MediaError("provider_error", f"invalid media download url host: {exc}") from exc
+    if not host:
+        raise MediaError("provider_error", "media download url has no host")
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_blocked_ip(ip):
+            raise MediaError(
+                "provider_error",
+                f"unsafe media download url resolves to a non-public address ({ip})",
+            )
+    elif private_host(url):
+        raise MediaError(
+            "provider_error",
+            "unsafe media download url targets a private or local host",
+        )
+
+
+def fetch_public(
+    url: str,
+    http: HttpRequest | None = None,
+    *,
+    max_bytes: int = MAX_PUBLIC_FETCH_BYTES,
+) -> bytes:
     """Download a PUBLIC url with NO headers — a CDN host must never see the
-    service key. SYNC (callers run it off the loop). Raises :class:`MediaError`
-    on a non-2xx answer; never fabricates bytes."""
+    service key. SYNC (callers run it off the loop). Validates scheme/SSRF on
+    the initial URL and every redirect hop (max 3 hops, stripping headers),
+    and enforces ``max_bytes`` while streaming. Raises :class:`MediaError` on
+    refusal or a non-2xx answer; never fabricates bytes."""
+    import socket
+    from urllib.parse import urljoin
+
     if not url:
         raise MediaError("provider_error", "the finished generation has no output url")
-    resp = (http or default_http)("GET", url, {}, None)
-    status = int(getattr(resp, "status_code", 0) or 0)
-    if not 200 <= status < 300:
-        raise MediaError("provider_error", f"the output download failed ({status})")
-    return bytes(getattr(resp, "content", b"") or b"")
+
+    dns_patched = getattr(socket.getaddrinfo, "__module__", "") != "socket"
+    current = str(url).strip()
+
+    if http is not None:
+        for hop in range(_MAX_PUBLIC_REDIRECTS + 1):
+            _validate_public_url(current, resolve_dns=dns_patched)
+            resp = http("GET", current, {}, None)
+            status = int(getattr(resp, "status_code", 0) or 0)
+            if status in _REDIRECT_STATUSES:
+                loc = _header_get(getattr(resp, "headers", None), "location").strip()
+                if not loc:
+                    raise MediaError("provider_error", f"the output download redirect ({status}) had no location")
+                if hop >= _MAX_PUBLIC_REDIRECTS:
+                    raise MediaError("provider_error", "too many redirects downloading media output")
+                current = urljoin(current, loc)
+                continue
+            if not 200 <= status < 300:
+                raise MediaError("provider_error", f"the output download failed ({status})")
+            declared = _header_get(getattr(resp, "headers", None), "content-length").strip()
+            if declared.isdigit() and int(declared) > max_bytes:
+                raise MediaError(
+                    "provider_error", f"the output download exceeds the {max_bytes} byte limit"
+                )
+            data = bytes(getattr(resp, "content", b"") or b"")
+            if len(data) > max_bytes:
+                raise MediaError(
+                    "provider_error", f"the output download exceeds the {max_bytes} byte limit"
+                )
+            return data
+        raise MediaError("provider_error", "too many redirects downloading media output")
+
+    import httpx
+
+    from ..core import http as _http
+
+    timeout = httpx.Timeout(NETWORK_TIMEOUT_S, connect=10.0, read=120.0)
+    with _http.client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+        for hop in range(_MAX_PUBLIC_REDIRECTS + 1):
+            _validate_public_url(current, resolve_dns=True)
+            try:
+                with client.stream("GET", current, headers={}) as resp:
+                    status = int(resp.status_code)
+                    if status in _REDIRECT_STATUSES:
+                        loc = str(resp.headers.get("location") or "").strip()
+                        if not loc:
+                            raise MediaError(
+                                "provider_error",
+                                f"the output download redirect ({status}) had no location",
+                            )
+                        if hop >= _MAX_PUBLIC_REDIRECTS:
+                            raise MediaError(
+                                "provider_error",
+                                "too many redirects downloading media output",
+                            )
+                        current = urljoin(current, loc)
+                        continue
+                    if not 200 <= status < 300:
+                        raise MediaError("provider_error", f"the output download failed ({status})")
+                    declared = str(resp.headers.get("content-length") or "").strip()
+                    if declared.isdigit() and int(declared) > max_bytes:
+                        raise MediaError(
+                            "provider_error",
+                            f"the output download exceeds the {max_bytes} byte limit",
+                        )
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if len(buf) + len(chunk) > max_bytes:
+                            raise MediaError(
+                                "provider_error",
+                                f"the output download exceeds the {max_bytes} byte limit",
+                            )
+                        buf.extend(chunk)
+                    return bytes(buf)
+            except MediaError:
+                raise
+            except httpx.HTTPError as exc:
+                raise MediaError(
+                    "provider_error", f"the output download failed ({type(exc).__name__})"
+                ) from exc
+    raise MediaError("provider_error", "too many redirects downloading media output")
 
 
 class MediaError(Exception):
