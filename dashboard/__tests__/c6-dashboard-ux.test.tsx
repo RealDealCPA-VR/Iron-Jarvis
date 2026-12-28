@@ -2206,7 +2206,9 @@ describe("C6-D12 (P2): TracesPanel LoadFailedLine, WorkflowCanvas cancel/loadDef
 
     const loadAt = src.indexOf("const loadDef = useCallback");
     expect(loadAt).toBeGreaterThan(-1);
-    const loadBlock = src.slice(loadAt, loadAt + 1400);
+    const loadEnd = src.indexOf("\n  );", loadAt);
+    expect(loadEnd).toBeGreaterThan(loadAt);
+    const loadBlock = src.slice(loadAt, loadEnd);
     expect(loadBlock).toContain("stopPolling();");
     expect(loadBlock).toContain("setBusy(false);");
     expect(loadBlock).toContain("setCancelling(false);");
@@ -2245,6 +2247,8 @@ describe("C6-D12 (P2): TracesPanel LoadFailedLine, WorkflowCanvas cancel/loadDef
     expect(startPosts).toBe(0);
 
     const src = readDash("components/buildCode/MultiHarnessTeamModal.tsx");
-    expect(src).toMatch(/async function handleStart\(\)\s*\{\s*if \(busy \|\| isRunning \|\| statusUnavailable\) return;/);
+    expect(src).toMatch(
+      /async function handleStart\(\)\s*\{\s*if \((?:actingRef\.current \|\| )?busy \|\| isRunning \|\| statusUnavailable\) return;/,
+    );
   });
 });

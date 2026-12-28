@@ -3948,7 +3948,9 @@ class WorkflowEngine:
         # it fenced by every route ({{Read}}, {{Read.data.x}}, an If or a For
         # each built on it, "Context from earlier steps"), and a For each over
         # a folder of PDFs never hands a file's words on as instructions.
-        if getattr(tool_impl, "returns_untrusted_content", False):
+        from ..tools.base import reads_untrusted_content
+
+        if reads_untrusted_content(tool_impl):
             from ..tools.builtins import is_own_source
 
             if not is_own_source(result):

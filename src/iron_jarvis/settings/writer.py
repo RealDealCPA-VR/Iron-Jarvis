@@ -179,7 +179,7 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
         return None
     if key in PHONE_REFUSED_KEYS:
         return PHONE_REFUSED_WORDS.format(label=_label(key))
-    if d.destination:
+    if d.destination or getattr(d, "pc_only", False):
         cur = getattr(cfg, d.field_name, None)
         if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
             return PHONE_PLACE_WORDS.format(label=_label(key))

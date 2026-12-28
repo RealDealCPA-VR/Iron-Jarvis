@@ -568,7 +568,7 @@ class WebFetchTool(Tool):
         "addresses are refused."
     )
     permission_key = "web_fetch"
-    returns_untrusted_content = True
+    outside_source = True
     input_schema = {
         "type": "object",
         "properties": {

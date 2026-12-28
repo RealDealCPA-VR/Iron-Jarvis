@@ -356,24 +356,44 @@ def failures_marked(tool: Any) -> bool:
     return getattr(getattr(type(tool), "execute", None), _MARKS_FAILURES, False) is True
 
 
+def reads_untrusted_content(tool: Any) -> bool:
+    """Whether *tool* reads external/untrusted content — either fenced by the
+    lanes (``returns_untrusted_content``) or self-fenced by the tool itself
+    (``outside_source``, e.g. ``web_fetch`` under its title/URL header)."""
+    return bool(
+        getattr(tool, "returns_untrusted_content", False)
+        or getattr(tool, "outside_source", False)
+    )
+
+
+def should_fence_tool_result(tool: Any, result: Any) -> bool:
+    """Whether chat/agent/swarm lanes should wrap *result* in the outer
+    untrusted fence: always for ``returns_untrusted_content`` tools, and on
+    failures for self-fencing ``outside_source`` tools whose error text was
+    not wrapped by their success formatter."""
+    if getattr(tool, "returns_untrusted_content", False):
+        return True
+    return failure_is_outside_text(tool, result)
+
+
 def failure_is_outside_text(tool: Any, result: Any) -> bool:
     """H-35 (part A): is this FAILED *result* of *tool* outside text, to be
     fenced and scanned like an answer? Yes for every failure of a tool marked
-    ``returns_untrusted_content``: another computer's HTTP body
-    (``delegate_remote``), an extension's ``isError`` answer, a failing
-    command's output and a file's own words all ride ``result.error``. The
-    agent runtime fences every such failure (v1.98.1); both chat lanes ask
-    this ONE helper so they cannot drift (it used to be extensions and the
-    failures marked by :func:`quoting_content` only). Only a failure the
-    tool itself produced (``ToolResult.tool_ran``, set by the registry after
-    ``execute``) or one it marked as quoting the file: the registry's own
-    refusals (not armed, denied, an approval that timed out, a bad shape)
-    and a lane's own words are Jarvis's and stay bare. A result that
+    ``returns_untrusted_content`` or ``outside_source``: another computer's
+    HTTP body (``delegate_remote`` / ``web_fetch``), an extension's ``isError``
+    answer, a failing command's output and a file's own words all ride
+    ``result.error``. The agent runtime fences every such failure (v1.98.1);
+    both chat lanes ask this ONE helper so they cannot drift (it used to be
+    extensions and the failures marked by :func:`quoting_content` only). Only a
+    failure the tool itself produced (``ToolResult.tool_ran``, set by the
+    registry after ``execute``) or one it marked as quoting the file: the
+    registry's own refusals (not armed, denied, an approval that timed out, a
+    bad shape) and a lane's own words are Jarvis's and stay bare. A result that
     succeeded, no result at all and a tool without the mark are not.
     Never raises."""
     if result is None or getattr(result, "ok", True) is not False:
         return False
-    if not getattr(tool, "returns_untrusted_content", False):
+    if not reads_untrusted_content(tool):
         return False
     return failure_quotes_content(result) or getattr(result, "tool_ran", False) is True
 
@@ -558,6 +578,13 @@ class Tool(ABC):
     #: model sees it, so imperatives inside it can't be followed as instructions.
     #: (web_search/browse already self-fence, so they leave this False.)
     returns_untrusted_content: bool = False
+    #: C13-A9: True for tools that read external/untrusted content and apply
+    #: their own structured fence (e.g. ``web_fetch`` keeps its title/URL
+    #: header above its internal fence). Chat/agent lanes keep the tool's own
+    #: shape on success (no double-fencing at index 0), while workflow steps,
+    #: waits, failure fencing, and taint checks still treat the tool as an
+    #: untrusted outside source via :func:`reads_untrusted_content`.
+    outside_source: bool = False
     #: H-31 (review 10): this tool's results may mark their first words as
     #: its own and the call's own (``ToolResult.own_words``), so only the
     #: words after them are fenced and scanned. Declared in code, on the

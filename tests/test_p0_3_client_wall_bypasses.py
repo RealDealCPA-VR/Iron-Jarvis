@@ -500,11 +500,19 @@ def test_recent_activity_enforces_client_wall(wall_env, monkeypatch):
         ):
             assert forbidden not in joined, (forbidden, joined)
 
-    # Un-walled non-client turn sees normal project activity without regressions.
+    # Un-walled non-client turn sees unowned activity without leaking confirmed client Smith (C13-A3).
     with wall.turn_scope(wall_env["turn_plain"]):
         plain_lines = "\n".join(RA.recent_lines(engine, pid, runs))
         assert "Weekly office standup" in plain_lines
-        assert "Smith onboarding checklist" in plain_lines
+        assert "Smith onboarding checklist" not in plain_lines
+
+    # Client Smith's own turn and owner screens see Smith's activity.
+    with wall.turn_scope(wall_env["turn_smith"]):
+        smith_lines = "\n".join(RA.recent_lines(engine, pid, runs))
+        assert "Smith onboarding checklist" in smith_lines
+    with wall.owner_screen():
+        owner_lines = "\n".join(RA.recent_lines(engine, pid, runs))
+        assert "Smith onboarding checklist" in owner_lines
 
     # Fail closed on TurnWall(ok=False) or unreadable client store under a client turn.
     with wall.turn_scope(TurnWall(ok=False)):

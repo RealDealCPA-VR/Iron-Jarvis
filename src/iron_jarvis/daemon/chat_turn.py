@@ -3559,10 +3559,10 @@ async def _fence_tool_output(
     declares them in code (``tools.base.declares_own_source`` /
     ``declares_own_words``; the registry takes them off every other result
     too): a remote extension's answer cannot pass its words as ours."""
-    from ..tools.base import declares_own_source
+    from ..tools.base import declares_own_source, should_fence_tool_result
     from ..tools.builtins import is_own_source
 
-    if not getattr(tool, "returns_untrusted_content", False) or (
+    if not should_fence_tool_result(tool, result) or (
             is_own_source(result) and declares_own_source(tool)):
         # C8-A8 (P1): Tools that run their own injection scan (web_fetch
         # `data["injection"]`, web_search `data["withheld"]`) still taint the

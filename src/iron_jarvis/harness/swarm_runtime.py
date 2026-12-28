@@ -1426,56 +1426,73 @@ def make_worker_step_runner(
                                 posted_directly = True
                             content = _format_tool_output(res)
                             tc_ok = bool(getattr(res, "ok", False))
-                            # C6-A3 (P0): Scan and fence untrusted tool outputs
+                            # C6-A3 (P0) + C13-A9: Scan and fence untrusted tool outputs
                             # before returning to the worker LLM; taint worker +
-                            # parent immediately if flagged.
+                            # parent immediately if flagged (including self-fencing
+                            # outside_source tools like web_fetch).
+                            from ..tools.base import should_fence_tool_result as _swarm_should_fence
+
+                            inj: dict[str, Any] | None = None
                             if (
                                 t_obj is not None
-                                and getattr(t_obj, "returns_untrusted_content", False)
+                                and _swarm_should_fence(t_obj, res)
                                 and not (is_own_source(res) and declares_own_source(t_obj))
                             ):
                                 content, inj = fence_outside_words(content, res, t_obj)
-                                if inj.get("flagged"):
-                                    tainted = True
-                                    low_trust = True
-                                    swarm_taint_state["tainted"] = True
-                                    worker_trust_state["low"] = True
-                                    worker_trust_state["tainted"] = True
-                                    tainted_deny = _deny_names(True, registry=platform.registry)
-                                    worker_overrides.update(
-                                        _low_trust_overrides(
-                                            worker_overrides,
-                                            tainted_deny,
-                                            registry=platform.registry,
-                                        )
+                            elif t_obj is not None and getattr(t_obj, "outside_source", False):
+                                _rd = getattr(res, "data", None)
+                                if isinstance(_rd, dict):
+                                    _ri = _rd.get("injection")
+                                    _rw = _rd.get("withheld")
+                                    if isinstance(_ri, dict) and _ri.get("flagged"):
+                                        inj = _ri
+                                    elif isinstance(_rw, int) and not isinstance(_rw, bool) and _rw > 0:
+                                        inj = {
+                                            "flagged": True,
+                                            "category": "web_search_withheld",
+                                            "reason": f"{_rw} result(s) withheld by the injection scan",
+                                        }
+                            if inj and inj.get("flagged"):
+                                tainted = True
+                                low_trust = True
+                                swarm_taint_state["tainted"] = True
+                                worker_trust_state["low"] = True
+                                worker_trust_state["tainted"] = True
+                                tainted_deny = _deny_names(True, registry=platform.registry)
+                                worker_overrides.update(
+                                    _low_trust_overrides(
+                                        worker_overrides,
+                                        tainted_deny,
+                                        registry=platform.registry,
                                     )
-                                    allowed_list = [
-                                        an
-                                        for an in allowed_list
-                                        if an not in tainted_deny
-                                        and not _is_custom_host_tool(
-                                            an, platform.registry.get(an), platform.registry
-                                        )
-                                    ]
-                                    allowed_set = set(allowed_list)
-                                    base_session_allow.difference_update(tainted_deny)
-                                    tool_specs = (
-                                        platform.registry.specs(
-                                            allowed_list,
-                                            project_id=worker_ctx.project_id,
-                                            workspace=req.workspace,
-                                            home=getattr(getattr(platform, "config", None), "home", None),
-                                        )
-                                        if allowed_list
-                                        else []
+                                )
+                                allowed_list = [
+                                    an
+                                    for an in allowed_list
+                                    if an not in tainted_deny
+                                    and not _is_custom_host_tool(
+                                        an, platform.registry.get(an), platform.registry
                                     )
-                                    if on_taint is not None:
-                                        try:
-                                            cb_res = on_taint(tc.name, inj)
-                                            if _inspect.isawaitable(cb_res):
-                                                await cb_res
-                                        except Exception:  # noqa: BLE001 — never drop worker taint
-                                            log.debug("swarm on_taint callback failed", exc_info=True)
+                                ]
+                                allowed_set = set(allowed_list)
+                                base_session_allow.difference_update(tainted_deny)
+                                tool_specs = (
+                                    platform.registry.specs(
+                                        allowed_list,
+                                        project_id=worker_ctx.project_id,
+                                        workspace=req.workspace,
+                                        home=getattr(getattr(platform, "config", None), "home", None),
+                                    )
+                                    if allowed_list
+                                    else []
+                                )
+                                if on_taint is not None:
+                                    try:
+                                        cb_res = on_taint(tc.name, inj)
+                                        if _inspect.isawaitable(cb_res):
+                                            await cb_res
+                                    except Exception:  # noqa: BLE001 — never drop worker taint
+                                        log.debug("swarm on_taint callback failed", exc_info=True)
                         except asyncio.CancelledError:
                             raise
                         except Exception as tool_exc:  # noqa: BLE001 — keep tool_result pairing intact

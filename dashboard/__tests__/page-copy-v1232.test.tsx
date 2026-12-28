@@ -217,7 +217,8 @@ describe("U9 — sessions speak the user's words", () => {
     // U14's client half: the daemon now answers 200 {review: null}; the page
     // must read that as "none", not hand a null-shaped object to ReviewPanel.
     const page = src("app/sessions/[id]/page.tsx");
-    expect(page).toContain("useApi<Review | { review: null }>(`/sessions/${id}/review`)");
+    expect(page).toContain("const encId = encodeURIComponent(id);");
+    expect(page).toContain("useApi<Review | { review: null }>(`/sessions/${encId}/review`)");
     expect(page).toContain("(reviewRes.data as { review?: unknown }).review !== null");
   });
 });

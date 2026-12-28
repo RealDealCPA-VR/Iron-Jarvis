@@ -822,14 +822,19 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
 
 def _reads_untrusted(engine: Any, tool_name: Any) -> bool:
     """Whether the check's tool reads outside words
-    (``returns_untrusted_content``: a page, a file, an extension), so its
-    error is outside words too, even when the call failed or raised and
-    ``_run_tool_step`` set no mark."""
-    if isinstance(engine, str) and hasattr(tool_name, "returns_untrusted_content"):
-        return bool(getattr(tool_name, "returns_untrusted_content", False))
+    (``returns_untrusted_content`` or ``outside_source``: a page, a file, an
+    extension), so its error is outside words too, even when the call failed or
+    raised and ``_run_tool_step`` set no mark."""
+    from ..tools.base import reads_untrusted_content
+
+    if isinstance(engine, str) and (
+        hasattr(tool_name, "returns_untrusted_content")
+        or hasattr(tool_name, "outside_source")
+    ):
+        return reads_untrusted_content(tool_name)
     registry = getattr(getattr(engine, "platform", None), "registry", None)
     tool = registry.get(str(tool_name or "")) if registry is not None else None
-    return bool(getattr(tool, "returns_untrusted_content", False))
+    return reads_untrusted_content(tool)
 
 
 # --------------------------------------------------------------------------- #

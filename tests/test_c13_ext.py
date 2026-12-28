@@ -1124,13 +1124,20 @@ def test_c13_a8_github_import_scans_past_20kb_middle_excision(
 @pytest.mark.asyncio
 async def test_c13_a9_web_tools_untrusted_flag_and_websearch_url_injection_scan(tmp_path: Path):
     from iron_jarvis.daemon.chat_turn import _fence_tool_output
+    from iron_jarvis.tools.base import reads_untrusted_content
     from iron_jarvis.tools.webfetch import WebFetchTool
     from iron_jarvis.tools.websearch import WebSearchTool
     from iron_jarvis.workflows import waits
     from iron_jarvis.workflows.engine import Step, WorkflowEngine
 
-    assert WebFetchTool.returns_untrusted_content is True
+    # WebFetchTool self-fences its body under a title/URL header ("the page's own shape"),
+    # so it sets outside_source=True (keeping returns_untrusted_content=False to prevent
+    # double-fencing index 0) while reads_untrusted_content() is True for both tools.
+    assert WebFetchTool.outside_source is True
+    assert WebFetchTool.returns_untrusted_content is False
+    assert reads_untrusted_content(WebFetchTool()) is True
     assert WebSearchTool.returns_untrusted_content is True
+    assert reads_untrusted_content(WebSearchTool()) is True
 
     platform = build_platform(str(tmp_path / "home"))
     wf_engine = WorkflowEngine(platform)

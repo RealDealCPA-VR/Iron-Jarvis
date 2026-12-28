@@ -172,8 +172,8 @@ class TestC13C1PhoneCensusAndDefenseInDepth:
         cfg = SimpleNamespace(default_provider="mock", fleet_code_target="")
         d_prov = schema.get("default_provider")
         d_fleet = schema.get("fleet_code_target")
-        assert d_prov is not None and d_prov.destination
-        assert d_fleet is not None and d_fleet.destination
+        assert d_prov is not None and d_prov.pc_only and not d_prov.destination
+        assert d_fleet is not None and d_fleet.pc_only and not d_fleet.destination
 
         # On PC (no FROM_PHONE), changes are allowed.
         assert phone_setting_refusal("default_provider", d_prov, "openai", cfg) is None

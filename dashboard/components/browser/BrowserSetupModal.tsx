@@ -653,9 +653,11 @@ export function BrowserSetupModal({
     sync();
     const id = window.setInterval(sync, 1000);
     window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
     return () => {
       window.clearInterval(id);
       window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
     };
   }, [running, visible]);
 

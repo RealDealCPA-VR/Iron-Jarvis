@@ -721,7 +721,10 @@ def check_tool_reach(
         for h in _service_hosts(tool, item_id):
             if h not in arg_hosts:
                 arg_hosts.append(h)
-    arg_paths = _extract_paths(args)
+    # C13-A5: web_service tools (rest_call) take an HTTP URL route in `path`
+    # (e.g. "/deals"), never a local filesystem path; only file/extension/kit
+    # tools are subject to local folder confinement.
+    arg_paths = [] if kind == "web_service" else _extract_paths(args)
 
     for policy in policies:
         level = str(policy.get("level") or "sealed")

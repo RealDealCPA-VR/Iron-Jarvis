@@ -103,6 +103,10 @@ class SettingDef:
     #: spend_check``); the tier, and so the Settings page, is unchanged.
     #: ``tools/destinations.py`` lists every such row.
     destination: str = ""
+    #: C13-C1: True for routing/provider settings that a paired phone may never
+    #: mutate (refused in ``settings/writer.phone_setting_refusal``), without
+    #: marking them as URL/folder ``destination`` rows in ``access_summary``.
+    pc_only: bool = False
 
     @property
     def field_name(self) -> str:
@@ -431,7 +435,7 @@ SETTINGS: tuple[SettingDef, ...] = (
       "The AI service used when a chat doesn't pick one. Manage accounts and keys under Connections. "
       "One chat can pick its own model from the model menu above the message box without changing this.",
       tier="ask", aliases=("ai provider", "which ai", "default ai", "default provider"), placeholder="anthropic",
-      destination="your chats by default"),
+      pc_only=True),
     S("default_model", "Default model", "models", "string",
       "The model that answers by default. One chat can pick its own model from the model menu above "
       "the message box without changing this.", tier="allow",
@@ -581,7 +585,7 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("fleet_code_target", "Model server for coding work", "models", "string",
       "The model that takes coding work, written provider:model.", tier="ask", section="Model servers",
       advanced=True, aliases=("fleet coding target",),
-      destination="your coding work"),
+      pc_only=True),
     S("fleet_code_task_classes", "Kinds of coding work it takes", "models", "string",
       "Comma-separated kinds of work; empty = the built-in set.", tier="ask", section="Model servers",
       advanced=True, aliases=("fleet coding task classes",)),

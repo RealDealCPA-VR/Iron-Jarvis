@@ -7658,8 +7658,10 @@ class AgentRuntime:
                     # (``tools/builtins.is_own_source``) is not outside text.
                     # H-31 (review 10): only from a tool whose class says so in
                     # code (the registry takes the mark off every other result).
+                    from ..tools.base import should_fence_tool_result as _should_fence_tool_result
+
                     _tainted_here = False
-                    if getattr(tool, "returns_untrusted_content", False) and not (
+                    if _should_fence_tool_result(tool, result) and not (
                             is_own_source(result) and declares_own_source(tool)):
                         # H-31 (review 9): the ONE helper the chat lanes call
                         # too — only the words read from the file are scanned
