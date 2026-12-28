@@ -567,20 +567,32 @@ def register(app: FastAPI, d) -> None:
         (redesign S10): validated all-or-nothing, side effects run, one ledger
         row with Undo. The same path a chat change takes, so a change made
         here is in the ledger panel beside the ones made in chat."""
+        from ...phone.context import from_phone
         from ...settings import schema as _schema
-        from ...settings.writer import SettingError
+        from ...settings.writer import PHONE_SECURITY_WORDS, SettingError, _label
 
         values = body.get("values")
         if not isinstance(values, dict) or not values:
             raise HTTPException(status_code=400, detail="values must be an object of setting keys")
         unknown = []
+        phone_disallowed: list[str] = []
+        is_phone = bool(from_phone())
         for k in values:
+            key_s = str(k)
             try:
-                _schema.get(str(k))
+                defn = _schema.get(key_s)
             except KeyError:
-                unknown.append(str(k))
+                unknown.append(key_s)
+                continue
+            if is_phone and not defn.put:
+                phone_disallowed.append(key_s)
         if unknown:
             raise HTTPException(status_code=400, detail=f"unknown setting(s): {', '.join(sorted(unknown))}")
+        if phone_disallowed:
+            raise HTTPException(
+                status_code=400,
+                detail=PHONE_SECURITY_WORDS.format(label=_label(phone_disallowed[0])),
+            )
         device_id = str(body.get("device_id") or "")
         # v1.438.0 (Wave 4 group C): the desktop app writes its tray's two
         # switches back here, so the ledger says who changed them. Only that

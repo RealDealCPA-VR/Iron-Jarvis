@@ -15,7 +15,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import Engine, func
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from ..core.db import session_scope
 from ..core.ids import utcnow
@@ -41,9 +41,12 @@ class SecretsManager:
         self.root = Path(home) / "secrets"
         self.root.mkdir(parents=True, exist_ok=True)
         self.engine = engine
+        # C8-C7: serialize key rotation against concurrent writes/reads so a
+        # set() cannot encrypt under a superseded key during rotate_key().
+        self._lock = threading.RLock()
         # DC-P1-4: cache only the Fernet instance and key_valid() verdict keyed
         # by (mtime_ns, size, ino) — NEVER plaintext secrets.
-        self._fernet_lock = threading.Lock()
+        self._fernet_lock = threading.RLock()
         self._fernet_cache: tuple[int, int, int, Fernet] | None = None
         self._key_valid_cache: tuple[int, int, int, bool] | None = None
         # Reconcile a key rotation interrupted by a crash (a leftover .new file).
@@ -113,21 +116,29 @@ class SecretsManager:
         key_path = self.root / ".secrets.key"
         new_path = key_path.with_name(key_path.name + ".new")
         bak = key_path.with_name(key_path.name + ".bak")
-        if not new_path.exists():
-            return
-        if self._key_file_decrypts(key_path):
-            pass  # promote already happened (or wasn't needed)
-        elif self._key_file_decrypts(new_path):
-            os.replace(new_path, key_path)  # commit landed; finish the promote
-            self._invalidate_key_cache()
-            return
-        elif bak.exists() and self._key_file_decrypts(bak):
-            self._atomic_write_key(key_path, bak.read_bytes())  # commit never landed
-            self._invalidate_key_cache()
-        try:
-            os.unlink(new_path)
-        except OSError:
-            pass
+        with self._lock:
+            if not new_path.exists():
+                return
+            recovered = False
+            if self._key_file_decrypts(key_path):
+                recovered = True  # promote already happened (or wasn't needed)
+            elif self._key_file_decrypts(new_path):
+                os.replace(new_path, key_path)  # commit landed; finish the promote
+                self._invalidate_key_cache()
+                recovered = True
+            elif bak.exists() and self._key_file_decrypts(bak):
+                self._atomic_write_key(key_path, bak.read_bytes())  # commit never landed
+                self._invalidate_key_cache()
+                recovered = True
+            try:
+                os.unlink(new_path)
+            except OSError:
+                pass
+            if recovered:
+                try:
+                    os.unlink(bak)
+                except OSError:
+                    pass
 
     # -- encryption ---------------------------------------------------------
     def _fernet(self, *, force_reload: bool = False) -> Fernet:
@@ -233,39 +244,88 @@ class SecretsManager:
         (:meth:`_recover_key`): the new key is persisted to ``.secrets.key.new`` and
         the old key backed up to ``.secrets.key.bak`` BEFORE the DB commit, then the
         new ciphertext is committed, then ``.new`` is atomically promoted to the
-        live key. A crash before commit leaves old key + old ciphertext intact; a
-        crash after commit but before promote is finished from ``.new`` on boot."""
-        import os
-
+        live key and ``.bak`` is unlinked. Serialized by ``self._lock`` (and SQLite
+        ``BEGIN IMMEDIATE`` for cross-process safety) so concurrent ``set()`` calls
+        cannot encrypt under the superseded key (C8-C7)."""
         key_path = self.root / ".secrets.key"
         new_path = key_path.with_name(key_path.name + ".new")
         bak = key_path.with_name(key_path.name + ".bak")
-        old = self._fernet()
-        new_key = Fernet.generate_key()
-        new = Fernet(new_key)
-        with session_scope(self.engine) as db:
-            rows = list(db.exec(select(SecretRecord)))
-            for r in rows:
-                plain = old.decrypt(r.enc_value.encode("utf-8"))
-                r.enc_value = new.encrypt(plain).decode("utf-8")
-                db.add(r)
-            # Persist new key (staged) + back up the old one BEFORE committing the
-            # new ciphertext, so a crash leaves a recoverable (.new + .bak) state.
-            if key_path.exists():
-                self._atomic_write_key(bak, key_path.read_bytes())
-            self._atomic_write_key(new_path, new_key)
+        with self._lock:
+            old = self._fernet()
+            new_key = Fernet.generate_key()
+            new = Fernet(new_key)
+            is_sqlite = getattr(getattr(self.engine, "dialect", None), "name", "") == "sqlite"
+            count = 0
+            if is_sqlite:
+                with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                    try:
+                        with Session(bind=conn) as db:
+                            rows = list(db.exec(select(SecretRecord)))
+                            for r in rows:
+                                plain = old.decrypt(r.enc_value.encode("utf-8"))
+                                r.enc_value = new.encrypt(plain).decode("utf-8")
+                                db.add(r)
+                            db.flush()
+                            count = len(rows)
+                        # Persist new key (staged) + back up the old one BEFORE
+                        # committing the new ciphertext, so a crash leaves a
+                        # recoverable (.new + .bak) state.
+                        if key_path.exists():
+                            self._atomic_write_key(bak, key_path.read_bytes())
+                        self._atomic_write_key(new_path, new_key)
+                        conn.exec_driver_sql("COMMIT")
+                    except Exception:
+                        try:
+                            if getattr(getattr(conn, "connection", None), "in_transaction", False):
+                                conn.exec_driver_sql("ROLLBACK")
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:  # commit failed → DB still holds OLD ciphertext; drop staged key
+                            os.unlink(new_path)
+                        except OSError:
+                            pass
+                        if key_path.exists():
+                            try:
+                                os.unlink(bak)
+                            except OSError:
+                                pass
+                        raise
+            else:
+                with session_scope(self.engine) as db:
+                    rows = list(db.exec(select(SecretRecord)))
+                    for r in rows:
+                        plain = old.decrypt(r.enc_value.encode("utf-8"))
+                        r.enc_value = new.encrypt(plain).decode("utf-8")
+                        db.add(r)
+                    count = len(rows)
+                    if key_path.exists():
+                        self._atomic_write_key(bak, key_path.read_bytes())
+                    self._atomic_write_key(new_path, new_key)
+                    try:
+                        db.commit()
+                    except Exception:
+                        try:
+                            os.unlink(new_path)
+                        except OSError:
+                            pass
+                        if key_path.exists():
+                            try:
+                                os.unlink(bak)
+                            except OSError:
+                                pass
+                        raise
+            # Commit landed (DB now holds NEW ciphertext) → promote the new key atomically.
+            os.replace(new_path, key_path)
+            self._invalidate_key_cache()
+            # C8-C7: remove superseded master key backup once promotion succeeded.
             try:
-                db.commit()
-            except Exception:
-                try:  # commit failed → DB still holds OLD ciphertext; drop staged key
-                    os.unlink(new_path)
-                except OSError:
-                    pass
-                raise
-        # Commit landed (DB now holds NEW ciphertext) → promote the new key atomically.
-        os.replace(new_path, key_path)
-        self._invalidate_key_cache()
-        return len(rows)
+                os.unlink(bak)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                _log.warning("could not remove superseded secrets key backup %s", bak, exc_info=True)
+            return count
 
     # -- write --------------------------------------------------------------
     def set(
@@ -276,23 +336,24 @@ class SecretsManager:
         description: str = "",
     ) -> SecretRecord:
         """Upsert by ``name``: encrypt ``value`` into ``enc_value``, bump ``updated_at``."""
-        enc = self._encrypt(value)
-        with session_scope(self.engine) as db:
-            row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
-            if row is None:
-                row = SecretRecord(
-                    name=name, kind=kind, description=description, enc_value=enc
-                )
-            else:
-                row.kind = kind
-                row.description = description
-                row.enc_value = enc
-                row.updated_at = utcnow()
-            db.add(row)
-            db.commit()
-            db.refresh(row)  # re-load expired attrs before the session closes
-            self._invalidate_key_cache(fernet=False)
-            return row
+        with self._lock:
+            enc = self._encrypt(value)
+            with session_scope(self.engine) as db:
+                row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
+                if row is None:
+                    row = SecretRecord(
+                        name=name, kind=kind, description=description, enc_value=enc
+                    )
+                else:
+                    row.kind = kind
+                    row.description = description
+                    row.enc_value = enc
+                    row.updated_at = utcnow()
+                db.add(row)
+                db.commit()
+                db.refresh(row)  # re-load expired attrs before the session closes
+                self._invalidate_key_cache(fernet=False)
+                return row
 
     def set_oauth(
         self, name: str, token: dict, description: str = ""
@@ -315,14 +376,15 @@ class SecretsManager:
         loss unreachable. A secret the key cannot open reads as absent; the
         loss is logged ONCE per process and ``key_valid()`` carries the truth.
         """
-        row = self._resolve_row(name)
-        if row is None:
-            return None
-        try:
-            return self._decrypt(row.enc_value)
-        except InvalidToken:
-            self._warn_undecryptable_once(name)
-            return None
+        with self._lock:
+            row = self._resolve_row(name)
+            if row is None:
+                return None
+            try:
+                return self._decrypt(row.enc_value)
+            except InvalidToken:
+                self._warn_undecryptable_once(name)
+                return None
 
     def _warn_undecryptable_once(self, name: str) -> None:
         if getattr(self, "_warned_undecryptable", False):
@@ -354,29 +416,30 @@ class SecretsManager:
         via its case-insensitive fallback (e.g. removing ``OPENAI_API_KEY`` when
         disconnecting ``openai_api_key``).
         """
-        with session_scope(self.engine) as db:
-            if case_insensitive and name and not name.startswith("__"):
-                rows = list(
-                    db.exec(
-                        select(SecretRecord).where(
-                            func.lower(SecretRecord.name) == name.lower()
+        with self._lock:
+            with session_scope(self.engine) as db:
+                if case_insensitive and name and not name.startswith("__"):
+                    rows = list(
+                        db.exec(
+                            select(SecretRecord).where(
+                                func.lower(SecretRecord.name) == name.lower()
+                            )
                         )
                     )
-                )
-                if not rows:
+                    if not rows:
+                        return False
+                    for row in rows:
+                        db.delete(row)
+                    db.commit()
+                    self._invalidate_key_cache(fernet=False)
+                    return True
+                row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
+                if row is None:
                     return False
-                for row in rows:
-                    db.delete(row)
+                db.delete(row)
                 db.commit()
                 self._invalidate_key_cache(fernet=False)
                 return True
-            row = db.exec(select(SecretRecord).where(SecretRecord.name == name)).first()
-            if row is None:
-                return False
-            db.delete(row)
-            db.commit()
-            self._invalidate_key_cache(fernet=False)
-            return True
 
     def list(self) -> list[dict]:
         """List secrets as metadata only — NEVER includes the decrypted value."""

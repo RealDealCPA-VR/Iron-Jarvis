@@ -65,7 +65,13 @@ export interface TabRow {
  * the answer rather than as a policy.
  */
 export function unsupportedScheme(url: string): string {
-  const lowered = (url || "").trim().toLowerCase();
+  // Strip leading/trailing ASCII control chars & whitespace plus embedded tabs/CR/LF
+  // (WHATWG URL spec & Python url_host.clean) so leading whitespace/tabs or
+  // mixed-case executable schemes (`javascript:`, `data:`, `vbscript:`) never slip past.
+  const lowered = (url || "")
+    .replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "")
+    .replace(/[\t\r\n]+/g, "")
+    .toLowerCase();
   for (const scheme of UNSUPPORTED_SCHEMES) {
     if (lowered.startsWith(scheme)) {
       return scheme;

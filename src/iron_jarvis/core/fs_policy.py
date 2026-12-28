@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextvars
 import os
 import stat
+import sys
 import tempfile
 import threading
 import weakref
@@ -495,9 +496,12 @@ def allowlist_roots() -> list[Path]:
     if env is None and setting is None:
         return []
     if setting is None:
-        return list(env or [])
+        # C8-C6: an explicit IRONJARVIS_FS_ALLOWLIST whose entries all failed to
+        # resolve returns [] from _env_roots(); fail closed with [NOTHING_READABLE]
+        # instead of [] (which the REPL worker treats as unrestricted).
+        return list(env) if env else [NOTHING_READABLE]
     if env is None:
-        return list(setting)
+        return list(setting) if setting else [NOTHING_READABLE]
     both: list[Path] = []
     for p in [*(s for s in setting if _within_any(s, env)), *(e for e in env if _within_any(e, setting))]:
         if p not in both:
@@ -593,7 +597,8 @@ def is_protected_path(path: str | Path) -> bool:
         target = _canonical(path)
     except Exception:
         return True  # un-resolvable → treat as protected (fail-closed)
-    if any(target.name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
+    name = target.name.lower() if sys.platform == "win32" else target.name
+    if any(name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
         return True
     # A share or a device path (as typed, or as a mapped drive resolved to)
     # is judged by its TEXT, never opened (review of v1.772.0).

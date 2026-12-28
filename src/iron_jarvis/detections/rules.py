@@ -191,6 +191,113 @@ def command_lines(text: str) -> tuple[str, ...]:
     return _cached_command_lines(text)
 
 
+#: Characters that may immediately precede an unquoted ``#`` shell comment.
+_COMMENT_PREV = frozenset(" \t;&|()<>")
+
+
+def _has_unquoted_pipe(text: str) -> bool:
+    """True when *text* contains an unquoted ``|`` before any unquoted ``#`` comment."""
+    state = "normal"
+    pos = 0
+    n = len(text)
+    while pos < n:
+        ch = text[pos]
+        if state == "single":
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "double":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == '"':
+                state = "normal"
+            pos += 1
+        else:
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "'":
+                state = "single"
+                pos += 1
+            elif ch == '"':
+                state = "double"
+                pos += 1
+            elif ch == "#" and (pos == 0 or text[pos - 1] in _COMMENT_PREV):
+                return False
+            elif ch == "|":
+                return True
+            else:
+                pos += 1
+    return False
+
+
+def _find_data_sink_heredoc(line: str) -> str | None:
+    """Return the delimiter word of a genuine unquoted, uncommented data-sink
+    heredoc (``cat`` / ``tee`` not piped downstream), or ``None`` (C8-C2).
+
+    Ignores ``<<WORD`` inside single/double quotes, backslash escapes, ``#``
+    comments, and ``<<<`` here-strings so an attacker cannot blind rule
+    evaluation with a commented or quoted ``<<EOF`` prefix."""
+    state = "normal"
+    pos = 0
+    n = len(line)
+    unquoted: list[str] = []
+    while pos < n:
+        ch = line[pos]
+        if state == "single":
+            unquoted.append(" ")
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "double":
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            unquoted.append(" ")
+            if ch == '"':
+                state = "normal"
+            pos += 1
+        else:
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            if ch == "'":
+                state = "single"
+                unquoted.append(" ")
+                pos += 1
+            elif ch == '"':
+                state = "double"
+                unquoted.append(" ")
+                pos += 1
+            elif ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
+                break  # rest of line is a shell comment
+            elif (
+                ch == "<"
+                and pos + 1 < n
+                and line[pos + 1] == "<"
+                and (pos == 0 or line[pos - 1] != "<")
+                and (pos + 2 >= n or line[pos + 2] != "<")
+            ):
+                m = _HEREDOC.match(line, pos)
+                if m is not None:
+                    segment = re.split(r"[;&|]", "".join(unquoted))[-1]
+                    after = line[m.end():]
+                    if _DATA_SINK.search(segment) and not _has_unquoted_pipe(after):
+                        return m.group(3)
+                    unquoted.append(" " * (m.end() - pos))
+                    pos = m.end()
+                    continue
+                unquoted.append(ch)
+                pos += 1
+            else:
+                unquoted.append(ch)
+                pos += 1
+    return None
+
+
 def _split_command_lines(text: str) -> tuple[str, ...]:
     """A command as the rules see it: one entry per line, capped, with the
     BODY of a heredoc that is only written to a file (``cat > f <<'EOF'``,
@@ -205,18 +312,18 @@ def _split_command_lines(text: str) -> tuple[str, ...]:
         line = lines[i]
         out.append(line[:LINE_CAP])
         i += 1
-        m = _HEREDOC.search(line)
-        if m is None:
+        word = _find_data_sink_heredoc(line)
+        if word is None:
             continue
-        segment = re.split(r"[;&|]", line[: m.start()])[-1]
-        after = line[m.end():]
-        if not _DATA_SINK.search(segment) or "|" in after:
-            continue
-        word = m.group(3)
-        while i < len(lines) and lines[i].strip() != word:
-            i += 1  # file content: skipped
-        # the terminator line itself (if present) is skipped too
-        i += 1
+        # C8-C2: scan ahead for the closing terminator BEFORE skipping — if
+        # none exists, fail closed and keep every remaining line for scanning.
+        term_idx = None
+        for j in range(i, len(lines)):
+            if lines[j].strip() == word:
+                term_idx = j
+                break
+        if term_idx is not None:
+            i = term_idx + 1  # skip bounded file-content body + terminator line
     return tuple(out)
 
 

@@ -239,8 +239,9 @@ def test_preload_exposes_the_bridge_and_reads_its_path_from_the_argument():
         'close: (path) => ipcRenderer.invoke("popout:close", String(path ?? "")),',
     ):
         assert line in block, line
-    # The token argument reader was generalised, not duplicated.
-    assert 'return readArg("--ij-token=");' in pre
+    # C8-C3: bearer token is delivered via sender-checked IPC, never renderer argv.
+    assert 'ipcRenderer.sendSync("ij:get-token")' in pre
+    assert "--ij-token=" not in pre
 
 
 @requires_node

@@ -41,6 +41,8 @@ import ipaddress
 import logging
 import socket
 import sys
+import threading
+import time
 from typing import Any
 
 from . import procs
@@ -55,6 +57,14 @@ _AF_INET6 = 23
 _TCP_TABLE_OWNER_PID_CONNECTIONS = 4
 _NO_ERROR = 0
 _ERROR_INSUFFICIENT_BUFFER = 122
+_TCP_STATE_CLOSED = 1
+_TCP_STATE_ESTAB = 5
+_TCP_STATE_TIME_WAIT = 11
+
+#: Short TTL for caching local interface IP addresses on this PC (C8-C5).
+_LOCAL_IPS_TTL_S = 10.0
+_LOCAL_IPS_LOCK = threading.Lock()
+_LOCAL_IPS_CACHE: "tuple[float, frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address]] | None" = None
 
 
 class TableUnreadable(OSError):
@@ -123,38 +133,146 @@ def _ip(text: Any) -> "ipaddress.IPv4Address | ipaddress.IPv6Address | None":
     return mapped or ip
 
 
-def holder_of(peer_host: Any, peer_port: int, server_port: int) -> "int | None":
+def _ip_from_row_addr(family: int, raw_addr: Any) -> "ipaddress.IPv4Address | ipaddress.IPv6Address":
+    if family == _AF_INET:
+        return ipaddress.ip_address(socket.inet_ntoa(int(raw_addr).to_bytes(4, "little")))
+    addr6 = ipaddress.ip_address(bytes(raw_addr))
+    return getattr(addr6, "ipv4_mapped", None) or addr6
+
+
+def _windows_adapter_ipv4s() -> "set[ipaddress.IPv4Address]":
+    """Best-effort enumeration of every IPv4 interface address on Windows via
+    ``iphlpapi.GetIpAddrTable`` (covers Wi-Fi, Ethernet, Tailscale/VPN NICs)."""
+    out: set[ipaddress.IPv4Address] = set()
+    if sys.platform != "win32":
+        return out
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+
+        iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        fn = iphlp.GetIpAddrTable
+        fn.restype = w.DWORD
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(w.ULONG), w.BOOL]
+
+        class _MibIpAddrRow(ctypes.Structure):
+            _fields_ = [
+                ("addr", w.DWORD),
+                ("index", w.DWORD),
+                ("mask", w.DWORD),
+                ("bcast", w.DWORD),
+                ("reasm", w.DWORD),
+                ("unused1", w.USHORT),
+                ("wtype", w.USHORT),
+            ]
+
+        size = w.ULONG(0)
+        for _ in range(4):
+            buf = ctypes.create_string_buffer(max(int(size.value), 4) + 1024)
+            size = w.ULONG(len(buf))
+            rc = int(fn(buf, ctypes.byref(size), False))
+            if rc == _ERROR_INSUFFICIENT_BUFFER:
+                continue
+            if rc != _NO_ERROR:
+                break
+            n = int(w.DWORD.from_buffer(buf).value)
+            offset = ctypes.sizeof(w.DWORD)
+            if offset + n * ctypes.sizeof(_MibIpAddrRow) > len(buf):
+                break
+            for row in (_MibIpAddrRow * n).from_buffer(buf, offset):
+                ip = ipaddress.ip_address(socket.inet_ntoa(int(row.addr).to_bytes(4, "little")))
+                if not ip.is_unspecified:
+                    out.add(ip)
+            break
+    except Exception:  # noqa: BLE001 — fall back to getaddrinfo results
+        pass
+    return out
+
+
+def _local_ips() -> "frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address]":
+    """Briefly cached set of every IP address assigned to a local network
+    interface on this PC (C8-C5). Never raises."""
+    global _LOCAL_IPS_CACHE
+    now = time.monotonic()
+    with _LOCAL_IPS_LOCK:
+        cached = _LOCAL_IPS_CACHE
+        if cached is not None and now - cached[0] < _LOCAL_IPS_TTL_S:
+            return cached[1]
+    found: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set(_windows_adapter_ipv4s())
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ip = _ip(info[4][0])
+            if ip is not None and not ip.is_unspecified:
+                found.add(ip)
+    except OSError:
+        pass
+    frozen = frozenset(found)
+    with _LOCAL_IPS_LOCK:
+        _LOCAL_IPS_CACHE = (now, frozen)
+    return frozen
+
+
+def holder_of(
+    peer_host: Any,
+    peer_port: int,
+    server_port: int,
+    server_host: Any = None,
+) -> "int | None":
     """The id of the process on THIS PC that holds the client end of the
-    connection ``peer_host:peer_port`` -> ``:server_port`` (0: Windows names
-    no holder, the program closed it), or None when this PC has no such
-    connection (another computer's). Raises :class:`TableUnreadable`.
+    connection ``peer_host:peer_port`` -> ``[server_host]:server_port``
+    (0: Windows names no holder, the program closed it), or None when this PC
+    has no such connection (another computer's). Raises :class:`TableUnreadable`.
     BLOCKING."""
     peer = _ip(peer_host)
     if peer is None or not peer_port:
         return None
     raw_host = str(peer_host or "").strip().strip("[]").split("%", 1)[0]
+    target_remote = _ip(server_host)
+    require_remote = target_remote is not None and not target_remote.is_unspecified
     families = [_AF_INET, _AF_INET6] if peer.version == 4 else [_AF_INET6]
+    best_rank: tuple[int, int, int] | None = None
+    best_pid: int | None = None
     for family in families:
         for r in _rows(family):
             if _port(r.local_port) != int(peer_port) or _port(r.remote_port) != int(server_port):
                 continue
-            if family == _AF_INET:
-                local = ipaddress.ip_address(socket.inet_ntoa(int(r.local_addr).to_bytes(4, "little")))
-            else:
-                local6 = ipaddress.ip_address(bytes(r.local_addr))
-                local = getattr(local6, "ipv4_mapped", None) or local6
-            if local == peer or str(local) == raw_host:
-                return int(r.pid)
-    return None
+            local = _ip_from_row_addr(family, r.local_addr)
+            if not (local == peer or str(local) == raw_host):
+                continue
+            # C8-C5: filter remote_addr when server_host is specific (or when
+            # peer is loopback, whose remote must also be loopback) so unrelated
+            # remote rows on the same port cannot shadow the real connection.
+            remote = _ip_from_row_addr(family, r.remote_addr)
+            if require_remote and remote != target_remote:
+                continue
+            if not require_remote and peer.is_loopback and not remote.is_loopback:
+                continue
+            pid = int(r.pid)
+            state = int(getattr(r, "state", 0) or 0)
+            rank = (
+                1 if pid > 0 else 0,
+                1 if state == _TCP_STATE_ESTAB else 0,
+                1 if state not in (_TCP_STATE_TIME_WAIT, _TCP_STATE_CLOSED) else 0,
+            )
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best_pid = pid
+                if rank == (1, 1, 1):
+                    return best_pid
+    return best_pid
 
 
 def _this_pc(peer: Any, server_host: Any) -> bool:
     if peer is None:
         return False
-    if peer.is_loopback:
+    if peer.is_loopback or peer.is_unspecified:
         return True
     own = _ip(server_host)
-    return own is not None and own == peer
+    if own is not None and own == peer:
+        return True
+    # C8-C5: wildcard listeners (0.0.0.0 / ::) and multi-homed hosts (e.g.
+    # Wi-Fi -> Tailscale NIC) must still recognize every local NIC IP on this PC.
+    return peer in _local_ips()
 
 
 def is_fenced_caller(peer_host: Any, peer_port: Any, server_host: Any, server_port: Any) -> bool:
@@ -178,7 +296,7 @@ def is_fenced_caller(peer_host: Any, peer_port: Any, server_host: Any, server_po
     fenced = procs.fenced_pids()
     this_pc = _this_pc(peer, server_host)
     try:
-        pid = holder_of(peer_host, pport, sport)
+        pid = holder_of(peer_host, pport, sport, server_host)
     except Exception:  # noqa: BLE001 — cannot tell who: closed for this PC
         log.warning("who holds a connection could not be read", exc_info=True)
         return this_pc

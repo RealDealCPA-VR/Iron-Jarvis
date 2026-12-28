@@ -28,7 +28,7 @@ def test_secrets_rotation_preserves_values(tmp_path):
 
     assert p.secrets.rotate_key() == 1
     assert key_path.read_bytes() != old_key  # key changed
-    assert (p.config.home / "secrets" / ".secrets.key.bak").exists()
+    assert not (p.config.home / "secrets" / ".secrets.key.bak").exists()  # C8-C7: superseded key removed
     assert p.secrets.get("anthropic") == "sk-secret-123"  # still decrypts
 
 

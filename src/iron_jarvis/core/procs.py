@@ -1286,20 +1286,44 @@ def _plain_tree_kill(proc: Any) -> None:
                 creationflags=CREATE_NO_WINDOW,
             )
         else:
-            pgid = getattr(proc, "_ij_pgid", None)
-            if isinstance(pgid, bool) or not isinstance(pgid, int):
-                pgid = None
+            raw_pgid = getattr(proc, "_ij_pgid", None)
+            stamped = isinstance(raw_pgid, int) and not isinstance(raw_pgid, bool)
+            pgid: int | None = raw_pgid if stamped else None
             if pgid == 0:
                 pass  # C7-C1: process group already confirmed empty (ESRCH)
             else:
                 if pgid is None:
                     pgid = os.getpgid(proc.pid)
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    if isinstance(getattr(proc, "_ij_pgid", None), int):
-                        with contextlib.suppress(AttributeError, TypeError):
-                            proc._ij_pgid = 0  # type: ignore[attr-defined]
+                    own_pgid = (
+                        os.getpgid(0)
+                        if hasattr(os, "getpgid")
+                        else (os.getpgrp() if hasattr(os, "getpgrp") else None)
+                    )
+                    # C8-C8: never SIGKILL our own process group or a group the
+                    # child does not lead when `_ij_pgid` was not stamped by spawn().
+                    proc_pid = getattr(proc, "pid", None)
+                    safe_to_killpg = (
+                        isinstance(pgid, int)
+                        and not isinstance(pgid, bool)
+                        and pgid > 0
+                        and pgid == proc_pid
+                        and own_pgid is not None
+                        and pgid != own_pgid
+                    )
+                else:
+                    own_pgid = os.getpgrp() if hasattr(os, "getpgrp") else None
+                    safe_to_killpg = (
+                        pgid > 0
+                        and pgid != os.getpid()
+                        and (own_pgid is None or pgid != own_pgid)
+                    )
+                if safe_to_killpg:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        if stamped:
+                            with contextlib.suppress(AttributeError, TypeError):
+                                proc._ij_pgid = 0  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — fall through to the plain kill
         pass
     try:

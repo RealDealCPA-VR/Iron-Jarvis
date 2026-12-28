@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -63,9 +64,14 @@ from ...iron_proxy.service import JARVIS_TO_PROXY
 #: Which Iron Jarvis provider runs as each Iron-Proxy provider's accounts.
 PROVIDERS_USED_BY_JARVIS = {proxy: ij for ij, proxy in JARVIS_TO_PROXY.items()}
 
-#: cmd.exe metacharacters: an argument carrying any of them (or a space) is
-#: quoted, or the shell would act on it.
-_CMD_META = set(' \t&|<>^%()"')
+#: cmd.exe metacharacters: an argument carrying any of them (or a space/separator)
+#: is quoted, or the shell would act on it.
+_CMD_META = set(' \t&|<>^%()",;')
+#: Plain unquoted argument safe across every shell (shared with routes/terminals).
+_PLAIN_ARG = re.compile(r"^[A-Za-z0-9_./:=@+-]+$")
+#: PowerShell single-quote delimiters (ASCII apostrophe plus Unicode smart quotes
+#: that PowerShell's parser also treats as single-quote terminators).
+_PWSH_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
 
 #: Host variables Iron-Proxy copies from ITS OWN process into a login command's
 #: env (``adapters/cli/runner.ts`` ``baseEnv``), plus the three it forces for
@@ -550,22 +556,91 @@ def _command_line(shell: str, binary: str, args: list[str], env: dict[str, str])
     return shell_line(shell, [exe, *[str(a) for a in args]])
 
 
-def shell_line(shell: str, argv: list[str]) -> str:
-    """``argv`` as ONE line typed into a pane running ``shell``, every token
-    quoted for that shell: PowerShell (``& 'a' 'b'``, ``'`` doubled), cmd
-    (``"…"`` around a token with a space or a metacharacter, ``"`` doubled) and
-    POSIX (``shlex``). The sign-in pane's quoting, shared (v1.303.2: the
-    Build pane's "start fresh with a handoff" types its ``claude`` line with it)."""
-    argv = [str(a) for a in argv]
+def _validate_pty_token(value: str) -> str:
+    """Reject control characters (CR, LF, NUL, C0/C1 controls, Unicode line
+    separators) before formatting a token typed into a live interactive PTY (C8-C4)."""
+    for ch in value:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F or ch in ("\u2028", "\u2029"):
+            raise ValueError(
+                f"PTY command argument contains unsafe control character U+{code:04X}."
+            )
+    return value
+
+
+def _quote_pwsh_arg(a: str) -> str:
+    q = a
+    for ch in _PWSH_SINGLE_QUOTES:
+        if ch in q:
+            q = q.replace(ch, ch + ch)
+    return "'" + q + "'"
+
+
+def _quote_cmd_segment(seg: str) -> str:
+    s = re.sub(r'(\\*)"', r'\1\1""', seg)
+    s = re.sub(r'(\\+)$', r'\1\1', s)
+    return '"' + s + '"'
+
+
+def _quote_cmd_arg(a: str, *, force_quote: bool = False, escape_percent: bool = True) -> str:
+    """Quote one argument for interactive ``cmd.exe`` stdin/PTY (C8-C4).
+
+    Wrapping ``%VAR%`` inside ``"..."`` does NOT prevent environment expansion
+    in ``cmd.exe``; whenever ``escape_percent`` is true (any command line with
+    two or more ``%`` characters, or trailing args via ``_shell_args``), emit
+    each ``%`` outside quotes as ``^%`` to prevent Phase-1 variable expansion
+    while preserving exact ``CommandLineToArgvW`` argument boundaries and
+    literal ``echo`` output."""
+    if not a:
+        return '""'
+    if not escape_percent or "%" not in a:
+        if force_quote or (_CMD_META & set(a)):
+            return _quote_cmd_segment(a)
+        return a
+    parts = a.split("%")
+    out: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx > 0:
+            out.append("^%")
+        if part:
+            if _CMD_META & set(part):
+                out.append(_quote_cmd_segment(part))
+            else:
+                out.append(part)
+    return "".join(out)
+
+
+def quote_shell_arg(shell: str, arg: Any, *, plain_unquoted: bool = False) -> str:
+    """Shared single-token PTY quoter for ``shell_line`` and ``_shell_args`` (C8-C4).
+
+    Always rejects CR/LF/NUL/control characters first so embedded newlines can
+    never terminate the PTY input line and inject a second shell command."""
+    a = _validate_pty_token(str(arg))
+    if plain_unquoted and a and _PLAIN_ARG.match(a):
+        return a
     name = (shell or "").lower()
     if name in ("pwsh", "powershell") or name.endswith(("pwsh.exe", "powershell.exe")):
-        return "& " + " ".join("'" + a.replace("'", "''") + "'" for a in argv)
+        return _quote_pwsh_arg(a)
     if name == "cmd" or name.endswith("cmd.exe"):
-        return " ".join(
-            '"' + a.replace('"', '""') + '"' if (not a or _CMD_META & set(a)) else a
-            for a in argv
-        )
-    return shlex.join(argv)
+        return _quote_cmd_arg(a, force_quote=plain_unquoted)
+    return shlex.quote(a)
+
+
+def shell_line(shell: str, argv: list[str]) -> str:
+    """``argv`` as ONE line typed into a pane running ``shell``, every token
+    validated against PTY control-character injection and quoted for that shell:
+    PowerShell (``& 'a' 'b'``, quotes doubled), cmd (``"…"`` around metachars
+    with ``%`` broken outside quotes as ``^%`` so ``%VAR%`` never expands), and
+    POSIX (``shlex``). The sign-in pane's quoting, shared (v1.303.2: the Build
+    pane's "start fresh with a handoff" types its ``claude`` line with it)."""
+    clean = [_validate_pty_token(str(a)) for a in argv]
+    name = (shell or "").lower()
+    if name in ("pwsh", "powershell") or name.endswith(("pwsh.exe", "powershell.exe")):
+        return "& " + " ".join(_quote_pwsh_arg(a) for a in clean)
+    if name == "cmd" or name.endswith("cmd.exe"):
+        escape_percent = sum(a.count("%") for a in clean) >= 2
+        return " ".join(_quote_cmd_arg(a, escape_percent=escape_percent) for a in clean)
+    return shlex.join(clean)
 
 
 # --------------------------------------------------------------------------- #

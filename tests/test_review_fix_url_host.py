@@ -180,7 +180,6 @@ ORDINARY = [
     "https://xn--exmple-4nf.com/",
     "https://sub.example.co.uk/a/b/c.html",
     "file:///C:/Users/someone/page.html",
-    "data:text/html,hello",
 ]
 
 
