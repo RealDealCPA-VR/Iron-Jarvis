@@ -386,8 +386,6 @@ def _default_open(url: str, timeout: float) -> _HttpxStreamReader:
     with validated HTTPS-only redirects (C8-B10)."""
     from urllib.parse import urljoin
 
-    import httpx  # noqa: PLC0415
-
     from ..core import http as _http  # noqa: PLC0415
     from ..webhooks.validate import assert_safe_webhook_url  # noqa: PLC0415
 
@@ -403,11 +401,13 @@ def _default_open(url: str, timeout: float) -> _HttpxStreamReader:
             _check_https(current)
             resp_cm = client.stream("GET", current)
             resp = resp_cm.__enter__()
+            resp_exited = False
             try:
                 status = int(resp.status_code)
                 if status in _REDIRECT_STATUSES:
                     loc = str(resp.headers.get("location") or "").strip()
                     resp_cm.__exit__(None, None, None)
+                    resp_exited = True
                     if not loc:
                         raise ValueError(f"download redirect ({status}) had no location")
                     if hop >= _MAX_DOWNLOAD_REDIRECTS:
@@ -418,7 +418,8 @@ def _default_open(url: str, timeout: float) -> _HttpxStreamReader:
                     resp.raise_for_status()
                 return _HttpxStreamReader(client, resp_cm, resp)
             except BaseException:
-                resp_cm.__exit__(None, None, None)
+                if not resp_exited:
+                    resp_cm.__exit__(None, None, None)
                 raise
         raise ValueError("too many redirects while downloading model")
     except BaseException:

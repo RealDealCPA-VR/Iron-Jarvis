@@ -432,6 +432,47 @@ async def test_c8_b2_reference_paths_enforce_policy_media_kind_size_and_card(
     assert sc_no_refs is not None and sc_no_refs.ask is False
 
 
+def test_c8_b2_local_upload_problem_blocks_unc_non_media_and_symlink_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # (1a) UNC / network paths must NEVER bypass media_kind, is_file, or size cap
+    # even when fs_read_ok returns (True, "") (default single-user PC).
+    monkeypatch.setattr(fs_policy, "fs_read_ok", lambda p: (True, ""))
+    for unc in (
+        r"\\fileserver\share\vault.key",
+        r"\\fileserver\share\tax_return.pdf",
+        "//fileserver/share/.env",
+    ):
+        for st in (True, False):
+            err = pixio_http.local_upload_problem(unc, state=st)
+            assert err and "not a media file" in err, (unc, st, err)
+
+    # An allowed UNC .png still enforces is_file() and max_bytes (never returns "" early).
+    monkeypatch.setattr(Path, "is_file", lambda self: False)
+    err_missing = pixio_http.local_upload_problem(r"\\fileserver\share\pic.png", state=True)
+    assert err_missing and "no such file" in err_missing
+    monkeypatch.undo()
+
+    # (1b) Symlink innocent.png -> tax_return.pdf must be rejected via resolved target name.
+    monkeypatch.setattr(fs_policy, "fs_read_ok", lambda p: (True, ""))
+    target_pdf = tmp_path / "tax_return.pdf"
+    target_pdf.write_bytes(b"%PDF-1.4 confidential")
+    link_png = tmp_path / "innocent.png"
+    try:
+        link_png.symlink_to(target_pdf)
+    except OSError:
+        # Fallback if runner lacks symlink privilege: verify resolve() gate directly.
+        link_png.write_bytes(b"%PDF-1.4 confidential")
+        orig_resolve = Path.resolve
+        monkeypatch.setattr(
+            Path,
+            "resolve",
+            lambda self, strict=False: target_pdf if self == link_png else orig_resolve(self, strict=strict),
+        )
+    err_sym = pixio_http.local_upload_problem(link_png, state=True)
+    assert err_sym and "not a media file" in err_sym, err_sym
+
+
 # =========================================================================== #
 # C8-B3 (P0): scan_document() surfaces non-body PII in .docx, .xlsx, .pptx
 # =========================================================================== #
@@ -885,6 +926,68 @@ def test_c8_b8_media_http_and_fetch_public_ssrf_and_cap(monkeypatch: pytest.Monk
         )
 
 
+async def test_c8_b8_production_pixio_fetch_public_uses_streaming_and_dns_ssrf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from iron_jarvis.tools.pixio import PixioStatusTool
+
+    # Production PixioProvider._public_http() must be None so fetch_public() runs
+    # its streaming + fail-closed DNS path.
+    prod_provider = media_pixio.PixioProvider(key_resolver=lambda: _KEY_PIXIO)
+    assert prod_provider._public_http() is None
+
+    # Production PixioStatusTool._deliver() must pass http=None to fetch_public.
+    seen_deliver_http: list[Any] = []
+    from iron_jarvis.tools import pixio as tools_pixio
+
+    def _spy_fetch_public(url: str, http: Any = None, **kw: Any) -> bytes:
+        seen_deliver_http.append(http)
+        return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr(tools_pixio, "fetch_public", _spy_fetch_public)
+    status_tool = PixioStatusTool(key_resolver=lambda: _KEY_PIXIO)
+    assert status_tool._http is pixio_http.default_http
+    res = await status_tool._deliver("gen_1", {"outputUrl": "https://cdn.example.com/a.png"}, _ctx(tmp_path))
+    assert res.ok is True
+    assert seen_deliver_http == [None]
+
+    # Defensively, even passing pixio_http.default_http or media_base.default_http
+    # directly into fetch_public MUST enforce DNS SSRF and stream with early abort.
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_dns("127.0.0.1"))
+    for prod_fn in (None, media_base.default_http, pixio_http.default_http):
+        with pytest.raises(media_base.MediaError, match="non-public"):
+            media_base.fetch_public("https://localtest.me:8787/health", http=prod_fn, max_bytes=100)
+
+    # With public DNS, passing pixio_http.default_http streams via client.stream()
+    # and aborts early once max_bytes is exceeded (never buffering the full body).
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_dns("93.184.216.34"))
+    chunks_pulled = 0
+
+    class _StreamingClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a: Any):
+            return False
+
+        @contextmanager
+        def stream(self, method: str, url: str, headers: Any = None):
+            assert method == "GET" and headers == {}
+
+            def _gen():
+                nonlocal chunks_pulled
+                for _ in range(50):
+                    chunks_pulled += 1
+                    yield b"Z" * 64
+
+            yield SimpleNamespace(status_code=200, headers={}, iter_bytes=_gen)
+
+    monkeypatch.setattr(core_http, "client", lambda **kw: _StreamingClient())
+    with pytest.raises(media_base.MediaError, match="limit"):
+        media_base.fetch_public("https://cdn.example.com/huge.png", http=pixio_http.default_http, max_bytes=150)
+    assert 1 <= chunks_pulled <= 4, f"expected early streaming abort, got {chunks_pulled} chunks"
+
+
 # =========================================================================== #
 # C8-B9 (P1): comm/, slack_socket, calendar, /triggers/calendar, webhook http
 # =========================================================================== #
@@ -981,9 +1084,17 @@ def test_c8_b9_comm_calendar_and_webhook_clients_and_redirect_ssrf(
     assert seen_cross[1][0] == "https://cdn.example.com/file.bin"
     assert not seen_cross[1][1] or "Authorization" not in seen_cross[1][1]
 
-    # 4. POST /triggers/calendar refuses loopback/metadata URLs; CalendarPoller refuses 302 -> loopback.
+    # 4. POST /triggers/calendar refuses loopback/metadata & legacy inet_aton IPv4 forms;
+    #    CalendarPoller refuses 302 -> loopback.
     with TestClient(app) as client:
-        for bad in ("http://127.0.0.1:8787/cal.ics", "http://169.254.169.254/cal.ics", "file:///etc/passwd"):
+        for bad in (
+            "http://127.0.0.1:8787/cal.ics",
+            "http://127.1/cal.ics",
+            "http://0177.0.0.1/cal.ics",
+            "http://0x7f.0.0.1/cal.ics",
+            "http://169.254.169.254/cal.ics",
+            "file:///etc/passwd",
+        ):
             r = client.post("/triggers/calendar", json={"enabled": True, "ics_url": bad})
             assert r.status_code == 400, (bad, r.text)
 
@@ -1114,6 +1225,31 @@ async def test_c8_b10_anthropic_ollama_google_voice_and_model_downloads(monkeypa
             with mod._default_open("https://example.com/model.bin", timeout=5.0):
                 pass
         assert seen_dl == ["https://example.com/model.bin"]
+
+        # 302 redirect with empty Location exits the response context manager exactly ONCE.
+        exits = 0
+
+        class _CountExitCM:
+            def __enter__(self):
+                return SimpleNamespace(status_code=302, headers={})
+
+            def __exit__(self, *a: Any):
+                nonlocal exits
+                exits += 1
+                return False
+
+        class _SingleExitClient:
+            def stream(self, method: str, url: str):
+                return _CountExitCM()
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(core_http, "client", lambda **kw: _SingleExitClient())
+        with pytest.raises(ValueError, match="no location"):
+            with mod._default_open("https://example.com/model.bin", timeout=5.0):
+                pass
+        assert exits == 1, f"expected single __exit__ on empty-location redirect, got {exits}"
 
 
 # =========================================================================== #

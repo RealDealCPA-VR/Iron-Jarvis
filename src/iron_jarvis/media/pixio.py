@@ -295,7 +295,9 @@ class PixioProvider(MediaProvider):
         return key
 
     def _public_http(self) -> HttpRequest | None:
-        return self._http
+        # C8-B8: pass None in production so fetch_public() takes the streaming
+        # client + full fail-closed DNS SSRF path; preserve injected test doubles.
+        return None if self._http is default_http else self._http
 
     # -- contract --------------------------------------------------------------
     def kinds(self) -> set[str]:

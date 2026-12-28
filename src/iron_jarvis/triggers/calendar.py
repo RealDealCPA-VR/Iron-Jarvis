@@ -100,14 +100,14 @@ def validate_calendar_url(url: str, *, resolve_dns: bool = True) -> None:
         raise ValueError("calendar feed URL has no host")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise ValueError("calendar feed URL must not target a local/private host")
-    # Numeric integer/hex/octal IPv4 spellings (e.g. 0x7f000001, 2130706433).
-    if re.fullmatch(r"0x[0-9a-f]+|[0-9]+", host):
+    # Legacy inet_aton IPv4 forms (e.g. 127.1, 0177.0.0.1, 0x7f000001, 2130706433).
+    labels = host.split(".")
+    if labels and all(re.fullmatch(r"0x[0-9a-f]+|[0-9]+", lbl) for lbl in labels):
+        import socket as _socket
+
         try:
-            num = int(host, 16) if host.startswith("0x") else (
-                int(host, 8) if len(host) > 1 and host.startswith("0") else int(host)
-            )
-            v4 = ipaddress.IPv4Address(num)
-        except (ValueError, ipaddress.AddressValueError) as exc:
+            v4 = ipaddress.IPv4Address(_socket.inet_aton(host))
+        except (OSError, ValueError, ipaddress.AddressValueError) as exc:
             raise ValueError("calendar feed URL has an invalid IP host") from exc
         if _is_blocked_ip(v4):
             raise ValueError("calendar feed URL must not target a private or loopback address")

@@ -146,9 +146,13 @@ class _PixioTool(Tool):
                 data={"generation_id": generation_id, "status": "succeeded"},
             )
         # Output URLs are public CDN links — never send the bearer key to a
-        # third-party host (fetch_public sends NO headers).
+        # third-party host (fetch_public sends NO headers). Pass None for the
+        # default production transport so fetch_public uses its streaming +
+        # fail-closed DNS SSRF path (C8-B8).
         try:
-            blob = await asyncio.to_thread(fetch_public, url, self._http)
+            blob = await asyncio.to_thread(
+                fetch_public, url, self._http if self._http is not _default_http else None
+            )
         except Exception as exc:  # noqa: BLE001 — a failed download is a plain error
             return ToolResult(
                 ok=False,

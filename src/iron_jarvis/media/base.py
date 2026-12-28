@@ -138,8 +138,15 @@ def fetch_public(
     import socket
     from urllib.parse import urljoin
 
+    from . import pixio_http as _pixio_http
+
     if not url:
         raise MediaError("provider_error", "the finished generation has no output url")
+
+    # C8-B8: defensively treat default production transports as None so
+    # production downloads ALWAYS take the streaming + fail-closed DNS path.
+    if http in (None, default_http, _pixio_http.default_http):
+        http = None
 
     dns_patched = getattr(socket.getaddrinfo, "__module__", "") != "socket"
     current = str(url).strip()

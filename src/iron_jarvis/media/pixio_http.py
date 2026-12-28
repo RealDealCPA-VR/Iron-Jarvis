@@ -64,8 +64,8 @@ def local_upload_problem(
     """Return why local file ``path`` cannot be uploaded to Pixio's public CDN,
     or ``""`` when permitted (C8-B2). Shared across ``PixioUploadTool``,
     ``GenerateMediaTool``, and ``PixioProvider.upload`` so Client Wall,
-    protected roots, media-type restriction, and size limits cannot drift.
-    BLOCKING when ``state=True``."""
+    protected roots, media-type restriction (including symlink targets and UNC
+    paths), and size limits cannot drift. BLOCKING when ``state=True``."""
     from pathlib import Path
 
     from ..core.fs_policy import fs_read_ok
@@ -73,10 +73,36 @@ def local_upload_problem(
     from ..tools.base import _network_spelling
 
     p = Path(path)
-    # Refuse UNC/device spellings purely by text before ever stat'ing them.
-    if _network_spelling(str(p)):
+    is_net = _network_spelling(str(p))
+
+    if is_net:
+        # Check media_kind and fs_read_ok purely by text BEFORE ever stat'ing
+        # a UNC/device path, and NEVER return "" early to bypass is_file / size.
+        if media_kind(p.name) is None:
+            return (
+                f"'{p.suffix}' is not a media file — only image/video/audio "
+                "may be published to the public CDN"
+            )
         ok, reason = fs_read_ok(str(p))
-        return "" if ok else f"blocked: {reason}"
+        if not ok:
+            return f"blocked: {reason}"
+        if not state:
+            return ""
+        if not p.is_file():
+            return f"no such file: {p}"
+        try:
+            resolved_net = p.resolve(strict=True)
+        except OSError:
+            return f"no such file: {p}"
+        if media_kind(resolved_net.name) is None:
+            return (
+                f"'{resolved_net.suffix}' is not a media file — only image/video/audio "
+                "may be published to the public CDN"
+            )
+        if resolved_net.stat().st_size > max_bytes:
+            return "file too large to publish (200MB max)"
+        return ""
+
     if not state:
         if media_kind(p.name) is None:
             return (
@@ -85,6 +111,7 @@ def local_upload_problem(
             )
         ok, reason = fs_read_ok(str(p))
         return "" if ok else f"blocked: {reason}"
+
     if not p.is_file():
         return f"no such file: {p}"
     if media_kind(p.name) is None:
@@ -95,7 +122,17 @@ def local_upload_problem(
     ok, reason = fs_read_ok(str(p))
     if not ok:
         return f"blocked: {reason}"
-    if p.stat().st_size > max_bytes:
+    # Resolve symlinks so `innocent.png -> tax_return.pdf` cannot bypass media_kind.
+    try:
+        resolved = p.resolve(strict=True)
+    except OSError:
+        return f"no such file: {p}"
+    if media_kind(resolved.name) is None:
+        return (
+            f"'{resolved.suffix}' is not a media file — only image/video/audio "
+            "may be published to the public CDN"
+        )
+    if resolved.stat().st_size > max_bytes:
         return "file too large to publish (200MB max)"
     return ""
 
