@@ -897,12 +897,9 @@ def _criterion(crit: Any) -> Callable[[Any], bool]:
 
         return num_test
     text = str(want if want is not None else "").lower()
-    if op in ("=", "<>") and ("*" in text or "?" in text):
-        pattern = re.compile(
-            "^" + "".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch) for ch in text) + "$",
-            re.S,
-        )
-        return lambda v: bool(pattern.match(_as_text(v).lower())) is (op == "=")
+    if op in ("=", "<>") and ("*" in text or "?" in text or "~*" in text or "~?" in text or "~~" in text):
+        tokens = _compile_excel_wildcard(text)
+        return lambda v: _match_excel_wildcard(tokens, _as_text(v).lower()) is (op == "=")
 
     def text_test(v: Any) -> bool:
         s = "" if v is None else _as_text(v).lower()
@@ -910,6 +907,63 @@ def _criterion(crit: Any) -> Callable[[Any], bool]:
                 ">": s > text, "<=": s <= text, ">=": s >= text}[op]
 
     return text_test
+
+
+def _compile_excel_wildcard(pattern: str) -> list[tuple[str, str]]:
+    """Compile an Excel wildcard criterion (``*``, ``?``, and ``~`` escapes)
+    into a collapsed token stream for linear/quadratic matching without regex
+    backtracking (C13-B11)."""
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "~" and i + 1 < n and pattern[i + 1] in ("*", "?", "~"):
+            tokens.append(("lit", pattern[i + 1]))
+            i += 2
+        elif ch == "*":
+            if not tokens or tokens[-1][0] != "star":
+                tokens.append(("star", ""))
+            i += 1
+        elif ch == "?":
+            tokens.append(("qmark", ""))
+            i += 1
+        else:
+            tokens.append(("lit", ch))
+            i += 1
+    return tokens
+
+
+def _match_excel_wildcard(tokens: list[tuple[str, str]], s: str) -> bool:
+    """Two-pointer O(len(s) * len(tokens)) worst-case Excel wildcard matcher
+    (zero exponential backtracking, C13-B11)."""
+    ti = 0
+    si = 0
+    tn = len(tokens)
+    sn = len(s)
+    star_ti = -1
+    star_si = -1
+    while si < sn:
+        if ti < tn:
+            kind, lit = tokens[ti]
+            if kind == "star":
+                star_ti = ti
+                star_si = si
+                ti += 1
+                continue
+            if kind == "qmark" or (kind == "lit" and s[si] == lit):
+                ti += 1
+                si += 1
+                continue
+        if star_ti != -1:
+            ti = star_ti + 1
+            star_si += 1
+            si = star_si
+            continue
+        return False
+    while ti < tn and tokens[ti][0] == "star":
+        ti += 1
+    return ti == tn
 
 
 def _need_range(v: Any, what: str) -> _Range:
@@ -1539,6 +1593,10 @@ def outside_reason(formula: Any) -> str:
 LINK_NETWORK = "it links to a workbook on a network share"
 LINK_UNCHECKED = "it links to another workbook whose folder Jarvis cannot check against the folders it may read"
 _ABSOLUTE_DIR = re.compile(r"[A-Za-z]:[\\/]")
+#: Protected Iron Jarvis state folder names that a relative or cross-OS link
+#: must never reach even when ``read_limits_set()`` is False (C13-B5).
+_PROTECTED_LINK_SEGMENTS = frozenset({".ironjarvis", ".iron-proxy"})
+_PROTECTED_LINK_FILES = (".secrets.key", ".vault.key")
 
 
 def _link_unreadable(name: Any) -> str:
@@ -1546,10 +1604,42 @@ def _link_unreadable(name: Any) -> str:
     return f"it links to {shown}, a workbook in a folder Jarvis may not read"
 
 
-def link_reason(formula: Any, *, open_books: "dict[str, str] | None" = None) -> str:
+def _link_hits_protected_text(folder: str, name: str, fs_policy: Any) -> bool:
+    """Cross-platform textual check for links pointing into Iron Jarvis's own
+    protected folders (e.g. ``/home/alice/.ironjarvis/`` or ``..\\..\\.ironjarvis\\``)
+    or matching a registered protected root tail (C13-B5)."""
+    combined = (folder.replace("\\", "/").rstrip("/") + "/" + name.replace("\\", "/").lstrip("/"))
+    parts = [seg.casefold() for seg in combined.split("/") if seg and seg != "."]
+    if not parts:
+        return False
+    leaf = parts[-1]
+    if any(leaf.startswith(p) for p in _PROTECTED_LINK_FILES):
+        return True
+    if any(seg in _PROTECTED_LINK_SEGMENTS for seg in parts):
+        return True
+    try:
+        roots = fs_policy.protected_roots()
+    except Exception:  # noqa: BLE001
+        roots = []
+    for root in roots:
+        rparts = [p.casefold() for p in root.parts if p and p not in ("/", "\\")]
+        if len(rparts) >= 2:
+            tail = rparts[-2:]
+            if any(parts[i : i + 2] == tail for i in range(len(parts) - 1)):
+                return True
+    return False
+
+
+def link_reason(
+    formula: Any,
+    *,
+    open_books: "dict[str, str] | None" = None,
+    workbook_path: "Path | str | None" = None,
+) -> str:
     """Why a link to another workbook in *formula* may not be written, or "".
 
-    - A link that names its folder in full is judged by that folder
+    - A link that names its folder in full (Windows drive ``C:\\...`` / ``C:/...``
+      or POSIX absolute ``/...``) is judged by that folder
       (``fs_policy.fs_read_ok``: the folder limits and Iron Jarvis's own
       protected folders). A network spelling is refused by its text, before
       anything is looked up.
@@ -1558,8 +1648,9 @@ def link_reason(formula: Any, *, open_books: "dict[str, str] | None" = None) -> 
       ({lower-cased name: full path}, the live tool's) knows it; in a saved
       file it is a workbook beside the file, which is ordinary.
     - A link whose folder cannot be worked out here (a relative folder, or a
-      saved file's own link number, [1]Sheet!A1) is refused only while
-      reading is limited to listed folders.
+      saved file's own link number, [1]Sheet!A1) is checked against protected
+      folders (and against *workbook_path* when supplied), and otherwise
+      refused while reading is limited to listed folders.
 
     With no folder limit set and no protected folder named, every link is
     ordinary, exactly as before. BLOCKING when a link names a folder (the
@@ -1586,10 +1677,28 @@ def link_reason(formula: Any, *, open_books: "dict[str, str] | None" = None) -> 
             return LINK_NETWORK
         if _ABSOLUTE_DIR.match(folder):
             sep = "" if folder.endswith(("\\", "/")) else "\\"
-            if not readable(folder + sep + name):
+            if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
+                return _link_unreadable(name)
+            continue
+        if folder.startswith(("/", "\\")):
+            # C13-B5: POSIX absolute (/home/alice/.ironjarvis/[secret.xlsx]S!A1)
+            # or drive-rooted Windows (\secret\[taxes.xlsx]S!A1) path.
+            sep = "" if folder.endswith(("/", "\\")) else ("\\" if folder.startswith("\\") else "/")
+            if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
                 return _link_unreadable(name)
             continue
         if folder or link.get("index"):
+            if folder:
+                if _link_hits_protected_text(folder, name, fs_policy):
+                    return _link_unreadable(name)
+                if workbook_path is not None:
+                    try:
+                        base_dir = Path(workbook_path).parent
+                        rel_target = str((base_dir / folder.replace("\\", "/") / name).resolve())
+                    except Exception:  # noqa: BLE001
+                        return _link_unreadable(name)
+                    if not readable(rel_target):
+                        return _link_unreadable(name)
             if limited is None:
                 try:
                     limited = fs_policy.read_limits_set()
@@ -1602,7 +1711,7 @@ def link_reason(formula: Any, *, open_books: "dict[str, str] | None" = None) -> 
         # file on this PC or a share Excel already has open; an unsaved Book1
         # or a OneDrive address has no folder to judge.
         where = str((open_books or {}).get(name.lower()) or "")
-        if where and "://" not in where and (_ABSOLUTE_DIR.match(where) or where.startswith("\\\\")) and not readable(where):
+        if where and "://" not in where and (_ABSOLUTE_DIR.match(where) or where.startswith(("\\\\", "/"))) and not readable(where):
             return _link_unreadable(name)
     return ""
 
@@ -1616,11 +1725,16 @@ def for_file(formula: Any) -> Any:
     is also where a formula that would reach outside the workbook is refused
     (:class:`OutsideFormula`), and a link to a workbook in a folder Jarvis may
     not read (:func:`link_reason`)."""
-    if not isinstance(formula, str) or not formula.startswith("="):
+    if not isinstance(formula, str):
+        return formula
+    stripped = formula.lstrip()
+    if stripped[:1] not in ("=", "+", "-", "@"):
         return formula
     why = outside_reason(formula) or link_reason(formula)
     if why:
         raise OutsideFormula(f"that formula is not written from chat: {why}. The user can type it in Excel themselves.")
+    if not formula.startswith("="):
+        return formula
 
     def put(m: "re.Match[str]") -> str:
         name = m.group(1)

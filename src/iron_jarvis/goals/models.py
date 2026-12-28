@@ -398,10 +398,12 @@ def grants_violation(grants: Any) -> str:
 def budget_violation(budget: Any) -> str:
     """Why this budget may never be stored on a FRESH record, or ``""``.
 
-    The rule: at least one positive bound, OR ``unlimited: true`` set
+    The rule: at least one positive finite bound, OR ``unlimited: true`` set
     deliberately — and never both, because "unlimited but capped" is a
     contradiction someone will read the convenient half of.
     """
+    import math
+
     if budget is None or not isinstance(budget, dict):
         return (
             "a goal needs a budget: set at least one of max_tokens / "
@@ -413,11 +415,13 @@ def budget_violation(budget: Any) -> str:
         val = budget.get(bound_key)
         if val is None:
             continue
+        if isinstance(val, bool):
+            return f"budget {bound_key} must be a positive number, got {val!r}"
         try:
             num = float(val)
         except (TypeError, ValueError):
             return f"budget {bound_key} must be a positive number, got {val!r}"
-        if num <= 0:
+        if not math.isfinite(num) or num <= 0:
             return f"budget {bound_key} must be a positive number, got {val!r}"
         bounds.append(bound_key)
     unlimited = bool(budget.get("unlimited"))
@@ -436,7 +440,15 @@ def budget_violation(budget: Any) -> str:
 
 
 def _hours(seconds: float) -> str:
-    h = max(0.0, float(seconds or 0)) / 3600
+    import math
+
+    try:
+        raw = float(seconds or 0)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if not math.isfinite(raw):
+        return "0h"
+    h = max(0.0, raw) / 3600
     return f"{round(h) if h >= 10 else round(h, 1):g}h"
 
 
@@ -445,17 +457,40 @@ def used_words(budget: Any, spent: dict[str, Any]) -> str:
     goal card's own words ("$5.00 of $5.00", "120,000 of 100,000 tokens",
     "2.1h of 2h"), joined with " and ". "" for an unlimited or unbounded
     budget. Pure; never raises."""
+    import math
+
     if not isinstance(budget, dict) or budget.get("unlimited"):
         return ""
     parts: list[str] = []
     try:
         if budget.get("max_dollars") is not None:
-            parts.append(f"${float(spent.get('dollars') or 0):.2f} of ${float(budget['max_dollars']):.2f}")
+            raw_d = budget["max_dollars"]
+            if isinstance(raw_d, bool):
+                return ""
+            lim_d = float(raw_d)
+            used_d = float(spent.get("dollars") or 0)
+            if not (math.isfinite(lim_d) and math.isfinite(used_d)):
+                return ""
+            parts.append(f"${used_d:.2f} of ${lim_d:.2f}")
         if budget.get("max_tokens") is not None:
-            parts.append(f"{int(spent.get('tokens') or 0):,} of {int(float(budget['max_tokens'])):,} tokens")
+            raw_t = budget["max_tokens"]
+            if isinstance(raw_t, bool):
+                return ""
+            lim_t = float(raw_t)
+            used_t = float(spent.get("tokens") or 0)
+            if not (math.isfinite(lim_t) and math.isfinite(used_t)):
+                return ""
+            parts.append(f"{int(used_t):,} of {int(lim_t):,} tokens")
         if budget.get("max_wallclock_s") is not None:
-            parts.append(f"{_hours(spent.get('wallclock_s') or 0)} of {_hours(float(budget['max_wallclock_s']))}")
-    except (TypeError, ValueError):
+            raw_w = budget["max_wallclock_s"]
+            if isinstance(raw_w, bool):
+                return ""
+            lim_w = float(raw_w)
+            used_w = float(spent.get("wallclock_s") or 0)
+            if not (math.isfinite(lim_w) and math.isfinite(used_w)):
+                return ""
+            parts.append(f"{_hours(used_w)} of {_hours(lim_w)}")
+    except (TypeError, ValueError, OverflowError):
         return ""
     return " and ".join(parts)
 
@@ -474,22 +509,32 @@ def budget_exceeded(budget: dict[str, Any], spent: dict[str, Any]) -> str:
     An ABSENT bound gates nothing (unlimited by explicit absence — write-time
     validation guaranteed the absence was chosen). ``>=`` on purpose: a bound
     is a ceiling, and spend AT the ceiling means the next iteration would
-    exceed it. Wallclock is the ACCUMULATED across-iterations figure — the
-    gate runs before spawn, so an iteration that starts under budget runs to
-    completion even if it crosses mid-flight (stated, not hidden).
+    exceed it. Non-finite/invalid persisted bounds fail closed (C13-B9).
+    Wallclock is the ACCUMULATED across-iterations figure — the gate runs
+    before spawn, so an iteration that starts under budget runs to completion
+    even if it crosses mid-flight (stated, not hidden).
     """
+    import math
+
     if not isinstance(budget, dict) or budget.get("unlimited"):
         return ""
     for bound_key, spent_key in BUDGET_BOUNDS:
         raw = budget.get(bound_key)
         if raw is None:
             continue
+        if isinstance(raw, bool):
+            return f"budget invalid: {bound_key} must be a finite positive number, got {raw!r}"
         try:
             bound = float(raw)
         except (TypeError, ValueError):
-            continue  # write-time validation refuses these; a hand-edit gates nothing
-        used = float(spent.get(spent_key) or 0)
-        if used >= bound:
+            return f"budget invalid: {bound_key} must be a finite positive number, got {raw!r}"
+        if not math.isfinite(bound) or bound <= 0:
+            return f"budget invalid: {bound_key} must be a finite positive number, got {raw!r}"
+        try:
+            used = float(spent.get(spent_key) or 0)
+        except (TypeError, ValueError):
+            return f"budget invalid: {spent_key} spent value is unreadable"
+        if not math.isfinite(used) or used >= bound:
             return (
                 f"budget exhausted: {spent_key} spent {used:g} has reached "
                 f"{bound_key} {bound:g}"

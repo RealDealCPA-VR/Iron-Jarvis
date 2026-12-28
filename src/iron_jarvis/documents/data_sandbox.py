@@ -527,13 +527,14 @@ _ALLOW_NATIVE_MODULES = frozenset({
 })
 _STDLIB = frozenset(getattr(sys, "stdlib_module_names", ()) or ())
 _NO_IMPORT_FFI = frozenset({"ctypes", "_ctypes"})
-_NO_IMPORT_SUBPROC = frozenset({"multiprocessing", "_multiprocessing"})
+_NO_IMPORT_SUBPROC = frozenset({"multiprocessing", "_multiprocessing", "_posixsubprocess"})
 _NO_IMPORT_GUI = frozenset({"tkinter", "_tkinter"})
 _NO_IMPORT_OS_LOW = frozenset({
-    "_overlapped", "_winapi", "msvcrt", "_wmi", "winreg", "_msi",
+    "_overlapped", "_winapi", "msvcrt", "_wmi", "winreg", "_msi", "winsound",
     "sqlite3", "_sqlite3", "pwd", "grp", "spwd",
     "fcntl", "termios", "pty", "resource", "syslog", "_socket",
     "ssl", "_ssl", "dbm", "_dbm", "_gdbm", "_ndbm",
+    "_posixshmem", "_scproxy", "ossaudiodev", "nis",
 })
 
 _S_IFDIR = 0o040000
@@ -3073,10 +3074,15 @@ def _scrub_preloaded_modules():
             else:
                 mdict.pop(attr, None)
 
-    # Stub ssl/_ssl to None so neither CPython's import machinery nor stdlib
-    # helpers (http.client, urllib.request, asyncio.sslproto) can load OpenSSL.
+    # Stub ssl/_ssl and _posixsubprocess to None so neither CPython's import
+    # machinery nor stdlib helpers can load OpenSSL or unaudited fork_exec.
     sys.modules["ssl"] = None
     sys.modules["_ssl"] = None
+    sys.modules["_posixsubprocess"] = None
+    _sub_mod = sys.modules.get("subprocess")
+    if _sub_mod is not None and isinstance(getattr(_sub_mod, "__dict__", None), dict):
+        _sub_mod.__dict__.pop("_fork_exec", None)
+        _sub_mod.__dict__.pop("_posixsubprocess", None)
 
     for imp_mod_name in ("_frozen_importlib_external", "importlib._bootstrap_external"):
         imp_mod = sys.modules.get(imp_mod_name)
@@ -3607,7 +3613,6 @@ async def run_data_script(
 
     try:
         safe_subdir = sanitize_output_subdir(output_subdir)
-        output_dir = await asyncio.to_thread(_resolve_output_dir, ws, safe_subdir)
     except (ValueError, PermissionError, OSError) as exc:
         return DataSandboxResult(
             ok=False,
@@ -3619,19 +3624,8 @@ async def run_data_script(
             error=f"invalid output_subdir: {exc}",
         )
 
-    argv = _sandbox_argv()
-    if not argv:
-        return DataSandboxResult(
-            ok=False,
-            stdout="",
-            stderr="",
-            returncode=-1,
-            timed_out=False,
-            output_dir=str(output_dir),
-            error="no Python interpreter was found on this computer to run the data script",
-        )
-
-    timeout = clamp_timeout(timeout_s)
+    # C13-B4: enforce Client Wall preflight BEFORE creating output_subdir on disk
+    # so a refused run never mutates directories inside a walled client folder.
     ws_real = Path(os.path.realpath(os.path.abspath(str(ws))))
     wall_ok, wall_deny_roots, wall_err, wall_turn, wall_cmap = await asyncio.to_thread(
         _sandbox_wall_preflight, ws, ws_real, engine
@@ -3646,6 +3640,33 @@ async def run_data_script(
             output_dir="",
             error=wall_err or "That folder belongs to a client and cannot be accessed here.",
         )
+
+    argv = _sandbox_argv()
+    if not argv:
+        return DataSandboxResult(
+            ok=False,
+            stdout="",
+            stderr="",
+            returncode=-1,
+            timed_out=False,
+            output_dir="",
+            error="no Python interpreter was found on this computer to run the data script",
+        )
+
+    try:
+        output_dir = await asyncio.to_thread(_resolve_output_dir, ws, safe_subdir)
+    except (ValueError, PermissionError, OSError) as exc:
+        return DataSandboxResult(
+            ok=False,
+            stdout="",
+            stderr="",
+            returncode=-1,
+            timed_out=False,
+            output_dir="",
+            error=f"invalid output_subdir: {exc}",
+        )
+
+    timeout = clamp_timeout(timeout_s)
     before_snap = await asyncio.to_thread(_snapshot_dir, output_dir)
     env = await asyncio.to_thread(build_sandbox_env, env_base)
     deny_roots = sorted({*(str(r) for r in _PROTECTED_ROOTS), *wall_deny_roots})

@@ -55,15 +55,20 @@ def _clean(value: Any, cap: int = 4000) -> str:
 
 def _budget_of(raw: Any) -> "float | None":
     """The dollars a call's ``budget`` gives: :data:`DEFAULT_BUDGET_DOLLARS`
-    when it names none, ``None`` when it is not a number above 0 (``execute``
-    refuses it in words). The one reading the card and the tool share."""
+    when it names none, ``None`` when it is not a finite number above 0
+    (``execute`` refuses it in words). The one reading the card and the tool
+    share."""
+    import math
+
     if raw in (None, ""):
         return DEFAULT_BUDGET_DOLLARS
+    if isinstance(raw, bool):
+        return None
     try:
         budget = float(raw)
     except (TypeError, ValueError):
         return None
-    return budget if budget > 0 else None
+    return budget if math.isfinite(budget) and budget > 0 else None
 
 
 def goal_cost_words(budget: float, *, checker: bool, first_try_now: bool = True) -> str:

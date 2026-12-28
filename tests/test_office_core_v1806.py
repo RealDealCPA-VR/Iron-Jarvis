@@ -1014,7 +1014,9 @@ import os
 import sys
 
 ext_suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
-candidates = ("winsound",) if os.name == "nt" else ("mmap", "unicodedata", "cmath", "array")
+# C13-B4 blocks winsound outright; pick an unblocked Windows stdlib .pyd so this
+# test continues exercising the audit-hook native-path hijack guard.
+candidates = ("unicodedata", "_bz2", "_lzma") if os.name == "nt" else ("mmap", "unicodedata", "cmath", "array")
 target_mod = next((m for m in candidates if m in sys.stdlib_module_names and m not in sys.modules), None)
 assert target_mod is not None, f"no unloaded stdlib native module found in {candidates}"
 magic = b"MZ" if os.name == "nt" else b"\\x7fELF"

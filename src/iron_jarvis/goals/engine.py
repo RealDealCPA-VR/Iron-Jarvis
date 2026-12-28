@@ -2409,9 +2409,9 @@ class GoalEngine:
         home = bool(getattr(goal, "local_only", False))
         if not home:
             try:
-                from ..scheduling.knobs import session_options
+                from ..scheduling.knobs import session_is_local_only
 
-                home = session_options(session).get("local_only") is True
+                home = session_is_local_only(session)
             except Exception:  # noqa: BLE001 — unsure: judge Local only
                 home = True
         try:

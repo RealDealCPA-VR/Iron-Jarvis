@@ -1697,11 +1697,29 @@ def register(app: FastAPI, d) -> None:
     @app.post("/documents/write")
     def documents_write(body: DocWriteBody) -> dict[str, Any]:
         from ...documents import write_document
+        from ...tools.base import _network_spelling
 
-        base = (d.platform.config.home / "documents").resolve()
-        target = (base / body.path).resolve()
-        if target != base and not target.is_relative_to(base):
+        raw = (body.path or "").strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="path is required")
+        # C13-B12: reject UNC/device spellings and absolute/drive paths purely
+        # by text BEFORE calling Path.resolve() so no outbound SMB probe fires.
+        if _network_spelling(raw):
+            raise HTTPException(
+                status_code=403,
+                detail="blocked: network or device path is not allowed",
+            )
+        raw_p = Path(raw)
+        if raw_p.is_absolute() or raw.startswith(("/", "\\")) or bool(raw_p.drive):
             raise HTTPException(status_code=400, detail="path escapes documents dir")
+        base_dir = d.platform.config.home / "documents"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        base = base_dir.resolve()
+        target = (base / raw).resolve()
+        if target == base or not target.is_relative_to(base):
+            raise HTTPException(status_code=400, detail="path escapes documents dir")
+        if target.is_dir():
+            raise HTTPException(status_code=400, detail="path refers to a directory")
         out = write_document(target, body.content, kind=body.kind)
         return {
             "path": str(out.relative_to(base)).replace("\\", "/"),

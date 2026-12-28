@@ -723,9 +723,10 @@ def work_is_local_only(engine: Any, thread_id: str, session_id: str = "") -> boo
                 if setup_says_local_only_strict(setup):
                     return True
             if sid:
+                from ..scheduling.knobs import row_is_local_only
+
                 raw = db.exec(select(Session.options_json).where(Session.id == sid)).first()
-                opts = json.loads(raw) if isinstance(raw, str) and raw else {}
-                if isinstance(opts, dict) and opts.get("local_only") is True:
+                if row_is_local_only(raw):
                     return True
         return False
     except Exception:  # noqa: BLE001 — a doubt keeps the files here

@@ -1804,14 +1804,62 @@ def _write_html(p: Path, content: Any) -> None:
     _atomic_text(p, _HTML_HEAD + body + _HTML_FOOT)
 
 
+_SAFE_HTML_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
+_SAFE_HTML_IMAGE_SCHEMES = frozenset({"http", "https"})
+_SAFE_DATA_IMAGE_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+
+
+def _safe_html_url(url: str, *, for_image: bool = False) -> str | None:
+    """Allowlist URLs emitted into standalone HTML ``href``/``src`` attributes
+    (C13-B13). Rejects ``javascript:``, ``vbscript:``, ``data:text/html``,
+    control-character-smuggled schemes, and other executable URIs while keeping
+    ``http(s)``, ``mailto`` (links only), relative/fragment URLs, and raster
+    ``data:image/(png|jpeg|gif|webp);base64,...`` (images only)."""
+    from urllib.parse import urlsplit
+
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return None
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if not scheme:
+        head = re.split(r"[/?#]", cleaned, maxsplit=1)[0]
+        if ":" in head:
+            return None
+        return cleaned
+    if for_image:
+        if scheme in _SAFE_HTML_IMAGE_SCHEMES:
+            return cleaned
+        if scheme == "data" and _SAFE_DATA_IMAGE_RE.match(cleaned):
+            return cleaned
+        return None
+    if scheme in _SAFE_HTML_LINK_SCHEMES:
+        return cleaned
+    return None
+
+
 def _runs_html(runs: list[Run]) -> str:
     parts: list[str] = []
     for r in runs:
         text, bold, italic, code, href, image = _run_parts(r)
         if image and href:
-            src = _html_mod.escape(href, quote=True)
-            alt = _html_mod.escape(text)
-            parts.append(f'<img src="{src}" alt="{alt}">')
+            safe_src = _safe_html_url(href, for_image=True)
+            if safe_src is not None:
+                src = _html_mod.escape(safe_src, quote=True)
+                alt = _html_mod.escape(text)
+                parts.append(f'<img src="{src}" alt="{alt}">')
+            elif text:
+                parts.append(_html_mod.escape(text))
             continue
         chunk = _html_mod.escape(text)
         if code:
@@ -1821,7 +1869,9 @@ def _runs_html(runs: list[Run]) -> str:
         if italic:
             chunk = f"<em>{chunk}</em>"
         if href:
-            chunk = f'<a href="{_html_mod.escape(href, quote=True)}">{chunk}</a>'
+            safe_href = _safe_html_url(href, for_image=False)
+            if safe_href is not None:
+                chunk = f'<a href="{_html_mod.escape(safe_href, quote=True)}">{chunk}</a>'
         parts.append(chunk)
     return "".join(parts)
 
