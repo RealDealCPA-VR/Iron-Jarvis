@@ -2499,6 +2499,36 @@ async def _run_batch_recursive(
         _batch._persist_record(rp, rec)
         return rec
 
+    def _wall_gate_text(p: Path, text: str) -> tuple[bool, str]:
+        if ctx is None:
+            return True, ""
+        if p.suffix.lower() == ".pdf":
+            full, pdf_err = _pdf_wall_text(p, text, ctx)
+            if pdf_err:
+                return False, pdf_err
+            text = full
+        return _wall_check_text(p, text, ctx)
+
+    def _wall_gate_cached_record(p: Path, rec: dict[str, Any]) -> bool:
+        if ctx is None:
+            return True
+        src_val = str(rec.get("source") or "").strip()
+        if src_val:
+            sp_ok, _sp_err = _wall_check_path(Path(src_val), ctx, is_dir=False)
+            if not sp_ok:
+                return False
+        ext_payload = rec.get("extraction")
+        parts = [
+            str(rec.get("name") or ""),
+            src_val,
+            json.dumps(ext_payload, ensure_ascii=False) if ext_payload is not None else "",
+        ]
+        ok, _err = _wall_check_text(p, "\n".join(x for x in parts if x), ctx)
+        return ok
+
+    wall_blocked = 0
+    text_gate = _wall_gate_text if ctx is not None else None
+
     concurrency = _batch._batch_concurrency(router, extract_llm)
     if concurrency <= 1 or len(files) <= 1:
         for i, path in enumerate(files, start=1):
@@ -2506,12 +2536,20 @@ async def _run_batch_recursive(
             try:
                 rel_name, sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
                 if record is not None:
+                    if not await asyncio.to_thread(_wall_gate_cached_record, path, record):
+                        wall_blocked += 1
+                        continue
                     cached += 1
                     extractions.append(record)
                     await _report(i, rel_name, "cached")
                     continue
                 extraction = await _batch.extract_one(
-                    path, router, instructions, llm=extract_llm, config=config
+                    path,
+                    router,
+                    instructions,
+                    llm=extract_llm,
+                    config=config,
+                    text_gate=text_gate,
                 )
                 record = await asyncio.to_thread(
                     _stat_and_persist, path, rel_name, record_path, sha, extraction
@@ -2519,6 +2557,10 @@ async def _run_batch_recursive(
                 processed += 1
                 extractions.append(record)
                 await _report(i, rel_name, "extracted")
+            except _batch.BatchWallBlocked:
+                # C11-B3: silently omit wall-blocked scanned docs without leaking
+                # client names or writing extraction cache files.
+                wall_blocked += 1
             except Exception as exc:  # noqa: BLE001
                 failed.append({"file": str(path), "error": f"{type(exc).__name__}: {exc}"})
                 await _report(i, rel_name, "failed")
@@ -2531,16 +2573,25 @@ async def _run_batch_recursive(
                 try:
                     rel_name, sha, record_path, record = await asyncio.to_thread(_hash_and_cache, path)
                     if record is not None:
+                        if not await asyncio.to_thread(_wall_gate_cached_record, path, record):
+                            return "wall_blocked", {}
                         await _report(i, rel_name, "cached")
                         return "cached", record
                     extraction = await _batch.extract_one(
-                        path, router, instructions, llm=extract_llm, config=config
+                        path,
+                        router,
+                        instructions,
+                        llm=extract_llm,
+                        config=config,
+                        text_gate=text_gate,
                     )
                     record = await asyncio.to_thread(
                         _stat_and_persist, path, rel_name, record_path, sha, extraction
                     )
                     await _report(i, rel_name, "extracted")
                     return "extracted", record
+                except _batch.BatchWallBlocked:
+                    return "wall_blocked", {}
                 except Exception as exc:  # noqa: BLE001
                     await _report(i, rel_name, "failed")
                     return "failed", {"file": str(path), "error": f"{type(exc).__name__}: {exc}"}
@@ -2549,7 +2600,9 @@ async def _run_batch_recursive(
             *(_process_one(i, path) for i, path in enumerate(files, start=1))
         )
         for status, payload in outcomes:
-            if status == "cached":
+            if status == "wall_blocked":
+                wall_blocked += 1
+            elif status == "cached":
                 cached += 1
                 extractions.append(payload)
             elif status == "extracted":
@@ -2572,7 +2625,7 @@ async def _run_batch_recursive(
             skipped=skipped,
             llm=synth_llm,
         )
-    elif files:
+    elif len(files) > wall_blocked:
         synthesis_errors.append(
             {
                 "output": ",".join(formats),

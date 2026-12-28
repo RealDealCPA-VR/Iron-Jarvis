@@ -87,7 +87,14 @@ OUTGOING_DIR = ".outgoing"
 #: copy sits deeper than the sender's folder did, under
 #: ``<home>/handed-over/<computer>/``; other systems ignore it). git's own
 #: bound on a git FOLDER's path is another matter: :data:`GIT_DIR_MAX`.
-_CLONE_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.longpaths=true")
+_CLONE_CONFIG = (
+    "-c", "core.autocrlf=false",
+    "-c", "core.eol=lf",
+    "-c", "core.longpaths=true",
+    "-c", "core.symlinks=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=.git/ij-no-hooks",
+)
 
 _SHA_RX = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _TOOL_RX = re.compile(r"^[a-z0-9][a-z0-9\-]{0,39}$")
@@ -672,6 +679,106 @@ def filtered_count(folder: str) -> int:
     return filter_counts(folder)[0]
 
 
+def _neutralize_attr_drivers(
+    target: Path,
+    filters: set[str],
+    diffs: set[str] | None = None,
+    merges: set[str] | None = None,
+) -> None:
+    """Turn off every ``filter.*``, ``diff.*``, and ``merge.*`` driver named
+    in repository attributes inside *target*'s own local ``.git/config``
+    (C11-B12). BLOCKING; raises :class:`_GitFailed`."""
+    for name in sorted(filters):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        for key, value in (("process", ""), ("clean", ""), ("smudge", ""), ("required", "false")):
+            _git_ok(["config", f"filter.{name}.{key}", value], target)
+    for name in sorted(diffs or ()):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        for key in ("command", "textconv"):
+            _git_ok(["config", f"diff.{name}.{key}", ""], target)
+    for name in sorted(merges or ()):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        _git_ok(["config", f"merge.{name}.driver", ""], target)
+
+
+def _parse_gitattributes_drivers(text: str) -> tuple[set[str], set[str], set[str]]:
+    """Extract ``(filters, diffs, merges)`` driver names referenced by a
+    ``.gitattributes`` / ``.git/info/attributes`` file. Pure."""
+    filters: set[str] = set()
+    diffs: set[str] = set()
+    merges: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        # First token is the pattern (or [attr]<macro>); remaining tokens are attributes.
+        for tok in tokens[1:]:
+            if "=" not in tok:
+                continue
+            attr, _, val = tok.partition("=")
+            attr = attr.strip().lower()
+            val = val.strip()
+            if not val or not _FILTER_NAME_RX.match(val):
+                continue
+            if attr == "filter":
+                filters.add(val)
+            elif attr == "diff":
+                diffs.add(val)
+            elif attr == "merge":
+                merges.add(val)
+    return filters, diffs, merges
+
+
+def _stand_ins_working_tree(top: Path) -> None:
+    """C11-B12: after checkout or ``apply_changes()``, scan every working-tree
+    ``.gitattributes`` (plus ``.git/info/attributes``) and neutralize every
+    referenced ``filter=*``, ``diff=*``, and ``merge=*`` driver in the copy's
+    local ``.git/config`` so an uncommitted patch cannot activate global
+    ``git-lfs`` or custom drivers. BLOCKING; raises :class:`_GitFailed`."""
+    filters: set[str] = set()
+    diffs: set[str] = set()
+    merges: set[str] = set()
+    isj = getattr(os.path, "isjunction", lambda _p: False)
+
+    def _read_attr_file(path: Path) -> None:
+        try:
+            sp = str(path)
+            if os.path.islink(sp) or isj(sp):
+                return
+            if not path.is_file():
+                return
+            data = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        f, d, m = _parse_gitattributes_drivers(data)
+        filters.update(f)
+        diffs.update(d)
+        merges.update(m)
+
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d.lower() != ".git"
+            and not os.path.islink(os.path.join(dirpath, d))
+            and not isj(os.path.join(dirpath, d))
+        ]
+        for fname in filenames:
+            if fname.lower() == ".gitattributes":
+                _read_attr_file(Path(dirpath) / fname)
+
+    info_attrs = top / ".git" / "info" / "attributes"
+    if info_attrs.is_file():
+        _read_attr_file(info_attrs)
+
+    if filters or diffs or merges:
+        _neutralize_attr_drivers(top, filters, diffs, merges)
+
+
 def _stand_ins_here(target: Path, head: str) -> None:
     """Before the copy is checked out: every filter its files name is turned
     OFF in the COPY's own config (its worktrees share it), so its files stay
@@ -691,11 +798,7 @@ def _stand_ins_here(target: Path, head: str) -> None:
         names = set(_filters(target, ".", env_extra={"GIT_INDEX_FILE": str(index_file)}, cached=True))
     finally:
         index_file.unlink(missing_ok=True)
-    for name in sorted(names):
-        if not _FILTER_NAME_RX.match(name):
-            continue
-        for key, value in (("process", ""), ("required", "false")):
-            _git_ok(["config", f"filter.{name}.{key}", value], target)
+    _neutralize_attr_drivers(target, names)
 
 
 class _GitFailed(Exception):
@@ -1854,6 +1957,7 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
         _stand_ins_here(target, str(code["head"]))
         branch = _branch_here(target, str(code.get("branch") or ""))
         _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
+        _stand_ins_working_tree(target)
     except BaseException:
         remove_tree(target)
         raise
@@ -1864,15 +1968,79 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
     return Unpacked(repo=target.resolve(), folder=folder)
 
 
+def _patch_path_unsafe(raw_path: str) -> bool:
+    """True when a patch path targets ``.git/``, is absolute, or escapes via ``..``."""
+    p = raw_path.strip().strip('"')
+    if not p or p == "/dev/null":
+        return False
+    if p.startswith(("a/", "b/")):
+        p = p[2:]
+    if "\x00" in p or p.startswith(("/", "\\")) or ":" in p:
+        return True
+    segs = [s for s in p.replace("\\", "/").split("/") if s]
+    return any(s == ".." or s.lower() == ".git" for s in segs)
+
+
+def _reject_unsafe_patch(top: Path, patch: Path) -> None:
+    """C11-B12: refuse any patch touching ``.git/``, escaping *top*, or
+    creating a symlink whose target escapes *top*. Raises :class:`_GitFailed`."""
+    try:
+        raw = patch.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise _GitFailed("patch could not be read", type("_R", (), {"err": str(exc)})()) from exc
+    root = top.resolve()
+    cur_path = ""
+    is_symlink_section = False
+    for line in raw.splitlines():
+        if line.startswith("diff --git "):
+            is_symlink_section = False
+            cur_path = ""
+            parts = line[len("diff --git "):].split()
+            for tok in parts:
+                if _patch_path_unsafe(tok):
+                    raise _GitFailed("unsafe patch path", type("_R", (), {"err": tok})())
+            if len(parts) >= 2:
+                cand = parts[-1].strip().strip('"')
+                cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
+        elif line.startswith(("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to ")):
+            val = line.split(" ", 1)[1].strip()
+            if val.startswith(("from ", "to ")):
+                val = val.split(" ", 1)[1].strip()
+            if _patch_path_unsafe(val):
+                raise _GitFailed("unsafe patch path", type("_R", (), {"err": val})())
+            if line.startswith("+++ ") and val != "/dev/null":
+                cand = val.strip().strip('"')
+                cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
+        elif line.startswith(("new file mode 120000", "new mode 120000", "index ")) and "120000" in line:
+            is_symlink_section = True
+        elif is_symlink_section and line.startswith("+") and not line.startswith("+++ "):
+            target_str = line[1:].strip()
+            if target_str:
+                if target_str.startswith(("/", "\\")) or ":" in target_str:
+                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
+                link_parent = (root / Path(cur_path).parent) if cur_path else root
+                try:
+                    resolved = (link_parent / target_str).resolve()
+                except OSError:
+                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
+                if not resolved.is_relative_to(root):
+                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
+
+
 def apply_changes(work: str, patch: Path) -> None:
     """Apply the patch at the top of the session's own copy, checked first:
     the changes stay uncommitted. BLOCKING; raises :class:`_GitFailed`."""
     if not patch.is_file() or patch.stat().st_size == 0:
         return
     top = _git_ok(["rev-parse", "--show-toplevel"], work).out.strip()
+    top_path = Path(top)
+    _reject_unsafe_patch(top_path, patch)
     _git_ok(["apply", "--check", "--binary", "--whitespace=nowarn", str(patch)], top)
     _git_ok(["apply", "--binary", "--whitespace=nowarn", str(patch)], top)
-    _record_marks(Path(top), patch)
+    # C11-B12: neutralize any filter/diff/merge drivers introduced by the patch
+    # BEFORE _record_marks() invokes `git add`.
+    _stand_ins_working_tree(top_path)
+    _record_marks(top_path, patch)
 
 
 def _record_marks(top: Path, patch: Path) -> None:

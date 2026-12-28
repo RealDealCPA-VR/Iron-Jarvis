@@ -79,13 +79,40 @@ def _thread_local_only(platform: Any, thread_id: str) -> bool:
     return bool(work_is_local_only(getattr(platform, "engine", None), thread_id))
 
 
+def _path_allowed_to_stat(raw: Any, path: Path | None) -> tuple[bool, str]:
+    """C11-B9: refuse UNC/network/device spellings and ``fs_read_ok`` denials
+    strictly BEFORE any ``Path.is_file()`` or ``Path.stat()`` call so Windows
+    never fires outbound SMB/NTLM traffic before the approval card."""
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
+
+    raw_text = str(raw or "").strip().strip('"').strip("'").strip()
+    if raw_text and _network_spelling(raw_text):
+        return False, "network or device paths are not allowed"
+    if path is None:
+        return False, NOT_A_PATH
+    sp = str(path)
+    if _network_spelling(sp):
+        return False, "network or device paths are not allowed"
+    ok, why = fs_read_ok(sp)
+    if not ok:
+        return False, why or "Iron Jarvis may not read that path"
+    return True, ""
+
+
 def card_words(platform: Any, args: dict[str, Any], ctx: Any) -> str:
     """What the card on the PC asks: the file, its size and the destination,
     and that the chat is Local only when it is. BLOCKING (a stat, a row)."""
     from .media import destination_named, file_words
 
-    p = resolve_path(args.get("path"), ctx)
-    what = file_words(str(p)) if p is not None and p.is_file() else (p.name if p is not None else "a file")
+    raw_path = args.get("path")
+    p = resolve_path(raw_path, ctx)
+    can_stat, _why = _path_allowed_to_stat(raw_path, p)
+    what = (
+        file_words(str(p))
+        if can_stat and p is not None and p.is_file()
+        else (p.name if p is not None and p.name else "a file")
+    )
     notifier = getattr(platform, "notifier", None)
     where = "your phone"
     if notifier is not None:
@@ -128,8 +155,8 @@ def phone_card(platform: Any, who: Any, path: Path) -> Any:
     from .media import file_words
     from .prompts import FILE_SEND_KIND, FILE_SEND_OPTIONS
 
-    ok, why = fs_read_ok(path)
-    if not ok:
+    can_stat, why = _path_allowed_to_stat(str(path), path)
+    if not can_stat:
         return Card(ok=False, words=f"{path.name} cannot be sent: Iron Jarvis may not read it ({why}).")
     picked = pick([str(path)], [path.parent], PHONE_CAPS)
     if not picked.files:
@@ -219,9 +246,13 @@ class PhoneSendTool(Tool):
         from ..harness import phone_code as PC
         from .media import ORIGIN_CHAT, destination_named, send_to_phone
 
-        path = resolve_path(args.get("path"), ctx)
+        raw_path = args.get("path")
+        path = resolve_path(raw_path, ctx)
         if path is None:
             return ToolResult(ok=False, error=NOT_A_PATH)
+        can_stat, why = await asyncio.to_thread(_path_allowed_to_stat, raw_path, path)
+        if not can_stat:
+            return ToolResult(ok=False, error=f"read denied: {why}")
         said = str(args.get("destination") or "")
         if PC.door_open():
             who = PC.asking()

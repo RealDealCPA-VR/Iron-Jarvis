@@ -1287,6 +1287,12 @@ class OpenAIAdapter(LLMAdapter):
         thinking_parts: list[str] = []
         refusal_parts: list[str] = []
         tool_calls: list[ToolCall] = []
+        # C11-B6: mirror Chat Completions / Anthropic / Ollama cut-call guard so
+        # a Responses stream stopped at max_output_tokens never executes a
+        # truncated/incomplete function_call item.
+        at_limit = _incomplete_for_tokens(completed)
+        cut_calls: list[str] = []
+        repaired = False
         for item in completed.get("output") or []:
             kind = item.get("type")
             if kind == "reasoning":
@@ -1309,6 +1315,12 @@ class OpenAIAdapter(LLMAdapter):
                         refusal_parts.append(part["refusal"])
             elif kind == "function_call":
                 args_str = item.get("arguments") or ""
+                item_status = str(item.get("status") or "").strip().lower()
+                if item_status in ("incomplete", "in_progress") or (
+                    at_limit and complete_arguments(args_str) is None
+                ):
+                    cut_calls.append(str(item.get("name") or ""))
+                    continue
                 try:
                     args = json.loads(args_str) if args_str else {}
                 except json.JSONDecodeError:
@@ -1317,6 +1329,7 @@ class OpenAIAdapter(LLMAdapter):
                     from ...core.jsonish import loads_object
 
                     args = loads_object(args_str) or {}
+                    repaired = True
                 from ...core.jsonish import unwrap_arguments
 
                 args = unwrap_arguments(args)
@@ -1330,7 +1343,9 @@ class OpenAIAdapter(LLMAdapter):
                     )
                 )
         refused = _content_refusal(
-            refusal="\n".join(refusal_parts), text="".join(text_parts), calls=bool(tool_calls),
+            refusal="\n".join(refusal_parts),
+            text="".join(text_parts),
+            calls=bool(tool_calls or cut_calls),
         )
         if refused is not None:
             raise refused
@@ -1362,7 +1377,7 @@ class OpenAIAdapter(LLMAdapter):
             usage_dict["cache_read_input_tokens"] = clamped
         if tool_calls:
             finish = "tool_use"
-        elif _incomplete_for_tokens(completed):
+        elif at_limit or cut_calls:
             finish = "max_tokens"
         else:
             finish = "stop"
@@ -1372,6 +1387,8 @@ class OpenAIAdapter(LLMAdapter):
             finish_reason=finish,
             usage=usage_dict,
             thinking="\n\n".join(thinking_parts),
+            cut_calls=cut_calls,
+            form_repaired=repaired,
         )
 
     @staticmethod

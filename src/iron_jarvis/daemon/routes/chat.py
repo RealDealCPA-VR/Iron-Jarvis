@@ -1117,10 +1117,11 @@ _MAX_THREAD_DOCS = 30
 
 # -- derived documents (threads from BEFORE v1.91.0 recorded none) ----------- #
 _DOC_SUFFIX = r"(?:docx|xlsx|xlsm|pptx|pdf|csv|md|html|txt)"
-#: Absolute Windows/UNC paths ending in a document suffix (no spaces — the
-#: wrapped patterns below catch spaced paths exactly as written).
+#: Absolute local Windows/POSIX paths ending in a document suffix (no spaces —
+#: the wrapped patterns below catch spaced paths exactly as written; UNC paths
+#: are excluded by C11-B10 so viewing a thread never triggers outbound SMB).
 _ABS_DOC_RX = _re.compile(
-    rf"(?:[A-Za-z]:\\|\\\\|(?<![\w/.])/(?=[^\s/]+/))[^\s\"'`|<>*?]+?\.{_DOC_SUFFIX}\b", _re.IGNORECASE
+    rf"(?:[A-Za-z]:\\|(?<![\w/.])/(?=[^\s/]+/))[^\s\"'`|<>*?]+?\.{_DOC_SUFFIX}\b", _re.IGNORECASE
 )
 #: Filenames as replies actually format them: `wrapped in backticks`,
 #: **bolded**, or a bare token without spaces.
@@ -1128,7 +1129,7 @@ _TICK_DOC_RX = _re.compile(rf"`([^`\n]+?\.{_DOC_SUFFIX})`", _re.IGNORECASE)
 _BOLD_DOC_RX = _re.compile(rf"\*\*([^*\n]+?\.{_DOC_SUFFIX})\*\*", _re.IGNORECASE)
 _NAME_DOC_RX = _re.compile(rf"[\w][\w()\-.]{{0,80}}\.{_DOC_SUFFIX}\b", _re.IGNORECASE)
 #: Folder mentions ("at `C:\Users\VR\`") a bare filename can be joined to.
-_FOLDER_RX = _re.compile(r"(?:[A-Za-z]:\\|\\\\|(?<![\w/.])/(?=[^\s/]+/))[^\s\"'`|<>*?]*[\\/]")
+_FOLDER_RX = _re.compile(r"(?:[A-Za-z]:\\|(?<![\w/.])/(?=[^\s/]+/))[^\s\"'`|<>*?]*[\\/]")
 
 
 def _derive_thread_documents(msgs: list, setup: dict) -> list[str]:
@@ -1138,6 +1139,7 @@ def _derive_thread_documents(msgs: list, setup: dict) -> list[str]:
     names to mentioned folders (+ the thread's workspace), and keep ONLY
     files that exist and pass fs policy — a derived chip is always real."""
     from ...core.fs_policy import fs_read_ok, is_protected_path
+    from ...tools.base import _network_spelling
 
     out: list[str] = []
     for m in msgs:
@@ -1146,9 +1148,9 @@ def _derive_thread_documents(msgs: list, setup: dict) -> list[str]:
         if not (_DOC_WRITING_TOOLS & set(m.get("toolsUsed") or [])):
             continue
         content = str(m.get("content") or "")
-        folders = _FOLDER_RX.findall(content)
+        folders = [f for f in _FOLDER_RX.findall(content) if not _network_spelling(f)]
         ws = str(setup.get("workspace_dir") or "").strip()
-        if ws:
+        if ws and not _network_spelling(ws):
             folders.append(ws if ws.endswith(("\\", "/")) else ws + os.sep)
         candidates: list[str] = list(_ABS_DOC_RX.findall(content))
         for name in (
@@ -1156,6 +1158,8 @@ def _derive_thread_documents(msgs: list, setup: dict) -> list[str]:
             + _BOLD_DOC_RX.findall(content)
             + _NAME_DOC_RX.findall(content)
         ):
+            if _network_spelling(name):
+                continue
             try:
                 if Path(name).is_absolute():
                     candidates.append(name)
@@ -1165,12 +1169,18 @@ def _derive_thread_documents(msgs: list, setup: dict) -> list[str]:
             for folder in folders:
                 candidates.append(folder + name)
         for cand in candidates:
+            if _network_spelling(cand):
+                continue
             try:
                 p = Path(cand)
-                if not p.is_absolute() or not p.is_file():
+                if not p.is_absolute():
                     continue
+                # C11-B10: enforce fs_read_ok and is_protected_path strictly
+                # BEFORE calling p.is_file() so disallowed/UNC paths never stat.
                 ok, _reason = fs_read_ok(str(p))
                 if not ok or is_protected_path(str(p)):
+                    continue
+                if not p.is_file():
                     continue
                 s = str(p)
                 if s not in out:

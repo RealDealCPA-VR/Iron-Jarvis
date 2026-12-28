@@ -773,6 +773,41 @@ def _goal_row_local_only(engine: Any, goal_id: str) -> bool:
         return True
 
 
+def _reflex_rule_local_only(engine: Any, rule_id: str) -> bool:
+    """Whether ``reflexrule`` row *rule_id* is Local only (either
+    ``local_only = True`` or linked to a Local-only ``chat_thread_id``).
+    BLOCKING, one indexed read; queries ``reflexrule`` directly so ``core``
+    adds no import edge on ``reflex``. Missing row is False; a DB read error
+    fails CLOSED (True) (C11-B2)."""
+    try:
+        from sqlalchemy import text
+
+        from .db import session_scope
+
+        with session_scope(engine) as db:
+            row = db.execute(
+                text("SELECT local_only, chat_thread_id FROM reflexrule WHERE id = :id"),
+                {"id": rule_id},
+            ).first()
+        if row is None:
+            return False
+        local_val = row[0]
+        if bool(local_val):
+            return True
+        chat_tid = str(row[1] or "").strip() if len(row) > 1 else ""
+        if chat_tid:
+            from ..providers.egress import thread_local_only_or_unread
+
+            if thread_local_only_or_unread(engine, chat_tid):
+                return True
+        return False
+    except Exception as exc:  # noqa: BLE001 — fail closed on DB errors
+        msg = str(exc).lower()
+        if "no such table" in msg and "reflexrule" in msg:
+            return False
+        return True
+
+
 def event_is_local_only(event: Any, engine: Any = None) -> bool:
     """Was *event* published for Local only work (v1.502.0, north-star 2.6)?
 
@@ -809,6 +844,9 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
             return True
         goal_id = str(payload.get("goal_id") or "").strip()
         if goal_id and _goal_row_local_only(engine, goal_id):
+            return True
+        rule_id = str(payload.get("rule_id") or "").strip()
+        if rule_id and _reflex_rule_local_only(engine, rule_id):
             return True
         tids: list[str] = []
         for key in ("thread_id", "chat_thread_id"):

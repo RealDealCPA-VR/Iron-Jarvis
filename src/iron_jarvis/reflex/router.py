@@ -98,13 +98,21 @@ DOWNLOADS_FOLDER_LABEL = "a file in a Downloads folder"
 
 
 def watches_downloads(rule: Any) -> bool:
-    """Is ``rule`` a file rule on a folder named Downloads (the browser's
-    usual place, on any drive)? Never raises."""
+    """Is ``rule`` a file rule on (or under) a folder named Downloads (the
+    browser's usual place, on any drive, including globs and subfolders)?
+    Never raises."""
     try:
-        if str(getattr(rule, "source", "") or "") != "file" or not hasattr(rule, "decoded_start"):
+        if str(getattr(rule, "source", "") or "") != "file":
             return False
-        path = str(rule.decoded_start().get("path") or "").strip().strip("\"'").rstrip("\\/")
-        return bool(path) and _re.split(r"[\\/]", path)[-1].casefold() == "downloads"
+        path = ""
+        if hasattr(rule, "decoded_start"):
+            path = str((rule.decoded_start() or {}).get("path") or "").strip()
+        if not path:
+            path = str(getattr(rule, "match", "") or "").strip()
+        path = path.strip("\"'").rstrip("\\/")
+        if not path:
+            return False
+        return any(seg.casefold() == "downloads" for seg in _re.split(r"[\\/]", path) if seg)
     except Exception:  # noqa: BLE001 — unreadable: as before
         return False
 
@@ -565,9 +573,16 @@ class ReflexRouter:
                     rule, context, trust=trust, rehearsal=rehearsal, by_person=by_person,
                 )
             if rule.action == "remote_agent":
-                # Review 2: as the real fire would, a Local only task's end
-                # is not handed on (nothing is recorded as "would have gone").
-                refused = local_only_hand_off_words(rule, context)
+                # Review 2 / C11-B2: as the real fire would, a Local only task's
+                # end or a rule linked to a Local only chat is not handed on.
+                refused = await _off_loop(
+                    functools.partial(
+                        local_only_hand_off_words,
+                        rule,
+                        context,
+                        engine=getattr(self.p, "engine", None),
+                    )
+                )
                 if refused:
                     return {"ok": False, "error": refused}
                 agent = " ".join(str(rule.target or "").split()) or "a remote agent"
@@ -657,11 +672,17 @@ class ReflexRouter:
                 # ``detail`` (a session rule's run is Local only itself,
                 # ``_run_session``).
                 context = _kept_here(rule, context)
-                # Review 2: a remote agent's work cannot be Local only, so a
-                # Local only task's end is not handed to one at all (its
-                # name, what it does and how it ended included); the row
-                # says why.
-                refused = local_only_hand_off_words(rule, context)
+                # Review 2 / C11-B2: a remote agent's work cannot be Local only,
+                # so a Local only task's end or a rule linked to a Local only
+                # chat is not handed to one at all; the row says why.
+                refused = await _off_loop(
+                    functools.partial(
+                        local_only_hand_off_words,
+                        rule,
+                        context,
+                        engine=getattr(self.p, "engine", None),
+                    )
+                )
                 if refused:
                     result = {"ok": False, "error": refused}
                     reason = _lower_first(refused.rstrip("."))
@@ -844,15 +865,19 @@ class ReflexRouter:
         bus = getattr(self.p, "event_bus", None)
         if bus is None:
             return
+        home = await _off_loop(
+            _rule_effective_local_only, getattr(self.p, "engine", None), rule
+        )
         try:
             await bus.publish(
                 EventType.REFLEX_PAUSED,
                 {
-                    "rule": rule.name,
+                    "rule": "" if home else rule.name,
                     "rule_id": rule.id,
                     "source": rule.source,
-                    "reason": words[:300],
+                    "reason": "" if home else words[:300],
                     "limit": int(getattr(rule, "max_fires_per_hour", 0) or 0),
+                    **({"local_only": True} if home else {}),
                 },
             )
         except Exception:  # noqa: BLE001 — the bus must never block a reflex
@@ -906,13 +931,17 @@ class ReflexRouter:
         # (which used to run project-agnostic even when the rule knew better).
         if wf.project_id is None and rule.project_id:
             wf.project_id = rule.project_id
-        # Leap 05-b (review 2) / H-1: a Local only task's end, or a rule made
-        # inside Local only work, starts a Local only run, kept on its record
+        # Leap 05-b (review 2) / H-1 / C11-B2: a Local only task's end, a rule
+        # made inside Local only work, or a rule linked to a Local only (or
+        # unreadable) chat starts a Local only run, kept on its record
         # (``WorkflowEngine.create_record``), so a resume after its question
         # is Local only too.
-        local = (rule.source == "run_ended" and bool(str((context or {}).get("local_only") or ""))) or (
-            rule_is_local_only(rule)
+        rule_local = await _off_loop(
+            _rule_effective_local_only, getattr(self.p, "engine", None), rule
         )
+        local = (
+            rule.source == "run_ended" and bool(str((context or {}).get("local_only") or ""))
+        ) or rule_local
         if local:
             wf.local_only = True
         engine = WorkflowEngine(self.p, self.orch)
@@ -961,6 +990,16 @@ class ReflexRouter:
         # Deliberately NOT project-grounded: a remote agent runs on someone
         # else's endpoint with no access to this box's project context, so
         # there is no grounding seam to thread ``rule.project_id`` through.
+        refused = await _off_loop(
+            functools.partial(
+                local_only_hand_off_words,
+                rule,
+                context,
+                engine=getattr(self.p, "engine", None),
+            )
+        )
+        if refused:
+            return {"ok": False, "error": refused}
         from ..agents.remote import RemoteAgentRegistry
 
         reg = RemoteAgentRegistry(self.p.engine)
@@ -1266,16 +1305,21 @@ class ReflexRouter:
         bus = getattr(self.p, "event_bus", None)
         if bus is None:
             return
+        home = await _off_loop(
+            _rule_effective_local_only, getattr(self.p, "engine", None), rule
+        )
         try:
             await bus.publish(
                 EventType.REFLEX_FIRED,
                 {
-                    "rule": rule.name,
+                    "rule": "" if home else rule.name,
+                    "rule_id": rule.id,
                     "source": rule.source,
-                    "match": rule.match,
+                    "match": "" if home else rule.match,
                     "action": rule.action,
                     "ok": bool(result.get("ok")),
-                    "detail": result.get("error") or result.get("kind", ""),
+                    "detail": "" if home else (result.get("error") or result.get("kind", "")),
+                    **({"local_only": True} if home else {}),
                 },
             )
         except Exception:  # noqa: BLE001 — the bus must never block a reflex
@@ -1312,10 +1356,12 @@ class ReflexRouter:
         bus = getattr(self.p, "event_bus", None)
         if bus is None:
             return
-        # H-1 review: a rule Local only work made is never named in this
-        # alert (it reaches the phone: "A rule couldn't start"), and the
-        # bus's Local only stamp keeps its reason out.
-        home = rule_is_local_only(rule)
+        # H-1 review / C11-B2: a rule Local only work made (or linked to a
+        # Local only chat) is never named in this alert, and the bus's Local
+        # only stamp keeps its reason out.
+        home = await _off_loop(
+            _rule_effective_local_only, getattr(self.p, "engine", None), rule
+        )
         try:
             await bus.publish(
                 EventType.REFLEX_FAILED,
@@ -1475,13 +1521,35 @@ def rule_is_local_only(rule: Any) -> bool:
     return getattr(rule, "local_only", False) is True
 
 
-def local_only_hand_off_words(rule: ReflexRule, context: dict[str, str]) -> str:
-    """Leap 05-b (review 2): the row's words when a ``run_ended`` rule would
-    hand a Local only task's end to a REMOTE AGENT, else "". A remote agent
-    runs on another computer, so its work can never be Local only: nothing of
-    that task (its name, what it does, how it ended, what it said) is handed
-    on. H-1: nor anything of a rule made inside Local only work (its task
-    words are that work's). Pure."""
+def _rule_effective_local_only(engine: Any, rule: Any) -> bool:
+    """C11-B2: True when ``rule`` is marked ``local_only`` OR its linked chat
+    (``rule.chat_thread_id``) is Local only or unreadable (fail closed).
+    BLOCKING when ``rule.chat_thread_id`` is set; never raises."""
+    if rule_is_local_only(rule):
+        return True
+    from ..agents import chat_delivery as _cd
+
+    chat = _cd.clean_chat_thread_id(getattr(rule, "chat_thread_id", "") or "")
+    if not chat:
+        return False
+    if engine is None:
+        return True
+    try:
+        from ..providers.egress import thread_local_only_or_unread
+
+        return bool(thread_local_only_or_unread(engine, chat))
+    except Exception:  # noqa: BLE001 — unreadable: fail closed
+        log.warning("could not read whether a rule's chat is Local only", exc_info=True)
+        return True
+
+
+def local_only_hand_off_words(
+    rule: ReflexRule, context: dict[str, str], *, engine: Any = None
+) -> str:
+    """Leap 05-b (review 2) / H-1 / C11-B2: the row's words when a rule would
+    hand Local only work (a Local only task's end, a rule made inside Local
+    only work, or a rule linked to a Local only / unreadable chat) to a REMOTE
+    AGENT, else ""."""
     if str(getattr(rule, "action", "") or "") != "remote_agent":
         return ""
     agent = _short(str(getattr(rule, "target", "") or ""))[:80]
@@ -1493,6 +1561,11 @@ def local_only_hand_off_words(rule: ReflexRule, context: dict[str, str]) -> str:
         return f"The task that ended was Local only, so it was not handed to {which}."
     if rule_is_local_only(rule):
         return f"This rule was made in Local only work, so it was not handed to {which}."
+    from ..agents import chat_delivery as _cd
+
+    chat = _cd.clean_chat_thread_id(getattr(rule, "chat_thread_id", "") or "")
+    if chat and _rule_effective_local_only(engine, rule):
+        return f"This rule belongs to a Local only chat, so it was not handed to {which}."
     return ""
 
 

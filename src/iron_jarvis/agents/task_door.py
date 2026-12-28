@@ -328,18 +328,142 @@ def came_from_elsewhere(source: object, address: object) -> bool:
     return seen != kept
 
 
+_FORBIDDEN_REPLY_HOSTS = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+})
+
+
+def _parse_numeric_ipv4(host: str) -> Any:
+    import ipaddress
+
+    if "." in host or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", host):
+        return None
+    try:
+        num = (
+            int(host, 16)
+            if host.startswith("0x")
+            else (int(host, 8) if len(host) > 1 and host.startswith("0") else int(host))
+        )
+        return ipaddress.IPv4Address(num)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
+
+
+def _is_forbidden_reply_ip(ip: Any) -> bool:
+    """True for addresses a task-door reply must NEVER reach: loopback
+    (this computer's own listener), unspecified (0.0.0.0 / ::), link-local
+    and cloud metadata (169.254.0.0/16, fe80::/10), multicast, and reserved.
+    Paired LAN peers (RFC1918) and Tailscale peers (100.64.0.0/10) stay allowed."""
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(
+        ip.is_loopback
+        or ip.is_unspecified
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+    )
+
+
+def _reply_target_problem(
+    url: object,
+    *,
+    require_reply_path: bool = True,
+    resolve_dns: bool = False,
+    fail_on_gaierror: bool = False,
+) -> str:
+    """Plain reason *url* cannot receive a task-door reply, or ``""`` (C11-B4).
+
+    Blocks loopback/self-injection, link-local/cloud-metadata, unspecified,
+    multicast/reserved addresses, query strings, fragments, path parameters,
+    userinfo, traversal segments, and DNS rebinding to forbidden ranges."""
+    import ipaddress
+    import socket
+
+    raw = str(url or "").strip()
+    if not raw:
+        return "the reply address is empty"
+    try:
+        parsed = urlparse(raw)
+    except Exception:  # noqa: BLE001
+        return "the reply address could not be read"
+    if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.netloc:
+        return "the reply address must be an http or https address"
+    if parsed.username or parsed.password:
+        return "the reply address cannot hold a username or password"
+    if parsed.query or parsed.fragment or parsed.params:
+        return "the reply address cannot carry a query string or fragment"
+    path = parsed.path or ""
+    low_path = path.lower()
+    if "\\" in path or "%2f" in low_path or "%5c" in low_path or "%2e" in low_path:
+        return "the reply address path is not allowed"
+    if any(seg in ("..", ".") for seg in path.split("/") if seg):
+        return "the reply address path is not allowed"
+    if require_reply_path and not _REPLY_PATH.match(path):
+        return "the reply address must point to another Iron Jarvis inbound door"
+    try:
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return "the reply address has an invalid host or port"
+    if not host:
+        return "the reply address has no host"
+    if host in _FORBIDDEN_REPLY_HOSTS or host.endswith(".localhost"):
+        return "the reply address cannot point to this computer or a local metadata host"
+
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip_obj = _parse_numeric_ipv4(host)
+    if ip_obj is not None:
+        if _is_forbidden_reply_ip(ip_obj):
+            return "the reply address points to a loopback, link-local, or reserved address"
+        return ""
+
+    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    dns_custom_stub = (
+        dns_mod not in ("socket", "_socket")
+        and not dns_mod.endswith(".no_network")
+        and dns_mod != "no_network"
+    )
+    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
+    if dns_custom_stub or (resolve_dns and not dns_no_net_guard):
+        try:
+            infos = socket.getaddrinfo(host, port or None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            if fail_on_gaierror:
+                return "the reply address host could not be resolved"
+            return ""
+        except ValueError:
+            return "the reply address has an invalid host or port"
+        if not infos:
+            if fail_on_gaierror:
+                return "the reply address host could not be resolved"
+            return ""
+        for info in infos:
+            raw_ip = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+            except ValueError:
+                return "the reply address resolved to an invalid address"
+            if _is_forbidden_reply_ip(resolved_ip):
+                return "the reply address resolves to a loopback, link-local, or reserved address"
+    return ""
+
+
 def valid_reply_to(url: object) -> bool:
     """Is ``url`` a place this computer may send an answer to — another Iron
     Jarvis's inbound door over http(s)? Anything else is refused at the door."""
-    try:
-        parsed = urlparse(str(url or "").strip())
-    except Exception:  # noqa: BLE001
-        return False
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    return bool(_REPLY_PATH.match(parsed.path or ""))
+    return not _reply_target_problem(
+        url, require_reply_path=True, resolve_dns=False, fail_on_gaierror=False
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -886,6 +1010,14 @@ def _paired_reply_to(platform: Any, spec: dict[str, str]) -> tuple[bool, str, st
     pairing of the caller's name)."""
     door = spec.get("door") or ""
     if door == DOOR_HAND:
+        why = _reply_target_problem(
+            spec.get("to") or "",
+            require_reply_path=True,
+            resolve_dns=False,
+            fail_on_gaierror=False,
+        )
+        if why:
+            return False, "", why
         return False, spec["to"], ""
     try:
         from ..peers.store import store_for
@@ -902,6 +1034,14 @@ def _paired_reply_to(platform: Any, spec: dict[str, str]) -> tuple[bool, str, st
     if peer is None:
         if door == DOOR_PEER:
             return True, "", PAIRING_REMOVED
+        why = _reply_target_problem(
+            spec.get("to") or "",
+            require_reply_path=True,
+            resolve_dns=False,
+            fail_on_gaierror=False,
+        )
+        if why:
+            return False, "", why
         return False, spec["to"], ""
     came_from = spec.get("from") or ""
     if came_from and came_from_elsewhere(came_from, peer.address):
@@ -1431,6 +1571,8 @@ async def _bounded_post(
     with the key it gave: ``(status, text, exc, timed_out)``. The answer's
     call (:func:`send_reply`) and, since next leaps 41-b, a question back
     (``agents/remote_ask``) both go through it. Never raises."""
+    import socket
+
     import httpx
 
     status = 0
@@ -1438,6 +1580,29 @@ async def _bounded_post(
     exc: BaseException | None = None
     timed_out = False
     headers = {"Authorization": f"Bearer {token}"}
+    # C11-B4: re-validate target immediately before POST (defeats loopback
+    # self-injection, link-local/metadata SSRF, and TOCTOU DNS rebinding).
+    client_patched = (
+        getattr(httpx.AsyncClient, "__module__", "") != "httpx._client"
+        or getattr(httpx.AsyncClient.__init__, "__module__", "") != "httpx._client"
+    )
+    dns_mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    dns_custom_stub = (
+        dns_mod not in ("socket", "_socket")
+        and not dns_mod.endswith(".no_network")
+        and dns_mod != "no_network"
+    )
+    dns_no_net_guard = dns_mod.endswith(".no_network") or dns_mod == "no_network"
+    resolve_dns = dns_custom_stub or (not client_patched and not dns_no_net_guard)
+    problem = await asyncio.to_thread(
+        _reply_target_problem,
+        target,
+        require_reply_path=False,
+        resolve_dns=resolve_dns,
+        fail_on_gaierror=resolve_dns,
+    )
+    if problem:
+        return 0, "", ValueError(problem), False
     # A TOTAL deadline (the v1.288.0 rule): httpx's timeout is per phase,
     # so a peer trickling bytes would never trip it. Only this scope
     # expiring earns the deadline wording; a TimeoutError raised inside

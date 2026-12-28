@@ -1309,6 +1309,10 @@ def _part_label(name: str) -> str:
         return "the workbook structure"
     if n.startswith(("xl/pivotcache/", "xl/pivottables/")):
         return "a pivot table"
+    if n.startswith(("xl/slicers/", "xl/slicercaches/")):
+        return "a slicer"
+    if n.startswith(("xl/timelines/", "xl/timelinecaches/")):
+        return "a timeline"
     if n.startswith("xl/externallinks/"):
         return "an external link"
     if n == "word/settings.xml":
@@ -1709,6 +1713,13 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     "datafield": ("name",),
     "pagefield": ("name",),
     "item": ("n",),
+    # C11-B1: Slicer / SlicerCache / Timeline / TimelineCache metadata & cached items.
+    "slicercachedefinition": ("name", "sourcename"),
+    "slicer": ("name", "caption", "cache"),
+    "i": ("n", "c"),
+    "level": ("uniquename", "sourcecaption"),
+    "timeline": ("name", "caption", "cache"),
+    "timelinecachedefinition": ("name", "sourcename"),
     # Uneditable connection / queryTable metadata still checked on read-back.
     "connection": ("name", "description", "ssoid"),
     "dbpr": ("connection", "command"),
@@ -1724,6 +1735,20 @@ _XLSX_PIVOT_ATTR_LOCALS = frozenset({
     "datafield",
     "pagefield",
     "item",
+})
+_XLSX_SLICER_TIMELINE_PREFIXES = (
+    "xl/slicers/",
+    "xl/slicercaches/",
+    "xl/timelines/",
+    "xl/timelinecaches/",
+)
+_XLSX_SLICER_TIMELINE_ATTR_LOCALS = frozenset({
+    "slicercachedefinition",
+    "slicer",
+    "i",
+    "level",
+    "timeline",
+    "timelinecachedefinition",
 })
 _XML_STRUCT_ATTR_NS = (
     "{http://www.w3.org/2000/xmlns/}",
@@ -2466,6 +2491,7 @@ def _redact_xlsx(
             or low.startswith("xl/persons/")
             or low.startswith("xl/pivotcache/")
             or low.startswith("xl/pivottables/")
+            or low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
             or low.startswith("xl/externallinks/")
             or (low.startswith("customxml/item") and not low.startswith("customxml/itemprops"))
             or low == "docprops/custom.xml"
@@ -2483,6 +2509,7 @@ def _redact_xlsx(
             changed_here = True
         low = part_name.lower()
         is_pivot = low.startswith(("xl/pivotcache/", "xl/pivottables/"))
+        is_slicer_timeline = low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
         is_ext_link = low.startswith("xl/externallinks/")
         is_custom_item = low.startswith("customxml/item") and not low.startswith(
             "customxml/itemprops"
@@ -2500,6 +2527,7 @@ def _redact_xlsx(
                 (low.startswith("xl/threadedcomments/") and local == "text")
                 or (low == "docprops/custom.xml" and local in ("lpwstr", "lpstr", "bstr"))
                 or (is_pivot and local in ("t", "text"))
+                or (is_slicer_timeline and local in ("t", "text"))
                 or (is_ext_link and local in ("v", "t"))
             ) and el.text and el.text.strip():
                 masked_el, part_el = _apply_spans(el.text, fn(el.text))
@@ -2527,6 +2555,17 @@ def _redact_xlsx(
                             if part_pv:
                                 el.set(attr_k, masked_pv)
                                 _merge_counts(counts, part_pv)
+                                changed_here = True
+            if is_slicer_timeline and local in _XLSX_SLICER_TIMELINE_ATTR_LOCALS:
+                target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
+                for attr_k in list(el.attrib):
+                    if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_st, part_st = _apply_spans(raw_v, fn(raw_v))
+                            if part_st:
+                                el.set(attr_k, masked_st)
+                                _merge_counts(counts, part_st)
                                 changed_here = True
             if is_ext_link and local in ("sheetname", "definedname"):
                 target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())

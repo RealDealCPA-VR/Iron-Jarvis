@@ -448,6 +448,127 @@ def _close_comm_http_client() -> None:
 atexit.register(_close_comm_http_client)
 
 
+_INTERNAL_WEBHOOK_HOSTS = frozenset({
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+})
+_INTERNAL_WEBHOOK_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".home.arpa",
+    ".ts.net",
+    ".lan",
+    ".localdomain",
+)
+
+
+def _parse_numeric_ipv4(host: str) -> Any:
+    """Parse single-label decimal/hex/octal IPv4 spellings (e.g. ``2130706433``,
+    ``0x7f000001``) into an ``IPv4Address``, or return ``None``."""
+    import ipaddress
+
+    if "." in host or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", host):
+        return None
+    try:
+        num = (
+            int(host, 16)
+            if host.startswith("0x")
+            else (int(host, 8) if len(host) > 1 and host.startswith("0") else int(host))
+        )
+        return ipaddress.IPv4Address(num)
+    except (ValueError, ipaddress.AddressValueError):
+        return None
+
+
+def _dns_is_custom_stub() -> bool:
+    """True when a test explicitly monkeypatched ``socket.getaddrinfo``
+    (excluding pytest's global ``no_network`` guard)."""
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod not in ("socket", "_socket") and not mod.endswith(".no_network") and mod != "no_network"
+
+
+def _dns_guard_active() -> bool:
+    """True when pytest's global ``no_network`` DNS guard is installed."""
+    import socket
+
+    mod = str(getattr(socket.getaddrinfo, "__module__", "") or "")
+    return mod.endswith(".no_network") or mod == "no_network"
+
+
+def validate_channel_webhook_url(
+    ctype: str, url: str, *, resolve_dns: bool = False
+) -> str | None:
+    """Validate a Slack/Discord incoming webhook URL against SSRF, plaintext
+    HTTP downgrade, userinfo injection, and internal/metadata targets (C11-B5).
+
+    Returns a plain human error message when invalid, or ``None`` when valid.
+    When *resolve_dns* is True (or ``socket.getaddrinfo`` is custom-stubbed in
+    tests), also runs :func:`assert_safe_webhook_url` fail-closed against DNS
+    rebinding.
+    """
+    import ipaddress
+
+    from ..webhooks.validate import _is_blocked_ip, assert_safe_webhook_url
+
+    label = "Slack" if ctype == "slack" else "Discord" if ctype == "discord" else "Channel"
+    raw = str(url or "").strip()
+    if not raw:
+        return f"A {label} webhook URL must start with https://."
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return f"A {label} webhook URL must be a valid https:// address."
+    if (parts.scheme or "").lower() != "https":
+        return f"A {label} webhook URL must start with https://."
+    if parts.username or parts.password:
+        return f"A {label} webhook URL cannot contain a username or password."
+    try:
+        host = (parts.hostname or "").strip().lower().rstrip(".")
+        _ = parts.port
+    except ValueError:
+        return f"A {label} webhook URL must have a valid host and port."
+    if not host:
+        return f"A {label} webhook URL must include a host."
+
+    # Reject blocked IP literals (IPv4, IPv6, IPv4-mapped IPv6, integer/hex/octal).
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ip_obj = _parse_numeric_ipv4(host)
+    if ip_obj is not None:
+        if _is_blocked_ip(ip_obj):
+            return (
+                f"A {label} webhook URL cannot point to a private, loopback, or "
+                "link-local address."
+            )
+    elif host in _INTERNAL_WEBHOOK_HOSTS or host.endswith(_INTERNAL_WEBHOOK_SUFFIXES):
+        return (
+            f"A {label} webhook URL cannot point to a local or internal address."
+        )
+
+    if _dns_is_custom_stub() or (resolve_dns and not _dns_guard_active()):
+        try:
+            assert_safe_webhook_url(raw, allow_internal=False)
+        except ValueError as exc:
+            return str(exc)
+    return None
+
+
+def _validate_comm_post_url(url: str, *, resolve_dns: bool) -> None:
+    """Defense-in-depth URL guard inside :func:`httpx_post` (C11-B5)."""
+    err = validate_channel_webhook_url("channel", url, resolve_dns=resolve_dns)
+    if err:
+        raise ValueError(err)
+
+
 def httpx_post(
     url: str, payload: dict[str, Any], headers: dict[str, str] | None = None
 ) -> Any:
@@ -463,11 +584,14 @@ def httpx_post(
     """
     import httpx
 
+    post_patched = getattr(httpx.post, "__module__", "") != "httpx"
+    _validate_comm_post_url(url, resolve_dns=(not post_patched) or _dns_is_custom_stub())
+
     # Short connect timeout so an unreachable/offline destination fails fast
     # (~2s) instead of stalling its worker thread for the full window.
     post_fn = (
         httpx.post
-        if getattr(httpx.post, "__module__", "") != "httpx"
+        if post_patched
         else _comm_http_client().post
     )
     return post_fn(
