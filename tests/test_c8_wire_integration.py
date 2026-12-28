@@ -514,7 +514,7 @@ async def test_c8_wire_local_only_media_agents_skills_routing_webhooks(
         except OSError:
             sym_png = None
         if sym_png is not None:
-            sym_prob = pixio_http.local_upload_problem(sym_png)
+            sym_prob = pixio_http.local_upload_problem(sym_png, engine=engine)
             assert sym_prob != "" and "not a media file" in sym_prob.lower()
 
         # Confine readable_folders so blocked_dir is refused by fs_read_ok / Client Wall
@@ -522,8 +522,8 @@ async def test_c8_wire_local_only_media_agents_skills_routing_webhooks(
             cfg_scoped = Config(home=home, project_root=tmp_path, readable_folders=[str(allowed_dir)])
             fs_policy.use_config(cfg_scoped)
             try:
-                assert pixio_http.local_upload_problem(good_png) == ""
-                walled_prob = pixio_http.local_upload_problem(walled_png)
+                assert pixio_http.local_upload_problem(good_png, engine=engine) == ""
+                walled_prob = pixio_http.local_upload_problem(walled_png, engine=engine)
                 assert walled_prob.startswith("blocked:")
             finally:
                 fs_policy.use_config(None)

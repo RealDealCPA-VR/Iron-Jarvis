@@ -263,12 +263,14 @@ class PixioProvider(MediaProvider):
         *,
         config: Any = None,
         clock: Callable[[], float] = time.monotonic,
+        engine: Any = None,
     ) -> None:
         self._key_resolver = key_resolver or env_key_resolver
         self._http: HttpRequest = http or default_http
         self._http_upload = http_upload
         self._config = config
         self._clock = clock
+        self._engine = engine
         self._models_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._models_lock = asyncio.Lock()
         # MD-P2-3(h): API-key-scoped TTL cache for GET /api/v1/pricing
@@ -552,13 +554,14 @@ class PixioProvider(MediaProvider):
     def has_upload(self) -> bool:
         return True
 
-    async def upload(self, path: Any, *, mime: str = "") -> str:
+    async def upload(self, path: Any, *, mime: str = "", engine: Any = None) -> str:
         from .pixio_http import MAX_UPLOAD_BYTES, local_upload_problem
 
         p = Path(path)
+        eff_engine = engine if engine is not None else self._engine
 
         def _validate_and_publish() -> str:
-            problem = local_upload_problem(p, max_bytes=MAX_UPLOAD_BYTES)
+            problem = local_upload_problem(p, max_bytes=MAX_UPLOAD_BYTES, engine=eff_engine)
             if problem:
                 raise MediaError("provider_error", problem)
             key = self._need_key()

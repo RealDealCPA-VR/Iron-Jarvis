@@ -41,6 +41,7 @@ and the list of file names actually used (the turn's ``folder_rules`` receipt).
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,32 +91,170 @@ def chat_folder_rules_enabled(config: Any) -> bool:
         return True
 
 
-def _usable_folder(root: Any) -> Path | None:
-    """The folder as a Path when a turn may READ in it, else None."""
+def _wall_allows_path(
+    target_folder: Path,
+    file_path: Path | None = None,
+    *,
+    engine: Any = None,
+) -> bool:
+    """Client Wall check for folder rule reads (C13-A7). Fails closed when the
+    turn wall is unhealthy or unreadable, or when a client/outside/spanning turn
+    tries to read rules from another folder."""
+    try:
+        from ..workmap import keys as wm_keys
+        from ..workmap.clients import wall
+
+        if wall.on_owner_screen():
+            return True
+        turn = wall.current()
+        if not turn.ok:
+            return False
+        if engine is not None:
+            from ..workmap.clients import store as client_store
+
+            cmap = client_store.load_wall_map(engine)
+            files = [str(file_path)] if file_path is not None else ()
+            if not wall.may_tell(turn, cmap, folder=str(target_folder), files=files):
+                return False
+            if file_path is not None:
+                parent = wall.parent_folder(str(file_path))
+                if parent and not wall.may_tell(turn, cmap, folder=parent, files=files):
+                    return False
+            return True
+        if turn.outside:
+            return False
+        if turn.owner is not None or turn.spans:
+            turn_fk = str(getattr(turn, "folder_key", "") or "")
+            if not turn_fk:
+                return False
+            cand_fk = wm_keys.folder_key(wm_keys.home_folder(str(target_folder)))
+            if not cand_fk:
+                return False
+            if cand_fk != turn_fk and not wm_keys.inside(cand_fk, turn_fk):
+                return False
+            if file_path is not None:
+                file_parent = wall.parent_folder(str(file_path))
+                if file_parent:
+                    fp_fk = wm_keys.folder_key(wm_keys.home_folder(file_parent))
+                    if not fp_fk or (fp_fk != turn_fk and not wm_keys.inside(fp_fk, turn_fk)):
+                        return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed on wall error
+        log.debug("folder rules: client wall check failed", exc_info=True)
+        return False
+
+
+_POSIX_OS_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symlink or Windows NTFS junction; fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """True if *path* or any ancestor up to *stop_at* is a symlink or NTFS junction."""
+    cur = Path(os.path.abspath(str(path)))
+    if _is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if stop_resolved is not None:
+            if cur == stop_abs:
+                return _is_link_or_junction(cur)
+            try:
+                if cur.resolve() == stop_resolved:
+                    return _is_link_or_junction(cur)
+            except OSError:
+                return True
+        elif os.name != "nt" and str(cur) in _POSIX_OS_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def _usable_folder(root: Any, *, engine: Any = None) -> Path | None:
+    """The folder as a Path when a turn may READ in it, else None.
+    Policy and UNC checks always run BEFORE any filesystem stat/is_dir call
+    so network spellings never trigger SMB/NTLM probes (C13-A7)."""
     from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
 
     raw = str(root or "").strip()
     if not raw:
         return None
     p = Path(raw)
-    if not p.is_absolute() or not p.is_dir():
+    if not p.is_absolute():
         return None
     ok, _why = fs_read_ok(str(p))
-    return p if ok else None
-
-
-def _read_one(path: Path) -> str | None:
-    """The file's text (at most :data:`READ_CHARS` characters), or None when it
-    is missing, not a regular file, refused by the file policy, or unreadable."""
-    from ..core.fs_policy import fs_read_ok
-
+    if not ok or _network_spelling(raw):
+        return None
     try:
-        if not path.is_file():
+        if _is_link_or_junction(p) or not p.is_dir():
             return None
-        ok, _why = fs_read_ok(str(path))
-        if not ok:
+        resolved = p.resolve(strict=True)
+    except OSError:
+        return None
+    ok_res, _why_res = fs_read_ok(str(resolved))
+    if not ok_res:
+        return None
+    if not _wall_allows_path(resolved, engine=engine):
+        return None
+    return resolved
+
+
+def _read_one(
+    path: Path,
+    *,
+    base_folder: Path | None = None,
+    engine: Any = None,
+) -> str | None:
+    """The file's text (at most :data:`READ_CHARS` characters), or None when it
+    is missing, a symlink/junction, outside ``base_folder``, refused by the
+    file policy or Client Wall, or unreadable."""
+    from ..core import pathcase
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
+
+    raw_path = str(path)
+    ok, _why = fs_read_ok(raw_path)
+    if not ok or _network_spelling(raw_path):
+        return None
+    try:
+        if _is_link_or_junction(path):
             return None
-        with open(path, "rb") as fh:
+        if base_folder is not None:
+            if _has_link_or_junction_ancestor(path, stop_at=base_folder):
+                return None
+            base_res = base_folder.resolve(strict=True)
+            resolved = path.resolve(strict=True)
+            if not pathcase.within(resolved, base_res):
+                return None
+        else:
+            resolved = path.resolve(strict=True)
+        if not resolved.is_file():
+            return None
+        ok_res, _why_res = fs_read_ok(str(resolved))
+        if not ok_res:
+            return None
+        check_folder = base_folder.resolve(strict=True) if base_folder is not None else resolved.parent
+        if not _wall_allows_path(check_folder, resolved, engine=engine):
+            return None
+        with open(resolved, "rb") as fh:
             data = fh.read(_READ_BYTES)
     except OSError:
         log.debug("folder rules: %s unreadable", path, exc_info=True)
@@ -160,6 +299,7 @@ def read_rule_files(
     event_bus: Any = None,
     session_id: str | None = None,
     fallback_root: Any = None,
+    engine: Any = None,
 ) -> list[RuleFile]:
     """The rule files in ``root`` that may be injected, in ``names`` order.
 
@@ -174,7 +314,7 @@ def read_rule_files(
         return _read_rule_files(
             root, names, total_cap=total_cap, source_prefix=source_prefix,
             first_only=first_only, event_bus=event_bus, session_id=session_id,
-            fallback_root=fallback_root,
+            fallback_root=fallback_root, engine=engine,
         )
     except Exception:  # noqa: BLE001 — the rules must never break a turn
         log.warning("folder rules could not be read; continuing without them", exc_info=True)
@@ -191,22 +331,23 @@ def _read_rule_files(
     event_bus: Any,
     session_id: str | None,
     fallback_root: Any = None,
+    engine: Any = None,
 ) -> list[RuleFile]:
     from ..core.promptguard import publish_blocked, scan_context
 
-    folder = _usable_folder(root)
+    folder = _usable_folder(root, engine=engine)
     # v1.375.0: a Build session on its own branch reads each file from its
     # WORKTREE, else from the folder in the main checkout — an untracked
     # AGENTS.local.md is not in a new worktree. None = one folder, as before.
-    spare = _usable_folder(fallback_root) if fallback_root else None
+    spare = _usable_folder(fallback_root, engine=engine) if fallback_root else None
     if folder is None and spare is None:
         return []
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
     for name in names:
-        raw = _read_one(folder / name) if folder is not None else None
+        raw = _read_one(folder / name, base_folder=folder, engine=engine) if folder is not None else None
         if raw is None and spare is not None:
-            raw = _read_one(spare / name)
+            raw = _read_one(spare / name, base_folder=spare, engine=engine)
         if raw is None:
             continue
         if first_only:
@@ -264,7 +405,7 @@ def render_chat_section(files: list[RuleFile]) -> str:
 
 def chat_folder_rules_block(
     root: Any, *, event_bus: Any = None, session_id: str | None = "chat",
-    fallback_root: Any = None,
+    fallback_root: Any = None, engine: Any = None,
 ) -> tuple[str, list[str]]:
     """``(section, used)`` for a chat turn grounded in a project whose folder
     is ``root``: the fenced sections ("" when nothing was usable) and the file
@@ -274,7 +415,7 @@ def chat_folder_rules_block(
         files = read_rule_files(
             root, CHAT_RULE_FILES, total_cap=CHAT_RULES_CAP,
             source_prefix=CHAT_SOURCE_PREFIX, event_bus=event_bus, session_id=session_id,
-            fallback_root=fallback_root,
+            fallback_root=fallback_root, engine=engine,
         )
         return render_chat_section(files), [f.name for f in files]
     except Exception:  # noqa: BLE001 — the rules must never break a turn

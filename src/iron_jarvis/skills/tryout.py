@@ -349,6 +349,206 @@ def _last_reply(lines: list[Any]) -> str:
     return ""
 
 
+_TRYOUT_RESERVED_SEGMENTS: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
+_TRYOUT_POSIX_SYMLINK_DIRS: frozenset[str] = frozenset({"/var", "/tmp", "/etc"})
+
+
+def _is_unsafe_path_spelling(raw: str) -> str:
+    """Text-only path safety check (zero filesystem calls)."""
+    text = str(raw or "")
+    if not text.strip():
+        return "Path is required."
+    if "\x00" in text:
+        return "Path cannot contain NUL bytes."
+    trimmed = text.strip()
+    norm_bs = trimmed.replace("/", "\\")
+    if trimmed.startswith(("\\\\", "//")) or norm_bs.startswith(("\\\\", "\\??\\")):
+        return "Network share (UNC/SMB) and device paths are refused."
+    if trimmed.startswith("\\"):
+        return "Leading-backslash root-relative paths are refused."
+    if os.name == "nt" and trimmed.startswith("/"):
+        return "Root-relative paths without a drive letter are refused on Windows."
+    if len(trimmed) >= 2 and trimmed[0].isalpha() and trimmed[1] == ":":
+        if os.name != "nt":
+            return "Windows drive-letter paths are not valid on POSIX."
+        if len(trimmed) < 3 or trimmed[2] not in ("\\", "/"):
+            return "Drive-relative paths without a separator are refused."
+    parts = [seg for seg in norm_bs.split("\\") if seg != ""]
+    for idx, seg in enumerate(parts):
+        if idx == 0 and len(seg) == 2 and seg[0].isalpha() and seg[1] == ":":
+            continue
+        if seg == ".":
+            continue
+        if seg == "..":
+            return "Path cannot contain parent-directory traversal ('..')."
+        if ":" in seg:
+            return f"Path segment '{seg}' contains a disallowed colon (alternate data stream)."
+        if seg != seg.rstrip(" ."):
+            return f"Path segment '{seg}' cannot end with a space or dot."
+        base = seg.rstrip(" .").split(".", 1)[0].strip().lower()
+        if base in _TRYOUT_RESERVED_SEGMENTS:
+            return f"Path uses reserved Windows device name '{seg}'."
+    return ""
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symlink or Windows NTFS junction; fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _has_link_or_junction_ancestor(path: Path, *, stop_at: Path | None = None) -> bool:
+    """True if *path* or any ancestor up to *stop_at* is a symlink or NTFS junction."""
+    cur = Path(os.path.abspath(str(path)))
+    if _is_link_or_junction(cur):
+        return True
+    stop_abs = Path(os.path.abspath(str(stop_at))) if stop_at is not None else None
+    stop_resolved = Path(stop_at).resolve() if stop_at is not None else None
+    while True:
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+        if stop_resolved is not None:
+            if cur == stop_abs:
+                return _is_link_or_junction(cur)
+            try:
+                if cur.resolve() == stop_resolved:
+                    return _is_link_or_junction(cur)
+            except OSError:
+                return True
+        elif os.name != "nt" and str(cur) in _TRYOUT_POSIX_SYMLINK_DIRS:
+            continue
+        if _is_link_or_junction(cur):
+            return True
+    return False
+
+
+def _tryout_path_allowed(
+    raw_path: Any,
+    *,
+    base: "Path | None" = None,
+    engine: Any = None,
+    wall_ctx: Any = None,
+    cmap_cache: "list[Any] | None" = None,
+) -> "Path | None":
+    """C13-A12: Guard every candidate input path BEFORE any ``is_file()``,
+    ``stat()``, or ``copy2()`` call: reject UNC/unsafe spellings, reject
+    symlinks/junctions, enforce ``fs_read_ok``, and enforce the Client Wall."""
+    from ..core import pathcase
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
+    from ..workmap import keys as wm_keys
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return None
+    if _network_spelling(raw) or _is_unsafe_path_spelling(raw):
+        return None
+    ok, _why = fs_read_ok(raw)
+    if not ok:
+        return None
+    p = Path(raw)
+    try:
+        if _is_link_or_junction(p):
+            return None
+        # Reject direct parent symlink/junction (avoiding macOS /var or /tmp system links).
+        parent_p = p.parent
+        if parent_p and str(parent_p) not in ("/", "\\", "/var", "/tmp") and _is_link_or_junction(parent_p):
+            return None
+        base_res: Path | None = None
+        if base is not None:
+            try:
+                base_str = str(base)
+                if not _network_spelling(base_str) and not _is_unsafe_path_spelling(base_str) and not _is_link_or_junction(base):
+                    base_res = base.resolve()
+            except OSError:
+                base_res = None
+        lex_under = False
+        if base_res is not None and base is not None:
+            try:
+                p.relative_to(base)
+                lex_under = True
+            except ValueError:
+                lex_under = False
+        # Check EVERY ancestor for symlink/junction — bounded to `base` when inside
+        # `base`, and all the way to filesystem root for `from elsewhere/` paths
+        # (C13-A12; skips standard POSIX /var, /tmp, /etc OS links when stop_at=None).
+        if _has_link_or_junction_ancestor(p, stop_at=base if lex_under else None):
+            return None
+        if not p.is_file():
+            return None
+        resolved = p.resolve(strict=True)
+        if _is_link_or_junction(resolved):
+            return None
+    except OSError:
+        return None
+    ok_res, _why_res = fs_read_ok(str(resolved))
+    if not ok_res:
+        return None
+    if base_res is not None:
+        try:
+            p.relative_to(base)
+            lex_under = True
+        except ValueError:
+            lex_under = False
+        if lex_under and not pathcase.within(resolved, base_res):
+            return None
+    # Client Wall enforcement.
+    if not wall.on_owner_screen():
+        turn = wall_ctx if wall_ctx is not None else wall.current()
+        if not getattr(turn, "ok", False):
+            return None
+        if engine is not None:
+            try:
+                if cmap_cache is not None and cmap_cache:
+                    cmap = cmap_cache[0]
+                else:
+                    cmap = client_store.load_wall_map(engine)
+                    if cmap_cache is not None:
+                        cmap_cache.append(cmap)
+            except Exception:  # noqa: BLE001 — fail closed
+                return None
+            for cand in (p, resolved):
+                cstr = str(cand)
+                parent = wall.parent_folder(cstr)
+                stem = cand.stem
+                if not wall.may_tell(
+                    turn, cmap, folder=parent, title=stem, files=[cstr], snippet=stem
+                ) or not wall.may_tell(
+                    turn, cmap, folder=cstr, title=stem, files=[cstr], snippet=stem
+                ):
+                    return None
+        else:
+            if getattr(turn, "outside", False):
+                return None
+            if getattr(turn, "owner", None) is not None or getattr(turn, "spans", False):
+                turn_fk = str(getattr(turn, "folder_key", "") or "")
+                if not turn_fk:
+                    return None
+                for cand in (p, resolved):
+                    parent = wall.parent_folder(str(cand))
+                    if not parent:
+                        return None
+                    cand_fk = wm_keys.folder_key(wm_keys.home_folder(parent))
+                    if not cand_fk or (cand_fk != turn_fk and not wm_keys.inside(cand_fk, turn_fk)):
+                        return None
+    return p
+
+
 def reference_of(engine: Any, proposal: Any) -> "Reference | str":
     """The draft's reference (its NEWEST unit, read again), or why it cannot
     be tried (a key of :data:`NOT_TRIED_WORDS`). BLOCKING; never raises."""
@@ -367,7 +567,7 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
             # 19-c: a draft from the work record's coding sessions is read
             # the same way, but (like every draft the owner did not teach) a
             # chat that ran commands is not tried.
-            return _outside_reference(newest, units, taught=bool(evidence.get("taught")))
+            return _outside_reference(newest, units, taught=bool(evidence.get("taught")), engine=engine)
         if newest.get("run"):
             got = repeats.reread_runs(engine, {"units": [newest]})
             if not got:
@@ -403,7 +603,13 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
             if windows_only(ran):
                 return "windows"
         read, wrote = _paths_of(rows)
-        inputs = [p for p in read if Path(p).is_file()]
+        base_p = Path(folder) if folder else None
+        cmap_cache: list[Any] = []
+        inputs: list[str] = []
+        for p in read:
+            safe = _tryout_path_allowed(p, base=base_p, engine=engine, cmap_cache=cmap_cache)
+            if safe is not None:
+                inputs.append(str(safe))
         if read and not inputs:
             return "gone"
         if not read:
@@ -425,7 +631,9 @@ def reference_of(engine: Any, proposal: Any) -> "Reference | str":
         return "unreadable"
 
 
-def _outside_reference(newest: dict, units: list, *, taught: bool = True) -> "Reference | str":
+def _outside_reference(
+    newest: dict, units: list, *, taught: bool = True, engine: Any = None
+) -> "Reference | str":
     """Release D1: a taught Claude Code / Codex chat as the reference, read
     again from its own file (only read; ``skills/teach``). The same rules as
     a run or a chat: a chat that ran commands is not tried (D2 tries it in the
@@ -449,7 +657,14 @@ def _outside_reference(newest: dict, units: list, *, taught: bool = True) -> "Re
     if TT.read_outside(events):
         return "unreadable"
     read, wrote = TT.paths(events)
-    inputs = [p for p in read if Path(p).is_file()]
+    proj_folder = str(summary.get("project") or "")
+    base_p = Path(proj_folder) if proj_folder else None
+    cmap_cache: list[Any] = []
+    inputs: list[str] = []
+    for p in read:
+        safe = _tryout_path_allowed(p, base=base_p, engine=engine, cmap_cache=cmap_cache)
+        if safe is not None:
+            inputs.append(str(safe))
     if read and not inputs:
         return "gone"
     if not read:
@@ -553,18 +768,31 @@ def _inside(child: Path, parent: Path) -> bool:
         return False
 
 
-def practice_copy(ref: Reference, folder: Path) -> tuple[str, dict[str, str]]:
+def practice_copy(
+    ref: Reference,
+    folder: Path,
+    *,
+    engine: Any = None,
+    wall_ctx: Any = None,
+) -> tuple[str, dict[str, str]]:
     """Copy the reference's inputs into ``folder`` (emptied first): a file
     inside the original folder keeps its place under it, any other goes in
     ``from elsewhere/``. Returns ``(the request words pointed at the copy,
-    {original path: copy path})``."""
+    {original path: copy path})``. Every input is verified against UNC/unsafe
+    spellings, symlinks/junctions, ``fs_read_ok``, and the Client Wall before
+    any stat or copy (C13-A12)."""
     if folder.exists():
         shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
     base = Path(ref.folder) if ref.folder else None
     mapping: dict[str, str] = {}
+    cmap_cache: list[Any] = []
     for src in ref.inputs:
-        p = Path(src)
+        p = _tryout_path_allowed(
+            src, base=base, engine=engine, wall_ctx=wall_ctx, cmap_cache=cmap_cache
+        )
+        if p is None:
+            continue
         if base is not None and _inside(p, base):
             dest = folder / p.resolve().relative_to(base.resolve())
         else:
@@ -574,7 +802,10 @@ def practice_copy(ref: Reference, folder: Path) -> tuple[str, dict[str, str]]:
                 dest = folder / "from elsewhere" / f"{p.stem} ({k}){p.suffix}"
                 k += 1
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, dest)
+        resolved_src = p.resolve(strict=True)
+        if _is_link_or_junction(resolved_src):
+            continue
+        shutil.copy2(resolved_src, dest)
         mapping[str(p)] = str(dest)
     words = ref.words
     pairs = sorted(mapping.items(), key=lambda kv: -len(kv[0]))

@@ -216,8 +216,10 @@ def _iso(moment: Any) -> "str | None":
 # the repository a folder's remote names
 # --------------------------------------------------------------------------- #
 
-_NAME_RX = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
-_HOST_RX = re.compile(r"^[a-z0-9.-]{1,200}$")
+_NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_HOST_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 _LOGIN_RX = re.compile(r"[^A-Za-z0-9_.\-\[\]]")
 
 
@@ -241,19 +243,20 @@ class Repo:
         return self.slug if self.host == "github.com" else f"{self.host}/{self.slug}"
 
     def api_args(self) -> list[str]:
-        return [] if self.host == "github.com" else ["--hostname", self.host]
+        return [] if self.host == "github.com" else [f"--hostname={self.host}"]
 
     def issue_url_prefix(self) -> str:
         return f"https://{self.host}/{self.slug}/issues/".lower()
 
 
 def repo_of(host: Any, owner: Any, repo: Any) -> "Repo | None":
-    """A :class:`Repo` from its parts, checked to GitHub's characters (so no
-    word from anywhere reaches a ``gh`` argument), or None."""
-    h, o, r = str(host or "").lower(), str(owner or ""), str(repo or "")
-    if not _HOST_RX.match(h) or "github" not in h:
+    """A :class:`Repo` from its parts, checked to strict GitHub hosts and safe
+    non-option tokens (so no attacker host or leading-hyphen flag reaches
+    ``gh``; C13-A11), or None."""
+    h, o, r = str(host or "").strip().lower(), str(owner or "").strip(), str(repo or "").strip()
+    if not B.is_github_host(h) or not _HOST_RX.fullmatch(h):
         return None
-    if not _NAME_RX.match(o) or not _NAME_RX.match(r) or o in (".", "..") or r in (".", ".."):
+    if not _NAME_RX.fullmatch(o) or not _NAME_RX.fullmatch(r):
         return None
     return Repo(host=h, owner=o, repo=r)
 
@@ -365,7 +368,10 @@ def _issue(item: Any, repo: Repo) -> "dict[str, Any] | None":
 def list_labelled(repo: Repo, label: str, cwd: Path) -> list[dict[str, Any]]:
     """The repository's OPEN issues carrying ``label`` (at most
     :data:`MAX_LISTED`), each made safe by :func:`_issue`. BLOCKING."""
-    out = _run(["issue", "list", "--repo", repo.repo_arg(), "--label", label, "--state", "open",
+    clean_label = str(label or "").strip()
+    if not clean_label or clean_label.startswith("-") or any(c in clean_label for c in ("\r", "\n", "\x00")):
+        raise IssueRefused("Issue label cannot be empty or start with a hyphen.")
+    out = _run(["issue", "list", f"--repo={repo.repo_arg()}", "--label", clean_label, "--state", "open",
                 "--json", "number,title,body,author,url,updatedAt", "--limit", str(MAX_LISTED)], cwd)
     data = _json(out)
     if not isinstance(data, list):
@@ -377,7 +383,7 @@ def list_labelled(repo: Repo, label: str, cwd: Path) -> list[dict[str, Any]]:
 def read_issue(repo: Repo, number: int, cwd: Path) -> dict[str, Any]:
     """One issue (``gh issue view``), made safe. BLOCKING."""
     try:
-        out = _run(["issue", "view", str(int(number)), "--repo", repo.repo_arg(),
+        out = _run(["issue", "view", str(int(number)), f"--repo={repo.repo_arg()}",
                     "--json", "number,title,body,author,url,state"], cwd)
     except IssueRefused as exc:
         if exc.status == 404:

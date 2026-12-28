@@ -221,25 +221,32 @@ def _generate_avatar_bytes(key: str, prompt: str, *, timeout_seconds: int = 180)
         {"providerId": "pixio", "modelId": chosen, "params": {"prompt": prompt}},
     )
     body = body if isinstance(body, dict) else {}
-    generation_id = str(body.get("contentId") or body.get("id") or "")
-    if not generation_id:
-        raise RuntimeError("Pixio generate returned no generation id")
+    generation_id = str(body.get("contentId") or body.get("id") or "").strip()
+    if (
+        not generation_id
+        or generation_id in (".", "..")
+        or ".." in generation_id
+        or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", generation_id)
+    ):
+        raise RuntimeError("Pixio generate returned an invalid generation id")
 
     deadline = time.monotonic() + max(1, timeout_seconds)
     while True:
-        body = _api("GET", f"/api/v1/generations/{generation_id}")
+        body = _api("GET", f"/api/v1/generations/{quote(generation_id, safe='')}")
         body = body if isinstance(body, dict) else {}
         state = str(body.get("status") or "").lower()
         if state == "succeeded":
             url = _output_url(body)
             if not url:
                 raise RuntimeError("generation succeeded but returned no output url")
-            # Public CDN link — never send the bearer key to a third-party host.
-            resp = _default_http("GET", url, {}, None)
-            status = int(getattr(resp, "status_code", 0) or 0)
-            if not 200 <= status < 300:
-                raise RuntimeError(f"portrait download failed ({status})")
-            return getattr(resp, "content", b"") or b""
+            from ...media.base import MediaError, fetch_public
+
+            # Public CDN link — SSRF-guarded streaming download with strict byte
+            # cap and no auth headers (C13-A10).
+            try:
+                return fetch_public(url, http=_default_http, max_bytes=_AVATAR_MAX_BYTES)
+            except MediaError as exc:
+                raise RuntimeError(exc.words) from None
         if state == "failed":
             raise RuntimeError(
                 f"generation failed: {_detail(body) or 'no error detail from Pixio'}"

@@ -92,12 +92,12 @@ def _wall_only(
     asked: list[tuple[str, str, str, str]],
 ) -> list[Any]:
     """THE CLIENT WALL over recent-activity entries (runs, chats, coding
-    sessions): when the turn in flight is client-scoped, spanning, outside, or
-    failed closed, gate each ``(kind, id, folder, line)`` through
+    sessions): gate each ``(kind, id, folder, line)`` through
     ``workmap.clients.wall.may_tell`` (including work-record folders/files) so
-    another client's activity never bleeds into this turn. Un-walled non-client
-    turns and the owner's own screens pass through unchanged. Fails closed on
-    any error. Never raises."""
+    confirmed or walled client activity never bleeds into general, cross-client,
+    spanning, or outside turns. Only the owner's own screens pass through
+    unwalled. Fails closed when ``engine is None`` or on any error. Never
+    raises."""
     if not entries:
         return []
     try:
@@ -108,13 +108,13 @@ def _wall_only(
         turn = wall.current()
         if not turn.ok:
             return []
-        if turn.owner is None and not turn.spans and not turn.outside:
-            return entries
         if engine is None:
-            return entries
+            return []
         from ..workmap.clients import store as client_store
 
         cmap = client_store.load_wall_map(engine)
+        if turn.owner is None and not turn.spans and not turn.outside and not cmap.confirmed:
+            return entries
         run_ids = [rid for kind, rid, _f, _ln in asked if kind == KIND_RUN and rid]
         chat_ids = [cid for kind, cid, _f, _ln in asked if kind == KIND_CHAT and cid]
         code_ids = [cid for kind, cid, _f, _ln in asked if kind == KIND_CODING and cid]
@@ -170,6 +170,28 @@ def _is_rehearsal_run(s: Any) -> bool:
         return False
 
 
+def _scan_run_field(raw: Any, limit: int, *, fallback: str) -> str:
+    """Scan a run's task or summary through promptguard before it enters a
+    system prompt (C13-A3). Uses ``strict=True`` so scanner faults fail closed
+    to ``(withheld)`` rather than leaking raw text, and avoids slicing a
+    ``[BLOCKED: ...]`` placeholder mid-bracket."""
+    text = str(raw or "")
+    if not text:
+        return fallback
+    try:
+        from ..core.promptguard import scan_context
+
+        res = scan_context(text, source="recent project activity", cap=None, strict=True)
+        if res.blocked:
+            cleaned = " ".join(res.text.split())
+            if not cleaned or len(cleaned) > limit:
+                return "(withheld)"[:limit]
+            return cleaned
+    except Exception:  # noqa: BLE001 — fail closed when scanner errors
+        return "(withheld)"[:limit]
+    return text[:limit]
+
+
 def run_line(s: Any) -> str:
     """One run's line — THE format both callers used (v1.141.0 parity).
 
@@ -181,11 +203,20 @@ def run_line(s: Any) -> str:
 
     # H-3: the run's task as the owner is shown it (a goal's try in its
     # goal's words, never its list's fenced items).
-    task = shown_task_of(s)[:80]
+    task = _scan_run_field(shown_task_of(s), 80, fallback="")
     if _is_rehearsal_run(s):
         return f"- [rehearsed] {task}: {REHEARSED_LINE}"
     status = getattr(getattr(s, "status", None), "value", getattr(s, "status", ""))
-    return f"- [{status}] {task}: {(s.summary or '(no summary)')[:160]}"
+    summary = _scan_run_field(getattr(s, "summary", None), 160, fallback="(no summary)")
+    line = f"- [{status}] {task}: {summary}"
+    try:
+        from ..core.promptguard import scan_context
+
+        if scan_context(f"{task}: {summary}", source="recent project activity", cap=None, strict=True).blocked:
+            return f"- [{status}] (withheld): (withheld)"
+    except Exception:  # noqa: BLE001 — fail closed when scanner errors
+        return f"- [{status}] (withheld): (withheld)"
+    return line
 
 
 def _naive(value: Any) -> datetime:
@@ -222,9 +253,12 @@ def _safe_title(raw: Any, source: str) -> str:
     title = _clean_title(raw)
     if not title:
         return ""
-    from ..core.promptguard import scan_context
+    try:
+        from ..core.promptguard import scan_context
 
-    if scan_context(title, source=source, cap=None).blocked:
+        if scan_context(title, source=source, cap=None, strict=True).blocked:
+            return ""
+    except Exception:  # noqa: BLE001 — fail closed when scanner errors
         return ""
     return title
 
@@ -345,10 +379,17 @@ def recent_lines(
     # is unchanged (byte-identical).
     if any(_run_local_only(s) for s in run_list) and _withhold_local_only():
         run_list = [s for s in run_list if not _run_local_only(s)]
+    def _raw_run_text(s: Any, line: str) -> str:
+        from ..goals.goal_list import shown_task_of
+
+        parts = [line, str(shown_task_of(s) or ""), str(getattr(s, "summary", "") or "")]
+        return " ".join(p for p in parts if p)
+
     base = [(_naive(getattr(s, "created_at", None)), run_line(s)) for s in run_list]
     if told is not None:
         base = _told_only(told, base, [
-            (KIND_RUN, str(getattr(s, "id", "") or ""), "", line) for s, (_when, line) in zip(run_list, base)
+            (KIND_RUN, str(getattr(s, "id", "") or ""), "", _raw_run_text(s, line))
+            for s, (_when, line) in zip(run_list, base)
         ])
     else:
         base = _wall_only(engine, base, [
@@ -356,7 +397,7 @@ def recent_lines(
                 KIND_RUN,
                 str(getattr(s, "id", "") or ""),
                 str(getattr(s, "workspace_path", "") or ""),
-                line,
+                _raw_run_text(s, line),
             )
             for s, (_when, line) in zip(run_list, base)
         ])

@@ -249,7 +249,7 @@ def _read_skill(text: str, path: str) -> dict[str, Any]:
     flagged = False
     try:
         for piece in (body, description, str(raw_name)):
-            if scan_context(piece, source="a skill from GitHub").blocked:
+            if scan_context(piece, source="a skill from GitHub", cap=None, strict=True).blocked:
                 flagged = True
     except Exception:  # noqa: BLE001 - cannot scan means cannot vouch for it
         flagged = True

@@ -1183,7 +1183,28 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
     if disc.scope:
         params["scope"] = disc.scope
     ap = urlparse(disc.authorization_endpoint)
-    query = parse_qsl(ap.query, keep_blank_values=True) + list(params.items())
+    reserved_oauth = {k.lower() for k in params} | {
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+        "code_verifier",
+        "scope",
+        "resource",
+        "nonce",
+        "prompt",
+        "response_mode",
+        "request",
+        "request_uri",
+    }
+    extra_query = [
+        (k, v)
+        for k, v in parse_qsl(ap.query, keep_blank_values=True)
+        if k.strip().lower() not in reserved_oauth
+    ]
+    query = extra_query + list(params.items())
     address = urlunparse((ap.scheme, ap.netloc, ap.path, ap.params, urlencode(query), ""))
     log.info("extension %r: a sign-in with %s was started", name, disc.company)
     return {"address": address, "company": disc.company}

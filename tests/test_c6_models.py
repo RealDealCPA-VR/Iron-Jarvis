@@ -1342,9 +1342,12 @@ async def test_c6_b11_inbound_goals_and_media_offload_sync_calls_off_loop(tmp_pa
     assert px_key_threads and px_key_threads[-1] is not loop_thread
     await px._all_pricing()
     assert px_key_threads[-1] is not loop_thread
+    from iron_jarvis.workmap.clients import wall as _wm_wall
+
     sample = tmp_path / "img.png"
     sample.write_bytes(_PNG_1PX)
-    uploaded_url = await px.upload(sample, mime="image/png")
+    with _wm_wall.owner_screen():
+        uploaded_url = await px.upload(sample, mime="image/png")
     assert uploaded_url == "https://cdn.example.com/u.png"
     assert px_key_threads[-1] is not loop_thread
 

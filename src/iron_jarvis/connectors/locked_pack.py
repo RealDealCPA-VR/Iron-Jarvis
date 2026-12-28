@@ -230,14 +230,177 @@ def locked_elsewhere_words(app: str) -> str:
     )
 
 
-def unlocked_copy(cfg: Any) -> str:
-    """The app's name when a pack row (or an add body, read the same way) runs
-    a LOCKED app's program without being that app's locked row — "" otherwise.
-    Reads the name, the command, every argument, a package and a URL."""
+_DRIVE_SEG_RX_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_RESERVED_WIN_SEGMENTS: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
+
+
+def _is_unsafe_path_spelling(raw: str) -> str:
+    """Text-only path spelling check (zero filesystem calls; mirrors
+    ``kits.script_tools.is_unsafe_path_spelling`` without adding a package edge)."""
+    text = str(raw or "")
+    if not text.strip():
+        return "Path is required."
+    if "\x00" in text:
+        return "Path cannot contain NUL bytes."
+    trimmed = text.strip()
+    norm_bs = trimmed.replace("/", "\\")
+    if trimmed.startswith(("\\\\", "//")) or norm_bs.startswith(("\\\\", "\\??\\")):
+        return "Network share (UNC/SMB) and device paths are refused."
+    if trimmed.startswith("\\"):
+        return "Leading-backslash root-relative paths are refused."
+    if os.name == "nt" and trimmed.startswith("/"):
+        return "Root-relative paths without a drive letter are refused on Windows."
+    if len(trimmed) >= 2 and trimmed[0] in _DRIVE_SEG_RX_CHARS and trimmed[1] == ":":
+        if os.name != "nt":
+            return "Windows drive-letter paths are not valid on POSIX."
+        if len(trimmed) < 3 or trimmed[2] not in ("\\", "/"):
+            return "Drive-relative paths without a separator are refused."
+    parts = [seg for seg in norm_bs.split("\\") if seg != ""]
+    for idx, seg in enumerate(parts):
+        if idx == 0 and len(seg) == 2 and seg[0] in _DRIVE_SEG_RX_CHARS and seg[1] == ":":
+            continue
+        if seg == ".":
+            continue
+        if seg == "..":
+            return "Path cannot contain parent-directory traversal ('..')."
+        if ":" in seg:
+            return f"Path segment '{seg}' contains a disallowed colon (alternate data stream)."
+        if seg != seg.rstrip(" ."):
+            return f"Path segment '{seg}' cannot end with a space or dot."
+        base = seg.rstrip(" .").split(".", 1)[0].strip().lower()
+        if base in _RESERVED_WIN_SEGMENTS:
+            return f"Path uses reserved Windows device name '{seg}'."
+    return ""
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symlink or Windows NTFS junction; fails closed on OS errors."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junc = getattr(path, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def is_valid_locked_row(
+    cfg: Any,
+    *,
+    home: "str | os.PathLike[str] | None" = None,
+) -> bool:
+    """True ONLY when *cfg* is a genuine locked-package row matching its
+    shipped :class:`LockedPackage` shape (exact ``node <entry>`` launch,
+    canonical managed ``cwd``, ``local_only=True``, no symlink/junction or
+    unsafe path spelling; C13-A1)."""
+    from ..core import pathcase
+
     get = cfg.get if isinstance(cfg, dict) else (lambda k, d=None: getattr(cfg, k, d))
-    if get("locked"):
-        return ""
+    key = str(get("locked") or "").strip()
+    pkg = PACKAGES.get(key)
+    if pkg is None:
+        return False
+    transport = str(get("transport") or "stdio").strip().lower()
+    if transport != "stdio":
+        return False
+    if get("local_only") is not True:
+        return False
+    if str(get("command") or "").strip() != "node":
+        return False
+    args = [str(a) for a in (get("args") or [])]
+    if len(args) != 1 or not args[0].strip():
+        return False
+    cwd_raw = str(get("cwd") or "").strip()
+    if not cwd_raw:
+        return False
+    if _is_unsafe_path_spelling(args[0]) or _is_unsafe_path_spelling(cwd_raw):
+        return False
+    entry = Path(args[0])
+    cwd = Path(cwd_raw)
+    if not entry.is_absolute() or not cwd.is_absolute():
+        return False
+    entry_parts = Path(pkg.entry).parts
+    if len(entry.parents) < len(entry_parts):
+        return False
+    if not entry.as_posix().endswith(pkg.entry):
+        return False
+    expected_entry = cwd / Path(pkg.entry)
+    if not pathcase.same(entry, expected_entry):
+        return False
+    # Reject symlink/junction on cwd, entry, and EVERY intermediate segment
+    # between entry and cwd (e.g. a hijacked `node_modules` junction; C13-A1).
+    cur = entry
+    while True:
+        if _is_link_or_junction(cur):
+            return False
+        if pathcase.same(cur, cwd):
+            break
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+    expected_dir_name = f"{pkg.key}-{lock_hash(pkg)}"
+    if cwd.name != expected_dir_name or cwd.parent.name != FOLDER:
+        return False
+    if home is not None:
+        expected_dir = install_dir(pkg, home)
+        if _is_link_or_junction(expected_dir):
+            return False
+        try:
+            expected_res = expected_dir.resolve()
+            cwd_res = cwd.resolve()
+            entry_res = entry.resolve()
+            if not pathcase.same(cwd_res, expected_res):
+                return False
+            if not pathcase.within(entry_res, expected_res):
+                return False
+            if not pathcase.same(entry_res, expected_res / Path(pkg.entry)):
+                return False
+        except OSError:
+            return False
+    else:
+        try:
+            cwd_res = cwd.resolve()
+            entry_res = entry.resolve()
+            if not pathcase.within(entry_res, cwd_res):
+                return False
+            if not pathcase.same(entry_res, cwd_res / Path(pkg.entry)):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def unlocked_copy(cfg: Any, *, home: "str | os.PathLike[str] | None" = None) -> str:
+    """The app's name when a pack row (or an add body, read the same way) runs
+    a LOCKED app's program without being a valid locked row — "" otherwise.
+    Verifies command/args/cwd/local_only rather than trusting a bare truthy
+    ``locked`` field (C13-A1)."""
+    get = cfg.get if isinstance(cfg, dict) else (lambda k, d=None: getattr(cfg, k, d))
     name = str(get("name") or "").strip().lower()
+    locked_val = str(get("locked") or "").strip()
+    if locked_val:
+        if is_valid_locked_row(cfg, home=home):
+            return ""
+        # In-memory unit-test FakeTransport doubles (never persisted or HTTP-supplied)
+        # carry `transport_obj` with no command/args/url/package and a synthetic name.
+        if (
+            get("transport_obj") is not None
+            and not get("command")
+            and not get("args")
+            and not get("url")
+            and not get("package")
+            and name not in RESERVED_NAMES
+        ):
+            return ""
+        if locked_val in RESERVED:
+            return RESERVED[locked_val][0]
     key = RESERVED_NAMES.get(name)
     if key:
         return RESERVED[key][0]

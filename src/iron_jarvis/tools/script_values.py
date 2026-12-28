@@ -161,15 +161,149 @@ def describe(value: Any) -> str:
     return cut(json.dumps(value, ensure_ascii=False, default=str))
 
 
-class _Kept:
-    __slots__ = ("text", "summary", "sha", "at", "plan")
+_UNSET_ISO: Any = object()
 
-    def __init__(self, text: str, summary: str, plan: bool) -> None:
+
+def _capture_isolation(
+    *,
+    local_only: "bool | None" = None,
+    wall_owner: Any = _UNSET_ISO,
+    wall_folder: Any = _UNSET_ISO,
+    wall_outside: "bool | None" = None,
+    wall_ok: "bool | None" = None,
+    wall_spans: "bool | None" = None,
+) -> "tuple[bool, str | None, str, bool, bool, bool]":
+    """Capture the turn's Local-only and Client Wall provenance (C13-A6).
+    Fails closed (`wall_ok=False`, `local_only=True`) if isolation state cannot
+    be read."""
+    if local_only is None:
+        try:
+            from ..providers import egress
+
+            local_only = bool(egress.current_scope().on)
+        except Exception:  # noqa: BLE001 — fail closed to local_only
+            local_only = True
+    turn = None
+    turn_failed = False
+    if (
+        wall_owner is _UNSET_ISO
+        or wall_folder is _UNSET_ISO
+        or wall_outside is None
+        or wall_ok is None
+        or wall_spans is None
+    ):
+        try:
+            from ..workmap.clients import wall
+
+            turn = wall.current()
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
+            turn = None
+            turn_failed = True
+    if wall_owner is _UNSET_ISO:
+        wall_owner = getattr(turn, "owner", None) if turn is not None else None
+    if wall_folder is _UNSET_ISO:
+        wall_folder = str(getattr(turn, "folder_key", "") or "") if turn is not None else ""
+    if wall_outside is None:
+        wall_outside = bool(getattr(turn, "outside", False)) if turn is not None else False
+    if wall_ok is None:
+        wall_ok = False if (turn_failed or turn is None) else bool(getattr(turn, "ok", False))
+    if wall_spans is None:
+        wall_spans = bool(getattr(turn, "spans", False)) if turn is not None else False
+    return (
+        bool(local_only),
+        str(wall_owner) if wall_owner else None,
+        str(wall_folder or ""),
+        bool(wall_outside),
+        bool(wall_ok),
+        bool(wall_spans),
+    )
+
+
+def _isolation_ok(
+    local_only: bool,
+    wall_owner: "str | None",
+    wall_folder: str,
+    wall_outside: bool,
+    wall_ok: bool = True,
+    wall_spans: bool = False,
+) -> "tuple[bool, str]":
+    """Return ``(allowed, reason_code)`` for reading a kept script value,
+    figure, or unchecked note under the current turn's egress scope and
+    Client Wall (C13-A6)."""
+    if local_only:
+        try:
+            from ..providers import egress
+
+            scope = egress.current_scope()
+            if not scope.on or bool(scope.allowed_once):
+                return False, "local_only"
+        except Exception:  # noqa: BLE001 — fail closed
+            return False, "local_only"
+    try:
+        from ..workmap.clients import wall
+
+        if not wall.on_owner_screen():
+            if not wall_ok:
+                return False, "client_wall"
+            turn = wall.current()
+            if not getattr(turn, "ok", False):
+                return False, "client_wall"
+            cur_owner = getattr(turn, "owner", None)
+            cur_outside = bool(getattr(turn, "outside", False))
+            cur_spans = bool(getattr(turn, "spans", False))
+            cur_folder = str(getattr(turn, "folder_key", "") or "")
+            if wall_owner is not None:
+                if cur_outside or cur_owner != wall_owner:
+                    return False, "client_wall"
+            if wall_spans:
+                if cur_outside or cur_owner is not None or not cur_spans:
+                    return False, "client_wall"
+                if wall_folder and cur_folder != wall_folder:
+                    return False, "client_wall"
+    except Exception:  # noqa: BLE001 — fail closed
+        return False, "client_wall"
+    return True, ""
+
+
+class _Kept:
+    __slots__ = (
+        "text",
+        "summary",
+        "sha",
+        "at",
+        "plan",
+        "local_only",
+        "wall_owner",
+        "wall_folder",
+        "wall_outside",
+        "wall_ok",
+        "wall_spans",
+    )
+
+    def __init__(
+        self,
+        text: str,
+        summary: str,
+        plan: bool,
+        *,
+        local_only: bool = False,
+        wall_owner: "str | None" = None,
+        wall_folder: str = "",
+        wall_outside: bool = False,
+        wall_ok: bool = True,
+        wall_spans: bool = False,
+    ) -> None:
         self.text = text
         self.summary = summary[:_SUMMARY_CHARS]
         self.sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
         self.at = time.monotonic()
         self.plan = plan
+        self.local_only = bool(local_only)
+        self.wall_owner = str(wall_owner) if wall_owner else None
+        self.wall_folder = str(wall_folder or "")
+        self.wall_outside = bool(wall_outside)
+        self.wall_ok = bool(wall_ok)
+        self.wall_spans = bool(wall_spans)
 
 
 class Shelf:
@@ -186,12 +320,29 @@ class Shelf:
         #: ``key -> sorted figures`` the computing tools produced there
         #: (:func:`note_figures`).
         self._figures: "OrderedDict[str, list[float]]" = OrderedDict()
+        #: ``key -> [(figure, isolation_tuple)]`` for C13-A6 isolation.
+        self._figures_tagged: "OrderedDict[str, list[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]]]" = OrderedDict()
         #: ``key -> path -> (figures, when)``: see :meth:`note_unchecked`.
         self._unchecked: "OrderedDict[str, OrderedDict[str, tuple[list[str], float]]]" = OrderedDict()
+        #: ``key -> path -> isolation_tuple`` companion map for C13-A6.
+        self._unchecked_meta: "dict[str, dict[str, tuple[bool, str | None, str, bool, bool, bool]]]" = {}
 
     # -- writing ---------------------------------------------------------------
 
-    def put(self, key: str, name: str, text: str, *, plan: bool = False) -> str:
+    def put(
+        self,
+        key: str,
+        name: str,
+        text: str,
+        *,
+        plan: bool = False,
+        local_only: "bool | None" = None,
+        wall_owner: Any = _UNSET_ISO,
+        wall_folder: Any = _UNSET_ISO,
+        wall_outside: "bool | None" = None,
+        wall_ok: "bool | None" = None,
+        wall_spans: "bool | None" = None,
+    ) -> str:
         """Hold *text* (JSON) as *name* for *key*. Returns its summary.
         Raises ``ValueError`` with a sentence when it cannot be held."""
         if not key or not name:
@@ -204,7 +355,25 @@ class Shelf:
             value = json.loads(text)
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"the value is not plain data ({exc})") from None
-        kept = _Kept(text, describe(value), plan)
+        lo, w_owner, w_folder, w_out, w_ok, w_spans = _capture_isolation(
+            local_only=local_only,
+            wall_owner=wall_owner,
+            wall_folder=wall_folder,
+            wall_outside=wall_outside,
+            wall_ok=wall_ok,
+            wall_spans=wall_spans,
+        )
+        kept = _Kept(
+            text,
+            describe(value),
+            plan,
+            local_only=lo,
+            wall_owner=w_owner,
+            wall_folder=w_folder,
+            wall_outside=w_out,
+            wall_ok=w_ok,
+            wall_spans=w_spans,
+        )
         with self._lock:
             self._purge_locked()
             names = self._keys.get(key)
@@ -234,29 +403,77 @@ class Shelf:
 
     # -- reading ---------------------------------------------------------------
 
-    def get(self, key: str, name: str) -> "_Kept | None":
+    def get_checked(self, key: str, name: str) -> "tuple[_Kept | None, str]":
+        """Return ``(kept, refusal_code)`` enforcing Local-only and Client Wall
+        isolation (C13-A6). ``refusal_code`` is ``""``, ``"local_only"``, or
+        ``"client_wall"``."""
         with self._lock:
             names = self._keys.get(key)
             kept = names.get(name) if names else None
-            if kept is not None:
-                kept.at = time.monotonic()
-            return kept
+            if kept is None:
+                return None, ""
+            ok, why = _isolation_ok(
+                kept.local_only,
+                kept.wall_owner,
+                kept.wall_folder,
+                kept.wall_outside,
+                kept.wall_ok,
+                kept.wall_spans,
+            )
+            if not ok:
+                return None, why
+            kept.at = time.monotonic()
+            return kept, ""
+
+    def get(self, key: str, name: str) -> "_Kept | None":
+        kept, _why = self.get_checked(key, name)
+        return kept
 
     def names(self, key: str) -> list[str]:
         with self._lock:
-            return list(self._keys.get(key) or ())
+            names = self._keys.get(key) or {}
+            return [
+                n
+                for n, k in names.items()
+                if _isolation_ok(
+                    k.local_only,
+                    k.wall_owner,
+                    k.wall_folder,
+                    k.wall_outside,
+                    k.wall_ok,
+                    k.wall_spans,
+                )[0]
+            ]
 
     # -- a kept value with nowhere to go ----------------------------------------
 
     def add_figures(self, key: str, values: "list[float]") -> None:
         """Figures a computing tool produced under *key*, kept sorted. Bounded:
         the new ones always fit, older ones while there is room."""
+        iso = _capture_isolation()
         with self._lock:
+            tagged: list[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]] = []
+            seen: set[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]] = set()
+            for v in values[:MAX_FIGURES]:
+                entry = (abs(float(v)), iso)
+                if entry not in seen:
+                    seen.add(entry)
+                    tagged.append(entry)
+            for old in self._figures_tagged.get(key) or ():
+                if len(tagged) >= MAX_FIGURES:
+                    break
+                if old not in seen:
+                    seen.add(old)
+                    tagged.append(old)
+            self._figures_tagged[key] = tagged
+            self._figures_tagged.move_to_end(key)
+            while len(self._figures_tagged) > MAX_KEYS:
+                self._figures_tagged.popitem(last=False)
             merged = {abs(float(v)) for v in values[:MAX_FIGURES]}
-            for old in self._figures.get(key) or ():
+            for old_f in self._figures.get(key) or ():
                 if len(merged) >= MAX_FIGURES:
                     break
-                merged.add(old)
+                merged.add(old_f)
             self._figures[key] = sorted(merged)
             self._figures.move_to_end(key)
             while len(self._figures) > MAX_KEYS:
@@ -264,21 +481,34 @@ class Shelf:
 
     def figures(self, key: str) -> "list[float]":
         with self._lock:
+            tagged = self._figures_tagged.get(key)
+            if tagged is not None:
+                allowed = {
+                    val
+                    for val, iso in tagged
+                    if _isolation_ok(*iso)[0]
+                }
+                return sorted(allowed)
             return list(self._figures.get(key) or ())
 
     def note_unchecked(self, key: str, path: str, figures: "list[str]") -> None:
         """*path* was just written holding *figures* that nobody worked out."""
         if not key or not path:
             return
+        iso = _capture_isolation()
         with self._lock:
             files = self._unchecked.setdefault(key, OrderedDict())
             files[path] = (list(figures), time.monotonic())
             files.move_to_end(path)
+            meta = self._unchecked_meta.setdefault(key, {})
+            meta[path] = iso
             while len(files) > MAX_UNCHECKED_FILES:
-                files.popitem(last=False)
+                gone_p, _ = files.popitem(last=False)
+                meta.pop(gone_p, None)
             self._unchecked.move_to_end(key)
             while len(self._unchecked) > MAX_KEYS:
-                self._unchecked.popitem(last=False)
+                gone_k, _ = self._unchecked.popitem(last=False)
+                self._unchecked_meta.pop(gone_k, None)
 
     def clear_unchecked(self, key: str, path: str) -> None:
         """*path* was written again with nothing left to check."""
@@ -286,22 +516,57 @@ class Shelf:
             files = self._unchecked.get(key)
             if files and files.pop(path, None) is not None and not files:
                 self._unchecked.pop(key, None)
+            meta = self._unchecked_meta.get(key)
+            if meta:
+                meta.pop(path, None)
+                if not meta:
+                    self._unchecked_meta.pop(key, None)
 
     def peek_unchecked(self, key: str) -> "dict[str, list[str]]":
         """:meth:`take_unchecked` without forgetting (v1.495.0: the check-again
         loop asks while the reply can still fix the file)."""
         with self._lock:
             files = self._unchecked.get(key) or {}
+            meta = self._unchecked_meta.get(key) or {}
             fresh = time.monotonic() - UNCHECKED_TTL_S
-            return {p: list(figs) for p, (figs, at) in files.items() if at >= fresh}
+            out: dict[str, list[str]] = {}
+            for p, (figs, at) in files.items():
+                if at < fresh:
+                    continue
+                iso = meta.get(p)
+                if iso is not None and not _isolation_ok(*iso)[0]:
+                    continue
+                out[p] = list(figs)
+            return out
 
     def take_unchecked(self, key: str) -> "dict[str, list[str]]":
         """The files of *key* that still hold such a figure. Reading forgets
         them: a reply says it once."""
         with self._lock:
-            files = self._unchecked.pop(key, None) or {}
+            files = self._unchecked.get(key)
+            if not files:
+                return {}
+            meta = self._unchecked_meta.get(key) or {}
             fresh = time.monotonic() - UNCHECKED_TTL_S
-            return {p: list(figs) for p, (figs, at) in files.items() if at >= fresh}
+            out: dict[str, list[str]] = {}
+            keep_files: OrderedDict[str, tuple[list[str], float]] = OrderedDict()
+            keep_meta: dict[str, tuple[bool, str | None, str, bool, bool, bool]] = {}
+            for p, (figs, at) in files.items():
+                if at < fresh:
+                    continue
+                iso = meta.get(p)
+                if iso is not None and not _isolation_ok(*iso)[0]:
+                    keep_files[p] = (figs, at)
+                    keep_meta[p] = iso
+                    continue
+                out[p] = list(figs)
+            if keep_files:
+                self._unchecked[key] = keep_files
+                self._unchecked_meta[key] = keep_meta
+            else:
+                self._unchecked.pop(key, None)
+                self._unchecked_meta.pop(key, None)
+            return out
 
     def note_unplaced(self, key: str) -> None:
         """A script kept a value for a file and no tool of its turn can take
@@ -333,9 +598,21 @@ class Shelf:
             waiting = self._unchecked.pop(old, None)
             if waiting:
                 self._unchecked.setdefault(new, OrderedDict()).update(waiting)
+            waiting_meta = self._unchecked_meta.pop(old, None)
+            if waiting_meta:
+                self._unchecked_meta.setdefault(new, {}).update(waiting_meta)
             moved_figures = self._figures.pop(old, None)
             if moved_figures:
                 self._figures[new] = sorted({*moved_figures, *(self._figures.get(new) or ())})[:MAX_FIGURES]
+            moved_tagged = self._figures_tagged.pop(old, None)
+            if moved_tagged:
+                existing = list(self._figures_tagged.get(new) or ())
+                seen = set(existing)
+                for item in moved_tagged:
+                    if item not in seen and len(existing) < MAX_FIGURES:
+                        seen.add(item)
+                        existing.append(item)
+                self._figures_tagged[new] = existing
             names = self._keys.pop(old, None)
             if old in self._unplaced:
                 self._unplaced.discard(old)
@@ -357,7 +634,9 @@ class Shelf:
         with self._lock:
             self._unplaced.discard(key)
             self._figures.pop(key, None)
+            self._figures_tagged.pop(key, None)
             self._unchecked.pop(key, None)
+            self._unchecked_meta.pop(key, None)
             names = self._keys.pop(key, None)
             if names:
                 self._chars -= sum(len(v.text) for v in names.values())
@@ -367,7 +646,9 @@ class Shelf:
             self._keys.clear()
             self._unplaced.clear()
             self._figures.clear()
+            self._figures_tagged.clear()
             self._unchecked.clear()
+            self._unchecked_meta.clear()
             self._chars = 0
 
     @property
@@ -853,8 +1134,18 @@ def fill_from_script(
     run = dict(bare)
     noted: dict[str, Any] = {}
     for arg, name in refs.items():
-        kept = SHELF.get(key, name)
+        kept, blocked_why = SHELF.get_checked(key, name)
         if kept is None:
+            if blocked_why == "local_only":
+                return bare, bare, (
+                    f"the kept value `{name}` was saved during Local only mode and "
+                    "cannot be used in a cloud turn"
+                )
+            if blocked_why == "client_wall":
+                return bare, bare, (
+                    f"the kept value `{name}` is protected by the Client Wall and "
+                    "cannot be used in this turn"
+                )
             have = SHELF.names(key)
             return bare, bare, (
                 f"no script here kept a value named `{name}`. In a tool script "

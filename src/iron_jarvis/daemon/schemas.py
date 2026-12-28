@@ -2176,6 +2176,10 @@ class McpServerBody(BaseModel):
             if not url.lower().startswith(("http://", "https://")):
                 raise ValueError("the url must start with http:// or https://")
             self.url = url
+        if (self.locked or "").strip():
+            raise ValueError(
+                "locked extensions can only be set up from Settings › Connections"
+            )
         if self.auth is not None:
             if "{value}" not in (self.auth.format or ""):
                 raise ValueError("the auth format must contain {value}")

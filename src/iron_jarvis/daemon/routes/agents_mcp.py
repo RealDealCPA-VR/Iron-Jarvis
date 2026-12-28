@@ -1239,6 +1239,16 @@ def update_mcp_pack(d, name: str, body: McpServerPatchBody) -> dict[str, Any]:
     elif body.auto_approve is False:
         new.pop("auto_approve", None)  # absent == off, matching POST
 
+    # C13-A1: Never allow PATCH to transform an unlocked extension into a
+    # locked app's program (e.g. npx @softeria/ms-365-mcp-server) or keep a
+    # forged locked row.
+    from ...connectors.locked_pack import locked_elsewhere_words, unlocked_copy
+
+    _home = getattr(getattr(d.platform, "config", None), "home", None)
+    _locked_app = unlocked_copy(new, home=_home)
+    if _locked_app:
+        raise HTTPException(status_code=409, detail=locked_elsewhere_words(_locked_app))
+
     # -- the vault, then the row, then the vault's leftovers --------------- #
     secrets = getattr(d.platform, "secrets", None)
     try:

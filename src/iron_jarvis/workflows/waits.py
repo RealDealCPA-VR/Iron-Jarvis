@@ -820,11 +820,13 @@ async def run_check(engine: Any, run_id: str, plan: dict) -> "tuple[str, Any]":
     return "not_yet", f"not yet: {said}."
 
 
-def _reads_untrusted(engine: Any, tool_name: str) -> bool:
+def _reads_untrusted(engine: Any, tool_name: Any) -> bool:
     """Whether the check's tool reads outside words
     (``returns_untrusted_content``: a page, a file, an extension), so its
     error is outside words too, even when the call failed or raised and
     ``_run_tool_step`` set no mark."""
+    if isinstance(engine, str) and hasattr(tool_name, "returns_untrusted_content"):
+        return bool(getattr(tool_name, "returns_untrusted_content", False))
     registry = getattr(getattr(engine, "platform", None), "registry", None)
     tool = registry.get(str(tool_name or "")) if registry is not None else None
     return bool(getattr(tool, "returns_untrusted_content", False))
@@ -1166,9 +1168,155 @@ def _waiting_rows(db_engine: Any, ids: "list[str] | None" = None) -> list[dict]:
                 "waiting": waiting if isinstance(waiting, dict) else {},
                 "outputs": outputs if isinstance(outputs, dict) else {},
                 "person": (r.started_by or "") == "person",
+                "started_by": str(r.started_by or ""),
+                "folder": str(r.folder or ""),
                 "local_only": r.local_only is True,
             })
         return out
+
+
+def _signal_wall_ok(
+    db_engine: Any,
+    run_id: str,
+    started_by: Any,
+    wf_folder: str,
+    kind: str,
+    context: dict,
+    file_paths: "list[str] | None" = None,
+) -> bool:
+    """C13-A4: Enforce the Client Wall over StartHub signals before matching
+    or waking a parked workflow wait. BLOCKING; fails closed on any error."""
+    from ..workmap.clients import wall
+
+    if db_engine is None:
+        return False
+    try:
+        starter = started_by
+        folder = str(wf_folder or "")
+        if starter is None or (not folder and run_id):
+            from ..core.db import session_scope
+            from .models import WorkflowRunRecord
+
+            with session_scope(db_engine) as db:
+                rec = db.get(WorkflowRunRecord, str(run_id or ""))
+                if rec is not None:
+                    if starter is None:
+                        starter = str(rec.started_by or "")
+                    if not folder:
+                        folder = str(rec.folder or "")
+        starter_str = str(starter or "")
+        if starter_str.startswith("app:"):
+            turn, cmap = wall.outside_and_map(db_engine)
+        else:
+            turn, cmap = wall.turn_and_map(db_engine, folder, "")
+        if not turn.ok:
+            return False
+        ctx = context if isinstance(context, dict) else {}
+        if file_paths is not None:
+            for raw_p in file_paths:
+                pstr = str(raw_p or "").strip()
+                if not pstr:
+                    continue
+                parent = wall.parent_folder(pstr)
+                stem = Path(pstr).stem
+                if not wall.may_tell(
+                    turn, cmap, folder=parent, title=stem, files=[pstr], snippet=stem
+                ):
+                    return False
+                if not wall.may_tell(
+                    turn, cmap, folder=pstr, title=stem, files=[pstr], snippet=stem
+                ):
+                    return False
+            return True
+        sig_paths: list[str] = []
+        sig_folders: list[str] = []
+        for k in ("path", "file", "file_path", "filepath"):
+            val = ctx.get(k)
+            if isinstance(val, str):
+                for raw_p in val.splitlines():
+                    if raw_p.strip() and raw_p.strip() not in sig_paths:
+                        sig_paths.append(raw_p.strip())
+        for k in ("folder", "workspace", "workspace_path", "cwd", "dir", "directory"):
+            val = ctx.get(k)
+            if isinstance(val, str) and val.strip() and val.strip() not in sig_folders:
+                sig_folders.append(val.strip())
+        sig_folder = sig_folders[0] if sig_folders else ""
+        title_parts = [
+            str(ctx.get(k) or "").strip()
+            for k in ("title", "name", "ended_name", "subject", "sender", "slug", "ended_workflow")
+            if isinstance(ctx.get(k), str) and ctx.get(k).strip()
+        ]
+        # Collect EVERY string value from context (bounded recursion) so no key
+        # that `_matches()` can match (e.g. name, reason, does, ended_workflow,
+        # body, what, summary) can evade Client Wall checks (C13-A4).
+        all_strings: list[str] = []
+
+        def _collect_strings(obj: Any, depth: int = 0) -> None:
+            if depth > 4 or len(all_strings) >= 200:
+                return
+            if isinstance(obj, str):
+                s = obj.strip()
+                if s:
+                    all_strings.append(s)
+            elif isinstance(obj, dict):
+                for sub_v in obj.values():
+                    _collect_strings(sub_v, depth + 1)
+            elif isinstance(obj, (list, tuple)):
+                for sub_v in obj:
+                    _collect_strings(sub_v, depth + 1)
+
+        _collect_strings(ctx)
+        sig_title = " ".join(title_parts)
+        # Check chunks under wall.TEXT_MAX so long values cannot push a client
+        # name past the scanner window.
+        chunks: list[str] = []
+        buf: list[str] = []
+        buf_len = 0
+        for piece in all_strings:
+            if len(piece) > 3000:
+                if buf:
+                    chunks.append(" ".join(buf))
+                    buf = []
+                    buf_len = 0
+                for off in range(0, len(piece), 3000):
+                    chunks.append(piece[off : off + 3000])
+                continue
+            if buf and buf_len + len(piece) + 1 > 3000:
+                chunks.append(" ".join(buf))
+                buf = [piece]
+                buf_len = len(piece)
+            else:
+                buf.append(piece)
+                buf_len += len(piece) + (1 if buf_len else 0)
+        if buf:
+            chunks.append(" ".join(buf))
+        if not chunks:
+            chunks = [""]
+        for chunk in chunks:
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder=sig_folder,
+                title=sig_title,
+                files=sig_paths,
+                snippet=chunk,
+            ):
+                return False
+        for fstr in sig_folders[1:]:
+            if not wall.may_tell(
+                turn, cmap, folder=fstr, title=sig_title, files=sig_paths, snippet=chunks[0]
+            ):
+                return False
+        for pstr in sig_paths:
+            parent = wall.parent_folder(pstr)
+            if parent and not wall.may_tell(
+                turn, cmap, folder=parent, title=sig_title, files=[pstr], snippet=chunks[0]
+            ):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed when Client Wall cannot be verified
+        log.debug("wait keeper: signal client wall check failed", exc_info=True)
+        return False
 
 
 def _matches(match: str, context: dict) -> bool:
@@ -1314,6 +1462,8 @@ class WaitKeeper:
         outputs: "dict | None" = None,
         person: "bool | None" = None,
         local_only: "bool | None" = None,
+        started_by: "str | None" = None,
+        folder: "str | None" = None,
     ) -> None:
         """The engine parked *run_id* (any thread: a schedule's fire runs on
         its own loop). Armed on the keeper's loop — synchronously when the
@@ -1332,6 +1482,8 @@ class WaitKeeper:
                 "waiting": dict(waiting),
                 "outputs": dict(outputs or {}),
                 "person": bool(person),
+                "started_by": started_by,
+                "folder": str(folder or ""),
                 "local_only": bool(local_only),
             }
             if waiting is not None
@@ -1371,6 +1523,8 @@ class WaitKeeper:
             self._armed[row["id"]] = {
                 "waiting": waiting,
                 "person": bool(row.get("person")),
+                "started_by": row.get("started_by"),
+                "folder": str(row.get("folder") or waiting.get("workspace") or ""),
                 "local_only": bool(row.get("local_only")),
                 "base_runs": _leaf_runs(row.get("outputs") or {}),
             }
@@ -1527,6 +1681,8 @@ class WaitKeeper:
             if info is None or rid in self._busy:
                 continue
             info["waiting"] = row["waiting"]  # the record's own is the truth
+            info["started_by"] = row.get("started_by")
+            info["folder"] = str(row.get("folder") or row["waiting"].get("workspace") or "")
             info["local_only"] = bool(row.get("local_only"))
             w = info["waiting"]
             if owed:
@@ -1648,15 +1804,29 @@ class WaitKeeper:
         from ..agents.orchestrator import emergency_stop_on
 
         stopped = emergency_stop_on(getattr(self.platform, "config", None))
+        ctx = context if isinstance(context, dict) else {}
+        signal_local = bool(ctx.get("local_only"))
+        db_engine = getattr(self.platform, "engine", None)
         for rid, info in items:
             if rid in self._busy or (stopped and not info["person"]):
                 continue
+            # C13-A4: Never expose Local-only signals (or allow match substring
+            # probing over them) to non-Local-only workflows.
+            if signal_local and not info.get("local_only"):
+                continue
             w = info["waiting"]
+            wf_folder = str(info.get("folder") or w.get("workspace") or "")
+            started_by = info.get("started_by")
             if w.get("until") == "start" and w.get("start_kind") == kind:
-                if _matches(str(w.get("match") or ""), context):
+                allowed = await asyncio.to_thread(
+                    _signal_wall_ok, db_engine, rid, started_by, wf_folder, kind, ctx, None
+                )
+                if not allowed:
+                    continue
+                if _matches(str(w.get("match") or ""), ctx):
                     await self._resume(rid, "met", {
                         "words": f"{_START_WORDS.get(kind, 'a start')} arrived.",
-                        "data": _signal_data(kind, context),
+                        "data": _signal_data(kind, ctx),
                         "outside": True,
                     })
             elif w.get("until") == "file" and kind in ("file", "download"):
@@ -1668,13 +1838,25 @@ class WaitKeeper:
                 import os
 
                 want = os.path.normcase(os.path.abspath(folder)) if folder else ""
-                for p in str((context or {}).get("path") or "").splitlines():
+                for p in str(ctx.get("path") or "").splitlines():
                     pp = Path(p.strip())
                     if not p.strip() or pp.name in seen:
                         continue
                     # Text only (no disk on the loop): the same folder?
                     same = bool(want) and os.path.normcase(os.path.abspath(str(pp.parent))) == want
                     if same and wildcard_match(pp.name, glob):
+                        allowed = await asyncio.to_thread(
+                            _signal_wall_ok,
+                            db_engine,
+                            rid,
+                            started_by,
+                            wf_folder,
+                            kind,
+                            ctx,
+                            [str(pp), folder],
+                        )
+                        if not allowed:
+                            continue
                         await self._resume(rid, "met", {
                             "words": f"“{pp.name}” is there.",
                             "data": {"name": pp.name, "path": str(pp)},
