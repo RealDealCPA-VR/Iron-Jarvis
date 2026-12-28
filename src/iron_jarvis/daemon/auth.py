@@ -465,11 +465,23 @@ class HostOriginGuardMiddleware:
 
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") in ("http", "websocket"):
-            headers = {
-                k.decode("latin-1").lower(): v.decode("latin-1")
-                for k, v in (scope.get("headers") or [])
-            }
-            host_hdr = headers.get("host", "")
+            # C14-C7: collect ALL Host/Origin headers rather than collapsing
+            # into a last-wins dict (Starlette Headers returns the FIRST
+            # occurrence, so duplicate headers could pass middleware while a
+            # hostile first header reaches downstream handlers).
+            hosts: list[str] = []
+            origins: list[str] = []
+            for k, v in scope.get("headers") or []:
+                name = k.decode("latin-1").lower()
+                if name == "host":
+                    hosts.append(v.decode("latin-1"))
+                elif name == "origin":
+                    origins.append(v.decode("latin-1"))
+            if len(hosts) > 1:
+                return await self._reject(scope, receive, send, "host not allowed")
+            if len(origins) > 1:
+                return await self._reject(scope, receive, send, "origin not allowed")
+            host_hdr = hosts[0] if hosts else ""
             host_allowed = _host_ok_static(host_hdr)
             if not host_allowed and _lan_opened():
                 label = _host_label(host_hdr)
@@ -486,7 +498,7 @@ class HostOriginGuardMiddleware:
                 )
             if not arrived_allowed:
                 return await self._reject(scope, receive, send, "address not allowed")
-            origin = headers.get("origin", "")
+            origin = origins[0] if origins else ""
             # The extension exception is checked ONLY after `_origin_ok` has
             # already refused, so the ordinary loopback rule is untouched and the
             # exception can only ever ADD the one pinned origin on the one path.

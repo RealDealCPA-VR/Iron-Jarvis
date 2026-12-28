@@ -23,6 +23,7 @@ safety-critical best practice wired in as *real code*:
 
 from __future__ import annotations
 
+import inspect
 from typing import Any, Callable
 
 from sqlalchemy import Engine
@@ -44,7 +45,7 @@ from .base import (
     UnknownSelector,
 )
 from .models import ApprovalRequest, ComputerUseRun
-from .policy import ComputerUsePolicy
+from .policy import UNMATCHED_TYPE_REASON, ComputerUsePolicy
 from .safety import detect_injection
 from .trace import TraceRecorder
 
@@ -144,14 +145,25 @@ class ComputerUseHarness:
                 self._persist(run)
                 raise PolicyDenied(decision.reason)
 
+            allow_sensitive = False
             if decision.requires_approval:
                 stop = await self._handle_approval(run, action, decision.reason)
                 if stop is not None:
                     return stop  # awaiting_approval / blocked
+                # C14-C11: grant live-DOM sensitive typing ONLY when human
+                # approval explicitly covered a credential/payment/PII/unmatched
+                # typing decision — never for unrelated approvals.
+                if action.kind == "type" and str(decision.reason or "").strip().lower() in (
+                    "typing into a password field",
+                    "typing payment/credit-card data",
+                    "typing personal/pii data",
+                    UNMATCHED_TYPE_REASON.lower(),
+                ):
+                    allow_sensitive = True
 
             # --- execute with retry + recovery ---------------------------
             try:
-                result = await self._execute_with_retry(action)
+                result = await self._execute_with_retry(action, allow_sensitive=allow_sensitive)
             except PolicyDenied:
                 self._persist(run)
                 raise
@@ -254,13 +266,20 @@ class ComputerUseHarness:
     # ------------------------------------------------------------------ #
     # Execution + recovery
     # ------------------------------------------------------------------ #
-    async def _execute_with_retry(self, action: Action) -> ActionResult:
+    async def _execute_with_retry(
+        self, action: Action, *, allow_sensitive: bool = False
+    ) -> ActionResult:
         attempts = 0
         last_error = ""
         use_fallback = action.fallback
         while True:
             try:
-                return await self._execute(action, fallback=use_fallback, retries=attempts)
+                return await self._execute(
+                    action,
+                    fallback=use_fallback,
+                    retries=attempts,
+                    allow_sensitive=allow_sensitive,
+                )
             except InjectionDetected:
                 raise  # never retry an injection — propagate to stop the run
             except (UnknownSelector, Exception) as exc:  # noqa: BLE001
@@ -298,7 +317,14 @@ class ComputerUseHarness:
             self.trace.record_error(f"policy denied: {reason}", where="policy")
             raise PolicyDenied(reason)
 
-    async def _execute(self, action: Action, *, fallback: bool, retries: int) -> ActionResult:
+    async def _execute(
+        self,
+        action: Action,
+        *,
+        fallback: bool,
+        retries: int,
+        allow_sensitive: bool = False,
+    ) -> ActionResult:
         kind = action.kind
 
         if kind == "navigate":
@@ -337,7 +363,17 @@ class ComputerUseHarness:
         if kind == "type":
             if action.selector is None:
                 return ActionResult(action, ok=False, error="type requires a selector")
-            page = await self.browser.type(action.selector, action.value or "")
+            type_fn = self.browser.type
+            try:
+                accepts_allow = "allow_sensitive" in inspect.signature(type_fn).parameters
+            except (TypeError, ValueError):
+                accepts_allow = False
+            if accepts_allow:
+                page = await type_fn(
+                    action.selector, action.value or "", allow_sensitive=allow_sensitive
+                )
+            else:
+                page = await type_fn(action.selector, action.value or "")
             self._page = page
             self._check_page_allowed(page, where="type")
             self._scan(page.text, where="type")

@@ -321,9 +321,15 @@ def _find(elements: Iterable[Mapping[str, Any]], role: str, name: str) -> list[d
 def _sensitive(el: Mapping[str, Any]) -> bool:
     if el.get("sensitive") is True:
         return True
-    kind = str(el.get("type") or el.get("field_type") or "").lower()
-    auto = str(el.get("autocomplete") or "").lower()
-    return kind in ("password", "file") or "password" in auto or auto.startswith("cc-")
+    kind = str(el.get("type") or el.get("field_type") or "").strip().lower()
+    auto_raw = str(el.get("autocomplete") or "").strip().lower()
+    auto_tokens = set(auto_raw.split())
+    return (
+        kind in ("password", "file")
+        or "password" in auto_raw
+        or "one-time-code" in auto_tokens
+        or any(tok.startswith("cc-") for tok in auto_tokens)
+    )
 
 
 # --------------------------------------------------------------------------- #

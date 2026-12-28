@@ -406,21 +406,173 @@ def _find_data_sink_heredoc(line: str) -> str | None:
     return None
 
 
+def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool]:
+    """Advance cross-line shell quote/subshell state over *line* (C14-C1).
+
+    Returns ``(new_stack, piece_without_continuation, is_continuation)``.
+    Tracks single, double, ANSI-C (``$'...'``), subshell (``$(...)`` / ``(...)``),
+    backtick, and PowerShell here-string states across physical lines so a
+    quoted ``cat <<'EOF'`` inside a multi-line string cannot spoof a heredoc
+    opener, and detects unquoted/double-quoted POSIX ``\\`` and PowerShell
+    backtick line continuations (never inside single quotes or ``#`` comments).
+    """
+    st = list(stack)
+    n = len(line)
+    if st and st[-1] == "ps_here_double":
+        if line.startswith('"@'):
+            st.pop()
+        return st, line, False
+    if st and st[-1] == "ps_here_single":
+        if line.startswith("'@"):
+            st.pop()
+        return st, line, False
+
+    pos = 0
+    while pos < n:
+        ch = line[pos]
+        top = st[-1] if st else "normal"
+        if top == "single":
+            if ch == "'":
+                st.pop()
+            pos += 1
+        elif top == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "'":
+                st.pop()
+            pos += 1
+        elif top == "double":
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True
+                pos += 2
+                continue
+            if ch == "`":
+                if line[pos + 1 :].strip(" \t") == "":
+                    return st, line[:pos], True
+                if pos + 1 < n and line[pos + 1] == "`":
+                    pos += 2
+                    continue
+                st.append("backtick")
+                pos += 1
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
+                st.append("subshell")
+                pos += 2
+                continue
+            if ch == '"':
+                st.pop()
+            pos += 1
+        elif top == "backtick":
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True
+                pos += 2
+                continue
+            if ch == "`":
+                st.pop()
+            pos += 1
+        else:
+            # "normal" or "subshell"
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True
+                pos += 2
+                continue
+            if ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
+                break
+            if ch == "`":
+                if line[pos + 1 :].strip(" \t") == "":
+                    return st, line[:pos], True
+                if pos + 1 < n and line[pos + 1] == "`":
+                    pos += 2
+                    continue
+                st.append("backtick")
+                pos += 1
+                continue
+            if (
+                ch == "@"
+                and pos + 1 < n
+                and line[pos + 1] in ('"', "'")
+                and line[pos + 2 :].strip(" \t") == ""
+            ):
+                st.append("ps_here_double" if line[pos + 1] == '"' else "ps_here_single")
+                break
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "'":
+                st.append("ansi_single")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
+                st.append("subshell")
+                pos += 2
+                continue
+            if ch == "(":
+                st.append("subshell")
+                pos += 1
+                continue
+            if ch == ")" and top == "subshell":
+                st.pop()
+                pos += 1
+                continue
+            if ch == "'":
+                st.append("single")
+                pos += 1
+                continue
+            if ch == '"':
+                st.append("double")
+                pos += 1
+                continue
+            pos += 1
+    return st, line, False
+
+
 def _split_command_lines(text: str) -> tuple[str, ...]:
     """A command as the rules see it: one entry per line, capped, with the
     BODY of a heredoc that is only written to a file (``cat > f <<'EOF'``,
     ``tee f <<EOF``) left out — that body is file content, not something the
     shell ran, and judging it as commands flagged every script that WRITES a
     rule's own fixtures. A heredoc fed to a shell or an interpreter keeps its
-    body: that text is executed."""
+    body: that text is executed.
+
+    C14-C1: tracks cross-line quote/subshell state so a multi-line quoted string
+    containing ``cat <<'EOF'`` can never suppress real commands via fake heredoc
+    skipping, and joins POSIX ``\\`` and PowerShell backtick line continuations
+    into logical lines (keeping raw sub-lines alongside so trailing Windows
+    backslashes cannot glue and hide a following command).
+    """
     lines = text[:COMMAND_CAP].splitlines() or [""]
     out: list[str] = []
+    stack: list[str] = []
     i = 0
     while i < len(lines):
-        line = lines[i]
-        out.append(line[:LINE_CAP])
+        start_stack = list(stack)
+        raw_line = lines[i]
         i += 1
-        word = _find_data_sink_heredoc(line)
+        stack, piece, continued = _scan_shell_line(raw_line, stack)
+        if continued:
+            raw_parts = [raw_line]
+            logical_parts = [piece]
+            while continued and i < len(lines):
+                nxt = lines[i]
+                i += 1
+                raw_parts.append(nxt)
+                stack, next_piece, continued = _scan_shell_line(nxt, stack)
+                logical_parts.append(next_piece)
+            logical = "".join(logical_parts)
+            out.append(logical[:LINE_CAP])
+            for rp in raw_parts:
+                capped = rp[:LINE_CAP]
+                if capped != logical[:LINE_CAP]:
+                    out.append(capped)
+            # Fail closed: do not skip a heredoc opened via line continuations.
+            continue
+        out.append(raw_line[:LINE_CAP])
+        if start_stack or stack:
+            # Inside an open multi-line quote/subshell or ends with unbalanced
+            # quotes: never treat this line as a data-sink heredoc opener.
+            continue
+        word = _find_data_sink_heredoc(raw_line)
         if word is None:
             continue
         # C8-C2: scan ahead for the closing terminator BEFORE skipping — if

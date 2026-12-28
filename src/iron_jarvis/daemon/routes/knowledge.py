@@ -432,6 +432,13 @@ def register(app: FastAPI, d) -> None:
         knowledge-base note, not throwaway chat grounding. Structure-preserving
         for PDFs (markitdown); falls back to flattened text on any converter issue.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Documents are added to memory bases on your PC only. Open this on your PC: Memory.",
+            )
         import base64
         import re
         import tempfile
@@ -495,36 +502,75 @@ def register(app: FastAPI, d) -> None:
 
     @app.get("/ltm/browse")
     def ltm_browse(source: str = "", limit: int = 30) -> dict[str, Any]:
-        """Recent/enumerable items from ONE long-term source: an MCP brain's
-        list tool, or a markdown vault's files. Search-only sources return an
-        honest note instead of pretending to be empty."""
+        """Recent/enumerable items from ONE long-term source: an MCP memory
+        base's list tool, or a markdown vault's files. Search-only sources
+        return an honest note instead of pretending to be empty."""
+        import os as _os
+        from pathlib import Path as _Path
+
+        from ...detections.redact import mask as _redact_mask
+        from ...phone.context import from_phone
+
+        on_phone = from_phone()
         ltm = d.platform.ltm
         name = (source or "").strip() or ltm.default_source()
         conn = ltm.get(name) if name else None
         if conn is None:
             raise HTTPException(status_code=404, detail=f"no such source: {name}")
         cap = max(1, min(int(limit or 30), 100))
+
+        def _safe_ref(raw_ref: Any, root: Any = None) -> str:
+            text_ref = str(raw_ref or "")
+            if on_phone and text_ref:
+                if root is not None:
+                    try:
+                        rel = _Path(text_ref).resolve().relative_to(_Path(root).resolve())
+                        text_ref = rel.as_posix()
+                    except Exception:  # noqa: BLE001
+                        text_ref = _Path(text_ref).name
+                elif _os.path.isabs(text_ref) or (
+                    len(text_ref) >= 2 and text_ref[0].isalpha() and text_ref[1] == ":"
+                ):
+                    text_ref = _Path(text_ref).name
+            return str(_redact_mask(text_ref))
+
         lister = getattr(conn, "list_items", None)
         if callable(lister):
             try:
-                return {"source": name, "items": lister(limit=cap), "note": ""}
+                raw_items = lister(limit=cap)
+                safe_items: list[Any] = []
+                for it in raw_items or []:
+                    if isinstance(it, dict):
+                        row = dict(it)
+                        if "title" in row and isinstance(row["title"], str):
+                            row["title"] = str(_redact_mask(row["title"]))
+                        if "snippet" in row and isinstance(row["snippet"], str):
+                            row["snippet"] = str(_redact_mask(row["snippet"]))
+                        if "ref" in row:
+                            row["ref"] = _safe_ref(row.get("ref"))
+                        safe_items.append(row)
+                    else:
+                        safe_items.append(it)
+                return {"source": name, "items": safe_items, "note": ""}
             except Exception as exc:  # noqa: BLE001 — honest per-source failure
                 return {"source": name, "items": [], "note": plain_failure("This memory base could not list its notes.", exc)}
         files = getattr(conn, "_files", None)
         read = getattr(conn, "_read", None)
         if callable(files) and callable(read):
             items: list[dict[str, Any]] = []
+            vault_root = getattr(conn, "root", None) or getattr(conn, "path", None)
             try:
                 for p in list(files())[:cap]:
                     try:
                         text = read(p) or ""
                     except Exception:  # noqa: BLE001
                         continue
+                    masked_snippet = str(_redact_mask(text[:600]))[:300]
                     items.append(
                         {
-                            "title": str(getattr(p, "stem", p)),
-                            "snippet": text[:300],
-                            "ref": str(p),
+                            "title": str(_redact_mask(str(getattr(p, "stem", p)))),
+                            "snippet": masked_snippet,
+                            "ref": _safe_ref(p, root=vault_root),
                             "source": name,
                         }
                     )

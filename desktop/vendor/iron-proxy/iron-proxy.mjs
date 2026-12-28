@@ -5739,18 +5739,39 @@ function createProxyServer(opts) {
     if (typeof opts.cors === "string") return opts.cors === "*" || opts.cors === origin;
     return false;
   }
+  function hasDuplicateRawHeader(req, headerName) {
+    const raw = req.rawHeaders;
+    if (!Array.isArray(raw)) return false;
+    const want = headerName.toLowerCase();
+    let count = 0;
+    for (let i = 0; i < raw.length; i += 2) {
+      if (String(raw[i] ?? "").toLowerCase() === want) {
+        count += 1;
+        if (count > 1) return true;
+      }
+    }
+    return false;
+  }
   function isLoopbackOrigin(origin) {
     try {
       const u = new URL(origin);
-      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-      return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+      if (u.protocol !== "http:") return false;
+      if (!LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return false;
+      const addr = typeof server !== "undefined" && server && typeof server.address === "function" ? server.address() : null;
+      const listeningPort = addr && typeof addr === "object" ? addr.port : Number(opts.port || 0);
+      if (!listeningPort) return false;
+      const originPort = u.port ? Number(u.port) : 80;
+      return originPort === listeningPort;
     } catch {
       return false;
     }
   }
   function enforceLocalSecurity(req, path, method) {
-    if (!isAllowedHostHeader(req.headers.host)) {
+    if (hasDuplicateRawHeader(req, "host") || !isAllowedHostHeader(req.headers.host)) {
       throw new HttpError(403, "Forbidden Host header.", "FORBIDDEN");
+    }
+    if (hasDuplicateRawHeader(req, "origin")) {
+      throw new HttpError(403, "Forbidden Origin header.", "FORBIDDEN");
     }
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
     const fetchSite = typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"].trim().toLowerCase() : "";

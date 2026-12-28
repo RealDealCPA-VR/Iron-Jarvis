@@ -439,7 +439,8 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("default_model", "Default model", "models", "string",
       "The model that answers by default. One chat can pick its own model from the model menu above "
       "the message box without changing this.", tier="allow",
-      aliases=("model", "default model", "which model", "use model"), placeholder="claude-opus-4-8"),
+      aliases=("model", "default model", "which model", "use model"), placeholder="claude-opus-4-8",
+      pc_only=True),
     # v1.358.0 (lane 8E, readiness M): the label in plain words; the help
     # names the word the chat's own menu uses ("Persona"). Key unchanged.
     S("default_persona", "How the assistant talks by default", "models", "string",
@@ -519,7 +520,7 @@ SETTINGS: tuple[SettingDef, ...] = (
                "keep new chats on this pc", "new chats start in local only")),
     S("strict_model_pin", "Strict model pin", "models", "bool",
       "When on, a chat that explicitly picks a model must be answered by THAT model — never silently substituted. Applies only to explicit picks.",
-      tier="ask", advanced=True, section="Routing"),
+      tier="ask", floor_when=(False,), advanced=True, section="Routing"),
     S("local_primary_policy", "If my local model answers with an error", "models", "enum",
       "When the model on your own machine replies with an error: stop (the chat stays on this PC), or let another connected model answer.",
       options=(("refuse", "Stop and tell me (default)"), ("failover", "Let another model answer")),
@@ -527,16 +528,16 @@ SETTINGS: tuple[SettingDef, ...] = (
       aliases=("local failover", "fall back")),
     S("routing_model", "Auto-routing classifier model", "models", "string",
       "The model Auto uses to decide which model answers. Empty = the built-in rules.",
-      tier="ask", section="Routing", advanced=True),
+      tier="ask", section="Routing", advanced=True, pc_only=True),
     S("routing_tiers_json", "Auto-routing tiers", "models", "string",
       "JSON overrides for Auto's quality tiers. Leave empty for the defaults.",
-      tier="ask", section="Routing", advanced=True),
+      tier="ask", section="Routing", advanced=True, pc_only=True),
     S("model_roles", "Model roles", "models", "dict",
       "Which model plays each role (e.g. a cheap model for summaries).",
-      tier="ask", section="Routing", advanced=True),
+      tier="ask", section="Routing", advanced=True, pc_only=True),
     S("routing_local_ladder", "Local model ladder", "models", "list",
       "Local models to try in order before a cloud model.",
-      tier="ask", section="Routing", advanced=True),
+      tier="ask", section="Routing", advanced=True, pc_only=True),
     S("model_context_windows", "Context windows", "models", "dict",
       "Your own context-window size per model (tokens), when the detected one is wrong.",
       tier="ask", section="Context windows", advanced=True),
@@ -581,14 +582,14 @@ SETTINGS: tuple[SettingDef, ...] = (
       section="Local and custom models", advanced=True),
     S("fleet_code_route_enabled", "Send coding work to a model server", "models", "bool",
       "Send coding tasks to one of your model servers.", tier="ask", section="Model servers", advanced=True,
-      aliases=("send coding work to the fleet",)),
+      aliases=("send coding work to the fleet",), pc_only=True),
     S("fleet_code_target", "Model server for coding work", "models", "string",
       "The model that takes coding work, written provider:model.", tier="ask", section="Model servers",
       advanced=True, aliases=("fleet coding target",),
       pc_only=True),
     S("fleet_code_task_classes", "Kinds of coding work it takes", "models", "string",
       "Comma-separated kinds of work; empty = the built-in set.", tier="ask", section="Model servers",
-      advanced=True, aliases=("fleet coding task classes",)),
+      advanced=True, aliases=("fleet coding task classes",), pc_only=True),
     S("fleet_sampling_enabled", "Check model servers in the background", "models", "bool",
       "Read each model server's numbers in the background for the Model servers page.", tier="allow",
       section="Model servers", advanced=True, aliases=("fleet telemetry",)),
@@ -706,7 +707,7 @@ SETTINGS: tuple[SettingDef, ...] = (
     # v1.358.0 (lane 8E, G76 scan): a SPEECH model that works offline, said
     # so — "offline model" is the demo model's retired name.
     S("voice_vosk_model_path", "Voice: offline speech model folder", "models", "string",
-      "Folder of an offline Vosk speech model.", tier="ask", section="Voice", advanced=True),
+      "Folder of an offline Vosk speech model.", tier="ask", section="Voice", advanced=True, pc_only=True),
     # 10-a (decision D-10.1): the choice above was made for dictation. A voice
     # note from the phone goes to that service only after a yes, asked once on
     # the phone; the answer is kept here, and changing it has Undo.
@@ -1544,13 +1545,14 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("memory_steward_enabled", "Memory steward", "memory", "bool",
       "Tidy and de-duplicate long-term memory in the background.", tier="ask", advanced=True),
     S("chat_files_root", "Chat files folder", "memory", "string",
-      "Where files you hand to chat are kept. Empty = Documents\\Iron Jarvis.", tier="ask", advanced=True),
+      "Where files you hand to chat are kept. Empty = Documents\\Iron Jarvis.", tier="ask", advanced=True,
+      pc_only=True),
     S("search_roots", "Extra folders for file search", "memory", "list",
       "More folders File Search looks in, besides the Iron Jarvis chat files folder and your "
       "projects' folders (it never looks in the app's own data folder). Searching by meaning "
       "looks only in these, and chat may recall short passages from them. You can also add "
       "and remove them on the File Search page; a change applies to the next search.",
-      tier="ask", advanced=True),
+      tier="ask", advanced=True, pc_only=True),
     # Wave C (item 28): these two are read at BOOT only (platform.build_platform
     # registers the connectors), so a change applies after a restart — said on
     # the row — and the Memory page's "Add a memory base" is the door that
@@ -1558,7 +1560,7 @@ SETTINGS: tuple[SettingDef, ...] = (
     S("obsidian_vault", "Obsidian vault", "memory", "string",
       "A vault folder used as long-term memory, read when Iron Jarvis starts. Applies after a restart; "
       "the Memory page's \"Add a memory base\" adds a folder at once, with no restart.",
-      tier="ask", restart=True, advanced=True, section="Memory bases"),
+      tier="ask", restart=True, advanced=True, section="Memory bases", pc_only=True),
     S("notion_database_id", "Notion database", "memory", "string",
       "A Notion database used as long-term memory, read when Iron Jarvis starts (with the notion_token "
       "secret). Applies after a restart; the Memory page's \"Add a memory base\" adds Notion at once, "
@@ -1769,9 +1771,9 @@ SETTINGS: tuple[SettingDef, ...] = (
       applies="The desktop app on this PC picks this up within about 15 seconds (or when it next starts).",
       aliases=("hold to talk", "hold the talk key", "talk while holding the key", "let go to send")),
     S("pi_sessions_dir", "Pi sessions folder", "system", "string", "Where Pi coding sessions are read from.",
-      tier="ask", advanced=True),
+      tier="ask", advanced=True, pc_only=True),
     S("opencode_data_dir", "OpenCode data folder", "system", "string", "Where OpenCode keeps its data.",
-      tier="ask", advanced=True),
+      tier="ask", advanced=True, pc_only=True),
     # ----------------------------------------------------- device preferences
     # v1.433.0 (Wave 1 B, decision D1): the screen applies this row live
     # (dashboard/lib/deviceSettings.ts) and the theme switcher saves it. Its

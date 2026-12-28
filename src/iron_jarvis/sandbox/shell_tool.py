@@ -95,6 +95,128 @@ ROOM_TURNED_ON = (
 )
 
 
+#: C14-C14: bounded retention defaults for distilled raw shell logs under
+#: ``<home>/shell-logs/<owner_hash>/``.
+_SHELL_LOG_MAX_AGE_S = 7 * 86_400
+_SHELL_LOG_MAX_FILES = 50
+_SHELL_LOG_MAX_BYTES = 20 * 1024 * 1024
+
+
+def _prune_shell_logs(
+    log_dir: Any,
+    *,
+    now: float | None = None,
+    max_age_s: float = _SHELL_LOG_MAX_AGE_S,
+    max_files: int = _SHELL_LOG_MAX_FILES,
+    max_bytes: int = _SHELL_LOG_MAX_BYTES,
+    keep_name: str = "",
+) -> int:
+    """Enforce age, file-count, and total-byte caps on a shell-logs owner dir
+    (C14-C14). Never follows symlinks; returns count of deleted log files."""
+    import time as _time
+    from pathlib import Path as _Path
+
+    directory = _Path(log_dir)
+    if not directory.is_dir():
+        return 0
+    now_ts = _time.time() if now is None else float(now)
+    entries: list[tuple[float, int, _Path]] = []
+    removed = 0
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not entry.name.endswith(".log") or entry.is_symlink():
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                p = _Path(entry.path)
+                if entry.name != keep_name and (now_ts - st.st_mtime) > max_age_s:
+                    try:
+                        p.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+                    continue
+                entries.append((st.st_mtime, st.st_size, p))
+    except OSError:
+        return removed
+
+    # Keep newest logs first within count and byte caps (always keeping `keep_name`).
+    entries.sort(key=lambda row: (row[2].name == keep_name, row[0], row[2].name), reverse=True)
+    kept_files = 0
+    kept_bytes = 0
+    for _mtime, size, p in entries:
+        is_keep = p.name == keep_name
+        over_count = kept_files >= max_files
+        over_bytes = (kept_bytes + size) > max_bytes
+        if not is_keep and (over_count or over_bytes):
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+        else:
+            kept_files += 1
+            kept_bytes += size
+    return removed
+
+
+def _write_redacted_shell_log(
+    home: Any,
+    session_id: str,
+    raw_text: str,
+    *,
+    now: float | None = None,
+    max_age_s: float = _SHELL_LOG_MAX_AGE_S,
+    max_files: int = _SHELL_LOG_MAX_FILES,
+    max_bytes: int = _SHELL_LOG_MAX_BYTES,
+) -> "str | None":
+    """Redact, persist owner-only (0o600 on POSIX), and prune raw distilled
+    shell output under ``<home>/shell-logs/<owner_hash>/`` (C14-C14)."""
+    import hashlib
+    import secrets
+    import time as _time
+    from pathlib import Path as _Path
+
+    from ..detections.redact import mask as _redact_mask
+    from ..tools.base import atomic_write_bytes
+
+    if not home:
+        return None
+    owner = str(session_id or "local")
+    owner_hash = hashlib.sha256(owner.encode("utf-8", "replace")).hexdigest()[:16]
+    logs_root = _Path(home) / "shell-logs"
+    log_dir = logs_root / owner_hash
+    log_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        for d in (logs_root, log_dir):
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+    now_ts = _time.time() if now is None else float(now)
+    fname = f"{int(now_ts)}-{secrets.token_hex(4)}.log"
+    target = log_dir / fname
+    safe_text = str(_redact_mask(raw_text))
+    atomic_write_bytes(target, safe_text.encode("utf-8", "replace"))
+    if os.name != "nt":
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    _prune_shell_logs(
+        log_dir,
+        now=now_ts,
+        max_age_s=max_age_s,
+        max_files=max_files,
+        max_bytes=max_bytes,
+        keep_name=fname,
+    )
+    return str(target)
+
+
 def runtime_description(os_name: str | None = None, *, build_tools: "tuple[str, ...] | None" = None) -> str:
     """The model-facing ``shell`` description, computed per-OS at registration
     (v1.205.0).
@@ -744,24 +866,11 @@ class SandboxedShellTool(Tool):
             _verbose = len(output) > 4_000 or (output.count("\n") + 1) > DISTILL_MIN_LINES
             if _verbose and _detect_kind(_cmd_str, _strip_ansi(output)) is not None:
                 def _persist_raw_shell_log(raw_text: str) -> "str | None":
-                    import hashlib
-                    import secrets
-                    import time as _time
-                    from pathlib import Path as _Path
-
-                    from ..tools.base import atomic_write_bytes
-
-                    home = getattr(getattr(ctx, "config", None), "home", None)
-                    if not home:
-                        return None
-                    owner = str(getattr(ctx, "session_id", "") or "local")
-                    owner_hash = hashlib.sha256(owner.encode("utf-8", "replace")).hexdigest()[:16]
-                    log_dir = _Path(home) / "shell-logs" / owner_hash
-                    log_dir.mkdir(parents=True, exist_ok=True)
-                    fname = f"{int(_time.time())}-{secrets.token_hex(4)}.log"
-                    target = log_dir / fname
-                    atomic_write_bytes(target, raw_text.encode("utf-8", "replace"))
-                    return str(target)
+                    return _write_redacted_shell_log(
+                        getattr(getattr(ctx, "config", None), "home", None),
+                        str(getattr(ctx, "session_id", "") or "local"),
+                        raw_text,
+                    )
 
                 raw_log_path: "str | None" = None
                 try:

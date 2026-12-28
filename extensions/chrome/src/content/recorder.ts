@@ -32,7 +32,7 @@ import { RECORDING_IDLE_STOP_MS } from "../protocol";
 import { RECORD_IDLE_KIND, RECORDED_STEP_KIND } from "./channel";
 import { maskText } from "./mask";
 import { describePicked, isPicking, meantElement } from "./picker";
-import { fieldType, isEditableField, isSensitiveField } from "./scrub";
+import { autocompleteTokens, fieldType, isEditableField, isSensitiveField } from "./scrub";
 
 /** The keys a recording keeps (protocol.RECORDING_KEYS). */
 export const RECORDED_KEYS: ReadonlySet<string> = new Set(["Enter", "Escape"]);
@@ -60,6 +60,7 @@ export interface RecordedTarget {
   input_type: string;
   css: string;
   unique_name: boolean;
+  autocomplete?: string;
 }
 
 /** One step the user took. `at` is the page's clock, for ordering only. */
@@ -71,18 +72,36 @@ export interface RecordedStep {
   at: number;
 }
 
+/** Whether `el` is a password, 2FA/OTP, or payment control (C14-C9). */
+function isSensitiveControl(el: Element): boolean {
+  if (isSensitiveField(el) || fieldType(el) === "password") {
+    return true;
+  }
+  const tokens = autocompleteTokens(el);
+  return tokens.some(
+    (tok) => tok === "one-time-code" || tok.startsWith("cc-") || tok.includes("password"),
+  );
+}
+
 /** The element's description, as a step carries it. Never a field's value. */
 export function targetOf(el: Element): RecordedTarget {
   const d = describePicked(el);
-  return {
+  const maskedCss = maskText(d.css);
+  const safeCss = maskedCss === d.css ? d.css : "";
+  const ac = autocompleteTokens(el).join(" ");
+  const target: RecordedTarget = {
     role: d.role,
     name: maskText(d.name),
     text: maskText(d.text),
     tag: d.tag,
     input_type: d.input_type,
-    css: d.css,
+    css: safeCss,
     unique_name: d.unique_name,
   };
+  if (ac) {
+    target.autocomplete = ac;
+  }
+  return target;
 }
 
 /** Whether `el` is somewhere a person TYPES (not a button, box or list). */
@@ -131,13 +150,13 @@ export function stepForTyping(el: Element, at = Date.now()): RecordedStep | null
   if (!isTextEntry(el)) {
     return null;
   }
-  return { kind: "type", target: targetOf(el), sensitive: isSensitiveField(el) || fieldType(el) === "password", at };
+  return { kind: "type", target: targetOf(el), sensitive: isSensitiveControl(el), at };
 }
 
 /** A `change` the user made on a list or a file field. */
 export function stepForChange(el: Element, at = Date.now()): RecordedStep | null {
   if (el.tagName === "SELECT") {
-    return { kind: "select", target: targetOf(el), at };
+    return { kind: "select", target: targetOf(el), sensitive: isSensitiveControl(el), at };
   }
   if (el.tagName === "INPUT" && fieldType(el) === "file") {
     return { kind: "file", target: targetOf(el), sensitive: true, at };

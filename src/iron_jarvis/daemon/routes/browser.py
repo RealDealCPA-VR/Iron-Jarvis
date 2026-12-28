@@ -1570,6 +1570,13 @@ def register(app: FastAPI, d) -> None:
         a status change, and claiming otherwise would be a lie the card renders as
         success.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="Browser site permissions are set up on your PC only. Open this on your PC: Browser.",
+            )
         runtime = _runtime(d)
         if runtime is None:
             raise _refuse(BrowserErrorCode.BROWSER_NOT_CONNECTED, 409)

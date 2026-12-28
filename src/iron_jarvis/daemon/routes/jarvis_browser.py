@@ -99,6 +99,13 @@ def register(app: FastAPI, d: Any) -> None:
 
     @app.post("/browser/jarvis/open")
     async def jarvis_browser_open() -> dict[str, Any]:
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="The Jarvis browser opens on your PC only. Open this on your PC: Browser.",
+            )
         runtime = _jarvis(d)
         if runtime is None:
             raise HTTPException(status_code=404, detail=NO_BROWSER)

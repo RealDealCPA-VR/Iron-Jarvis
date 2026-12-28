@@ -323,6 +323,7 @@ class PlaywrightBrowser:
         if not attrs:
             return False
         from .policy import (
+            _OTP_AUTOCOMPLETE,
             _PASSWORD_AUTOCOMPLETE,
             _PASSWORD_FIELD_TYPES,
             _PASSWORD_WORDS,
@@ -336,7 +337,7 @@ class PlaywrightBrowser:
         ac_tokens = set(str(attrs.get("autocomplete") or "").strip().lower().split())
         if ftype in _PASSWORD_FIELD_TYPES or ftype in _PAYMENT_FIELD_TYPES:
             return True
-        if ac_tokens & (_PASSWORD_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE):
+        if ac_tokens & (_PASSWORD_AUTOCOMPLETE | _OTP_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE):
             return True
         raw_hay = " ".join(
             str(attrs.get(k) or "")
@@ -359,18 +360,12 @@ class PlaywrightBrowser:
         locator = self._locator(page, selector)
         live_attrs = await self._probe_live_target(locator)
         if not allow_sensitive and self._attrs_sensitive(live_attrs):
-            # If the last snapshot matched this selector to a NON-sensitive field
-            # (DOM bait-and-switch after policy check) or no snapshot was taken at
-            # all, refuse before filling. (When the snapshot already flagged the
-            # field sensitive or unmatched, ComputerUsePolicy already gated it.)
-            from .base import Action
-            from .policy import ComputerUsePolicy
-
-            if self._last_snapshot is None:
-                raise PolicyDenied("refused typing into a sensitive field without snapshot verification")
-            prior_field = ComputerUsePolicy._field_for(Action(kind="type", selector=selector), self._last_snapshot)
-            if prior_field is not None and not self._attrs_sensitive(prior_field):
-                raise PolicyDenied("refused typing into a field that became sensitive after snapshot")
+            # C14-C11: fail closed whenever allow_sensitive is False and the
+            # live DOM target is a password/2FA/payment/PII field — regardless
+            # of whether a prior snapshot matched or missed this selector.
+            raise PolicyDenied(
+                "refused typing into a sensitive field without explicit approval"
+            )
         await locator.fill(value)
         return await self._snapshot(page)
 

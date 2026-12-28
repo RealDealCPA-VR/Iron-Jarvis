@@ -180,11 +180,32 @@ def _dashboard_port() -> int:
         return 8788
 
 
+def _header_values(scope: dict[str, Any], target: str) -> list[str]:
+    """Return ALL values for *target* header in ``scope['headers']`` (C14-C7)."""
+    want = target.lower()
+    vals: list[str] = []
+    for k, v in scope.get("headers") or []:
+        try:
+            name = k.decode("latin-1").lower()
+            if name == want:
+                vals.append(v.decode("latin-1"))
+        except Exception:  # noqa: BLE001 — unreadable header still counts as malformed
+            vals.append("")
+    return vals
+
+
 def _headers(scope: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in scope.get("headers") or []:
         try:
-            out[k.decode("latin-1").lower()] = v.decode("latin-1")
+            name = k.decode("latin-1").lower()
+            val = v.decode("latin-1")
+            if name == "cookie" and name in out:
+                out[name] = f"{out[name]}; {val}"
+            elif name not in out:
+                # First-wins matches Starlette's Headers; duplicate Host/Origin
+                # are also rejected explicitly in PhoneDoor.__call__ / origin_ok.
+                out[name] = val
         except Exception:  # noqa: BLE001 — a header that cannot be read is dropped
             continue
     return out
@@ -331,7 +352,10 @@ def own_origin(scope: dict[str, Any], headers: dict[str, str], *, secure: bool =
 
 def origin_ok(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> bool:
     """Does this request carry the door's own Origin? Asked of every request
-    that changes something and of every socket; a missing Origin fails."""
+    that changes something and of every socket; a missing or duplicate Origin
+    or Host fails (C14-C7)."""
+    if len(_header_values(scope, "host")) > 1 or len(_header_values(scope, "origin")) > 1:
+        return False
     origin = headers.get("origin", "").strip().rstrip("/").lower()
     mine = own_origin(scope, headers, secure=secure)
     return bool(origin) and bool(mine) and origin == mine
@@ -814,6 +838,14 @@ class PhoneDoor:
             return
         if not N.both_ends_allowed(scope):
             await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
+            return
+        # C14-C7: reject duplicate Host or Origin headers unconditionally before
+        # any validation or forwarding (RFC 9110 §7.2 / Fetch standard).
+        if len(_header_values(scope, "host")) != 1:
+            await _refuse(scope, receive, send, 403, NOT_ON_TAILSCALE)
+            return
+        if len(_header_values(scope, "origin")) > 1:
+            await _refuse(scope, receive, send, 403, OTHER_ORIGIN)
             return
         headers = _headers(scope)
         if not host_ok(headers):

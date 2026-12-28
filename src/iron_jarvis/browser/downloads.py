@@ -36,7 +36,7 @@ import logging
 import os
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -104,6 +104,41 @@ def _is_network_or_device(path: str) -> bool:
     return len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/")
 
 
+def _has_ntfs_ads_colon(path: str) -> bool:
+    """True when *path* carries an NTFS Alternate Data Stream colon (C14-C13)."""
+    after_drive = path[2:] if len(path) >= 2 and path[0].isalpha() and path[1] == ":" else path
+    return ":" in after_drive
+
+
+def _is_link_or_junction(path: str) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction (C14-C13)."""
+    is_junc = getattr(os.path, "isjunction", lambda _: False)
+    try:
+        return bool(os.path.islink(path) or is_junc(path))
+    except OSError:
+        return True
+
+
+def _is_safe_download_path(path: str) -> bool:
+    """Validate a candidate download path before admitting it to DownloadLedger's
+    safety allowlist (C10-C11 + C14-C13)."""
+    if not path or "\x00" in path or _is_network_or_device(path) or _has_ntfs_ads_colon(path):
+        return False
+    if os.name == "nt":
+        # Require drive-anchored X:\... (reject drive-relative /... on Windows).
+        if not PureWindowsPath(path).is_absolute():
+            return False
+    elif not os.path.isabs(path):
+        return False
+    if _is_link_or_junction(path):
+        return False
+    from ..core import fs_policy
+
+    if fs_policy.is_protected_path(path):
+        return False
+    return True
+
+
 class DownloadLedger:
     """The kept list of the browser's verified downloads. Thread-safe;
     every method is BLOCKING (a small JSON file) — call it off the loop."""
@@ -137,7 +172,7 @@ class DownloadLedger:
         repeat of the same download (the click result and the event frame both
         carry it) updates the one entry instead of adding a second."""
         path = str((payload or {}).get("local_path") or "").strip()
-        if not path or _is_network_or_device(path) or not os.path.isabs(path):
+        if not _is_safe_download_path(path):
             return None
         download_id = payload.get("download_id")
         entry = {

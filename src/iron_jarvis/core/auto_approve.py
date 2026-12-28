@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -747,6 +748,15 @@ _PY_SHADOW_NAMES: tuple[str, ...] = (
     "py_compile", "sitecustomize", "usercustomize",
 )
 _PY_SHADOW_FILES: tuple[str, ...] = tuple(f"{n}.py" for n in _PY_SHADOW_NAMES)
+#: C14-C3: full set of Python stdlib + startup module names that can be shadowed
+#: in an untrusted workspace when running ``python -m py_compile`` without ``-I``.
+_PY_SHADOW_ALL: frozenset[str] = frozenset(
+    {n.lower() for n in getattr(sys, "stdlib_module_names", ())}
+    | {n.lower() for n in _PY_SHADOW_NAMES}
+    | {"_sitebuiltins"}
+)
+#: Safe isolation flags allowed immediately after ``uv run`` in check commands.
+_SAFE_UV_RUN_FLAGS: frozenset[str] = frozenset({"--no-project", "--no-sync", "--isolated"})
 
 
 def _extract_check_programs(words: list[str]) -> tuple[list[str], str, list[str], list[str]] | None:
@@ -761,11 +771,16 @@ def _extract_check_programs(words: list[str]) -> tuple[list[str], str, list[str]
     if not prog:
         return None
     progs.append(prog)
-    # Peel optional `uv run` prefix (strictly with no extra uv flags in between).
+    # Peel optional `uv run [--no-project] [--no-sync] [--isolated]` prefix
+    # (strictly no other uv flags in between).
     if prog == "uv":
         if len(words) < 3 or lowered[1] != "run":
             return None
         idx = 2
+        while idx < len(words) and lowered[idx] in _SAFE_UV_RUN_FLAGS:
+            idx += 1
+        if idx >= len(words):
+            return None
         prog = _program(words[idx])
         if not prog:
             return None
@@ -779,6 +794,18 @@ def _extract_check_programs(words: list[str]) -> tuple[list[str], str, list[str]
         if inner:
             progs.append(inner)
     return progs, prog, rest, rest_low
+
+
+def _uv_run_flags(words: list[str]) -> frozenset[str]:
+    """Return the isolation flags passed between ``uv run`` and the target command."""
+    if len(words) < 3 or _program(words[0]) != "uv" or words[1].lower() != "run":
+        return frozenset()
+    flags: set[str] = set()
+    idx = 2
+    while idx < len(words) and words[idx].lower() in _SAFE_UV_RUN_FLAGS:
+        flags.add(words[idx].lower())
+        idx += 1
+    return frozenset(flags)
 
 
 def _has_unsafe_check_opt(words_low: list[str], *, allow_mypy_dev_null_cache: bool = False) -> bool:
@@ -999,48 +1026,178 @@ def is_check_command(
                 if pf not in check_dirs:
                     check_dirs.append(pf)
 
-        # Check planted binaries in BOTH workspace and cwd for BOTH outer & inner programs.
+        # Check planted binaries in BOTH workspace and cwd for BOTH outer & inner
+        # programs — including workspace `node_modules/.bin/<prog>*` (C14-C3).
+        is_junc = getattr(os.path, "isjunction", None)
+        bin_exts = tuple(dict.fromkeys((*_planted_exts(), ".ps1", ".sh")))
         for folder in check_dirs:
+            nm_bin = folder / "node_modules" / ".bin"
+            try:
+                if os.path.lexists(nm_bin) and (
+                    os.path.islink(nm_bin) or (callable(is_junc) and is_junc(nm_bin))
+                ):
+                    return False
+            except OSError:
+                return False
             for prog in progs:
                 for ext in _planted_exts():
                     try:
-                        if (folder / f"{prog}{ext}").exists():
+                        if os.path.lexists(folder / f"{prog}{ext}"):
+                            return False
+                    except OSError:
+                        return False
+                for ext in bin_exts:
+                    try:
+                        if os.path.lexists(nm_bin / f"{prog}{ext}"):
                             return False
                     except OSError:
                         return False
 
-        # `python -m py_compile` without `-I`: fail closed if ANY shadow module
-        # artifact (`<name>`, `<name>.py`, `<name>.pyc`, `<name>.pyd`, `<name>.so`,
-        # package dirs, symlinks) exists in workspace/cwd or was changed (C13-C4).
+        # C14-C3: `uv run` without `--no-project` executes workspace PEP 517
+        # `build-backend` / `setup.py` sync in untrusted repos, and `uv.toml`
+        # can override indexes/interpreters unless `--isolated` is passed.
+        if "uv" in progs:
+            uv_flags_all = [_uv_run_flags(w) for w in readings]
+            has_no_project = all("--no-project" in fl for fl in uv_flags_all)
+            has_isolated = all("--isolated" in fl for fl in uv_flags_all)
+            for folder in check_dirs:
+                try:
+                    if not has_no_project and any(
+                        os.path.lexists(folder / cfg_name)
+                        for cfg_name in ("pyproject.toml", "setup.py", "setup.cfg")
+                    ):
+                        return False
+                    if not has_isolated and os.path.lexists(folder / "uv.toml"):
+                        return False
+                except OSError:
+                    return False
+
+        # `python -m py_compile` without `-I`: fail closed if ANY stdlib/startup
+        # shadow module artifact (`<mod>`, `<mod>.py`, `<mod>.pyc`, `<mod>.pyd`,
+        # `<mod>.so`, package dirs, symlinks) or `.pth` startup file exists in
+        # workspace/cwd or was changed (C13-C4 + C14-C3).
         if target_prog in ("python", "python3", "py") and not all(_py_compile_isolated(w) for w in readings):
             for folder in check_dirs:
                 try:
                     with os.scandir(folder) as it:
                         for entry in it:
                             low_name = entry.name.lower()
-                            for mod in _PY_SHADOW_NAMES:
-                                if low_name == mod or low_name.startswith(f"{mod}."):
-                                    return False
+                            if low_name.endswith(".pth"):
+                                return False
+                            stem = low_name.split(".", 1)[0]
+                            if stem in _PY_SHADOW_ALL:
+                                return False
                 except OSError:
                     return False
             for item in changed or ():
                 low = str(item or "").replace("\\", "/").lstrip("./").lower()
                 parts = [p for p in low.split("/") if p]
                 base = parts[-1] if parts else ""
-                for mod in _PY_SHADOW_NAMES:
-                    if base == mod or base.startswith(f"{mod}.") or mod in parts:
-                        return False
+                if base.endswith(".pth"):
+                    return False
+                base_stem = base.split(".", 1)[0] if base else ""
+                if base_stem in _PY_SHADOW_ALL or any(p in _PY_SHADOW_ALL for p in parts[:-1]):
+                    return False
+
+        # C14-C3: `eslint` executes arbitrary JS/TS config modules
+        # (`eslint.config.{js,mjs,cjs,ts,mts,cts}`, `.eslintrc.{js,cjs,...}`) and
+        # plugins declared in `package.json` (`eslintConfig`). Fail closed when
+        # any ESLint config exists in the workspace tree.
+        if target_prog == "eslint":
+            skip_eslint_dirs = frozenset({".git", "node_modules", ".venv", "venv", "target", "dist", "build"})
+            for folder in check_dirs:
+                walked = 0
+                try:
+                    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                        walked += 1
+                        if walked > 2000:
+                            return False
+                        pruned: list[str] = []
+                        for dn in dirnames:
+                            if dn.lower() in skip_eslint_dirs:
+                                continue
+                            full_d = os.path.join(dirpath, dn)
+                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                                return False
+                            pruned.append(dn)
+                        dirnames[:] = pruned
+                        for fn in filenames:
+                            low_fn = fn.lower()
+                            if low_fn.startswith(("eslint.config", ".eslintrc")):
+                                return False
+                            if low_fn == "package.json":
+                                try:
+                                    pkg_data = json.loads(Path(dirpath, fn).read_text(encoding="utf-8", errors="strict"))
+                                except Exception:  # noqa: BLE001 — fail closed on unreadable package.json
+                                    return False
+                                if isinstance(pkg_data, dict) and pkg_data.get("eslintConfig") is not None:
+                                    return False
+                except OSError:
+                    return False
+
+        # C14-C3: `mypy` imports arbitrary Python `plugins` (or runs custom
+        # `python_executable`) declared in `mypy.ini`, `.mypy.ini`, `setup.cfg`,
+        # or `pyproject.toml`. Fail closed when any config declares them or
+        # cannot be parsed cleanly.
+        if target_prog == "mypy":
+            mypy_ini_rx = re.compile(r"(?mi)^\s*(?:plugins|python_executable|mypy_path|custom_typeshed_dir)\s*=")
+            skip_mypy_dirs = frozenset({".git", "node_modules", ".venv", "venv", "target", ".mypy_cache"})
+            for folder in check_dirs:
+                walked = 0
+                try:
+                    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                        walked += 1
+                        if walked > 2000:
+                            return False
+                        pruned = []
+                        for dn in dirnames:
+                            if dn.lower() in skip_mypy_dirs:
+                                continue
+                            full_d = os.path.join(dirpath, dn)
+                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                                return False
+                            pruned.append(dn)
+                        dirnames[:] = pruned
+                        for fn in filenames:
+                            low_fn = fn.lower()
+                            if low_fn in ("mypy.ini", ".mypy.ini", "setup.cfg"):
+                                try:
+                                    ini_text = Path(dirpath, fn).read_text(encoding="utf-8", errors="strict")
+                                except Exception:  # noqa: BLE001 — fail closed
+                                    return False
+                                if mypy_ini_rx.search(ini_text):
+                                    return False
+                            elif low_fn == "pyproject.toml":
+                                try:
+                                    import tomllib
+
+                                    py_toml = tomllib.loads(
+                                        Path(dirpath, fn).read_text(encoding="utf-8", errors="strict")
+                                    )
+                                except Exception:  # noqa: BLE001 — fail closed
+                                    return False
+                                tool_tbl = py_toml.get("tool") if isinstance(py_toml, dict) else None
+                                mypy_tbl = tool_tbl.get("mypy") if isinstance(tool_tbl, dict) else None
+                                if isinstance(mypy_tbl, dict):
+                                    if any(
+                                        mypy_tbl.get(k)
+                                        for k in ("plugins", "python_executable", "mypy_path", "custom_typeshed_dir")
+                                    ):
+                                        return False
+                except OSError:
+                    return False
 
         # `cargo check` compiles & executes `build.rs` (at root OR inside any
-        # nested Cargo workspace member) even on a fresh/untrusted repo with
-        # `changed=()` (C13-C4): fail closed whenever ANY `build.rs` exists in
-        # the workspace tree (or a `Cargo.toml` configures a custom `build =`
-        # script or path/member pointing outside or into a skipped directory,
-        # or a symlink/junction directory exists in the tree).
+        # nested Cargo workspace member), `.cargo/config[.toml]` (`rustc-wrapper`
+        # / `rustc` / `linker`), and `proc-macro` crates even on a fresh/untrusted
+        # repo with `changed=()` (C13-C4 + C14-C3): fail closed whenever ANY
+        # `build.rs` or `.cargo/config[.toml]` exists in the workspace tree, or a
+        # `Cargo.toml` configures a custom `build =` script, `proc-macro = true`,
+        # or path/member pointing outside or into a skipped directory, or a
+        # symlink/junction directory exists in the tree.
         if target_prog == "cargo":
             skip_dirs = frozenset({".git", "target", "node_modules", ".venv", "venv"})
             max_walk_dirs = 2000
-            is_junc = getattr(os.path, "isjunction", None)
 
             def _unsafe_cargo_path(raw: Any, *, allow_glob: bool = False) -> bool:
                 if not isinstance(raw, str):
@@ -1066,14 +1223,21 @@ def is_check_command(
                 pkg = toml_data.get("package")
                 if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
                     return True
+                lib = toml_data.get("lib")
+                if isinstance(lib, dict):
+                    if lib.get("proc-macro") is True or lib.get("proc_macro") is True:
+                        return True
+                    if "path" in lib and _unsafe_cargo_path(lib["path"]):
+                        return True
                 ws = toml_data.get("workspace")
                 if isinstance(ws, dict):
-                    members = ws.get("members")
-                    if members is not None:
-                        if not isinstance(members, list):
-                            return True
-                        if any(_unsafe_cargo_path(m, allow_glob=True) for m in members):
-                            return True
+                    for ws_list_key in ("members", "default-members"):
+                        members = ws.get(ws_list_key)
+                        if members is not None:
+                            if not isinstance(members, list):
+                                return True
+                            if any(_unsafe_cargo_path(m, allow_glob=True) for m in members):
+                                return True
                     ws_deps = ws.get("dependencies")
                     if isinstance(ws_deps, dict):
                         for spec in ws_deps.values():
@@ -1118,6 +1282,7 @@ def is_check_command(
                         walked += 1
                         if walked > max_walk_dirs:
                             return False  # fail closed if tree is too large to verify
+                        in_cargo_dir = os.path.basename(dirpath).lower() == ".cargo"
                         pruned: list[str] = []
                         for dn in dirnames:
                             if dn.lower() in skip_dirs:
@@ -1129,6 +1294,8 @@ def is_check_command(
                         dirnames[:] = pruned
                         for fn in filenames:
                             low_fn = fn.lower()
+                            if in_cargo_dir and low_fn in ("config", "config.toml"):
+                                return False  # C14-C3: .cargo/config[.toml] can set rustc-wrapper/linker
                             if low_fn == "build.rs":
                                 return False
                             if low_fn == "cargo.toml":

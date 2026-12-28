@@ -250,13 +250,15 @@ def create_backup(
     # restore, with empty history), without the copies of their output the
     # shutdown snapshot writes into it (``scrollback_b64``).
     terminal_output_dir = (home / "terminals-scrollback").resolve()
-    # C12-C4 & C13-C5: live Code Host credentials (hosted/codehost.json),
+    # C12-C4, C13-C5 & C14-C8: live Code Host credentials (hosted/codehost.json),
     # per-pane MCP bearer metadata (terminals-mcp/), Playwright/browser cookies
-    # & vault key material (browser/), raw shell logs (shell-logs/), and
+    # & vault key material (browser/), paired phone credentials (phone/), raw
+    # shell logs (shell-logs/), install-local daemon bearer (token.txt), and
     # Iron-Proxy admin-token logs stay OUT of backups.
     hosted_dir = (home / "hosted").resolve()
     terminals_mcp_dir = (home / "terminals-mcp").resolve()
     browser_dir = (home / "browser").resolve()
+    phone_dir = (home / "phone").resolve()
     shell_logs_dir = (home / "shell-logs").resolve()
     iron_proxy_logs = (
         (home / "logs" / "iron-proxy.log").resolve(),
@@ -296,6 +298,7 @@ def create_backup(
             "hosted",
             "terminals-mcp",
             "browser",
+            "phone",
             "shell-logs",
             _CLAUDE_SETUP,
             _JARVIS_BROWSER,
@@ -316,6 +319,7 @@ def create_backup(
         hosted_dir,
         terminals_mcp_dir,
         browser_dir,
+        phone_dir,
         shell_logs_dir,
         claude_setup_dir.resolve(),
         jarvis_browser_dir.resolve(),
@@ -444,12 +448,22 @@ def create_backup(
                         and p.name.lower() in ("iron-proxy.log", "iron-proxy.log.1")
                     ):
                         continue  # C12-C4: Iron-Proxy admin-token log
+                    # C14-C8: never archive install-local daemon bearer token.txt
+                    # (regenerated per machine) into any backup.
+                    pname_low = p.name.lower()
+                    rp_low = rp.name.lower() if rp is not None else ""
+                    if (
+                        pname_low == "token.txt"
+                        or pname_low.startswith("token.txt.")
+                        or rp_low == "token.txt"
+                        or rp_low.startswith("token.txt.")
+                    ):
+                        continue
                     # C13-C5: never archive quarantined corrupt SQLite copies
                     # (e.g. ironjarvis.db.corrupt-YYYYMMDD-HHMMSS) into backups.
-                    pname_low = p.name.lower()
                     if (
                         pname_low.startswith((f"{_DB_NAME}.corrupt-", "iron_jarvis.db.corrupt-"))
-                        or (rp is not None and rp.name.lower().startswith((f"{_DB_NAME}.corrupt-", "iron_jarvis.db.corrupt-")))
+                        or (rp is not None and rp_low.startswith((f"{_DB_NAME}.corrupt-", "iron_jarvis.db.corrupt-")))
                     ):
                         continue
                     if not include_keys and (

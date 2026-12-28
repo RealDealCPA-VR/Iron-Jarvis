@@ -101,6 +101,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
@@ -270,6 +271,22 @@ def _is_network_or_device_path(text: str) -> bool:
     return False
 
 
+def _has_ntfs_ads_colon(text: str) -> bool:
+    """True when *text* carries an NTFS Alternate Data Stream colon (any ``:``
+    after an optional Windows drive prefix ``X:``; C14-C13)."""
+    after_drive = text[2:] if len(text) >= 2 and text[0].isalpha() and text[1] == ":" else text
+    return ":" in after_drive
+
+
+def _is_link_or_junction(text: str) -> bool:
+    """True when *text* is a symlink or Windows NTFS junction (C14-C13)."""
+    is_junc = getattr(os.path, "isjunction", lambda _: False)
+    try:
+        return bool(os.path.islink(text) or is_junc(text))
+    except OSError:
+        return True  # fail closed if lstat cannot inspect an existing path
+
+
 def absolute_local_path(claim: Any) -> str:
     """Return ``claim`` when it is an absolute local path, otherwise ``""``.
 
@@ -286,7 +303,9 @@ def absolute_local_path(claim: Any) -> str:
     UNC network shares (``\\\\host\\share``, ``//host/share``) and Windows device
     paths (``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``) are always refused so a
     download claim can never trigger outbound SMB/NTLM auth or bypass path policy
-    (C10-C11).
+    (C10-C11). C14-C13 also refuses NTFS ADS colons, protected Iron Jarvis paths,
+    and symlinks/junctions so a compromised extension frame cannot poison
+    ``DownloadLedger``'s safety allowlist.
 
     Both path flavours are asked, never only the host's. A POSIX path is not
     absolute to :class:`PureWindowsPath` and a drive path is not absolute to
@@ -299,11 +318,17 @@ def absolute_local_path(claim: Any) -> str:
     text = claim.strip()
     if not text or "\x00" in text:
         return ""
-    if _is_network_or_device_path(text):
+    if _is_network_or_device_path(text) or _has_ntfs_ads_colon(text):
         return ""
-    if PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute():
-        return text
-    return ""
+    if not (PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()):
+        return ""
+    if _is_link_or_junction(text):
+        return ""
+    from ..core import fs_policy
+
+    if fs_policy.is_protected_path(text):
+        return ""
+    return text
 
 
 def download_bus_payload(reported: Any) -> tuple[dict[str, Any], str]:

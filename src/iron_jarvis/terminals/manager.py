@@ -166,7 +166,7 @@ _PTY_RETRY_S = 600.0
 #: shell — removing them would break the user's own tooling for no gain, since
 #: they were never handed to the pane BY Iron Jarvis. The secrets vault's Fernet
 #: key is a file and never appears in the environment at all.
-_DAEMON_ONLY_ENV = ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN")
+_DAEMON_ONLY_ENV = ("IRONJARVIS_TOKEN", "IRONJARVIS_INSTALL_TOKEN", "IRONJARVIS_MCP_TOKEN")
 
 from ..core.claude_markers import drop_claude_session_markers  # noqa: E402
 
@@ -209,8 +209,13 @@ def _with_pane_env(
     Never raises; off, no account, or this PC's own login = unchanged.
     """
     base = dict(env) if env is not None else os.environ.copy()
-    for name in _DAEMON_ONLY_ENV:
-        base.pop(name, None)
+    # C14-C12: strip daemon credentials case-insensitively (Windows env var
+    # names are case-insensitive, so `IronJarvis_Token` / `ironjarvis_install_token`
+    # must never survive into Build terminals).
+    drop_daemon_env = {name.upper() for name in _DAEMON_ONLY_ENV}
+    for k in list(base):
+        if str(k).upper() in drop_daemon_env:
+            base.pop(k, None)
     drop_claude_session_markers(base)
     if accounts:
         accounts.apply(base)

@@ -32,6 +32,10 @@ _PAYMENT_FIELD_TYPES = {"creditcard", "credit-card", "cc", "card", "tel-cc"}
 
 #: HTML ``autocomplete`` tokens that mark a control as credential / payment.
 _PASSWORD_AUTOCOMPLETE = {"current-password", "new-password"}
+#: Additional 2FA/OTP autocomplete tokens enforced by ComputerUsePolicy and
+#: PlaywrightBrowser without altering the wire-generated ``_PASSWORD_AUTOCOMPLETE``
+#: tuple (C14-C11).
+_OTP_AUTOCOMPLETE = {"one-time-code"}
 _PAYMENT_AUTOCOMPLETE = {
     "cc-number",
     "cc-csc",
@@ -279,16 +283,19 @@ class ComputerUsePolicy:
         # ``PlaywrightBrowser`` snapshot now carries the control's DOM ``type``
         # and ``autocomplete``, so these branches fire even when the agent
         # selected the field via a css selector with no credential keywords.
+        autocomplete_tokens = set(autocomplete.split())
         if kind == "type":
             if (
                 field_type in _PASSWORD_FIELD_TYPES
                 or autocomplete in _PASSWORD_AUTOCOMPLETE
+                or bool(autocomplete_tokens & (_PASSWORD_AUTOCOMPLETE | _OTP_AUTOCOMPLETE))
                 or any(w in hay for w in _PASSWORD_WORDS)
             ):
                 return {"sensitive": True, "reason": "typing into a password field"}
             if (
                 field_type in _PAYMENT_FIELD_TYPES
                 or autocomplete in _PAYMENT_AUTOCOMPLETE
+                or bool(autocomplete_tokens & _PAYMENT_AUTOCOMPLETE)
                 or any(w in hay for w in _PAYMENT_WORDS)
             ):
                 return {"sensitive": True, "reason": "typing payment/credit-card data"}

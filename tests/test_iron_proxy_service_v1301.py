@@ -261,7 +261,14 @@ def test_start_spawns_the_bundle_and_stop_kills_only_that_child(tmp_path, monkey
         # the bundle got the contract's argv; Electron's switch only for a non-node exe;
         # the daemon's own credential never reaches the child
         child = json.loads((tmp_path / "ipd" / "fake-child-env.json").read_text())
-        assert child["argv"] == ["serve", "--port", "0", "--data-dir", str(tmp_path / "ipd")]
+        assert child["argv"] == [
+            "serve",
+            "--port",
+            "0",
+            "--data-dir",
+            str(tmp_path / "ipd"),
+            "--require-auth-for-models",
+        ]
         assert child["ELECTRON_RUN_AS_NODE"] == "1"
         assert child["IRONJARVIS_TOKEN"] is None
         # the client talks to the child with the token it wrote
