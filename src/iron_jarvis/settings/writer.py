@@ -148,8 +148,9 @@ PHONE_PLACE_WORDS = (
 PHONE_STOP_WORDS = (
     "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
 )
-#: C8-C1: settings that widen PC-only security posture (filesystem allowlist,
-#: sandbox runtime, self-dev, extra skill paths, MCP auto-approve) — never
+#: C8-C1 + C14-C6: settings that widen PC-only security posture (filesystem
+#: roots, sandbox runtime, self-dev, extra skill paths, MCP auto-approve,
+#: coding/default/routing model configuration, device auto-tools) — never
 #: mutated from a paired phone.
 PHONE_PC_ONLY_KEYS = frozenset({
     "readable_folders",
@@ -158,6 +159,20 @@ PHONE_PC_ONLY_KEYS = frozenset({
     "self_dev_root",
     "extra_skill_paths",
     "mcp_auto_approve",
+    "search_roots",
+    "obsidian_vault",
+    "chat_files_root",
+    "pi_sessions_dir",
+    "opencode_data_dir",
+    "voice_vosk_model_path",
+    "fleet_code_route_enabled",
+    "fleet_code_task_classes",
+    "default_model",
+    "routing_model",
+    "routing_tiers_json",
+    "model_roles",
+    "routing_local_ladder",
+    "device.auto_tools",
 })
 PHONE_SECURITY_WORDS = (
     "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
@@ -185,6 +200,8 @@ def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) 
             return PHONE_PLACE_WORDS.format(label=_label(key))
     if key == "autonomy_kill_switch" and not value:
         return PHONE_STOP_WORDS
+    if key == "device.approval_mode" and str(value or "").strip().lower() == "accept_edits":
+        return PHONE_SECURITY_WORDS.format(label=_label(key))
     if (
         d.tier == "ask-floor"
         or d.tier_for(value) == "ask-floor"

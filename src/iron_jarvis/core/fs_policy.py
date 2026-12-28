@@ -36,6 +36,7 @@ Three layers:
 from __future__ import annotations
 
 import contextvars
+import ipaddress
 import os
 import re
 import stat
@@ -95,6 +96,9 @@ _THIS_PC_PROTECTED_SEGMENTS = frozenset({
     "shell-logs",
     "jarvis-browser",
     "trash",
+    "backups",
+    "undo",
+    "browser",
     ".iron-proxy",
     ".ironjarvis",
     "token.txt",
@@ -102,6 +106,143 @@ _THIS_PC_PROTECTED_SEGMENTS = frozenset({
     "iron-proxy.log",
     "iron-proxy.log.1",
 })
+
+
+def _sanitize_win_segment(seg: str) -> str:
+    """Strip Windows NTFS Alternate Data Stream suffixes (``:stream[:$TYPE]``)
+    and trailing dots/spaces from a single path segment (C14-C2)."""
+    if not seg or seg in (".", ".."):
+        return seg
+    # Preserve drive anchor segments such as "C:" or "C:\\".
+    if len(seg) >= 2 and seg[0].isalpha() and seg[1] == ":" and (len(seg) == 2 or seg[2:] in ("\\", "/")):
+        return seg
+    if ":" in seg:
+        seg = seg.split(":", 1)[0]
+    return seg.rstrip(". ")
+
+
+def _sanitize_win_path_str(raw: str) -> str:
+    """Return *raw* with NTFS ADS suffixes and trailing dots/spaces stripped
+    from every path component (preserving drive/UNC prefixes; C14-C2)."""
+    if not raw:
+        return raw
+    prefix = ""
+    rest = raw
+    if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":":
+        idx = 2
+        while idx < len(rest) and rest[idx] in ("\\", "/"):
+            idx += 1
+        prefix = rest[:idx]
+        rest = rest[idx:]
+    elif rest.startswith(("\\\\", "//")):
+        prefix = rest[:2]
+        rest = rest[2:]
+    elif rest.startswith(("\\", "/")):
+        prefix = rest[0]
+        rest = rest[1:]
+    sep = "\\" if "\\" in raw else "/"
+    parts = [_sanitize_win_segment(p) for p in re.split(r"[\\/]", rest)]
+    return prefix + sep.join(parts)
+
+
+def _parse_lenient_ipv4(host: str) -> "ipaddress.IPv4Address | None":
+    """Parse standard or legacy ``inet_aton`` IPv4 notations (decimal integer,
+    hex ``0x...``, octal ``0177.0.0.1``, shorthand ``127.1``) without network
+    I/O (C14-C2)."""
+    if not host or any(c.isspace() or c in "+-_" for c in host):
+        return None
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4 or any(not p for p in parts):
+        return None
+    nums: list[int] = []
+    for p in parts:
+        pl = p.lower()
+        try:
+            if pl.startswith("0x"):
+                if len(pl) <= 2 or not all(c in "0123456789abcdef" for c in pl[2:]):
+                    return None
+                val = int(pl, 16)
+            elif len(pl) > 1 and pl[0] == "0":
+                if not all(c in "01234567" for c in pl):
+                    return None
+                val = int(pl, 8)
+            else:
+                if not pl.isascii() or not pl.isdigit():
+                    return None
+                val = int(pl, 10)
+        except ValueError:
+            return None
+        nums.append(val)
+    if len(nums) == 1:
+        if not 0 <= nums[0] <= 0xFFFFFFFF:
+            return None
+        packed = nums[0]
+    elif len(nums) == 2:
+        if not (0 <= nums[0] <= 0xFF and 0 <= nums[1] <= 0xFFFFFF):
+            return None
+        packed = (nums[0] << 24) | nums[1]
+    elif len(nums) == 3:
+        if not (0 <= nums[0] <= 0xFF and 0 <= nums[1] <= 0xFF and 0 <= nums[2] <= 0xFFFF):
+            return None
+        packed = (nums[0] << 24) | (nums[1] << 16) | nums[2]
+    else:
+        if not all(0 <= n <= 0xFF for n in nums):
+            return None
+        packed = (nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]
+    return ipaddress.IPv4Address(packed)
+
+
+def _is_loopback_or_unspecified_host(host: str) -> bool:
+    """True when UNC *host* names loopback or unspecified address via any
+    Windows-accepted spelling: ``localhost`` / ``*.localhost``, IPv6-literal
+    domains (``--1.ipv6-literal.net``, expanded, IPv4-mapped), literal IPv6,
+    or lenient decimal/octal/hex/shorthand IPv4 (C14-C2)."""
+    h = (host or "").strip().casefold().rstrip(".")
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    # Windows IPv6-literal UNC domains: replace '-' with ':' (strip optional 's<zone>').
+    if h.endswith(".ipv6-literal.net"):
+        raw = h[: -len(".ipv6-literal.net")]
+        if "s" in raw:
+            raw = raw.split("s", 1)[0]
+        candidate = raw.replace("-", ":")
+        try:
+            v6 = ipaddress.IPv6Address(candidate)
+            if v6.is_loopback or v6.is_unspecified:
+                return True
+            if v6.ipv4_mapped is not None and (v6.ipv4_mapped.is_loopback or v6.ipv4_mapped.is_unspecified):
+                return True
+        except ValueError:
+            # Handle malformed/over-expanded zero-padded loopback or unspecified
+            # spellings like `0-0-0-0-0-0-ffff-7f00-0002.ipv6-literal.net` conservatively.
+            if (
+                re.fullmatch(r"(?:0+:)*ffff:0*7f[0-9a-f]{2}:0*[0-9a-f]{1,4}", candidate)
+                or re.fullmatch(r"(?:0+:)*ffff:0+:0+", candidate)
+                or re.fullmatch(r"(?:0+:)*ffff:(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0)", candidate)
+                or re.fullmatch(r"(?:0+:)*0*[01]", candidate)
+            ):
+                return True
+        return False
+    # Literal IPv6 (with optional brackets / zone id).
+    v6_text = h[1:-1] if h.startswith("[") and h.endswith("]") else h
+    if ":" in v6_text:
+        v6_text = v6_text.split("%", 1)[0]
+        try:
+            v6 = ipaddress.IPv6Address(v6_text)
+            if v6.is_loopback or v6.is_unspecified:
+                return True
+            if v6.ipv4_mapped is not None and (v6.ipv4_mapped.is_loopback or v6.ipv4_mapped.is_unspecified):
+                return True
+        except ValueError:
+            return False
+        return False
+    # Standard and lenient IPv4 (decimal, octal, hex, shorthand, 0.0.0.0).
+    v4 = _parse_lenient_ipv4(h)
+    if v4 is not None and (v4.is_loopback or v4.is_unspecified):
+        return True
+    return False
 
 
 def _network_text(path: str | Path) -> bool:
@@ -171,7 +312,11 @@ def _share_kind(text: str) -> str:
         pass
     names.add(os.environ.get("COMPUTERNAME", "").casefold().rstrip("."))
     names.discard("")
-    if host in names or (host.startswith("127.") and host.replace(".", "").isdigit()):
+    if (
+        host in names
+        or (host.startswith("127.") and host.replace(".", "").isdigit())
+        or _is_loopback_or_unspecified_host(host)
+    ):
         return "this_pc"
     return "network"
 
@@ -222,7 +367,8 @@ def _protected_by_text(target: Path) -> bool:
     kind = _share_kind(str(target))
     if kind == "device":
         return True
-    parts = [p.casefold() for p in str(target)[2:].split("\\") if p]
+    raw_parts = [p.casefold() for p in str(target)[2:].split("\\") if p]
+    parts = [_sanitize_win_segment(p).casefold() for p in raw_parts]
     if parts:
         leaf = parts[-1]
         if any(leaf.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
@@ -240,7 +386,7 @@ def _protected_by_text(target: Path) -> bool:
                 return True  # fail closed if local admin-share path cannot resolve
             if _network_text(resolved_local_admin):
                 return True  # local symlink redirecting to UNC/device path
-            rname = resolved_local_admin.name.lower()
+            rname = _sanitize_win_segment(resolved_local_admin.name).lower()
             if any(rname.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
                 return True
             if any(_within(resolved_local_admin, root) for root in _PROTECTED_ROOTS):
@@ -249,18 +395,19 @@ def _protected_by_text(target: Path) -> bool:
     # IRONJA~1, SECRET~1.KEY, VAULT~1.JSO) across ALL UNC share paths — not
     # only X$ admin shares — unless a local admin-share resolution already
     # expanded every 8.3 segment and verified it outside protected roots.
-    if any(_SHORT_83_SEG.search(seg) for seg in parts[1:]):
+    if any(_SHORT_83_SEG.search(seg) for seg in (*raw_parts[1:], *parts[1:])):
         if resolved_local_admin is None or any(_SHORT_83_SEG.search(seg) for seg in resolved_local_admin.parts):
             return True
-    # C13-C6: On shares hosted on this PC (\\localhost\secrets\..., \\127.0.0.1\...),
-    # a share can be mounted directly at a protected directory/file without the
-    # parent `.ironjarvis` segment. Match protected single segments & prefixes.
+    # C13-C6 + C14-C2: On shares hosted on this PC (\\localhost\secrets\...,
+    # \\127.0.0.1\..., IPv6-literal / lenient IPv4 loopback), a share can be
+    # mounted directly at a protected directory/file without the parent
+    # `.ironjarvis` segment. Match sanitized protected single segments & prefixes.
     if kind == "this_pc":
         for seg in parts[1:]:
             if seg in _THIS_PC_PROTECTED_SEGMENTS or any(seg.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
                 return True
     for root in _PROTECTED_ROOTS:
-        tail = [p.casefold() for p in root.parts[-2:]]
+        tail = [_sanitize_win_segment(p).casefold() for p in root.parts[-2:]]
         if len(tail) == 2 and any(parts[i : i + 2] == tail for i in range(len(parts) - 1)):
             return True
     return False
@@ -309,6 +456,13 @@ def _within(target: Path, root: Path) -> bool:
     r = os.path.normcase(str(root))
     if t == r or t.startswith(r + os.sep):
         return True
+    if os.name == "nt":
+        # C14-C2: strip Windows NTFS ADS (`:stream` / `::$DATA`) and trailing
+        # dots/spaces on every segment before containment comparison.
+        t_clean = os.path.normcase(_sanitize_win_path_str(str(target)))
+        r_clean = os.path.normcase(_sanitize_win_path_str(str(root)))
+        if t_clean == r_clean or t_clean.startswith(r_clean + os.sep):
+            return True
     # A root written with its trailing separator (``C:\``, and EVERY share
     # root: pathlib writes ``\\nas\clients`` as ``\\nas\clients\``, and a
     # mapped ``Z:\`` resolves to it) still holds what is under it (review of
@@ -677,21 +831,39 @@ def read_limits_set() -> bool:
 
 def is_protected_path(path: str | Path) -> bool:
     """True if *path* resolves inside any registered protected root (or is a key
-    file by name), robust to Windows ``\\\\?\\`` device-prefix and case tricks."""
+    file by name), robust to Windows ``\\\\?\\`` device-prefix, NTFS ADS
+    (``:stream`` / ``::$DATA``), trailing dots/spaces, and case tricks."""
     try:
         target = _canonical(path)
     except Exception:
         return True  # un-resolvable → treat as protected (fail-closed)
-    name = target.name.lower()
-    if any(name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
-        return True
+    candidates: list[Path] = [target]
+    if os.name == "nt" and not _network_text(target):
+        sanitized_str = _sanitize_win_path_str(str(target))
+        if sanitized_str != str(target):
+            sanitized = Path(sanitized_str)
+            candidates.append(sanitized)
+            try:
+                resolved_sanitized = _canonical(sanitized)
+                if resolved_sanitized not in candidates:
+                    candidates.append(resolved_sanitized)
+            except Exception:
+                return True  # fail closed if sanitized local path cannot resolve
+    for cand in candidates:
+        name = _sanitize_win_segment(cand.name).lower() if os.name == "nt" else cand.name.lower()
+        if any(name.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
+            return True
     # A share or a device path (as typed, or as a mapped drive resolved to)
     # is judged by its TEXT, never opened (review of v1.772.0).
-    if _network_text(target):
-        return _protected_by_text(target)
+    for cand in candidates:
+        if _network_text(cand):
+            if _protected_by_text(cand):
+                return True
+            if cand is target:
+                return False
     if not _PROTECTED_ROOTS:
         return False
-    return any(_within(target, root) for root in _PROTECTED_ROOTS)
+    return any(_within(cand, root) for cand in candidates for root in _PROTECTED_ROOTS)
 
 
 def fs_path_allowed(path: str | Path) -> bool:

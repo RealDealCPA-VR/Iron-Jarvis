@@ -1677,9 +1677,16 @@ class _ActingTool(_BrowserTool):
                 # yes that came from away from this PC writes nothing and
                 # opens nothing.
                 return _jarvis_refusal(JARVIS_SITE_FROM_PHONE.format(host=ask_site))
-            if self.method == P.METHOD_TYPE_TEXT and self._bound_to != JARVIS and isinstance(params, dict):
-                # C13-C3: the user explicitly approved this typing action in
-                # Your Browser, so content/index.ts may type into a sensitive field.
+            if (
+                self.method == P.METHOD_TYPE_TEXT
+                and self._bound_to != JARVIS
+                and isinstance(params, dict)
+                and _approved_sensitive_typing(plan, decision)
+            ):
+                # C13-C3 + C14-C10: set sensitive_approved ONLY when the user
+                # explicitly approved a sensitive or unmatched/unchecked field
+                # typing gate — never on unrelated approvals (destructive text
+                # words, press_enter submit, flagged page, or local page).
                 params["sensitive_approved"] = True
 
         # Read BEFORE the send (v1.510.0, B3): a BROWSER_NOT_CONNECTED raised
@@ -2232,14 +2239,39 @@ def _jarvis_refusal(words: str) -> ToolResult:
 
 
 def _sensitive_field(element: Any) -> bool:
-    """A password or payment control, by what the page reader saw of it."""
+    """A password, 2FA/OTP, or payment control, by what the page reader saw of it."""
     if not isinstance(element, Mapping):
         return False
     if element.get("sensitive"):
         return True
     kind = str(element.get("type") or element.get("input_type") or "").strip().lower()
-    auto = str(element.get("autocomplete") or "").strip().lower()
-    return kind == "password" or "password" in auto or auto.startswith("cc-")
+    auto_raw = str(element.get("autocomplete") or "").strip().lower()
+    auto_tokens = set(auto_raw.split())
+    return (
+        kind == "password"
+        or "password" in auto_raw
+        or "one-time-code" in auto_tokens
+        or any(tok.startswith("cc-") for tok in auto_tokens)
+    )
+
+
+def _approved_sensitive_typing(plan: ActionTarget, decision: Any) -> bool:
+    """True ONLY when the approved typing gate explicitly warned the user about
+    a sensitive or unmatched/unchecked field — never short-circuiting on element
+    metadata when the card only asked for an unrelated reason (C14-C10)."""
+    _ = plan
+    from ..computeruse.policy import UNMATCHED_TYPE_REASON
+    from .risk import UNCHECKED_TARGET_REASON
+
+    reason = str(getattr(decision, "reason", "") or "").strip().lower()
+    return reason in (
+        "typing into a password field",
+        "typing payment/credit-card data",
+        "typing personal/pii data",
+        "the page marks this field as sensitive",
+        UNMATCHED_TYPE_REASON.lower(),
+        UNCHECKED_TARGET_REASON.lower(),
+    )
 
 
 async def _jarvis_site_gate(

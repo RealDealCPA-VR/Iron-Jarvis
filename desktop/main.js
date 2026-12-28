@@ -1791,17 +1791,84 @@ const PROTECTED_STATE_DIRS = [
 function isProtectedStatePath(realPath, stateHome) {
   if (typeof realPath !== "string" || !realPath) return true;
   const osMod = typeof os !== "undefined" ? os : require("os");
-  const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+  const isWin = process.platform === "win32";
+  const cmp = (v) => (isWin ? v.toLowerCase() : v);
+  const stripWinAdsAndTrailing = (v) => {
+    if (typeof v !== "string" || !v) return v;
+    let rest = v;
+    // Strip Windows extended-length / device prefixes (\\?\, \\.\, \??\, and
+    // forward-slash equivalents), preserving \\?\UNC\host\share as \\host\share.
+    const lowNorm = rest.replace(/\//g, "\\").toLowerCase();
+    if (
+      lowNorm.startsWith("\\\\?\\unc\\") ||
+      lowNorm.startsWith("\\\\.\\unc\\") ||
+      lowNorm.startsWith("\\??\\unc\\")
+    ) {
+      rest = "\\\\" + rest.slice(8);
+    } else if (
+      lowNorm.startsWith("\\\\?\\") ||
+      lowNorm.startsWith("\\\\.\\") ||
+      lowNorm.startsWith("\\??\\")
+    ) {
+      rest = rest.slice(4);
+    }
+    let prefix = "";
+    const driveMatch = /^([A-Za-z]:)([\\/]*)/.exec(rest);
+    if (driveMatch) {
+      prefix = driveMatch[1] + driveMatch[2];
+      rest = rest.slice(prefix.length);
+    } else if (rest.startsWith("\\\\") || rest.startsWith("//")) {
+      prefix = rest.slice(0, 2);
+      rest = rest.slice(2);
+    } else if (rest.startsWith("/") || rest.startsWith("\\")) {
+      prefix = rest[0];
+      rest = rest.slice(1);
+    }
+    const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+    const parts = rest.split(/[\\/]/).map((seg) => {
+      if (!seg || seg === "." || seg === "..") return seg;
+      const colonIdx = seg.indexOf(":");
+      const noAds = colonIdx !== -1 ? seg.slice(0, colonIdx) : seg;
+      return noAds.replace(/[. ]+$/, "");
+    });
+    return prefix + parts.join(sep);
+  };
   const realNative = (v) => {
+    const fn = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
     try {
-      return typeof fs.realpathSync.native === "function"
-        ? fs.realpathSync.native(v)
-        : fs.realpathSync(v);
+      return fn(v);
     } catch {
+      let cur = path.resolve(v);
+      const tail = [];
+      for (let i = 0; i < 64; i++) {
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+        try {
+          return path.join(fn(cur), ...tail);
+        } catch {
+          /* keep walking up */
+        }
+      }
       return path.resolve(v);
     }
   };
   const targets = new Set([cmp(path.resolve(realPath)), cmp(realNative(realPath))]);
+  if (isWin) {
+    // C14-C2: strip NTFS Alternate Data Streams (`:stream` / `::$DATA`) and
+    // trailing dots/spaces before basename, segment, and root comparisons.
+    const cleanInput = stripWinAdsAndTrailing(realPath);
+    for (const v of [
+      cleanInput,
+      path.resolve(cleanInput),
+      realNative(cleanInput),
+      stripWinAdsAndTrailing(path.resolve(realPath)),
+      stripWinAdsAndTrailing(realNative(realPath)),
+    ]) {
+      if (v) targets.add(cmp(v));
+    }
+  }
   const matchesRoot = (dirPath) => {
     const cmpDir = cmp(dirPath);
     for (const normTarget of targets) {
@@ -1859,7 +1926,12 @@ function isProtectedStatePath(realPath, stateHome) {
     }
   }
   if (stateHome) {
-    const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
+    const cleanHome = isWin ? stripWinAdsAndTrailing(stateHome) : stateHome;
+    const homes = new Set([path.resolve(cleanHome), realNative(cleanHome)]);
+    if (cleanHome !== stateHome) {
+      homes.add(path.resolve(stateHome));
+      homes.add(realNative(stateHome));
+    }
     for (const dirName of PROTECTED_STATE_DIRS) {
       const dirs = new Set([realNative(path.join(stateHome, dirName))]);
       for (const h of homes) {
@@ -1908,7 +1980,7 @@ function validateOpenFolderPath(rawPath, stateHome) {
     return { ok: false, error: "Folder path is invalid." };
   }
   const slashNorm = trimmed.replace(/\\/g, "/");
-  if (slashNorm.startsWith("//") || trimmed.startsWith("\\\\")) {
+  if (slashNorm.startsWith("//") || slashNorm.startsWith("/??/") || trimmed.startsWith("\\\\")) {
     return { ok: false, error: "Network share paths cannot be opened here." };
   }
   if (process.platform === "win32" && !/^[A-Za-z]:[\\/]/.test(trimmed)) {
@@ -8038,8 +8110,14 @@ async function quickReadFile(p, stateHomeOverride) {
     return { error: "That can't be added. Drop a file from a folder." };
   }
   const slashNorm = p.replace(/\\/g, "/");
-  if (slashNorm.startsWith("//") || p.startsWith("\\\\")) {
+  if (slashNorm.startsWith("//") || slashNorm.startsWith("/??/") || p.startsWith("\\\\")) {
     return { error: "Network share files cannot be added here." };
+  }
+  if (process.platform === "win32") {
+    const afterDrive = /^[A-Za-z]:/.test(p) ? p.slice(2) : p;
+    if (afterDrive.includes(":")) {
+      return { error: "Protected Iron Jarvis files cannot be added here." };
+    }
   }
   if (!path.isAbsolute(p)) {
     return { error: "That can't be added. Drop a file from a folder." };
@@ -8071,19 +8149,84 @@ async function quickReadFile(p, stateHomeOverride) {
         : "";
   let blocked = false;
   if (typeof isProtectedStatePath === "function") {
-    blocked = isProtectedStatePath(real, home);
+    blocked = isProtectedStatePath(real, home) || isProtectedStatePath(p, home);
   } else {
-    const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+    const isWin = process.platform === "win32";
+    const cmp = (v) => (isWin ? v.toLowerCase() : v);
+    const stripWinAdsAndTrailing = (v) => {
+      if (typeof v !== "string" || !v) return v;
+      let rest = v;
+      const lowNorm = rest.replace(/\//g, "\\").toLowerCase();
+      if (
+        lowNorm.startsWith("\\\\?\\unc\\") ||
+        lowNorm.startsWith("\\\\.\\unc\\") ||
+        lowNorm.startsWith("\\??\\unc\\")
+      ) {
+        rest = "\\\\" + rest.slice(8);
+      } else if (
+        lowNorm.startsWith("\\\\?\\") ||
+        lowNorm.startsWith("\\\\.\\") ||
+        lowNorm.startsWith("\\??\\")
+      ) {
+        rest = rest.slice(4);
+      }
+      let prefix = "";
+      const driveMatch = /^([A-Za-z]:)([\\/]*)/.exec(rest);
+      if (driveMatch) {
+        prefix = driveMatch[1] + driveMatch[2];
+        rest = rest.slice(prefix.length);
+      } else if (rest.startsWith("\\\\") || rest.startsWith("//")) {
+        prefix = rest.slice(0, 2);
+        rest = rest.slice(2);
+      } else if (rest.startsWith("/") || rest.startsWith("\\")) {
+        prefix = rest[0];
+        rest = rest.slice(1);
+      }
+      const sep = rest.includes("\\") || v.includes("\\") ? "\\" : "/";
+      const parts = rest.split(/[\\/]/).map((seg) => {
+        if (!seg || seg === "." || seg === "..") return seg;
+        const colonIdx = seg.indexOf(":");
+        const noAds = colonIdx !== -1 ? seg.slice(0, colonIdx) : seg;
+        return noAds.replace(/[. ]+$/, "");
+      });
+      return prefix + parts.join(sep);
+    };
     const realNative = (v) => {
+      const fn = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
       try {
-        return typeof fs.realpathSync.native === "function"
-          ? fs.realpathSync.native(v)
-          : fs.realpathSync(v);
+        return fn(v);
       } catch {
+        let cur = path.resolve(v);
+        const tail = [];
+        for (let i = 0; i < 64; i++) {
+          const parent = path.dirname(cur);
+          if (parent === cur) break;
+          tail.unshift(path.basename(cur));
+          cur = parent;
+          try {
+            return path.join(fn(cur), ...tail);
+          } catch {
+            /* keep walking up */
+          }
+        }
         return path.resolve(v);
       }
     };
-    const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real))]);
+    const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real)), cmp(path.resolve(p))]);
+    if (isWin) {
+      for (const raw of [p, real]) {
+        const clean = stripWinAdsAndTrailing(raw);
+        for (const v of [
+          clean,
+          path.resolve(clean),
+          realNative(clean),
+          stripWinAdsAndTrailing(path.resolve(raw)),
+          stripWinAdsAndTrailing(realNative(raw)),
+        ]) {
+          if (v) targets.add(cmp(v));
+        }
+      }
+    }
     for (const cmpTarget of targets) {
       const base = path.basename(cmpTarget).toLowerCase();
       if (

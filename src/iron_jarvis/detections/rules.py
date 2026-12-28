@@ -406,21 +406,256 @@ def _find_data_sink_heredoc(line: str) -> str | None:
     return None
 
 
+_WORD_BOUNDARY_CHARS = frozenset(" \t;|&\n\r()<>")
+# PowerShell 5.1+ lexer treats these Unicode smart quotes as real string delimiters.
+_PS_SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
+
+
+def _word_at(line: str, pos: int, word: str) -> bool:
+    """True when *word* occurs as a standalone shell keyword at *pos* in *line*."""
+    end = pos + len(word)
+    if end > len(line) or line[pos:end] != word:
+        return False
+    prev_ok = pos == 0 or line[pos - 1] in _WORD_BOUNDARY_CHARS
+    next_ok = end == len(line) or line[end] in _WORD_BOUNDARY_CHARS
+    return prev_ok and next_ok
+
+
+def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool, bool]:
+    """Advance cross-line shell quote/subshell/case state over *line* (C14-C1).
+
+    Returns ``(new_stack, piece_without_continuation, is_continuation, poison_heredoc)``.
+    Tracks single, double, ANSI-C (``$'...'``), subshell (``$(...)`` / ``(...)``),
+    ``case ... esac`` blocks (so ``pat)`` inside ``$(case ...)`` never pops the
+    enclosing subshell), backtick, PowerShell ``<# ... #>`` comments, and
+    PowerShell here-string states across physical lines so a quoted
+    ``cat <<'EOF'`` inside a multi-line string cannot spoof a heredoc opener.
+    Sets ``poison_heredoc=True`` on any cross-shell POSIX/PowerShell quote-lexer
+    ambiguity (unquoted or double-quoted ``\\"``/``\\'``/``\\``` escapes,
+    non-continuation backticks, PowerShell here-strings ``@"``/``@'``, ``<#``
+    block comments, PowerShell smart quotes, ANSI-C ``$'...'``, nested
+    ``$(``/``${`` in double quotes, or ``case`` inside a subshell) to fail
+    closed on heredoc skipping while keeping benign data-sink heredocs intact.
+    """
+    st = list(stack)
+    n = len(line)
+    poison = False
+    if st and st[-1] == "ps_here_double":
+        if line.startswith('"@'):
+            st.pop()
+        return st, line, False, poison
+    if st and st[-1] == "ps_here_single":
+        if line.startswith("'@"):
+            st.pop()
+        return st, line, False, poison
+
+    pos = 0
+    while pos < n:
+        ch = line[pos]
+        top = st[-1] if st else "normal"
+        if top == "ps_comment":
+            if ch == "#" and pos + 1 < n and line[pos + 1] == ">":
+                st.pop()
+                pos += 2
+                continue
+            pos += 1
+        elif top == "single":
+            if ch == "'":
+                st.pop()
+            pos += 1
+        elif top == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "'":
+                st.pop()
+            pos += 1
+        elif top == "double":
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True, poison
+                if line[pos + 1] in ('"', "\\", "`", "$"):
+                    # PowerShell treats `\` as literal inside double quotes while
+                    # POSIX escapes the next char; fail closed on heredoc skipping.
+                    poison = True
+                pos += 2
+                continue
+            if ch == "`":
+                if line[pos + 1 :].strip(" \t") == "":
+                    return st, line[:pos], True, poison
+                # C14-C1: PowerShell uses `` `" `` / `` `n `` / `` `` `` as escapes
+                # inside double quotes while POSIX uses backticks for command sub.
+                # Fail closed on heredoc skipping on any non-continuation backtick.
+                poison = True
+                if pos + 1 < n and line[pos + 1] in ("`", '"'):
+                    pos += 2
+                    continue
+                st.append("backtick")
+                pos += 1
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
+                poison = True
+                st.append("subshell")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "{":
+                # Bash `${x:-"nested"}` allows nested double quotes inside
+                # parameter expansion; fail closed on heredoc skipping.
+                poison = True
+                pos += 2
+                continue
+            if ch == '"':
+                st.pop()
+            pos += 1
+        elif top == "backtick":
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True, poison
+                pos += 2
+                continue
+            if ch == "`":
+                st.pop()
+            pos += 1
+        else:
+            # "normal", "subshell", or "case"
+            if ch in _PS_SMART_QUOTES:
+                poison = True
+                pos += 1
+                continue
+            if ch == "<" and pos + 1 < n and line[pos + 1] == "#":
+                poison = True
+                st.append("ps_comment")
+                pos += 2
+                continue
+            if ch == "\\":
+                if pos + 1 == n:
+                    return st, line[:pos], True, poison
+                if line[pos + 1] in ('"', "'", "`", "\\"):
+                    # Cross-shell desync: PowerShell treats `\"`/`\'` as literal
+                    # backslash + quote while POSIX escapes the quote.
+                    poison = True
+                pos += 2
+                continue
+            if ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
+                break
+            if ch == "`":
+                if line[pos + 1 :].strip(" \t") == "":
+                    return st, line[:pos], True, poison
+                poison = True
+                if pos + 1 < n and line[pos + 1] == "`":
+                    pos += 2
+                    continue
+                st.append("backtick")
+                pos += 1
+                continue
+            if (
+                ch == "@"
+                and pos + 1 < n
+                and line[pos + 1] in ('"', "'")
+                and line[pos + 2 :].strip(" \t") == ""
+            ):
+                poison = True
+                st.append("ps_here_double" if line[pos + 1] == '"' else "ps_here_single")
+                break
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "'":
+                poison = True
+                st.append("ansi_single")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
+                st.append("subshell")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "{" and top in ("subshell", "case"):
+                poison = True
+                pos += 2
+                continue
+            if ch == "c" and top in ("subshell", "case") and _word_at(line, pos, "case"):
+                poison = True
+                st.append("case")
+                pos += 4
+                continue
+            if ch == "e" and top == "case" and _word_at(line, pos, "esac"):
+                st.pop()
+                pos += 4
+                continue
+            if ch == "(":
+                st.append("subshell")
+                pos += 1
+                continue
+            if ch == ")":
+                # Inside `case ... in a)`, pattern `)` closes the pattern, NOT
+                # any enclosing `$(...)` subshell.
+                if top == "subshell":
+                    st.pop()
+                pos += 1
+                continue
+            if ch == "'":
+                st.append("single")
+                pos += 1
+                continue
+            if ch == '"':
+                st.append("double")
+                pos += 1
+                continue
+            pos += 1
+    return st, line, False, poison
+
+
 def _split_command_lines(text: str) -> tuple[str, ...]:
     """A command as the rules see it: one entry per line, capped, with the
     BODY of a heredoc that is only written to a file (``cat > f <<'EOF'``,
     ``tee f <<EOF``) left out — that body is file content, not something the
     shell ran, and judging it as commands flagged every script that WRITES a
     rule's own fixtures. A heredoc fed to a shell or an interpreter keeps its
-    body: that text is executed."""
+    body: that text is executed.
+
+    C14-C1: tracks cross-line quote/subshell/case state so a multi-line quoted
+    string containing ``cat <<'EOF'`` can never suppress real commands via fake
+    heredoc skipping, fails closed on ambiguous PowerShell backtick-quote
+    escapes inside double quotes, and joins POSIX ``\\`` and PowerShell
+    backtick line continuations into logical lines (keeping raw sub-lines
+    alongside so trailing Windows backslashes cannot glue and hide a following
+    command).
+    """
     lines = text[:COMMAND_CAP].splitlines() or [""]
     out: list[str] = []
+    stack: list[str] = []
+    heredoc_poisoned = False
     i = 0
     while i < len(lines):
-        line = lines[i]
-        out.append(line[:LINE_CAP])
+        start_stack = list(stack)
+        raw_line = lines[i]
         i += 1
-        word = _find_data_sink_heredoc(line)
+        stack, piece, continued, line_poison = _scan_shell_line(raw_line, stack)
+        if line_poison:
+            heredoc_poisoned = True
+        if continued:
+            raw_parts = [raw_line]
+            logical_parts = [piece]
+            while continued and i < len(lines):
+                nxt = lines[i]
+                i += 1
+                raw_parts.append(nxt)
+                stack, next_piece, continued, next_poison = _scan_shell_line(nxt, stack)
+                if next_poison:
+                    heredoc_poisoned = True
+                logical_parts.append(next_piece)
+            logical = "".join(logical_parts)
+            out.append(logical[:LINE_CAP])
+            for rp in raw_parts:
+                capped = rp[:LINE_CAP]
+                if capped != logical[:LINE_CAP]:
+                    out.append(capped)
+            # Fail closed: do not skip a heredoc opened via line continuations.
+            continue
+        out.append(raw_line[:LINE_CAP])
+        if start_stack or stack or heredoc_poisoned:
+            # Inside an open multi-line quote/subshell/case, ends with
+            # unbalanced quotes, or ambiguous PowerShell backtick-in-quotes:
+            # never treat this line as a data-sink heredoc opener.
+            continue
+        word = _find_data_sink_heredoc(raw_line)
         if word is None:
             continue
         # C8-C2: scan ahead for the closing terminator BEFORE skipping — if

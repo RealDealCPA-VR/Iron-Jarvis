@@ -109,6 +109,7 @@ REFUSED: tuple[Refusal, ...] = (
     _r("secrets", {"POST"}, r"^/connections/\{provider\}/key$", _SECRETS, _CONNECTIONS),
     _r("terminals", ANY, r"^/terminals(/|$)", TERMINALS_PC_ONLY, "/terminals"),
     _r("terminals", {"POST"}, r"^/build/app/terminals/\{tid\}/adopt$", TERMINALS_PC_ONLY, "/terminals"),
+    _r("terminals", {"POST"}, r"^/build/app/from-terminal/\{pane_id\}$", TERMINALS_PC_ONLY, "/terminals"),
     # C10-C8: prevent paired phones from executing unsandboxed host code,
     # spawning PTY terminals/studios, registering persistent custom host tools,
     # or reading/opening arbitrary host files directly.
@@ -131,7 +132,7 @@ REFUSED: tuple[Refusal, ...] = (
     _r(
         "programs",
         ANY,
-        r"^/documents/(file|read|open)$",
+        r"^/documents/(file|read|open|lines|blocks|sheet|preview|page-image|siblings)$",
         "Local files are opened and read directly on your PC only. Open this on your PC: Documents.",
         "/documents",
     ),
@@ -196,7 +197,11 @@ REFUSED: tuple[Refusal, ...] = (
     # overwrite, and default-provider / fleet coding route redirection.
     _r("accounts", WRITES, r"^/ltm/sources(/.*)?$",
        "Memory bases are added, changed and removed on your PC. Open this on your PC: Memory.", "/memory"),
+    _r("accounts", {"POST"}, r"^/ltm/ingest-document$",
+       "Documents are added to memory bases on your PC. Open this on your PC: Memory.", "/memory"),
     _r("accounts", WRITES, r"^/connections/\{provider\}/default$",
+       "The default AI service is changed on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
+    _r("accounts", {"POST"}, r"^/onboarding/use-model$",
        "The default AI service is changed on your PC. Open this on your PC: Settings › Connections.", _CONNECTIONS),
     _r("model_servers", WRITES, r"^/fleet/code-route$",
        "Coding model routing is changed on your PC. Open this on your PC: Model servers.", "/fleet"),
@@ -209,14 +214,20 @@ REFUSED: tuple[Refusal, ...] = (
        "Remote skill bundles are installed on your PC. Open this on your PC: Skills.", "/skills"),
     _r("programs", WRITES, r"^/agents/\{name\}/files/open$",
        "Files and folders open on your PC only. Open this on your PC: Agents.", "/agents"),
-    _r("programs", WRITES, r"^/documents/(save-copy|write|redact/apply)$",
+    _r("programs", WRITES, r"^/documents/(save-copy|write|redact/apply|blocks/edit|sheet/edit|batch|upload|workfolder|versions/\{version_id\}/restore|stack/\{plan_id\}/apply)$",
        "Local files are written and changed directly on your PC only. Open this on your PC: Documents.", "/documents"),
     _r("programs", WRITES, r"^/fs/mkdir$",
        "Local folders are created on your PC only. Open this on your PC: Documents.", "/documents"),
     _r("programs", {"GET"}, r"^/creative/file-by-path$",
        "Local files are opened and read directly on your PC only. Open this on your PC: Creative.", "/creative"),
-    _r("programs", WRITES, r"^/profile/share/\{cli\}/overwrite$",
-       "External tool files on this PC are overwritten on your PC only. Open this on your PC: Settings.", "/settings"),
+    _r("programs", WRITES, r"^/profile/share(/\{cli\}/(overwrite|keep))?$",
+       "External tool files on this PC are changed on your PC only. Open this on your PC: Settings.", "/settings"),
+    _r("programs", {"POST"}, r"^/browser/jarvis/open$",
+       "The Jarvis browser opens on your PC only. Open this on your PC: Browser.", "/settings?section=connections-browser"),
+    _r("programs", {"POST"}, r"^/browser/request-host-permission$",
+       "Browser site permissions are set up on your PC only. Open this on your PC: Browser.", "/settings?section=connections-browser"),
+    _r("programs", {"POST"}, r"^/build/app/sessions/\{sid\}/summary/open$",
+       "Session summaries open in a window on your PC only. Open this on your PC: Build.", "/terminals?view=code"),
     # Second review (11-a): a route that lets another computer, app or service
     # in (it mints or rotates a key, or opens a door) or sends a key or data
     # to a new place is set up on the PC. ``tests/test_leap11a_phone_refusals

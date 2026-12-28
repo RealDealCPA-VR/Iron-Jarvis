@@ -84,6 +84,28 @@ _SENSITIVE_AUTOCOMPLETE = frozenset({
     "cc-type",
 })
 
+_SENSITIVE_CSS_SUBSTRINGS = (
+    "password",
+    "passwd",
+    "passphrase",
+    "cc-number",
+    "cc-exp",
+    "cc-csc",
+    "cc-cvv",
+    "cc-cvc",
+    "cc-name",
+    "cc-type",
+    "card-number",
+    "cardnumber",
+    "credit-card",
+    "creditcard",
+    "security-code",
+    "securitycode",
+    "one-time-code",
+    "onetimecode",
+)
+_SENSITIVE_CSS_EXACT_TOKENS = frozenset({"cvv", "cvc", "csc", "otp", "totp", "ssn", "pwd"})
+
 _ROLE_RX = re.compile(r"^[a-z][a-z-]{0,39}$")
 _TAG_RX = re.compile(r"^[a-z][a-z0-9-]{0,29}$")
 _PLACEHOLDER_RX = re.compile(r"[^a-z0-9_]+")
@@ -168,6 +190,12 @@ def _target(raw: Any) -> dict[str, Any]:
     if len(css) > CSS_CHARS or "\n" in css or "\r" in css:
         # A cut selector can match another element (picker.ts says the same).
         css = ""
+    elif css:
+        from ..detections.redact import mask as _redact_mask
+
+        if _redact_mask(css) != css:
+            # C14-C9: omit CSS selectors containing secret-shaped IDs/attributes.
+            css = ""
     return {
         "role": role,
         "name": _flat(row.get("name"), NAME_CHARS),
@@ -189,6 +217,19 @@ def placeholder_name(raw: Any, fallback: str) -> str:
     return text[:PLACEHOLDER_CHARS].rstrip("_") or "value"
 
 
+def _css_looks_sensitive(css: str) -> bool:
+    """Defense-in-depth check for credential/payment CSS selectors when
+    ``autocomplete`` is absent (C14-C9)."""
+    raw = str(css or "").strip().lower()
+    if not raw:
+        return False
+    norm = raw.replace("_", "-")
+    if any(sub in norm for sub in _SENSITIVE_CSS_SUBSTRINGS):
+        return True
+    words = set(re.findall(r"[a-z0-9]+", raw))
+    return bool(words & _SENSITIVE_CSS_EXACT_TOKENS)
+
+
 def _sensitive(
     step: dict[str, Any],
     target: dict[str, Any],
@@ -203,8 +244,13 @@ def _sensitive(
     for raw_ac in raw_ac_values:
         if raw_ac:
             tokens = set(str(raw_ac).strip().lower().split())
-            if tokens & _SENSITIVE_AUTOCOMPLETE:
+            if tokens & _SENSITIVE_AUTOCOMPLETE or any(
+                tok.startswith("cc-") or "password" in tok for tok in tokens
+            ):
                 return True
+    raw_css = raw_target.get("css") if isinstance(raw_target, dict) else ""
+    if _css_looks_sensitive(target.get("css") or "") or _css_looks_sensitive(str(raw_css or "")):
+        return True
     return False
 
 

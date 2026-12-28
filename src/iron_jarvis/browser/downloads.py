@@ -36,7 +36,7 @@ import logging
 import os
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -104,6 +104,57 @@ def _is_network_or_device(path: str) -> bool:
     return len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/")
 
 
+def _has_ntfs_ads_colon(path: str) -> bool:
+    """True when *path* carries an NTFS Alternate Data Stream colon (C14-C13)."""
+    after_drive = path[2:] if len(path) >= 2 and path[0].isalpha() and path[1] == ":" else path
+    return ":" in after_drive
+
+
+def _is_link_or_junction(path: str) -> bool:
+    """True when *path* or any ancestor directory component is a symlink or
+    Windows NTFS junction (C14-C13). Walks top-down from root/anchor so a
+    symlink/junction targeting a UNC share is refused BEFORE any child
+    component is lstat'd through it."""
+    is_junc = getattr(os.path, "isjunction", lambda _: False)
+    parts = Path(path).parts
+    if not parts:
+        return False
+    if len(parts) > 129:
+        return True
+    os_skip = frozenset({"/var", "/tmp", "/etc"}) if os.name != "nt" else frozenset()
+    cur = Path(parts[0])
+    for part in parts[1:]:
+        cur = cur / part
+        if os_skip and str(cur) in os_skip:
+            continue
+        try:
+            if os.path.islink(cur) or is_junc(cur):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _is_safe_download_path(path: str) -> bool:
+    """Validate a candidate download path before admitting it to DownloadLedger's
+    safety allowlist (C10-C11 + C14-C13)."""
+    if not path or "\x00" in path or _is_network_or_device(path) or _has_ntfs_ads_colon(path):
+        return False
+    if os.name == "nt":
+        # Require drive-anchored X:\... (reject drive-relative /... on Windows).
+        if not PureWindowsPath(path).is_absolute():
+            return False
+    elif not os.path.isabs(path):
+        return False
+    if _is_link_or_junction(path):
+        return False
+    from ..core import fs_policy
+
+    if fs_policy.is_protected_path(path):
+        return False
+    return True
+
+
 class DownloadLedger:
     """The kept list of the browser's verified downloads. Thread-safe;
     every method is BLOCKING (a small JSON file) — call it off the loop."""
@@ -137,7 +188,7 @@ class DownloadLedger:
         repeat of the same download (the click result and the event frame both
         carry it) updates the one entry instead of adding a second."""
         path = str((payload or {}).get("local_path") or "").strip()
-        if not path or _is_network_or_device(path) or not os.path.isabs(path):
+        if not _is_safe_download_path(path):
             return None
         download_id = payload.get("download_id")
         entry = {

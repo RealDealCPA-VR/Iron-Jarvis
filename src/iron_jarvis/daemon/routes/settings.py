@@ -1191,6 +1191,13 @@ def register(app: FastAPI, d) -> None:
         a local endpoint's model listing may touch the network, and the
         threadpool keeps that off the event loop.
         """
+        from ...phone.context import from_phone
+
+        if from_phone():
+            raise HTTPException(
+                status_code=403,
+                detail="The default AI service is changed on your PC. Open this on your PC: Settings › Connections.",
+            )
         from ...onboarding.checklist import default_is_mock, provider_label
 
         def already_chose() -> dict[str, Any]:

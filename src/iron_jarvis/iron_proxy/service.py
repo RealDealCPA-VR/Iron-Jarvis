@@ -1035,7 +1035,15 @@ class IronProxyService:
         env = _clean_proxy_env(dict(os.environ), extra)
         work_dir = Path(self._config.home) / "iron-proxy-work"
         work_dir.mkdir(parents=True, exist_ok=True)
-        argv = [*prefix, "serve", "--port", "0", "--data-dir", str(data_dir)]
+        argv = [
+            *prefix,
+            "serve",
+            "--port",
+            "0",
+            "--data-dir",
+            str(data_dir),
+            "--require-auth-for-models",
+        ]
         from ..core import procs as _procs
 
         # C13-C11: create/open iron-proxy.log owner-only (0o600 on POSIX,
