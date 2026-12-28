@@ -249,29 +249,39 @@ def test_c7_c1_real_posix_communicate_moving_kills_orphaned_grandchild(
     """Real POSIX proof: `sh -c "sleep 60 &"` exits immediately (reaped by
     `_communicate_moving`'s `proc.wait`) while grandchild holds stdout open;
     timeout MUST kill the grandchild via cached `_ij_pgid`."""
+    import shlex
+
     from iron_jarvis.core import progress as _progress
 
     pidfile = tmp_path / "grandchild.pid"
     marks: list[int] = []
-    with _progress.track(lambda: marks.append(1)):
+    with _progress.scope(lambda: marks.append(1)):
         res = procs_mod.run(
-            ["sh", "-c", f"sleep 60 & echo $! > {pidfile}"],
-            timeout=0.4,
+            ["sh", "-c", f"sleep 60 & echo $! > {shlex.quote(str(pidfile))}"],
+            timeout=0.8,
             drain_timeout=1.0,
         )
     assert res.timed_out is True
-    if pidfile.exists():
-        gpid = int(pidfile.read_text(encoding="utf-8").strip())
-        deadline = time.monotonic() + 2.0
-        alive = True
-        while time.monotonic() < deadline:
+    assert pidfile.exists(), "grandchild pidfile was not written before timeout"
+    gpid = int(pidfile.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 2.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(gpid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        stat_path = Path(f"/proc/{gpid}/stat")
+        if stat_path.exists():
             try:
-                os.kill(gpid, 0)
-            except ProcessLookupError:
-                alive = False
-                break
-            time.sleep(0.05)
-        assert not alive, f"orphaned grandchild {gpid} survived kill_tree after shell reaped"
+                if stat_path.read_text(encoding="utf-8").rsplit(")", 1)[-1].lstrip().startswith("Z"):
+                    alive = False
+                    break
+            except OSError:
+                pass
+        time.sleep(0.05)
+    assert not alive, f"orphaned grandchild {gpid} survived kill_tree after shell reaped"
 
 
 # =========================================================================== #
