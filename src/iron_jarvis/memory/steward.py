@@ -928,7 +928,7 @@ class MemorySteward:
             from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
-            cmap = client_store.load_map(engine)
+            cmap = client_store.load_wall_map(engine)
             if not isinstance(cmap, client_store.ClientMap):
                 return None
             cmap = wall.map_for(NO_CLIENT, cmap)

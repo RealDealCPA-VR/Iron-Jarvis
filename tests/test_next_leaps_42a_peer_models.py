@@ -3034,6 +3034,13 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         # scheduling for an already-selected vision provider; never words or refusal.
         ("documents/ocr.py", "_is_local_vision_provider"): "picks serial vs concurrent OCR page scheduling "
                                                            "for an already-selected provider; never words",
+        # C11-A3: internal fail-closed privacy gate for POST /lessons/compact;
+        # treating a gone peer as cloud conservatively skips Local-only
+        # reflections and never shows a cost/cloud refusal to the user.
+        ("daemon/routes/learning.py", "register.compact_lessons"): (
+            "internal fail-closed privacy gate for lesson distillation; skips "
+            "Local-only reflections if not local, never words or refusal"
+        ),
     }
     # 14-c: _next_tool_job's reason above holds only while every coding
     # tool's provider is the tool's own vendor, never a paired computer's.

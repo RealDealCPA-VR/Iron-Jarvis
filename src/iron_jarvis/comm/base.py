@@ -1242,6 +1242,17 @@ class Channel(ABC):
         ok, detail = interpret_response(resp)
         return {"ok": ok, "detail": _scrub_post_detail(detail, url, headers)}
 
+    def _validate_webhook_target(self, ctype: str, webhook: Any) -> str | None:
+        """C11-B5: Validate an incoming Slack/Discord webhook URL before POST."""
+        is_prod = (
+            self._http_post is httpx_post
+            and getattr(self._post, "__func__", None) is Channel._post
+        )
+        w_str = str(webhook)
+        if is_prod or "://" in w_str or ":" in w_str or "/" in w_str:
+            return validate_channel_webhook_url(ctype, w_str, resolve_dns=is_prod)
+        return None
+
     @staticmethod
     def _fail(detail: str) -> dict[str, Any]:
         return {"ok": False, "detail": detail}

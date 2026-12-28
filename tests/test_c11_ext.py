@@ -773,7 +773,7 @@ def test_c11_a5_steward_excludes_client_conversations_and_fails_closed(
     # Fail closed if Client Wall map is unreadable.
     monkeypatch.setattr(
         client_store,
-        "load_map",
+        "load_wall_map",
         lambda _e: (_ for _ in ()).throw(client_store.ClientsUnreadable("locked")),
     )
     fail_plan = steward.plan()

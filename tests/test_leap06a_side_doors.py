@@ -336,6 +336,10 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
            "listed here"),
     ("agents/roster.py", "remote_agent"): (
         1, "reads the list of remote agents for the roster; sends nothing"),
+    ("agents/task_door.py", "http_client"): (
+        2, "C11-B4: read-only AsyncClient monkeypatch seam check (_httpx_async_client_patched) "
+           "deciding whether to run live DNS-rebinding checks before the remote_task reply POST; "
+           "sends nothing itself and is reached only through the remote_task reply path listed below"),
     ("agents/task_door.py", "direct_send"): (
         7, "that answer's own post (pooled.post and its monkeypatched client.post fallback on "
            "the client counted under http_client), and the five calls and hand-offs in this "
@@ -357,26 +361,29 @@ REVIEWED_DOORS: dict[tuple[str, str], tuple[int, str]] = {
         1, "re-exports the phone channels' transports (httpx_post, httpx_get) by name; sends "
            "nothing"),
     ("comm/base.py", "http_client"): (
-        10, "a phone channel's transport (pooled core.http.client helper import/call plus "
+        11, "a phone channel's transport (pooled core.http.client helper import/call plus "
             "httpx_post, httpx_get, httpx_get_bytes, and httpx_post_file with their httpx "
-            "monkeypatch seam checks): reached through Notifier.notify (listed) or a reply to "
-            "the person's own message; (10-a) the download of a file the person sent from the "
-            "phone (httpx_get_bytes, a GET that stops at the cap), reached only from the phone "
-            "poller's _take_files on that person's own message, after the allowlist: it carries "
-            "no run's words, and a rehearsal's run is never phone-started; and (10-b) the "
-            "upload of a file Jarvis made for the person's own phone message (httpx_post_file), "
-            "reached only through send_file from the phone poller's files back (listed under "
-            "comm/inbound.py)"),
+            "monkeypatch seam checks, plus Channel._validate_webhook_target's read-only "
+            "identity check against httpx_post for C11-B5): reached through Notifier.notify "
+            "(listed) or a reply to the person's own message; (10-a) the download of a file "
+            "the person sent from the phone (httpx_get_bytes, a GET that stops at the cap), "
+            "reached only from the phone poller's _take_files on that person's own message, "
+            "after the allowlist: it carries no run's words, and a rehearsal's run is never "
+            "phone-started; and (10-b) the upload of a file Jarvis made for the person's own "
+            "phone message (httpx_post_file), reached only through send_file from the phone "
+            "poller's files back (listed under comm/inbound.py)"),
     ("comm/base.py", "direct_send"): (
-        3, "pooled _comm_http_client().post for httpx_post and httpx_post_file (the same phone "
-           "transports listed under http_client above); and 10-b: Channel.send_files' default "
+        5, "pooled _comm_http_client().post for httpx_post and httpx_post_file (the same phone "
+           "transports listed under http_client above); 10-b: Channel.send_files' default "
            "loop over send_file, reached only from the phone poller's _send_files_now: after "
            "the answer to the person's own phone message or a phone-started run, or on their "
-           "Send under the files question. A rehearsal's run is never phone-started, and its "
-           "held writes are in no phone turn's files"),
+           "Send under the files question (a rehearsal's run is never phone-started, and its "
+           "held writes are in no phone turn's files); and two read-only identity checks "
+           "(self._post / Channel._post) in Channel._validate_webhook_target (C11-B5, not a send)"),
     ("comm/base.py", "http_post"): (
-        3, "a phone channel's transport (the same as above); the third is a look at the "
-           "transport's signature (_accepts_headers), not a send"),
+        4, "a phone channel's transport (the same as above); the third is a look at the "
+           "transport's signature (_accepts_headers), and the fourth is a read-only identity "
+           "check in Channel._validate_webhook_target (C11-B5), neither a send"),
     ("comm/channels.py", "smtp"): (
         1, "the email channel's transport: reached through Notifier.notify (listed)"),
     ("comm/channels.py", "direct_send"): (

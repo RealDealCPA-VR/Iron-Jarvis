@@ -313,17 +313,9 @@ class SlackChannel(Channel):
         secret_name = self.config.get("webhook_url_secret")
         webhook = self._resolve_secret(secret_name) or self.config.get("webhook_url")
         if webhook:
-            from .base import httpx_post, validate_channel_webhook_url
-
-            is_prod = (
-                self._http_post is httpx_post
-                and getattr(self._post, "__func__", None) is Channel._post
-            )
-            w_str = str(webhook)
-            if is_prod or "://" in w_str or ":" in w_str or "/" in w_str:
-                err = validate_channel_webhook_url("slack", w_str, resolve_dns=is_prod)
-                if err:
-                    return self._fail(f"slack: {err}")
+            err = self._validate_webhook_target("slack", webhook)
+            if err:
+                return self._fail(f"slack: {err}")
             return self._post(webhook, {"text": message})
         if secret_name:
             return self._fail(
@@ -373,17 +365,9 @@ class DiscordChannel(Channel):
                     "discord: saved webhook_url secret could not be read from the vault"
                 )
             return self._fail("discord: config needs `webhook_url`")
-        from .base import httpx_post, validate_channel_webhook_url
-
-        is_prod = (
-            self._http_post is httpx_post
-            and getattr(self._post, "__func__", None) is Channel._post
-        )
-        w_str = str(webhook)
-        if is_prod or "://" in w_str or ":" in w_str or "/" in w_str:
-            err = validate_channel_webhook_url("discord", w_str, resolve_dns=is_prod)
-            if err:
-                return self._fail(f"discord: {err}")
+        err = self._validate_webhook_target("discord", webhook)
+        if err:
+            return self._fail(f"discord: {err}")
         return self._post(webhook, {"content": message})
 
 

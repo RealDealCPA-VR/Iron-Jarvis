@@ -1249,7 +1249,7 @@ def test_c11_b12_hand_over_code_clone_config_and_post_patch_driver_neutralizatio
     _git(src_repo, "config", "user.email", "unit@example.test")
     (src_repo / "hello.txt").write_text("hello\n", encoding="utf-8")
     _git(src_repo, "add", "hello.txt")
-    _git(src_repo, "commit", "-q", "-m", "initial")
+    _git(src_repo, "-c", "user.name=Unit Tester", "-c", "user.email=unit@example.test", "commit", "-q", "-m", "initial")
     head_sha = _git(src_repo, "rev-parse", "HEAD").strip()
 
     staged = tmp_path / "staged"
@@ -1425,7 +1425,7 @@ def test_c11_b12_hand_over_code_clone_config_and_post_patch_driver_neutralizatio
     sql_repo = unpacked.repo / "query.sql"
     sql_repo.write_text("-- note: remove old query\nSELECT 1;\n", encoding="utf-8")
     _git(unpacked.repo, "add", "query.sql")
-    _git(unpacked.repo, "commit", "-q", "-m", "add sql")
+    _git(unpacked.repo, "-c", "user.name=Unit Tester", "-c", "user.email=unit@example.test", "commit", "-q", "-m", "add sql")
     sql_repo.write_text("SELECT 1;\n", encoding="utf-8")
     real_sql_patch = tmp_path / "real_sql.patch"
     real_sql_patch.write_text(_git(unpacked.repo, "diff"), encoding="utf-8")
