@@ -59,14 +59,21 @@ def site_of(url: Any) -> str:
     (download links carry access tokens there). ``""`` for anything else."""
     try:
         parts = urlsplit(str(url or ""))
+        scheme = parts.scheme
+        host = parts.hostname
     except Exception:  # noqa: BLE001
         return ""
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    if scheme not in ("http", "https") or not host:
         return ""
-    host = parts.hostname
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    return f"{parts.scheme}://{host}{parts.path or ''}"[:300]
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port:
+        host = f"{host}:{port}"
+    return f"{scheme}://{host}{parts.path or ''}"[:300]
 
 
 def _next_id(rows: list[dict[str, Any]]) -> str:

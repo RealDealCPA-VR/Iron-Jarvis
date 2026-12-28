@@ -600,7 +600,7 @@ def register(app: FastAPI, d) -> None:
         actor = "desktop" if body.get("actor") == "desktop" else "settings_page"
         try:
             change = config_writer(d).apply(values, actor=actor, device_id=device_id)
-        except SettingError as exc:
+        except (SettingError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return change.as_dict()
 

@@ -2103,7 +2103,8 @@ import { mkdir as mkdir2 } from "fs/promises";
 
 // ../core/src/adapters/cli/runner.ts
 import { spawn } from "child_process";
-import { delimiter } from "path";
+import { statSync as statSyncC12 } from "fs";
+import { delimiter, isAbsolute as isAbsoluteC12, join as joinC12 } from "path";
 function baseEnv(extra = {}) {
   const keep = [
     "PATH",
@@ -2147,16 +2148,67 @@ function baseEnv(extra = {}) {
   env.CI = "1";
   return { ...env, ...extra };
 }
+function envLookupC12(env, name) {
+  if (!env) return void 0;
+  if (env[name] !== void 0) return env[name];
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return void 0;
+}
+function isExistingFileSyncC12(candidate) {
+  try {
+    return statSyncC12(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+function whichSyncC12(binary, env) {
+  if (!binary) return void 0;
+  const pathEnv = envLookupC12(env, "PATH") ?? process.env.PATH ?? process.env.Path ?? "";
+  const pathext = envLookupC12(env, "PATHEXT") ?? process.env.PATHEXT;
+  const exts = candidateExtensions(binary, process.platform, pathext);
+  if (isAbsoluteC12(binary) || /[\\/]/.test(binary)) {
+    if (isExistingFileSyncC12(binary)) return binary;
+    for (const ext of exts) {
+      if (!ext) continue;
+      const candidate = binary + ext;
+      if (isExistingFileSyncC12(candidate)) return candidate;
+    }
+    return void 0;
+  }
+  const dirs = pathEnv.split(delimiter).filter(Boolean);
+  for (const rawDir of dirs) {
+    const dir = rawDir.replace(/^"+|"+$/g, "");
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = joinC12(dir, binary + ext);
+      if (isExistingFileSyncC12(candidate)) return candidate;
+    }
+  }
+  return void 0;
+}
+function resolveCliLaunchC12(binary, args, env) {
+  if (process.platform !== "win32") {
+    return { command: binary, args };
+  }
+  const resolved = whichSyncC12(binary, env) ?? binary;
+  const comspec = envLookupC12(env, "ComSpec") ?? process.env.ComSpec ?? process.env.COMSPEC ?? "cmd.exe";
+  return buildLaunch(resolved, args, process.platform, comspec);
+}
 function run(opts) {
   return new Promise((resolve2, reject) => {
     let child;
     try {
-      child = spawn(opts.binary, opts.args, {
+      const launch = resolveCliLaunchC12(opts.binary, opts.args, opts.env);
+      child = spawn(launch.command, launch.args, {
         env: opts.env,
         ...opts.cwd ? { cwd: opts.cwd } : {},
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
-        shell: false
+        shell: false,
+        ...launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}
       });
     } catch (err) {
       return reject(
@@ -2204,12 +2256,14 @@ function run(opts) {
   });
 }
 function spawnLines(opts) {
-  const child = spawn(opts.binary, opts.args, {
+  const launch = resolveCliLaunchC12(opts.binary, opts.args, opts.env);
+  const child = spawn(launch.command, launch.args, {
     env: opts.env,
     ...opts.cwd ? { cwd: opts.cwd } : {},
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
-    shell: false
+    shell: false,
+    ...launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}
   });
   const queue = [];
   let waiter;
@@ -2278,27 +2332,29 @@ function candidateExtensions(binary, platform, pathext) {
   const own = dot > 0 ? base.slice(dot).toLowerCase() : "";
   return own && exts.includes(own) ? [""] : exts;
 }
-async function which(binary) {
-  const { access } = await import("fs/promises");
+async function which(binary, env) {
+  const { stat } = await import("fs/promises");
   const { isAbsolute: isAbsolute2, join: join8 } = await import("path");
-  if (isAbsolute2(binary)) {
+  const isFile = async (p) => {
     try {
-      await access(binary);
-      return binary;
+      return (await stat(p)).isFile();
     } catch {
-      return void 0;
+      return false;
     }
+  };
+  if (isAbsolute2(binary)) {
+    return await isFile(binary) ? binary : void 0;
   }
-  const dirs = (process.env.PATH ?? process.env.Path ?? "").split(delimiter).filter(Boolean);
-  const exts = candidateExtensions(binary, process.platform, process.env.PATHEXT);
-  for (const dir of dirs) {
+  const pathVal = envLookupC12(env, "PATH") ?? process.env.PATH ?? process.env.Path ?? "";
+  const pathextVal = envLookupC12(env, "PATHEXT") ?? process.env.PATHEXT;
+  const dirs = pathVal.split(delimiter).filter(Boolean);
+  const exts = candidateExtensions(binary, process.platform, pathextVal);
+  for (const rawDir of dirs) {
+    const dir = rawDir.replace(/^"+|"+$/g, "");
+    if (!dir) continue;
     for (const ext of exts) {
       const candidate = join8(dir, binary + ext);
-      try {
-        await access(candidate);
-        return candidate;
-      } catch {
-      }
+      if (await isFile(candidate)) return candidate;
     }
   }
   return void 0;

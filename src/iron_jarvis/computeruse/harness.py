@@ -164,9 +164,51 @@ class ComputerUseHarness:
     # ------------------------------------------------------------------ #
     # Approval gate
     # ------------------------------------------------------------------ #
+    async def _reverify_after_approval(
+        self, run: ComputerUseRun, action: Action, pre_url: str
+    ) -> None:
+        """Re-verify the live page after human approval before executing (C12-C7)."""
+        if action.kind == "navigate":
+            if not self.policy.domain_allowed(action.value):
+                reason = f"domain not on allowlist: {self.policy._host(action.value)!r}"
+                self.trace.record_error(f"policy denied: {reason}", where="policy")
+                self._persist(run)
+                raise PolicyDenied(reason)
+            return
+        try:
+            live_page = await self.browser.read()
+        except Exception as exc:  # noqa: BLE001
+            reason = f"could not re-verify page after approval: {exc}"
+            self.trace.record_error(f"policy denied: {reason}", where="policy")
+            self._persist(run)
+            raise PolicyDenied(reason) from None
+        self._page = live_page
+        if not self.policy.domain_allowed(live_page.url):
+            reason = (
+                f"page navigated off allowlist during approval: "
+                f"{self.policy._host(live_page.url)!r}"
+            )
+            self.trace.record_error(f"policy denied: {reason}", where="policy")
+            self._persist(run)
+            raise PolicyDenied(reason)
+        if pre_url and (live_page.url or "") != pre_url:
+            reason = (
+                f"page changed during approval ({pre_url!r} -> {live_page.url!r})"
+            )
+            self.trace.record_error(f"policy denied: {reason}", where="policy")
+            self._persist(run)
+            raise PolicyDenied(reason)
+        self._scan(live_page.text, where="post_approval")
+        recheck = self.policy.check(action, live_page)
+        if not recheck.allowed:
+            self.trace.record_error(f"policy denied: {recheck.reason}", where="policy")
+            self._persist(run)
+            raise PolicyDenied(recheck.reason)
+
     async def _handle_approval(
         self, run: ComputerUseRun, action: Action, reason: str
     ) -> str | None:
+        pre_url = self._page.url if self._page is not None else ""
         # Consume-on-use: a standing dashboard approval of this EXACT action (this
         # run) unblocks the retry without minting a fresh pending gate. This is the
         # path that makes a human approval actually take effect when no synchronous
@@ -177,6 +219,7 @@ class ComputerUseHarness:
             self.trace.record_approval(prior.id, "consumed", reason)
             run.status = "running"
             self._persist(run)
+            await self._reverify_after_approval(run, action, pre_url)
             return None  # proceed to execute
 
         req = self.approvals.create_request(run.id, action, reason)
@@ -197,6 +240,7 @@ class ComputerUseHarness:
             self.trace.record_approval(req.id, "approved", reason)
             run.status = "running"
             self._persist(run)
+            await self._reverify_after_approval(run, action, pre_url)
             return None  # proceed to execute
 
         self.approvals.deny(req.id)
@@ -235,8 +279,20 @@ class ComputerUseHarness:
                     self._page = await self.browser.read()
                 except Exception:  # noqa: BLE001
                     pass
+                else:
+                    self._check_page_allowed(self._page, where="recovery")
+                    self._scan(self._page.text, where="recovery")
                 if action.kind in ("click", "screenshot_click"):
                     use_fallback = True
+
+    def _check_page_allowed(self, page: Page | None, *, where: str) -> None:
+        """Enforce domain allowlist on the live resulting page (C12-C7)."""
+        if page is None:
+            return
+        if not self.policy.domain_allowed(page.url):
+            reason = f"domain not on allowlist after {where}: {self.policy._host(page.url)!r}"
+            self.trace.record_error(f"policy denied: {reason}", where="policy")
+            raise PolicyDenied(reason)
 
     async def _execute(self, action: Action, *, fallback: bool, retries: int) -> ActionResult:
         kind = action.kind
@@ -244,12 +300,14 @@ class ComputerUseHarness:
         if kind == "navigate":
             page = await self.browser.navigate(action.value or "")
             self._page = page
+            self._check_page_allowed(page, where="navigate")
             self._scan(page.text, where="navigate")
             return ActionResult(action, ok=True, output=page.url, page=page, retries=retries)
 
         if kind == "read":
             page = await self.browser.read()
             self._page = page
+            self._check_page_allowed(page, where="read")
             self._scan(page.text, where="read")
             return ActionResult(action, ok=True, output=page.url, page=page, retries=retries)
 
@@ -265,6 +323,8 @@ class ComputerUseHarness:
                 return ActionResult(action, ok=False, error="click requires a selector")
             page = await self.browser.click(action.selector, fallback=fallback)
             self._page = page
+            self._check_page_allowed(page, where="click")
+            self._scan(page.text, where="click")
             return ActionResult(
                 action, ok=True, output=page.url, page=page, retries=retries,
                 fallback_used=fallback,
@@ -275,6 +335,8 @@ class ComputerUseHarness:
                 return ActionResult(action, ok=False, error="type requires a selector")
             page = await self.browser.type(action.selector, action.value or "")
             self._page = page
+            self._check_page_allowed(page, where="type")
+            self._scan(page.text, where="type")
             return ActionResult(action, ok=True, output="typed", page=page, retries=retries)
 
         if kind == "screenshot":
@@ -299,6 +361,8 @@ class ComputerUseHarness:
             self.trace.record_screenshot(data, label="screenshot_click")
             page = await self.browser.click(action.selector, fallback=True)
             self._page = page
+            self._check_page_allowed(page, where="screenshot_click")
+            self._scan(page.text, where="screenshot_click")
             return ActionResult(
                 action, ok=True, output=page.url, page=page, retries=retries,
                 fallback_used=True,

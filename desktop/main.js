@@ -1771,7 +1771,7 @@ function openCustomToolsFolder() {
   );
 }
 
-const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"];
+const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"];
 
 // Shared protected-state guard (C9-C8, C10-C14): mirrors platform.py protected
 // roots and key/token/database filenames so neither `shell:openFolder` nor
@@ -1936,7 +1936,7 @@ function validateOpenFolderPath(rawPath, stateHome) {
       const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
       const cmpA = cmp(real);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
@@ -3404,7 +3404,21 @@ function verifyInstallIntegrityInBackground() {
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(integrity.manifestPath(RES_DIR), "utf8"));
-  } catch {
+  } catch (err) {
+    if (err && err.code === "ENOENT") return;
+    const damaged = { ok: false, checked: 0, missing: [integrity.MANIFEST_NAME], mismatched: [] };
+    const log = fileLogger("desktop");
+    log(
+      `[integrity] DAMAGED install manifest (background check): ` +
+        `${(err && err.message) || err}\n`
+    );
+    try {
+      const stampFile = installVerifiedStampFile();
+      if (stampFile && fs.existsSync(stampFile)) fs.unlinkSync(stampFile);
+    } catch {
+      /* ignore */
+    }
+    if (!shuttingDown) handleCorruptInstall(damaged);
     return;
   }
   integrity
@@ -3445,8 +3459,17 @@ function verifyInstallIntegrity(opts = {}) {
   let manifest;
   try {
     manifest = JSON.parse(fs.readFileSync(integrity.manifestPath(RES_DIR), "utf8"));
-  } catch {
-    return clean; // pre-manifest install — nothing to verify against
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      return clean; // pre-manifest install — nothing to verify against
+    }
+    const damaged = { ok: false, checked: 0, missing: [integrity.MANIFEST_NAME], mismatched: [] };
+    const log = fileLogger("desktop");
+    log(
+      `[integrity] DAMAGED install manifest (${integrity.MANIFEST_NAME}): ` +
+        `${(err && err.message) || err}\n`
+    );
+    return damaged;
   }
   const res = integrity.verifyManifest(RES_DIR, manifest);
   if (res.ok) {
@@ -8065,7 +8088,7 @@ async function quickReadFile(p, stateHomeOverride) {
     }
     if (!blocked && home) {
       const homes = new Set([path.resolve(home), realNative(home)]);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp", "hosted"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const dirPath of dirs) {
@@ -8079,6 +8102,24 @@ async function quickReadFile(p, stateHomeOverride) {
           if (blocked) break;
         }
         if (blocked) break;
+      }
+      if (!blocked) {
+        for (const h of homes) {
+          for (const logName of ["iron-proxy.log", "iron-proxy.log.1"]) {
+            const logCandidates = new Set([
+              path.join(h, "logs", logName),
+              realNative(path.join(h, "logs", logName)),
+            ]);
+            for (const lp of logCandidates) {
+              if (targets.has(cmp(lp))) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) break;
+          }
+          if (blocked) break;
+        }
       }
     }
   }

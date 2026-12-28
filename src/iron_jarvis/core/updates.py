@@ -20,7 +20,9 @@ code is actually loaded.
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 from collections import namedtuple
 from pathlib import Path
 from typing import Callable
@@ -39,9 +41,16 @@ Runner = Callable[[list[str], Path], RunResult]
 def _subprocess_runner(cmd: list[str], cwd: Path) -> RunResult:
     """Default runner: shell out, capturing stdout/stderr as text (never raises)."""
     try:
+        argv: list[str] | str = list(cmd)
+        if os.name == "nt" and argv:
+            resolved = shutil.which(argv[0])
+            if resolved and resolved.lower().endswith((".cmd", ".bat")):
+                comspec = os.environ.get("COMSPEC") or "cmd.exe"
+                inner = subprocess.list2cmdline([resolved, *argv[1:]])
+                argv = f'"{comspec}" /d /s /c "{inner}"'
         # `procs.run` (v1.333.0): a timeout kills the whole tree (pnpm and uv
         # start children) and the drain after it is bounded.
-        res = procs.run(cmd, cwd=cwd, timeout=900).check_timeout()
+        res = procs.run(argv, cwd=cwd, timeout=900).check_timeout()
         return RunResult(res.returncode, procs.text(res.stdout), procs.text(res.stderr))
     except FileNotFoundError as exc:  # e.g. git / uv / pnpm not on PATH
         return RunResult(127, "", str(exc))
