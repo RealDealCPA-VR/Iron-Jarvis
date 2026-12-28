@@ -18,7 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .agent_state import PaneActivity
 
 from ..core.ids import new_id, utcnow
-from .backend import PtyBackend, default_backend
+from .backend import PtyBackend, clamp_terminal_size, default_backend
 from .modes import (
     MODE_RESET,
     ModeTracker,
@@ -1214,9 +1214,10 @@ class TerminalSession:
             return self._scrollback_bytes_locked()
 
     def resize(self, cols: int, rows: int) -> None:
+        cols, rows = clamp_terminal_size(cols, rows)
+        self.backend.resize(cols, rows)
         self.cols = cols
         self.rows = rows
-        self.backend.resize(cols, rows)
 
     def kill(self) -> None:
         self._drain_stop.set()  # stop the background reader before the PTY dies

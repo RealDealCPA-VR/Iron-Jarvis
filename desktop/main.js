@@ -10847,13 +10847,11 @@ function safeAppVersion() {
 //: Before this, an update force-killed the tree in 0.6 s and none of that ran.
 const UPDATE_TIDY_SHUTDOWN_MS = 5000;
 
-// Is the downloaded installer still there, and whole (v1.249.0, R-02)?
-// "ok" | "missing" | "corrupt" | "unknown". UNKNOWN means this layout tells us
-// nothing (a dev run, a future electron-updater) and the install proceeds
-// exactly as before. The known failure trigger is a cached download the 30-min
-// re-check invalidated while pendingUpdateInfo stayed set — checking it FIRST
-// is what keeps that case from stopping the daemon for an install that cannot
-// happen.
+// Is the downloaded installer still there, and whole (v1.249.0, R-02; C11-C3)?
+// "ok" | "missing" | "corrupt" | "unknown". Missing update-info.json (ENOENT)
+// or unset cache dir reports "unknown"; a present update-info.json with
+// missing/empty sha512, malformed JSON, traversal fileName, or symlink escape
+// reports "corrupt". Callers fail closed whenever state !== "ok".
 function cachedInstallerState() {
   try {
     // Windows: %LOCALAPPDATA%. Linux: the user's cache folder (the updater's own choice).
@@ -10863,13 +10861,21 @@ function cachedInstallerState() {
         : process.env.LOCALAPPDATA;
     if (!base) return "unknown";
     const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
+    const infoPath = path.join(pending, "update-info.json");
+    let raw;
+    try {
+      raw = fs.readFileSync(infoPath, "utf8");
+    } catch (err) {
+      if (err && err.code === "ENOENT") return "unknown"; // no marker on disk
+      return "corrupt";
+    }
     let info;
     try {
-      info = JSON.parse(fs.readFileSync(path.join(pending, "update-info.json"), "utf8"));
+      info = JSON.parse(raw);
     } catch {
-      return "unknown"; // no marker to check against
+      return "corrupt"; // C11-C3: malformed update-info.json fails closed
     }
-    if (!info || typeof info.fileName !== "string" || !info.fileName) return "unknown";
+    if (!info || typeof info.fileName !== "string" || !info.fileName) return "corrupt";
     if (
       info.fileName.includes("/") ||
       info.fileName.includes("\\") ||
@@ -10883,18 +10889,30 @@ function cachedInstallerState() {
     const exe = path.resolve(pendingResolved, info.fileName);
     if (path.dirname(exe) !== pendingResolved) return "corrupt";
     if (!fs.existsSync(exe)) return "missing";
-    if (!info.sha512) return "unknown";
+    if (typeof fs.lstatSync === "function") {
+      const st = fs.lstatSync(exe);
+      if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) return "corrupt";
+    }
+    const realFn = (fs.realpathSync && fs.realpathSync.native) || fs.realpathSync;
+    if (typeof realFn === "function") {
+      const realPending = realFn(pendingResolved);
+      const realExe = realFn(exe);
+      const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+      if (norm(path.dirname(realExe)) !== norm(realPending)) return "corrupt";
+    }
+    // C11-C3: fail closed when sha512 is missing or blank (matching findCachedInstaller C2-28).
+    if (typeof info.sha512 !== "string" || !info.sha512.trim()) return "corrupt";
     const digest = crypto.createHash("sha512").update(fs.readFileSync(exe)).digest("base64");
-    return digest === info.sha512 ? "ok" : "corrupt";
+    return digest === info.sha512.trim() ? "ok" : "corrupt";
   } catch {
-    return "unknown";
+    return "corrupt";
   }
 }
 
 // Streaming non-blocking equivalent of cachedInstallerState() used by
 // applyPendingUpdate() so hashing a 300-600 MB installer never stalls the
-// Electron main thread (FE-P1-3). Keeps sync cachedInstallerState() intact
-// for handleCorruptInstall and lifted sync harnesses.
+// Electron main thread (FE-P1-3, C11-C3). Keeps sync cachedInstallerState()
+// intact for handleCorruptInstall and lifted sync harnesses.
 async function cachedInstallerStateAsync() {
   try {
     const base =
@@ -10903,13 +10921,21 @@ async function cachedInstallerStateAsync() {
         : process.env.LOCALAPPDATA;
     if (!base) return "unknown";
     const pending = path.join(base, "iron-jarvis-desktop-updater", "pending");
+    const infoPath = path.join(pending, "update-info.json");
+    let raw;
+    try {
+      raw = await fs.promises.readFile(infoPath, "utf8");
+    } catch (err) {
+      if (err && err.code === "ENOENT") return "unknown";
+      return "corrupt";
+    }
     let info;
     try {
-      info = JSON.parse(await fs.promises.readFile(path.join(pending, "update-info.json"), "utf8"));
+      info = JSON.parse(raw);
     } catch {
-      return "unknown";
+      return "corrupt";
     }
-    if (!info || typeof info.fileName !== "string" || !info.fileName) return "unknown";
+    if (!info || typeof info.fileName !== "string" || !info.fileName) return "corrupt";
     if (
       info.fileName.includes("/") ||
       info.fileName.includes("\\") ||
@@ -10923,11 +10949,25 @@ async function cachedInstallerStateAsync() {
     const exe = path.resolve(pendingResolved, info.fileName);
     if (path.dirname(exe) !== pendingResolved) return "corrupt";
     try {
-      await fs.promises.access(exe, fs.constants.F_OK);
-    } catch {
-      return "missing";
+      if (typeof fs.promises.lstat === "function") {
+        const st = await fs.promises.lstat(exe);
+        if (st && typeof st.isSymbolicLink === "function" && st.isSymbolicLink()) return "corrupt";
+      } else {
+        await fs.promises.access(exe, fs.constants.F_OK);
+      }
+    } catch (err) {
+      if (err && err.code === "ENOENT") return "missing";
+      return "corrupt";
     }
-    if (!info.sha512) return "unknown";
+    const realFn = (fs.realpathSync && fs.realpathSync.native) || fs.realpathSync;
+    if (typeof realFn === "function") {
+      const realPending = realFn(pendingResolved);
+      const realExe = realFn(exe);
+      const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+      if (norm(path.dirname(realExe)) !== norm(realPending)) return "corrupt";
+    }
+    // C11-C3: fail closed when sha512 is missing or blank.
+    if (typeof info.sha512 !== "string" || !info.sha512.trim()) return "corrupt";
     const digest = await new Promise((resolve, reject) => {
       const hash = crypto.createHash("sha512");
       const rs = fs.createReadStream(exe);
@@ -10935,10 +10975,10 @@ async function cachedInstallerStateAsync() {
       rs.on("end", () => resolve(hash.digest("base64")));
       rs.on("error", reject);
     });
-    return digest === info.sha512 ? "ok" : "corrupt";
+    return digest === info.sha512.trim() ? "ok" : "corrupt";
   } catch (err) {
     if (err && err.code === "ENOENT") return "missing";
-    return "unknown";
+    return "corrupt";
   }
 }
 
@@ -10967,12 +11007,14 @@ async function applyPendingUpdate() {
     typeof cachedInstallerStateAsync === "function"
       ? await cachedInstallerStateAsync()
       : cachedInstallerState();
-  if (cached === "missing" || cached === "corrupt") {
+  if (cached !== "ok") {
     abortUpdateInstall(
       new Error(
         cached === "missing"
           ? "the downloaded update is no longer on disk"
-          : "the downloaded update is incomplete (its checksum does not match)"
+          : cached === "corrupt"
+            ? "the downloaded update is incomplete (its checksum does not match)"
+            : "the downloaded update could not be verified"
       )
     );
     return;
@@ -13304,8 +13346,8 @@ if (!gotLock) {
 async function verifyPendingUpdateBeforeQuit() {
   if (!pendingUpdateInfo) return;
   const st = await cachedInstallerStateAsync();
-  if (st === "missing" || st === "corrupt") {
-    desktopLog("warn", `[update] cached installer is ${st} on quit — skipping install on quit`);
+  if (st !== "ok") {
+    desktopLog("warn", `[update] cached installer is ${st} on quit; skipping install on quit`);
     pendingUpdateInfo = null;
     try {
       if (_autoUpdater) _autoUpdater.autoInstallOnAppQuit = false;

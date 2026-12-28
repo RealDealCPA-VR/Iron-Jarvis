@@ -288,11 +288,12 @@ def test_the_cached_installer_is_judged_against_its_own_checksum(tmp_path):
     assert _installer_state(
         tmp_path, info={"fileName": name, "sha512": good}, exe=b"half a down", name="partial"
     ) == "corrupt"
-    # Nothing to check against is NOT a failure: install exactly as before.
+    # Missing update-info.json (ENOENT) still reports "unknown" (no marker on disk),
+    # while a present update-info.json missing sha512 fails closed as "corrupt" (C11-C3).
     assert _installer_state(tmp_path, info=None, exe=body, name="nomarker") == "unknown"
     assert _installer_state(
         tmp_path, info={"fileName": name}, exe=body, name="nosum"
-    ) == "unknown"
+    ) == "corrupt"
 
 
 _APPLY_HARNESS = """
@@ -440,10 +441,15 @@ def test_an_install_that_will_not_start_brings_the_daemon_back(tmp_path):
 
 @requires_node
 def test_an_unknown_installer_layout_installs_exactly_as_before(tmp_path):
-    """Best-effort by contract: a dev run tells us nothing, so proceed."""
+    """C11-C3 fail-closed update (supersedes v1.249.0 fail-open): an unverified
+    ('unknown') installer state MUST abort without stopping the daemon or
+    invoking quitAndInstall."""
     out = _apply("unknown", tmp_path)
     names = [c[0] for c in out["calls"]]
-    assert "quitAndInstall" in names and "shutdown" in names
+    assert "quitAndInstall" not in names and "shutdown" not in names
+    assert "requestDaemonShutdown" not in names and "killChild" not in names
+    assert "dialog" in names
+    assert out["pendingUpdateInfo"] is None
 
 
 @requires_node

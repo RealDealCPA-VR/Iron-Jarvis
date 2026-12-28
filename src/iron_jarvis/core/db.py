@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, event, text
+from sqlalchemy import Engine, URL, event, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from .events import Event
@@ -54,7 +54,7 @@ def make_engine(db_path: str | Path, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) 
     is_memory = str(db_path) == ":memory:"
     if not is_memory:
         path.parent.mkdir(parents=True, exist_ok=True)
-    url = "sqlite://" if is_memory else f"sqlite:///{path}"
+    url: str | URL = "sqlite://" if is_memory else URL.create("sqlite", database=str(path))
     # In-memory engines use a thread-local pool that takes no timeout.
     # S4: size the file-backed pool (12 + 16 overflow) so 12-way chat grounding
     # and concurrent readers never starve behind QueuePool's default 5.

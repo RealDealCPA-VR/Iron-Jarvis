@@ -1900,16 +1900,19 @@ def unsupported_page_scheme(url: str) -> str:
 
     Returns the offending scheme (``"chrome:"``) rather than a bool so the remedy
     can say which one, per section 9.7's message. Host-closed pages report
-    ``https:`` because that is what the user sees in the address bar; naming a
-    scheme the URL does not have would read as a bug in the answer.
+    their parsed scheme (``https:`` or ``http:``) because that is what the user
+    sees in the address bar; naming a scheme the URL does not have would read as
+    a bug in the answer.
     """
     lowered = url_host.clean(url).lower()
     for scheme in UNSUPPORTED_SCHEMES:
         if lowered.startswith(scheme):
             return scheme
-    for host in UNSUPPORTED_HOSTS:
-        if lowered.startswith(f"https://{host}/") or lowered == f"https://{host}":
-            return "https:"
+    parsed = url_host.parse(url)
+    if parsed.scheme in ("http", "https"):
+        norm_host = parsed.host.rstrip(".")
+        if norm_host in UNSUPPORTED_HOSTS:
+            return f"{parsed.scheme}:"
     return ""
 
 

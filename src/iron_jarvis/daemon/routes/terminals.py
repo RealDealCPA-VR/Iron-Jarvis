@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from typing import Any
 from ...core.failures import plain_failure
 from ...projects.locate import project_context_block, project_for_path
-from ...terminals.backend import ShellStartStuck, StartFolderGone
+from ...terminals.backend import ShellStartStuck, StartFolderGone, clamp_terminal_size
 from ..chat_turn import _profile_section
 
 from ..app import _first_code_block, _ws_token_ok
@@ -68,6 +68,11 @@ class RetryNotReopened(BaseModel):
     with its own program, as before."""
 
     shell: str | None = None
+
+
+#: C11-C10: bounded send timeout for terminal WebSocket frames so a half-open
+#: or stalled client cannot wedge pump_output and hold its subscriber buffer.
+_TERMINAL_SEND_TIMEOUT_S = 15.0
 
 
 #: The boxes a "with Iron Jarvis's tools" launch can tick: the two a coding
@@ -286,6 +291,20 @@ def _snippet_reference(cli: str, path) -> str:
     return f'"{text}"' if " " in text else text
 
 
+def _is_link_or_junction(p: Path) -> bool:
+    """True when ``p`` is a POSIX/Windows symlink or a Windows NTFS junction
+    (or cannot be stat'd safely, fail closed; C11-C4)."""
+    try:
+        if p.is_symlink():
+            return True
+        is_junc = getattr(os.path, "isjunction", None)
+        if callable(is_junc) and is_junc(os.fspath(p)):
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
     """Write the snippet and say WHERE it landed. Blocking — call in a thread.
 
@@ -309,21 +328,74 @@ def _store_snippet(cwd: str, uploads, name: str, blob: bytes):
         base = Path(cwd)
         if not base.is_dir():
             note = f"the terminal's folder does not exist ({cwd})"
+        elif _is_link_or_junction(base):
+            note = f"the terminal's folder is a link or junction ({cwd})"
         elif is_protected_path(str(base)):
             note = f"the terminal's folder is protected ({cwd})"
         else:
-            parts = _SNIPPET_DIR.split("/")
-            folder = base.joinpath(*parts)
             try:
-                folder.mkdir(parents=True, exist_ok=True)
-                ignore = base / parts[0] / ".gitignore"
-                if not ignore.exists():
-                    ignore.write_text("*\n", encoding="utf-8")
-                target = folder / name
-                target.write_bytes(blob)
-                return target, "pane", ""
+                base_resolved = base.resolve(strict=True)
             except OSError as exc:
-                note = f"the terminal's folder is not writable ({exc.__class__.__name__})"
+                note = f"the terminal's folder could not be resolved ({exc.__class__.__name__})"
+                base_resolved = None
+            if base_resolved is not None and is_protected_path(str(base_resolved)):
+                note = f"the terminal's folder is protected ({cwd})"
+                base_resolved = None
+            if base_resolved is not None:
+                parts = _SNIPPET_DIR.split("/")
+                try:
+                    # C11-C4: reject symlinks/Windows NTFS junctions at every
+                    # component of `.ironjarvis/snippets`, `.gitignore`, and the
+                    # snippet target before creating or writing anything, and
+                    # confirm resolved paths stay inside `base_resolved` and out
+                    # of protected directories.
+                    cur = base
+                    unsafe_reason = ""
+                    for part in parts:
+                        cur = cur / part
+                        if _is_link_or_junction(cur):
+                            unsafe_reason = "the terminal's snippet folder is a link or junction"
+                            break
+                    if not unsafe_reason:
+                        cur = base
+                        for part in parts:
+                            cur = cur / part
+                            if _is_link_or_junction(cur):
+                                unsafe_reason = "the terminal's snippet folder is a link or junction"
+                                break
+                            cur.mkdir(exist_ok=True)
+                            cur_resolved = cur.resolve(strict=True)
+                            if _is_link_or_junction(cur) or not cur_resolved.is_relative_to(base_resolved):
+                                unsafe_reason = "the terminal's snippet folder points outside the workspace"
+                                break
+                            if is_protected_path(str(cur_resolved)):
+                                unsafe_reason = "the terminal's snippet folder points to a protected path"
+                                break
+                    if unsafe_reason:
+                        note = unsafe_reason
+                    else:
+                        folder = cur
+                        ignore = base / parts[0] / ".gitignore"
+                        target = folder / name
+                        if (
+                            _is_link_or_junction(ignore)
+                            or not ignore.resolve().is_relative_to(base_resolved)
+                            or is_protected_path(str(ignore.resolve()))
+                        ):
+                            note = "the terminal's snippet .gitignore path is unsafe"
+                        elif (
+                            _is_link_or_junction(target)
+                            or not target.resolve().is_relative_to(base_resolved)
+                            or is_protected_path(str(target.resolve()))
+                        ):
+                            note = "the terminal's snippet target path is unsafe"
+                        else:
+                            if not ignore.exists():
+                                ignore.write_text("*\n", encoding="utf-8")
+                            target.write_bytes(blob)
+                            return target, "pane", ""
+                except OSError as exc:
+                    note = f"the terminal's folder is not writable ({exc.__class__.__name__})"
     else:
         note = "this terminal has no working directory"
     uploads.mkdir(parents=True, exist_ok=True)
@@ -1652,8 +1724,21 @@ def register(app: FastAPI, d) -> None:
         # guess 800 ms, and a slow parse outran it).
         try:
             if history:
-                await ws.send_bytes(history)
-            await ws.send_bytes(REPLAY_END)
+                await asyncio.wait_for(
+                    ws.send_bytes(history), timeout=_TERMINAL_SEND_TIMEOUT_S
+                )
+            await asyncio.wait_for(
+                ws.send_bytes(REPLAY_END), timeout=_TERMINAL_SEND_TIMEOUT_S
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            # C11-C10: a stalled client during replay must not hold the attach
+            # or its subscriber buffer open; close cleanly and unsubscribe.
+            session.unsubscribe(sub)
+            try:
+                await ws.close(code=ATTACH_OVERFLOW)
+            except Exception:
+                pass
+            return
         except Exception:  # a client that drops mid-replay just reconnects
             pass
 
@@ -1719,7 +1804,13 @@ def register(app: FastAPI, d) -> None:
                     await overflow_close()
                     break
                 if data:
-                    await ws.send_bytes(data)
+                    try:
+                        await asyncio.wait_for(
+                            ws.send_bytes(data), timeout=_TERMINAL_SEND_TIMEOUT_S
+                        )
+                    except (asyncio.TimeoutError, TimeoutError):
+                        await overflow_close()
+                        break
                     if sub.has_pending:
                         # Yield between slices so incoming flow pause frames can
                         # take effect promptly during a multi-MB backlog drain.
@@ -1768,9 +1859,19 @@ def register(app: FastAPI, d) -> None:
                 if not session.alive:
                     await close_exited()
 
+        recv_task: asyncio.Task[Any] | None = None
         try:
             while True:
-                msg = await ws.receive()
+                recv_task = asyncio.ensure_future(ws.receive())
+                done, _ = await asyncio.wait(
+                    {recv_task, out}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if out in done and recv_task not in done:
+                    break
+                cur_recv, recv_task = recv_task, None
+                if cur_recv.cancelled():
+                    break
+                msg = cur_recv.result()
                 if msg["type"] == "websocket.disconnect":
                     break
                 raw_bytes = msg.get("bytes")
@@ -1789,7 +1890,7 @@ def register(app: FastAPI, d) -> None:
                             except (ValueError, TypeError):
                                 obj = None
                         if isinstance(obj, dict) and obj.get("type") == "resize":
-                            cols, rows = int(obj["cols"]), int(obj["rows"])
+                            cols, rows = clamp_terminal_size(obj["cols"], obj["rows"])
                             running = restart["task"]
                             if running is not None and not running.done():
                                 restart["size"] = (cols, rows)  # applied when it ends
@@ -1867,10 +1968,15 @@ def register(app: FastAPI, d) -> None:
             pass
         finally:
             session.unsubscribe(sub)  # ...and hand the PTY back to the background drain
-            out.cancel()
-            if restart["task"] is not None:
-                # The thread ends within its own bound; a late start is closed.
-                restart["task"].cancel()
+            pending_tasks = [t for t in (recv_task, out, restart["task"]) if t is not None]
+            for t in pending_tasks:
+                if not t.done():
+                    t.cancel()
+            for t in pending_tasks:
+                try:
+                    await t
+                except BaseException:
+                    pass
             try:
                 await ws.close()
             except Exception:

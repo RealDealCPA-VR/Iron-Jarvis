@@ -82,15 +82,15 @@ def first_balanced(text: str, opener: str = "{") -> str | None:
             if ch == opener:
                 start, depth = i, 1
             continue
-        if escape:
-            escape = False
-            continue
-        if ch == "\\":
-            escape = True
-        elif in_str:
-            if ch == '"':
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
                 in_str = False
-        elif ch == '"':
+            continue
+        if ch == '"':
             in_str = True
         elif ch == opener:
             depth += 1
@@ -118,15 +118,15 @@ def balanced_spans(text: str, opener: str = "{") -> list[tuple[int, int]]:
                 stack.append(i)
                 in_str = escape = False
             continue
-        if escape:
-            escape = False
-            continue
-        if ch == "\\":
-            escape = True
-        elif in_str:
-            if ch == '"':
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
                 in_str = False
-        elif ch == '"':
+            continue
+        if ch == '"':
             in_str = True
         elif ch == opener:
             stack.append(i)

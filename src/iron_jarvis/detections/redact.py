@@ -118,11 +118,25 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+# C11-C1: Passwords containing one or more '@' characters (e.g.
+# `https://alice:myP@ss@host/v1` or `redis://:p@ss@host`) must be masked up to
+# the LAST '@' in the authority component (stopping before '/', '?', '#',
+# quotes, angle brackets, or whitespace). Kept beside `_RULES` so `_RULES`
+# stays in exact lockstep with `dashboard/lib/stepDetail.ts` and linear fuzz
+# pins while `mask()` closes the multi-'@' truncation leak in O(N) time.
+_URL_MULTI_AT_RX = re.compile(
+    r"""((?<![a-z0-9+.-])(?=[a-z0-9+.-]*?\b[a-z])[a-z0-9+.-]*://[^/\s:?#"'<>]*:)[^\s/?#"'<>]+(@)""",
+    re.IGNORECASE,
+)
+
+
 def mask(value):
     """*value* with every secret-looking VALUE replaced by ``***``. Non-strings
     pass through untouched."""
     if not isinstance(value, str) or not value:
         return value
+    if "://" in value and "@" in value:
+        value = _URL_MULTI_AT_RX.sub(r"\1" + MASK + r"\2", value)
     for pattern, repl in _RULES:
         value = pattern.sub(repl, value)
     return value
