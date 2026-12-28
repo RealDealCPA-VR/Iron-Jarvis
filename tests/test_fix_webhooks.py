@@ -87,13 +87,14 @@ def test_assert_allow_internal_bypasses_resolution(monkeypatch):
     assert_safe_webhook_url("http://127.0.0.1/", allow_internal=True)
 
 
-def test_assert_unresolvable_host_is_allowed(monkeypatch):
+def test_assert_unresolvable_host_fails_closed(monkeypatch):
     def _gai(*a, **k):
         raise socket.gaierror("name resolution failed")
 
     monkeypatch.setattr(socket, "getaddrinfo", _gai)
-    # No internal IP reachable, so not treated as an SSRF block.
-    assert_safe_webhook_url("https://does-not-resolve.invalid/hook")
+    # C8-B13: DNS resolution failure must fail closed rather than allow delivery.
+    with pytest.raises(ValueError, match="could not be resolved"):
+        assert_safe_webhook_url("https://does-not-resolve.invalid/hook")
 
 
 # --- F2: OutboundWebhooks.register / on_event --------------------------------

@@ -108,6 +108,16 @@ def register(app: FastAPI, d) -> None:
         ics_url = (body.ics_url or "").strip()
         if len(ics_url) > 8192:
             raise HTTPException(status_code=400, detail="That is too long to be a key or token.")
+        if ics_url:
+            from ...triggers.calendar import validate_calendar_url
+
+            try:
+                validate_calendar_url(ics_url, resolve_dns=False)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Calendar feed URL must be a valid public http:// or https:// address.",
+                ) from None
         # Redesign S2: the one writer (validated, persisted, ledger + Undo,
         # and the calendar loop re-armed live — that re-arm is the writer's).
         from ...settings.writer import SettingError

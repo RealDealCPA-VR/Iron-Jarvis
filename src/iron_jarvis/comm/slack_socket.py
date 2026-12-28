@@ -167,7 +167,14 @@ def _default_slack_api(method: str, token: str, params: dict[str, Any]) -> dict[
     """Blocking: one Slack Web API call with the bot token in the header."""
     import httpx
 
-    resp = httpx.post(
+    from .base import _comm_http_client
+
+    post_fn = (
+        httpx.post
+        if getattr(httpx.post, "__module__", "") != "httpx"
+        else _comm_http_client().post
+    )
+    resp = post_fn(
         _API_URL + method,
         headers={"Authorization": f"Bearer {token}"},
         data={k: str(v) for k, v in params.items() if v is not None},
@@ -219,7 +226,14 @@ def _default_open_ws(app_token: str) -> str:
     """Blocking: ask Slack for a fresh Socket Mode wss:// URL."""
     import httpx
 
-    resp = httpx.post(
+    from .base import _comm_http_client
+
+    post_fn = (
+        httpx.post
+        if getattr(httpx.post, "__module__", "") != "httpx"
+        else _comm_http_client().post
+    )
+    resp = post_fn(
         _OPEN_URL,
         headers={"Authorization": f"Bearer {app_token}"},
         timeout=20,

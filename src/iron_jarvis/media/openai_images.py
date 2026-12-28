@@ -65,9 +65,12 @@ def _default_http(
 ) -> Any:
     import httpx
 
+    from ..core import http as _http
+
     timeout = httpx.Timeout(GENERATE_TIMEOUT_S, connect=10.0)
     try:
-        return httpx.request(method, url, headers=headers, json=json_body, timeout=timeout)
+        with _http.client(timeout=timeout, trust_env=False, follow_redirects=False) as client:
+            return client.request(method, url, headers=headers, json=json_body)
     except httpx.HTTPError as exc:
         raise MediaError(
             "provider_error",

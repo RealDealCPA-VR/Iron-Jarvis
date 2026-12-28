@@ -436,7 +436,9 @@ def test_a_local_only_turn_cards_allow_once_with_the_words_even_for_a_free_quote
     frames = _stream(app, _body(MAKE, mode="yolo", local_only=True), answer="conversation")
     (card,) = _cards(frames)
     assert card["once_only"] is True and card["can_always"] is False
-    assert card["cost_note"] == FREE_WORDS
+    # C8-B1: in Local-only turns spend_check() skips remote quoting before user
+    # approval so confidential prompts never leave this PC pre-card.
+    assert card["cost_note"] == "Generate 1 image on Fake media; price not known until it runs"
     assert [d["decision"] for ev, d in frames if ev == "approval_resolved"] == ["once"]
     assert _finished(frames)[0]["ok"] is True
     assert len(provider.starts) == 1

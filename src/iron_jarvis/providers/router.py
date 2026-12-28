@@ -3179,8 +3179,13 @@ class ModelRouter:
         # suite) is untouched.
         # ``pin`` (v1.324.0) is the strict pin for ONE call: a pack's model
         # request (MCP sampling) is answered by the turn's own model or not
-        # at all — never sent to a fallback. MIRROR NOTE (lock-step).
-        pinned = bool(provider) and provider != "auto" and (pin or self._strict_pin())
+        # at all — never sent to a fallback. C8-B14: explicit pin=True honors
+        # the resolved non-"auto" provider even when provider=None defaulted.
+        # MIRROR NOTE (lock-step).
+        pinned = (
+            (bool(pin) and not auto_selected and wanted != "auto")
+            or (bool(provider) and provider != "auto" and self._strict_pin())
+        )
         # A BUILD SESSION'S ACCOUNT (v1.368.0): a turn running on the one
         # account the user picked is HELD like an explicit strict pick — no
         # capability reroute, no default fallback, no sideways failover (any
@@ -3429,6 +3434,9 @@ class ModelRouter:
                     and id(alt) not in tried_ids
                     and alt.provider not in tried_providers
                     and (not need_tools or _supports_tools(alt))
+                    # C8-B7: never fail over an image/OCR turn to a text-only model.
+                    # MIRROR NOTE (lock-step): stream() (A).
+                    and (not need_vision or _supports_vision(alt))
                     # LOCAL ONLY (v1.332.0): the default never stands in from
                     # off this network. MIRROR NOTE (lock-step): stream() (A).
                     and self._egress_ok(alt.provider, str(getattr(alt, "model", "") or ""))
@@ -3496,6 +3504,10 @@ class ModelRouter:
                     if id(alt) in tried_ids or alt.provider in tried_providers:
                         continue
                     if need_tools and not _supports_tools(alt):
+                        continue
+                    # C8-B7: never sideways-failover an image/OCR turn to a text-only model.
+                    # MIRROR NOTE (lock-step): stream() (B).
+                    if need_vision and not _supports_vision(alt):
                         continue
                     # LOCAL ONLY (v1.332.0): never sideways off this network.
                     # MIRROR NOTE (lock-step): stream() (B).
@@ -3786,8 +3798,13 @@ class ModelRouter:
         # token, so a fabricated stream reads as a model genuinely working.
         # ``pin`` (v1.324.0) is the strict pin for ONE call: a pack's model
         # request (MCP sampling) is answered by the turn's own model or not
-        # at all — never sent to a fallback. MIRROR NOTE (lock-step).
-        pinned = bool(provider) and provider != "auto" and (pin or self._strict_pin())
+        # at all — never sent to a fallback. C8-B14: explicit pin=True honors
+        # the resolved non-"auto" provider even when provider=None defaulted.
+        # MIRROR NOTE (lock-step).
+        pinned = (
+            (bool(pin) and not auto_selected and wanted != "auto")
+            or (bool(provider) and provider != "auto" and self._strict_pin())
+        )
         # A BUILD SESSION'S ACCOUNT (v1.368.0): a turn running on the one
         # account the user picked is HELD like an explicit strict pick — no
         # capability reroute, no default fallback, no sideways failover (any
@@ -4017,6 +4034,9 @@ class ModelRouter:
                 and id(alt) not in tried_ids
                 and alt.provider not in tried_providers
                 and (not need_tools or _supports_tools(alt))
+                # C8-B7: never fail over an image/OCR turn to a text-only model.
+                # MIRROR NOTE (lock-step): complete() (A).
+                and (not need_vision or _supports_vision(alt))
                 # LOCAL ONLY (v1.332.0) — MIRROR NOTE (lock-step): complete() (A).
                 and self._egress_ok(alt.provider, str(getattr(alt, "model", "") or ""))
                 # MONEY (v1.424.0, decision D1) — MIRROR NOTE (lock-step):
@@ -4084,6 +4104,10 @@ class ModelRouter:
                 if id(alt) in tried_ids or alt.provider in tried_providers:
                     continue
                 if need_tools and not _supports_tools(alt):
+                    continue
+                # C8-B7: never sideways-failover an image/OCR turn to a text-only model.
+                # MIRROR NOTE (lock-step): complete() (B).
+                if need_vision and not _supports_vision(alt):
                     continue
                 # LOCAL ONLY (v1.332.0) — MIRROR NOTE (lock-step): complete() (B).
                 if not self._egress_ok(alt.provider, str(getattr(alt, "model", "") or "")):

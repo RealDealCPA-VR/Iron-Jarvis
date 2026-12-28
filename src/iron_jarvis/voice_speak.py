@@ -212,26 +212,44 @@ async def speak_cloud(text: str, key: str, local: str, *, timeout: float | None 
         return SpeakRefused(503, CLOUD_FELL_BACK.format(why=why, local=words_local))
 
     body = {"model": CLOUD_MODEL, "voice": CLOUD_VOICE, "input": text, "response_format": "wav"}
-    async def ask() -> Any:
-        async with _http.async_client(timeout=budget) as client:
-            return await client.post(CLOUD_URL, json=body, headers={"Authorization": f"Bearer {key}"})
+
+    async def ask() -> tuple[int, bytes, bool]:
+        async with _http.async_client(
+            timeout=budget, trust_env=False, follow_redirects=False
+        ) as client:
+            async with client.stream(
+                "POST",
+                CLOUD_URL,
+                json=body,
+                headers={"Authorization": f"Bearer {key}"},
+            ) as resp:
+                status_code = resp.status_code
+                if status_code != 200:
+                    return status_code, b"", False
+                declared = str(resp.headers.get("content-length") or "").strip()
+                if declared.isdigit() and int(declared) > CLOUD_MAX_BYTES:
+                    return status_code, b"", True
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if len(buf) + len(chunk) > CLOUD_MAX_BYTES:
+                        return status_code, bytes(buf), True
+                    buf.extend(chunk)
+                return status_code, bytes(buf), False
 
     try:
         # httpx bounds each phase; this bounds the whole sentence.
-        resp = await asyncio.wait_for(ask(), timeout=budget)
+        status, wav, oversized = await asyncio.wait_for(ask(), timeout=budget)
     except (httpx.TimeoutException, asyncio.TimeoutError):
         raise refused(f"OpenAI did not answer within {int(budget)} seconds", "timed out") from None
     except httpx.HTTPError as exc:
         raise refused("OpenAI could not be reached", type(exc).__name__) from None
-    status = resp.status_code
     if status in (401, 403):
         raise refused("OpenAI did not accept the saved key", f"status {status}")
     if status == 429:
         raise refused("OpenAI's limit for your key was reached", "status 429")
     if status != 200:
         raise refused(f"OpenAI answered with an error ({status})", f"status {status}")
-    wav = resp.content or b""
-    if len(wav) > CLOUD_MAX_BYTES or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+    if oversized or len(wav) > CLOUD_MAX_BYTES or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
         raise refused("OpenAI sent no sound back", f"an answer of {len(wav)} bytes that is not a WAV file")
     return fit_wav_sizes(wav)
 
