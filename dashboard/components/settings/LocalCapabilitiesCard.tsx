@@ -6,7 +6,7 @@
  * what each model can't do so the user can see coverage in one click.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Cpu } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import { Card, ErrorNote, LoaderInline } from "@/components/ui";
@@ -55,9 +55,12 @@ function CapChip({ label, state }: { label: string; state: boolean | null }) {
 export function LocalCapabilitiesCard() {
   const [rows, setRows] = useState<VerifyAllRow[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [err, setErr] = useState<string | null>(null);
 
   async function runAll() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setErr(null);
     try {
@@ -66,6 +69,7 @@ export function LocalCapabilitiesCard() {
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

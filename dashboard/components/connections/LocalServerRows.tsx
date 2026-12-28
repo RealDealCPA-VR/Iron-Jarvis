@@ -24,7 +24,7 @@
  * failed read, or on an older daemon.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Loader2, Server } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
 import { usePolledApi } from "@/lib/useApi";
@@ -79,10 +79,13 @@ export function decodeLocalServers(raw: unknown): LocalServerRow[] {
 function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged: () => void }) {
   const { refresh } = useDaemon();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
   async function connect() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -95,6 +98,7 @@ function LocalServerRowView({ row, onChanged }: { row: LocalServerRow; onChanged
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

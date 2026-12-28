@@ -255,7 +255,7 @@ export function PreferenceSuggestion({ suggestion, onSettle }: PreferenceSuggest
         </span>
       </div>
       {error && (
-        <p data-testid="pref-suggestion-error" className="mt-1 text-[11px] text-tone-danger">
+        <p role="alert" data-testid="pref-suggestion-error" className="mt-1 text-[11px] text-tone-danger">
           {error}
         </p>
       )}

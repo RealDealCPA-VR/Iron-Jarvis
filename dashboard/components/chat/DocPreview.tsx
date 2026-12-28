@@ -978,7 +978,7 @@ export function DocPreview({
         <p className="shrink-0 px-1 text-[11px] text-tone-success">{savedNote}</p>
       )}
       {saveError && (
-        <p className="shrink-0 px-1 text-[11px] text-tone-danger">{saveError}</p>
+        <p role="alert" className="shrink-0 px-1 text-[11px] text-tone-danger">{saveError}</p>
       )}
       <PageQuestion
         state={replaceQuestion.state}
@@ -1112,7 +1112,7 @@ export function DocPreview({
               <LoaderInline label="Reading both files…" />
             ) : compare.error ? (
               <div className="text-[12px]">
-                <p className="text-tone-danger">
+                <p role="alert" className="text-tone-danger">
                   Couldn&apos;t compare: {compare.error}
                 </p>
                 {compare.errorHint && (

@@ -187,11 +187,12 @@ export default function SessionDetailPage({
 }) {
   const { id } = use(params);
   const router = useRouter();
-  const detail = useApi<SessionDetail>(`/sessions/${id}`);
-  const evaluation = useApi<Evaluation>(`/sessions/${id}/evaluation`);
+  const encId = encodeURIComponent(id);
+  const detail = useApi<SessionDetail>(`/sessions/${encId}`);
+  const evaluation = useApi<Evaluation>(`/sessions/${encId}/evaluation`);
   // v1.232.0 (audit U14): a session with no review answers 200 {review: null}
   // (it used to 404 on every detail visit); a real review is still flat.
-  const reviewRes = useApi<Review | { review: null }>(`/sessions/${id}/review`);
+  const reviewRes = useApi<Review | { review: null }>(`/sessions/${encId}/review`);
   const review = {
     ...reviewRes,
     data:

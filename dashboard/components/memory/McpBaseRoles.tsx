@@ -17,7 +17,7 @@
  * words and the rules live in lib/mcpBaseRoles (pure; no lib/api import).
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, get, put } from "@/lib/api";
 import { Badge, ErrorNote, Field, LoaderInline, SuccessNote } from "@/components/ui";
 import {
@@ -59,18 +59,39 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [note, setNote] = useState("");
+  const openRef = useRef(false);
+  const saveRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    openRef.current = false;
+    saveRef.current = false;
+    setView(null);
+    setGone(false);
+    setLoading(false);
+    setLoadError("");
+    setOpen(false);
+    setChoice({});
+    setSaving(false);
+    setSaveError("");
+    setNote("");
+  }, [name]);
 
   if (gone) return null;
 
   /** Read the server's tools NOW and open the editor on them. */
   async function openEditor() {
-    if (loading) return;
+    if (openRef.current || loading) return;
+    openRef.current = true;
+    const mine = genRef.current;
     setNote("");
     setSaveError("");
     setLoadError("");
     setLoading(true);
     try {
       const v = decodeRolesView(await get<unknown>(path));
+      if (genRef.current !== mine) return;
       if (!v) {
         setGone(true);
         return;
@@ -79,31 +100,42 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
       setChoice(startingChoice(v));
       setOpen(true);
     } catch (e) {
+      if (genRef.current !== mine) return;
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setLoadError(msg(e, "The server's tools couldn't load."));
     } finally {
-      setLoading(false);
+      if (genRef.current === mine) {
+        openRef.current = false;
+        setLoading(false);
+      }
     }
   }
 
   async function save() {
-    if (!view) return;
+    if (!view || saveRef.current || saving) return;
     const stop = missingRequired(view, choice);
     if (stop) {
       setSaveError(stop);
       return;
     }
+    saveRef.current = true;
+    const mine = genRef.current;
     setSaving(true);
     setSaveError("");
     try {
       const next = decodeRolesView(await put<unknown>(path, rolesBody(view, choice)));
+      if (genRef.current !== mine) return;
       if (next) setView(next);
       setOpen(false);
       setNote(next && !next.saved ? SAVED_NOTHING_WORDS : SAVED_WORDS);
     } catch (e) {
+      if (genRef.current !== mine) return;
       setSaveError(msg(e, "Couldn't save the tools."));
     } finally {
-      setSaving(false);
+      if (genRef.current === mine) {
+        saveRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
@@ -260,7 +292,7 @@ export function McpBaseRoles({ name, setUp }: { name: string; setUp?: boolean })
             >
               {saving ? <LoaderInline label="Saving…" /> : "Use these"}
             </button>
-            <button type="button" onClick={() => setOpen(false)} className="btn-ghost btn-sm">
+            <button type="button" disabled={saving} onClick={() => setOpen(false)} className="btn-ghost btn-sm">
               Cancel
             </button>
           </div>

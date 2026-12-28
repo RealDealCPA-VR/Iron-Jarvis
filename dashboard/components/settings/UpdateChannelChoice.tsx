@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ShieldCheck, Zap, PauseCircle, ExternalLink } from "lucide-react";
 import { get, post, put, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Code, ErrorNote, SuccessNote, SectionLabel } from "@/components/ui";
 import {
   CHANNEL_WORDS,
@@ -61,11 +62,20 @@ export function UpdateChannelChoice({
   const [error, setError] = useState("");
   const alive = useRef(true);
   const loadSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
 
   const loadChannels = useCallback(() => {
     const seq = ++loadSeqRef.current;
     setChannelsError("");
-    Promise.resolve(bridge.channels())
+    let req: Promise<ChannelVersions | null>;
+    try {
+      req = Promise.resolve(bridge.channels());
+    } catch (err) {
+      req = Promise.reject(err);
+    }
+    req
       .then((v) => {
         if (!alive.current || seq !== loadSeqRef.current) return;
         if (!v) {
@@ -89,10 +99,17 @@ export function UpdateChannelChoice({
     };
   }, [loadChannels]);
 
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (channel === null) loadChannels();
+  }, [epoch, channel, loadChannels]);
+
   const pc = current ?? versions?.current ?? null;
 
   async function choose(next: UpdateChannel) {
-    if (saving || next === channel) return;
+    if (savingRef.current || saving || next === channel) return;
+    savingRef.current = true;
     setSaving(true);
     setError("");
     setNote("");
@@ -112,6 +129,7 @@ export function UpdateChannelChoice({
     } catch (err) {
       if (alive.current) setError(`The channel was not changed: ${message(err)}`);
     } finally {
+      savingRef.current = false;
       if (alive.current) setSaving(false);
     }
   }
@@ -202,6 +220,18 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState("");
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setView(null);
+    setArmed(false);
+    setBusy(false);
+    setDone("");
+    setError("");
+  }, [version]);
 
   if (stableHasIt(version, stable)) {
     return (
@@ -213,32 +243,48 @@ function HoldThisVersion({ version, stable }: { version: string; stable: string 
   }
 
   async function first() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError("");
     setDone("");
     try {
       const v = asHoldView(await get<unknown>(`/update/stable-hold?version=${encodeURIComponent(version)}`));
+      if (genRef.current !== mine) return;
       if (!v) throw new Error("Iron Jarvis did not answer about holding a version back.");
       setView(v);
       setArmed(v.can_run);
     } catch (err) {
+      if (genRef.current !== mine) return;
       setError(message(err));
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function second() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError("");
     try {
       const res = await post<{ message?: string }>("/update/stable-hold", { version, confirm: true });
+      if (genRef.current !== mine) return;
       setDone(res?.message || `Asked GitHub to hold ${versionWords(version)}.`);
       setArmed(false);
     } catch (err) {
+      if (genRef.current !== mine) return;
       setError(message(err));
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

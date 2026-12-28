@@ -9,7 +9,7 @@
  * the box with the key taken out.
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
 import { get, post } from "@/lib/api";
 import { Button } from "@/components/ui";
@@ -48,6 +48,26 @@ export function SecretPasteNotice({
   const [arg, setArg] = useState(guess.arg);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const savingRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    genRef.current += 1;
+    savingRef.current = false;
+    setBusy(false);
+    const nextGuess = guessSecretName(extractSecret(message));
+    setKind(nextGuess.key);
+    setArg(nextGuess.arg);
+    setError("");
+  }, [message]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,17 +88,24 @@ export function SecretPasteNotice({
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (!value || !argOk) return;
+    if (!value || !argOk || savingRef.current) return;
+    const mine = genRef.current;
+    savingRef.current = true;
     setBusy(true);
     setError("");
     try {
       await post("/config/secret", { name, value });
+      if (!mountedRef.current || genRef.current !== mine) return;
       onSaved(message.replace(value, "").replace(/\bBearer\s*$/, "").replace(/\s{2,}/g, " ").trim(), chosen?.label ?? name);
     } catch (err) {
+      if (!mountedRef.current || genRef.current !== mine) return;
       const detail = (err as { message?: string })?.message;
       setError(detail && !detail.includes(value) ? detail : "Couldn't save it — try again.");
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        savingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -106,7 +133,12 @@ export function SecretPasteNotice({
           >
             Send anyway
           </button>
-          <button type="button" onClick={onCancel} className="px-2 py-1 text-zinc-500 hover:text-zinc-300">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="px-2 py-1 text-zinc-500 hover:text-zinc-300 disabled:opacity-50"
+          >
             Cancel
           </button>
         </div>
@@ -118,8 +150,9 @@ export function SecretPasteNotice({
           <select
             id="secret-held-kind"
             value={kind}
+            disabled={busy}
             onChange={(e) => setKind(e.target.value)}
-            className="field py-1 text-[12px]"
+            className="field py-1 text-[12px] disabled:opacity-50"
           >
             {kinds.map((k) => (
               <option key={k.key} value={k.key}>
@@ -135,17 +168,23 @@ export function SecretPasteNotice({
               <input
                 id="secret-held-arg"
                 value={arg}
+                disabled={busy}
                 onChange={(e) => setArg(e.target.value)}
                 onKeyDown={(e) => e.stopPropagation()}
                 placeholder="e.g. openai, telegram, notion"
-                className="field w-40 py-1 text-[12px]"
+                className="field w-40 py-1 text-[12px] disabled:opacity-50"
               />
             </>
           )}
           <Button type="submit" variant="primary" size="sm" disabled={busy || !argOk}>
             Save securely
           </Button>
-          <button type="button" onClick={onCancel} className="px-2 py-1 text-zinc-500 hover:text-zinc-300">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="px-2 py-1 text-zinc-500 hover:text-zinc-300 disabled:opacity-50"
+          >
             Cancel
           </button>
           {error && (

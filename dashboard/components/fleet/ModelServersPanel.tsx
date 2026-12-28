@@ -619,6 +619,7 @@ export function ModelServerEditForm({
         value={label}
         onChange={(e) => setLabel(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") onCancel();
         }}
         disabled={busy}
@@ -634,6 +635,7 @@ export function ModelServerEditForm({
         value={baseUrl}
         onChange={(e) => setBaseUrl(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") onCancel();
         }}
         disabled={busy}
@@ -650,6 +652,7 @@ export function ModelServerEditForm({
         value={apiKey}
         onChange={(e) => setApiKey(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") onCancel();
         }}
         disabled={busy}
@@ -672,6 +675,7 @@ export function ModelServerEditForm({
           value={maxStreams}
           onChange={(e) => setMaxStreams(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape") onCancel();
           }}
           disabled={busy}
@@ -695,6 +699,7 @@ export function ModelServerEditForm({
             value={maxStreams}
             onChange={(e) => setMaxStreams(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") onCancel();
             }}
             disabled={busy}

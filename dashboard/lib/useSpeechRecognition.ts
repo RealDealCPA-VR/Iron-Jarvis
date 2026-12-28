@@ -89,6 +89,7 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
   // ends a turn on its own (some browsers stop after a pause even in
   // continuous mode).
   const wantRef = useRef(false);
+  const listeningRef = useRef(false);
 
   useEffect(() => {
     const Ctor = getCtor();
@@ -105,6 +106,7 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
+      listeningRef.current = true;
       setListening(true);
       setError(null);
     };
@@ -147,6 +149,7 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
             "Chrome/Edge; ask to enable built-in transcription for the app.",
         );
       } else if (ev.error !== "no-speech" && ev.error !== "aborted") {
+        wantRef.current = false;
         setError(ev.message || ev.error || "Speech recognition error.");
       }
     };
@@ -159,15 +162,17 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
           rec.start();
           return;
         } catch {
-          /* already started or cannot restart */
+          wantRef.current = false;
         }
       }
+      listeningRef.current = false;
       setListening(false);
     };
 
     recRef.current = rec;
     return () => {
       wantRef.current = false;
+      listeningRef.current = false;
       try {
         rec.onresult = null;
         rec.onerror = null;
@@ -183,19 +188,20 @@ export function useSpeechRecognition(lang = "en-US"): UseSpeechRecognition {
 
   const start = useCallback(() => {
     const rec = recRef.current;
-    if (!rec) return;
+    if (!rec || wantRef.current || listeningRef.current) return;
     wantRef.current = true;
     setError(null);
     try {
       rec.start();
     } catch {
-      // start() throws if already running — that's fine.
+      wantRef.current = false;
     }
   }, []);
 
   const stop = useCallback(() => {
     const rec = recRef.current;
     wantRef.current = false;
+    listeningRef.current = false;
     setListening(false);
     if (!rec) return;
     try {

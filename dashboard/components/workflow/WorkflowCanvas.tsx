@@ -53,6 +53,7 @@ import {
   Info,
 } from "lucide-react";
 import { get, post, patch, del, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { hasOpenModal } from "@/components/Modal";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
@@ -832,10 +833,14 @@ export function RunProgress({
      later ask step must not inherit the previous conflict/error). */
   const [answerText, setAnswerText] = useState("");
   const [answering, setAnswering] = useState(false);
+  const answeringRef = useRef(false);
+  const answerGenRef = useRef(0);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [conflicted, setConflicted] = useState(false);
   const askKey = waiting ? `${waiting.index}:${waiting.step}:${waiting.question}` : "";
   useEffect(() => {
+    answerGenRef.current += 1;
+    answeringRef.current = false;
     setAnswerText("");
     setAnswering(false);
     setAnswerError(null);
@@ -845,7 +850,9 @@ export function RunProgress({
   const submitAnswer = async (text: string) => {
     const answer = text.trim();
     const id = run.id ? String(run.id) : "";
-    if (!answer || !id || answering) return;
+    if (!answer || !id || answeringRef.current || answering) return;
+    answeringRef.current = true;
+    const mine = answerGenRef.current;
     setAnswering(true);
     setAnswerError(null);
     try {
@@ -853,9 +860,11 @@ export function RunProgress({
         `/workflows/runs/${encodeURIComponent(id)}/answer`,
         { answer },
       );
+      if (answerGenRef.current !== mine) return;
       setAnswerText("");
       onAnswered?.(String(res.status ?? "running"));
     } catch (err) {
+      if (answerGenRef.current !== mine) return;
       if (err instanceof ApiError && err.status === 409) {
         // Answered from another surface (chat card / bell) — the atomic
         // waiting→resuming claim lost. Honest note, no retry; the poll
@@ -866,7 +875,10 @@ export function RunProgress({
         setAnswerError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      setAnswering(false);
+      if (answerGenRef.current === mine) {
+        answeringRef.current = false;
+        setAnswering(false);
+      }
     }
   };
 
@@ -982,7 +994,7 @@ export function RunProgress({
             </button>
           </div>
           {answerError && (
-            <p className="text-[12px] text-tone-danger">{answerError}</p>
+            <p role="alert" className="text-[12px] text-tone-danger">{answerError}</p>
           )}
         </div>
       )}
@@ -1069,6 +1081,12 @@ function Canvas() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const runningRef = useRef(false);
+  const runGenRef = useRef(0);
+  const cancellingRef = useRef(false);
+  const defsSeqRef = useRef(0);
+  const epoch = useDaemonEpoch();
   const [result, setResult] = useState<RunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   // v1.449.0 (Wave D item 42): a save the daemon refused for ONE step — the
@@ -1539,23 +1557,26 @@ function Canvas() {
   /* ---- Load: list saved defs, rebuild a graph from one ------------------- */
 
   const refreshDefs = useCallback(async () => {
+    const seq = ++defsSeqRef.current;
     setDefsLoading(true);
     try {
       const res = await get<{ workflows: WorkflowDef[] }>("/workflows");
+      if (seq !== defsSeqRef.current) return;
       setDefs(Array.isArray(res.workflows) ? res.workflows : []);
     } catch {
+      if (seq !== defsSeqRef.current) return;
       // Offline/error: leave the list empty — the dropdown shows the hint and
       // a Save/Run attempt surfaces the OfflineHint.
       setDefs([]);
     } finally {
-      setDefsLoading(false);
+      if (seq === defsSeqRef.current) setDefsLoading(false);
     }
   }, []);
 
-  // Populate the Load list on mount so agent-authored workflows are there.
+  // Populate the Load list on mount and recover when the daemon comes back online.
   useEffect(() => {
-    refreshDefs();
-  }, [refreshDefs]);
+    void refreshDefs();
+  }, [refreshDefs, epoch]);
   // Next leaps 38-a: a change from Chat beside reads the list again at once.
   useRecordChanged(RECORD_KEY_PREFIXES.workflows, refreshDefs);
 
@@ -1655,6 +1676,9 @@ function Canvas() {
           });
       }
       stopPolling();
+      runGenRef.current += 1;
+      runningRef.current = false;
+      cancellingRef.current = false;
       setBusy(false);
       setCancelling(false);
       setSelectedId(null);
@@ -1683,6 +1707,7 @@ function Canvas() {
 
   const save = useCallback(
     async (opts?: { asNew?: boolean }) => {
+      if (savingRef.current) return;
       setError(null);
       setSuccess(null);
       setResult(null);
@@ -1708,6 +1733,7 @@ function Canvas() {
       // behavior, explicitly.
       const renaming = !opts?.asNew && !!loadedName && wfName !== loadedName;
       let renamed = false;
+      savingRef.current = true;
       setSaving(true);
       try {
         if (renaming && loadedName) {
@@ -1768,6 +1794,7 @@ function Canvas() {
           }
         }
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },
@@ -1775,11 +1802,13 @@ function Canvas() {
   );
 
   const run = useCallback(async () => {
+    if (runningRef.current || busy) return;
     setError(null);
     setResult(null);
     setSuccess(null);
     setActiveRun(null);
     setCancelling(false);
+    cancellingRef.current = false;
     stopPolling();
     const steps = stepsFromGraph(nodes, edges);
     const wfName = name.trim() || UNTITLED_NAME;
@@ -1787,6 +1816,8 @@ function Canvas() {
       setError("Add at least one step before running.");
       return;
     }
+    runningRef.current = true;
+    const mine = ++runGenRef.current;
     setBusy(true);
     try {
       // POST returns the freshly-created record AT ONCE (status "running"); the
@@ -1797,6 +1828,7 @@ function Canvas() {
         "/workflows/run",
         buildRunBody(wfName, steps, loadedPin),
       );
+      if (runGenRef.current !== mine) return;
       setActiveRun(rec);
       const runId = rec.id ? String(rec.id) : "";
       if (!runId || WORKFLOW_RUN_TERMINAL.has(String(rec.status ?? ""))) {
@@ -1808,20 +1840,26 @@ function Canvas() {
       pollRunRef.current = runId;
       setPollRunId(runId);
     } catch (err) {
+      if (runGenRef.current !== mine) return;
       if (err instanceof ApiError && err.status === 0) setResult({ offline: true });
       else setError(err instanceof ApiError ? err.message : String(err));
       setBusy(false);
+    } finally {
+      if (runGenRef.current === mine) runningRef.current = false;
     }
-  }, [nodes, edges, name, loadedPin, stopPolling]);
+  }, [busy, nodes, edges, name, loadedPin, stopPolling]);
 
   const cancelRun = useCallback(async () => {
     const id = activeRun?.id ? String(activeRun.id) : "";
-    if (!id) return;
+    if (!id || cancellingRef.current || cancelling) return;
+    const mine = runGenRef.current;
+    cancellingRef.current = true;
     setCancelling(true);
     try {
       const res = await post<{ id: string; status: string }>(
         `/workflows/runs/${encodeURIComponent(id)}/cancel`,
       );
+      if (runGenRef.current !== mine) return;
       // Reflect the returned status only if this run is still active; if already
       // terminal (e.g. a waiting_until run that cancelled synchronously), settle
       // polling/busy only when no newer run has replaced it.
@@ -1835,13 +1873,16 @@ function Canvas() {
         setCancelling(false);
       }
     } catch (err) {
+      if (runGenRef.current !== mine) return;
       // 409 = the run already finished; surface it and stop the spinner unless a newer run owns polling.
       if (pollRunRef.current === id || pollRunRef.current === null) {
         setCancelling(false);
         setError(err instanceof ApiError ? err.message : String(err));
       }
+    } finally {
+      if (runGenRef.current === mine) cancellingRef.current = false;
     }
-  }, [activeRun, stopPolling]);
+  }, [activeRun, cancelling, stopPolling]);
 
   /* ---- Delete a saved workflow from the Load list ------------------------ */
 

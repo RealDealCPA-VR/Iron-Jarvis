@@ -620,7 +620,7 @@ export function WorkflowRunChip({
       <WaitingBox run={run} />
       <OutcomeBanner status={status} />
       {run.answerError && (
-        <div className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger">
+        <div role="alert" className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger">
           {run.answerError}
         </div>
       )}
@@ -856,7 +856,7 @@ export function WorkflowDraftCard({
       <WaitingBox run={run} />
       <OutcomeBanner status={run.runStatus} />
       {(error || run.answerError) && (
-        <div className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger">
+        <div role="alert" className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger">
           {error || run.answerError}
         </div>
       )}

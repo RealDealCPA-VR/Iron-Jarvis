@@ -295,7 +295,7 @@ export function JarvisRecorder({
             Discard
           </Button>
         </div>
-        {problem ? <p className="text-[12px] text-tone-danger">{problem}</p> : null}
+        {problem ? <p role="alert" className="text-[12px] text-tone-danger">{problem}</p> : null}
       </div>
     );
   }
@@ -310,7 +310,7 @@ export function JarvisRecorder({
         <Button size="sm" data-testid="jarvis-recording-stop" disabled={Boolean(busy)} onClick={() => void stop()}>
           {busy === "stop" ? <Loader2 size={13} className="animate-spin" /> : <Square size={12} />} Stop
         </Button>
-        {problem ? <span className="basis-full text-tone-danger">{problem}</span> : null}
+        {problem ? <span role="alert" className="basis-full text-tone-danger">{problem}</span> : null}
       </div>
     );
   }
@@ -336,7 +336,7 @@ export function JarvisRecorder({
         </Button>
       )}
       {note ? <span data-testid="jarvis-recording-note">{note}</span> : null}
-      {problem ? <span className="basis-full text-tone-danger">{problem}</span> : null}
+      {problem ? <span role="alert" className="basis-full text-tone-danger">{problem}</span> : null}
     </div>
   );
 }

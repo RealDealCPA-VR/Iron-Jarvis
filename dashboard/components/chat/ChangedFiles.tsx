@@ -23,7 +23,7 @@
  * the same handler as the receipt's file chip), never a second undo path.
  */
 
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, Undo2 } from "lucide-react";
 import { post } from "@/lib/api";
 import { Counts, DiffView, parseUnified, statusWord } from "./DiffView";
@@ -325,6 +325,7 @@ export function ChangedFiles({
   const [open, setOpen] = useState(defaultOpen);
   const [viewing, setViewing] = useState<string | null>(null);
   const [undoing, setUndoing] = useState<string | null>(null);
+  const undoingRef = useRef(false);
   const [undoErr, setUndoErr] = useState<string | null>(null);
   const listId = useId();
   const sum = useMemo(() => totals(changes), [changes]);
@@ -338,7 +339,8 @@ export function ChangedFiles({
   const allUndone = changes.every((c) => c.undone && !c.changed_since);
 
   async function runUndo(actionId: string, path: string) {
-    if (!onUndo || undoing) return;
+    if (!onUndo || undoingRef.current || undoing) return;
+    undoingRef.current = true;
     setUndoing(path);
     setUndoErr(null);
     try {
@@ -347,6 +349,7 @@ export function ChangedFiles({
     } catch (e) {
       setUndoErr(e instanceof Error ? e.message : String(e));
     } finally {
+      undoingRef.current = false;
       setUndoing(null);
     }
   }
@@ -387,7 +390,7 @@ export function ChangedFiles({
             <li className="text-zinc-600">Only the first {changes.length} files are listed.</li>
           )}
           {undoErr && (
-            <li data-testid="changed-undo-error" className="text-tone-danger">
+            <li role="alert" data-testid="changed-undo-error" className="text-tone-danger">
               {undoErr}
             </li>
           )}

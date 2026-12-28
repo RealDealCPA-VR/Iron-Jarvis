@@ -303,6 +303,7 @@ type WorkflowBuilder = {
 function useWorkflowBuilder(): WorkflowBuilder {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [busy, setBusy] = useState(false);
+  const builderBusyRef = useRef(false);
   // The workflow currently loaded in the editor (name + steps). Sent back on a
   // follow-up so /workflows/generate REFINES it instead of minting a new one.
   const currentRef = useRef<{ name: string; steps: WfStep[] } | null>(null);
@@ -325,7 +326,8 @@ function useWorkflowBuilder(): WorkflowBuilder {
 
   async function send(text: string) {
     const msg = text.trim();
-    if (!msg || busy) return;
+    if (!msg || builderBusyRef.current || busy) return;
+    builderBusyRef.current = true;
     setMessages((m) => [...m, { role: "user", content: msg }]);
     setBusy(true);
     try {
@@ -360,6 +362,7 @@ function useWorkflowBuilder(): WorkflowBuilder {
       }
       setMessages((m) => [...m, { role: "assistant", content: reply }]);
     } finally {
+      builderBusyRef.current = false;
       setBusy(false);
     }
   }
@@ -680,12 +683,14 @@ function RunHistory() {
   const [answerErr, setAnswerErr] = useState<string | null>(null);
   // Resume-from-interrupted (v1.170.0, contract 4).
   const [resumingRunId, setResumingRunId] = useState<string | null>(null);
+  const resumeRef = useRef(false);
   const [resumeErr, setResumeErr] = useState<{ id: string; message: string } | null>(
     null,
   );
 
   async function resumeRun(runId: string) {
-    if (resumingRunId) return;
+    if (resumeRef.current || resumingRunId) return;
+    resumeRef.current = true;
     setResumingRunId(runId);
     setResumeErr(null);
     try {
@@ -703,6 +708,7 @@ function RunHistory() {
       // error message beside it instead of keeping a clickable Resume button.
       reload();
     } finally {
+      resumeRef.current = false;
       setResumingRunId(null);
     }
   }
@@ -710,10 +716,12 @@ function RunHistory() {
   // v1.449.0 (plan 0h.5 item 12): Stop on every live row — the canvas's own
   // `cancelRun` (POST /workflows/runs/{id}/cancel), the same plain word.
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const stopRef = useRef(false);
   const [stopErr, setStopErr] = useState<{ id: string; message: string } | null>(null);
 
   async function stopRun(runId: string) {
-    if (stoppingRunId) return;
+    if (stopRef.current || stoppingRunId) return;
+    stopRef.current = true;
     setStoppingRunId(runId);
     setStopErr(null);
     try {
@@ -729,6 +737,7 @@ function RunHistory() {
       setStopErr({ id: runId, message: e instanceof ApiError ? e.message : String(e) });
       reload();
     } finally {
+      stopRef.current = false;
       setStoppingRunId(null);
     }
   }
@@ -737,11 +746,13 @@ function RunHistory() {
   // workflow by name (POST /workflows/run, the canvas's own Run), with the
   // inputs this run was started with.
   const [rerunningId, setRerunningId] = useState<string | null>(null);
+  const rerunRef = useRef(false);
   const [rerunNote, setRerunNote] = useState<{ id: string; message: string; ok: boolean } | null>(null);
 
   async function runAgain(r: WorkflowRun) {
     const runId = String(r.id ?? "");
-    if (rerunningId || !r.workflow_name) return;
+    if (rerunRef.current || rerunningId || !r.workflow_name) return;
+    rerunRef.current = true;
     setRerunningId(runId);
     setRerunNote(null);
     try {
@@ -760,6 +771,7 @@ function RunHistory() {
         ok: false,
       });
     } finally {
+      rerunRef.current = false;
       setRerunningId(null);
     }
   }
@@ -1011,12 +1023,12 @@ function RunHistory() {
                           </p>
                         )}
                         {resumeErr && resumeErr.id === String(r.id) && (
-                          <p className="mt-1 text-[12px] text-tone-danger">
+                          <p role="alert" className="mt-1 text-[12px] text-tone-danger">
                             {resumeErr.message}
                           </p>
                         )}
                         {stopErr && stopErr.id === String(r.id) && (
-                          <p data-testid={`run-stop-error-${String(r.id)}`} className="mt-1 text-[12px] text-tone-danger">
+                          <p role="alert" data-testid={`run-stop-error-${String(r.id)}`} className="mt-1 text-[12px] text-tone-danger">
                             {stopErr.message}
                           </p>
                         )}
@@ -1091,7 +1103,7 @@ function RunHistory() {
                                 </button>
                               </div>
                               {answerErr && (
-                                <p className="mt-1 text-[12px] text-tone-danger">
+                                <p role="alert" className="mt-1 text-[12px] text-tone-danger">
                                   {answerErr}
                                 </p>
                               )}

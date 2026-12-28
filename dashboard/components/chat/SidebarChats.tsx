@@ -260,6 +260,7 @@ export default function SidebarChats({ onNavigate }: { onNavigate?: () => void }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             // Escape clears the box first; the drawer around it closes only
             // when there is nothing left to clear.
             if (e.key === "Escape" && query) {

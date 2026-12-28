@@ -102,10 +102,11 @@ function PhoneRow({
   busy: boolean;
   onOff: () => void | Promise<void>;
   onRemove: () => void | Promise<void>;
-  onRename: (name: string) => void | Promise<void>;
+  onRename: (name: string) => boolean | void | Promise<boolean | void>;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(phone.name);
+  const renamingRef = useRef(false);
   const cancelEdit = () => {
     setName(phone.name);
     setEditing(false);
@@ -116,13 +117,19 @@ function PhoneRow({
         {editing ? (
           <form
             className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (!name.trim()) return;
-              setEditing(false);
-              void onRename(name);
+              if (busy || renamingRef.current || !name.trim()) return;
+              renamingRef.current = true;
+              try {
+                const ok = await onRename(name);
+                if (ok !== false) setEditing(false);
+              } finally {
+                renamingRef.current = false;
+              }
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -195,6 +202,7 @@ export function YourPhone() {
   const [failure, setFailure] = useState<ApiError | null>(null);
   const [supported, setSupported] = useState(true);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [note, setNote] = useState("");
   const [qr, setQr] = useState<Record<string, string>>({});
   const epoch = useDaemonEpoch();
@@ -304,16 +312,21 @@ export function YourPhone() {
     };
   }, [shown, addressKey]);
 
-  async function press(fn: () => Promise<unknown>, fallback: string, after?: (raw: unknown) => void) {
+  async function press(fn: () => Promise<unknown>, fallback: string, after?: (raw: unknown) => void): Promise<boolean> {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
     setNote("");
     try {
       const raw = await fn();
       if (after) after(raw);
       else void load();
+      return true;
     } catch (err) {
       setNote(failureWords(err, fallback));
+      return false;
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -354,6 +367,7 @@ export function YourPhone() {
   }, [doorReady, epoch, load]);
 
   async function secureOn() {
+    if (busyRef.current) return;
     // With Tailscale stopped, or without a name or https certificates, the
     // press asks the PC, which answers in words and runs nothing; with them
     // the card shows the ask.
@@ -365,6 +379,7 @@ export function YourPhone() {
   }
 
   async function secureYes() {
+    if (busyRef.current) return;
     setAsking(false);
     await press(
       () => post("/phone/secure", { confirm: true }),
@@ -586,8 +601,12 @@ export function YourPhone() {
                       key={p.id}
                       phone={p}
                       busy={busy}
-                      onOff={() => press(() => post(`/phone/devices/${encodeURIComponent(p.id)}/off`), "Try again.")}
-                      onRemove={() => press(() => del(`/phone/devices/${encodeURIComponent(p.id)}`), "Try again.")}
+                      onOff={async () => {
+                        await press(() => post(`/phone/devices/${encodeURIComponent(p.id)}/off`), "Try again.");
+                      }}
+                      onRemove={async () => {
+                        await press(() => del(`/phone/devices/${encodeURIComponent(p.id)}`), "Try again.");
+                      }}
                       onRename={(name) =>
                         press(() => patch(`/phone/devices/${encodeURIComponent(p.id)}`, { name }), "Try again.")
                       }

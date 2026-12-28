@@ -60,9 +60,18 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
   const [error, setError] = useState<string | null>(null);
   const [passthrough, setPassthrough] = useState<"idle" | "on" | "off" | "err">("idle");
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
   const id = useId();
   const tools: JarvisTools = session.jarvisTools ?? { memory: false, browser: false, handoff: false, delegate: false };
   const keys = jarvisToolKeysFor(session);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setError(null);
+  }, [session.id]);
 
   // Lazy-read extension passthrough status only when the popover opens.
   useEffect(() => {
@@ -101,20 +110,28 @@ export const JarvisToolsChip = memo(function JarvisToolsChip({
 
   const flip = useCallback(
     async (key: keyof JarvisTools) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      const mine = genRef.current;
       setBusy(key);
       setError(null);
       try {
         const raw = await patch<unknown>(`${SESSIONS}/${encodeURIComponent(session.id)}`, {
           capabilities: { [key]: !Boolean(tools[key]) },
         });
+        if (genRef.current !== mine) return;
         const next = decodeCodeSession(raw);
         if (next) onChanged(next);
         const later = appliedNextWords(raw);
         if (later) onInfo(later);
       } catch {
+        if (genRef.current !== mine) return;
         setError("That did not save. The session keeps the tools it had.");
       } finally {
-        setBusy(null);
+        if (genRef.current === mine) {
+          busyRef.current = false;
+          setBusy(null);
+        }
       }
     },
     [session.id, tools, onChanged, onInfo],
@@ -224,19 +241,35 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const prevCliRef = useRef(cli);
 
   useEffect(() => {
-    if (!cli || gone) return;
+    if (prevCliRef.current === cli) return;
+    prevCliRef.current = cli;
+    genRef.current += 1;
+    busyRef.current = false;
+    setRow(null);
+    setGone(!cli || (typeof window !== "undefined" && dismissed(cli)));
+    setBusy(false);
+    setDone(false);
+    setError(null);
+  }, [cli]);
+
+  useEffect(() => {
+    if (!cli || gone || (typeof window !== "undefined" && dismissed(cli))) return;
     let live = true;
+    const mine = genRef.current;
     get<unknown>("/profile/share")
       .then((raw) => {
-        if (!live) return;
+        if (!live || genRef.current !== mine) return;
         const view = decodeShareView(raw);
         setRow(view?.find((c) => c.cli === cli) ?? null);
       })
       .catch(() => {
         // An older Iron Jarvis (404) or none answering: no offer.
-        if (live) setRow(null);
+        if (live && genRef.current === mine) setRow(null);
       });
     return () => {
       live = false;
@@ -244,10 +277,14 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
   }, [cli, gone]);
 
   const share = useCallback(async () => {
+    if (busyRef.current || !cli) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError(null);
     try {
       const raw = await put<unknown>("/profile/share", { cli, on: true });
+      if (genRef.current !== mine) return;
       // v1.414.0 review: the answer is the view AFTER the write. A file that
       // could not be written (OpenCode's AGENTS.md while it reads your Claude
       // Code CLAUDE.md, a linked file, …) is said, never "shared".
@@ -259,13 +296,18 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
       }
       setDone(true);
     } catch {
+      if (genRef.current !== mine) return;
       setError("Sharing did not start. You can turn it on in Settings › Memory & you.");
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }, [cli]);
 
   const noThanks = useCallback(() => {
+    if (busyRef.current) return;
     try {
       window.localStorage.setItem(shareOfferDismissKey(cli), "1");
     } catch {
@@ -274,7 +316,17 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
     setGone(true);
   }, [cli]);
 
-  if (gone || !row || !row.available || (row.on && !done)) return null;
+  if (
+    gone ||
+    !cli ||
+    (typeof window !== "undefined" && dismissed(cli)) ||
+    !row ||
+    row.cli !== cli ||
+    !row.available ||
+    (row.on && !done)
+  ) {
+    return null;
+  }
   if (done) {
     return (
       <p role="status" data-testid="code-share-offer-done" className="mb-3 text-center text-[12px] text-zinc-500">
@@ -300,8 +352,9 @@ export function ProfileShareOffer({ tool, toolName }: { tool: string; toolName: 
         <button
           type="button"
           data-testid="code-share-offer-no"
+          disabled={busy}
           onClick={noThanks}
-          className="rounded-md px-2 py-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200"
+          className="rounded-md px-2 py-1 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
         >
           No thanks
         </button>

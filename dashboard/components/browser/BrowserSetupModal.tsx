@@ -118,6 +118,8 @@ import { Modal } from "@/components/Modal";
 import { ErrorNote, LoaderInline, SectionLabel } from "@/components/ui";
 import { IconButton } from "@/components/IconButton";
 import { post, put, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import type { BrowserStatus } from "@/lib/types";
 import { copyPlain } from "@/components/settings/MaintenanceTools";
 import {
@@ -541,6 +543,10 @@ export function BrowserSetupModal({
   const [copied, setCopied] = useState(false);
   const [armedDir, setArmedDir] = useState("");
   const [busy, setBusy] = useState<"pair" | "grant" | "access" | null>(null);
+  const busyRef = useRef(false);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
+  const visible = useDocumentVisible();
   const [nudged, setNudged] = useState(false);
   // Step 5's only signal. Nothing on this machine can observe a user clicking a
   // toolbar icon in Chrome, so the last step is acknowledged rather than
@@ -620,11 +626,20 @@ export function BrowserSetupModal({
     };
   }, [arm, disarmOnce]);
 
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (armError && !arming) {
+      void arm();
+    }
+  }, [epoch, armError, arming, arm]);
+
   // Wall-clock deadline so sleep or hidden-tab throttling never freezes the
   // countdown past when the daemon actually closed the pairing window.
+  // Pauses while hidden (cost scales with attention) and catches up on return.
   const running = left > 0;
   useEffect(() => {
-    if (!running) return;
+    if (!running || !visible) return;
     const sync = () => {
       const deadline = deadlineRef.current;
       if (deadline === null) {
@@ -635,18 +650,14 @@ export function BrowserSetupModal({
       if (next <= 0) deadlineRef.current = null;
       setLeft(next);
     };
+    sync();
     const id = window.setInterval(sync, 1000);
-    const onWake = () => {
-      if (document.visibilityState === "visible") sync();
-    };
-    document.addEventListener("visibilitychange", onWake);
     window.addEventListener("focus", sync);
     return () => {
       window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", sync);
     };
-  }, [running]);
+  }, [running, visible]);
 
   /** Closing gives the window back. A window left armed after the user walked
    *  away keeps the daemon's automatic site-access directive alive with nobody
@@ -692,7 +703,8 @@ export function BrowserSetupModal({
    *  at — same route, same body, same one-in-flight guard. */
   async function pair() {
     const requestId = pending?.request_id ?? "";
-    if (!requestId || busy) return;
+    if (!requestId || busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy("pair");
     setFailure(null);
     try {
@@ -701,12 +713,14 @@ export function BrowserSetupModal({
     } catch (e) {
       setFailure(humanFailure("pair", e));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function nudgeGrant() {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy("grant");
     setFailure(null);
     try {
@@ -717,6 +731,7 @@ export function BrowserSetupModal({
     } catch (e) {
       setFailure(humanFailure("grant", e));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -724,7 +739,8 @@ export function BrowserSetupModal({
   /** The ONE writer for `browser_access`, the same one the card uses. Only a
    *  click reaches it. */
   async function pickAccess(value: string) {
-    if (busy || value === access) return;
+    if (busyRef.current || busy || value === access) return;
+    busyRef.current = true;
     setBusy("access");
     setFailure(null);
     try {
@@ -733,6 +749,7 @@ export function BrowserSetupModal({
     } catch (e) {
       setFailure(humanFailure("access", e));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }

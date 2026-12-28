@@ -23,7 +23,7 @@
 // finished teammate says how long it took, in the chat receipt's clock words.
 
 import Link from "next/link";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, Square } from "lucide-react";
 import { post } from "@/lib/api";
 // v1.350.0 re-review: the plan approval's name (dependency-free).
@@ -131,20 +131,41 @@ const STOPPABLE: ReadonlySet<MemberStatus> = new Set(["queued", "working", "wait
 
 function StopTeammate({ m, onChanged }: { m: MissionMember; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; isError: boolean } | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setNote(null);
+  }, [m.session_id]);
+
   if (!m.session_id || !STOPPABLE.has(m.status)) return null;
   const sid = m.session_id;
   const stop = async () => {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setNote(null);
     try {
       await post(`/sessions/${encodeURIComponent(sid)}/cancel`, {});
-      setNote("Stopping. Jarvis carries on with the rest of the team.");
+      if (genRef.current !== mine) return;
+      setNote({ text: "Stopping. Jarvis carries on with the rest of the team.", isError: false });
       onChanged();
     } catch (e) {
-      setNote(e instanceof Error && e.message ? e.message : "Could not stop it.");
+      if (genRef.current !== mine) return;
+      setNote({
+        text: e instanceof Error && e.message ? e.message : "Could not stop it.",
+        isError: true,
+      });
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
   return (
@@ -158,7 +179,11 @@ function StopTeammate({ m, onChanged }: { m: MissionMember; onChanged: () => voi
       >
         <Square size={11} /> Stop {m.name}
       </button>
-      {note && <div className="mt-1 text-[12px] text-zinc-400">{note}</div>}
+      {note && (
+        <div role={note.isError ? "alert" : "status"} className="mt-1 text-[12px] text-zinc-400">
+          {note.text}
+        </div>
+      )}
     </div>
   );
 }

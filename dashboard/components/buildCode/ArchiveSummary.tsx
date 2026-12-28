@@ -7,9 +7,10 @@
  * summary stays, folded under one press.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, ChevronDown, ChevronRight } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Markdown } from "@/components/Markdown";
 import { copyPlain } from "@/components/settings/MaintenanceTools";
 import {
@@ -47,13 +48,27 @@ export function ArchiveSummaryCard({
   onBringBack?: () => void;
 }) {
   const [open, setOpen] = useState(archived);
-  const [summary, setSummary] = useState<ArchiveSummary | null>(null);
+  const [summaryState, setSummaryState] = useState<{ sessionId: string; summary: ArchiveSummary } | null>(null);
   const [state, setState] = useState<"idle" | "reading" | "error">("idle");
-  const [note, setNote] = useState<string | null>(null);
+  const [noteState, setNoteState] = useState<{ sessionId: string; text: string } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const openRef = useRef(false);
+  const openGenRef = useRef(0);
+  const epoch = useDaemonEpoch();
+
+  const summary = summaryState && summaryState.sessionId === sessionId ? summaryState.summary : null;
+  const note = noteState && noteState.sessionId === sessionId ? noteState.text : null;
 
   useEffect(() => setOpen(archived), [archived, sessionId]);
+  useEffect(() => {
+    openGenRef.current += 1;
+    openRef.current = false;
+    setSummaryState(null);
+    setState("idle");
+    setNoteState(null);
+  }, [sessionId]);
 
-  // Read once it is shown (and again when a newer archive wrote it).
+  // Read once it is shown (and again when a newer archive wrote it, or on Retry / daemon reconnect).
   const at = facts?.at ?? "";
   const has = !!facts;
   useEffect(() => {
@@ -64,16 +79,18 @@ export function ArchiveSummaryCard({
       .then((raw) => {
         if (!alive) return;
         const got = decodeArchiveSummary(raw);
-        setSummary(got);
+        setSummaryState(got ? { sessionId, summary: got } : null);
         setState(got ? "idle" : "error");
       })
       .catch(() => {
-        if (alive) setState("error");
+        if (!alive) return;
+        setSummaryState(null);
+        setState("error");
       });
     return () => {
       alive = false;
     };
-  }, [has, open, sessionId, at]);
+  }, [has, open, sessionId, at, retryNonce, epoch]);
 
   if (!facts && !archived) return null;
 
@@ -101,14 +118,26 @@ export function ArchiveSummaryCard({
   const copy = async () => {
     if (!summary) return;
     const r = await copyPlain(summary.text);
-    setNote(r === "copied" ? SUMMARY_COPIED : "Copying is not available here.");
+    setNoteState({
+      sessionId,
+      text: r === "copied" ? SUMMARY_COPIED : "Copying is not available here.",
+    });
   };
   const openFile = async () => {
-    setNote(null);
+    if (openRef.current) return;
+    openRef.current = true;
+    const mine = openGenRef.current;
+    setNoteState(null);
     try {
       await post(`${SESSIONS}/${encodeURIComponent(sessionId)}/summary/open`);
     } catch (e) {
-      setNote(words(e, "The summary file could not be opened."));
+      if (openGenRef.current !== mine) return;
+      setNoteState({
+        sessionId,
+        text: words(e, "The summary file could not be opened."),
+      });
+    } finally {
+      if (openGenRef.current === mine) openRef.current = false;
     }
   };
 
@@ -160,7 +189,15 @@ export function ArchiveSummaryCard({
           <p className="mt-2 text-[12px] text-zinc-500">{SUMMARY_READING}</p>
         ) : state === "error" ? (
           <p data-testid="code-archive-summary-error" role="alert" className="mt-2 text-[12px] text-tone-danger">
-            {SUMMARY_UNREADABLE}
+            {SUMMARY_UNREADABLE}{" "}
+            <button
+              type="button"
+              data-testid="code-archive-summary-retry"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="underline underline-offset-2"
+            >
+              Retry
+            </button>
           </p>
         ) : summary ? (
           <div data-testid="code-archive-summary-text" className="mt-2 text-[13px] leading-relaxed text-zinc-300">

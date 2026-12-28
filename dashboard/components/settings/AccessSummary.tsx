@@ -41,7 +41,7 @@
  * A fact that cannot be read says so; it never reads as "nothing".
  */
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -281,6 +281,7 @@ export function AccessSummary({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sandboxOpen, setSandboxOpen] = useState(false);
   const [sandboxBusy, setSandboxBusy] = useState("");
+  const sandboxBusyRef = useRef(false);
   const [sandboxError, setSandboxError] = useState("");
   const [sandboxLocal, setSandboxLocal] = useState<Record<string, unknown>>({});
   const [accessTick, setAccessTick] = useState(0);
@@ -306,6 +307,8 @@ export function AccessSummary({
   const sandboxDefs = defs.filter((d) => d.key.startsWith("sandbox."));
 
   async function saveSandbox(key: string, nextVal: unknown) {
+    if (sandboxBusyRef.current || sandboxBusy) return;
+    sandboxBusyRef.current = true;
     setSandboxBusy(key);
     setSandboxError("");
     try {
@@ -322,6 +325,7 @@ export function AccessSummary({
     } catch (e) {
       setSandboxError((e as { message?: string })?.message || "Couldn't update that limit.");
     } finally {
+      sandboxBusyRef.current = false;
       setSandboxBusy("");
     }
   }

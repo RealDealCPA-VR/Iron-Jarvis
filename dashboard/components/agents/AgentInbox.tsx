@@ -218,6 +218,7 @@ export function AssignmentRow({
 }) {
   const [busy, setBusy] = useState<"cancel" | "unblock" | "retry" | "anyway" | "wait" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const outcome = rowOutcome(a);
   const short = a.status === "done" && fellShort(outcome);
   const actions = rowActions(a.status, outcome);
@@ -235,7 +236,8 @@ export function AssignmentRow({
   const presses = forecastPresses(a);
 
   async function answer(choice: "anyway" | "wait") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(choice);
     setError(null);
     try {
@@ -244,12 +246,14 @@ export function AssignmentRow({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function act(kind: "cancel" | "unblock" | "retry") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
@@ -258,6 +262,7 @@ export function AssignmentRow({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -426,7 +431,7 @@ export function AssignmentRow({
           {a.last_error}
         </p>
       )}
-      {error && <p className="mt-0.5 text-[12px] text-tone-danger">{error}</p>}
+      {error && <p role="alert" className="mt-0.5 text-[12px] text-tone-danger">{error}</p>}
     </li>
   );
 }
@@ -477,8 +482,19 @@ function AssignComposer({
   const [projectId, setProjectId] = useState(defaultProjectId);
   const [where, setWhere] = useState(WHERE_HERE);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setProjectId(defaultProjectId);
+    setBusy(false);
+    setNote(null);
+    setError(null);
+  }, [name, defaultProjectId]);
 
   // The same live project list the job card offers (non-archived, by name).
   const { data: projData } = useApi<{ projects: Project[] }>("/projects");
@@ -504,7 +520,9 @@ function AssignComposer({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const t = task.trim();
-    if (!t || busy) return;
+    if (!t || busyRef.current || busy) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError(null);
     setNote(null);
@@ -518,14 +536,19 @@ function AssignComposer({
       if (reason.trim()) body.reason = reason.trim();
       if (where !== WHERE_HERE) body.where = where;
       await post<{ assignment: Assignment; created: boolean }>("/assignments", body);
+      if (genRef.current !== mine) return;
       setTask("");
       setReason("");
       setNote(queuedSentence(name));
       onQueued();
     } catch (err) {
+      if (genRef.current !== mine) return;
       setError(errText(err));
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

@@ -565,6 +565,7 @@ export function YourBrowserCard() {
   const [busy, setBusy] = useState<
     "pair" | "grant" | "test" | "disconnect" | "forget" | "access" | null
   >(null);
+  const busyRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [test, setTest] = useState<BrowserTestResult | null>(null);
@@ -592,7 +593,8 @@ export function YourBrowserCard() {
     which: "pair" | "grant" | "test" | "disconnect" | "forget",
     fn: () => Promise<void>,
   ) {
-    if (busy) return; // one in flight at a time: Pair must post exactly once
+    if (busyRef.current || busy) return; // one in flight at a time: Pair must post exactly once
+    busyRef.current = true;
     setBusy(which);
     setActionError(null);
     setNote(null);
@@ -601,6 +603,7 @@ export function YourBrowserCard() {
     } catch (e) {
       setActionError(errText(e));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -658,7 +661,8 @@ export function YourBrowserCard() {
   }
 
   async function setAccess(value: string) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy("access");
     setActionError(null);
     setNote(null);
@@ -669,6 +673,7 @@ export function YourBrowserCard() {
     } catch (e) {
       setActionError(errText(e));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }

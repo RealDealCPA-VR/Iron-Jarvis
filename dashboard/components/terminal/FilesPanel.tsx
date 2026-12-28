@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, ApiError, get, ijToken } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { etagOf, isNotModified } from "@/lib/etag";
 import { FILES_LIMIT, projectFilesPath } from "@/lib/atMenuFiles";
 import { CodeBlock } from "@/components/chat/CodeBlock";
@@ -188,6 +189,15 @@ function FilePreview({
   const [textLoading, setTextLoading] = useState(false);
   const [textErr, setTextErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [readNonce, setReadNonce] = useState(0);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const epoch = useDaemonEpoch();
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   // Esc closes — through <Modal> since v1.315.0, which also moves focus into
   // the preview, keeps Tab inside it and gives focus back to the file row.
@@ -212,13 +222,17 @@ function FilePreview({
     return () => {
       cancelled = true;
     };
-  }, [file.path, kind]);
+  }, [file.path, kind, readNonce, epoch]);
 
   function copyPath() {
     try {
       void navigator.clipboard?.writeText(file.path);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+      if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1400);
     } catch {
       /* clipboard blocked — no-op */
     }
@@ -309,7 +323,17 @@ function FilePreview({
               </div>
             ) : textErr ? (
               <div className="p-5">
-                <ErrorNote>Couldn&apos;t read this file: {textErr}</ErrorNote>
+                <ErrorNote>
+                  Couldn&apos;t read this file: {textErr}{" "}
+                  <button
+                    type="button"
+                    data-testid="file-preview-retry"
+                    onClick={() => setReadNonce((n) => n + 1)}
+                    className="underline underline-offset-2"
+                  >
+                    Retry
+                  </button>
+                </ErrorNote>
               </div>
             ) : text && text.length > 0 ? (
               <div data-testid="file-preview-code" className="max-h-[70vh] overflow-auto px-4 py-2">
@@ -369,6 +393,7 @@ function FolderTreeView({
   const [busyDirs, setBusyDirs] = useState<Record<string, boolean>>({});
   const [dirErrors, setDirErrors] = useState<Record<string, string>>({});
   const genRef = useRef(0);
+  const epoch = useDaemonEpoch();
   const query = filter.trim().toLowerCase();
 
   const loadDir = useCallback(async (dirPath: string, gen: number) => {
@@ -402,7 +427,7 @@ function FolderTreeView({
     setBusyDirs({});
     setDirErrors({});
     void loadDir(root, gen);
-  }, [root, refreshSeq, loadDir]);
+  }, [root, refreshSeq, epoch, loadDir]);
 
   const toggleDir = (dirPath: string) => {
     const next = !expanded[dirPath];
@@ -581,7 +606,8 @@ export function FilesPanel({
    *  to the composer. */
   onMention?: (file: MentionFileTarget) => void;
 }) {
-  const [root, setRoot] = useState<string | null>(null);
+  const [rootState, setRootState] = useState<{ forFolder: string; root: string } | null>(null);
+  const root = rootState && folder && rootState.forFolder === folder ? rootState.root : null;
   const [files, setFiles] = useState<FileRow[]>([]);
   const [count, setCount] = useState(0);
   const [truncated, setTruncated] = useState(false);
@@ -594,6 +620,8 @@ export function FilesPanel({
   const [filter, setFilter] = useState("");
   const [treeRefreshSeq, setTreeRefreshSeq] = useState(0);
   const tickRef = useRef<() => void>(() => {});
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   // The last answer this panel SHOWS — its ETag is what the next poll sends.
   const lastRef = useRef<FilesResponse | null>(null);
 
@@ -608,11 +636,12 @@ export function FilesPanel({
   useEffect(() => {
     setError(null);
     setOffline(false);
+    setRootState(null);
+    setSelected(null);
     lastRef.current = null;
     if (!folder) {
       setLoading(false);
       setFiles([]);
-      setRoot(null);
       setCount(0);
       setTruncated(false);
       setScanCut(null);
@@ -641,7 +670,7 @@ export function FilesPanel({
           return;
         }
         lastRef.current = data;
-        setRoot(data.root);
+        setRootState({ forFolder: folder, root: data.root });
         setFiles(data.files);
         setCount(data.count);
         setTruncated(data.truncated);
@@ -668,6 +697,11 @@ export function FilesPanel({
       tickRef.current = () => {};
     };
   }, [folder]);
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (folder) tickRef.current();
+  }, [epoch, folder]);
   useVisibleInterval(() => tickRef.current(), 4000, Boolean(folder) && viewMode === "recent");
 
   const filterLower = filter.trim().toLowerCase();

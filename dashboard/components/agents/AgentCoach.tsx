@@ -97,10 +97,12 @@ function ProposalCard({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   async function decide(kind: "accept" | "decline") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
@@ -114,6 +116,7 @@ function ProposalCard({
       setError(errText(err));
       if (err instanceof ApiError && err.status === 409) onChanged();
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -158,7 +161,7 @@ function ProposalCard({
           {busy === "accept" ? "Accepting…" : "Accept"}
         </button>
       </div>
-      {error && <p className="text-[12px] text-tone-danger">{error}</p>}
+      {error && <p role="alert" className="text-[12px] text-tone-danger">{error}</p>}
     </li>
   );
 }
@@ -192,11 +195,13 @@ function TeamNoteCard({
   onNote: (text: string | null) => void;
 }) {
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const findings = citedFindings(p.evidence);
 
   async function decide(kind: "accept" | "decline") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
@@ -209,6 +214,7 @@ function TeamNoteCard({
       setError(errText(err));
       if (err instanceof ApiError && err.status === 409) onChanged();
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -252,7 +258,7 @@ function TeamNoteCard({
           {busy === "accept" ? "Accepting…" : "Accept"}
         </button>
       </div>
-      {error && <p className="text-[12px] text-tone-danger">{error}</p>}
+      {error && <p role="alert" className="text-[12px] text-tone-danger">{error}</p>}
     </li>
   );
 }
@@ -266,10 +272,21 @@ export function AgentCoach({ name }: { name: string }) {
   const path = `/agents/${encodeURIComponent(name)}/coach`;
   const { data, error, reload } = useApi<AgentCoachView>(path);
   const [askBusy, setAskBusy] = useState(false);
+  const askBusyRef = useRef(false);
+  const genRef = useRef(0);
   const [askReason, setAskReason] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   // v1.423.0: what the daemon said about an accepted working habit.
   const [habitNote, setHabitNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    genRef.current += 1;
+    askBusyRef.current = false;
+    setAskBusy(false);
+    setAskReason(null);
+    setAskError(null);
+    setHabitNote(null);
+  }, [name]);
 
   // Refetch on the first unseen coach.proposal event for this agent (the
   // payload names the bare slug; a roster-shaped "custom:<slug>" counts too).
@@ -306,18 +323,25 @@ export function AgentCoach({ name }: { name: string }) {
   const pending = (data.proposals ?? []).filter((p) => p.status === "pending");
 
   async function ask() {
-    if (askBusy) return;
+    if (askBusyRef.current || askBusy) return;
+    askBusyRef.current = true;
+    const mine = genRef.current;
     setAskBusy(true);
     setAskReason(null);
     setAskError(null);
     try {
       const res = await post<CoachAskResult>(path);
+      if (genRef.current !== mine) return;
       if (res.proposal) reload();
       else setAskReason(res.reason || "The coach has nothing to suggest right now.");
     } catch (err) {
+      if (genRef.current !== mine) return;
       setAskError(errText(err));
     } finally {
-      setAskBusy(false);
+      if (genRef.current === mine) {
+        askBusyRef.current = false;
+        setAskBusy(false);
+      }
     }
   }
 

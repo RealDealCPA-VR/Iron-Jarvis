@@ -17,7 +17,7 @@
  *    (`POST /terminals/launch`) — a running CLI cannot change accounts.
  */
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Laptop, Loader2, UserRound } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
 import type { IronProxyAccount } from "@/lib/ironProxy";
@@ -91,14 +91,17 @@ export function LaunchAccountRows({
   onOpened: (pane: OpenedPane) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   async function choose(choiceId: string | null) {
+    if (busyRef.current || busy !== null) return;
     if (isPaneOwnAccount(paneAccount, choiceId)) {
       onTypeHere();
       return;
     }
     const key = choiceId ?? "default";
+    busyRef.current = true;
     setBusy(key);
     setError(null);
     try {
@@ -110,6 +113,7 @@ export function LaunchAccountRows({
       // The daemon's one plain sentence (409: parked / needs sign-in / missing).
       setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }

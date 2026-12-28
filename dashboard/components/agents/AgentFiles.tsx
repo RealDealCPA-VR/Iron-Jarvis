@@ -207,7 +207,7 @@ function RevisionRow({
           <DiffBlock lines={diffTexts(shown.text, current)} testId={`files-revision-diff-${id}`} />
         </div>
       )}
-      {error && <p className="mt-0.5 text-[12px] text-tone-danger">{error}</p>}
+      {error && <p role="alert" className="mt-0.5 text-[12px] text-tone-danger">{error}</p>}
     </li>
   );
 }

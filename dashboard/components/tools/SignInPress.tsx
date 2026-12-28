@@ -79,40 +79,88 @@ export function SignInPress({
   /** 45-c: ask where the sign-in stands once before offering the press. */
   checkFirst?: boolean;
 }) {
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [words, setWords] = useState("");
-  const [address, setAddress] = useState("");
-  const [who, setWho] = useState(company);
-  const [tools, setTools] = useState<number | undefined>(undefined);
-  const [names, setNames] = useState<string[]>([]);
+  const [state, setState] = useState<{
+    forName: string;
+    phase: Phase;
+    words: string;
+    address: string;
+    who: string;
+    tools: number | undefined;
+    names: string[];
+  }>(() => ({
+    forName: name,
+    phase: "idle",
+    words: "",
+    address: "",
+    who: company,
+    tools: undefined,
+    names: [],
+  }));
+  const sameServer = state.forName === name;
+  const phase: Phase = sameServer ? state.phase : "idle";
+  const words = sameServer ? state.words : "";
+  const address = sameServer ? state.address : "";
+  const who = sameServer ? state.who : company;
+  const tools = sameServer ? state.tools : undefined;
+  const names = sameServer ? state.names : [];
   const signedIn = useRef(onSignedIn);
   signedIn.current = onSignedIn;
   const opened = useRef(onOpened);
   opened.current = onOpened;
   const openedOnce = useRef(false);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const prevNameRef = useRef(name);
   const path = `/mcp/servers/${encodeURIComponent(name)}/sign-in`;
 
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
+    busyRef.current = false;
+    openedOnce.current = false;
+    setState({
+      forName: name,
+      phase: "idle",
+      words: "",
+      address: "",
+      who: company,
+      tools: undefined,
+      names: [],
+    });
+  }, [name, company]);
+
   function takeDone(st: SignInWhere) {
-    setTools(
-      typeof st.tools_ready === "number"
-        ? st.tools_ready
-        : typeof st.tools_loaded === "number"
-          ? st.tools_loaded
-          : undefined,
-    );
-    setNames(Array.isArray(st.tool_names) ? st.tool_names.filter((n) => typeof n === "string").slice(0, 8) : []);
-    setPhase("done");
+    setState((cur) => ({
+      ...(cur.forName === name
+        ? cur
+        : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+      tools:
+        typeof st.tools_ready === "number"
+          ? st.tools_ready
+          : typeof st.tools_loaded === "number"
+            ? st.tools_loaded
+            : undefined,
+      names: Array.isArray(st.tool_names) ? st.tool_names.filter((n) => typeof n === "string").slice(0, 8) : [],
+      phase: "done",
+    }));
   }
 
   // 45-c: the chat's card. A page the tool already started is opened once,
   // by itself; a card read again first asks where the sign-in stands.
   useEffect(() => {
     let live = true;
+    const mine = genRef.current;
     if (autoOpen && startAddress && !openedOnce.current) {
       openedOnce.current = true;
-      setAddress(startAddress);
+      setState((cur) => ({
+        ...(cur.forName === name
+          ? cur
+          : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+        address: startAddress,
+        phase: "waiting",
+      }));
       window.open(startAddress, "_blank", "noopener,noreferrer");
-      setPhase("waiting");
       opened.current?.();
       return () => {
         live = false;
@@ -122,7 +170,7 @@ export function SignInPress({
       void (async () => {
         try {
           const st = await get<SignInWhere>(path);
-          if (live && st.state === "signed_in") takeDone(st);
+          if (live && genRef.current === mine && st.state === "signed_in") takeDone(st);
         } catch {
           // Not known: the press stays offered.
         }
@@ -136,18 +184,41 @@ export function SignInPress({
   }, [path, startAddress]);
 
   async function press() {
-    if (phase === "starting") return;
-    setPhase("starting");
-    setWords("");
+    if (busyRef.current || phase === "starting") return;
+    busyRef.current = true;
+    const mine = genRef.current;
+    setState((cur) => ({
+      ...(cur.forName === name
+        ? cur
+        : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+      phase: "starting",
+      words: "",
+    }));
     try {
       const res = await post<SignInStart>(path);
-      setAddress(res.address);
-      if (res.company) setWho(res.company);
+      if (genRef.current !== mine) return;
+      setState((cur) => ({
+        ...(cur.forName === name
+          ? cur
+          : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+        address: res.address,
+        who: res.company || (cur.forName === name ? cur.who : company),
+        phase: "waiting",
+      }));
       window.open(res.address, "_blank", "noopener,noreferrer");
-      setPhase("waiting");
     } catch (err) {
-      setWords(errorText(err));
-      setPhase("failed");
+      if (genRef.current !== mine) return;
+      setState((cur) => ({
+        ...(cur.forName === name
+          ? cur
+          : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+        words: errorText(err),
+        phase: "failed",
+      }));
+    } finally {
+      if (genRef.current === mine) {
+        busyRef.current = false;
+      }
     }
   }
 
@@ -156,25 +227,36 @@ export function SignInPress({
     if (phase !== "waiting") return;
     let live = true;
     let asking = false;
+    const mine = genRef.current;
     const started = Date.now();
     async function check() {
-      if (!live || asking) return;
+      if (!live || asking || genRef.current !== mine) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (Date.now() - started > SIGN_IN_WAIT_LIMIT_MS) {
-        setWords(notFinishedWords(who));
-        setPhase("failed");
+        setState((cur) => ({
+          ...(cur.forName === name
+            ? cur
+            : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+          words: notFinishedWords(who),
+          phase: "failed",
+        }));
         return;
       }
       asking = true;
       try {
         const st = await get<SignInWhere>(path);
-        if (!live) return;
+        if (!live || genRef.current !== mine) return;
         if (st.state === "signed_in") {
           takeDone(st);
           signedIn.current?.();
         } else if (st.state !== "waiting") {
-          setWords(st.words || notFinishedWords(who));
-          setPhase("failed");
+          setState((cur) => ({
+            ...(cur.forName === name
+              ? cur
+              : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+            words: st.words || notFinishedWords(who),
+            phase: "failed",
+          }));
         }
       } catch {
         // A missed read is asked again on the next tick.
@@ -190,7 +272,7 @@ export function SignInPress({
       checkRef.current = async () => {};
       window.removeEventListener("focus", onFocus);
     };
-  }, [phase, path, who]);
+  }, [phase, path, who, name, company]);
   useVisibleInterval(() => void checkRef.current(), SIGN_IN_POLL_MS, phase === "waiting");
 
   if (phase === "done") {
@@ -245,7 +327,14 @@ export function SignInPress({
           <button
             type="button"
             data-testid={`sign-in-stop-${name}`}
-            onClick={() => setPhase("idle")}
+            onClick={() =>
+              setState((cur) => ({
+                ...(cur.forName === name
+                  ? cur
+                  : { forName: name, phase: "idle", words: "", address: "", who: company, tools: undefined, names: [] }),
+                phase: "idle",
+              }))
+            }
             className="text-[12px] font-medium text-zinc-400 hover:text-zinc-200"
           >
             {STOP_WAITING}

@@ -10,7 +10,9 @@ import { LoadFailedLine } from "./LoadFailedLine";
 import { clockTime } from "@/lib/format";
 
 export function TracesPanel({ sessionId }: { sessionId: string }) {
-  const { data, error, loading, reload } = useApi<{ traces: Trace[] }>(`/sessions/${sessionId}/traces`);
+  const { data, error, loading, reload } = useApi<{ traces: Trace[] }>(
+    `/sessions/${encodeURIComponent(sessionId)}/traces`,
+  );
   const [open, setOpen] = useState<number | null>(null);
   const traces = data?.traces ?? [];
 

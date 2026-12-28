@@ -430,7 +430,7 @@ export function PaneRail({
       // capability the user had granted and the daemon had stored. One key is
       // the only body that can say what the click meant.
       const body = await patch<{ capabilities?: RailPaneCapabilities | null }>(
-        `/terminals/${p.id}`,
+        `/terminals/${encodeURIComponent(p.id)}`,
         { capabilities: { [key]: nextVal } },
       );
       if (!mountedRef.current || capsOpenRef.current !== p.id) return;

@@ -911,8 +911,14 @@ export default function TerminalsPage() {
     );
   }, [activeId, terminals, paneActivity, paneOverrides]);
   useEffect(() => setOfferNote(null), [activeId]);
+  const openingCodeRef = useRef(false);
+  const addingRef = useRef(false);
+  const notReopenedBusyRef = useRef<Set<string>>(new Set());
+  const launchToolsBusyRef = useRef(false);
   const openInCodeView = useCallback(
     async (paneId: string) => {
+      if (openingCodeRef.current) return;
+      openingCodeRef.current = true;
       setOfferNote(null);
       try {
         const raw = await post<unknown>(`/build/app/from-terminal/${encodeURIComponent(paneId)}`);
@@ -926,6 +932,8 @@ export default function TerminalsPage() {
         chooseView("code");
       } catch (e) {
         setOfferNote(e instanceof Error && e.message ? e.message : "The conversation could not be opened in Build's Code view.");
+      } finally {
+        openingCodeRef.current = false;
       }
     },
     [chooseView],
@@ -934,6 +942,8 @@ export default function TerminalsPage() {
   /** v1.798.0: one-click adopt of a running coding CLI terminal into Build › Code. */
   const adoptTerminalToCode = useCallback(
     async (paneId: string): Promise<string | null> => {
+      if (openingCodeRef.current) return null;
+      openingCodeRef.current = true;
       try {
         const raw = await post<{ session?: unknown; handed_off?: unknown }>(
           `/build/app/terminals/${encodeURIComponent(paneId)}/adopt`,
@@ -949,6 +959,8 @@ export default function TerminalsPage() {
         return e instanceof Error && e.message
           ? e.message
           : "The conversation could not be opened in Build's Code view.";
+      } finally {
+        openingCodeRef.current = false;
       }
     },
     [chooseView],
@@ -966,7 +978,7 @@ export default function TerminalsPage() {
   const renamePane = useCallback(
     (id: string, name: string) => {
       notePaneOverride(id, { name: name || undefined });
-      patch(`/terminals/${id}`, { name }).catch(() => {
+      patch(`/terminals/${encodeURIComponent(id)}`, { name }).catch(() => {
         /* offline / pane gone — the activity poll restores the truth */
       });
     },
@@ -1259,6 +1271,8 @@ export default function TerminalsPage() {
       recipe?: string | null,
       throwOnError = false,
     ): Promise<TerminalInfo | null> => {
+      if (addingRef.current) return null;
+      addingRef.current = true;
       setBusy(true);
       setError(null);
       try {
@@ -1302,6 +1316,7 @@ export default function TerminalsPage() {
         if (throwOnError) throw new Error(msg);
         return null;
       } finally {
+        addingRef.current = false;
         setBusy(false);
       }
     },
@@ -1339,6 +1354,8 @@ export default function TerminalsPage() {
    *  shell, answered and refused exactly as "Try again" is. */
   const retryNotReopened = useCallback(
     async (id: string, shell?: "default"): Promise<string | null> => {
+      if (notReopenedBusyRef.current.has(id)) return null;
+      notReopenedBusyRef.current.add(id);
       try {
         const path = `/terminals/not-reopened/${encodeURIComponent(id)}/retry`;
         const row = await (shell ? post<TerminalInfo>(path, { shell }) : post<TerminalInfo>(path));
@@ -1354,6 +1371,8 @@ export default function TerminalsPage() {
         }
         const f = failureOf(e);
         return serverSentence(f) ? f.message ?? "" : couldnt("reopen this terminal", f);
+      } finally {
+        notReopenedBusyRef.current.delete(id);
       }
     },
     [adoptPane, dropNotReopened],
@@ -1364,6 +1383,8 @@ export default function TerminalsPage() {
    *  (`DELETE /terminals/not-reopened/{id}`). */
   const forgetNotReopened = useCallback(
     async (id: string): Promise<string | null> => {
+      if (notReopenedBusyRef.current.has(id)) return null;
+      notReopenedBusyRef.current.add(id);
       try {
         await del(`/terminals/not-reopened/${encodeURIComponent(id)}`);
         setOffline(false);
@@ -1377,6 +1398,8 @@ export default function TerminalsPage() {
         }
         const f = failureOf(e);
         return serverSentence(f) ? f.message ?? "" : couldnt("close this terminal", f);
+      } finally {
+        notReopenedBusyRef.current.delete(id);
       }
     },
     [dropNotReopened],
@@ -1399,6 +1422,8 @@ export default function TerminalsPage() {
    *  new row, so the line under the new terminal shows it. */
   const launchWithTools = useCallback(
     async (near: TerminalInfo, cli: string, tools: LaunchTools, account?: string): Promise<string | null> => {
+      if (launchToolsBusyRef.current) return null;
+      launchToolsBusyRef.current = true;
       try {
         const size = estimateStageTerminalSize(stageRef.current);
         const res = await post<{ pane?: TerminalInfo; tools?: unknown }>("/terminals/launch-with-tools", {
@@ -1417,6 +1442,8 @@ export default function TerminalsPage() {
         if (e instanceof ApiError && e.status === 0) setOffline(true);
         const f = failureOf(e);
         return serverSentence(f) ? f.message ?? "" : couldnt("open a terminal", f);
+      } finally {
+        launchToolsBusyRef.current = false;
       }
     },
     [adoptPane],
@@ -1433,7 +1460,7 @@ export default function TerminalsPage() {
     disposePaneHost(id);
     setTerminals((prev) => prev.filter((t) => t.id !== id));
     setFocusedId((cur) => (cur === id ? null : cur));
-    del(`/terminals/${id}`).catch(() => {
+    del(`/terminals/${encodeURIComponent(id)}`).catch(() => {
       /* already gone / offline — the pane is removed regardless */
     });
   }, []);
@@ -1504,7 +1531,7 @@ export default function TerminalsPage() {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         e.stopPropagation();
-        if (!e.repeat && !st.busy) void st.addTerminal(st.newFolder);
+        if (!e.repeat && !addingRef.current && !st.busy) void st.addTerminal(st.newFolder);
       }
     };
     window.addEventListener("keydown", onKey, true);

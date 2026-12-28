@@ -19,9 +19,10 @@
  * (sessionStorage). Calm: no box, tone tokens, whole-pixel sizes.
  */
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import { get, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { formatTokens } from "@/lib/format";
 import {
   AUTO_COMPACT_CHOICES,
@@ -317,6 +318,8 @@ export function AutoCompactChoice({ prefix, onSaved }: { prefix: string; onSaved
   const [choice, setChoice] = useState("auto");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const epoch = useDaemonEpoch();
   const id = useId();
   useEffect(() => {
     let live = true;
@@ -333,10 +336,12 @@ export function AutoCompactChoice({ prefix, onSaved }: { prefix: string; onSaved
     return () => {
       live = false;
     };
-  }, []);
+  }, [epoch]);
   if (setting === undefined) return null;
   const known = AUTO_COMPACT_CHOICES.some((c) => c.value === choice);
   async function save(next: string) {
+    if (savingRef.current || saving) return;
+    savingRef.current = true;
     const prev = choice;
     setChoice(next);
     setSaving(true);
@@ -350,6 +355,7 @@ export function AutoCompactChoice({ prefix, onSaved }: { prefix: string; onSaved
       setChoice(prev);
       setError(e instanceof Error && e.message ? e.message : "The choice was not saved.");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

@@ -138,6 +138,7 @@ export function ReplyRating({
             onKeyDown={(e) => {
               // Never bubbles to the composer (Enter submits THIS form).
               e.stopPropagation();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") setAsking(false);
             }}
             placeholder="e.g. shorter, with bullet points"

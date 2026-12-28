@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, del, get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import { Modal } from "@/components/Modal";
 import { ToolMark } from "@/components/buildCode/ToolMark";
@@ -335,6 +336,12 @@ export function MultiHarnessTeamModal({
   const taskInputId = useId();
 
   const loadSeqRef = useRef(0);
+  const pollSeqRef = useRef(0);
+  const actingRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   const openRef = useRef(open);
   openRef.current = open;
   const onRunChangeRef = useRef(onRunChange);
@@ -372,6 +379,7 @@ export function MultiHarnessTeamModal({
 
   const loadInitial = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    pollSeqRef.current += 1;
     setLoading(true);
     setLoadError(null);
     setStatusUnavailable(false);
@@ -426,6 +434,7 @@ export function MultiHarnessTeamModal({
   }, [folder, sessionId, applyPreset]);
 
   useEffect(() => {
+    pollSeqRef.current += 1;
     if (!open) {
       loadSeqRef.current += 1;
       setLoading(false);
@@ -440,14 +449,24 @@ export function MultiHarnessTeamModal({
     void loadInitial();
   }, [open, loadInitial]);
 
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (open && loadError && !loading) {
+      void loadInitial();
+    }
+  }, [epoch, open, loadError, loading, loadInitial]);
+
   // Standalone modal polling when not managed by SessionPane.
   const run = localRun;
   const isRunning = run?.status === "running";
   const pollRun = useCallback(() => {
     if (!open || !isRunning || managedPolling) return;
-    get<unknown>(teamStatusPath(sessionId))
+    const reqSessionId = sessionId;
+    const seq = ++pollSeqRef.current;
+    get<unknown>(teamStatusPath(reqSessionId))
       .then((raw) => {
-        if (!openRef.current) return;
+        if (!openRef.current || seq !== pollSeqRef.current || sessionIdRef.current !== reqSessionId) return;
         const st = decodeTeamStatus(raw);
         setLocalRun(st.run);
         onRunChangeRef.current?.(st.run);
@@ -510,7 +529,7 @@ export function MultiHarnessTeamModal({
   }
 
   async function handleSavePreset() {
-    if (busy) return;
+    if (actingRef.current || busy) return;
     setError(null);
     setStatus(null);
     const validation = validateTeamPresetSave({
@@ -526,6 +545,7 @@ export function MultiHarnessTeamModal({
     }
     const presetId = slugifyPresetId(saveName, presets);
     const roster = serializeTeamRoster({ lead, workers, reviewer });
+    actingRef.current = true;
     setSavingPreset(true);
     try {
       const raw = await put<unknown>(teamPresetItemPath(presetId, folder), {
@@ -551,14 +571,16 @@ export function MultiHarnessTeamModal({
     } catch (e) {
       setError(errorWords(e, "Preset could not be saved."));
     } finally {
+      actingRef.current = false;
       setSavingPreset(false);
     }
   }
 
   async function handleDeletePreset(preset: TeamPreset) {
-    if (busy || preset.builtin) return;
+    if (actingRef.current || busy || preset.builtin) return;
     setError(null);
     setStatus(null);
+    actingRef.current = true;
     setDeletingId(preset.id);
     try {
       const raw = await del<unknown>(teamPresetItemPath(preset.id, folder));
@@ -572,12 +594,13 @@ export function MultiHarnessTeamModal({
     } catch (e) {
       setError(errorWords(e, "Preset could not be deleted."));
     } finally {
+      actingRef.current = false;
       setDeletingId(null);
     }
   }
 
   async function handleStart() {
-    if (busy || isRunning || statusUnavailable) return;
+    if (actingRef.current || busy || isRunning || statusUnavailable) return;
     setError(null);
     setStatus(null);
     const validation = validateTeamStart(
@@ -589,15 +612,19 @@ export function MultiHarnessTeamModal({
       return;
     }
 
+    const reqSessionId = sessionId;
     const roster = serializeTeamRoster({ lead, workers, reviewer });
+    actingRef.current = true;
+    pollSeqRef.current += 1;
     setStarting(true);
     try {
-      const raw = await post<unknown>(teamStartPath(sessionId), {
+      const raw = await post<unknown>(teamStartPath(reqSessionId), {
         task: task.trim(),
         ...roster,
         maxRounds,
         ...(selectedPresetId ? { presetId: selectedPresetId } : {}),
       });
+      if (sessionIdRef.current !== reqSessionId) return;
       const started = decodeTeamRun(raw);
       if (!started) {
         setError("Team started with an unreadable status.");
@@ -607,26 +634,36 @@ export function MultiHarnessTeamModal({
       onRunChange?.(started);
       onStarted?.(started);
     } catch (e) {
-      setError(errorWords(e, "Team could not be started."));
+      if (sessionIdRef.current === reqSessionId) {
+        setError(errorWords(e, "Team could not be started."));
+      }
     } finally {
+      actingRef.current = false;
       setStarting(false);
     }
   }
 
   async function handleStop() {
-    if (busy || !isRunning) return;
+    if (actingRef.current || busy || !isRunning) return;
+    const reqSessionId = sessionId;
     setError(null);
     setStatus(null);
+    actingRef.current = true;
+    pollSeqRef.current += 1;
     setStopping(true);
     try {
-      const raw = await post<unknown>(teamStopPath(sessionId), {});
+      const raw = await post<unknown>(teamStopPath(reqSessionId), {});
+      if (sessionIdRef.current !== reqSessionId) return;
       const stopped = decodeTeamRun(raw);
       setLocalRun(stopped);
       onRunChange?.(stopped);
       setStatus("Team stopped.");
     } catch (e) {
-      setError(errorWords(e, "Stop did not reach the team."));
+      if (sessionIdRef.current === reqSessionId) {
+        setError(errorWords(e, "Stop did not reach the team."));
+      }
     } finally {
+      actingRef.current = false;
       setStopping(false);
     }
   }
@@ -735,7 +772,7 @@ export function MultiHarnessTeamModal({
                 <button
                   type="button"
                   data-testid="multi-team-stop"
-                  disabled={stopping}
+                  disabled={busy}
                   onClick={() => void handleStop()}
                   className={DANGER_BTN}
                 >

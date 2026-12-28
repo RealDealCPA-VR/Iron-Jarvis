@@ -14,7 +14,7 @@
 //
 // Same voice as the card it lives in: 12.5px rows, the accent dot, zinc for
 // everything quiet. Nothing here is a modal; every refusal is said on the row.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { del, patch, post } from "@/lib/api";
 import {
@@ -133,15 +133,18 @@ export function PreferenceSections({
   apply: (fn: (v: PreferencesView) => PreferencesView) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const busyIdsRef = useRef<Set<string>>(new Set());
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [scanning, setScanning] = useState(false);
+  const scanningRef = useRef(false);
   const [scanLine, setScanLine] = useState<string | null>(null);
   const [scanErr, setScanErr] = useState<string | null>(null);
 
   async function act(id: string, run: () => Promise<unknown>, local: (v: PreferencesView, res: unknown) => PreferencesView) {
-    if (busyId) return;
-    setBusyId(id);
+    if (busyIdsRef.current.has(id)) return;
+    busyIdsRef.current.add(id);
+    setBusyIds(new Set(busyIdsRef.current));
     setErrors((e) => {
       if (!(id in e)) return e;
       const next = { ...e };
@@ -151,12 +154,13 @@ export function PreferenceSections({
     try {
       const res = await run();
       apply((v) => local(v, res));
-      setEditing(null);
+      setEditing((cur) => (cur === id ? null : cur));
       onChanged();
     } catch (e) {
       setErrors((prev) => ({ ...prev, [id]: errText(e) }));
     } finally {
-      setBusyId(null);
+      busyIdsRef.current.delete(id);
+      setBusyIds(new Set(busyIdsRef.current));
     }
   }
 
@@ -218,7 +222,8 @@ export function PreferenceSections({
   }
 
   async function scan() {
-    if (scanning) return;
+    if (scanningRef.current || scanning) return;
+    scanningRef.current = true;
     setScanning(true);
     setScanErr(null);
     setScanLine(null);
@@ -229,13 +234,14 @@ export function PreferenceSections({
     } catch (e) {
       setScanErr(errText(e));
     } finally {
+      scanningRef.current = false;
       setScanning(false);
     }
   }
 
   const rowErr = (id: string) =>
     errors[id] ? (
-      <p data-testid="prefs-error" className="mt-0.5 text-[11px] text-rose-300/90">
+      <p role="alert" data-testid="prefs-error" className="mt-0.5 text-[11px] text-rose-300/90">
         {errors[id]}
       </p>
     ) : null;
@@ -249,7 +255,7 @@ export function PreferenceSections({
         {view.kept.length > 0 ? (
           <ul data-testid="knows-preferences" className="space-y-1">
             {view.kept.map((p) => {
-              const busy = busyId === p.id;
+              const busy = busyIds.has(p.id);
               return (
                 <li key={p.id} className="group/pref flex items-start gap-2 text-[12.5px] text-zinc-300">
                   <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent/70" />
@@ -316,7 +322,7 @@ export function PreferenceSections({
           <p className={LABEL}>Suggested — you asked for these more than once</p>
           <ul className="space-y-2">
             {view.suggested.map((p) => {
-              const busy = busyId === p.id;
+              const busy = busyIds.has(p.id);
               return (
                 <li key={p.id} className="flex items-start gap-2 text-[12.5px] text-zinc-300">
                   <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full border border-accent/60" />
@@ -391,7 +397,7 @@ export function PreferenceSections({
                     <button
                       type="button"
                       data-testid="prefs-ask-again"
-                      disabled={busyId === p.id}
+                      disabled={busyIds.has(p.id)}
                       onClick={() => askAgain(p)}
                       title="Let Jarvis suggest this again if you ask for it again"
                       className={`ml-1.5 ${ACTION}`}
@@ -432,7 +438,7 @@ export function PreferenceSections({
             )}
           </div>
           {scanErr && (
-            <p data-testid="prefs-scan-error" className="text-[11px] text-rose-300/90">
+            <p role="alert" data-testid="prefs-scan-error" className="text-[11px] text-rose-300/90">
               {scanErr}
             </p>
           )}

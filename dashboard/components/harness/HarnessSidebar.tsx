@@ -1172,6 +1172,7 @@ export function HarnessSidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               // Escape clears the box first (and is not the reply's Stop).
               if (e.key === "Escape" && query) {
                 e.preventDefault();

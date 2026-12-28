@@ -363,7 +363,8 @@ const createXterm: TerminalFactory = async () => {
   return { term, fit };
 };
 
-const openAttachSocket: SocketFactory = (id) => new WebSocket(wsUrl(`/terminals/${id}/ws`));
+const openAttachSocket: SocketFactory = (id) =>
+  new WebSocket(wsUrl(`/terminals/${encodeURIComponent(id)}/ws`));
 
 let lot: HTMLDivElement | null = null;
 

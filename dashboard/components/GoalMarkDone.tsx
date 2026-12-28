@@ -108,7 +108,7 @@ export function GoalMarkDone({
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Undo2 size={12} />}
           Undo
         </button>
-        {error ? <span className="basis-full text-tone-danger">{error}</span> : null}
+        {error ? <span role="alert" className="basis-full text-tone-danger">{error}</span> : null}
       </span>
     );
   }
@@ -127,7 +127,7 @@ export function GoalMarkDone({
       >
         {busy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} {MARK_DONE_LABEL}
       </Button>
-      {error ? <span className="basis-full text-[12px] text-tone-danger">{error}</span> : null}
+      {error ? <span role="alert" className="basis-full text-[12px] text-tone-danger">{error}</span> : null}
     </span>
   );
 }
