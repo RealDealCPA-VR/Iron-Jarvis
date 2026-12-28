@@ -73,6 +73,7 @@ from iron_jarvis.harness.swarm_tools import (
     SwarmRetireTool,
     SwarmSpawnTool,
 )
+from iron_jarvis.iron_proxy import service as iron_proxy_service
 from iron_jarvis.iron_proxy.service import IronProxyService, _StartProblem
 from iron_jarvis.kits.bundle import export_bundle, scrub_text
 from iron_jarvis.learning.models import LessonRecord
@@ -912,124 +913,129 @@ def test_c10_wire_documents_creative_protected_roots_pii_and_calendar(
     monkeypatch.setenv("IRON_PROXY_DATA_DIR", str(proxy_dir))
     monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(allowed))
     monkeypatch.setattr(fs_policy, "_PROTECTED_ROOTS", set())
+    monkeypatch.setattr(fs_policy, "_CONFIG_REF", None)
+    monkeypatch.setattr(iron_proxy_service, "_CURRENT", None)
 
     app = create_app(str(home))
-    with TestClient(app) as client:
-        state_home = Path(app.state.platform.config.home)
-        term_mcp = state_home / "terminals-mcp"
-        term_mcp.mkdir(parents=True, exist_ok=True)
+    try:
+        with TestClient(app) as client:
+            state_home = Path(app.state.platform.config.home)
+            term_mcp = state_home / "terminals-mcp"
+            term_mcp.mkdir(parents=True, exist_ok=True)
 
-        # C10-B4: /documents/save-copy blocks outside allowlist, protected key filenames, and UNC.
-        for bad_dest, bad_name in (
-            (str(outside), "leak.txt"),
-            (str(allowed), ".secrets.key"),
-            (str(allowed), ".vault.key"),
-            (r"\\evil.invalid\share", "leak.txt"),
-        ):
-            r_sc = client.post(
-                "/documents/save-copy",
-                json={"source": str(src_txt), "dest_dir": bad_dest, "name": bad_name},
-            )
-            assert r_sc.status_code == 403, f"expected 403 for {(bad_dest, bad_name)}: {r_sc.text}"
+            # C10-B4: /documents/save-copy blocks outside allowlist, protected key filenames, and UNC.
+            for bad_dest, bad_name in (
+                (str(outside), "leak.txt"),
+                (str(allowed), ".secrets.key"),
+                (str(allowed), ".vault.key"),
+                (r"\\evil.invalid\share", "leak.txt"),
+            ):
+                r_sc = client.post(
+                    "/documents/save-copy",
+                    json={"source": str(src_txt), "dest_dir": bad_dest, "name": bad_name},
+                )
+                assert r_sc.status_code == 403, f"expected 403 for {(bad_dest, bad_name)}: {r_sc.text}"
 
-        # C10-B4 + C10-C14: With allowlist removed, Track 10C's registered proxy_dir & terminals-mcp
-        # MUST still be refused (403) by both /documents/save-copy and /documents/redact/apply!
-        monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
-        for prot_dir_target, fname in ((proxy_dir, "vault.json"), (term_mcp, "pane.json")):
-            r_sc_prot = client.post(
-                "/documents/save-copy",
-                json={"source": str(src_txt), "dest_dir": str(prot_dir_target), "name": fname},
-            )
-            assert r_sc_prot.status_code == 403, f"save-copy to protected root not blocked: {r_sc_prot.text}"
-            assert not (prot_dir_target / fname).exists()
+            # C10-B4 + C10-C14: With allowlist removed, Track 10C's registered proxy_dir & terminals-mcp
+            # MUST still be refused (403) by both /documents/save-copy and /documents/redact/apply!
+            monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
+            for prot_dir_target, fname in ((proxy_dir, "vault.json"), (term_mcp, "pane.json")):
+                r_sc_prot = client.post(
+                    "/documents/save-copy",
+                    json={"source": str(src_txt), "dest_dir": str(prot_dir_target), "name": fname},
+                )
+                assert r_sc_prot.status_code == 403, f"save-copy to protected root not blocked: {r_sc_prot.text}"
+                assert not (prot_dir_target / fname).exists()
 
-            prot_out = prot_dir_target / "overwritten.txt"
-            r_red = client.post(
-                "/documents/redact/apply",
-                json={"path": str(src_txt), "terms": ["111-22-3333"], "output_path": str(prot_out)},
-            )
-            assert r_red.status_code == 403, f"protected root write not blocked: {prot_out} -> {r_red.text}"
-            assert not prot_out.exists()
+                prot_out = prot_dir_target / "overwritten.txt"
+                r_red = client.post(
+                    "/documents/redact/apply",
+                    json={"path": str(src_txt), "terms": ["111-22-3333"], "output_path": str(prot_out)},
+                )
+                assert r_red.status_code == 403, f"protected root write not blocked: {prot_out} -> {r_red.text}"
+                assert not prot_out.exists()
 
-        # C10-B3 + C10-C14: Creative routes refuse PNG inside protected Iron-Proxy dir (403)
-        # AND refuse UNC paths before Path.is_file() is ever touched.
-        assert client.get("/creative/file-by-path", params={"path": str(proxy_png)}).status_code == 403
-        assert client.get("/creative/thumb", params={"path": str(proxy_png)}).status_code == 403
-        assert client.post("/creative/ingest", json={"path": str(proxy_png)}).status_code == 403
-        assert client.post("/creative/publish", json={"path": str(proxy_png)}).status_code == 403
-        assert uploads == []
-
-        is_file_hits: list[str] = []
-        real_is_file = Path.is_file
-
-        def _spy_is_file(self: Path) -> bool:
-            if "evil.invalid" in str(self):
-                is_file_hits.append(str(self))
-            return real_is_file(self)
-
-        monkeypatch.setattr(Path, "is_file", _spy_is_file)
-        assert client.post("/creative/publish", json={"path": r"\\evil.invalid\share\cover.png"}).status_code == 403
-        assert client.get("/creative/file-by-path", params={"path": r"\\evil.invalid\share\cover.png"}).status_code == 403
-        assert is_file_hits == []
-        monkeypatch.setattr(Path, "is_file", real_is_file)
-
-        # Symlink disguise (.png -> .pdf) refused with 415 when platform allows symlinks.
-        secret_pdf = allowed / "tax_return.pdf"
-        secret_pdf.write_bytes(b"%PDF-1.4\nSSN 111-22-3333\n")
-        fake_png = allowed / "cover_link.png"
-        try:
-            os.symlink(secret_pdf, fake_png)
-        except OSError:
-            fake_png = None
-        if fake_png is not None:
-            assert client.post("/creative/publish", json={"path": str(fake_png)}).status_code == 415
-            assert client.get("/creative/file-by-path", params={"path": str(fake_png)}).status_code == 415
+            # C10-B3 + C10-C14: Creative routes refuse PNG inside protected Iron-Proxy dir (403)
+            # AND refuse UNC paths before Path.is_file() is ever touched.
+            assert client.get("/creative/file-by-path", params={"path": str(proxy_png)}).status_code == 403
+            assert client.get("/creative/thumb", params={"path": str(proxy_png)}).status_code == 403
+            assert client.post("/creative/ingest", json={"path": str(proxy_png)}).status_code == 403
+            assert client.post("/creative/publish", json={"path": str(proxy_png)}).status_code == 403
             assert uploads == []
 
-        # Control: legitimate PNG publishes and allowed redact succeeds.
-        monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(allowed))
-        assert client.post("/creative/publish", json={"path": str(real_png)}).status_code == 200
-        assert len(uploads) == 1
-        r_ok = client.post(
-            "/documents/redact/apply",
-            json={
-                "path": str(src_txt),
-                "terms": ["111-22-3333"],
-                "output_path": str(allowed / "client.redacted.txt"),
-            },
-        )
-        assert r_ok.status_code == 200, r_ok.text
-        assert "111-22-3333" not in _read_lf(allowed / "client.redacted.txt")
+            is_file_hits: list[str] = []
+            real_is_file = Path.is_file
 
-        # --- C10-B7 + C10-B8: Calendar fresh setup arms & DELETE disarms + STATUS:CANCELLED ---
-        d = app.state.d
-        orig_arm = d._live_rearm["calendar"]
-        cal_obs: list[dict[str, bool]] = []
+            def _spy_is_file(self: Path) -> bool:
+                if "evil.invalid" in str(self):
+                    is_file_hits.append(str(self))
+                return real_is_file(self)
 
-        def _spy_arm() -> None:
-            flag = bool(d.platform.config.calendar_trigger_enabled)
-            has_sec = bool(d.platform.secrets.get("calendar_ics_url"))
-            cal_obs.append({"enabled": flag, "has_url": has_sec, "armed": bool(flag and has_sec)})
-            orig_arm()
+            monkeypatch.setattr(Path, "is_file", _spy_is_file)
+            assert client.post("/creative/publish", json={"path": r"\\evil.invalid\share\cover.png"}).status_code == 403
+            assert client.get("/creative/file-by-path", params={"path": r"\\evil.invalid\share\cover.png"}).status_code == 403
+            assert is_file_hits == []
+            monkeypatch.setattr(Path, "is_file", real_is_file)
 
-        d._live_rearm["calendar"] = _spy_arm
-        r_cal = client.post(
-            "/triggers/calendar",
-            json={
-                "enabled": True,
-                "ics_url": "https://calendar.example.com/private/wire.ics",
-                "lead_minutes": 10,
-            },
-        )
-        assert r_cal.status_code == 200, r_cal.text
-        assert client.get("/triggers").status_code == 200
-        assert cal_obs and cal_obs[-1] == {"enabled": True, "has_url": True, "armed": True}
+            # Symlink disguise (.png -> .pdf) refused with 415 when platform allows symlinks.
+            secret_pdf = allowed / "tax_return.pdf"
+            secret_pdf.write_bytes(b"%PDF-1.4\nSSN 111-22-3333\n")
+            fake_png = allowed / "cover_link.png"
+            try:
+                os.symlink(secret_pdf, fake_png)
+            except OSError:
+                fake_png = None
+            if fake_png is not None:
+                assert client.post("/creative/publish", json={"path": str(fake_png)}).status_code == 415
+                assert client.get("/creative/file-by-path", params={"path": str(fake_png)}).status_code == 415
+                assert uploads == []
 
-        before_del = len(cal_obs)
-        r_del = client.delete("/triggers/calendar/url")
-        assert r_del.status_code == 200 and r_del.json()["removed"] is True
-        assert client.get("/triggers").status_code == 200
-        assert len(cal_obs) > before_del and cal_obs[-1]["armed"] is False
+            # Control: legitimate PNG publishes and allowed redact succeeds.
+            monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(allowed))
+            assert client.post("/creative/publish", json={"path": str(real_png)}).status_code == 200
+            assert len(uploads) == 1
+            r_ok = client.post(
+                "/documents/redact/apply",
+                json={
+                    "path": str(src_txt),
+                    "terms": ["111-22-3333"],
+                    "output_path": str(allowed / "client.redacted.txt"),
+                },
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            assert "111-22-3333" not in _read_lf(allowed / "client.redacted.txt")
+
+            # --- C10-B7 + C10-B8: Calendar fresh setup arms & DELETE disarms + STATUS:CANCELLED ---
+            d = app.state.d
+            orig_arm = d._live_rearm["calendar"]
+            cal_obs: list[dict[str, bool]] = []
+
+            def _spy_arm() -> None:
+                flag = bool(d.platform.config.calendar_trigger_enabled)
+                has_sec = bool(d.platform.secrets.get("calendar_ics_url"))
+                cal_obs.append({"enabled": flag, "has_url": has_sec, "armed": bool(flag and has_sec)})
+                orig_arm()
+
+            d._live_rearm["calendar"] = _spy_arm
+            r_cal = client.post(
+                "/triggers/calendar",
+                json={
+                    "enabled": True,
+                    "ics_url": "https://calendar.example.com/private/wire.ics",
+                    "lead_minutes": 10,
+                },
+            )
+            assert r_cal.status_code == 200, r_cal.text
+            assert client.get("/triggers").status_code == 200
+            assert cal_obs and cal_obs[-1] == {"enabled": True, "has_url": True, "armed": True}
+
+            before_del = len(cal_obs)
+            r_del = client.delete("/triggers/calendar/url")
+            assert r_del.status_code == 200 and r_del.json()["removed"] is True
+            assert client.get("/triggers").status_code == 200
+            assert len(cal_obs) > before_del and cal_obs[-1]["armed"] is False
+    finally:
+        app.state.platform.engine.dispose()
 
     # C10-B8: RFC 5545 STATUS:CANCELLED standalone + recurring override skipped.
     ics = "\r\n".join([
@@ -1368,6 +1374,17 @@ def test_c10_wire_ollama_router_probes_and_model_relay(
 def test_c10_wire_fs_policy_repl_phonedoor_maintenance_and_iron_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Isolate all process-global state unconditionally (Windows AND Linux) before any create_app().
+    ip_home = tmp_path / "ip_home"
+    ip_data = tmp_path / "ip_data"
+    ip_home.mkdir()
+    ip_data.mkdir()
+    monkeypatch.setenv("IRON_PROXY_DATA_DIR", str(ip_data))
+    monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
+    monkeypatch.setattr(fs_policy, "_PROTECTED_ROOTS", set())
+    monkeypatch.setattr(fs_policy, "_CONFIG_REF", None)
+    monkeypatch.setattr(iron_proxy_service, "_CURRENT", None)
+
     # --- C10-C1: fs_policy root_problem never stats UNC & Windows admin-share/8.3 blocked ---
     isdir_hits: list[str] = []
     real_isdir = Path.is_dir
@@ -1387,16 +1404,23 @@ def test_c10_wire_fs_policy_repl_phonedoor_maintenance_and_iron_proxy(
         prot_root.mkdir(parents=True)
         vault_f = prot_root / "vault.json"
         vault_f.write_text("{}", encoding="utf-8")
-        key_f = prot_root / ".secrets.key"
-        key_f.write_text("placeholder", encoding="utf-8")
+
+        # Separate UNPROTECTED sibling dir holding .secrets.key so C10-C1's resolved-basename
+        # _PROTECTED_NAME_PREFIXES check is tested without being masked by _PROTECTED_ROOTS.
+        loose_dir = tmp_path / "Unprotected Key Container"
+        loose_dir.mkdir()
+        loose_ok = loose_dir / "notes.txt"
+        loose_ok.write_text("benign", encoding="utf-8")
+        loose_key = loose_dir / ".secrets.key"
+        loose_key.write_text("placeholder", encoding="utf-8")
+
         monkeypatch.setattr(fs_policy, "_PROTECTED_ROOTS", {fs_policy._canonical(prot_root)})
-        monkeypatch.setattr(fs_policy, "_CONFIG_REF", None)
-        monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
+        assert fs_policy.is_protected_path(loose_ok) is False
 
         def _admin_share(p: str) -> str:
             return f"\\\\localhost\\{p[0]}$\\{p[3:]}"
 
-        for target in (vault_f, key_f):
+        for target in (vault_f, loose_key):
             adm = _admin_share(_win_short_path(target))
             assert fs_policy.is_protected_path(adm) is True, adm
             assert fs_policy.fs_read_ok(adm)[0] is False, adm
@@ -1466,45 +1490,48 @@ def test_c10_wire_fs_policy_repl_phonedoor_maintenance_and_iron_proxy(
     # --- C10-C8: PhoneDoor ASGI refuses RCE, custom tools, PTY/studio, and direct host file routes ---
     monkeypatch.setenv("IRONJARVIS_TOKEN", "c10-wire-phone-install-word")
     phone_app = create_app(str(tmp_path / "phone_pc"))
-    door = PhoneDoor(phone_app.state.platform, phone_app)
-    phone_app.state.platform.phone_door = door
+    try:
+        door = PhoneDoor(phone_app.state.platform, phone_app)
+        phone_app.state.platform.phone_door = door
 
-    async def _probe_phone_door() -> None:
-        pc = "100.100.1.2"
-        phone_ip = "100.64.0.12"
-        origin = {"Origin": f"http://{pc}:8789"}
-        transport = httpx.ASGITransport(app=door, client=(phone_ip, 51200))
-        client = httpx.AsyncClient(transport=transport, base_url=f"http://{pc}:8789", follow_redirects=False)
-        async with aclosing(client):
-            code, _ = door.codes.make()
-            r_pair = await client.post("/pair", data={"code": code, "name": "WirePhone"}, headers=origin)
-            assert r_pair.status_code == 303
+        async def _probe_phone_door() -> None:
+            pc = "100.100.1.2"
+            phone_ip = "100.64.0.12"
+            origin = {"Origin": f"http://{pc}:8789"}
+            transport = httpx.ASGITransport(app=door, client=(phone_ip, 51200))
+            client = httpx.AsyncClient(transport=transport, base_url=f"http://{pc}:8789", follow_redirects=False)
+            async with aclosing(client):
+                code, _ = door.codes.make()
+                r_pair = await client.post("/pair", data={"code": code, "name": "WirePhone"}, headers=origin)
+                assert r_pair.status_code == 303
 
-            for method, path, body in (
-                ("POST", "/api/code-artifacts", {"name": "p", "language": "python", "code": "print(1)"}),
-                ("POST", "/api/tools/custom", {"name": "c10_wire_t", "command": "echo hi"}),
-                ("POST", "/api/build/app/sessions/s1/open-terminal", {}),
-                ("POST", "/api/creative/studio/start", {}),
-                ("GET", "/api/documents/file?path=/etc/hostname", None),
-                ("GET", "/api/documents/read?path=/etc/hostname", None),
-                ("POST", "/api/documents/open", {"path": str(tmp_path)}),
-                ("POST", "/api/editor/open", {"path": str(tmp_path)}),
-            ):
-                resp = await client.request(
-                    method,
-                    path,
-                    headers=origin,
-                    content=None if body is None else json.dumps(body),
-                )
-                assert resp.status_code == 403, f"expected 403 on {method} {path}, got {resp.status_code}: {resp.text}"
-                payload = resp.json()
-                assert payload["code"] == phone_allowed.CODE
-                assert "your PC" in payload["detail"]
+                for method, path, body in (
+                    ("POST", "/api/code-artifacts", {"name": "p", "language": "python", "code": "print(1)"}),
+                    ("POST", "/api/tools/custom", {"name": "c10_wire_t", "command": "echo hi"}),
+                    ("POST", "/api/build/app/sessions/s1/open-terminal", {}),
+                    ("POST", "/api/creative/studio/start", {}),
+                    ("GET", "/api/documents/file?path=/etc/hostname", None),
+                    ("GET", "/api/documents/read?path=/etc/hostname", None),
+                    ("POST", "/api/documents/open", {"path": str(tmp_path)}),
+                    ("POST", "/api/editor/open", {"path": str(tmp_path)}),
+                ):
+                    resp = await client.request(
+                        method,
+                        path,
+                        headers=origin,
+                        content=None if body is None else json.dumps(body),
+                    )
+                    assert resp.status_code == 403, f"expected 403 on {method} {path}, got {resp.status_code}: {resp.text}"
+                    payload = resp.json()
+                    assert payload["code"] == phone_allowed.CODE
+                    assert "your PC" in payload["detail"]
 
-            assert (await client.get("/api/health")).status_code == 200
-            assert (await client.get("/api/code-artifacts")).status_code == 200
+                assert (await client.get("/api/health")).status_code == 200
+                assert (await client.get("/api/code-artifacts")).status_code == 200
 
-    asyncio.run(_probe_phone_door())
+        asyncio.run(_probe_phone_door())
+    finally:
+        phone_app.state.platform.engine.dispose()
 
     # --- C10-C9: maintenance backup/restore rejects symlinks/hardlinks/junctions & uppercase keys ---
     m_home = tmp_path / ".ironjarvis"
@@ -1572,15 +1599,10 @@ def test_c10_wire_fs_policy_repl_phonedoor_maintenance_and_iron_proxy(
     assert "\u2019\u2019" in pwsh_line
     assert "'\"'\"'" not in pwsh_line
 
-    ip_home = tmp_path / "ip_home"
-    ip_data = tmp_path / "ip_data"
-    ip_home.mkdir()
-    ip_data.mkdir()
     stub_bundle = tmp_path / "iron-proxy-stub.mjs"
     stub_bundle.write_text("// stub\n", encoding="utf-8")
-    monkeypatch.setenv("IRON_PROXY_DATA_DIR", str(ip_data))
     monkeypatch.setenv("IRONJARVIS_IRON_PROXY_BUNDLE", str(stub_bundle))
-    svc = IronProxyService(SimpleNamespace(home=ip_home, iron_proxy_enabled=True))
+    svc = IronProxyService(SimpleNamespace(home=ip_home, iron_proxy_enabled=True), register=False)
     captured_cwd: list[Any] = []
 
     class _ExitedProc:
@@ -1645,21 +1667,25 @@ def test_c10_wire_desktop_iron_proxy_chrome_dashboard_and_addon_hygiene() -> Non
         assert sym in elements_src, f"missing {sym!r} in elements.ts"
     assert "registry.setMetadataReader" in actions_src
 
-    # --- Track 10D (C10-D1..D15): dashboard UX test suite, key modules & copy polish ---
-    assert (DASHBOARD_DIR / "__tests__" / "c10-dashboard-ux.test.tsx").is_file()
-    for rel_comp in (
-        "components/chat/EmailComposeDialog.tsx",
-        "components/chat/ApprovalCard.tsx",
-        "components/activity/DayRewind.tsx",
-        "components/clients/ClientPage.tsx",
-        "components/harness/HarnessBranch.tsx",
-        "components/fleet/ModelLibrary.tsx",
-        "components/kanban/CodingBoardActs.tsx",
-        "components/connections/IronProxyCard.tsx",
-        "components/improvements/ImprovementsInbox.tsx",
-        "components/chat/LiveRunCard.tsx",
+    # --- Track 10D (C10-D1..D15): falsifiable dashboard UX hardening pins & copy polish ---
+    ux_test_src = _read_lf(DASHBOARD_DIR / "__tests__" / "c10-dashboard-ux.test.tsx")
+    for tag in (f"C10-D{n}" for n in range(1, 16)):
+        assert tag in ux_test_src, f"missing {tag} coverage in c10-dashboard-ux.test.tsx"
+
+    # Pin concrete Track 10D hardening symbols added after v1.815.0 (each fails if Track 10D is reverted).
+    for rel_comp, required_markers in (
+        ("components/chat/EmailComposeDialog.tsx", ("useDaemonEpoch", "busyRef.current")),
+        ("components/chat/ApprovalCard.tsx", ("sentRef.current", "reqIdRef.current")),
+        ("components/activity/DayRewind.tsx", ("undoingRef.current", "viewKeyRef.current")),
+        ("components/clients/ClientPage.tsx", ("pressSeqRef.current", "key={`header:${c.id}`}")),
+        ("components/harness/HarnessBranch.tsx", ("actSeqRef.current", "useDaemonEpoch")),
+        ("components/fleet/ModelLibrary.tsx", ("startedNode", "if (nodeRef.current === startedNode) setSize(null)")),
+        ("components/connections/IronProxyCard.tsx", ("busyRef.current", "if (ok || !busyRef.current)")),
+        ("components/chat/LiveRunCard.tsx", ("useDaemonEpoch", "runKey: string")),
     ):
-        assert (DASHBOARD_DIR / rel_comp).is_file(), f"missing Track 10D component: {rel_comp}"
+        comp_src = _read_lf(DASHBOARD_DIR / rel_comp)
+        for marker in required_markers:
+            assert marker in comp_src, f"missing Track 10D marker {marker!r} in {rel_comp}"
 
     spaced_dash_rx = re.compile(r"\s[\u2014\u2013]\s")
     block_comment_rx = re.compile(r"/\*.*?\*/", re.DOTALL)
