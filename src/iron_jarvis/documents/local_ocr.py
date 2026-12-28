@@ -421,13 +421,54 @@ def _judge(text: str) -> "tuple[bool, bool]":
     return confident, number_heavy
 
 
+def _rotated_pngs(png: bytes) -> "list[bytes]":
+    """Generate 90° CW, 180°, and 270° CW rotated RGB PNGs from a normalized
+    PNG for orientation fallback when 0° returns empty or low-confidence text."""
+    from PIL import Image  # noqa: PLC0415
+
+    out: list[bytes] = []
+    try:
+        with Image.open(io.BytesIO(png)) as im:
+            rgb = im.convert("RGB")
+            for op in (
+                Image.Transpose.ROTATE_270,  # 90° clockwise
+                Image.Transpose.ROTATE_180,  # 180°
+                Image.Transpose.ROTATE_90,   # 270° clockwise
+            ):
+                buf = io.BytesIO()
+                rgb.transpose(op).save(buf, format="PNG")
+                out.append(buf.getvalue())
+    except Exception:  # noqa: BLE001
+        return []
+    return out
+
+
+def _ocr_quality(result: "OcrResult | None") -> "tuple[int, int, int]":
+    """Ranking key for choosing the best page orientation: confident reads beat
+    doubtful reads, then more non-junk tokens, then more alphanumeric chars."""
+    if result is None:
+        return (0, 0, 0)
+    tokens = _TOKEN.findall(result.text or "")
+    good = sum(
+        1 for t in tokens if sum(ch.isalnum() for ch in t) >= max(1, len(t) // 2)
+    )
+    alnum = sum(ch.isalnum() for ch in result.text or "")
+    return (1 if result.confident else 0, good, alnum)
+
+
 def local_ocr_many(
     blobs: "list[bytes]", *, deadline_s: float = PAGE_DEADLINE_S
 ) -> "list[OcrResult | None]":
     """Read page images (PNG/JPEG/…) on this PC — ONE worker process for all
     of them (v1.410.2). Each entry is ``None`` when the engine is unavailable,
     the image cannot be decoded, its deadline passes, or it came back with no
-    text. BLOCKING. Never raises."""
+    text.
+
+    Pages whose upright (0°) read came back empty or doubtful while the worker
+    succeeded are retried at 90°, 180°, and 270° in ONE batched worker pass so
+    sideways and upside-down scans (e.g. a 1099-S scanned landscape) recover
+    locally without vision calls or manual rotation scripts. BLOCKING. Never
+    raises."""
     out: "list[OcrResult | None]" = [None] * len(blobs)
     try:
         if not blobs or not available():
@@ -439,12 +480,47 @@ def local_ocr_many(
         t0 = time.perf_counter()
         texts = recognize_many([pngs[i] for i in live], deadline_s=deadline_s)  # type: ignore[misc]
         each = (time.perf_counter() - t0) / len(live)
+        retry_indices: list[int] = []
         for i, text in zip(live, texts):
-            if not text or not text.strip():
+            if text is None:
+                # Worker failed or timed out on this page — do not multiply
+                # timeouts by sending three rotated copies.
                 continue
-            confident, number_heavy = _judge(text)
-            out[i] = OcrResult(text=text.strip(), confident=confident,
-                               number_heavy=number_heavy, seconds=each)
+            cleaned = text.strip()
+            if cleaned:
+                confident, number_heavy = _judge(cleaned)
+                out[i] = OcrResult(
+                    text=cleaned,
+                    confident=confident,
+                    number_heavy=number_heavy,
+                    seconds=each,
+                )
+            if out[i] is None or not out[i].confident:
+                retry_indices.append(i)
+        if retry_indices:
+            rot_pngs: list[bytes] = []
+            rot_owners: list[int] = []
+            for i in retry_indices:
+                for cand in _rotated_pngs(pngs[i]):  # type: ignore[arg-type]
+                    rot_pngs.append(cand)
+                    rot_owners.append(i)
+            if rot_pngs:
+                t1 = time.perf_counter()
+                rot_texts = recognize_many(rot_pngs, deadline_s=deadline_s)
+                rot_each = (time.perf_counter() - t1) / max(1, len(retry_indices))
+                for i, rtext in zip(rot_owners, rot_texts):
+                    if not rtext or not rtext.strip():
+                        continue
+                    cleaned = rtext.strip()
+                    confident, number_heavy = _judge(cleaned)
+                    cand_res = OcrResult(
+                        text=cleaned,
+                        confident=confident,
+                        number_heavy=number_heavy,
+                        seconds=each + rot_each,
+                    )
+                    if _ocr_quality(cand_res) > _ocr_quality(out[i]):
+                        out[i] = cand_res
     except Exception:  # noqa: BLE001
         return [None] * len(blobs)
     return out

@@ -28,6 +28,13 @@ import {
 const TOGGLE =
   "rounded text-[11px] text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-300 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 motion-reduce:transition-none";
 
+/** Multi-line previews beyond this many rows scroll inside their own block
+ *  (matching CommandLine / CodeLines) so long batches, plans and diffs never
+ *  push the card's Allow / Deny buttons off the bottom of the window or crush
+ *  the chat transcript above the dock. */
+const SCROLL_OVER_ROWS = 5;
+const SCROLL_BLOCK = "max-h-56 overflow-y-auto";
+
 /** The quiet "Show all N lines" / "Show fewer lines" control under a block. */
 function MoreToggle({
   open,
@@ -72,7 +79,7 @@ function ArgLine({ entry, full }: { entry: ArgEntry; full: boolean }) {
     return (
       <div className="text-[11px] text-zinc-400">
         {label}
-        <pre className="mt-0.5 whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-zinc-300">
+        <pre className="mt-0.5 max-h-56 overflow-y-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-zinc-300">
           {entry.full}
         </pre>
       </div>
@@ -156,7 +163,11 @@ function DiffBlock({ part }: { part: Extract<PreviewPart, { type: "diff" }> }) {
           id={id}
           role="group"
           aria-label={`The change: ${part.added} lines added, ${part.removed} removed`}
-          className="font-mono text-[12px] leading-relaxed"
+          className={
+            open || shown.length > SCROLL_OVER_ROWS
+              ? `${SCROLL_BLOCK} font-mono text-[12px] leading-relaxed`
+              : "font-mono text-[12px] leading-relaxed"
+          }
         >
           {shown.map((r, i) => (
             <DiffRowLine key={i} row={r} />
@@ -198,7 +209,11 @@ function ContentBlock({ lines }: { lines: string[] }) {
       {lines.length > 0 && (
         <pre
           id={id}
-          className="whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-zinc-300"
+          className={
+            open || shown.length > SCROLL_OVER_ROWS
+              ? `${SCROLL_BLOCK} whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-zinc-300`
+              : "whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-zinc-300"
+          }
         >
           {shown.join("\n")}
         </pre>
@@ -255,7 +270,11 @@ function PlanSteps({ part }: { part: Extract<PreviewPart, { type: "plan" }> }) {
       <ol
         id={id}
         aria-label={n === 1 ? `The ${word}, 1 ${one}` : `The ${word}, ${n} ${many}`}
-        className="list-decimal space-y-0.5 pl-6 text-[12px] leading-relaxed text-zinc-300 marker:text-zinc-500"
+        className={
+          open || shown.length > SCROLL_OVER_ROWS
+            ? `${SCROLL_BLOCK} list-decimal space-y-0.5 pl-6 pr-1 text-[12px] leading-relaxed text-zinc-300 marker:text-zinc-500`
+            : "list-decimal space-y-0.5 pl-6 text-[12px] leading-relaxed text-zinc-300 marker:text-zinc-500"
+        }
       >
         {shown.map((goal, i) => (
           <li key={i} data-testid="approval-plan-step" className="whitespace-pre-wrap break-words pl-1">

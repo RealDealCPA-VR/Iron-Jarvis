@@ -17085,7 +17085,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                         about the folder this conversation is already pointed at. The
                         card states the document count and the spend BEFORE the click:
                         one press runs the batch, so the number has to be honest. */}
-                    {batchPreview && batchDismissed !== batchPreview.folder && (
+                    {batchPreview && batchDismissed !== batchPreview.folder && !askInDock && (
                       <BatchSuggestCard
                         preview={batchPreview}
                         events={events}

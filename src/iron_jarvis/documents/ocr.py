@@ -526,6 +526,85 @@ def _encode_jpeg(data: bytes) -> "bytes | None":
         return None
 
 
+def _page_rotation(page: Any) -> int:
+    """Normalized PDF ``/Rotate`` clockwise degrees in ``{0, 90, 180, 270}``."""
+    try:
+        rot = getattr(page, "rotation", None)
+        if rot is None and hasattr(page, "get"):
+            rot = page.get("/Rotate", 0)
+        deg = int(rot or 0) % 360
+        return deg if deg in (0, 90, 180, 270) else 0
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _rotate_image_bytes(data: bytes, degrees_cw: int) -> bytes:
+    """Rotate image bytes clockwise by ``degrees_cw`` (90/180/270) as PNG.
+
+    Returns *data* unchanged when ``degrees_cw`` is 0 or decoding fails.
+    """
+    deg = int(degrees_cw or 0) % 360
+    if deg not in (90, 180, 270):
+        return data
+    from PIL import Image
+
+    transpose_map = {
+        90: Image.Transpose.ROTATE_270,
+        180: Image.Transpose.ROTATE_180,
+        270: Image.Transpose.ROTATE_90,
+    }
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            rotated = im.convert("RGB").transpose(transpose_map[deg])
+            buf = io.BytesIO()
+            rotated.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return data
+
+
+#: Max rendered pixel side for pdfium OCR rasterization (crisp ~200 DPI letter).
+_OCR_RENDER_MAX_PX = 2400
+_OCR_RENDER_TARGET_PX = 2000.0
+
+
+def _render_pdf_page_png(path: Path, page_index: int) -> "bytes | None":
+    """Render one 0-indexed PDF page via ``pypdfium2`` under the shared pdfium
+    lock. Honors PDF ``/Rotate``, content-stream CTM rotations, Form XObjects,
+    and composites multi-strip scans into one upright PNG. Returns ``None``
+    when pdfium is unavailable or the file cannot be rendered."""
+    try:
+        import pypdfium2 as pdfium
+        from .page_image import _PDFIUM_LOCK
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        with _PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(path))
+            try:
+                if page_index < 0 or page_index >= len(doc):
+                    return None
+                pg = doc[page_index]
+                try:
+                    w_pt, h_pt = pg.get_size()
+                    long_pt = max(1.0, float(max(w_pt, h_pt)))
+                    scale = min(
+                        _OCR_RENDER_MAX_PX / long_pt,
+                        max(1.5, _OCR_RENDER_TARGET_PX / long_pt),
+                    )
+                    scale = max(0.5, min(scale, 3.0))
+                    img = pg.render(scale=scale).to_pil().convert("RGB")
+                finally:
+                    pg.close()
+            finally:
+                doc.close()
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _harvest_pdf_scan_images(
     path: Path,
     *,
@@ -534,8 +613,9 @@ def _harvest_pdf_scan_images(
     encode_jpeg: bool = True,
 ) -> "tuple[list[bytes], int, list[int]]":
     """Internal PDF image harvester. When ``encode_jpeg=False`` returns raw
-    embedded image bytes so local WinRT OCR avoids lossy JPEG->PNG double
-    encoding while preserving decodability checks."""
+    embedded image bytes (or lossless rendered PNG bytes for rotated /
+    multi-strip pages) so local WinRT OCR avoids lossy JPEG->PNG double
+    encoding while honoring PDF ``/Rotate`` and multi-strip scans."""
     from PIL import Image
     from pypdf import PdfReader
 
@@ -552,6 +632,7 @@ def _harvest_pdf_scan_images(
             page = reader.pages[index]
         except Exception:  # noqa: BLE001 — an unreachable page is skipped
             continue
+        rotation = _page_rotation(page)
         best: bytes | None = None
         try:
             page_images = list(page.images)
@@ -561,21 +642,31 @@ def _harvest_pdf_scan_images(
             data = getattr(img, "data", None)
             if data and (best is None or len(data) > len(best)):
                 best = data
-        if not best:
-            continue
+        # Rotated pages (/Rotate 90/180/270), multi-strip scans (>1 embedded
+        # image per page), or classifier-flagged scan pages whose image lives
+        # inside a Form XObject are rendered with pypdfium2 so the full page is
+        # upright and complete; if pdfium cannot open it, fall back to the
+        # largest embedded image rotated by /Rotate.
+        candidate: bytes | None = None
+        if rotation != 0 or len(page_images) > 1 or (not best and pages is not None):
+            candidate = _render_pdf_page_png(path, index)
+        if candidate is None:
+            if not best:
+                continue
+            candidate = _rotate_image_bytes(best, rotation) if rotation != 0 else best
         if encode_jpeg:
-            blob = _encode_jpeg(best)
+            blob = _encode_jpeg(candidate)
             if blob is not None:
                 blobs.append(blob)
                 numbers.append(index + 1)
         else:
             # Verify decodable without lossy JPEG round-trip.
             try:
-                with Image.open(io.BytesIO(best)) as im:
+                with Image.open(io.BytesIO(candidate)) as im:
                     im.verify()
             except Exception:  # noqa: BLE001 — undecodable image skipped
                 continue
-            blobs.append(best)
+            blobs.append(candidate)
             numbers.append(index + 1)
     return blobs, total, numbers
 
@@ -623,6 +714,38 @@ def _raw_image_bytes(path: Path) -> "bytes | None":
         return data
     except Exception:  # noqa: BLE001
         return None
+
+
+def _raw_image_frames(path: Path, *, max_pages: int = MAX_OCR_PAGES) -> "tuple[list[bytes], int]":
+    """Return ``(frame_blobs, total_frames)`` for a raster image file.
+
+    Single-frame images (PNG/JPEG/BMP/single-page TIFF) return raw file bytes
+    unchanged. Multi-page TIFF scans return up to *max_pages* lossless RGB PNG
+    frames so every page is transcribed instead of silently dropping pages 2..N.
+    """
+    from PIL import Image, ImageOps
+
+    try:
+        data = Path(path).read_bytes()
+        with Image.open(io.BytesIO(data)) as im:
+            total = max(1, int(getattr(im, "n_frames", 1) or 1))
+            if total <= 1:
+                im.verify()
+                return [data], 1
+            frames: list[bytes] = []
+            limit = max(1, min(int(max_pages), MAX_OCR_PAGES_CEILING))
+            for idx in range(min(total, limit)):
+                try:
+                    im.seek(idx)
+                    frame = ImageOps.exif_transpose(im).convert("RGB")
+                    buf = io.BytesIO()
+                    frame.save(buf, format="PNG")
+                    frames.append(buf.getvalue())
+                except Exception:  # noqa: BLE001 — skip a damaged frame
+                    continue
+            return frames, total
+    except Exception:  # noqa: BLE001
+        return [], 0
 
 
 def image_scan_blob(path: Path) -> "bytes | None":
@@ -974,7 +1097,10 @@ async def ocr_pdf(
             return "", fatal
         return "", (
             "scanned PDF — the current model returned no transcription; it may "
-            "not support vision (connect a vision-capable model and retry)"
+            "not support vision (connect a vision-capable model and retry). "
+            "All orientations were already tried locally; do not create "
+            "rotated or converted scratch copies — tell the user this scan "
+            "needs a vision-capable model"
         )
     ordered = [n for n in numbers if n in by_page]
     pages = [f"[page {n}]\n{by_page[n]}" for n in ordered]
@@ -1036,9 +1162,15 @@ async def ocr_pdf(
 
 
 async def ocr_image(
-    path: Path, router: Any, *, config: Any = None, vision: bool = True
+    path: Path,
+    router: Any,
+    *,
+    config: Any = None,
+    vision: bool = True,
+    max_pages: int = MAX_OCR_PAGES,
 ) -> "tuple[str, str]":
-    """Transcribe a raster image file (a photographed/scanned page).
+    """Transcribe a raster image file (a photographed/scanned page, including
+    multi-page TIFFs).
 
     ``vision=False`` (C6-B13): read on THIS PC only via Windows local OCR
     (matching :func:`ocr_pdf`'s local-first path); no image bytes are sent to
@@ -1050,50 +1182,130 @@ async def ocr_image(
     than empty: it is an invitation to invent."""
     p = Path(path)
     using_raw = image_scan_blob is _ORIG_IMAGE_SCAN_BLOB
-    raw_blob = await asyncio.to_thread(_raw_image_bytes if using_raw else image_scan_blob, p)
-    if raw_blob is None:
+    if using_raw:
+        frames, total_frames = await asyncio.to_thread(_raw_image_frames, p, max_pages=max_pages)
+    else:
+        one = await asyncio.to_thread(image_scan_blob, p)
+        frames = [one] if one is not None else []
+        total_frames = len(frames)
+    if not frames:
         return "", (
             "image file — the image could not be decoded, so there was nothing "
             "OCR could work on"
         )
-    # THIS PC FIRST (C-05): a photographed form is read by Windows' recognizer,
-    # using raw lossless bytes when available so JPEG compression never blurs
-    # fine text before local OCR.
-    from .local_ocr import note_for, read_pages
+    if len(frames) == 1 and total_frames <= 1:
+        raw_blob = frames[0]
+        # THIS PC FIRST (C-05): a photographed form is read by Windows' recognizer,
+        # using raw lossless bytes when available so JPEG compression never blurs
+        # fine text before local OCR.
+        from .local_ocr import note_for, read_pages
 
-    local = (await asyncio.to_thread(read_pages, [raw_blob], [1], config)).get(1)
-    if local is not None and local.confident:
-        return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
-    if not vision:
-        if local is not None:
+        local = (await asyncio.to_thread(read_pages, [raw_blob], [1], config)).get(1)
+        if local is not None and local.confident:
             return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
-        return "", ""
-    vision_blob = (await asyncio.to_thread(_encode_jpeg, raw_blob)) if using_raw else raw_blob
-    if vision_blob is None:
-        if local is not None:
-            return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
-        return "", (
-            "image file — the image could not be decoded, so there was nothing "
-            "OCR could work on"
+        if not vision:
+            if local is not None:
+                return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+            return "", ""
+        vision_blob = (await asyncio.to_thread(_encode_jpeg, raw_blob)) if using_raw else raw_blob
+        if vision_blob is None:
+            if local is not None:
+                return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+            return "", (
+                "image file — the image could not be decoded, so there was nothing "
+                "OCR could work on"
+            )
+        pages, fatal = await _transcribe(
+            [vision_blob],
+            router,
+            route_kwargs=_vision_route_kwargs(router, config),
+            label_pages=False,
         )
-    pages, fatal = await _transcribe(
-        [vision_blob],
-        router,
-        route_kwargs=_vision_route_kwargs(router, config),
-        label_pages=False,
-    )
-    # No model could check this PC's doubtful read — keep it rather than hand
-    # back nothing (the asymmetry rule), labelled so nobody trusts it blindly.
-    if (fatal or not pages) and local is not None:
-        return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
-    if fatal:
-        return "", fatal
-    if not pages:
+        # No model could check this PC's doubtful read — keep it rather than hand
+        # back nothing (the asymmetry rule), labelled so nobody trusts it blindly.
+        if (fatal or not pages) and local is not None:
+            return local.text, f"image file — {OCR_MARK} ({note_for(local)})"
+        if fatal:
+            return "", fatal
+        if not pages:
+            return "", (
+                "image file — the current model returned no transcription; it may "
+                "not support vision (connect a vision-capable model and retry). "
+                "All orientations were already tried locally; do not create "
+                "rotated or converted scratch copies — tell the user this scan "
+                "needs a vision-capable model"
+            )
+        return pages[0], f"image file — {OCR_MARK} (vision transcription)"
+
+    # Multi-page raster scan (e.g., multi-page TIFF from a scanner/fax):
+    # mirror ocr_pdf's local-first + vision-fallback per-page path.
+    from .local_ocr import CHECK_FIGURES, LOCAL_NOTE, LOW_CONFIDENCE, read_pages
+
+    numbers = list(range(1, len(frames) + 1))
+    local_map = await asyncio.to_thread(read_pages, frames, numbers, config)
+    confident = {n: r for n, r in local_map.items() if r.confident}
+    todo = [(b, n) for b, n in zip(frames, numbers) if n not in confident]
+    by_page: dict[int, str] = {n: r.text for n, r in confident.items()}
+    local_used = set(confident)
+    fatal = ""
+    if todo and vision:
+        def _encode_frames() -> "list[tuple[bytes, int]]":
+            encoded: list[tuple[bytes, int]] = []
+            for raw_b, num in todo:
+                jpg = _encode_jpeg(raw_b)
+                if jpg is not None:
+                    encoded.append((jpg, num))
+            return encoded
+
+        vision_todo = await asyncio.to_thread(_encode_frames)
+        if vision_todo:
+            vision_pages, fatal = await _transcribe(
+                [b for b, _n in vision_todo],
+                router,
+                route_kwargs=_vision_route_kwargs(router, config),
+                label_pages=True,
+                page_numbers=[n for _b, n in vision_todo],
+            )
+            by_page.update(transcript_pages("\n\n".join(vision_pages)))
+    for _blob, number in todo:
+        if number in by_page:
+            continue
+        fallback = local_map.get(number)
+        if fallback is not None:
+            by_page[number] = fallback.text
+            local_used.add(number)
+    if not by_page:
+        if not vision:
+            return "", ""
+        if fatal:
+            return "", fatal
         return "", (
             "image file — the current model returned no transcription; it may "
-            "not support vision (connect a vision-capable model and retry)"
+            "not support vision (connect a vision-capable model and retry). "
+            "All orientations were already tried locally; do not create "
+            "rotated or converted scratch copies — tell the user this scan "
+            "needs a vision-capable model"
         )
-    return pages[0], f"image file — {OCR_MARK} (vision transcription)"
+    ordered = [n for n in numbers if n in by_page]
+    out_pages = [f"[page {n}]\n{by_page[n]}" for n in ordered]
+    local_count = sum(1 for n in ordered if n in local_used)
+    local_doubtful = any(n in local_used and not local_map[n].confident for n in ordered)
+    local_figures = any(n in local_used and local_map[n].number_heavy for n in ordered)
+    capped = total_frames > len(frames)
+    local_clause = ""
+    if local_count:
+        local_clause = f"; {local_count} {LOCAL_NOTE}"
+        if local_doubtful:
+            local_clause += f" — {LOW_CONFIDENCE}"
+        if local_figures or local_doubtful:
+            local_clause += f" — {CHECK_FIGURES}"
+    note = (
+        f"image file — {OCR_MARK} ({len(out_pages)} of {total_frames} page(s) transcribed"
+        + (f"; only the first {max_pages} pages are attempted" if capped else "")
+        + local_clause
+        + ")"
+    )
+    return "\n\n".join(out_pages), note
 
 
 # --------------------------------------------------- merge (mixed documents) ---
@@ -1279,7 +1491,11 @@ async def ocr_document(
         return "", STAYED_NO_OCR
     if is_image(p):
         text, note = await ocr_image(
-            p, router, config=config, **({} if vision else {"vision": False})
+            p,
+            router,
+            config=config,
+            max_pages=cap,
+            **({} if vision else {"vision": False}),
         )
     elif is_pdf_file(p):  # by content, so a mislabeled scan is reachable
         text, note = await ocr_pdf(

@@ -108,7 +108,7 @@ _TEXT_SUFFIXES: frozenset[str] = frozenset(
 
 #: Raster image suffixes -> described, never OCR'd.
 _IMAGE_SUFFIXES: frozenset[str] = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+    {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 )
 
 #: Structured document suffixes handled by dedicated parsers.

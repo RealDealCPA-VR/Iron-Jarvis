@@ -9137,9 +9137,10 @@ def extract_local_leaked_calls(
     return found, cleaned
 
 
-#: Read-only file/search tools eligible for cross-round unchanged dedup (F5).
+#: Read-only file/search/document tools eligible for cross-round unchanged dedup (F5).
 _DEDUP_READ_TOOLS: frozenset[str] = frozenset({
     "read_file", "grep", "glob", "list_files", "file_outline",
+    "read_document", "extract_pdf", "list_folder",
 })
 #: Strict allowlist of pure-read / non-filesystem-mutating tools: ANY tool NOT
 #: in this set (writes, edits, shell, delegate, spawn_agent, apply_patch,
@@ -9206,17 +9207,32 @@ class TurnLoopGuard:
         self._read_seen.clear()
 
     def _path_stat_stamp(self, name: str, args: Any) -> "tuple[int, int] | None":
-        """Best-effort ``(st_mtime_ns, st_size)`` for single-file reads inside workspace."""
-        if self._workspace is None or name not in ("read_file", "file_outline"):
+        """Best-effort ``(st_mtime_ns, st_size)`` for single-file/folder reads."""
+        if name not in ("read_file", "file_outline", "read_document", "extract_pdf", "list_folder"):
             return None
         if not isinstance(args, dict) or args.get("paths") is not None:
             return None
         raw = args.get("path") or args.get("file_path")
         if not isinstance(raw, str) or not raw.strip():
             return None
+        raw_s = raw.strip()
+        # Never stat a UNC / network share path synchronously on the event loop.
+        if raw_s.startswith(("\\\\", "//")):
+            return None
         try:
+            p = Path(raw_s)
+            if name in ("read_document", "extract_pdf", "list_folder"):
+                if p.is_absolute():
+                    target = p.resolve()
+                elif self._workspace is not None:
+                    target = (self._workspace.resolve() / p).resolve()
+                else:
+                    return None
+                st = target.stat()
+                return (int(st.st_mtime_ns), int(st.st_size))
+            if self._workspace is None:
+                return None
             root = self._workspace.resolve()
-            p = Path(raw.strip())
             target = (p if p.is_absolute() else root / p).resolve()
             if not target.is_relative_to(root):
                 return None

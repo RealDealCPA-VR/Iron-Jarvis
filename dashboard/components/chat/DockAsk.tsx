@@ -381,10 +381,10 @@ export function DockAsk({
       aria-label={total > 1 ? `A question for you, 1 of ${total}` : "A question for you"}
       tabIndex={-1}
       onKeyDownCapture={onKeyDownCapture}
-      className={`relative z-[1] rounded-[20px] bg-ink-800 outline-none ${EDGE[head.kind]}`}
+      className={`relative z-[1] flex max-h-[min(55vh,520px)] flex-col overflow-hidden rounded-[20px] bg-ink-800 outline-none ${EDGE[head.kind]}`}
     >
       {(total > 1 || stopHere) && (
-        <div className="-mb-1 flex items-center gap-3 px-4 pt-2.5 text-[12px] text-zinc-500">
+        <div className="-mb-1 flex shrink-0 items-center gap-3 px-4 pt-2.5 text-[12px] text-zinc-500">
           {total > 1 && <span data-testid="dock-ask-count">1 of {total}</span>}
           {stopHere && (
             <button
@@ -399,54 +399,56 @@ export function DockAsk({
           )}
         </div>
       )}
-      {head.kind === "cloud" ? (
-        <CloudAskCard key={head.id} ask={head.ask} onAnswer={(send) => onCloudAnswer?.(send)} />
-      ) : head.kind === "question" ? (
-        <AskUserCard
-          key={head.id}
-          ask={head.ask}
-          onAnswer={(answer) =>
-            onAnswerQuestion
-              ? onAnswerQuestion(head.id, answer)
-              : Promise.resolve("This question cannot be answered here.")
-          }
-          docked
-        />
-      ) : head.kind === "approval" ? (
-        <ApprovalCard
-          key={head.id}
-          approval={head.approval}
-          onConversation={onConversation}
-          docked
-          planText={planText}
-          scope={scope}
-          onRedirect={onRedirect}
-        />
-      ) : head.kind === "elicitation" ? (
-        <ElicitationCard
-          key={head.id}
-          ask={head.ask}
-          onAnswer={(act, content) => onAnswerElicitation(head.id, act, content)}
-          docked
-        />
-      ) : (
-        <SamplingCard
-          key={head.id}
-          ask={head.ask}
-          onDecide={(dec) => onDecideSampling(head.id, dec)}
-          docked
-        />
-      )}
+      <div data-testid="dock-ask-body" className="min-h-0 flex-1 overflow-y-auto">
+        {head.kind === "cloud" ? (
+          <CloudAskCard key={head.id} ask={head.ask} onAnswer={(send) => onCloudAnswer?.(send)} />
+        ) : head.kind === "question" ? (
+          <AskUserCard
+            key={head.id}
+            ask={head.ask}
+            onAnswer={(answer) =>
+              onAnswerQuestion
+                ? onAnswerQuestion(head.id, answer)
+                : Promise.resolve("This question cannot be answered here.")
+            }
+            docked
+          />
+        ) : head.kind === "approval" ? (
+          <ApprovalCard
+            key={head.id}
+            approval={head.approval}
+            onConversation={onConversation}
+            docked
+            planText={planText}
+            scope={scope}
+            onRedirect={onRedirect}
+          />
+        ) : head.kind === "elicitation" ? (
+          <ElicitationCard
+            key={head.id}
+            ask={head.ask}
+            onAnswer={(act, content) => onAnswerElicitation(head.id, act, content)}
+            docked
+          />
+        ) : (
+          <SamplingCard
+            key={head.id}
+            ask={head.ask}
+            onDecide={(dec) => onDecideSampling(head.id, dec)}
+            docked
+          />
+        )}
+      </div>
       {/* v1.448.0 (Wave A, A3): ONE quiet line saying where the composer went
           — it is hidden under this card while a question is up. */}
-      <p data-testid="dock-ask-box-note" className="-mt-1 px-4 pb-3 text-[11px] text-zinc-500">
+      <p data-testid="dock-ask-box-note" className="-mt-1 shrink-0 px-4 pb-3 text-[11px] text-zinc-500">
         {BOX_COMES_BACK_NOTE}
       </p>
       {/* Review: the live region is mounted with the card and the note is
           put INTO it — a status region mounted together with its words is
           often not announced (the v1.352.0 bell lesson). Empty, it takes no
           space. */}
-      <div role="status" data-testid="dock-ask-enter-live">
+      <div role="status" data-testid="dock-ask-enter-live" className="shrink-0">
         {enterBlockedOn !== null && enterBlockedOn === head.id && (
           <p
             data-testid="dock-ask-enter-blocked"
