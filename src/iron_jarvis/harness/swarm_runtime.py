@@ -454,7 +454,7 @@ def _cache_pct_from_usage(usage: dict[str, Any] | None) -> float | None:
     return round(min(100.0, max(0.0, (cached / denom) * 100.0)), 1)
 
 
-_LEAD_ACTORS = frozenset({"coordinator", "lead"})
+_LEAD_ACTORS = frozenset({"coordinator"})
 
 
 def _scan_and_format_inbox(

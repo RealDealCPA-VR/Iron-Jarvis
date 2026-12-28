@@ -42,8 +42,15 @@ from .script_tools import (
 
 _REDACT_SENTINEL = "***IJ_REDACTED_PLACEHOLDER***"
 
-_UNC_PATH_RX = re.compile(r"(?<!\\)\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+")
-_WIN_PATH_RX = re.compile(r"[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
+_UNC_PATH_RX = re.compile(
+    r"(?:"
+    r"(?<!\\)\\{2,4}[?.]\\{1,2}UNC\\{1,2}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+"
+    r"|(?<!\\)\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+"
+    r"|(?<![:/\\])//(?:[?.]/UNC/)?[A-Za-z0-9._-]+/[^\s'\"`,;)}\]<>|]+"
+    r")",
+    re.IGNORECASE,
+)
+_WIN_PATH_RX = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
 _POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
 _SECRET_TOKEN_RX = re.compile(
     r"(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|"

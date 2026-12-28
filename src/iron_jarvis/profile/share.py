@@ -301,10 +301,11 @@ def confirmed_preferences(
             return []
 
         target = str(folder or "").strip()
-        if turn is not None:
-            turn_wall = turn
-        elif target:
-            turn_wall, _cmap = wall.turn_and_map(engine, target, "")
+        if target:
+            if turn is not None:
+                turn_wall = turn
+            else:
+                turn_wall, _cmap = wall.turn_and_map(engine, target, "")
         else:
             turn_wall, _cmap = wall.outside_and_map(engine)
         if not getattr(turn_wall, "ok", False):

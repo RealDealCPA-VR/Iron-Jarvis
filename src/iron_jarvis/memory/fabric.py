@@ -1147,7 +1147,9 @@ class MemoryFabric:
                 if not gate.ok:
                     return []
                 proj_meta = _load_projects()
-                if project_id and project_id in proj_meta:
+                if project_id:
+                    if project_id not in proj_meta:
+                        return []
                     p_root, p_name = proj_meta[project_id]
                     if p_root and not gate.folder(p_root):
                         return []
@@ -1156,7 +1158,9 @@ class MemoryFabric:
 
                 def _outside_ok(h: FabricHit) -> bool:
                     hpid = str((h.extra or {}).get("project_id") or project_id or "").strip()
-                    if hpid and hpid in proj_meta:
+                    if hpid:
+                        if hpid not in proj_meta:
+                            return False
                         p_root, p_name = proj_meta[hpid]
                         if p_root and not gate.folder(p_root):
                             return False
@@ -1193,8 +1197,10 @@ class MemoryFabric:
             proj_meta = _load_projects()
 
             def _proj_ok(pid: str) -> bool:
-                if not pid or pid not in proj_meta:
+                if not pid:
                     return True
+                if pid not in proj_meta:
+                    return False
                 p_root, p_name = proj_meta[pid]
                 if p_root and not wall.may_tell(turn, cmap, folder=p_root):
                     return False
@@ -1204,10 +1210,6 @@ class MemoryFabric:
 
             if project_id and not _proj_ok(str(project_id)):
                 return []
-            if not project_id:
-                first_pid = str((hits[0].extra or {}).get("project_id") or "").strip()
-                if first_pid and not _proj_ok(first_pid):
-                    return []
 
             # C7-A2 (P0): Bare owner-side calls (wall.inherited() is None) on
             # a plain non-client project preserve 44-b owner recall while

@@ -90,6 +90,33 @@ def _ip_refusal_cloud(ip: Any) -> str | None:
     return None
 
 
+def _is_noncanonical_ipv4_host(host: str) -> bool:
+    """Return True if ``host`` looks like a non-canonical IPv4 literal
+    (hex ``0x7f000001``, octal ``0177.0.0.1``, shorthand ``127.1`` or
+    ``169.254.43518``, decimal integer ``2130706433``)."""
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
+        return False
+    for part in parts:
+        if not part:
+            return False
+        low = part.lower()
+        if low.startswith("0x"):
+            digits = low[2:]
+            if not digits or not all(c in "0123456789abcdef" for c in digits):
+                return False
+        elif all(c in "0123456789" for c in low):
+            continue
+        else:
+            return False
+    # Standard 4-part decimal dotted-quad without leading zeros is canonical.
+    if len(parts) == 4 and all(
+        p.isdigit() and (p == "0" or not p.startswith("0")) for p in parts
+    ):
+        return False
+    return True
+
+
 def validate_public_https_url(
     url: str,
     *,
@@ -98,19 +125,27 @@ def validate_public_https_url(
 ) -> str:
     """C10-A7 (P1): Strictly validate that ``url`` is a public ``https://`` URL.
 
-    Rejects non-HTTPS schemes, localhost/``.local``/``.localhost``/``.internal``
-    hosts, loopback/private/link-local/CGNAT/metadata IP literals (including
-    IPv4 decimal forms and IPv4-mapped IPv6), and (when ``resolve_dns=True``)
-    any hostname resolving to a non-public IP. Raises :class:`ValueError` on
-    any refusal.
+    Rejects non-HTTPS schemes, backslash-containing authorities,
+    localhost/``.local``/``.localhost``/``.internal`` hosts, non-canonical IPv4
+    literals (hex/octal/shorthand/decimal), loopback/private/link-local/CGNAT/
+    metadata IP literals (including IPv4-mapped IPv6), and (when
+    ``resolve_dns=True``) any hostname resolving to a non-public IP. Raises
+    :class:`ValueError` on any refusal.
     """
     import ipaddress
+    import re
     import socket
     from urllib.parse import urlparse
 
     raw = str(url or "").strip()
     if not raw:
         raise ValueError("empty download URL")
+    if "://" not in raw:
+        raise ValueError("download URL missing scheme separator")
+    after_scheme = raw.split("://", 1)[1]
+    authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
+    if "\\" in authority:
+        raise ValueError("download URL authority contains backslash")
     parsed = urlparse(raw)
     if parsed.scheme.lower() != "https":
         raise ValueError(
@@ -121,8 +156,10 @@ def validate_public_https_url(
         raise ValueError("download URL has no host")
     if host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
         raise ValueError(f"download URL host {host!r} is local/private")
+    if _is_noncanonical_ipv4_host(host):
+        raise ValueError(f"download URL uses non-canonical IPv4 host {host!r}")
     try:
-        literal = ipaddress.ip_address(int(host)) if host.isdigit() else ipaddress.ip_address(host)
+        literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None:
@@ -324,8 +361,8 @@ class CloudDriveConnector(LTMConnector):
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        max_bytes: int = MAX_CLOUD_FILE_BYTES,
-        max_redirects: int = MAX_CLOUD_REDIRECTS,
+        max_bytes: int | None = None,
+        max_redirects: int | None = None,
         validate_initial: bool = True,
     ) -> bytes:
         """C10-A7 (P1): Download *url* with bounded manual HTTPS redirect
@@ -334,6 +371,8 @@ class CloudDriveConnector(LTMConnector):
         """
         from urllib.parse import urljoin
 
+        byte_cap = MAX_CLOUD_FILE_BYTES if max_bytes is None else int(max_bytes)
+        redirect_cap = MAX_CLOUD_REDIRECTS if max_redirects is None else int(max_redirects)
         client = self._client()
         resolve_dns = not _uses_mock_transport(client)
         cur_url = str(url or "").strip()
@@ -341,7 +380,7 @@ class CloudDriveConnector(LTMConnector):
             validate_public_https_url(cur_url, resolve_dns=resolve_dns)
         cur_headers: dict[str, str] = dict(headers) if headers else {}
 
-        for hop in range(max_redirects + 1):
+        for hop in range(redirect_cap + 1):
             stream_fn = getattr(client, "stream", None)
             if callable(stream_fn):
                 with stream_fn("GET", cur_url, headers=cur_headers or None) as resp:
@@ -349,7 +388,7 @@ class CloudDriveConnector(LTMConnector):
                     if 300 <= status < 400:
                         resp_headers = getattr(resp, "headers", None) or {}
                         loc = resp_headers.get("location") or resp_headers.get("Location")
-                        if not loc or hop >= max_redirects:
+                        if not loc or hop >= redirect_cap:
                             raise ValueError(
                                 f"download redirect rejected (status {status}, hop {hop})"
                             )
@@ -369,14 +408,14 @@ class CloudDriveConnector(LTMConnector):
                             cl_val = int(str(cl_raw).strip())
                         except ValueError:
                             cl_val = -1
-                        if cl_val > max_bytes:
-                            raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                        if cl_val > byte_cap:
+                            raise ValueError(f"cloud file exceeds {byte_cap} byte cap")
                     buf = bytearray()
                     for chunk in resp.iter_bytes():
                         if not chunk:
                             continue
-                        if len(buf) + len(chunk) > max_bytes:
-                            raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                        if len(buf) + len(chunk) > byte_cap:
+                            raise ValueError(f"cloud file exceeds {byte_cap} byte cap")
                         buf.extend(chunk)
                     return bytes(buf)
             else:
@@ -385,7 +424,7 @@ class CloudDriveConnector(LTMConnector):
                 if 300 <= status < 400:
                     resp_headers = getattr(resp, "headers", None) or {}
                     loc = resp_headers.get("location") or resp_headers.get("Location")
-                    if not loc or hop >= max_redirects:
+                    if not loc or hop >= redirect_cap:
                         raise ValueError(
                             f"download redirect rejected (status {status}, hop {hop})"
                         )
@@ -399,8 +438,8 @@ class CloudDriveConnector(LTMConnector):
                     continue
                 self._raise(resp)
                 raw = bytes(getattr(resp, "content", b""))
-                if len(raw) > max_bytes:
-                    raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                if len(raw) > byte_cap:
+                    raise ValueError(f"cloud file exceeds {byte_cap} byte cap")
                 return raw
         raise ValueError("too many download redirects")
 

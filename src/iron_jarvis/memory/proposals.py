@@ -974,8 +974,10 @@ def _clean_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _reject_unsafe_note_spelling(raw: str) -> None:
-    """Reject UNC/network/device paths, NUL bytes, and Windows ADS colons
-    BEFORE any filesystem ``resolve()`` call (C10-A6)."""
+    """Reject UNC/network/device paths, NUL bytes, Windows drive-relative paths,
+    and Windows ADS colons BEFORE any filesystem ``resolve()`` call (C10-A6)."""
+    import re
+
     from ..tools.base import _network_spelling
 
     text = str(raw or "").strip()
@@ -985,6 +987,10 @@ def _reject_unsafe_note_spelling(raw: str) -> None:
         raise ValueError("invalid note path")
     if _network_spelling(text):
         raise ValueError(f"“{text[:120]}” is a network or device path and is not allowed")
+    if re.match(r"^[A-Za-z]:(?![\\/])", text) or (
+        os.path.splitdrive(text)[0] and not Path(text).is_absolute()
+    ):
+        raise ValueError(f"“{text[:120]}” is a drive-relative path and is not allowed")
     if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:
         raise ValueError(f"“{text[:120]}” contains an alternate data stream colon")
 

@@ -325,11 +325,18 @@ def _read_zip_member_bounded(
     info: zipfile.ZipInfo,
     *,
     member_cap: int,
-    remaining_total: int,
+    total_box: list[int],
     archive_size: int,
+    total_cap: int | None = None,
 ) -> bytes:
     """Stream-read a ZIP member with per-member, cumulative, and ratio caps
-    (never trusting untrusted ZIP header ``file_size`` / ``compress_size``)."""
+    (never trusting untrusted ZIP header ``file_size`` / ``compress_size``).
+
+    ``total_box[0]`` is incremented on every streamed chunk BEFORE raising
+    ``_MemberTooBig`` or hitting CRC/stream errors so aborted/corrupt members
+    cannot evade the archive-wide decompression budget (C10-A12).
+    """
+    cap_total = MAX_ZIP_TOTAL_BYTES if total_cap is None else int(total_cap)
     chunks: list[bytes] = []
     read_so_far = 0
     comp = info.compress_size if info.compress_size > 0 else archive_size
@@ -339,13 +346,20 @@ def _read_zip_member_bounded(
             chunk = fh.read(_ZIP_STREAM_CHUNK)
             if not chunk:
                 break
-            read_so_far += len(chunk)
+            n = len(chunk)
+            read_so_far += n
+            total_box[0] += n
+            if total_box[0] > cap_total:
+                raise ValueError(
+                    f"zip export exceeds maximum total uncompressed size ({cap_total // (1024 * 1024)} MB)"
+                )
+            if (
+                total_box[0] > MAX_ZIP_RATIO_MIN_BYTES
+                and (total_box[0] / max(archive_size, 1)) > MAX_ZIP_RATIO
+            ):
+                raise ValueError("zip export exceeds safe decompression ratio")
             if read_so_far > member_cap:
                 raise _MemberTooBig()
-            if read_so_far > remaining_total:
-                raise ValueError(
-                    f"zip export exceeds maximum total uncompressed size ({MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB)"
-                )
             if read_so_far > MAX_ZIP_RATIO_MIN_BYTES and (read_so_far / effective_comp) > MAX_ZIP_RATIO:
                 raise ValueError("zip export exceeds safe decompression ratio")
             chunks.append(chunk)
@@ -388,13 +402,12 @@ def extract_export_text(path: str | Path) -> tuple[str, str]:
                     1 if "myactivity" in i.filename.lower() else 2
                 )
             )
-            total_decompressed = 0
+            total_box = [0]
             for info in infos:
                 if info.file_size > MAX_ZIP_MEMBER_BYTES:
                     skipped_big = True
                     continue
-                remaining = MAX_ZIP_TOTAL_BYTES - total_decompressed
-                if remaining <= 0:
+                if total_box[0] >= MAX_ZIP_TOTAL_BYTES:
                     raise ValueError(
                         f"zip export exceeds maximum total uncompressed size ({MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB)"
                     )
@@ -403,8 +416,9 @@ def extract_export_text(path: str | Path) -> tuple[str, str]:
                         z,
                         info,
                         member_cap=MAX_ZIP_MEMBER_BYTES,
-                        remaining_total=remaining,
+                        total_box=total_box,
                         archive_size=archive_size,
+                        total_cap=MAX_ZIP_TOTAL_BYTES,
                     )
                 except _MemberTooBig:
                     skipped_big = True
@@ -413,12 +427,6 @@ def extract_export_text(path: str | Path) -> tuple[str, str]:
                     raise
                 except (zipfile.BadZipFile, OSError, EOFError, zlib.error, RuntimeError):
                     continue
-                total_decompressed += len(payload)
-                if (
-                    total_decompressed > MAX_ZIP_RATIO_MIN_BYTES
-                    and (total_decompressed / max(archive_size, 1)) > MAX_ZIP_RATIO
-                ):
-                    raise ValueError("zip export exceeds safe decompression ratio")
                 got = _try_member(info.filename, payload)
                 if got is not None:
                     return got

@@ -1476,6 +1476,38 @@ def told_lessons(
                 except Exception:  # noqa: BLE001 — fail closed on unreadable DB
                     run_local = None
 
+        def _evidence_folders(row: Any) -> tuple[list[str], bool]:
+            """Extract direct folder/workspace fields from raw ``evidence_json``
+            (and any row-level folder/workspace attributes). Returns
+            ``(folders, valid)`` where ``valid=False`` on malformed JSON."""
+            folders: list[str] = []
+            for attr in ("folder", "workspace", "workspace_path"):
+                av = str(getattr(row, attr, "") or "").strip()
+                if av:
+                    folders.append(av)
+            raw_ev = getattr(row, "evidence_json", None)
+            if not raw_ev:
+                return folders, True
+            try:
+                parsed = json.loads(raw_ev) if isinstance(raw_ev, str) else raw_ev
+            except (TypeError, ValueError):
+                return folders, False
+            entries = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                for key in ("folder", "workspace", "workspace_path"):
+                    fv = str(item.get(key) or "").strip()
+                    if fv:
+                        folders.append(fv)
+                extra_f = item.get("folders")
+                if isinstance(extra_f, (list, tuple)):
+                    for fv in extra_f:
+                        fs = str(fv or "").strip()
+                        if fs:
+                            folders.append(fs)
+            return folders, True
+
         passages = [
             (kind, ref, "", str(getattr(r, "text", "") or ""))
             for r, refs in zip(rows, sources)
@@ -1499,10 +1531,16 @@ def told_lessons(
                             lo_blocked = True
                             break
                     elif kind == wall.PASSAGE_RUN:
-                        if run_local is None or run_local.get(ref, False):
+                        if run_local is None or run_local.get(ref, True):
                             lo_blocked = True
                             break
                 if lo_blocked:
+                    continue
+            ev_folders, ev_ok = _evidence_folders(r)
+            if not ev_ok:
+                continue
+            if ev_folders and check_unsourced:
+                if cmap is None or any(not wall.may_tell(turn, cmap, folder=fv) for fv in ev_folders):
                     continue
             if refs:
                 if mine is not None and len(mine) == len(refs) and all(mine) and _text_allowed(text):
