@@ -154,6 +154,8 @@ class CommandTool(Tool):
     """A runtime-built tool that fills an argv template from its parameters and
     runs it (shell=False) inside the session workspace."""
 
+    returns_untrusted_content = True  # C8-A10: custom binary stdout/stderr is untrusted data
+
     def __init__(self, record: DynamicToolRecord) -> None:
         self.name = record.name
         self.description = record.description or f"custom tool {record.name}"
@@ -216,6 +218,17 @@ class CommandTool(Tool):
         ]
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # C8-A10 (P1): Enforce tryout, sealed-room, Windows-fence, Docker, and
+        # low-trust confinement BEFORE touching the host PC.
+        from .runcode import check_host_tool_confinement
+
+        confined = await check_host_tool_confinement(
+            self.name,
+            ctx,
+            isolate=bool(args.get("_isolate")) if isinstance(args, dict) else False,
+        )
+        if confined is not None:
+            return confined
         # DEAD PROGRAM FIRST (v1.205.0): a tool that can NEVER run must say so
         # before quibbling about arguments — "missing required: path" on a tool
         # whose program does not exist sends the caller fixing the wrong thing.

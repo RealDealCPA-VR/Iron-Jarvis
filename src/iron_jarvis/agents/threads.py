@@ -2586,8 +2586,10 @@ class AgentThreads:
             # this branch exists to prevent, reintroduced by the fix for it.
             # (The test that should have caught it asserted `startswith(header)`,
             # which is trivially true of a doubled header; it now counts.)
-            content = approved
-            mem_title = f"Panel: {title}"
+            from ..detections.redact import mask as _mask_secrets
+
+            content = _mask_secrets(approved)
+            mem_title = _mask_secrets(f"Panel: {title}")
             out: dict[str, Any] = {
                 "ok": True,
                 "preview": False,
@@ -2601,7 +2603,7 @@ class AgentThreads:
                 "title": mem_title,
                 "messages": len(msgs),
                 "participants": [str(p.get("name") or "?") for p in participants],
-                "items": await asyncio.to_thread(review_items, approved),
+                "items": await asyncio.to_thread(review_items, content),
                 "content": content,
                 "note": "committed the text you approved (no re-distillation)",
             }
@@ -2659,9 +2661,15 @@ class AgentThreads:
             out["note"] = note
         if preview:
             return out
+        from ..detections.redact import mask as _mask_secrets
+
+        safe_title = _mask_secrets(mem_title)
+        safe_content = _mask_secrets(content)
+        out["title"] = safe_title
+        out["content"] = safe_content
         try:
             out["ref"] = await asyncio.to_thread(
-                ltm.append, mem_title, content, source=src
+                ltm.append, safe_title, safe_content, source=src
             )
         except ValueError:
             raise

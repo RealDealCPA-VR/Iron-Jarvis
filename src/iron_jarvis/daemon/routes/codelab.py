@@ -13,6 +13,7 @@ daemon that is already loopback-bound and token-guarded.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -94,7 +95,7 @@ def register(app: FastAPI, d) -> None:
         its failure rather than being dressed up as success.
         """
         store = d.platform.code_artifacts
-        rec = store.get(artifact_id)
+        rec = await asyncio.to_thread(store.get, artifact_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="no such code artifact")
 
@@ -109,9 +110,9 @@ def register(app: FastAPI, d) -> None:
         except ScriptRunFailed as exc:
             # Could not even start (no interpreter, timeout, missing shell).
             # 400, and recorded so the page shows WHY the last run failed.
-            store.record_run(artifact_id, -1, f"[not run] {exc}")
+            await asyncio.to_thread(store.record_run, artifact_id, -1, f"[not run] {exc}")
             raise HTTPException(status_code=400, detail=str(exc))
-        updated = store.record_run(artifact_id, rc, output)
+        updated = await asyncio.to_thread(store.record_run, artifact_id, rc, output)
         return {
             "ok": rc == 0,
             "exit_code": rc,

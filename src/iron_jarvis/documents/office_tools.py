@@ -1277,6 +1277,9 @@ class RestoreDocumentVersionTool(Tool):
             target = self._target(args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
             return None
+        w_ok, _w_err = await asyncio.to_thread(_wall_check_path, target, ctx)
+        if not w_ok:
+            return None
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -1306,6 +1309,26 @@ class RestoreDocumentVersionTool(Tool):
         allowed, reason = fs_read_ok(target)
         if not allowed:
             return ToolResult(ok=False, error=reason)
+        from .excel_tools import _excel_wall_check_workbook
+
+        def _wall_check_copy(p: Path) -> tuple[bool, str]:
+            if p.suffix.lower() in (".xlsx", ".xlsm", ".xls"):
+                return _excel_wall_check_workbook(p, ctx)
+            return _wall_check_full_file(p, ctx)
+
+        def _wall_check_initial() -> tuple[bool, str]:
+            w_ok, w_err = _wall_check_path(target, ctx)
+            if not w_ok:
+                return False, w_err
+            if target.is_file():
+                return _wall_check_copy(target)
+            return True, ""
+
+        # C8-A4 (P0): Enforce Client Wall on target path & document content
+        # before reading versions or restoring an earlier copy.
+        wall_ok, wall_err = await asyncio.to_thread(_wall_check_initial)
+        if not wall_ok:
+            return ToolResult(ok=False, error=wall_err)
 
         def _run() -> "dict[str, Any]":
             rows = versions.versions_of(ctx.engine, target)
@@ -1315,6 +1338,12 @@ class RestoreDocumentVersionTool(Tool):
                 raise LookupError(
                     f"{target.name} has no version {n} (kept: {have}), so nothing was changed"
                 )
+            if getattr(v, "copy_path", None):
+                cp = Path(v.copy_path)
+                if cp.is_file():
+                    c_ok, c_err = _wall_check_copy(cp)
+                    if not c_ok:
+                        raise LookupError(c_err)
             return versions.restore(ctx.engine, ctx.config.home, v.id)
 
         try:

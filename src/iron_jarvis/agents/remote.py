@@ -81,14 +81,55 @@ from ..core.ids import new_id, utcnow
 from . import remote_files as _remote_files
 from ..tools.base import Tool, ToolContext, ToolResult
 
-#: Per-event-loop pooled httpx.AsyncClient cache (loop -> {follow_redirects: client}).
+#: Per-event-loop pooled httpx.AsyncClient cache
+#: (loop -> {(follow_redirects, trust_env): client}).
 #: WeakKeyDictionary ensures closed loops are GC'd without retaining references.
-_REMOTE_CLIENT_POOLS: "WeakKeyDictionary[asyncio.AbstractEventLoop, dict[bool, Any]]" = (
+_REMOTE_CLIENT_POOLS: "WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[bool, bool], Any]]" = (
     WeakKeyDictionary()
 )
 
 
-def _pooled_remote_client(*, follow_redirects: bool = False) -> Any | None:
+def _trust_env_for_remote(url: str, base_url: str = "") -> bool:
+    """C8-A11 (P1): Never forward loopback/private/LAN/Tailscale or paired
+    task-door peer traffic through ambient HTTP_PROXY / HTTPS_PROXY."""
+    from ..providers.egress import private_host
+    from .task_door import is_task_door_url
+
+    for candidate in (url, base_url):
+        if candidate and (private_host(candidate) or is_task_door_url(candidate)):
+            return False
+    return True
+
+
+def _make_async_client(
+    httpx_mod: Any,
+    *,
+    timeout: Any,
+    follow_redirects: bool = False,
+    trust_env: bool = False,
+) -> Any:
+    """Construct ``httpx.AsyncClient`` with explicit ``trust_env`` and
+    ``follow_redirects``, tolerating minimal test-double constructors when
+    ``httpx.AsyncClient`` is monkeypatched."""
+    try:
+        return httpx_mod.AsyncClient(
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            trust_env=trust_env,
+        )
+    except TypeError:
+        real_cls = getattr(getattr(httpx_mod, "_client", None), "AsyncClient", None)
+        if httpx_mod.AsyncClient is real_cls:
+            raise
+        try:
+            return httpx_mod.AsyncClient(timeout=timeout, follow_redirects=follow_redirects)
+        except TypeError:
+            return httpx_mod.AsyncClient(timeout=timeout)
+
+
+def _pooled_remote_client(
+    *, follow_redirects: bool = False, trust_env: bool = False
+) -> Any | None:
     """Return a bounded, loop-scoped ``httpx.AsyncClient`` backed by the shared
     TLS context (``core.http.ssl_context``), or ``None`` when ``httpx.AsyncClient``
     has been monkeypatched (callers fall back to ``async with httpx.AsyncClient(...)``
@@ -108,11 +149,12 @@ def _pooled_remote_client(*, follow_redirects: bool = False) -> Any | None:
     if bucket is None:
         bucket = {}
         _REMOTE_CLIENT_POOLS[loop] = bucket
-    key = bool(follow_redirects)
+    key = (bool(follow_redirects), bool(trust_env))
     client = bucket.get(key)
     if client is None or getattr(client, "is_closed", False):
         client = real_cls(
-            follow_redirects=key,
+            follow_redirects=key[0],
+            trust_env=key[1],
             verify=ssl_context(),
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
         )
@@ -713,13 +755,16 @@ class RemoteAgentRegistry:
         # this scope expiring earns the deadline wording: a TimeoutError raised
         # INSIDE the call keeps its own message (the v1.228.0 lesson).
         deadline = asyncio.timeout(timeout)
+        use_env = _trust_env_for_remote(url, record.base_url or "")
         try:
             async with deadline:
-                pooled = _pooled_remote_client(follow_redirects=False)
+                pooled = _pooled_remote_client(follow_redirects=False, trust_env=use_env)
                 if pooled is not None:
                     resp = await pooled.post(url, json=payload, headers=headers, timeout=timeout)
                 else:
-                    async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with _make_async_client(
+                        httpx, timeout=timeout, follow_redirects=False, trust_env=use_env
+                    ) as client:
                         resp = await client.post(url, json=payload, headers=headers)
         except TimeoutError as exc:
             if deadline.expired():
@@ -876,11 +921,13 @@ class RemoteAgentRegistry:
         timeout = min(record.timeout_s or 120, 15)
         try:
             async with asyncio.timeout(timeout):
-                pooled = _pooled_remote_client(follow_redirects=False)
+                pooled = _pooled_remote_client(follow_redirects=False, trust_env=False)
                 if pooled is not None:
                     resp = await pooled.get(door_address(record.base_url), headers=headers, timeout=timeout)
                 else:
-                    async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with _make_async_client(
+                        httpx, timeout=timeout, follow_redirects=False, trust_env=False
+                    ) as client:
                         resp = await client.get(door_address(record.base_url), headers=headers)
         except Exception:  # noqa: BLE001 — timeout / connection / DNS
             return {
@@ -1133,19 +1180,39 @@ class DelegateRemoteTool(Tool):
 
         async def _fetch(url: str) -> bytes:
             file_timeout = min(record.timeout_s or 120, 60)
-            pooled = _pooled_remote_client(follow_redirects=False)
-            if pooled is not None:
-                r = await pooled.get(url, timeout=file_timeout)
-                r.raise_for_status()
-                blob = r.content
-            else:
-                async with httpx.AsyncClient(timeout=file_timeout) as c:
+            use_env = _trust_env_for_remote(url, record.base_url or "")
+            # C8-A11 (P1): Stream with an incremental byte cap inside a total
+            # wall-clock deadline so oversized or trickled bodies never OOM or
+            # stall the daemon.
+            async with asyncio.timeout(file_timeout):
+                pooled = _pooled_remote_client(follow_redirects=False, trust_env=use_env)
+                if pooled is not None:
+                    async with pooled.stream("GET", url, timeout=file_timeout) as r:
+                        r.raise_for_status()
+                        got = bytearray()
+                        async for chunk in r.aiter_bytes():
+                            got.extend(chunk)
+                            if len(got) > rf.MAX_FILE_BYTES:
+                                raise ValueError("too large")
+                        return bytes(got)
+                async with _make_async_client(
+                    httpx, timeout=file_timeout, follow_redirects=False, trust_env=use_env
+                ) as c:
+                    if hasattr(c, "stream") and callable(c.stream):
+                        async with c.stream("GET", url) as r:
+                            r.raise_for_status()
+                            got = bytearray()
+                            async for chunk in r.aiter_bytes():
+                                got.extend(chunk)
+                                if len(got) > rf.MAX_FILE_BYTES:
+                                    raise ValueError("too large")
+                            return bytes(got)
                     r = await c.get(url)
                     r.raise_for_status()
                     blob = r.content
-            if len(blob) > rf.MAX_FILE_BYTES:
-                raise ValueError("too large")
-            return blob
+                    if len(blob) > rf.MAX_FILE_BYTES:
+                        raise ValueError("too large")
+                    return blob
 
         try:
             files, notes = await rf.collect(

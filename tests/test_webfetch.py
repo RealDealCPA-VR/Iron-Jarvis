@@ -128,10 +128,11 @@ async def test_happy_path_extracts_readable_text(ctx):
     assert "Example Domain\nThis domain is for use" in res.output
     assert "First point\nSecond point" in res.output
 
-    # The model-facing output is fenced as UNTRUSTED data + shows title & URL.
+    # The model-facing output is fenced as UNTRUSTED data + shows URL outside and title inside.
     assert "UNTRUSTED CONTENT" in res.output
     assert "END UNTRUSTED CONTENT" in res.output
-    assert res.output.startswith("Example Domain\nhttps://example.com/")
+    assert res.output.startswith("https://example.com/\n")
+    assert "Example Domain" in res.output.split("UNTRUSTED CONTENT", 1)[1]
 
     assert http_get.calls == ["https://example.com/"]
 

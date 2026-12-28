@@ -779,17 +779,24 @@ def register(
             import httpx
 
             async def _fetch(url: str) -> bytes:
-                # STREAMED, aborted past the cap — never buffer a body whose
-                # size the other machine chose.
-                async with httpx.AsyncClient(timeout=min(rec.timeout_s or 120, 60)) as c:
-                    async with c.stream("GET", url) as r:
-                        r.raise_for_status()
-                        got = bytearray()
-                        async for chunk in r.aiter_bytes():
-                            got.extend(chunk)
-                            if len(got) > rf.MAX_FILE_BYTES:
-                                raise ValueError("too large")
-                        return bytes(got)
+                # STREAMED, aborted past the cap under a total wall-clock
+                # deadline (C8-A11) — never buffer an oversized or trickled body.
+                from ...agents.remote import _make_async_client, _trust_env_for_remote
+
+                file_timeout = min(rec.timeout_s or 120, 60)
+                use_env = _trust_env_for_remote(url, rec.base_url or "")
+                async with asyncio.timeout(file_timeout):
+                    async with _make_async_client(
+                        httpx, timeout=file_timeout, follow_redirects=False, trust_env=use_env
+                    ) as c:
+                        async with c.stream("GET", url) as r:
+                            r.raise_for_status()
+                            got = bytearray()
+                            async for chunk in r.aiter_bytes():
+                                got.extend(chunk)
+                                if len(got) > rf.MAX_FILE_BYTES:
+                                    raise ValueError("too large")
+                            return bytes(got)
 
             files, notes = await rf.collect(entries, base_url=rec.base_url or "", fetch=_fetch)
 

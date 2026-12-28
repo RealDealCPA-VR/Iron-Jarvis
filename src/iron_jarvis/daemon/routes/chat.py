@@ -142,6 +142,7 @@ from ..chat_turn import (
     _taint_chat_turn,  # noqa: F401 — re-exported; the lane taints via _fence_tool_output (v1.311.0)
     _batchable_call,
     _fence_tool_output,
+    _has_reported_injection,
     _run_tool_round,
     _invoke_helper,
     _HELPER_TOOLS,
@@ -3139,8 +3140,12 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail="mode must be 'full' or 'compact'")
         if fmt not in ("markdown", "html"):
             raise HTTPException(status_code=400, detail="format must be 'markdown' or 'html'")
-        with session_scope(d.platform.engine) as db:
-            r = db.get(ChatThreadRecord, thread_id)
+
+        def _load_share_thread():
+            with session_scope(d.platform.engine) as db:
+                return db.get(ChatThreadRecord, thread_id)
+
+        r = await asyncio.to_thread(_load_share_thread)
         # v1.367.0: Chat's share renders CHATS; an IJ harness session is not
         # one (it never shows in Chat), so it is not found here either.
         if r is None or is_build_thread(r):
@@ -3258,8 +3263,12 @@ def register(app: FastAPI, d) -> None:
         mode = (body.mode or "distill").strip().lower()
         if mode not in ("distill", "full"):
             raise HTTPException(status_code=400, detail="mode must be 'distill' or 'full'")
-        with session_scope(d.platform.engine) as db:
-            r = db.get(ChatThreadRecord, thread_id)
+
+        def _load_remember_thread():
+            with session_scope(d.platform.engine) as db:
+                return db.get(ChatThreadRecord, thread_id)
+
+        r = await asyncio.to_thread(_load_remember_thread)
         if r is None:
             raise HTTPException(status_code=404, detail="no such thread")
         _refuse_build_session(r)
@@ -3322,9 +3331,12 @@ def register(app: FastAPI, d) -> None:
             f"_Committed from the chat “{title}”"
             f" ({len(msgs)} messages{', ' + stamp if stamp else ''})._\n\n"
         )
-        content = header + content_body + f"\n\n---\nthread: {thread_id}"
+        from ...detections.redact import mask as _redact_mask
+
+        note_title = str(_redact_mask(f"Chat: {title}"))
+        content = str(_redact_mask(header + content_body + f"\n\n---\nthread: {thread_id}"))
         try:
-            ref = ltm.append(f"Chat: {title}", content, source=src)
+            ref = await asyncio.to_thread(ltm.append, note_title, content, source=src)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:  # noqa: BLE001 — surface an append failure honestly
@@ -3333,7 +3345,7 @@ def register(app: FastAPI, d) -> None:
             )
         out: dict[str, Any] = {
             "ok": True, "ref": ref, "source": src, "distilled": distilled,
-            "title": f"Chat: {title}", "messages": len(msgs),
+            "title": note_title, "messages": len(msgs),
         }
         if used_provider and distilled:
             out["provider"] = used_provider
@@ -3369,8 +3381,11 @@ def register(app: FastAPI, d) -> None:
         from ...providers.adapters.base import LLMMessage
         from ...providers.adapters.mock import MockLLMAdapter
 
-        with session_scope(d.platform.engine) as db:
-            r = db.get(ChatThreadRecord, thread_id)
+        def _load_crystallize_thread():
+            with session_scope(d.platform.engine) as db:
+                return db.get(ChatThreadRecord, thread_id)
+
+        r = await asyncio.to_thread(_load_crystallize_thread)
         if r is None:
             raise HTTPException(status_code=404, detail="no such thread")
         _refuse_build_session(r)
@@ -9342,7 +9357,9 @@ async def chat_stream(
                         and not _plans[i]["refused"]
                         and failure_is_outside_text(_plans[i]["t"], result)
                     )
-                    if ran or _pack_failure:
+                    if ran or _pack_failure or (
+                        not _plans[i]["refused"] and _has_reported_injection(result)
+                    ):
                         # FENCE + TAINT (v1.298.0) — the shared helper
                         # (lock-step with chat_turn); for a batched reader
                         # this lands before any writer of the round runs.

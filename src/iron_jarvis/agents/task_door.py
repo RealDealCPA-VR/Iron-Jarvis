@@ -1445,15 +1445,17 @@ async def _bounded_post(
     deadline = asyncio.timeout(REPLY_TIMEOUT_S)
     try:
         async with deadline:
-            from .remote import _pooled_remote_client
+            from .remote import _make_async_client, _pooled_remote_client
 
-            pooled = _pooled_remote_client(follow_redirects=False)
+            pooled = _pooled_remote_client(follow_redirects=False, trust_env=False)
             if pooled is not None:
                 resp = await pooled.post(
                     target, json=body, headers=headers, timeout=REPLY_TIMEOUT_S
                 )
             else:
-                async with httpx.AsyncClient(timeout=REPLY_TIMEOUT_S, follow_redirects=False) as client:
+                async with _make_async_client(
+                    httpx, timeout=REPLY_TIMEOUT_S, follow_redirects=False, trust_env=False
+                ) as client:
                     resp = await client.post(target, json=body, headers=headers)
         status = int(getattr(resp, "status_code", 0) or 0)
         try:

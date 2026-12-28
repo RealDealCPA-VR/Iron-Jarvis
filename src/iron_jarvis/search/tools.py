@@ -226,6 +226,9 @@ class HistorySearchTool(Tool):
             )
         try:
             want = _int(args.get("limit"), 20)
+            # C8-A6 (P0): Overscan before Local-only and Client Wall filtering
+            # so hidden hits do not starve visible results.
+            fetch_limit = min(MAX_LIMIT, max(want * 3, 15)) if want > 0 else want
             kinds_arg = _kinds(args.get("kind"))
             project_arg = str(args.get("project_id") or "").strip() or None
             after_arg = args.get("after") or None
@@ -238,7 +241,7 @@ class HistorySearchTool(Tool):
                     project_id=project_arg,
                     after=after_arg,
                     before=before_arg,
-                    limit=want,
+                    limit=fetch_limit,
                 )
                 return found, self.index.mode
 
@@ -255,30 +258,99 @@ class HistorySearchTool(Tool):
                 similar_history, getattr(self.index, "engine", None), self.embedder, query,
                 kinds_arg,
                 project_id=project_arg,
-                after=after_arg, before=before_arg, limit=want,
+                after=after_arg, before=before_arg, limit=fetch_limit,
                 notes=down,
             )
             down_said = down_words(down)
             if extra:
-                hits = blend(hits, extra, max(1, min(MAX_LIMIT, want)))
+                hits = blend(hits, extra, max(1, min(MAX_LIMIT, fetch_limit)))
         except Exception as exc:  # noqa: BLE001 — a search must never crash a run
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
-        # LOCAL ONLY (v1.332.0): a chat switched to local only is found only
-        # by work that itself stays on this network (fabric recall's rule);
-        # unreadable setting → every desktop chat is left out (fail closed).
+        # LOCAL ONLY (v1.332.0 + C8-A6): chats AND agent sessions marked Local
+        # only (or with unreadable/corrupt options_json) are found only by
+        # internal work that itself stays on this network; fail closed on DB
+        # read errors or outside turns.
         from ..providers import egress as _egress
+        from ..workmap.clients import wall as _wall
 
-        if not _egress.may_recall_local_only_chats():
-            kept_home = await asyncio.to_thread(
-                _egress.local_only_thread_ids, getattr(self.index, "engine", None)
+        _on_owner = False
+        try:
+            _on_owner = bool(_wall.on_owner_screen())
+        except Exception:  # noqa: BLE001
+            _on_owner = False
+        _enforce_lo = False
+        if not _on_owner:
+            try:
+                _enforce_lo = bool(getattr(_wall.current(), "outside", False)) or (
+                    not bool(_egress.may_recall_local_only_chats())
+                )
+            except Exception:  # noqa: BLE001 — fail closed
+                _enforce_lo = True
+        if _enforce_lo and hits:
+            def _filter_local_only(engine: Any, items: list[Any]) -> list[Any]:
+                import json as _json
+
+                kept_home = _egress.local_only_thread_ids(engine)
+                session_ids = sorted(
+                    {
+                        str(h.ref or h.thread_id or "").strip()
+                        for h in items
+                        if h.kind == "session" and str(h.ref or h.thread_id or "").strip()
+                    }
+                )
+                session_local: "dict[str, bool] | None" = {} if engine is not None else None
+                if session_ids and engine is not None:
+                    try:
+                        from sqlmodel import select as _select
+
+                        from ..core.db import session_scope as _session_scope
+                        from ..core.models import Session as _Session
+
+                        with _session_scope(engine) as db:
+                            srows = list(
+                                db.exec(_select(_Session).where(_Session.id.in_(session_ids)))  # type: ignore[attr-defined]
+                            )
+                        session_local = {}
+                        for srow in srows:
+                            raw_opts = getattr(srow, "options_json", None)
+                            if not raw_opts:
+                                session_local[srow.id] = False
+                                continue
+                            try:
+                                parsed = _json.loads(raw_opts) if isinstance(raw_opts, str) else raw_opts
+                            except (TypeError, ValueError):
+                                session_local[srow.id] = True
+                                continue
+                            session_local[srow.id] = (
+                                (not isinstance(parsed, dict)) or parsed.get("local_only") is True
+                            )
+                    except Exception:  # noqa: BLE001 — fail closed
+                        session_local = None
+
+                out: list[Any] = []
+                for h in items:
+                    if h.kind == "chat":
+                        tid = str(h.thread_id or h.ref or "").strip()
+                        if kept_home is None or (tid and tid in kept_home):
+                            continue
+                    elif h.kind == "session":
+                        sid = str(h.ref or h.thread_id or "").strip()
+                        if not sid or session_local is None or session_local.get(sid, True):
+                            continue
+                    elif h.thread_id:
+                        if kept_home is None or h.thread_id in kept_home:
+                            continue
+                    out.append(h)
+                return out
+
+            hits = await asyncio.to_thread(
+                _filter_local_only, getattr(self.index, "engine", None), hits
             )
-            hits = [
-                h for h in hits
-                if not (h.kind == "chat" and (kept_home is None or h.thread_id in kept_home))
-            ]
         # THE CLIENT WALL (v1.499.0): the TURN's wall, built from the owner's
         # own words, never from this call's query (the model's words).
         hits, left_out = await _walled(hits, getattr(self.index, "engine", None))
+        if want > 0:
+            hits = hits[:want]
 
         lines: list[str] = []
         for i, hit in enumerate(hits, start=1):

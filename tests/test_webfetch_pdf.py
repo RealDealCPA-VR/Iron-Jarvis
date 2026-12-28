@@ -94,7 +94,8 @@ async def test_pdf_text_is_read_page_marked_and_fenced(ctx):
     assert "Articles of Dissolution for a Profit Corporation" in res.output
     assert "Filing fee 35.00 dollars" in res.output
     assert "[page 1]" in res.output and "[page 2]" in res.output
-    assert res.output.startswith("Articles of Dissolution\n" + _URL)
+    assert res.output.startswith(_URL + "\n")
+    assert "Articles of Dissolution" in res.output.split("UNTRUSTED CONTENT", 1)[1]
     assert "PDF, 2 pages, pages 1-2 shown" in res.output
     assert "[untrusted content" in res.output.lower()
     assert res.output.rstrip().lower().endswith("[end untrusted content]")

@@ -793,6 +793,9 @@ class ExcelEditTool(Tool):
         # 8 KB — is written to <home>/undo/, i.e. every real workbook) all ran
         # on the daemon's one loop, and then execute read the same file again.
         def _capture() -> "dict[str, Any] | None":
+            w_ok, _w_err = _excel_wall_check_path(target, ctx)
+            if not w_ok:
+                return None
             if not target.is_file():
                 return None
             try:
@@ -814,6 +817,11 @@ class ExcelEditTool(Tool):
             target = safe_path(ctx.workspace, args["path"])
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=str(exc))
+        # C8-A4 (P0): Enforce Client Wall on target path & workbook contents
+        # before reading, editing, or evaluating formulas.
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_path, target, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         if not target.is_file():
             return ToolResult(
                 ok=False,
@@ -822,6 +830,9 @@ class ExcelEditTool(Tool):
             )
         if target.suffix.lower() not in (".xlsx", ".xlsm"):
             return ToolResult(ok=False, error=f"not an Excel workbook: {target.name}")
+        wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, target, ctx)
+        if not wb_ok:
+            return ToolResult(ok=False, error=wb_err)
         edits = [e for e in (args.get("edits") or []) if isinstance(e, dict)]
         add_sheets = [str(s) for s in (args.get("add_sheets") or []) if str(s).strip()]
         features = args.get("features") or []
@@ -1829,6 +1840,7 @@ class ExcelApplySpecTool(Tool):
     #: Leap 06-b review: checked in a rehearsal (``Tool.rehearsal_preflight``).
     workspace_paths = ('path',)
     reversibility = Reversibility.REVERSIBLE  # TX-01: prior bytes captured
+    returns_untrusted_content = True  # C8-A4: sheet names and evaluated workbook content are untrusted data
     description = (
         "REPRODUCE a captured sheet spec (excel_sheet_spec) onto a workbook in "
         "the workspace: writes the formulas, number formats, bold/fills, "
@@ -1868,6 +1880,9 @@ class ExcelApplySpecTool(Tool):
         # read + sha256 + pre-image spill of a whole workbook, awaited before
         # execute, on the daemon's single event loop.
         def _capture() -> "dict[str, Any] | None":
+            w_ok, _w_err = _excel_wall_check_path(target, ctx)
+            if not w_ok:
+                return None
             if not target.is_file():
                 return None
             try:
@@ -1898,6 +1913,15 @@ class ExcelApplySpecTool(Tool):
             target = safe_path(ctx.workspace, args["path"])
         except Exception as exc:  # noqa: BLE001
             return ToolResult(ok=False, error=str(exc))
+        # C8-A4 (P0): Enforce Client Wall on target path & existing workbook
+        # contents before writing or evaluating formulas.
+        w_ok, w_err = await asyncio.to_thread(_excel_wall_check_path, target, ctx)
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
+        if target.is_file() and target.suffix.lower() in (".xlsx", ".xlsm"):
+            wb_ok, wb_err = await asyncio.to_thread(_excel_wall_check_workbook, target, ctx)
+            if not wb_ok:
+                return ToolResult(ok=False, error=wb_err)
         # Idea 30-c (D-30.2): a figure link a model put in the spec (a
         # formula, a value) is turned back into its words: the file holds none.
         # On the worker: it walks every string of every cell.

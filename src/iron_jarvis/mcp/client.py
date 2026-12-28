@@ -2248,6 +2248,22 @@ class StdioTransport:
 # --------------------------------------------------------------------------- #
 # HttpTransport — real HTTP / streamable-http (JSON or SSE). Lazy httpx.
 # --------------------------------------------------------------------------- #
+def _is_loopback_or_private_host(url: str) -> bool:
+    """C8-A13 (P2): True when *url* targets loopback, RFC 1918 LAN, link-local,
+    Tailscale (100.64.0.0/10 or ``.ts.net``), or a private LAN host name so
+    ``httpx.Client`` skips ambient ``HTTP_PROXY`` / ``HTTPS_PROXY``."""
+    from .sign_in import is_loopback_url
+
+    if is_loopback_url(url):
+        return True
+    try:
+        from ..providers.egress import private_host
+
+        return bool(private_host(url))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class HttpTransport:
     """POST JSON-RPC to an MCP HTTP endpoint. The ``httpx`` client is created
     lazily on first use so no socket/connection pool exists until a real call.
@@ -2378,7 +2394,10 @@ class HttpTransport:
             else:
                 import httpx  # lazy import — keeps module import cheap/offline
 
-                self._client = httpx.Client(timeout=self._timeout(self.timeout))
+                self._client = httpx.Client(
+                    timeout=self._timeout(self.timeout),
+                    trust_env=not _is_loopback_or_private_host(self.url),
+                )
         return self._client
 
     def close(self) -> None:
@@ -3336,6 +3355,7 @@ class LegacySseTransport(HttpTransport):
             stream_client = httpx.Client(
                 timeout=httpx.Timeout(None, connect=self.connect_timeout),
                 follow_redirects=False,
+                trust_env=not _is_loopback_or_private_host(self.url),
             )
         with self._waiters_lock:
             self._stream_gen += 1

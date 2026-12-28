@@ -1435,6 +1435,18 @@ class ScriptTool(Tool):
         return max(1.0, bound)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        # 0. C8-A10 (P1): Enforce tryout, sealed-room, Windows-fence, Docker,
+        # and low-trust confinement BEFORE touching the host PC.
+        from ..tools.runcode import check_host_tool_confinement
+
+        confined = await check_host_tool_confinement(
+            self.name,
+            ctx,
+            isolate=bool(args.get("_isolate")) if isinstance(args, dict) else False,
+        )
+        if confined is not None:
+            return confined
+
         # 1. Re-validate script path right before execution (no symlink/escape).
         try:
             resolved = await asyncio.to_thread(

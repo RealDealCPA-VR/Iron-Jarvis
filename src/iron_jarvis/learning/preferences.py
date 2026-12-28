@@ -1360,7 +1360,11 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
     if not rows:
         return []
     try:
-        from ..memory.fabric import _lesson_sources
+        from ..memory.fabric import (
+            _lesson_marked_local_only,
+            _lesson_sources,
+            _session_is_local_only,
+        )
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
@@ -1395,6 +1399,18 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
     if not getattr(turn, "ok", True) or cmap_unreadable:
         return []
 
+    # C8-A5 (P0): Enforce Local-only filtering whenever the active turn is
+    # cloud-bound or outside (aligned with MemoryFabric._without_local_only_lessons).
+    enforce_local_only = True
+    try:
+        from ..providers import egress as _egress
+
+        enforce_local_only = bool(getattr(turn, "outside", False)) or (
+            not bool(_egress.may_recall_local_only_chats())
+        )
+    except Exception:  # noqa: BLE001 — fail closed
+        enforce_local_only = True
+
     has_clients = bool(
         cmap is not None
         and (cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names)
@@ -1421,6 +1437,35 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
 
     try:
         sources = [_lesson_sources(r) for r in rows]
+        kept_home: "frozenset[str] | None" = None
+        run_local: "dict[str, bool] | None" = None
+        if enforce_local_only:
+            from ..providers import egress as _egress_lo
+
+            kept_home = (
+                _egress_lo.local_only_thread_ids(engine) if engine is not None else None
+            )
+            run_ids = sorted(
+                {
+                    ref
+                    for refs in sources
+                    for kind, ref in refs
+                    if kind == wall.PASSAGE_RUN and ref
+                }
+            )
+            run_local = {} if engine is not None else None
+            if run_ids and engine is not None:
+                try:
+                    from ..core.models import Session as _Session
+
+                    with session_scope(engine) as db:
+                        sess_rows = list(
+                            db.exec(select(_Session).where(_Session.id.in_(run_ids)))  # type: ignore[attr-defined]
+                        )
+                    run_local = {s.id: _session_is_local_only(s) for s in sess_rows}
+                except Exception:  # noqa: BLE001 — fail closed on unreadable DB
+                    run_local = None
+
         passages = [
             (kind, ref, "", str(getattr(r, "text", "") or ""))
             for r, refs in zip(rows, sources)
@@ -1431,9 +1476,25 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
         at = 0
         for r, refs in zip(rows, sources):
             text = str(getattr(r, "text", "") or "")
+            mine = verdicts[at : at + len(refs)] if (refs and verdicts is not None) else None
             if refs:
-                mine = verdicts[at : at + len(refs)] if verdicts is not None else None
                 at += len(refs)
+            if enforce_local_only:
+                if _lesson_marked_local_only(r):
+                    continue
+                lo_blocked = False
+                for kind, ref in refs:
+                    if kind == wall.PASSAGE_CHAT:
+                        if kept_home is None or ref in kept_home:
+                            lo_blocked = True
+                            break
+                    elif kind == wall.PASSAGE_RUN:
+                        if run_local is None or run_local.get(ref, False):
+                            lo_blocked = True
+                            break
+                if lo_blocked:
+                    continue
+            if refs:
                 if mine is not None and len(mine) == len(refs) and all(mine) and _text_allowed(text):
                     out.append(r)
             else:

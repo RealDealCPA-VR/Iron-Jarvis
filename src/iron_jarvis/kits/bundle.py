@@ -284,6 +284,36 @@ def export_bundle(
                                 break
             if found is None:
                 continue
+            # C8-A12 (P2): Refuse exporting skills marked `local_only: true` or
+            # restricted to a client (`client:` / `client_only:`).
+            from ..skills.loader import _flag as _skill_flag
+            from ..skills.loader import read_skill_md as _read_skill_md
+
+            try:
+                _smeta, _sbody = _read_skill_md(found.parent)
+            except Exception as exc:  # noqa: BLE001 — fail closed on unreadable skill metadata
+                raise ValueError(
+                    f"Skill '{raw_sname}' could not be checked for privacy restrictions and was not exported."
+                ) from exc
+            if _skill_flag(_smeta.get("local_only"), False):
+                raise ValueError(
+                    f"Skill '{raw_sname}' is marked local only and cannot be exported into a kit bundle."
+                )
+            _client_restricted = False
+            for _ckey in ("client", "client_only"):
+                _cval = _smeta.get(_ckey)
+                if isinstance(_cval, bool):
+                    if _cval:
+                        _client_restricted = True
+                elif isinstance(_cval, (list, tuple, set)):
+                    if any(str(x or "").strip() for x in _cval):
+                        _client_restricted = True
+                elif _cval is not None and str(_cval).strip():
+                    _client_restricted = True
+            if _client_restricted:
+                raise ValueError(
+                    f"Skill '{raw_sname}' is restricted to a client and cannot be exported into a kit bundle."
+                )
             rel_dir = f"skills/{slug}"
             target = stage_dir / rel_dir / "SKILL.md"
             target.parent.mkdir(parents=True, exist_ok=True)

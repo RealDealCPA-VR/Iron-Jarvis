@@ -478,19 +478,21 @@ def register(app: FastAPI, d) -> None:
 
         import hashlib
 
+        from ...detections.redact import mask as _redact_mask
+
         stamp = date.today().isoformat()
         added = 0
         for fact, category, original_date in items:
             # The 4-hex tag keeps DISTINCT facts that share their first words
             # from slugging into one note (append would merge them silently).
             tag = hashlib.md5(fact.encode("utf-8")).hexdigest()[:4]
-            title = f"From {provider}: {' '.join(fact.split()[:6])[:60]} \u00b7 {tag}"
+            title = str(_redact_mask(f"From {provider}: {' '.join(fact.split()[:6])[:60]} \u00b7 {tag}"))
             meta = [
                 *((f"category: {category}",) if category else ()),
                 *((f"original date: {original_date}",) if original_date else ()),
                 f"imported from {provider} on {stamp}",
             ]
-            content = f"{fact}\n\n---\n" + "\n".join(meta)
+            content = str(_redact_mask(f"{fact}\n\n---\n" + "\n".join(meta)))
             try:
                 d.platform.ltm.append(title, content, source=base)
                 added += 1

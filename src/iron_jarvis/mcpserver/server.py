@@ -1871,9 +1871,11 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     if is_ext:
         from ..providers import egress as _egress_mod
 
-        if name == "work_history":
-            # work_history only exposes Local-only chats when egress.local_only_scope
-            # is True; force False here so outside external tokens withhold them.
+        if name == "work_history" or name in SKILLS_READ_TOOLS:
+            # work_history and skill_search/skill_load only expose Local-only
+            # data when egress.local_only_scope is True; force False here so
+            # outside ext:* tokens always withhold Local-only chats and skills
+            # (C8-A3, P0).
             ext_egress_cm = _egress_mod.local_only_scope(False)
         elif _external_local_only(d, grant.pane_id):
             # Enforce Local only for all other ext:* tool calls (ltm_search,

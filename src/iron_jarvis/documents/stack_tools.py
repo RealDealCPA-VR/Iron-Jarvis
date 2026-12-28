@@ -37,7 +37,7 @@ from ..tools.base import (
 )
 from ..tools.undo import read_envelope, revert_workspace_file, sha256_target
 from . import stack as S
-from .tools import _resolve_read_path
+from .tools import _resolve_read_path, _wall_check_path
 
 
 def _turn_of(ctx: ToolContext) -> str:
@@ -629,7 +629,7 @@ class StackApplyTool(Tool):
         if after_held:
             try:
                 plan = S.load_plan(ctx.config.home, str(args.get("plan_id") or "").strip())
-                return self._folders_problem(plan, args, Path(ctx.workspace).resolve())
+                return self._folders_problem(plan, args, Path(ctx.workspace).resolve(), ctx=ctx)
             except Exception:  # noqa: BLE001 — no plan to read: nothing to test
                 return ""
         try:
@@ -639,7 +639,7 @@ class StackApplyTool(Tool):
                 return f"This plan belongs to another folder ({plan.get('workspace')}). Nothing was written."
             if plan.get("applied"):
                 return "This plan was already written. Undo on its card takes those documents back first."
-            problem = self._folders_problem(plan, args, ws)
+            problem = self._folders_problem(plan, args, ws, ctx=ctx)
             if problem:
                 return problem
         except S.StackError as exc:
@@ -649,11 +649,13 @@ class StackApplyTool(Tool):
         return ""
 
     @staticmethod
-    def _folders_problem(plan: "dict[str, Any]", args: dict[str, Any], ws: Path) -> str:
+    def _folders_problem(
+        plan: "dict[str, Any]", args: dict[str, Any], ws: Path, *, ctx: "ToolContext | None" = None
+    ) -> str:
         """The refusal of a document whose folder is outside this one (WHERE
-        it writes), in the words of ``S.edited_documents`` (a folder the user
-        asked for: ``S.folder_problem``) or ``S.write_plan``; "" when every
-        one is inside. BLOCKING."""
+        it writes) or blocked by the Client Wall, in the words of
+        ``S.edited_documents`` / ``S.write_plan`` / ``_wall_check_path``; ""
+        when every one is allowed. BLOCKING."""
         try:
             docs = S.edited_documents(plan, args.get("documents"))
         except S.StackError as exc:
@@ -661,10 +663,14 @@ class StackApplyTool(Tool):
         for doc in docs:
             folder_rel = doc.get("folder") or ""
             try:
-                safe_path(ws, folder_rel or ".")
+                dest_dir = safe_path(ws, folder_rel or ".")
             except Exception:  # noqa: BLE001 — write_plan's own words
                 return (f"The folder {folder_rel!r} is outside this chat's folder ({ws}). "
                         "Pick a folder inside it.")
+            if ctx is not None:
+                w_ok, w_err = _wall_check_path(dest_dir, ctx, is_dir=True)
+                if not w_ok:
+                    return w_err
         return ""
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -696,6 +702,33 @@ class StackApplyTool(Tool):
             # Off the loop, like the write: the user's edits are cleaned and
             # named here, and nothing that walks them runs on the event loop.
             docs = await asyncio.to_thread(S.edited_documents, plan, args.get("documents"))
+        except S.StackError as exc:
+            return ToolResult(ok=False, error=str(exc))
+
+        # C8-A4 (P0): Verify every destination folder (and source scan path,
+        # when recorded) against the active Client Wall BEFORE writing any PDF.
+        def _check_destinations() -> str:
+            src_raw = str(plan.get("source_path") or plan.get("source") or "").strip()
+            if src_raw:
+                s_ok, s_err = _wall_check_path(Path(src_raw), ctx, is_dir=False)
+                if not s_ok:
+                    return s_err
+            for doc in docs:
+                folder_rel = doc.get("folder") or ""
+                try:
+                    dest_dir = safe_path(ws, folder_rel or ".")
+                except Exception:  # noqa: BLE001 — write_plan reports outside-workspace path
+                    continue
+                d_ok, d_err = _wall_check_path(dest_dir, ctx, is_dir=True)
+                if not d_ok:
+                    return d_err
+            return ""
+
+        wall_err = await asyncio.to_thread(_check_destinations)
+        if wall_err:
+            return ToolResult(ok=False, error=wall_err)
+
+        try:
             written = await asyncio.to_thread(S.write_plan, plan, docs, ws)
         except S.StackError as exc:
             return ToolResult(ok=False, error=str(exc))

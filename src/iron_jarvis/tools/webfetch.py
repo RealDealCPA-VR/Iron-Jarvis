@@ -909,16 +909,16 @@ class WebFetchTool(Tool):
                 else f"[truncated — response body exceeded {mb} MB limit]"
             )
 
-        # The links ride INSIDE the fence (their labels are page text) and
-        # after the text, outside max_chars: a cut page keeps its links.
+        # The title and links ride INSIDE the fence (both are attacker-controlled
+        # page text); only the validated final URL stays outside (C8-A8).
         content = text if text else "(no readable text)"
         if links_block:
             content = f"{content}\n\n{links_block}"
-        wrapped = wrap_untrusted(content)
-        header = f"{title or '(untitled)'}\n{final_url}"
+        titled = f"{title or '(untitled)'}\n{content}"
+        wrapped = wrap_untrusted(titled)
         return ToolResult(
             ok=True,
-            output=f"{header}\n{wrapped}",
+            output=f"{final_url}\n{wrapped}",
             data={
                 "url": final_url,
                 "title": title,
@@ -993,10 +993,13 @@ class WebFetchTool(Tool):
                 f'{got["next_page"]}: fetch again with pages="{got["next_page"]}-"]'
             )
             truncated = True
-        header = f"{title or final_url.rsplit('/', 1)[-1] or '(untitled)'}\n{final_url}\nPDF, {got['pages_total']} pages, {span} shown"
+        # C8-A8 (P1): Move PDF document title strictly inside wrap_untrusted so
+        # attacker-controlled PDF metadata cannot escape untrusted fencing.
+        pdf_title = title or final_url.rsplit("/", 1)[-1] or "(untitled)"
+        header = f"{final_url}\nPDF, {got['pages_total']} pages, {span} shown"
         return ToolResult(
             ok=True,
-            output=f"{header}\n{wrap_untrusted(text)}",
+            output=f"{header}\n{wrap_untrusted(f'{pdf_title}\n{text}')}",
             data={
                 **base,
                 "title": title,
