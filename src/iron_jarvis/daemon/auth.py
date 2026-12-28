@@ -65,11 +65,57 @@ _TS_DNS_HOST_RX = re.compile(
 
 
 def _host_label(host: str) -> str:
-    """Host header without the port: '127.0.0.1:8787' -> '127.0.0.1'."""
+    """Host header without the port: '127.0.0.1:8787' -> '127.0.0.1'.
+
+    Strictly validates bracketed IPv6 literals and optional ports (1..65535),
+    returning ``""`` on empty input or malformed headers (C12-C8).
+    """
     h = (host or "").strip()
+    if not h:
+        return ""
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in "@/\\?#" for ch in h):
+        return ""
     if h.startswith("["):  # bracketed IPv6 literal, e.g. [::1]:8787
-        return h.split("]", 1)[0] + "]"
-    return h.split(":", 1)[0]
+        end = h.find("]")
+        if end <= 1:
+            return ""
+        inner = h[1:end]
+        rest = h[end + 1 :]
+        if "%" in inner:
+            return ""
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return ""
+        if rest:
+            if not rest.startswith(":"):
+                return ""
+            port_s = rest[1:]
+            if not port_s.isascii() or not port_s.isdigit():
+                return ""
+            port = int(port_s)
+            if port < 1 or port > 65535:
+                return ""
+        return f"[{inner}]"
+    if "]" in h:
+        return ""
+    if ":" in h:
+        if h.count(":") == 1:
+            name, port_s = h.split(":", 1)
+            if not name or not port_s.isascii() or not port_s.isdigit():
+                return ""
+            port = int(port_s)
+            if port < 1 or port > 65535:
+                return ""
+            return name
+        if "%" in h:
+            return ""
+        try:
+            ipaddress.IPv6Address(h)
+        except ValueError:
+            return ""
+        return h
+    return h
 
 
 def _plausible_live_host(candidate: str, *, allow_ts_dns: bool) -> bool:
@@ -172,7 +218,12 @@ async def _live_host_allowed_async(candidate: str, *, allow_ts_dns: bool) -> boo
 
 
 def _host_ok_static(host: str) -> bool:
-    label = _host_label(host).lower()
+    raw = (host or "").strip()
+    if not raw:
+        return True
+    label = _host_label(raw).lower()
+    if not label:
+        return False
     if label in _LOOPBACK_HOSTS:
         return True
     allow = (os.environ.get("IRONJARVIS_HOST_ALLOWLIST") or "").strip()
@@ -1211,14 +1262,20 @@ def unhandled_error_response(request: Request, exc: BaseException) -> JSONRespon
     returns the same id in ``detail`` — the dashboard renders ``detail``, so
     the user can quote the id and it is greppable in the daemon log."""
     from ..core.logging import get_logger
+    from ..detections.redact import MASK, mask
 
     err_id = "err_" + uuid.uuid4().hex[:8]
     get_logger("daemon").exception(
         "unhandled error on %s %s [%s]", request.method, request.url.path, err_id
     )
+    safe_msg = mask(str(exc))
+    for env_key in ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN"):
+        tok = (os.environ.get(env_key) or "").strip()
+        if tok and len(tok) >= 8 and tok in safe_msg:
+            safe_msg = safe_msg.replace(tok, MASK)
     return JSONResponse(
         status_code=500,
-        content={"detail": f"internal error [{err_id}]: {type(exc).__name__}: {exc}"},
+        content={"detail": f"internal error [{err_id}]: {type(exc).__name__}: {safe_msg}"},
     )
 
 

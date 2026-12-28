@@ -361,24 +361,57 @@ def _replace_keeping_old(source: Path, target: Path, trash: Path | None, rel: Pa
             log.debug("could not remove a carry temp file", exc_info=True)
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True when *path* is a symlink or a Windows NTFS directory junction (C12-C11)."""
+    try:
+        if path.is_symlink():
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if callable(isjunction):
+            return bool(isjunction(os.fspath(path)))
+        if os.name == "nt":
+            st = os.lstat(os.fspath(path))
+            # 0x400 = FILE_ATTRIBUTE_REPARSE_POINT (fallback for Python < 3.12).
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+    return False
+
+
 def _copy_missing_tree(
     src: Path, dest: Path, root: Path, trash: Path | None = None, rel_base: Path = Path()
 ) -> None:
     """Copy ``src`` into ``dest`` file by file: a file that is new is copied,
     one whose destination is an older byte-prefix of it replaces that (the old
     copy kept in ``trash``), a DIVERGED one is never overwritten. Never follows
-    a link; every destination confined to ``root``."""
+    a symlink or Windows NTFS junction; every destination confined to ``root``."""
+    if _is_link_or_junction(src):
+        return
+    src_resolved = src.resolve()
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
-        rel = Path(dirpath).relative_to(src)
+        cur = Path(dirpath)
+        try:
+            if not cur.resolve().is_relative_to(src_resolved):
+                dirnames[:] = []
+                continue
+        except OSError:
+            dirnames[:] = []
+            continue
+        rel = cur.relative_to(src)
         target_dir = dest / rel
         if not _inside(target_dir, root):
             raise PermissionError("outside the next account's folder")
         target_dir.mkdir(parents=True, exist_ok=True)
-        dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+        dirnames[:] = [d for d in dirnames if not _is_link_or_junction(cur / d)]
         for name in filenames:
-            source = Path(dirpath) / name
+            source = cur / name
             target = target_dir / name
-            if source.is_symlink():
+            if _is_link_or_junction(source):
+                continue
+            try:
+                if not source.resolve().is_relative_to(src_resolved):
+                    continue
+            except OSError:
                 continue
             if not _inside(target, root):
                 raise PermissionError("outside the next account's folder")
@@ -465,7 +498,7 @@ def carry_over(
     side_note = ""
     sibling = source.with_suffix("")
     try:
-        if sibling.is_dir() and not sibling.is_symlink():
+        if sibling.is_dir() and not _is_link_or_junction(sibling):
             _copy_missing_tree(sibling, dest_dir / sid, root, trash, Path(sid))
     except OSError as exc:
         from ..core.failures import plain_failure

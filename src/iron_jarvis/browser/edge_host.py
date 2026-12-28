@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import importlib
 import os
+import re
 import shutil
 import signal
 import sys
@@ -181,15 +182,153 @@ _DRIVER_NODE: ContextVar[str] = ContextVar("ij_page_driver_node", default="")
 _DRIVER_NEW_SESSION: ContextVar[bool] = ContextVar("ij_page_driver_new_session", default=False)
 
 
+#: Display and desktop session variables preserved for browser child processes
+#: on Linux/macOS (X11/Wayland/D-Bus) when their values are not secret-shaped.
+_BROWSER_DISPLAY_SESSION_NAMES: frozenset[str] = frozenset({
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "DESKTOP_SESSION",
+    "DBUS_SESSION_BUS_ADDRESS",
+})
+
+_BROWSER_KEEP_NAMES: frozenset[str] = frozenset({"PWD"})
+
+_BROWSER_DROP_NAMES: frozenset[str] = frozenset({
+    "ELECTRON_RUN_AS_NODE",
+    "CHROME_CRASHPAD_PIPE_NAME",
+    "VIRTUAL_ENV",
+    "UV_RUN_RECURSION_DEPTH",
+    "BAGGAGE",
+})
+
+_BROWSER_DROP_PREFIXES: tuple[str, ...] = (
+    "IRONJARVIS_",
+    "IRON_PROXY_",
+    "ANTHROPIC_",
+    "OPENAI_",
+    "GEMINI_",
+    "GOOGLE_",
+    "AZURE_",
+    "AWS_",
+    "GH_",
+    "GITHUB_",
+    "HF_",
+    "HUGGING_FACE_",
+    "HUGGINGFACE_",
+    "MISTRAL_",
+    "COHERE_",
+    "GROQ_",
+    "XAI_",
+    "PERPLEXITY_",
+    "OPENROUTER_",
+    "DEEPSEEK_",
+    "TOGETHER_",
+    "FIREWORKS_",
+    "REPLICATE_",
+    "STABILITY_",
+    "ELEVENLABS_",
+    "CLAUDE_CODE_",
+    "CLAUDE_AGENT_SDK_",
+    "SENTRY",
+    "_PYI",
+    "_MEIPASS",
+    "PYINSTALLER_",
+)
+
+_BROWSER_SECRET_WORDS: tuple[str, ...] = (
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "SESSION",
+    "COOKIE",
+    "PRIVATE",
+    "ASKPASS",
+    "WEBHOOK",
+    "JWT",
+)
+
+_BROWSER_AUTH_RX = re.compile(r"AUTH(?!OR(?:S|ED)?(?:_|$))")
+_BROWSER_SECRET_PARTS: frozenset[str] = frozenset({"PAT", "DSN", "PASS", "PWD"})
+_BROWSER_URL_USERINFO_RX = re.compile(
+    r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"<>]*:[^/\s?#"<>]*@|((?:git\+)?https?://)[^/\s?#"<>]+@)"""
+)
+
+
+def _strip_url_creds(value: str) -> str:
+    return _BROWSER_URL_USERINFO_RX.sub(lambda m: m.group(1) or m.group(2) or "", value)
+
+
+def _browser_secret_name(name: str) -> bool:
+    up = str(name or "").upper()
+    if not up or up in _BROWSER_DROP_NAMES:
+        return True
+    if up in _BROWSER_KEEP_NAMES:
+        return False
+    if any(up.startswith(p) for p in _BROWSER_DROP_PREFIXES):
+        return True
+    if any(w in up for w in _BROWSER_SECRET_WORDS) or _BROWSER_AUTH_RX.search(up):
+        return True
+    return any(part in _BROWSER_SECRET_PARTS for part in re.split(r"[^A-Z0-9]+", up))
+
+
+def browser_child_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Scrubbed environment for Playwright driver and Edge child processes (C12-C3).
+
+    Strips daemon/MCP bearer tokens (``IRONJARVIS_*``), Iron-Proxy env
+    (``IRON_PROXY_*``), provider/cloud API keys, secret-named variables,
+    active daemon token values, and URL credentials, while keeping display /
+    XDG / D-Bus session variables and Playwright's own ``PW_*`` metadata so
+    Edge/Chromium starts cleanly on every platform.
+    """
+    from ..detections.redact import mask
+
+    source = os.environ if base is None else base
+    active_tokens = [
+        tok
+        for k in ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN")
+        if (tok := (source.get(k) or os.environ.get(k) or "").strip()) and len(tok) >= 8
+    ]
+    cleaned: dict[str, str] = {}
+    for raw_k, raw_v in source.items():
+        k = str(raw_k)
+        up = k.upper()
+        if not up:
+            continue
+        v = str(raw_v)
+        if up in _BROWSER_DISPLAY_SESSION_NAMES:
+            if any(tok in v for tok in active_tokens):
+                continue
+            if mask(v) != v:
+                continue
+            cleaned[k] = v
+            continue
+        if _browser_secret_name(k):
+            continue
+        if any(tok in v for tok in active_tokens):
+            continue
+        stripped = _strip_url_creds(v)
+        if mask(stripped) != stripped:
+            continue
+        cleaned[k] = stripped
+    return cleaned
+
+
 def driver_env_hook() -> None:
     """v1.376.0 review: Playwright's driver makes a ``playwright-artifacts-*``
     folder in ITS temp folder for each browser. The driver's environment is
     Playwright's ``get_driver_env()`` (a copy of the daemon's), so it is
-    wrapped ONCE to give the driver (and so Edge) the browser's own folder as
-    TEMP/TMP while :data:`_DRIVER_TEMP` is set (only around a start here;
-    computer use's Playwright and every other caller see Playwright's own
-    environment unchanged). Never the daemon's ``os.environ``: other threads
-    start children from it.
+    wrapped ONCE to scrub daemon/proxy/provider secrets (C12-C3) and give the
+    driver (and so Edge) the browser's own folder as TEMP/TMP while
+    :data:`_DRIVER_TEMP` is set (only around a start here). Never mutate the
+    daemon's ``os.environ``: other threads start children from it.
 
     P1-8: on Linux/macOS, also wraps Playwright's transport spawn hook so
     ``EdgeProcesses.start_driver`` passes ``start_new_session=True`` (C-level
@@ -204,7 +343,7 @@ def driver_env_hook() -> None:
         current_exe = _transport.compute_driver_executable
 
         def get_driver_env() -> dict:
-            env = current()
+            env = browser_child_env(current())
             temp = _DRIVER_TEMP.get()
             if temp:
                 env["TEMP"] = env["TMP"] = temp

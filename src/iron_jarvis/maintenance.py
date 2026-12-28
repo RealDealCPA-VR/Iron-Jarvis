@@ -249,6 +249,17 @@ def create_backup(
     # restore, with empty history), without the copies of their output the
     # shutdown snapshot writes into it (``scrollback_b64``).
     terminal_output_dir = (home / "terminals-scrollback").resolve()
+    # C12-C4: live Code Host credentials (hosted/codehost.json), per-pane MCP
+    # bearer metadata (terminals-mcp/), Playwright/browser cookies & vault key
+    # material (browser/), and Iron-Proxy admin-token logs stay OUT of backups.
+    hosted_dir = (home / "hosted").resolve()
+    terminals_mcp_dir = (home / "terminals-mcp").resolve()
+    browser_dir = (home / "browser").resolve()
+    iron_proxy_logs = (
+        (home / "logs" / "iron-proxy.log").resolve(),
+        (home / "logs" / "iron-proxy.log.1").resolve(),
+    )
+    logs_norm = os.path.normcase("logs")
     terminal_list = (home / "terminals.json").resolve()
     terminal_list_tmp = (home / "terminals.tmp").resolve()
     db_path = (home / _DB_NAME).resolve()
@@ -279,6 +290,9 @@ def create_backup(
             "bridge",
             "kept-results",
             "terminals-scrollback",
+            "hosted",
+            "terminals-mcp",
+            "browser",
             _CLAUDE_SETUP,
             _JARVIS_BROWSER,
         )
@@ -295,6 +309,9 @@ def create_backup(
         bridge_dir,
         kept_results_dir,
         terminal_output_dir,
+        hosted_dir,
+        terminals_mcp_dir,
+        browser_dir,
         claude_setup_dir.resolve(),
         jarvis_browser_dir.resolve(),
     )
@@ -414,6 +431,14 @@ def create_backup(
                             if _add_terminal_list(tar, p, str(p.relative_to(home.parent))):
                                 n += 1
                             continue
+                        if rp in iron_proxy_logs:
+                            continue  # C12-C4: Iron-Proxy admin-token log
+                    if (
+                        len(rel_parts) == 1
+                        and os.path.normcase(rel_parts[0]) == logs_norm
+                        and p.name.lower() in ("iron-proxy.log", "iron-proxy.log.1")
+                    ):
+                        continue  # C12-C4: Iron-Proxy admin-token log
                     if not include_keys and (
                         p.name.lower().startswith((".secrets.key", ".vault.key"))
                         or (rp is not None and rp.name.lower().startswith((".secrets.key", ".vault.key")))
@@ -695,14 +720,33 @@ def mirror_media(
     truncated = False
     for name in _MEDIA_DIRS:
         src_root = home / name
-        if not src_root.is_dir():
+        if _is_link_or_junction(str(src_root)) or not src_root.is_dir():
             continue
-        for dirpath, _dirnames, filenames in os.walk(src_root):
+        root_resolved = src_root.resolve()
+        for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+            cur = Path(dirpath)
+            try:
+                if not cur.resolve().is_relative_to(root_resolved):
+                    dirnames[:] = []
+                    continue
+            except OSError:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [
+                d for d in dirnames if not _is_link_or_junction(os.path.join(dirpath, d))
+            ]
             for fn in filenames:
                 if copied >= max_files or time.monotonic() - start > deadline_s:
                     truncated = True
                     break
-                src = Path(dirpath) / fn
+                src = cur / fn
+                if src.is_symlink() or _is_link_or_junction(str(src)):
+                    continue
+                try:
+                    if not src.resolve().is_relative_to(root_resolved):
+                        continue
+                except OSError:
+                    continue
                 rel = src.relative_to(home)
                 dst = dest_root / rel
                 tmp = dst.with_name(dst.name + ".ij-tmp")
@@ -1308,12 +1352,28 @@ def media_candidates(home: Path, older_than_days: int) -> dict:
     total = 0
     for dirname in _MEDIA_DIRS:
         root = home / dirname
-        if not root.is_dir():
+        if _is_link_or_junction(str(root)) or not root.is_dir():
             continue
-        for dirpath, _dirnames, filenames in os.walk(root):
+        root_resolved = root.resolve()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            cur = Path(dirpath)
+            try:
+                if not cur.resolve().is_relative_to(root_resolved):
+                    dirnames[:] = []
+                    continue
+            except OSError:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [
+                d for d in dirnames if not _is_link_or_junction(os.path.join(dirpath, d))
+            ]
             for fn in filenames:
-                src = Path(dirpath) / fn
+                src = cur / fn
+                if src.is_symlink() or _is_link_or_junction(str(src)):
+                    continue
                 try:
+                    if not src.resolve().is_relative_to(root_resolved):
+                        continue
                     st = src.stat()
                 except OSError:
                     continue
@@ -1359,12 +1419,28 @@ def clear_media(home: Path, older_than_days: int) -> dict:
     names: list[str] = []
     for dirname in _MEDIA_DIRS:
         root = home / dirname
-        if not root.is_dir():
+        if _is_link_or_junction(str(root)) or not root.is_dir():
             continue
-        for dirpath, _dirnames, filenames in os.walk(root):
+        root_resolved = root.resolve()
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            cur = Path(dirpath)
+            try:
+                if not cur.resolve().is_relative_to(root_resolved):
+                    dirnames[:] = []
+                    continue
+            except OSError:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [
+                d for d in dirnames if not _is_link_or_junction(os.path.join(dirpath, d))
+            ]
             for fn in filenames:
-                src = Path(dirpath) / fn
+                src = cur / fn
+                if src.is_symlink() or _is_link_or_junction(str(src)):
+                    continue
                 try:
+                    if not src.resolve().is_relative_to(root_resolved):
+                        continue
                     st = src.stat()
                     if st.st_mtime > cutoff:
                         continue

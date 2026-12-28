@@ -808,6 +808,12 @@ def build_platform(
     # Iron-Proxy's data dir holds proxy.json, vault.key, vault.json, and
     # CLI OAuth credential homes; never agent-readable.
     register_protected_root(config.home / "terminals-mcp")
+    # C12-C1: hosted/ holds the live Code Host TCP bearer record
+    # (hosted/codehost.json), and logs/iron-proxy.log{,.1} record the
+    # Iron-Proxy admin token on startup; never agent-readable.
+    register_protected_root(config.home / "hosted")
+    register_protected_root(config.home / "logs" / "iron-proxy.log")
+    register_protected_root(config.home / "logs" / "iron-proxy.log.1")
     register_protected_root(Path.home() / ".iron-proxy")
     _iron_proxy_dir_env = os.environ.get("IRON_PROXY_DATA_DIR", "").strip()
     if _iron_proxy_dir_env:

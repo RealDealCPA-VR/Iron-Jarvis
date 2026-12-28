@@ -438,6 +438,8 @@ class EdgePageHost:
         except EH.NoJob:
             raise _refuse(NO_JOB) from None
         self._px.after_kill = self._drop_refuser
+        launch_env = EH.browser_child_env()
+        launch_env["TEMP"] = launch_env["TMP"] = str(temp)
         self._ctx = await pw.chromium.launch_persistent_context(
             str(self._profile),
             executable_path=self._edge,
@@ -451,6 +453,7 @@ class EdgePageHost:
             handle_sigterm=False,
             handle_sighup=False,
             args=self.launch_args(),
+            env=launch_env,
             timeout=START_TIMEOUT_S * 1000,
         )
         self._ctx.on("close", lambda *_a: setattr(self, "_closed", True))
@@ -682,7 +685,7 @@ def _start_window(edge: str, profile: Path) -> Any:
     from ..core import procs
 
     argv = [edge, f"--user-data-dir={profile}", *WINDOW_ARGS, "about:blank"]
-    return procs.spawn(argv, no_window=False)
+    return procs.spawn(argv, no_window=False, env=EH.browser_child_env())
 
 
 def _end_window(proc: Any) -> None:

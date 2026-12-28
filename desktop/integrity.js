@@ -54,23 +54,98 @@ function buildManifest(resourcesDir, subdirs, version) {
   return { version: version || null, files };
 }
 
+function realNative(p) {
+  try {
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(p)
+      : fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+async function realNativeAsync(p) {
+  try {
+    return await fs.promises.realpath(p);
+  } catch {
+    return null;
+  }
+}
+
+function isInsideDir(child, parent) {
+  const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+  const c = cmp(child);
+  const p = cmp(parent);
+  const prefix = p.endsWith(path.sep) ? p : p + path.sep;
+  return c.startsWith(prefix);
+}
+
+function normalizedManifestEntries(manifest) {
+  if (!manifest || typeof manifest !== "object") return null;
+  const files = manifest.files;
+  if (!files || typeof files !== "object" || Array.isArray(files)) return null;
+  const entries = Object.entries(files);
+  if (entries.length === 0) return null;
+  return entries;
+}
+
+function resolveConfinedTarget(rootLex, key) {
+  if (typeof key !== "string" || !key || key.includes("\0")) return null;
+  if (
+    key.startsWith("/") ||
+    key.startsWith("\\") ||
+    /^[A-Za-z]:/.test(key) ||
+    path.isAbsolute(key) ||
+    path.win32.isAbsolute(key) ||
+    path.posix.isAbsolute(key)
+  ) {
+    return null;
+  }
+  const segs = key.split(/[\\/]+/);
+  if (segs.some((s) => s === "" || s === "." || s === "..")) return null;
+  const target = path.resolve(rootLex, key);
+  if (!isInsideDir(target, rootLex)) return null;
+  return target;
+}
+
 // Check every manifest entry against disk. Files that APPEARED since packing
 // (runtime caches) are ignored — only recorded files can fail the check.
 function verifyManifest(resourcesDir, manifest) {
+  const entries = normalizedManifestEntries(manifest);
+  if (!entries) {
+    return { ok: false, checked: 0, missing: [MANIFEST_NAME], mismatched: [] };
+  }
   const missing = [];
   const mismatched = [];
   let checked = 0;
-  const files = (manifest && manifest.files) || {};
-  for (const [key, size] of Object.entries(files)) {
+  const rootLex = path.resolve(resourcesDir);
+  const rootReal = realNative(rootLex);
+  for (const [key, size] of entries) {
     checked += 1;
+    const target = resolveConfinedTarget(rootLex, key);
+    if (!target) {
+      missing.push(key);
+      continue;
+    }
     let st;
     try {
-      st = fs.statSync(path.join(resourcesDir, key));
+      st = fs.statSync(target);
     } catch {
       missing.push(key);
       continue;
     }
-    if (typeof size === "number" && st.size !== size) mismatched.push(key);
+    if (!st.isFile()) {
+      missing.push(key);
+      continue;
+    }
+    const targetReal = realNative(target);
+    if (!rootReal || !targetReal || !isInsideDir(targetReal, rootReal)) {
+      missing.push(key);
+      continue;
+    }
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || st.size !== size) {
+      mismatched.push(key);
+    }
   }
   return { ok: missing.length === 0 && mismatched.length === 0, checked, missing, mismatched };
 }
@@ -78,25 +153,43 @@ function verifyManifest(resourcesDir, manifest) {
 // Asynchronous non-blocking equivalent for background verification on repeat
 // boots whose install stamp already passed a full synchronous check.
 async function verifyManifestAsync(resourcesDir, manifest, concurrency = 64) {
+  const entries = normalizedManifestEntries(manifest);
+  if (!entries) {
+    return { ok: false, checked: 0, missing: [MANIFEST_NAME], mismatched: [] };
+  }
   const missing = [];
   const mismatched = [];
-  const entries = Object.entries((manifest && manifest.files) || {});
   const checked = entries.length;
+  const rootLex = path.resolve(resourcesDir);
+  const rootReal = await realNativeAsync(rootLex);
   const limit = Math.max(1, concurrency || 64);
   for (let i = 0; i < entries.length; i += limit) {
     const slice = entries.slice(i, i + limit);
-    await Promise.all(
+    const results = await Promise.all(
       slice.map(async ([key, size]) => {
+        const target = resolveConfinedTarget(rootLex, key);
+        if (!target) return { key, status: "missing" };
         let st;
         try {
-          st = await fs.promises.stat(path.join(resourcesDir, key));
+          st = await fs.promises.stat(target);
         } catch {
-          missing.push(key);
-          return;
+          return { key, status: "missing" };
         }
-        if (typeof size === "number" && st.size !== size) mismatched.push(key);
+        if (!st.isFile()) return { key, status: "missing" };
+        const targetReal = await realNativeAsync(target);
+        if (!rootReal || !targetReal || !isInsideDir(targetReal, rootReal)) {
+          return { key, status: "missing" };
+        }
+        if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || st.size !== size) {
+          return { key, status: "mismatched" };
+        }
+        return { key, status: "ok" };
       })
     );
+    for (const r of results) {
+      if (r.status === "missing") missing.push(r.key);
+      else if (r.status === "mismatched") mismatched.push(r.key);
+    }
   }
   return { ok: missing.length === 0 && mismatched.length === 0, checked, missing, mismatched };
 }

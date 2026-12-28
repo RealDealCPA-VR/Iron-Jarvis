@@ -44,7 +44,7 @@ from typing import Any
 from ..core.config import is_secret_config_key, persist_config_values
 from . import schema
 from ..phone.context import from_phone
-from .device import DevicePrefs
+from .device import DevicePrefs, valid_device_id
 
 log = logging.getLogger("ironjarvis.settings")
 
@@ -392,7 +392,13 @@ class ConfigWriter:
         return out
 
     # ------------------------------------------------------------- validate
-    def _validate(self, values: dict[str, Any], *, restoring: bool = False) -> dict[str, Any]:
+    def _validate(
+        self,
+        values: dict[str, Any],
+        *,
+        restoring: bool = False,
+        device_id: str = "",
+    ) -> dict[str, Any]:
         """Every value checked before anything changes; returns the cleaned set.
 
         ``restoring`` (an Undo) relaxes ONE check: a folder in "Folders Jarvis
@@ -405,11 +411,14 @@ class ConfigWriter:
         cfg = self.platform.config
         trial = cfg.model_copy(deep=True)
         clean: dict[str, Any] = {}
+        needs_device = False
         for key, value in values.items():
             try:
                 d = schema.get(key)
             except KeyError:
                 raise SettingError(f"There is no setting called {key!r}.") from None
+            if d.store == "device":
+                needs_device = True
             refusal = phone_setting_refusal(key, d, value, cfg)
             if refusal is not None:
                 # Next leaps 11-a + C8-C1: PC-only security posture settings are
@@ -490,6 +499,8 @@ class ConfigWriter:
                     raise SettingError(f"That is not a valid value for {d.label}.") from None
                 value = getattr(trial, d.field_name)
             clean[key] = value
+        if needs_device and not valid_device_id(device_id):
+            raise SettingError("a device setting needs this device's id")
         if all(clean.get(k) is not None for k in ("device.theme", "device.theme_colors")):
             # v1.442.0 review: the two rows name ONE theme (settings/
             # theme_colors.LINKED); a value for both in one write has no
@@ -658,7 +669,7 @@ class ConfigWriter:
         """Validate, apply, run side effects once, journal. Blocking.
         ``restoring`` is :meth:`restore`'s (see :meth:`_validate`)."""
         with self._lock:
-            clean = self._validate(values, restoring=restoring)
+            clean = self._validate(values, restoring=restoring, device_id=device_id)
             for partner in self.linked_keys(clean, device_id=device_id):
                 clean[partner] = None
             prior = {k: self.current(k, device_id=device_id) for k in clean}
@@ -808,7 +819,7 @@ class ConfigWriter:
         skipped: dict[str, str] = {}
         for k, v in prior.items():
             try:
-                ok.update(self._validate({k: v}, restoring=True))
+                ok.update(self._validate({k: v}, restoring=True, device_id=device_id))
             except SettingError as exc:
                 skipped[k] = str(exc)
         for k, partners in self._PAIRED_RESTORE.items():
