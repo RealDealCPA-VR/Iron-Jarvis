@@ -386,19 +386,27 @@ export function ArtifactsRail({
   const [undoingPath, setUndoingPath] = useState<string | null>(null);
   const [promotingPath, setPromotingPath] = useState<string | null>(null);
   const [promotedPath, setPromotedPath] = useState<string | null>(null);
+  const copiedTimer = useRef<number | null>(null);
   const promotedTimer = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const openingRef = useRef(false);
+  const undoingRef = useRef(false);
+  const promotingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
-  // The check-flash timer must not outlive the rail (thread switch, last doc
-  // dismissed) — it would fire setPromotedPath on an unmounted component.
+  // The check-flash timers must not outlive the rail (thread switch, last doc
+  // dismissed) — they would fire state updates on an unmounted component.
   // Same cleanup pattern as PromoteKnowledgeButton in chat/page.tsx.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimer.current !== null)
+        window.clearTimeout(copiedTimer.current);
       if (promotedTimer.current !== null)
         window.clearTimeout(promotedTimer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   // No artifacts → no chrome. An empty "Files" box in the chat column would be
   // noise on every fresh thread.
@@ -413,9 +421,15 @@ export function ArtifactsRail({
       const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
       if (!clip?.writeText) return;
       await clip.writeText(path);
+      if (!mountedRef.current) return;
       setCopiedPath(path);
-      window.setTimeout(
-        () => setCopiedPath((p) => (p === path ? null : p)),
+      if (copiedTimer.current !== null)
+        window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(
+        () => {
+          copiedTimer.current = null;
+          setCopiedPath((p) => (p === path ? null : p));
+        },
         1400,
       );
     } catch {
@@ -424,7 +438,8 @@ export function ArtifactsRail({
   }
 
   async function openNative(path: string) {
-    if (openingPath) return;
+    if (openingRef.current || openingPath) return;
+    openingRef.current = true;
     setOpeningPath(path);
     setError(null);
     try {
@@ -432,6 +447,7 @@ export function ArtifactsRail({
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      openingRef.current = false;
       setOpeningPath(null);
     }
   }
@@ -439,7 +455,8 @@ export function ArtifactsRail({
   /** Run the caller's undo (which owns the confirm + POST); a rejection lands
    *  on the error line — a failed undo must never look like it happened. */
   async function runUndo(actionId: string, path: string) {
-    if (!onUndo || undoingPath) return;
+    if (!onUndo || undoingRef.current || undoingPath) return;
+    undoingRef.current = true;
     setUndoingPath(path);
     setError(null);
     try {
@@ -449,6 +466,7 @@ export function ArtifactsRail({
         e instanceof ApiError || e instanceof Error ? e.message : String(e),
       );
     } finally {
+      undoingRef.current = false;
       setUndoingPath(null);
     }
   }
@@ -456,24 +474,31 @@ export function ArtifactsRail({
   /** Add the file to the bound project's knowledge; the check only flashes
    *  when the caller's promise RESOLVED — same honesty rule as the copy. */
   async function runPromote(path: string) {
-    if (!onPromote || promotingPath) return;
+    if (!onPromote || promotingRef.current || promotingPath) return;
+    promotingRef.current = true;
     setPromotingPath(path);
     setError(null);
     try {
       await onPromote(path);
+      if (!mountedRef.current) return;
       setPromotedPath(path);
       if (promotedTimer.current !== null)
         window.clearTimeout(promotedTimer.current);
       promotedTimer.current = window.setTimeout(
-        () => setPromotedPath((p) => (p === path ? null : p)),
+        () => {
+          promotedTimer.current = null;
+          setPromotedPath((p) => (p === path ? null : p));
+        },
         1600,
       );
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(
         e instanceof ApiError || e instanceof Error ? e.message : String(e),
       );
     } finally {
-      setPromotingPath(null);
+      promotingRef.current = false;
+      if (mountedRef.current) setPromotingPath(null);
     }
   }
 
@@ -694,7 +719,7 @@ export function ArtifactsRail({
       )}
 
       {error && (
-        <p className="shrink-0 px-2.5 pb-2 text-[11px] text-tone-danger">{error}</p>
+        <p role="alert" className="shrink-0 px-2.5 pb-2 text-[11px] text-tone-danger">{error}</p>
       )}
     </div>
   );

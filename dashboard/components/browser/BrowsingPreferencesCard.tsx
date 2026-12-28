@@ -12,7 +12,7 @@
  * page's — before the history planner, scanned and capped
  * (chat_turn.browsing_preferences_block). Empty adds nothing.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Globe } from "lucide-react";
 import { ApiError, put } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -51,6 +51,7 @@ export function BrowsingPreferencesCard() {
     : "";
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const savingRef = useRef(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
 
@@ -61,7 +62,8 @@ export function BrowsingPreferencesCard() {
   const tooLong = text.length > BROWSING_PREFERENCES_MAX;
 
   async function save() {
-    if (!changed || tooLong || busy) return;
+    if (!changed || tooLong || savingRef.current || busy) return;
+    savingRef.current = true;
     setBusy(true);
     setNote("");
     setProblem("");
@@ -77,6 +79,7 @@ export function BrowsingPreferencesCard() {
           : "Couldn't save your browsing preferences. Try again.",
       );
     } finally {
+      savingRef.current = false;
       setBusy(false);
     }
   }

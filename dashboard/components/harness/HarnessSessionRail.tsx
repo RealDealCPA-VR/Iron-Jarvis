@@ -18,9 +18,10 @@
  * only while the window is on screen.
  */
 
-import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AtSign, FileText, FolderOpen, GitBranch, Loader2, Monitor, Paperclip, Sparkles, Square } from "lucide-react";
 import { post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { fetchTurnChangeSet } from "@/components/chat/ChangedFiles";
 import { latestContext, decodeCompaction, meterTitle, offersCompact, readingIsBeforeSummary } from "@/lib/buildContext";
 import { latestReading } from "@/lib/contextBreakdown";
@@ -154,16 +155,29 @@ export function SessionRail({
 }) {
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const openingPathsRef = useRef<Set<string>>(new Set());
+  const openGenRef = useRef(0);
+
+  useEffect(() => {
+    openGenRef.current += 1;
+    setOpenError(null);
+  }, [view.id]);
 
   async function openPath(path: string) {
+    if (openingPathsRef.current.has(path)) return;
+    openingPathsRef.current.add(path);
+    const myGen = openGenRef.current;
     setOpening(path);
     setOpenError(null);
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      setOpenError(e instanceof Error ? e.message : String(e));
+      if (openGenRef.current === myGen) {
+        setOpenError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
-      setOpening(null);
+      openingPathsRef.current.delete(path);
+      setOpening((cur) => (cur === path ? null : cur));
     }
   }
 
@@ -269,14 +283,34 @@ function WhatAnswers({
 }) {
   const [defaulting, setDefaulting] = useState(false);
   const [defaultError, setDefaultError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setDefaulting(false);
+    setDefaultError(null);
+  }, [view.id, account?.id]);
+
   async function makeDefault(a: BuildAccount) {
-    if (!onMakeDefault) return;
+    if (!onMakeDefault || busyRef.current || defaulting) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setDefaulting(true);
     setDefaultError(null);
     try {
-      setDefaultError(await onMakeDefault(a));
+      const refusal = await onMakeDefault(a);
+      if (genRef.current !== mine) return;
+      setDefaultError(refusal);
+    } catch (e) {
+      if (genRef.current !== mine) return;
+      setDefaultError(e instanceof Error && e.message ? e.message : String(e));
     } finally {
-      setDefaulting(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setDefaulting(false);
+      }
     }
   }
   const level = PERMISSION_LEVELS[asPermissionMode(view.setup.approvalMode)];
@@ -388,22 +422,42 @@ function Instructions({ view, messages }: { view: BuildSessionView; messages: re
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const panelId = useId();
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    seqRef.current += 1;
+    setOpen(false);
+    setShown(null);
+    setReading(false);
+    setReadError(null);
+  }, [view.id]);
 
   function toggle() {
     const next = !open;
     setOpen(next);
-    if (!next) return;
+    if (!next) {
+      seqRef.current += 1;
+      setReading(false);
+      return;
+    }
+    const seq = ++seqRef.current;
     // Put together afresh on every opening: the folder's files may have
     // changed since (nothing is kept between openings).
     setReading(true);
     setReadError(null);
     fetchSessionInstructions(view.id)
-      .then((got) => setShown(got))
+      .then((got) => {
+        if (seq !== seqRef.current) return;
+        setShown(got);
+      })
       .catch((e: unknown) => {
+        if (seq !== seqRef.current) return;
         setShown(null);
         setReadError(e instanceof Error ? e.message : String(e));
       })
-      .finally(() => setReading(false));
+      .finally(() => {
+        if (seq === seqRef.current) setReading(false);
+      });
   }
 
   const tools = reply ? instructionToolWords(reply) : "";
@@ -699,10 +753,12 @@ function ChangesSummary({
   const [count, setCount] = useState<{ files: number; more: boolean } | null>(null);
   const [error, setError] = useState(false);
   const [round, setRound] = useState(0);
+  const epoch = useDaemonEpoch();
   useEffect(() => {
     let live = true;
     if (!since) {
       setCount({ files: 0, more: false });
+      setError(false);
       return;
     }
     fetchTurnChangeSet({ since, sessionId: view.sessionId })
@@ -717,7 +773,7 @@ function ChangesSummary({
     return () => {
       live = false;
     };
-  }, [since, view.sessionId, refreshKey, round]);
+  }, [since, view.sessionId, refreshKey, round, epoch]);
   // While a reply works it may be changing files: the count follows it.
   useVisibleInterval(() => setRound((n) => n + 1), CHANGES_POLL_MS, busy);
   return (
@@ -759,16 +815,37 @@ function Background({
   const [room, setRoom] = useState<SessionRoom | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
-  const [stopping, setStopping] = useState<string | null>(null);
+  const stoppingRef = useRef<Set<string>>(new Set());
+  const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
+  const genRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const epoch = useDaemonEpoch();
+
+  useEffect(() => {
+    genRef.current += 1;
+    readSeqRef.current += 1;
+    stoppingRef.current = new Set();
+    setStoppingIds(new Set());
+    setPrograms(null);
+    setOthers(0);
+    setRoom(null);
+    setReadError(null);
+    setStopError(null);
+  }, [view.id]);
+
   const read = useCallback(() => {
+    const seq = ++readSeqRef.current;
+    const mine = genRef.current;
     fetchPrograms(view.id)
       .then((got) => {
+        if (seq !== readSeqRef.current || genRef.current !== mine) return;
         setPrograms(got.programs);
         setOthers(got.others);
         setRoom(got.room ?? null);
         setReadError(null);
       })
       .catch((e: unknown) => {
+        if (seq !== readSeqRef.current || genRef.current !== mine) return;
         // An older Iron Jarvis has no such read (404): nothing to list. Any
         // other failure is SAID — never read as "nothing is running".
         if ((e as { status?: unknown } | null)?.status === 404) {
@@ -781,25 +858,33 @@ function Background({
   }, [view.id]);
   useEffect(() => {
     read();
-  }, [read, refreshKey]);
+  }, [read, refreshKey, epoch]);
   const anyRunning =
     !!programs?.some((p) => p.running) || others > 0 || room?.state === "getting_ready";
   useVisibleInterval(read, PROGRAMS_POLL_MS, anyRunning || busy);
 
   async function stop(id: string) {
-    setStopping(id);
+    if (stoppingRef.current.has(id)) return;
+    const mine = genRef.current;
+    stoppingRef.current.add(id);
+    setStoppingIds(new Set(stoppingRef.current));
     setStopError(null);
     try {
       const row = await stopProgram(view.id, id);
+      if (genRef.current !== mine) return;
       if (row) setPrograms((prev) => (prev ?? []).map((p) => (p.id === row.id ? row : p)));
       else read();
     } catch (e) {
+      if (genRef.current !== mine) return;
       // Kept apart from the read's own error: the read that follows must not
       // wipe the reason a Stop failed.
       setStopError(e instanceof Error ? e.message : String(e));
       read();
     } finally {
-      setStopping(null);
+      if (genRef.current === mine) {
+        stoppingRef.current.delete(id);
+        setStoppingIds(new Set(stoppingRef.current));
+      }
     }
   }
 
@@ -843,11 +928,11 @@ function Background({
                   data-testid="session-rail-program-stop"
                   aria-label={`Stop ${p.command || p.id}`}
                   title="Stop it and everything it started"
-                  disabled={stopping === p.id}
+                  disabled={stoppingIds.has(p.id)}
                   onClick={() => void stop(p.id)}
                   className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50"
                 >
-                  {stopping === p.id ? <Loader2 size={12} className="animate-spin" /> : <Square size={11} aria-hidden />}
+                  {stoppingIds.has(p.id) ? <Loader2 size={12} className="animate-spin" /> : <Square size={11} aria-hidden />}
                 </button>
               ) : null}
             </li>

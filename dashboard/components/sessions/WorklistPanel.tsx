@@ -408,7 +408,7 @@ export function WorklistPanel({
         </div>
       )}
       {rerunError && (
-        <div className="mt-2 text-[12px] text-rose-300" data-testid="worklist-rerun-error">
+        <div role="alert" className="mt-2 text-[12px] text-rose-300" data-testid="worklist-rerun-error">
           {rerunError}
         </div>
       )}

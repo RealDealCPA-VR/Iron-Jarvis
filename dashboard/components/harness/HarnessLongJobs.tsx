@@ -160,6 +160,7 @@ export function CapForm({
       data-testid="harness-cap-form"
       onSubmit={(e) => void submit(e)}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           onClose();

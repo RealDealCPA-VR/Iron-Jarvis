@@ -273,7 +273,7 @@ export function BatchSuggestCard({
           )}
 
           {error && (
-            <p className="mt-1.5 text-[12px] leading-snug text-tone-danger">{error}</p>
+            <p role="alert" className="mt-1.5 text-[12px] leading-snug text-tone-danger">{error}</p>
           )}
         </div>
 

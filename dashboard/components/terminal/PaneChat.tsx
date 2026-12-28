@@ -49,6 +49,7 @@ import {
 import { get, post, put, ApiError } from "@/lib/api";
 import { couldntLoad } from "@/lib/loadFailed";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 // v1.353.0 (G51): the reply's "answered by <model>" uses the chat page's
 // names — the catalog's label, else the name the id spells (one reader).
 import { useModels } from "@/lib/useModels";
@@ -426,10 +427,19 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   // shield (the pane's width, not the window's, decides; v1.329.0).
   const composerRef = useRef<HTMLDivElement | null>(null);
   const composerNarrow = usePaneNarrow(composerRef, PANE_COMPOSER_NARROW_PX);
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
+  const sendingRef = useRef(false);
+  const turnGenRef = useRef(0);
+  const makingProjectRef = useRef(false);
+  const undoBusyRef = useRef(false);
+  const undoGenRef = useRef(0);
 
   // ------------------------------------------------------------- thread load
   useEffect(() => {
     let cancelled = false;
+    undoGenRef.current += 1;
+    undoBusyRef.current = false;
     // Fresh room per pane identity — the old pane's saves keep writing to the
     // old target box; this pane gets its own box and chain.
     setMessages([]);
@@ -475,9 +485,11 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
           // answered only by that turn.
           const asked = loaded[loaded.length - 1];
           void answeringTurn(get, t.id, asked?.at, asked?.turnId).then((turn) => {
-            if (cancelled || !turn) return;
+            if (cancelled || !turn || sendingRef.current) return;
+            const myGen = ++turnGenRef.current;
+            sendingRef.current = true;
             setSending(true);
-            void completeTurn(loaded, [], turn.turn_id);
+            void completeTurn(loaded, [], turn.turn_id, undefined, myGen);
           });
         }
         baseSetupRef.current = t.setup ?? null;
@@ -522,6 +534,14 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     };
   }, [paneId, loadNonce]);
 
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (loadError && !loading) {
+      setLoadNonce((n) => n + 1);
+    }
+  }, [epoch, loadError, loading]);
+
   // ------------------------------------------------------ project grounding
   useEffect(() => {
     let cancelled = false;
@@ -536,7 +556,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     return () => {
       cancelled = true;
     };
-  }, [cwd]);
+  }, [cwd, epoch]);
 
   // v1.281.0: MAKE THIS FOLDER A PROJECT, from the pane. The chip above says
   // which project grounds this pane; when none does, the folder is just a
@@ -547,7 +567,8 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
   // bar finds the project by path on its own.
   const [makingProject, setMakingProject] = useState(false);
   async function makeProject(): Promise<void> {
-    if (!cwd || project || makingProject) return;
+    if (!cwd || project || makingProjectRef.current || makingProject) return;
+    makingProjectRef.current = true;
     setMakingProject(true);
     setError(null);
     try {
@@ -558,6 +579,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      makingProjectRef.current = false;
       setMakingProject(false);
     }
   }
@@ -607,21 +629,29 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
    *  running) does nothing. `index` = the reply the press came from. */
   async function undoNewestWrite(actionId: string, path: string, index?: number) {
     const norm = normalizeFsPath(path);
-    if (undoBusyPath) return;
-    const row = undoByPath.get(norm);
-    const newer =
-      typeof index === "number" && !!row && docReappearsLater(messagesRef.current, index, norm);
-    // v1.450.0 (Wave D, item 37): the pane's own question line (pane-undo-
-    // confirm: Undo it / Keep) — it was the browser's window.confirm.
-    if (!(await undoQuestion.ask(paneUndoPrompt(row?.kind, paneBasename(path), newer), { yes: "Undo it" })))
-      return;
-    setUndoBusyPath(norm);
+    if (undoBusyRef.current || undoBusyPath) return;
+    undoBusyRef.current = true;
+    const mine = undoGenRef.current;
     try {
-      await post(`/undo/${encodeURIComponent(actionId)}`, {});
-      setUndoneActions((prev) => new Set(prev).add(actionId));
-      void refreshUndoRows();
+      const row = undoByPath.get(norm);
+      const newer =
+        typeof index === "number" && !!row && docReappearsLater(messagesRef.current, index, norm);
+      // v1.450.0 (Wave D, item 37): the pane's own question line (pane-undo-
+      // confirm: Undo it / Keep) — it was the browser's window.confirm.
+      if (!(await undoQuestion.ask(paneUndoPrompt(row?.kind, paneBasename(path), newer), { yes: "Undo it" })))
+        return;
+      if (undoGenRef.current !== mine) return;
+      setUndoBusyPath(norm);
+      try {
+        await post(`/undo/${encodeURIComponent(actionId)}`, {});
+        if (undoGenRef.current !== mine) return;
+        setUndoneActions((prev) => new Set(prev).add(actionId));
+        void refreshUndoRows();
+      } finally {
+        if (undoGenRef.current === mine) setUndoBusyPath(null);
+      }
     } finally {
-      setUndoBusyPath(null);
+      if (undoGenRef.current === mine) undoBusyRef.current = false;
     }
   }
 
@@ -971,7 +1001,9 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
 
   async function send() {
     const text = input.trim();
-    if (!text || busy || !canCompose || uploading) return;
+    if (!text || sendingRef.current || busy || !canCompose || uploading) return;
+    const myGen = ++turnGenRef.current;
+    sendingRef.current = true;
     const atts = attachmentsRef.current;
     setError(null);
     setFailedTurn(null);
@@ -999,7 +1031,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     // v1.339.0: the question is saved as it is sent, so a reload mid-turn
     // still has it — and can follow the turn that answers it.
     queueSave(history);
-    await completeTurn(history, atts, undefined, userMsg.turnId);
+    await completeTurn(history, atts, undefined, userMsg.turnId, myGen);
   }
 
   /** Run (or, with `rejoin`, follow) the turn that answers `history`'s last
@@ -1011,6 +1043,7 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
     // Third plan point 1: the name the question was sent with (a Retry
     // passes none and mints a NEW one for the new question/answer pair).
     named?: string,
+    gen?: number,
   ) {
     const turnId = rejoin ?? named ?? mintTurnId();
     history = stampQuestion(history, turnId);
@@ -1157,6 +1190,9 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
       });
       if (asked) setInput((cur) => (cur.trim() ? cur : asked.content));
     } finally {
+      if (gen === undefined || turnGenRef.current === gen) {
+        sendingRef.current = false;
+      }
       notePaneTurn(paneId, null);
       if (mountedRef.current) setSending(false);
     }
@@ -1172,14 +1208,16 @@ export function PaneChat({ paneId, cwd, onRunCommand, onStatus }: PaneChatProps)
    *  keeps the partial until the new reply is saved over it. */
   function retryTurn() {
     const failed = failedTurn;
-    if (!failed || busy || !canCompose) return;
+    if (!failed || sendingRef.current || busy || !canCompose) return;
+    const myGen = ++turnGenRef.current;
+    sendingRef.current = true;
     const asked = lastUserOf(failed.history);
     if (asked && input.trim() === asked.content.trim()) setInput("");
     setError(null);
     setFailedTurn(null);
     setMessages(failed.history);
     setSending(true);
-    void completeTurn(failed.history, failed.atts);
+    void completeTurn(failed.history, failed.atts, undefined, undefined, myGen);
   }
 
   /** Engine pick: rides the next turn's body AND persists to the thread setup

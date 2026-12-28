@@ -213,8 +213,17 @@ export function MediaLightbox({
   const several = count > 1;
   const [opening, setOpening] = useState(false);
   const [openErr, setOpenErr] = useState<string | null>(null);
+  const openingRef = useRef(false);
+  const indexRef = useRef(at);
+  indexRef.current = at;
+  const openGenRef = useRef(0);
 
-  useEffect(() => setOpenErr(null), [at]);
+  useEffect(() => {
+    openGenRef.current += 1;
+    openingRef.current = false;
+    setOpening(false);
+    setOpenErr(null);
+  }, [at]);
 
   // Left/Right walk the group, stopping at the ends — never while a key is
   // held with a modifier (the app's own shortcuts) or typed into a field.
@@ -238,16 +247,23 @@ export function MediaLightbox({
   const caption = altCaption(pic.alt, pic.name);
 
   async function openFile(path: string) {
-    if (opening) return;
+    if (openingRef.current || opening) return;
+    openingRef.current = true;
+    const startIdx = at;
+    const mine = openGenRef.current;
     setOpening(true);
     setOpenErr(null);
     try {
       await post("/documents/open", { path });
     } catch (e) {
+      if (indexRef.current !== startIdx || openGenRef.current !== mine) return;
       // Said plainly, never a pretend launch (the files rail's rule).
       setOpenErr(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setOpening(false);
+      if (openGenRef.current === mine) {
+        openingRef.current = false;
+        setOpening(false);
+      }
     }
   }
 

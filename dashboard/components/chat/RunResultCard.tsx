@@ -882,7 +882,7 @@ export function RunResultCard({
         )}
 
         {note && <div className="text-[12px] text-tone-success">{note}</div>}
-        {err && <div className="text-[12px] text-tone-danger">{err}</div>}
+        {err && <div role="alert" className="text-[12px] text-tone-danger">{err}</div>}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.05] px-3.5 py-2">

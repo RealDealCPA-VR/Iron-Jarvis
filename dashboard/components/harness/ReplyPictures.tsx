@@ -93,11 +93,30 @@ export function ReplyPictures({
   const [answering, setAnswering] = useState(false);
   const [zoom, setZoom] = useState<number | null>(null);
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  const pressingRef = useRef(false);
+  const answeringRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    pressingRef.current = false;
+    answeringRef.current = false;
+    setPressed(null);
+    setPressing(false);
+    setError(null);
+    setOffer("none");
+    setAnswering(false);
+    setZoom(null);
+    setGone(new Set());
+  }, [threadId, turnId]);
+
   // Show me: only under the newest reply, only while it has no after.
   const offered = !!rec && showMeOffered(rec, { newest, archived });
 
   async function press() {
-    if (!offered || pressing || busy || archived) return;
+    if (!offered || pressingRef.current || pressing || busy || archived) return;
+    pressingRef.current = true;
+    const mine = genRef.current;
     setPressing(true);
     setError(null);
     try {
@@ -105,6 +124,7 @@ export function ReplyPictures({
         app ? appShowMePath(threadId) : showMePath(threadId),
         app ? { turn_id: turnId } : { turn_id: turnId, preview_url: previewAddressFor(threadId) },
       );
+      if (genRef.current !== mine) return;
       const next = decodePictures(out?.evidence);
       if (next) {
         setPressed({ raw, rec: next });
@@ -112,9 +132,13 @@ export function ReplyPictures({
       }
       if (out?.offer === true) setOffer("open");
     } catch (e) {
+      if (genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setPressing(false);
+      if (genRef.current === mine) {
+        pressingRef.current = false;
+        setPressing(false);
+      }
     }
   }
 
@@ -128,16 +152,23 @@ export function ReplyPictures({
   );
 
   async function answer(on: boolean) {
-    if (answering) return;
+    if (answeringRef.current || answering) return;
+    answeringRef.current = true;
+    const mine = genRef.current;
     setAnswering(true);
     setError(null);
     try {
       await put("/settings/values", { values: { reply_pictures: on } });
+      if (genRef.current !== mine) return;
       setOffer(on ? "on" : "off");
     } catch (e) {
+      if (genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setAnswering(false);
+      if (genRef.current === mine) {
+        answeringRef.current = false;
+        setAnswering(false);
+      }
     }
   }
 

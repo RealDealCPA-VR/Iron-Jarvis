@@ -15,7 +15,7 @@
 // is not printed), the per-agent and per-lesson tables moved into a closed
 // "Details" disclosure, and agents read by name ("Builder").
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   GraduationCap,
@@ -192,17 +192,35 @@ function ReflectSuggestionRow({ sug }: { sug: ReflectSuggestion }) {
   const [answer, setAnswer] = useState<"" | "kept" | "declined">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setAnswer("");
+    setBusy(false);
+    setError("");
+  }, [sug.id]);
+
   async function press(verb: "keep" | "decline") {
-    if (!sug.id) return;
+    if (!sug.id || busyRef.current || busy) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError("");
     try {
       await post(`/memory/preferences/${encodeURIComponent(sug.id)}/${verb}`, {});
+      if (genRef.current !== mine) return;
       setAnswer(verb === "keep" ? "kept" : "declined");
     } catch (err) {
+      if (genRef.current !== mine) return;
       setError(err instanceof ApiError ? err.message : "Couldn't save that — try again.");
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
   const waiting = sug.status === "suggested" && !!sug.id;
@@ -290,10 +308,13 @@ export function Lessons() {
     (stats.outcomes.count > 0 || stats.lessons.length > 0 || stats.agents.length > 0);
 
   const [reflectBusy, setReflectBusy] = useState(false);
+  const reflectRef = useRef(false);
   const [reflectError, setReflectError] = useState<string | null>(null);
   const [reflectResult, setReflectResult] = useState<ReflectResult | null>(null);
 
   async function reflect() {
+    if (reflectRef.current) return;
+    reflectRef.current = true;
     setReflectBusy(true);
     setReflectError(null);
     setReflectResult(null);
@@ -307,6 +328,7 @@ export function Lessons() {
       // Honest failure: without a connected model this can 5xx — show the detail.
       setReflectError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      reflectRef.current = false;
       setReflectBusy(false);
     }
   }
@@ -314,10 +336,13 @@ export function Lessons() {
   // Compaction: collapse duplicate auto-captured notes; with a real model
   // connected, distill the remainder into a few short reusable lessons.
   const [compactBusy, setCompactBusy] = useState(false);
+  const compactRef = useRef(false);
   const [compactError, setCompactError] = useState<string | null>(null);
   const [compactResult, setCompactResult] = useState<CompactResult | null>(null);
 
   async function distillNow() {
+    if (compactRef.current) return;
+    compactRef.current = true;
     setCompactBusy(true);
     setCompactError(null);
     setCompactResult(null);
@@ -329,12 +354,14 @@ export function Lessons() {
       // 422 = distillation failed (unusable model reply etc.) — show the detail.
       setCompactError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      compactRef.current = false;
       setCompactBusy(false);
     }
   }
 
   // The user curates what sticks: forget a lesson -> it stops shaping runs.
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const deletingRef = useRef<Set<string>>(new Set());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
   const [forgetError, setForgetError] = useState<string | null>(null);
   // v1.316.0: Forget is TWO presses. It used to be one immediate DELETE behind
   // an `opacity-0` button only a mouse hover could reveal; it is now visible
@@ -343,6 +370,7 @@ export function Lessons() {
   // ("Sure?"), the second forgets — the skills Archive pattern.
   const [armed, setArmed] = useState<string | null>(null);
   function pressForget(id: string) {
+    if (deletingRef.current.has(id)) return;
     if (armed !== id) {
       setArmed(id);
       return;
@@ -351,7 +379,9 @@ export function Lessons() {
     void forget(id);
   }
   async function forget(id: string) {
-    setDeleting(id);
+    if (deletingRef.current.has(id)) return;
+    deletingRef.current.add(id);
+    setDeletingIds(new Set(deletingRef.current));
     setForgetError(null);
     try {
       await del(`/lessons/${encodeURIComponent(id)}`);
@@ -365,7 +395,8 @@ export function Lessons() {
         setForgetError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      setDeleting(null);
+      deletingRef.current.delete(id);
+      setDeletingIds(new Set(deletingRef.current));
     }
   }
 
@@ -439,7 +470,7 @@ export function Lessons() {
             // Leaving the button puts it back to rest, so an armed "Sure?"
             // never waits on screen for a later, unrelated tap.
             onBlur={() => setArmed((a) => (a === lesson.id ? null : a))}
-            disabled={deleting === lesson.id}
+            disabled={deletingIds.has(lesson.id)}
             // The title is unchanged at rest and armed (pinned by count).
             title={
               note
@@ -457,7 +488,7 @@ export function Lessons() {
                 : "w-7 text-zinc-600 opacity-0 hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-70"
             }`}
           >
-            {deleting === lesson.id ? (
+            {deletingIds.has(lesson.id) ? (
               <Loader2 size={13} className="animate-spin" />
             ) : armed === lesson.id ? (
               "Sure?"
@@ -609,9 +640,16 @@ export function Lessons() {
             {improvement.loading && !improvement.data ? (
               <SkeletonRows rows={3} />
             ) : improvement.error && improvement.error.status !== 0 ? (
-              // e.g. 503 "improvement engine unavailable" — degrade quietly.
-              <p className="text-sm text-zinc-500">
-                Improvement stats aren&apos;t available: {improvement.error.message}
+              // e.g. 503 "improvement engine unavailable" — degrade quietly with Retry.
+              <p role="alert" className="text-sm text-zinc-500">
+                Improvement stats aren&apos;t available: {improvement.error.message}{" "}
+                <button
+                  type="button"
+                  onClick={() => improvement.reload()}
+                  className="text-accent-soft underline underline-offset-2 hover:text-zinc-200"
+                >
+                  Retry
+                </button>
               </p>
             ) : stats && hasStats ? (
               <>

@@ -117,7 +117,7 @@ export function GoalBudgetAdd({
           Add budget
         </button>
       </div>
-      {error ? <p className="mt-1.5 text-tone-danger">{error}</p> : null}
+      {error ? <p role="alert" className="mt-1.5 text-tone-danger">{error}</p> : null}
     </div>
   );
 }

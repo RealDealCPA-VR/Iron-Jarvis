@@ -90,7 +90,24 @@ export function SignInPress({
   const opened = useRef(onOpened);
   opened.current = onOpened;
   const openedOnce = useRef(false);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const prevNameRef = useRef(name);
   const path = `/mcp/servers/${encodeURIComponent(name)}/sign-in`;
+
+  useEffect(() => {
+    if (prevNameRef.current === name) return;
+    prevNameRef.current = name;
+    genRef.current += 1;
+    busyRef.current = false;
+    openedOnce.current = false;
+    setPhase("idle");
+    setWords("");
+    setAddress("");
+    setWho(company);
+    setTools(undefined);
+    setNames([]);
+  }, [name, company]);
 
   function takeDone(st: SignInWhere) {
     setTools(
@@ -108,6 +125,7 @@ export function SignInPress({
   // by itself; a card read again first asks where the sign-in stands.
   useEffect(() => {
     let live = true;
+    const mine = genRef.current;
     if (autoOpen && startAddress && !openedOnce.current) {
       openedOnce.current = true;
       setAddress(startAddress);
@@ -122,7 +140,7 @@ export function SignInPress({
       void (async () => {
         try {
           const st = await get<SignInWhere>(path);
-          if (live && st.state === "signed_in") takeDone(st);
+          if (live && genRef.current === mine && st.state === "signed_in") takeDone(st);
         } catch {
           // Not known: the press stays offered.
         }
@@ -136,18 +154,26 @@ export function SignInPress({
   }, [path, startAddress]);
 
   async function press() {
-    if (phase === "starting") return;
+    if (busyRef.current || phase === "starting") return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setPhase("starting");
     setWords("");
     try {
       const res = await post<SignInStart>(path);
+      if (genRef.current !== mine) return;
       setAddress(res.address);
       if (res.company) setWho(res.company);
       window.open(res.address, "_blank", "noopener,noreferrer");
       setPhase("waiting");
     } catch (err) {
+      if (genRef.current !== mine) return;
       setWords(errorText(err));
       setPhase("failed");
+    } finally {
+      if (genRef.current === mine) {
+        busyRef.current = false;
+      }
     }
   }
 
@@ -156,9 +182,10 @@ export function SignInPress({
     if (phase !== "waiting") return;
     let live = true;
     let asking = false;
+    const mine = genRef.current;
     const started = Date.now();
     async function check() {
-      if (!live || asking) return;
+      if (!live || asking || genRef.current !== mine) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (Date.now() - started > SIGN_IN_WAIT_LIMIT_MS) {
         setWords(notFinishedWords(who));
@@ -168,7 +195,7 @@ export function SignInPress({
       asking = true;
       try {
         const st = await get<SignInWhere>(path);
-        if (!live) return;
+        if (!live || genRef.current !== mine) return;
         if (st.state === "signed_in") {
           takeDone(st);
           signedIn.current?.();

@@ -13,7 +13,7 @@
  * shows its own row instead (`RecordedTaskRow`).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Globe, Loader2, Undo2 } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -54,20 +54,37 @@ export function JarvisBrowserUse({
   const [busy, setBusy] = useState(false);
   const [turnedOff, setTurnedOff] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
   const path = id ? jarvisBrowserUsePath(kind, id) : null;
 
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setTurnedOff(false);
+    setError(null);
+  }, [kind, id]);
+
   async function send(value: "" | "jarvis") {
-    if (busy || !path) return;
+    if (busyRef.current || busy || !path) return;
+    busyRef.current = true;
+    const mine = genRef.current;
     setBusy(true);
     setError(null);
     try {
       await post<unknown>(path, { browser: value });
+      if (genRef.current !== mine) return;
       setTurnedOff(value === "");
       onChanged?.();
     } catch (e) {
+      if (genRef.current !== mine) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -87,7 +104,7 @@ export function JarvisBrowserUse({
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Undo2 size={12} />}
           Undo
         </button>
-        {error ? <span className="basis-full text-tone-danger">{error}</span> : null}
+        {error ? <span role="alert" className="basis-full text-tone-danger">{error}</span> : null}
       </span>
     );
   }
@@ -110,7 +127,7 @@ export function JarvisBrowserUse({
           {TURN_OFF_JARVIS_BROWSER}
         </button>
       ) : null}
-      {error ? <span className="basis-full text-tone-danger">{error}</span> : null}
+      {error ? <span role="alert" className="basis-full text-tone-danger">{error}</span> : null}
     </span>
   );
 }

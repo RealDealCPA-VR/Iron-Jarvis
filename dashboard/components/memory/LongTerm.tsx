@@ -284,10 +284,18 @@ export function LongTerm() {
   >([]);
   const [browseNote, setBrowseNote] = useState("");
   const [browseBusy, setBrowseBusy] = useState(false);
+  const browseSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
+  const appendRef = useRef(false);
+  const srcRef = useRef(false);
+  const ingestRef = useRef(false);
+  const removingSetRef = useRef<Set<string>>(new Set());
+  const [removingNames, setRemovingNames] = useState<Set<string>>(() => new Set());
 
   async function loadBrowse(src?: string) {
     const name = (src ?? browseSource).trim();
     if (!name) return;
+    const seq = ++browseSeqRef.current;
     setBrowseBusy(true);
     setBrowseNote("");
     try {
@@ -295,22 +303,23 @@ export function LongTerm() {
         items: { title: string; snippet: string; ref: string }[];
         note?: string;
       }>(`/ltm/browse?source=${encodeURIComponent(name)}&limit=30`);
+      if (seq !== browseSeqRef.current) return;
       setBrowseItems(d.items ?? []);
       setBrowseNote(d.note ?? "");
     } catch (e) {
+      if (seq !== browseSeqRef.current) return;
       setBrowseItems([]);
       setBrowseNote(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBrowseBusy(false);
+      if (seq === browseSeqRef.current) setBrowseBusy(false);
     }
   }
 
-  // Seed the browse source once the active list arrives, and load it.
+  // Seed the browse source once the active list arrives; the effect below loads it once.
   useEffect(() => {
     const active = sourcesData?.active ?? [];
     if (!browseSource && active.length > 0) {
       setBrowseSource(active[0]);
-      void loadBrowse(active[0]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourcesData?.active]);
@@ -358,6 +367,7 @@ export function LongTerm() {
   async function search(e: React.FormEvent) {
     e.preventDefault();
     if (!q.trim()) return;
+    const seq = ++searchSeqRef.current;
     setBusy(true);
     setError(null);
     setOffline(false);
@@ -365,19 +375,22 @@ export function LongTerm() {
       const params = new URLSearchParams({ q: q.trim(), k: String(k) });
       if (source) params.set("source", source);
       const data = await get<{ results: LtmResult[] }>(`/ltm/search?${params.toString()}`);
+      if (seq !== searchSeqRef.current) return;
       setResults(data.results);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       if (err instanceof ApiError && err.status === 0) setOffline(true);
       else setError(err instanceof ApiError ? err.message : String(err));
       setResults(null);
     } finally {
-      setBusy(false);
+      if (seq === searchSeqRef.current) setBusy(false);
     }
   }
 
   async function append(e: React.FormEvent) {
     e.preventDefault();
-    if (!title.trim() || !content.trim()) return;
+    if (!title.trim() || !content.trim() || appendRef.current) return;
+    appendRef.current = true;
     setAppendBusy(true);
     setAppendError(null);
     setAppendOk(null);
@@ -393,13 +406,14 @@ export function LongTerm() {
     } catch (err) {
       setAppendError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      appendRef.current = false;
       setAppendBusy(false);
     }
   }
 
   async function addSource(e: React.FormEvent) {
     e.preventDefault();
-    if (!srcName.trim()) return;
+    if (!srcName.trim() || srcRef.current) return;
     if (srcKind === "markdown" && !srcPath.trim()) {
       setSrcError("A local-folder memory base needs a folder path.");
       return;
@@ -422,6 +436,7 @@ export function LongTerm() {
       );
       return;
     }
+    srcRef.current = true;
     setSrcBusy(true);
     setSrcError(null);
     setSrcOk(null);
@@ -519,11 +534,14 @@ export function LongTerm() {
     } catch (err) {
       setSrcError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      srcRef.current = false;
       setSrcBusy(false);
     }
   }
 
   async function ingestFile(file: File) {
+    if (ingestRef.current) return;
+    ingestRef.current = true;
     setIngestBusy(true);
     setIngestError(null);
     setIngestOk(null);
@@ -550,6 +568,7 @@ export function LongTerm() {
     } catch (err) {
       setIngestError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      ingestRef.current = false;
       setIngestBusy(false);
     }
   }
@@ -562,12 +581,18 @@ export function LongTerm() {
   }
 
   async function removeSource(nm: string) {
+    if (removingSetRef.current.has(nm)) return;
+    removingSetRef.current.add(nm);
+    setRemovingNames(new Set(removingSetRef.current));
     setSrcError(null);
     try {
       await del(`/ltm/sources/${encodeURIComponent(nm)}`);
       reloadSources();
     } catch (err) {
       setSrcError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingSetRef.current.delete(nm);
+      setRemovingNames(new Set(removingSetRef.current));
     }
   }
 
@@ -1439,6 +1464,7 @@ export function LongTerm() {
                         </div>
                         <ConfirmButton
                           onConfirm={() => removeSource(s.name)}
+                          disabled={removingNames.has(s.name)}
                           label="Remove"
                           title={`Remove memory base "${s.name}"`}
                         />

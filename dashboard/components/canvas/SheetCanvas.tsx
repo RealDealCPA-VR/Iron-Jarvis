@@ -382,6 +382,7 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
   }
 
   function typingKeys(e: ReactKeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       cancelRef.current = true;
@@ -390,7 +391,7 @@ export function SheetCanvas({ path, onClose }: { path: string; onClose: () => vo
         cancelRef.current = false;
         stopTyping();
       }
-    } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter") {
       e.preventDefault();
       e.currentTarget.blur();
     }

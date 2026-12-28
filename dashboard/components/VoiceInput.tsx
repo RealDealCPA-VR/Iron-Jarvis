@@ -112,7 +112,7 @@ export function VoiceInput({
       {(listening || processing || interim || error) && (
         <span className="min-w-0 max-w-[16rem] truncate text-xs">
           {error ? (
-            <span className="text-rose-300">{error}</span>
+            <span role="alert" className="text-rose-300">{error}</span>
           ) : interim ? (
             <span className="text-zinc-500 italic">{interim}</span>
           ) : processing ? (

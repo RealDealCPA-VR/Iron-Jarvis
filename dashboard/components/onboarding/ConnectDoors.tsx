@@ -967,7 +967,7 @@ export function ConnectDoors({
                           </button>
                         )}
                         {si.error && (
-                          <span className="mt-1 block text-tone-danger">{si.error}</span>
+                          <span role="alert" className="mt-1 block text-tone-danger">{si.error}</span>
                         )}
                         {/* v1.445.0: the user finished signing in — look
                             again NOW (the rescan re-probes the sign-in)

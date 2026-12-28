@@ -8,6 +8,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { get } from "@/lib/api";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import type { Health } from "@/lib/types";
 
 // Opt-in request timeout (see lib/api.ts): a hung fetch would otherwise pin
@@ -79,6 +81,9 @@ function signedOutMap(h: Health | null | undefined): Record<string, boolean> {
 export function useProviderHealth(intervalMs = 5_000): ProviderHealthState {
   const daemon = useDaemon();
   const shared = daemon.provided;
+  const visible = useDocumentVisible();
+  const epoch = useDaemonEpoch();
+  const prevEpochRef = useRef(epoch);
   const [byProvider, setByProvider] = useState<Record<string, boolean>>({});
   const [cooldownByProvider, setCooldownByProvider] = useState<Record<string, number>>({});
   const [signedOutByProvider, setSignedOutByProvider] = useState<Record<string, boolean>>({});
@@ -118,15 +123,26 @@ export function useProviderHealth(intervalMs = 5_000): ProviderHealthState {
   }, []);
 
   useEffect(() => {
-    if (shared) return; // the DaemonProvider's poll is the source — no second one
-    mounted.current = true; // re-armed on StrictMode remount
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (shared || !visible) return; // DaemonProvider owns the poll, or tab is hidden
     refresh();
     const id = setInterval(refresh, intervalMs);
     return () => {
-      mounted.current = false;
       clearInterval(id);
     };
-  }, [refresh, intervalMs, shared]);
+  }, [refresh, intervalMs, shared, visible]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (!shared && visible) refresh();
+  }, [epoch, shared, visible, refresh]);
 
   // The shared payload, mapped the same way. DaemonProvider keeps the last
   // successful /health across misses, so this is the same last-known map.

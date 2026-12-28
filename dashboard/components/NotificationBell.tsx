@@ -1739,7 +1739,7 @@ function WaitingRunRow({
               {busy ? "Sending…" : "Answer"}
             </button>
           </div>
-          {error && <p className="mt-1 text-[11px] text-tone-danger">{error}</p>}
+          {error && <p role="alert" className="mt-1 text-[11px] text-tone-danger">{error}</p>}
           {/* v1.359.0 (lane 9B): the run is named by its workflow above;
               its id is the hover, never the visible words. */}
           <span
@@ -1844,7 +1844,7 @@ function BusyRunsRow({
               Not now
             </button>
           </div>
-          {error && <p className="mt-1 text-[11px] text-tone-danger">{error}</p>}
+          {error && <p role="alert" className="mt-1 text-[11px] text-tone-danger">{error}</p>}
           <span className="mt-1 block font-mono text-[10px] text-zinc-600">
             {clockTime(ask.ts)}
           </span>
@@ -2487,7 +2487,7 @@ function AgentApprovalRow({
               </button>
             ) : null}
           </div>
-          {error && <p className="mt-1 text-[11px] text-tone-danger">{error}</p>}
+          {error && <p role="alert" className="mt-1 text-[11px] text-tone-danger">{error}</p>}
           {ask.missionId ? (
             // v1.310.0: a mission's ask opens its mission screen — the
             // objective, the team and this same question inline — so the

@@ -15,7 +15,7 @@
  * press names, which are in VOCABULARY.md.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, X } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -60,25 +60,47 @@ export function paneCheckOf(row: unknown): PaneCheck | null {
 /** The terminal's check as this window knows it: the poll's, or the answer
  *  to the last press until the poll brings something new. */
 export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefined) {
-  const [pressed, setPressed] = useState<PaneCheck | null | undefined>(undefined);
+  const [pressedState, setPressedState] = useState<{ paneId: string; value: PaneCheck | null } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ paneId: string; message: string } | null>(null);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
   const polledKey = JSON.stringify(polled ?? null);
   useEffect(() => {
-    setPressed(undefined);
+    setPressedState(null);
   }, [polledKey]);
+  useEffect(() => {
+    genRef.current += 1;
+    busyRef.current = false;
+    setPressedState(null);
+    setBusy(false);
+    setErrorState(null);
+  }, [paneId]);
+  const pressed = pressedState && pressedState.paneId === paneId ? pressedState.value : undefined;
+  const error = errorState && errorState.paneId === paneId ? errorState.message : null;
   const view = pressed !== undefined ? pressed : (polled ?? null);
   const send = useCallback(
     async (path: string, body?: unknown) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      const mine = genRef.current;
       setBusy(true);
-      setError(null);
+      setErrorState(null);
       try {
         const got = await post<{ check?: unknown }>(path, body);
-        setPressed(paneCheckOf(got));
+        if (genRef.current !== mine) return;
+        setPressedState({ paneId, value: paneCheckOf(got) });
       } catch (e) {
-        setError(e instanceof ApiError && e.status > 0 && e.message ? e.message : PRESS_FAILED_WORDS);
+        if (genRef.current !== mine) return;
+        setErrorState({
+          paneId,
+          message: e instanceof ApiError && e.status > 0 && e.message ? e.message : PRESS_FAILED_WORDS,
+        });
       } finally {
-        setBusy(false);
+        if (genRef.current === mine) {
+          busyRef.current = false;
+          setBusy(false);
+        }
       }
     },
     [paneId],
@@ -91,7 +113,8 @@ export function usePaneCheck(paneId: string, polled: PaneCheck | null | undefine
     run: (command: string) => send(`/terminals/${encodeURIComponent(paneId)}/check`, { command }),
     stop: () => send(`/terminals/${encodeURIComponent(paneId)}/check/stop`),
     dismiss: () => {
-      setError(null);
+      if (busyRef.current) return Promise.resolve();
+      setErrorState(null);
       return send(`/terminals/${encodeURIComponent(paneId)}/check/dismiss`);
     },
   };

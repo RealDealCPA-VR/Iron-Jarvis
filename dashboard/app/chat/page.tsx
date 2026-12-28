@@ -2231,7 +2231,7 @@ function PromoteKnowledgeButton({
         )}
       </button>
       {err && (
-        <span className="truncate text-[12px] text-tone-danger">{err}</span>
+        <span role="alert" className="truncate text-[12px] text-tone-danger">{err}</span>
       )}
     </span>
   );
@@ -15182,6 +15182,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                       value={threadQuery}
                       onChange={(e) => setThreadQuery(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         // As off /chat: Escape clears the box first; the
                         // phone drawer around it closes only when there is
                         // nothing left to clear.
@@ -17669,7 +17670,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
                           <Mic size={12} className="shrink-0 text-tone-danger" aria-hidden />
                         ) : null}
                         {dictation.error ? (
-                          <span className="truncate text-tone-danger">{dictation.error}</span>
+                          <span role="alert" className="truncate text-tone-danger">{dictation.error}</span>
                         ) : tts.speaking ? (
                           <span className="text-accent-soft/80">
                             speaking, the mic resumes when done

@@ -1017,7 +1017,7 @@ export default function ChannelsPage() {
                           </div>
                         )}
                         {detectErr && (
-                          <p className="text-[11.5px] text-rose-300">{detectErr}</p>
+                          <p role="alert" className="text-[11.5px] text-rose-300">{detectErr}</p>
                         )}
                         {detectNote && (
                           <p role="status" className="text-[11.5px] text-zinc-400">{detectNote}</p>

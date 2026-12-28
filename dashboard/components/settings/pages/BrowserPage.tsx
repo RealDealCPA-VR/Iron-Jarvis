@@ -417,7 +417,9 @@ function traceSummary(e: TraceEntry): string {
 /** Inline detail for one expanded run: fetches the EXISTING per-run endpoint
  *  and renders the recorded trace compactly (seq · kind · summary). */
 function RunDetailView({ runId }: { runId: string }) {
-  const { data, error, loading, reload } = useApi<RunDetail>(`/computeruse/runs/${runId}`);
+  const { data, error, loading, reload } = useApi<RunDetail>(
+    `/computeruse/runs/${encodeURIComponent(runId)}`,
+  );
   const trace = useMemo<TraceEntry[]>(() => {
     if (!data?.trace_json) return [];
     try {

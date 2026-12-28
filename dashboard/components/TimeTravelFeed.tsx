@@ -828,7 +828,7 @@ const TimelineRow = memo(function TimelineRow({
         )}
 
         {rowError && (
-          <div className="mt-1.5 text-[11px] text-rose-300">{rowError}</div>
+          <div role="alert" className="mt-1.5 text-[11px] text-rose-300">{rowError}</div>
         )}
       </div>
     </li>

@@ -735,6 +735,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
   }
 
   function typingKeys(e: ReactKeyboardEvent<HTMLElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       // Put it back: nothing is saved.
       e.preventDefault();
@@ -744,7 +745,7 @@ function BlockCanvas({ path, onClose }: { path: string; onClose: () => void }) {
         cancelRef.current = false;
         stopTyping();
       }
-    } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       e.currentTarget.blur();
       void saveTyping();
