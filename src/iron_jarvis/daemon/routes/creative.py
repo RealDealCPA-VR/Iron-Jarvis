@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote as _url_quote
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, Response
@@ -28,7 +29,7 @@ from ..schemas import (
     StudioStartBody,
 )
 from ...core.fs_policy import fs_read_ok
-from ...creative.service import list_media, media_kind, mime_for
+from ...creative.service import is_svg, list_media, media_kind, mime_for
 from ...terminals.ai_clis import AUTOPILOT_FLAGS
 
 #: Per-CLI "run without permission prompts" LAUNCH FLAGS for studio autopilot.
@@ -488,6 +489,22 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail="no such media")
         return {"deleted": name}
 
+    def _media_file_response(path: Path) -> FileResponse:
+        """Serve a media file with ``X-Content-Type-Options: nosniff`` and, for
+        SVG/SVGZ active content, sandbox CSP + attachment disposition so opening
+        the URL in a browser tab cannot execute same-origin script (C12-B7)."""
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if is_svg(path.name):
+            headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+            return FileResponse(
+                path,
+                media_type=mime_for(path.name),
+                filename=path.name,
+                content_disposition_type="attachment",
+                headers=headers,
+            )
+        return FileResponse(path, media_type=mime_for(path.name), headers=headers)
+
     @app.get("/creative/file/{name:path}")
     def creative_file(name: str, version: int | None = None):
         """Serve one gallery item's bytes with its real content-type.
@@ -498,7 +515,7 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=404, detail="no such media")
         if media_kind(path.name) is None:
             raise HTTPException(status_code=415, detail="not a media artifact")
-        return FileResponse(path, media_type=mime_for(path.name))
+        return _media_file_response(path)
 
     def _resolve_local_media_path(raw_path: str, *, require_kind: str | None = None) -> Path:
         """Validate a local media path without probing UNC/device paths before
@@ -601,7 +618,7 @@ def register(app: FastAPI, d) -> None:
         absolute workspace path). Media extensions only + the fs policy guard —
         never a vault key or arbitrary file."""
         resolved = _resolve_local_media_path(path)
-        return FileResponse(resolved, media_type=mime_for(resolved.name))
+        return _media_file_response(resolved)
 
     def _resolve_media_source(name: str, path: str, version: int | None) -> Path:
         """Resolve exactly one of (gallery name, local path) to a readable video
@@ -658,12 +675,15 @@ def register(app: FastAPI, d) -> None:
             return {
                 "path": str(dst),
                 "filename": dst.name,
-                "url": f"/creative/file-by-path?path={dst}",
+                "url": f"/creative/file-by-path?path={_url_quote(str(dst), safe='')}",
             }
-        # Gallery item → transcode into a temp, then save as a new artifact.
+        # Gallery item → transcode into a unique temp file, then save as a new artifact (C12-B14).
         import tempfile
 
-        tmp = Path(tempfile.gettempdir()) / f"ij-playable-{src.stem}.mp4"
+        with tempfile.NamedTemporaryFile(
+            prefix="ij-playable-", suffix=".mp4", delete=False
+        ) as fh:
+            tmp = Path(fh.name)
         try:
             transcode_to_playable(src, tmp)
             blob = tmp.read_bytes()
@@ -678,10 +698,11 @@ def register(app: FastAPI, d) -> None:
         rec = d.platform.artifacts.save(
             new_name, blob, kind="video", filename=f"{new_name}.mp4"
         )
+        saved_name = getattr(rec, "name", new_name)
         return {
-            "name": getattr(rec, "name", new_name),
+            "name": saved_name,
             "filename": f"{new_name}.mp4",
-            "url": f"/creative/file/{getattr(rec, 'name', new_name)}",
+            "url": f"/creative/file/{_url_quote(str(saved_name), safe='/')}",
         }
 
     #: Sensible clarifying questions when no real model is connected (or as a
@@ -1224,6 +1245,16 @@ def register(app: FastAPI, d) -> None:
             )
         import asyncio
 
+        from .. import app as _app
+
+        # C12-B14: reject oversized base64 payloads BEFORE decoding into RAM
+        # (allowing proportional slack for MIME line-wrap whitespace).
+        max_b64_len = ((_app._MAX_UPLOAD_BYTES + 2) // 3) * 4 + max(
+            64, _app._MAX_UPLOAD_BYTES // 8
+        )
+        if len(body.content_b64) > max_b64_len:
+            raise HTTPException(status_code=413, detail="file too large")
+
         # Decode the whole (up to _MAX_UPLOAD_BYTES) payload OFF the loop.
         try:
             blob = await asyncio.to_thread(
@@ -1233,8 +1264,6 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=400, detail=plain_failure("That file could not be read. Choose another file.", exc))
         if not blob:
             raise HTTPException(status_code=400, detail="empty file")
-        from .. import app as _app
-
         if len(blob) > _app._MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="file too large")
         # A content-hash suffix keeps DIFFERENT files sharing a stem from

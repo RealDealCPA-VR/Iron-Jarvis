@@ -32,6 +32,31 @@ def _agents_mod() -> Any:
 
     return _ag
 
+
+#: Max request body size for ``POST /agents/remote/{name}/inbound`` (~20 files
+#: x 25 MB base64 ceiling). Module-level so tests can shrink it cleanly.
+_INBOUND_MAX_BODY_BYTES = 96 * 1024 * 1024
+
+
+async def _read_capped_body(request: Request, max_bytes: int, detail: str) -> bytes:
+    """Stream *request* incrementally up to *max_bytes*, aborting immediately
+    with HTTP 413 when declared ``Content-Length`` or cumulative streamed bytes
+    exceed the cap (C12-B10)."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > max_bytes:
+        raise HTTPException(status_code=413, detail=detail)
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(status_code=413, detail=detail)
+    return bytes(buf)
+
 #: v1.358.0 (G61): the setting that lets another computer reach this one —
 #: its key (settings/schema.py, the Config field, desktop/main.js
 #: LAN_ACCESS_KEY and dashboard/lib/anotherJarvis.ts, pinned equal) and where
@@ -396,7 +421,6 @@ def register(
     #: fine, a runaway one is not.
     _INBOUND_RATE_MAX = 60
     _INBOUND_RATE_WINDOW_S = 60.0
-    _INBOUND_MAX_BODY_BYTES = 96 * 1024 * 1024
     #: Posts that CARRY FILES are rarer and heavier: a tighter per-minute cap and
     #: a per-agent, per-day byte budget for the inbox — nothing prunes it, so
     #: "60 posts × 60 MB a minute" must not be within the rules.
@@ -662,18 +686,14 @@ def register(
             pass
         if not _inbound_rate_ok(name):
             raise HTTPException(status_code=429, detail="too many inbound messages — slow down")
-        # Refuse an oversized body BEFORE parsing it: 20 files × 25 MB in base64
-        # is the legitimate ceiling (~80 MB); anything past that is not a message.
+        # Refuse an oversized body incrementally BEFORE parsing it: 20 files × 25 MB
+        # in base64 is the legitimate ceiling (~80 MB); streaming enforces the cap
+        # even for chunked transfer encoding without Content-Length (C12-B10).
+        raw = await _read_capped_body(request, _INBOUND_MAX_BODY_BYTES, "inbound body too large")
         try:
-            declared = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            declared = 0
-        if declared > _INBOUND_MAX_BODY_BYTES:
-            raise HTTPException(status_code=413, detail="inbound body too large")
-        try:
-            body = await request.json()
+            body = json.loads(raw)
         except Exception:  # noqa: BLE001 — not JSON
-            raise HTTPException(status_code=400, detail="body must be JSON")
+            raise HTTPException(status_code=400, detail="body must be JSON") from None
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="body must be a JSON object")
         conversation_id = str(body.get("conversation_id") or "").strip()
@@ -1250,19 +1270,13 @@ def register(
             raise HTTPException(
                 status_code=429, detail="too many tasks this minute — try again shortly"
             )
-        try:
-            declared = int(request.headers.get("content-length") or 0)
-        except ValueError:
-            declared = 0
-        if declared > td.TASK_MAX_BODY_BYTES:
-            raise HTTPException(status_code=413, detail="that task is too large to take")
-        raw = await request.body()
-        if len(raw) > td.TASK_MAX_BODY_BYTES:
-            raise HTTPException(status_code=413, detail="that task is too large to take")
+        raw = await _read_capped_body(
+            request, td.TASK_MAX_BODY_BYTES, "that task is too large to take"
+        )
         try:
             body = json.loads(raw or b"{}")
         except ValueError:
-            raise HTTPException(status_code=400, detail="body must be JSON")
+            raise HTTPException(status_code=400, detail="body must be JSON") from None
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="body must be a JSON object")
         task = str(body.get("task") or "").strip()

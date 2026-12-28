@@ -622,6 +622,16 @@ class ReadDocumentTool(Tool):
         except Exception as exc:  # reading real files must never crash the runtime
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         raw = text
+        # C12-B3: enforce the Client Wall on already-extracted native text (and
+        # the full file when slicing by page_range/sheet) BEFORE invoking vision
+        # OCR or writing <home>/ocr/ cache entries.
+        w_pre_ok, w_pre_err = await asyncio.to_thread(_wall_check_text, path, raw, ctx)
+        if not w_pre_ok:
+            return ToolResult(ok=False, error=w_pre_err)
+        if args.get("page_range") is not None or args.get("sheet") is not None:
+            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
+            if not w_full_ok:
+                return ToolResult(ok=False, error=w_full_err)
         # SCANNED fallback: image-only pages (and raster images) have no text
         # layer — recover via vision OCR (never the mock; the note names the
         # method) instead of handing the model empty silence about a real
@@ -633,10 +643,6 @@ class ReadDocumentTool(Tool):
         w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
         if not w_text_ok:
             return ToolResult(ok=False, error=w_text_err)
-        if args.get("page_range") is not None or args.get("sheet") is not None:
-            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
-            if not w_full_ok:
-                return ToolResult(ok=False, error=w_full_err)
         if not note and path.suffix.lower() == ".csv" and chr(9) in text:
             # v1.473.0: the reader shows a CSV's cells with TABS between them.
             # Seen live twice: the model took the file for tab-separated,
@@ -1409,6 +1415,15 @@ class ExtractPdfTool(Tool):
         except Exception as exc:
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
         raw = text
+        # C12-B3: enforce the Client Wall on extracted native text (and full PDF
+        # when page_range is set) BEFORE invoking vision OCR.
+        w_pre_ok, w_pre_err = await asyncio.to_thread(_wall_check_text, path, raw, ctx)
+        if not w_pre_ok:
+            return ToolResult(ok=False, error=w_pre_err)
+        if args.get("page_range") is not None:
+            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
+            if not w_full_ok:
+                return ToolResult(ok=False, error=w_full_err)
         text, note = await _with_ocr(
             path, text, self._router_resolver, ctx,
             page_range=args.get("page_range"), tool=self.name,
@@ -1416,10 +1431,6 @@ class ExtractPdfTool(Tool):
         w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, path, text, ctx)
         if not w_text_ok:
             return ToolResult(ok=False, error=w_text_err)
-        if args.get("page_range") is not None:
-            w_full_ok, w_full_err = await asyncio.to_thread(_wall_check_full_file, path, ctx)
-            if not w_full_ok:
-                return ToolResult(ok=False, error=w_full_err)
         out, lead, truncated, whole = _answer(text, note)
         return ToolResult(
             ok=True,
@@ -1857,6 +1868,18 @@ class RedactScanTool(Tool):
             # Detection runs over EXTRACTED TEXT, so a scan must be transcribed
             # first or the answer is a confident, wrong "clean".
             raw_text = await asyncio.to_thread(extract_text, source)
+            # C12-B3: check Client Wall against native text + PDF form/note text
+            # BEFORE invoking vision OCR or persisting <home>/ocr/ transcripts.
+            pre_wall_text, form_err = await asyncio.to_thread(
+                _pdf_wall_text, source, raw_text, ctx
+            )
+            if form_err:
+                return ToolResult(ok=False, error=form_err)
+            w_pre_ok, w_pre_err = await asyncio.to_thread(
+                _wall_check_text, source, pre_wall_text, ctx
+            )
+            if not w_pre_ok:
+                return ToolResult(ok=False, error=w_pre_err)
             # Classify BEFORE OCR, then ask whether OCR delivered. Re-running the
             # detector on the returned text answered "no text layer" for every
             # freshly transcribed image (see _carries_ocr_mark) — a refusal that
@@ -1866,12 +1889,12 @@ class RedactScanTool(Tool):
             text, ocr_note = await _with_ocr(
                 source, raw_text, self._router_resolver, ctx, tool=self.name
             )
-            wall_text, form_err = await asyncio.to_thread(_pdf_wall_text, source, text, ctx)
-            if form_err:
-                return ToolResult(ok=False, error=form_err)
-            w_text_ok, w_text_err = await asyncio.to_thread(_wall_check_text, source, wall_text, ctx)
-            if not w_text_ok:
-                return ToolResult(ok=False, error=w_text_err)
+            if text != raw_text:
+                w_text_ok, w_text_err = await asyncio.to_thread(
+                    _wall_check_text, source, text, ctx
+                )
+                if not w_text_ok:
+                    return ToolResult(ok=False, error=w_text_err)
             unreadable = no_layer and not _carries_ocr_mark(ocr_note)
             if not ocr_note and _carries_ocr_mark(text):
                 # The readers served an EARLIER transcription of these exact

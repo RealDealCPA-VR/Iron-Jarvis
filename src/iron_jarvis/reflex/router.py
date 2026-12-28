@@ -1194,7 +1194,13 @@ class ReflexRouter:
                 kind, name = "workflow", ran
             if kind not in ("schedule", "workflow") or not name:
                 return ""
-            local_only = bool(str(context.get("local_only") or ""))
+            # C12-B4: honor rule.local_only and linked Local-only (or unreadable)
+            # chats on run_ended "try once more" retries, matching _run_workflow /
+            # _run_session.
+            rule_local = await _off_loop(
+                _rule_effective_local_only, getattr(self.p, "engine", None), rule
+            )
+            local_only = bool(str(context.get("local_only") or "")) or rule_local
             if kind == "workflow":
                 return await self._workflow_once_more(rule, name, local_only)
             scheduler = getattr(self.p, "scheduler", None)

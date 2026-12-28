@@ -173,32 +173,43 @@ def compare_figures(text_a: str, text_b: str) -> dict[str, Any]:
 # -------------------------------------------------------------------- cells ---
 
 
-def _load_sheets(path: Path) -> dict[str, list[list[Any]]]:
+def _load_sheets_with_truncation(path: Path) -> tuple[dict[str, list[list[Any]]], list[str]]:
+    """Load sheets and report any ``MAX_ROWS`` / ``MAX_COLS`` cap hit (C12-B11)."""
     suffix = path.suffix.lower()
     if suffix == ".csv":
         from .readers import _decode_bytes
 
         text = _decode_bytes(path.read_bytes())
-        return {path.stem: [list(r) for r in csv.reader(io.StringIO(text, newline=""))]}
+        return {path.stem: [list(r) for r in csv.reader(io.StringIO(text, newline=""))]}, []
     if suffix == ".xls":
         from .legacy import read_xls_sheets
 
-        return read_xls_sheets(path)
+        return read_xls_sheets(path), []
     from openpyxl import load_workbook
 
     from .readers import _guard_office_encrypted
 
     _guard_office_encrypted(path)
     wb = load_workbook(str(path), read_only=True, data_only=True)
+    trunc_notes: list[str] = []
     try:
         out: dict[str, list[list[Any]]] = {}
         for ws in wb.worksheets:
             rows: list[list[Any]] = []
+            rows_cut = False
+            cols_cut = False
             for i, row in enumerate(ws.iter_rows(values_only=True)):
                 if i >= MAX_ROWS:
+                    rows_cut = True
                     break
+                if len(row) > MAX_COLS:
+                    cols_cut = True
                 rows.append(list(row[:MAX_COLS]))
             out[ws.title] = rows
+            if rows_cut:
+                trunc_notes.append(f"{path.name} ({ws.title}): stopped at row {MAX_ROWS}")
+            if cols_cut:
+                trunc_notes.append(f"{path.name} ({ws.title}): stopped at column {MAX_COLS}")
     finally:
         wb.close()
     # Work out unsaved formula results (workbooks never opened in Excel have
@@ -209,7 +220,12 @@ def _load_sheets(path: Path) -> dict[str, list[list[Any]]]:
         for title, rows in out.items():
             if any(c is None for r in rows for c in r):
                 fill_rows(path, title, rows, first_row=1, first_col=1)
-    return out
+    return out, trunc_notes
+
+
+def _load_sheets(path: Path) -> dict[str, list[list[Any]]]:
+    sheets, _notes = _load_sheets_with_truncation(path)
+    return sheets
 
 
 def _norm(v: Any) -> Any:
@@ -289,45 +305,95 @@ def _diff_by_label(rows_a: list[list[Any]], rows_b: list[list[Any]], sheet: str,
     ia = _label_index(header_a, label_column)
     ib = _label_index(header_b, label_column)
 
+    # C12-B11: pair duplicate label rows by occurrence index ("Cash", "Cash #2")
+    # instead of silently discarding duplicates with setdefault().
     def keyed(rows: list[list[Any]], idx: int) -> dict[str, list[Any]]:
+        seen_counts: dict[str, int] = {}
         out: dict[str, list[Any]] = {}
         for row in rows[1:]:
-            key = str(_show(row[idx] if idx < len(row) else "")).strip()
-            if key and key != "(empty)":
-                out.setdefault(key, row)
+            base = str(_show(row[idx] if idx < len(row) else "")).strip()
+            if base and base != "(empty)":
+                n = seen_counts.get(base, 0) + 1
+                seen_counts[base] = n
+                key = base if n == 1 else f"{base} #{n}"
+                out[key] = row
         return out
 
     ka, kb = keyed(rows_a, ia), keyed(rows_b, ib)
-    names_b = {str(h).strip().casefold(): j for j, h in enumerate(header_b)}
+    names_b = {str(h).strip().casefold(): j for j, h in enumerate(header_b) if str(h).strip()}
+    # Match columns from header_a to header_b, and collect columns added in header_b.
+    col_pairs: list[tuple[int, int | None, str]] = []
+    matched_b: set[int] = {ib}
+    for j, h in enumerate(header_a):
+        if j == ia:
+            continue
+        name = str(h).strip()
+        if name:
+            jb = names_b.get(name.casefold())
+            if jb is not None and jb != ib:
+                matched_b.add(jb)
+            elif jb == ib:
+                jb = None
+            col_pairs.append((j, jb, name))
+        else:
+            jb = j if j < len(header_b) and j != ib and not str(header_b[j]).strip() else None
+            if jb is not None:
+                matched_b.add(jb)
+            col_pairs.append((j, jb, _col_letter(j)))
+    extra_b: list[tuple[int, str]] = [
+        (jb, str(hb).strip() or _col_letter(jb))
+        for jb, hb in enumerate(header_b)
+        if jb not in matched_b
+    ]
+    extra_b_emitted: set[int] = set()
+
     out: list[dict[str, Any]] = []
     for key, row_a in ka.items():
         if key not in kb:
             out.append({"kind": "row_removed", "sheet": sheet, "row": key})
+            if len(out) > MAX_CHANGES:
+                return out
             continue
         row_b = kb[key]
-        for j, h in enumerate(header_a):
-            if j == ia:
-                continue
-            name = str(h).strip()
-            jb = names_b.get(name.casefold(), j)
+        for j, jb, col_name in col_pairs:
             va = row_a[j] if j < len(row_a) else None
-            vb = row_b[jb] if jb < len(row_b) else None
+            vb = row_b[jb] if jb is not None and jb < len(row_b) else None
             if _norm(va) != _norm(vb):
                 out.append({
-                    "kind": "cell", "sheet": sheet, "row": key, "column": name or _col_letter(j),
+                    "kind": "cell", "sheet": sheet, "row": key, "column": col_name,
                     "before": _show(va), "after": _show(vb),
                     "change": _fmt_delta(_show(va), _show(vb)) if _norm(va) != "" and _norm(vb) != "" else "",
                 })
-        if len(out) > MAX_CHANGES:
-            return out
+                if len(out) > MAX_CHANGES:
+                    return out
+        for jb, col_name in extra_b:
+            vb = row_b[jb] if jb < len(row_b) else None
+            if _norm(vb) != "":
+                extra_b_emitted.add(jb)
+                out.append({
+                    "kind": "cell", "sheet": sheet, "row": key, "column": col_name,
+                    "before": _show(None), "after": _show(vb),
+                    "change": "",
+                })
+                if len(out) > MAX_CHANGES:
+                    return out
+    for jb, col_name in extra_b:
+        if jb not in extra_b_emitted and str(header_b[jb]).strip():
+            out.append({"kind": "column_added", "sheet": sheet, "column": col_name})
+            if len(out) > MAX_CHANGES:
+                return out
     for key in kb:
         if key not in ka:
             out.append({"kind": "row_added", "sheet": sheet, "row": key})
+            if len(out) > MAX_CHANGES:
+                return out
     return out
 
 
 def compare_sheets(path_a: Path, path_b: Path, label_column: str | None = None) -> dict[str, Any]:
-    sa, sb = _load_sheets(path_a), _load_sheets(path_b)
+    sa, notes_a = _load_sheets_with_truncation(path_a)
+    sb, notes_b = _load_sheets_with_truncation(path_b)
+    trunc_notes = notes_a + notes_b
     changes: list[dict[str, Any]] = []
     only_a = [s for s in sa if s not in sb]
     only_b = [s for s in sb if s not in sa]
@@ -347,10 +413,11 @@ def compare_sheets(path_a: Path, path_b: Path, label_column: str | None = None) 
             changes.extend(_diff_positional(rows_a, rows_b, name))
         if len(changes) > MAX_CHANGES:
             break
-    truncated = len(changes) > MAX_CHANGES
-    return {
+    changes_truncated = len(changes) > MAX_CHANGES
+    truncated = changes_truncated or bool(trunc_notes)
+    out: dict[str, Any] = {
         "mode": "cells",
-        "identical": not changes and not only_a and not only_b,
+        "identical": not changes and not only_a and not only_b and not trunc_notes,
         "counts": {
             "cells": sum(1 for c in changes if c["kind"] == "cell"),
             "rows_added": sum(1 for c in changes if c["kind"] == "row_added"),
@@ -362,6 +429,9 @@ def compare_sheets(path_a: Path, path_b: Path, label_column: str | None = None) 
         "figures": [],
         "truncated": truncated,
     }
+    if trunc_notes:
+        out["truncation_notes"] = trunc_notes
+    return out
 
 
 # -------------------------------------------------------------------- entry ---
@@ -396,7 +466,7 @@ def render_report(result: dict[str, Any], *, max_lines: int = 250) -> str:
     """The plain-text answer the model reads (and can relay)."""
     a, b = Path(result.get("first", "")).name, Path(result.get("second", "")).name
     lines: list[str] = []
-    if result.get("identical"):
+    if result.get("identical") and not result.get("truncated"):
         return f"{a} and {b} have no differences ({result['mode']} comparison)."
     counts = result.get("counts", {})
     if result["mode"] == "text":
@@ -426,6 +496,8 @@ def render_report(result: dict[str, Any], *, max_lines: int = 250) -> str:
                 lines.append(f"{ch['sheet']}!{where}: {ch['before']} → {ch['after']}{delta}")
             elif ch["kind"] == "row_added":
                 lines.append(f"{ch['sheet']}: row \"{ch['row']}\" only in the second")
+            elif ch["kind"] == "column_added":
+                lines.append(f"{ch['sheet']}: column \"{ch['column']}\" only in the second")
             else:
                 lines.append(f"{ch['sheet']}: row \"{ch['row']}\" only in the first")
     if result.get("figures"):
@@ -435,7 +507,11 @@ def render_report(result: dict[str, Any], *, max_lines: int = 250) -> str:
             delta = f" ({f['change']})" if f.get("change") else ""
             lines.append(f"{f['where']}: {f['before']} → {f['after']}{delta}")
     if result.get("truncated"):
-        lines.append(f"[only the first {MAX_CHANGES} differences are listed — there are more]")
+        trunc_notes = result.get("truncation_notes") or []
+        for note in trunc_notes:
+            lines.append(f"[incomplete comparison: {note}]")
+        if len(result.get("changes") or []) >= MAX_CHANGES or not trunc_notes:
+            lines.append(f"[only the first {MAX_CHANGES} differences are listed — there are more]")
     if len(lines) > max_lines:
         extra = len(lines) - max_lines
         lines = lines[:max_lines] + [f"[... {extra} more line(s) not shown]"]

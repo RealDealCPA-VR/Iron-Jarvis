@@ -768,6 +768,9 @@ _TEXT_KEYS = ("/V", "/DV", "/Contents", "/RC", "/T", "/Subj", "/TU", "/Opt")
 #: AcroForm field-tree keys scrubbed on every field node (widgets inherit /T
 #: from annotations too; parent fields also hold /TU and /Opt).
 _FIELD_TEXT_KEYS = ("/V", "/DV", "/TU", "/Opt")
+#: Digital signature dictionary (/Type /Sig, ISO 32000-1 §12.8.1 Table 252)
+#: text metadata fields that commonly hold signer names, SSNs, and emails (C12-B1).
+_SIG_TEXT_KEYS = ("/Name", "/Reason", "/Location", "/ContactInfo", "/M")
 #: Tagged-PDF /StructTreeRoot accessibility text keys (ISO 32000-1 §14.9).
 _STRUCT_TEXT_KEYS = ("/Alt", "/ActualText", "/E", "/T")
 #: /Filespec metadata keys for PDF attachments (/Names/EmbeddedFiles & /FileAttachment).
@@ -1506,20 +1509,74 @@ def _operand_strings(obj: Any, out: list[str], depth: int = 0) -> None:
             _operand_strings(obj.get(key), out, depth + 1)
 
 
-def _stream_text(stream: Any, out: list[str], depth: int = 0) -> None:
+def _is_sig_dict(obj: Any) -> bool:
+    """True when *obj* is a PDF signature dictionary (``/Type /Sig`` or
+    carrying signature metadata keys like ``/ByteRange``, ``/SubFilter``,
+    ``/Name``, ``/Reason``, ``/Location``, ``/ContactInfo``; C12-B1)."""
+    from pikepdf import Dictionary
+
+    if not isinstance(obj, Dictionary):
+        return False
+    try:
+        if str(obj.get("/Type", "")) == "/Sig":
+            return True
+        if "/ByteRange" in obj or "/SubFilter" in obj:
+            return True
+        return any(k in obj for k in _SIG_TEXT_KEYS)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _sig_dict_strings(obj: Any) -> list[str]:
+    """Extract readable text metadata fields from a ``/Type /Sig`` dictionary."""
+    if not _is_sig_dict(obj):
+        return []
+    out: list[str] = []
+    for key in _SIG_TEXT_KEYS:
+        try:
+            out.extend(_string_values(obj.get(key)))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _stream_text(
+    stream: Any,
+    out: list[str],
+    depth: int = 0,
+    seen: "set[tuple[int, int]] | None" = None,
+) -> None:
     """The strings drawn by a form stream (an appearance), nested forms too."""
     from pikepdf import Stream, parse_content_stream
 
     if depth > _MAX_DEPTH or not isinstance(stream, Stream):
         return
-    for ins in parse_content_stream(stream):
+    if seen is None:
+        seen = set()
+    og = getattr(stream, "objgen", (0, 0))
+    if og != (0, 0):
+        if og in seen:
+            return
+        seen.add(og)
+    try:
+        instructions = parse_content_stream(stream)
+    except Exception:  # noqa: BLE001
+        instructions = []
+    for ins in instructions:
         for operand in ins.operands:
             _operand_strings(operand, out)
-    xobjects = (stream.get("/Resources") or {}).get("/XObject") or {}
-    for key in list(xobjects.keys()):
-        child = xobjects.get(key)
+    try:
+        xobjects = (stream.get("/Resources") or {}).get("/XObject") or {}
+        keys = list(xobjects.keys())
+    except Exception:  # noqa: BLE001
+        return
+    for key in keys:
+        try:
+            child = xobjects.get(key)
+        except Exception:  # noqa: BLE001
+            continue
         if isinstance(child, Stream) and str(child.get("/Subtype", "")) == "/Form":
-            _stream_text(child, out, depth + 1)
+            _stream_text(child, out, depth + 1, seen)
 
 
 def _appearance_streams(annot: Any) -> list[Any]:
@@ -1608,17 +1665,26 @@ def _xfa_text(pdf: Any) -> str:
 
 def _form_and_note_text(pdf: Any) -> list[str]:
     lines: list[str] = []
+    seen_streams: set[tuple[int, int]] = set()
     for field in _iter_fields(pdf):
         for key in _FIELD_TEXT_KEYS:
             lines.extend(_string_values(field.get(key)))
+        # C12-B1: /Type /Sig dictionaries in /V (and /DV) hold signer metadata
+        # (/Name, /Reason, /Location, /ContactInfo, /M) as a Dictionary, not String.
+        lines.extend(_sig_dict_strings(field.get("/V")))
+        lines.extend(_sig_dict_strings(field.get("/DV")))
+        for stream in _appearance_streams(field):
+            _stream_text(stream, lines, seen=seen_streams)
     for annot in _iter_annots(pdf):
         for key in _TEXT_KEYS:
             lines.extend(_string_values(annot.get(key)))
-        # A widget draws its field's value, already read above; any other
-        # annotation (a typed note, a stamp) is read from what it draws.
-        if str(annot.get("/Subtype", "")) != "/Widget":
-            for stream in _appearance_streams(annot):
-                _stream_text(stream, lines)
+        lines.extend(_sig_dict_strings(annot.get("/V")))
+        lines.extend(_sig_dict_strings(annot.get("/DV")))
+        # C12-B1: inspect /AP streams on ALL annotations, including /Widget
+        # (digital signature stamps keep signer text in /AP /N -> /FRM -> /n2
+        # that does not appear in /V). pdf_form_text deduplicates identical lines.
+        for stream in _appearance_streams(annot):
+            _stream_text(stream, lines, seen=seen_streams)
     xfa = _xfa_text(pdf)
     if xfa:
         lines.extend(xfa.splitlines())
@@ -1710,6 +1776,68 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
         for kid in node.get("/Kids") or []:
             _drop_drawings(kid, depth + 1)
 
+    seen_sig_dicts: set[tuple[int, int]] = set()
+    seen_ap_forms: set[tuple[int, int]] = set()
+
+    def _scrub_sig_dict(node: Any, key: str) -> int:
+        val = node.get(key)
+        if not _is_sig_dict(val):
+            return 0
+        og = getattr(val, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_sig_dicts:
+                return 0
+            seen_sig_dicts.add(og)
+        n_sig = 0
+        for skey in _SIG_TEXT_KEYS:
+            n_sig += _mask_key(val, skey)
+        contents = val.get("/Contents")
+        contents_hit = 0
+        if isinstance(contents, String):
+            _masked_c, contents_hit = replace(str(contents))
+        if n_sig or contents_hit:
+            # Modifying PDF bytes invalidates cryptographic signatures anyway;
+            # dropping /Contents and /ByteRange ensures embedded X.509 cert
+            # bytes cannot leak or leave a broken signature blob.
+            if "/Contents" in val:
+                del val["/Contents"]
+            if "/ByteRange" in val:
+                del val["/ByteRange"]
+        return n_sig + contents_hit
+
+    def _is_sig_node(node: Any, parent: Any = None) -> bool:
+        try:
+            if str(node.get("/FT", "")) == "/Sig" or _is_sig_dict(node.get("/V")):
+                return True
+            if isinstance(parent, Dictionary) and (
+                str(parent.get("/FT", "")) == "/Sig" or _is_sig_dict(parent.get("/V"))
+            ):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _redact_stream_tree(stream: Any) -> int:
+        """Rewrite *stream* and all nested ``/Form`` XObjects under its
+        ``/Resources /XObject`` (e.g. ``/AP /N -> /FRM -> /n2``, C12-B1)."""
+        sub_hits = 0
+        targets_here = [stream, *list(_iter_form_xobjects(stream))]
+        for st in targets_here:
+            og = getattr(st, "objgen", (0, 0))
+            if og != (0, 0):
+                if og in seen_ap_forms:
+                    continue
+                seen_ap_forms.add(og)
+            try:
+                ops = list(parse_content_stream(st))
+            except Exception:  # noqa: BLE001 — the verification decides
+                continue
+            new_ops, m = _rewrite_operands(ops, replace)
+            if m:
+                st.write(unparse_content_stream(new_ops))
+                sub_hits += m
+        return sub_hits
+
     xfa = _xfa_text(pdf)
     if xfa:
         _masked, n = replace(xfa)
@@ -1728,14 +1856,24 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
             )
 
     for field in _iter_fields(pdf):
-        n_val = _mask_key(field, "/V") + _mask_key(field, "/DV") + _mask_key(field, "/Opt")
+        is_sig = _is_sig_node(field)
+        n_val = (
+            _mask_key(field, "/V")
+            + _mask_key(field, "/DV")
+            + _mask_key(field, "/Opt")
+            + _scrub_sig_dict(field, "/V")
+            + _scrub_sig_dict(field, "/DV")
+        )
         n_tip = _mask_key(field, "/TU")
         n = n_val + n_tip
+        if is_sig:
+            for stream in _appearance_streams(field):
+                n += _redact_stream_tree(stream)
+        elif n_val:
+            _drop_drawings(field)
+            touched.add(field.objgen)
         if n:
             hits += n
-            if n_val:
-                _drop_drawings(field)
-                touched.add(field.objgen)
 
     def _scrub_action_uris(node: Any, depth: int = 0) -> int:
         if depth > _MAX_DEPTH or not isinstance(node, Dictionary):
@@ -1751,22 +1889,17 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
 
     for annot in _iter_annots(pdf):
         n = sum(_mask_key(annot, key) for key in _TEXT_KEYS)
+        n += _scrub_sig_dict(annot, "/V") + _scrub_sig_dict(annot, "/DV")
         n += _mask_key(annot, "/URI")
         n += _scrub_action_uris(annot.get("/A"))
         parent = annot.get("/Parent")
+        is_sig = _is_sig_node(annot, parent)
         inherited = isinstance(parent, Dictionary) and parent.objgen in touched
-        if (n or inherited) and str(annot.get("/Subtype", "")) == "/Widget":
+        if (n or inherited) and str(annot.get("/Subtype", "")) == "/Widget" and not is_sig:
             _drop_drawings(annot)
         else:
             for stream in _appearance_streams(annot):
-                try:
-                    ops = list(parse_content_stream(stream))
-                except Exception:  # noqa: BLE001 — the verification decides
-                    continue
-                new_ops, m = _rewrite_operands(ops, replace)
-                if m:
-                    stream.write(unparse_content_stream(new_ops))
-                    n += m
+                n += _redact_stream_tree(stream)
         hits += n
 
     if hits:

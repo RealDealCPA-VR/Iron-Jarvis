@@ -108,9 +108,15 @@ def _gated_source(raw: str, base: Path | None = None) -> Path:
     caller must pass an absolute path, as the sibling creative.py file routes
     and ``_preview_path`` above already require.
     """
+    from ...tools.base import _network_spelling
+
     text = (raw or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="a path is required")
+    # C12-B9: refuse UNC/device spellings by text BEFORE Path.resolve() so
+    # strict allowlists never trigger outbound SMB/WebDAV resolution probes.
+    if _network_spelling(text):
+        raise HTTPException(status_code=403, detail="network or device paths are not allowed")
     src = Path(text).expanduser()
     if not src.is_absolute():
         if base is None:
@@ -348,8 +354,17 @@ def register(app: FastAPI, d) -> None:
     # would drift and the card would quote a number the batch does not honour.
     # ------------------------------------------------------------------ #
     def _batch_folder(raw: str) -> Path:
-        p = Path((raw or "").strip())
-        if not raw or not p.is_absolute():
+        from ...tools.base import _network_spelling
+
+        text = (raw or "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="an absolute folder is required")
+        # C12-B9: reject UNC/device spellings before fs_read_ok / Path.is_dir
+        # so default configs never probe remote SMB shares or stall the loop.
+        if _network_spelling(text):
+            raise HTTPException(status_code=403, detail="network or device folders are not allowed")
+        p = Path(text)
+        if not p.is_absolute():
             raise HTTPException(status_code=400, detail="an absolute folder is required")
         ok, reason = fs_read_ok(str(p))
         if not ok:
@@ -413,9 +428,10 @@ def register(app: FastAPI, d) -> None:
         chat's Files rail.
         """
         from ...providers import egress as _egress
-        from ...tools.base import ToolContext
+        from ...tools.base import ToolContext, _network_spelling
 
-        folder = _batch_folder(body.folder)
+        # C12-B9: keep blocking filesystem/policy checks off the asyncio loop.
+        folder = await asyncio.to_thread(_batch_folder, body.folder)
         # LOCAL ONLY (v1.332.0): a local-only chat's batch reads the folder on
         # models on this network only. Refused up front (409, the local-only
         # shape) when the model it would use leaves this network, and run
@@ -431,7 +447,9 @@ def register(app: FastAPI, d) -> None:
         ws = (body.workspace_dir or "").strip()
         workspace = Path(ws) if ws else folder
         if ws:
-            ok, reason = fs_read_ok(ws)
+            if _network_spelling(ws):
+                raise HTTPException(status_code=403, detail="network or device folders are not allowed")
+            ok, reason = await asyncio.to_thread(fs_read_ok, ws)
             if not ok:
                 raise HTTPException(status_code=403, detail=reason or "workspace not allowed")
         ctx = ToolContext(
@@ -1151,24 +1169,46 @@ def register(app: FastAPI, d) -> None:
         apply first (absolute, readable, not protected); then a folder opens
         natively and a file goes on through the file check as before.
         Sync on purpose: FastAPI runs it on the threadpool, off the loop."""
+        from ...core.fs_policy import is_protected_path
+
         folder = _allowed_path(body.path)
         if folder.is_dir():
             try:
-                _open_native(str(folder))
+                resolved_folder = folder.resolve(strict=True)
+            except OSError:
+                raise HTTPException(status_code=404, detail=f"no such folder: {folder}") from None
+            ok_dir, reason_dir = fs_read_ok(str(resolved_folder))
+            if not ok_dir or is_protected_path(str(resolved_folder)):
+                raise HTTPException(status_code=403, detail=reason_dir or "path not allowed")
+            try:
+                _open_native(str(resolved_folder))
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=plain_failure("That folder could not be opened.", exc))
             return {"ok": True, "app": _folder_app(), "folder": True}
         p = _preview_path(body.path)
-        # v1.502.0 (north-star 2.5): a file opens only when its type is a
-        # document, picture or media type (``OPENABLE_SUFFIXES``); anything
-        # else would be RUN by the OS's open, so it is refused in words.
+        # v1.502.0 (north-star 2.5) + C12-B9: a file opens only when BOTH its
+        # requested name AND its symlink-resolved target have an openable
+        # document/picture/media suffix (``OPENABLE_SUFFIXES``) and the
+        # resolved target passes policy/protected checks, so a symlink like
+        # ``invoice.pdf -> payload.bat`` cannot bypass executable refusal.
         if p.suffix.lower() not in OPENABLE_SUFFIXES:
             raise HTTPException(status_code=415, detail=not_openable_words(p.name))
         try:
-            _open_native(str(p))
+            resolved = p.resolve(strict=True)
+        except OSError:
+            raise HTTPException(status_code=404, detail=f"no such file: {p}") from None
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail=f"no such file: {p}")
+        ok_res, reason_res = fs_read_ok(str(resolved))
+        if not ok_res or is_protected_path(str(resolved)):
+            raise HTTPException(status_code=403, detail=reason_res or "path not allowed")
+        if resolved.suffix.lower() not in OPENABLE_SUFFIXES:
+            raise HTTPException(status_code=415, detail=not_openable_words(resolved.name))
+        try:
+            _open_native(str(resolved))
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=plain_failure("That file could not be opened.", exc))
-        return {"ok": True, "app": _APP_LABEL.get(p.suffix.lower(), "the default app")}
+        return {"ok": True, "app": _APP_LABEL.get(resolved.suffix.lower(), "the default app")}
 
     @app.get("/excel/live/now")
     async def excel_live_now() -> dict[str, Any]:

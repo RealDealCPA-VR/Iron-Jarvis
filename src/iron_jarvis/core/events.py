@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import threading
 import time
 from collections import deque
@@ -808,6 +809,46 @@ def _reflex_rule_local_only(engine: Any, rule_id: str) -> bool:
         return True
 
 
+def _turn_thread_local_only(engine: Any, turn_id: str) -> bool:
+    """Resolve *turn_id* to its chat ``thread_id`` (from the in-memory live turn
+    registry if loaded, else ``chatturnrecord``) and check whether that chat is
+    Local only. Uses ``sys.modules`` + raw SQL so ``core`` adds no import edge
+    on ``daemon`` (C12-B5). Fails closed on unexpected DB errors."""
+    resolved_tid = ""
+    try:
+        dt = sys.modules.get("iron_jarvis.daemon.durable_turns")
+        if dt is not None:
+            turn_chat_fn = getattr(dt, "turn_chat", None)
+            if callable(turn_chat_fn):
+                t_tid, _t_title, _t_surf = turn_chat_fn(turn_id)
+                resolved_tid = str(t_tid or "").strip()
+    except Exception:  # noqa: BLE001
+        resolved_tid = ""
+    if not resolved_tid:
+        try:
+            from sqlalchemy import text
+
+            from .db import session_scope
+
+            with session_scope(engine) as db:
+                row = db.execute(
+                    text("SELECT thread_id FROM chatturnrecord WHERE id = :id"),
+                    {"id": turn_id},
+                ).first()
+            if row is not None:
+                resolved_tid = str(row[0] or "").strip()
+        except Exception as exc:  # noqa: BLE001 — fail closed on DB errors
+            msg = str(exc).lower()
+            if "no such table" in msg and "chatturnrecord" in msg:
+                return False
+            return True
+    if not resolved_tid:
+        return False
+    from ..providers.egress import thread_local_only_or_unread
+
+    return bool(thread_local_only_or_unread(engine, resolved_tid))
+
+
 def event_is_local_only(event: Any, engine: Any = None) -> bool:
     """Was *event* published for Local only work (v1.502.0, north-star 2.6)?
 
@@ -861,6 +902,9 @@ def event_is_local_only(event: Any, engine: Any = None) -> bool:
             for tid in tids:
                 if thread_local_only_or_unread(engine, tid):
                     return True
+        turn_id = str(payload.get("turn_id") or "").strip()
+        if turn_id and _turn_thread_local_only(engine, turn_id):
+            return True
         return False
     except Exception:  # noqa: BLE001 — fail closed when an engine was supplied (C9-B7)
         return engine is not None
