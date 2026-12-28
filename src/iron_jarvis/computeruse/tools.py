@@ -322,7 +322,7 @@ class BrowseTool(_GatedTool):
         decision = self.cu.policy.check(action, None)
         if not decision.allowed:
             return ToolResult(ok=False, error=f"policy denied: {decision.reason}")
-        if decision.requires_approval:
+        if getattr(decision, "requires_approval", False):
             blocked = await self._require_approval(action, decision.reason, args, ctx)
             if blocked is not None:
                 return blocked
@@ -455,7 +455,7 @@ class WebActionTool(_GatedTool):
         if not decision.allowed:
             return ToolResult(ok=False, error=f"policy denied: {decision.reason}")
 
-        if decision.requires_approval:
+        if getattr(decision, "requires_approval", False):
             blocked = await self._require_approval(action, decision.reason, args, ctx)
             if blocked is not None:
                 return blocked

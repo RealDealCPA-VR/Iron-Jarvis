@@ -372,7 +372,12 @@ def test_an_internet_reader_is_never_granted_by_a_lookup(desk):
         joined = CT.join_found_tools(d, body, can_ask=True, found_asks=asks, **state)
         assert name not in state["armed"] and name not in state["armed_grant"], name
         if joined:
-            assert joined == [name] and asks == {name} and state["overrides"][name] == "ask", name
+            companion = J.READER_FOR.get(name)
+            expected = [name, companion] if (companion and companion in joined) else [name]
+            assert joined == expected and asks == {name} and state["overrides"][name] == "ask", (name, joined, asks)
+            if companion and companion in joined:
+                assert companion not in egress.INTERNET_TOOLS, companion
+                assert not egress.reaches_outside(registry.get(companion), registry), companion
         # the POST lane: never
         d, state, _data = _state(app, "x", turn_id="turn-unit-post")
         J.FOUND.take(J.turn_key(state["ctx"]))

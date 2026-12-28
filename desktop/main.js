@@ -1780,7 +1780,16 @@ const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "b
 function isProtectedStatePath(realPath, stateHome) {
   if (typeof realPath !== "string" || !realPath) return true;
   const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
-  const normTarget = cmp(path.resolve(realPath));
+  const realNative = (v) => {
+    try {
+      return typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(v)
+        : fs.realpathSync(v);
+    } catch {
+      return path.resolve(v);
+    }
+  };
+  const targets = new Set([cmp(path.resolve(realPath)), cmp(realNative(realPath))]);
   const base = path.basename(realPath).toLowerCase();
   if (
     base === "token.txt" ||
@@ -1792,22 +1801,19 @@ function isProtectedStatePath(realPath, stateHome) {
     return true;
   }
   if (stateHome) {
-    let realHome;
-    try {
-      realHome = fs.realpathSync(stateHome);
-    } catch {
-      realHome = path.resolve(stateHome);
-    }
+    const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
     for (const dirName of PROTECTED_STATE_DIRS) {
-      let dirPath;
-      try {
-        dirPath = fs.realpathSync(path.join(stateHome, dirName));
-      } catch {
-        dirPath = path.join(realHome, dirName);
+      const dirs = new Set([realNative(path.join(stateHome, dirName))]);
+      for (const h of homes) {
+        dirs.add(path.join(h, dirName));
       }
-      const cmpDir = cmp(dirPath);
-      if (normTarget === cmpDir || normTarget.startsWith(cmpDir + path.sep)) {
-        return true;
+      for (const dirPath of dirs) {
+        const cmpDir = cmp(dirPath);
+        for (const normTarget of targets) {
+          if (normTarget === cmpDir || normTarget.startsWith(cmpDir + path.sep)) {
+            return true;
+          }
+        }
       }
     }
   }
@@ -1845,7 +1851,10 @@ function validateOpenFolderPath(rawPath, stateHome) {
   }
   let real;
   try {
-    real = fs.realpathSync(trimmed);
+    real =
+      typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(trimmed)
+        : fs.realpathSync(trimmed);
     if (!fs.statSync(real).isDirectory()) {
       return { ok: false, error: "Only an existing local folder can be opened." };
     }
@@ -1858,24 +1867,26 @@ function validateOpenFolderPath(rawPath, stateHome) {
     }
   } else if (stateHome) {
     try {
-      let realHome;
-      try {
-        realHome = fs.realpathSync(stateHome);
-      } catch {
-        realHome = path.resolve(stateHome);
-      }
+      const realNative = (v) => {
+        try {
+          return typeof fs.realpathSync.native === "function"
+            ? fs.realpathSync.native(v)
+            : fs.realpathSync(v);
+        } catch {
+          return path.resolve(v);
+        }
+      };
+      const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
       const cmpA = cmp(real);
       for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
-        let protectedDir;
-        try {
-          protectedDir = fs.realpathSync(path.join(stateHome, dirName));
-        } catch {
-          protectedDir = path.join(realHome, dirName);
-        }
-        const cmpS = cmp(protectedDir);
-        if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
-          return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+        const dirs = new Set([realNative(path.join(stateHome, dirName))]);
+        for (const h of homes) dirs.add(path.join(h, dirName));
+        for (const protectedDir of dirs) {
+          const cmpS = cmp(protectedDir);
+          if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
+            return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+          }
         }
       }
     } catch {
@@ -7973,25 +7984,31 @@ async function quickReadFile(p, stateHomeOverride) {
       blocked = true;
     } else if (home) {
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
-      const cmpTarget = cmp(path.resolve(real));
-      let realHome;
-      try {
-        realHome = fs.realpathSync(home);
-      } catch {
-        realHome = path.resolve(home);
-      }
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
-        let dirPath;
+      const realNative = (v) => {
         try {
-          dirPath = fs.realpathSync(path.join(home, dirName));
+          return typeof fs.realpathSync.native === "function"
+            ? fs.realpathSync.native(v)
+            : fs.realpathSync(v);
         } catch {
-          dirPath = path.join(realHome, dirName);
+          return path.resolve(v);
         }
-        const cmpDir = cmp(dirPath);
-        if (cmpTarget === cmpDir || cmpTarget.startsWith(cmpDir + path.sep)) {
-          blocked = true;
-          break;
+      };
+      const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real))]);
+      const homes = new Set([path.resolve(home), realNative(home)]);
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
+        const dirs = new Set([realNative(path.join(home, dirName))]);
+        for (const h of homes) dirs.add(path.join(h, dirName));
+        for (const dirPath of dirs) {
+          const cmpDir = cmp(dirPath);
+          for (const cmpTarget of targets) {
+            if (cmpTarget === cmpDir || cmpTarget.startsWith(cmpDir + path.sep)) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) break;
         }
+        if (blocked) break;
       }
     }
   }

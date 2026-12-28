@@ -299,8 +299,16 @@ def _told_verdicts(
                 cmap = None
         except Exception:  # noqa: BLE001 — unreadable: no marked note (fail closed)
             cmap = None
+        def _unpack(entry: Any) -> tuple[str, bool, list[str]]:
+            if len(entry) == 3:
+                k, lns, _r = entry
+                return k, False, lns
+            k, loc, lns, _r = entry
+            return k, bool(loc), lns
+
         out: list[bool] = []
-        for key, is_local, lines, _raw in entries:
+        for entry in entries:
+            key, is_local, lines = _unpack(entry)
             if key == "\0":
                 out.append(False)
             elif is_local and not may_recall_local:
@@ -331,7 +339,10 @@ def _told_verdicts(
         return out
     except Exception:  # noqa: BLE001
         log.debug("notebook: the client wall could not be read", exc_info=True)
-        return [(not key and not is_local) for key, is_local, _lines, _raw in entries]
+        return [
+            (not entry[0] and not (bool(entry[1]) if len(entry) >= 4 else False))
+            for entry in entries
+        ]
 
 
 def told_notes_text(text: str, *, engine=None) -> str:

@@ -433,7 +433,9 @@ def secret_name(name: str) -> bool:
 #: install from the PUBLIC index instead (dependency confusion), a dropped
 #: ``DATABASE_URL`` could fall back to another database; without the sign-in
 #: the tool fails to sign in, which is the honest failure.
-_URL_USERINFO_RX = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
+_URL_USERINFO_RX = re.compile(
+    r"(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s@?#]*:[^/\s@?#]*@|((?:git\+)?https?://)[^/\s@?#]+@)"
+)
 #: Credential shapes ``detections.redact.mask`` does not know, read in an
 #: environment VALUE: an Azure storage key / SAS signature, a webhook address
 #: (anyone holding it can post), a PEM private key, a JWT, and the npm /
@@ -450,9 +452,10 @@ _VALUE_SECRET_RX = re.compile(
 
 
 def without_url_credentials(value: str) -> str:
-    """``value`` with every URL's ``user:password@`` removed (the address
-    kept). Never logs."""
-    return _URL_USERINFO_RX.sub(r"\1", str(value or ""))
+    """``value`` with every URL's ``user:password@`` (and HTTP/HTTPS/git+HTTP
+    single-token ``token@``) removed while keeping the address and plain
+    non-HTTP usernames (e.g. ``postgres://alice@localhost/app``). Never logs."""
+    return _URL_USERINFO_RX.sub(lambda m: m.group(1) or m.group(2) or "", str(value or ""))
 
 
 def secret_value(value: str) -> bool:

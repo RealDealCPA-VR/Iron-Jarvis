@@ -207,6 +207,31 @@ test("C9-C8: quickReadFile rejects protected files, UNC paths, symlinks, and rea
     assert.equal(standaloneOk.filename, "report.txt");
     const standaloneBlocked = await standaloneCtx.quickReadFile(path.join(root, "token.txt"));
     assert.ok(standaloneBlocked.error, "Standalone quickReadFile must still reject token.txt");
+
+    // Windows 8.3 short-path vs native-realpath parity (e.g. RUNNER~1 vs runneradmin on CI):
+    // stateHome spelled with an 8.3 short segment while fs.promises.realpath returns the long name.
+    const shortHome = path.join(root, "RUNNER~1", ".ironjarvis");
+    const longHome = path.join(root, "runneradmin", ".ironjarvis");
+    const expand83 = (v) => String(v).replace(/RUNNER~1/gi, "runneradmin");
+    const fakeRealSync = (v) => String(v); // mimics Node fs.realpathSync NOT expanding 8.3 names
+    fakeRealSync.native = (v) => expand83(v); // mimics Node fs.realpathSync.native expanding 8.3 names
+    const shortPathCtx = evalInContext(code, {
+      codeHostHome: () => shortHome,
+      fs: {
+        ...fs,
+        realpathSync: fakeRealSync,
+      },
+    });
+    assert.equal(
+      shortPathCtx.isProtectedStatePath(path.join(longHome, "secrets", "notes.txt"), shortHome),
+      true,
+      "isProtectedStatePath must match long realpath against 8.3 short-path stateHome"
+    );
+    assert.equal(
+      shortPathCtx.isProtectedStatePath(path.join(shortHome, "secrets", "notes.txt"), longHome),
+      true,
+      "isProtectedStatePath must match 8.3 short target against long stateHome"
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

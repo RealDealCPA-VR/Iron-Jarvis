@@ -843,7 +843,8 @@ async def test_c9_a6_rehearse_tool_wall_local_only_trust_and_fencing(
 
     tool = RehearseTool(platform)
     assert tool.returns_untrusted_content is True
-    assert "rehearse" in trust.REMOTE_RUN_DENY
+    assert "rehearse" in trust.deny_names(False, True)
+    assert not trust.remote_run_keeps("rehearse")
     assert "rehearse" in trust.deny_names(True)
     assert "rehearse" in trust.low_trust_overrides({})
     assert "rehearse" in trust.kept_away(["rehearse"])

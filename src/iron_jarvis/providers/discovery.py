@@ -652,8 +652,11 @@ def clear(provider: str = "") -> None:
         if provider:
             for key in [k for k in _cache if k.split("|", 1)[0] == provider]:
                 del _cache[key]
+            for key in [k for k in _refreshing if k.split("|", 1)[0] == provider]:
+                _refreshing.discard(key)
         else:
             _cache.clear()
+            _refreshing.clear()
             _window_hints.clear()
         _generation += 1
 

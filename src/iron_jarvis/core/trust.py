@@ -399,8 +399,6 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # not on REMOTE_RUN_TOOLS, refused to such a run anyway.
         "memory_used",
         "file_search",
-        # C9-A6 (P0): rehearsing enumerates this PC's automations and spawns runs.
-        "rehearse",
     }
 )
 

@@ -421,6 +421,9 @@ RAW_READS: dict[tuple[str, str], tuple[str, ...]] = {
     ("settings/records.py", "snap_sentinel"): (_NOT_A_RUN,),
     ("skills/learning.py", "_session_raw"): (_MATCH + " (a draft's check reads all of it)",),
     ("templates.py", "suggest_from_history"): (_MATCH + " (a follow-up's recap is skipped)",) * 3,
+    ("tools/rehearsal_runs.py", "_subject_folders_and_text"): (
+        _NOT_A_RUN + " (offer task read internally for Client Wall check, never shown)",
+    ),
     ("workflows/checks.py", "_step_texts"): (_NOT_A_RUN,) * 2,
     ("workflows/engine.py", "_exec_step"): (_NOT_A_RUN,),
     ("workflows/engine.py", "_has_runnable_steps"): (_NOT_A_RUN,),

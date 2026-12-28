@@ -44,6 +44,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 import zipfile
@@ -1318,7 +1319,8 @@ def test_c9_b11_discovery_local_only_bg_context_and_size_cap(
     assert http_calls == []
 
     # 2. Stale cache hit under Local-only -> [] with zero HTTP calls / no bg refresh.
-    discovery._store("openai|", ["gpt-4o"], at=0.0)
+    stale_at = time.monotonic() - discovery._CACHE_TTL - 10.0
+    discovery._store("openai|", ["gpt-4o"], at=stale_at)
     with egress.local_only_scope(True):
         assert discovery.discover_models("openai", lambda: dummy_key) == []
     assert http_calls == []
@@ -1345,7 +1347,7 @@ def test_c9_b11_discovery_local_only_bg_context_and_size_cap(
         )
 
     monkeypatch.setattr(httpx, "get", _local_fake_get)
-    discovery._store("ollama|http://127.0.0.1:11434", ["old-model"], at=0.0)
+    discovery._store("ollama|http://127.0.0.1:11434", ["old-model"], at=stale_at)
     with egress.local_only_scope(True):
         cached = discovery.discover_models(
             "ollama", lambda: None, base_url="http://127.0.0.1:11434"

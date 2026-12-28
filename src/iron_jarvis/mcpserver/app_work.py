@@ -611,8 +611,18 @@ async def start(platform: Any, app: str, words: str, folder: str = "", context: 
         log.warning("could not start a task from %s", label, exc_info=True)
         await asyncio.to_thread(give_back, home, app, "tasks")
         return {"ok": False, "words": NOT_STARTED}
+    import contextvars
+
     spawn = getattr(orch, "spawn_managed", None)
-    task = spawn(session.id, orch.run_session(session.id)) if callable(spawn) else None
+    # Run the spawned top-level app session in a fresh context so the MCP
+    # request wrapper's outer turn_scope(outside=True) does not leak across
+    # create_task and override _own_client_wall's client-folder wall (matching
+    # start_workflow's spawn below; held_back() still gates what returns to app).
+    task = (
+        contextvars.Context().run(spawn, session.id, orch.run_session(session.id))
+        if callable(spawn)
+        else None
+    )
     if task is None:
         row = await asyncio.to_thread(orch.get_session, session.id)
         status = str(getattr(getattr(row, "status", None), "value", getattr(row, "status", "")) or "")
