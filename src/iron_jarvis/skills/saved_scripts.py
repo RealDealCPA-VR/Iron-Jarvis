@@ -251,13 +251,24 @@ def any_saved_script(home: Any, names: Any) -> bool:
     try:
         if home is None:
             return False
+        from .client_only import hidden_dir
+        from .tools import _skill_dir_hidden_local_only
+
         root = Path(home) / "skills"
-        return any(has_script(root / slugify(str(n))) for n in (names or ()) if str(n).strip())
+        for n in names or ():
+            if not str(n).strip():
+                continue
+            sdir = root / slugify(str(n))
+            if hidden_dir(sdir) or _skill_dir_hidden_local_only(sdir):
+                continue
+            if has_script(sdir):
+                return True
+        return False
     except Exception:  # noqa: BLE001
         return False
 
 
-def read_script(home: Any, name: str) -> "tuple[str, str]":
+def read_script(home: Any, name: str, *, ctx: Any = None) -> "tuple[str, str]":
     """``(code, error)`` for the saved script of the skill called *name*.
     BLOCKING (a small file read): call it off the event loop."""
     label = str(name or "").strip()
@@ -272,11 +283,21 @@ def read_script(home: Any, name: str) -> "tuple[str, str]":
         if not (skill_dir / SKILL_FILE).is_file():
             return "", f"there is no skill named `{label}` in your skills"
         from .client_only import hidden_dir
+        from .loader import _flag, read_skill_md
+        from .tools import _is_ext_mcp_session, _skill_dir_hidden_local_only
 
-        if hidden_dir(skill_dir):
-            # Next leaps 19-c: a client's skill outside that client's own
-            # folders answers exactly as a skill that is not there.
+        if hidden_dir(skill_dir) or _skill_dir_hidden_local_only(skill_dir):
+            # Next leaps 19-c & C9-A8: a client's or Local-only skill outside
+            # its allowed scope answers exactly as a skill that is not there.
             return "", f"there is no skill named `{label}` in your skills"
+        if ctx is not None and _is_ext_mcp_session(ctx):
+            try:
+                meta, _ = read_skill_md(skill_dir)
+                is_local = _flag(meta.get("local_only"), False)
+            except Exception:  # noqa: BLE001 — fail closed
+                is_local = True
+            if is_local:
+                return "", f"there is no skill named `{label}` in your skills"
         if (
             is_link_or_junction(skill_dir)
             or has_link_or_junction_ancestor(skill_dir, stop_at=root)

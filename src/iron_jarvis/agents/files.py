@@ -143,9 +143,30 @@ def trim_head_tail(text: str, limit: int = NOTEBOOK_INJECT_CHARS) -> str:
 # told as before. One note = its first line plus the indented lines under it
 # (``notebook_tool.stamp_line``'s continuation).
 
-#: The marker at the end of a note's first line.
+#: The markers at the end of a note's first line.
 FOLDER_MARK = "<!-- folder: {key} -->"
-_MARK_RX = re.compile(r"\s*<!-- folder: (.*?) -->\s*$")
+LOCAL_ONLY_MARK = "<!-- local_only -->"
+_MARK_RX = re.compile(r"\s*<!--\s*folder:\s*(.*?)\s*-->\s*$", re.IGNORECASE)
+_LOCAL_MARK_RX = re.compile(r"\s*<!--\s*local_only\s*-->\s*$", re.IGNORECASE)
+_ANY_MARKER_RX = re.compile(
+    r"\s*<!--\s*(?:folder:.*?|local_only)\s*-->",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_markers(line: str) -> str:
+    """Remove any embedded folder/local_only HTML comment markers so caller
+    text can never spoof or blank out the real turn markers (C9-A4)."""
+    return _ANY_MARKER_RX.sub("", str(line or "")).rstrip()
+
+
+def _mask_note_text(text: str) -> str:
+    """Mask secrets in notebook text before persistence (C9-A4)."""
+    if not text:
+        return text
+    from ..detections.redact import mask
+
+    return str(mask(text))
 
 
 def _turn_folder() -> str:
@@ -162,51 +183,114 @@ def _turn_folder() -> str:
         return ""
 
 
-def _marked(line: str, key: str) -> str:
-    """``line`` with ``key``'s marker at its end (a line already marked, or
-    a blank one, is left as it is)."""
-    if not key or not line.strip() or _MARK_RX.search(line):
+def _turn_local_only() -> bool:
+    """True when the turn or run in flight is Local only (not on the owner's
+    screen). Never raises (fails closed to False only when outside egress
+    scope; inside a Local-only scope returns True)."""
+    try:
+        from ..providers import egress
+        from ..workmap.clients import wall
+
+        if wall.on_owner_screen():
+            return False
+        return bool(egress.local_only_now())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _marked(line: str, key: str, *, local_only: bool = False) -> str:
+    """``line`` with any forged markers stripped and the real ``key`` and
+    ``local_only`` markers stamped at its end (a blank line is left as it is)."""
+    if not str(line or "").strip():
         return line
-    return f"{line.rstrip()} {FOLDER_MARK.format(key=key)}"
+    clean = _strip_markers(line)
+    if not clean.strip():
+        return clean
+    parts = [clean.rstrip()]
+    if key:
+        parts.append(FOLDER_MARK.format(key=key))
+    if local_only:
+        parts.append(LOCAL_ONLY_MARK)
+    return " ".join(parts)
 
 
 def _is_continuation(line: str) -> bool:
     return bool(line) and line[:1] in (" ", "\t") and bool(line.strip())
 
 
-def _notes_entries(text: str) -> list[tuple[str, list[str], list[str]]]:
-    """``[(folder key or "", lines, raw lines)]``: each note with the folder
-    its first line is marked with. ``lines`` are what a run is told (markers
-    removed); ``raw lines`` are the file's own (markers kept). Indented lines
-    belong to the note above them; an indented line with no note above (the
-    head was trimmed away) is kept under an unknown folder, so it is never
-    told."""
-    out: list[tuple[str, list[str], list[str]]] = []
+def _split_trailing_markers(line: str) -> tuple[str, bool, str]:
+    """Extract ``(folder_key, is_local_only, shown_line)`` from trailing
+    markers on a note's first line in any order."""
+    cur = line
+    key = ""
+    local_only = False
+    while True:
+        lm = _LOCAL_MARK_RX.search(cur)
+        if lm:
+            local_only = True
+            cur = cur[: lm.start()]
+            continue
+        fm = _MARK_RX.search(cur)
+        if fm:
+            found_key = fm.group(1).strip()
+            if found_key and not key:
+                key = found_key
+            cur = cur[: fm.start()]
+            continue
+        break
+    return key, local_only, cur
+
+
+def _notes_entries(text: str) -> list[tuple[str, bool, list[str], list[str]]]:
+    """``[(folder key or "", is_local_only, lines, raw lines)]``: each note
+    with the folder and Local-only state its first line is marked with.
+    ``lines`` are what a run is told (markers removed); ``raw lines`` are the
+    file's own (markers kept). Indented lines belong to the note above them;
+    an indented line with no note above (the head was trimmed away) is kept
+    under an unknown folder, so it is never told."""
+    out: list[tuple[str, bool, list[str], list[str]]] = []
     for line in text.split("\n"):
-        if _is_continuation(line) and out:
-            out[-1][1].append(line)
-            out[-1][2].append(line)
-            continue
         if _is_continuation(line):
-            out.append(("\0", [line], [line]))  # an orphan: nobody knows its folder
+            if out and any(ln.strip() for ln in out[-1][2]):
+                out[-1][2].append(line)
+                out[-1][3].append(line)
+            else:
+                out.append(("\0", True, [line], [line]))  # orphan: never attach to blank/missing head
             continue
-        m = _MARK_RX.search(line)
-        out.append((m.group(1).strip() if m else "", [line[: m.start()] if m else line], [line]))
+        key, is_local, shown = _split_trailing_markers(line)
+        out.append((key, is_local, [shown], [line]))
     return out
 
 
-def _told_verdicts(entries: list[tuple[str, list[str], list[str]]], *, engine=None) -> list[bool]:
-    """One verdict per note: may the turn in flight be told it? A note with
-    no folder is always told. A turn that failed closed keeps the notes of
-    exactly its folder; a client record that cannot be read tells no marked
-    note. Never raises: unsure tells only unmarked notes."""
-    if not any(key for key, _lines, _raw in entries):
-        return [True] * len(entries)
+def _told_verdicts(
+    entries: list[tuple[str, bool, list[str], list[str]]], *, engine=None
+) -> list[bool]:
+    """One verdict per note: may the turn in flight be told it?
+
+    * Local-only notes are withheld whenever the turn may not recall Local-only
+      chats (cloud turns, outside turns, or failed-closed turns).
+    * Folder-marked notes pass ``wall.may_tell`` against their folder and text.
+    * Unmarked notes still pass named-attribution ``wall.may_tell`` when a
+      readable client map is available (so notes mentioning another client are
+      withheld), while preserving legacy unmarked non-client notes when the
+      wall cannot be read.
+    Never raises (fail closed on marked and Local-only notes)."""
     try:
+        from ..providers import egress
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
+        if wall.on_owner_screen():
+            return [True] * len(entries)
         turn = wall.current()
+        try:
+            may_recall_local = (
+                bool(egress.may_recall_local_only_chats())
+                and not bool(getattr(turn, "outside", False))
+                and bool(getattr(turn, "ok", True))
+            )
+        except Exception:  # noqa: BLE001 — fail closed on egress error
+            may_recall_local = False
         try:
             # H-37 review rounds 3-4: EVERY turn reads the client list where
             # it really is (``store.load_wall_map``).
@@ -216,31 +300,50 @@ def _told_verdicts(entries: list[tuple[str, list[str], list[str]]], *, engine=No
         except Exception:  # noqa: BLE001 — unreadable: no marked note (fail closed)
             cmap = None
         out: list[bool] = []
-        for key, lines, _raw in entries:
+        for key, is_local, lines, _raw in entries:
             if key == "\0":
                 out.append(False)
-            elif key and (
-                (cmap is None and turn.ok)
-                or not wall.may_tell(turn, cmap or client_store.EMPTY_MAP, folder=key,
-                                     snippet="\n".join(lines))
-            ):
+            elif is_local and not may_recall_local:
                 out.append(False)
+            elif key:
+                if (cmap is None and turn.ok) or not wall.may_tell(
+                    turn,
+                    cmap or client_store.EMPTY_MAP,
+                    folder=key,
+                    snippet="\n".join(lines),
+                ):
+                    out.append(False)
+                else:
+                    out.append(True)
+            elif cmap is not None and turn.ok:
+                out.append(
+                    bool(
+                        wall.may_tell(
+                            turn,
+                            cmap,
+                            folder="",
+                            snippet="\n".join(lines),
+                        )
+                    )
+                )
             else:
                 out.append(True)
         return out
     except Exception:  # noqa: BLE001
         log.debug("notebook: the client wall could not be read", exc_info=True)
-        return [not key for key, _lines, _raw in entries]
+        return [(not key and not is_local) for key, is_local, _lines, _raw in entries]
 
 
 def told_notes_text(text: str, *, engine=None) -> str:
     """``text`` (a notebook) with only the notes the turn in flight may be
     told, markers removed (module note above; :func:`_told_verdicts`)."""
     entries = _notes_entries(text)
-    if not any(key for key, _lines, _raw in entries):
-        return text
+    if not entries:
+        return ""
     verdicts = _told_verdicts(entries, engine=engine)
-    return "\n".join(ln for (_k, lines, _raw), ok in zip(entries, verdicts) if ok for ln in lines)
+    return "\n".join(
+        ln for (_k, _loc, lines, _raw), ok in zip(entries, verdicts) if ok for ln in lines
+    )
 
 
 def _in_model_turn() -> bool:
@@ -484,22 +587,33 @@ class AgentFiles:
         whole file: nothing is kept back and nothing is marked. ``engine``
         reads the client record (without one, every marked note is kept)."""
         path = self._notes_path(name)
-        text = str(text or "")
-        if _in_model_turn():
+        text = _mask_note_text(str(text or ""))
+        local_only = _turn_local_only()
+        if _in_model_turn() or local_only:
             entries = _notes_entries(self.read_notes(name))
             verdicts = _told_verdicts(entries, engine=engine)
             hidden: list[str] = []
             raw_of: dict[str, str] = {}
-            for (_k, lines, raw), ok in zip(entries, verdicts):
+            for (_k, _loc, lines, raw), ok in zip(entries, verdicts):
                 if ok:
                     raw_of.setdefault(lines[0], raw[0])
                 else:
                     hidden.extend(raw)
             key = _turn_folder()
-            body = "\n".join(
-                ln if _is_continuation(ln) else raw_of[ln] if ln in raw_of else _marked(ln, key)
-                for ln in text.split("\n")
-            )
+            rebuilt: list[str] = []
+            for ln in text.split("\n"):
+                clean = _strip_markers(ln)
+                if not clean.strip():
+                    rebuilt.append("")
+                elif _is_continuation(ln) and rebuilt and rebuilt[-1].strip():
+                    rebuilt.append(clean)
+                elif _is_continuation(ln):
+                    rebuilt.append(_marked(clean.lstrip(), key, local_only=local_only))
+                elif clean in raw_of:
+                    rebuilt.append(raw_of[clean])
+                else:
+                    rebuilt.append(_marked(clean, key, local_only=local_only))
+            body = "\n".join(rebuilt)
             text = "\n".join([*hidden, body]) if hidden else body
         _atomic_write(path, _trim_to_bytes(text, NOTES_CAP_BYTES))
         return str(path)
@@ -508,14 +622,29 @@ class AgentFiles:
         """Add one line (or block) to the notebook; when the result is over the
         cap the OLDEST lines go. Never raises on the cap.
 
-        v1.501.0 (north-star 1.3): added during a turn or run in a folder, the
-        note's first line is marked with that folder (``FOLDER_MARK``)."""
+        v1.501.0 (north-star 1.3) & C9-A4: secrets are masked, any spoofed
+        comment markers are stripped, and added lines carry the active turn's
+        folder and Local-only markers."""
         current = self.read_notes(name)
-        addition = str(line or "").rstrip("\n")
+        raw_add = _mask_note_text(str(line or "").rstrip("\n"))
         key = _turn_folder()
-        if key:
-            head, sep, rest = addition.partition("\n")
-            addition = _marked(head, key) + sep + rest
+        local_only = _turn_local_only()
+        parts: list[str] = []
+        for raw_part in raw_add.split("\n"):
+            clean_part = _strip_markers(raw_part)
+            if not clean_part.strip():
+                # Never keep blank lines inside an appended note; a blank line
+                # would detach subsequent indented lines into an unmarked entry.
+                continue
+            if _is_continuation(raw_part) and parts and any(p.strip() for p in parts):
+                parts.append(clean_part)
+            elif _is_continuation(raw_part):
+                parts.append(_marked(clean_part.lstrip(), key, local_only=local_only))
+            else:
+                parts.append(_marked(clean_part, key, local_only=local_only))
+        addition = "\n".join(parts)
+        if not addition:
+            return str(self._notes_path(name))
         if current and not current.endswith("\n"):
             current += "\n"
         path = self._notes_path(name)

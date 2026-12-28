@@ -154,7 +154,20 @@ def _builtins_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str, bool]
     if wall.on_owner_screen():
         return False, None, None, "", False
     inherited_wall = wall.inherited()
-    turn = wall.current()
+    engine = getattr(ctx, "engine", None)
+    if inherited_wall is not None:
+        turn = inherited_wall
+        cmap_derived = None
+    elif engine is not None and getattr(ctx, "workspace", None) is not None:
+        # Bare direct tool call outside any turn_scope (e.g. background step or
+        # fixture helper writing into a client's own workspace): derive the
+        # folder's own turn wall from ctx.workspace so a client's own workspace
+        # can still be written while cross-client and spanning workspaces remain
+        # walled. Never overrides an explicit turn_scope.
+        turn, cmap_derived = wall.turn_and_map(engine, str(ctx.workspace), "")
+    else:
+        turn = wall.current()
+        cmap_derived = None
     strict = bool(
         getattr(turn, "outside", False)
         or getattr(turn, "owner", None) is not None
@@ -169,10 +182,22 @@ def _builtins_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str, bool]
             "The Client Wall could not be verified, so this file was not read.",
             True,
         )
-    engine = getattr(ctx, "engine", None)
-    try:
-        cmap = client_store.load_wall_map(engine)
-        if not isinstance(cmap, client_store.ClientMap):
+    if cmap_derived is not None:
+        cmap = cmap_derived
+    else:
+        try:
+            cmap = client_store.load_wall_map(engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                if engine is None and not strict:
+                    return False, turn, None, "", False
+                return (
+                    True,
+                    turn,
+                    None,
+                    "The Client Wall could not be verified, so this file was not read.",
+                    True,
+                )
+        except Exception:  # noqa: BLE001 — fail closed when unreadable
             if engine is None and not strict:
                 return False, turn, None, "", False
             return (
@@ -182,16 +207,6 @@ def _builtins_wall_context(ctx: ToolContext) -> tuple[bool, Any, Any, str, bool]
                 "The Client Wall could not be verified, so this file was not read.",
                 True,
             )
-    except Exception:  # noqa: BLE001 — fail closed when unreadable
-        if engine is None and not strict:
-            return False, turn, None, "", False
-        return (
-            True,
-            turn,
-            None,
-            "The Client Wall could not be verified, so this file was not read.",
-            True,
-        )
     has_clients = bool(
         cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
     )
@@ -307,6 +322,43 @@ def _builtins_wall_file_text_ok(
         ok = False
     cache[key] = ok
     return ok
+
+
+def _builtins_wall_existing_file_ok(
+    fp: Path, turn: Any, cmap: Any
+) -> bool:
+    """C9-A1 (P0): Verify an existing file's content against the Client Wall
+    before modifying, overwriting, or moving/renaming it. Handles both plain
+    text files and supported document formats (.pdf/.docx/.xlsx/.pptx), failing
+    closed on unreadable/oversize text or document files."""
+    if not fp.is_file():
+        return True
+    if fp.suffix.lower() in _DOC_EXTENSIONS:
+        try:
+            from ..documents.readers import extract_text
+
+            text = str(extract_text(fp) or "")
+            if fp.suffix.lower() == ".pdf":
+                from ..documents.redact import _with_pdf_form_text
+
+                text = _with_pdf_form_text(fp, text)
+            return _builtins_wall_text_ok(fp, text, turn, cmap)
+        except Exception:  # noqa: BLE001 — fail closed on unreadable document
+            return False
+    try:
+        if fp.stat().st_size > _WALL_FILE_SCAN_MAX_BYTES:
+            return False
+        raw = fp.read_bytes()
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = raw.decode("utf-16")
+        elif b"\x00" in raw:
+            # Non-document binary file whose path/folder already passed the wall.
+            return True
+        else:
+            text = _decode_text(raw)
+        return _builtins_wall_text_ok(fp, text, turn, cmap)
+    except Exception:  # noqa: BLE001 — fail closed on read/decode error
+        return False
 
 
 def _builtins_fs_read_allowed(path: Path, cache: dict[str, bool] | None = None) -> tuple[bool, str]:
@@ -1675,6 +1727,12 @@ class WriteFileTool(Tool):
         # daemon exactly like ``read_file`` used to — and then ``execute``
         # blocks on the same file a second time.
         def _capture() -> "dict[str, Any] | None":
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err or not _builtins_wall_path_ok(target, turn, cmap, is_dir=False):
+                    return None
+                if target.is_file() and wall_check_text and not _builtins_wall_existing_file_ok(target, turn, cmap):
+                    return None
             post = _text_sha(args["content"])
             if target.is_file():
                 # v1.370.0: the prior bytes are kept EXACTLY as they were
@@ -1724,20 +1782,31 @@ class WriteFileTool(Tool):
         # unhydrated OneDrive path or a dead network share stalls for as long
         # as the OS takes — on the loop that presents as "Daemon offline"
         # (v1.153.1), not as a slow write.
-        def _write() -> None:
+        def _write() -> str | None:
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return wall_err
+                if not _builtins_wall_path_ok(path, turn, cmap, is_dir=False):
+                    return "That file belongs to a client and cannot be changed here."
+                if path.is_file() and wall_check_text and not _builtins_wall_existing_file_ok(path, turn, cmap):
+                    return "That file references client work and cannot be changed here."
             path.parent.mkdir(parents=True, exist_ok=True)
             # v1.504.0 (4.4): saved beside, then swapped — a failure half-way
             # leaves the old file whole, never truncated.
             atomic_write_text(path, content, encoding="utf-8")
+            return None
 
         try:
-            await asyncio.to_thread(_write)
+            wall_refusal = await asyncio.to_thread(_write)
         except PermissionError as exc:
             # v1.228.0 (audit T3): say the FOLDER is not writable, not the
             # OS's "Permission denied: '<path>'" the model then relays.
             return ToolResult(
                 ok=False, error=unwritable_workspace_error(exc, ctx.workspace)
             )
+        if wall_refusal is not None:
+            return ToolResult(ok=False, error=wall_refusal)
         from ..harness import edit_memory
 
         # v1.508.0: what this session wrote is what it knows the file holds.
@@ -1896,11 +1965,17 @@ class EditFileTool(Tool):
                 target = safe_path(ctx.workspace, args["path"])
             except Exception:
                 return None
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err or not _builtins_wall_path_ok(target, turn, cmap, is_dir=False):
+                    return None
             if not target.is_file():
                 return None
             try:
                 st = target.stat()
                 tf = load_text(target, str(args["path"]))
+                if wall_active and wall_check_text and not _builtins_wall_text_ok(target, tf.text, turn, cmap):
+                    return None
                 new_text = apply_request(tf.text, req).text
             except (OSError, TextFileError, EditError):
                 return None
@@ -1945,6 +2020,18 @@ class EditFileTool(Tool):
             # Always pop immediately under lock so preimages never linger (tools.md:1271).
             with self._preimage_lock:
                 cached = self._preimage_store().pop(pkey, None)
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if wall_err:
+                    return ("error", ToolResult(ok=False, error=wall_err))
+                if not _builtins_wall_path_ok(path, turn, cmap, is_dir=False):
+                    return (
+                        "error",
+                        ToolResult(
+                            ok=False,
+                            error="That file belongs to a client and cannot be changed here.",
+                        ),
+                    )
             reason = missing_file_reason(path, where, ctx.workspace)
             if reason is not None:
                 return ("error", ToolResult(ok=False, error=reason))
@@ -1974,6 +2061,14 @@ class EditFileTool(Tool):
                         tf = None
                 if tf is None:
                     tf = load_text(path, where)
+                if wall_active and wall_check_text and not _builtins_wall_text_ok(path, tf.text, turn, cmap):
+                    return (
+                        "error",
+                        ToolResult(
+                            ok=False,
+                            error="That file references client work and cannot be changed here.",
+                        ),
+                    )
                 done = apply_request(tf.text, req, where=where)
                 atomic_write_bytes(path, tf.encode(done.text))  # v1.504.0 (4.4)
             except EditError as exc:
@@ -2233,13 +2328,21 @@ class RenameFileTool(Tool):
         self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
     ) -> str:
         """Leap 06-b review: in a rehearsal, the refusal :meth:`_targets` would
-        give (both names inside the work folder), in its own words."""
+        give (both names inside the work folder, plus Client Wall), in its own words."""
         try:
-            self._targets(args, ctx)
+            src, dst = self._targets(args, ctx)
         except (PermissionError, ValueError, OSError) as exc:
             return str(exc) or "the file cannot be renamed there"
         except (KeyError, TypeError):
             return ""  # the shape check already spoke
+        wall_active, turn, cmap, wall_err, _wct = _builtins_wall_context(ctx)
+        if wall_active:
+            if wall_err:
+                return wall_err
+            if not _builtins_wall_path_ok(src, turn, cmap, is_dir=False):
+                return "That file belongs to a client and cannot be moved or renamed here."
+            if not _builtins_wall_path_ok(dst, turn, cmap, is_dir=False):
+                return "That destination belongs to a client and cannot be written here."
         return ""
 
     @staticmethod
@@ -2269,27 +2372,40 @@ class RenameFileTool(Tool):
         as the descriptor's ``path`` and the ORIGINAL rides in ``mode``'s slot
         via a dedicated envelope field.
         """
-        try:
-            src, dst = self._targets(args, ctx)
-        except Exception:  # noqa: BLE001 — an unresolvable pair is not journaled
-            return None
-        if not src.is_file():
-            return None
-        descriptor = make_file_descriptor(
-            ctx.config.home,
-            kind="file_rename",
-            path=str(dst),
-            mode="rename",
-            pre_sha256=None,
-            post_sha256=None,
-        )
-        # Carry the original path alongside; read_envelope hands it back.
-        import json as _json
+        def _capture() -> "dict[str, Any] | None":
+            try:
+                src, dst = self._targets(args, ctx)
+            except Exception:  # noqa: BLE001 — an unresolvable pair is not journaled
+                return None
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if wall_active:
+                if (
+                    wall_err
+                    or not _builtins_wall_path_ok(src, turn, cmap, is_dir=False)
+                    or not _builtins_wall_path_ok(dst, turn, cmap, is_dir=False)
+                ):
+                    return None
+            if not src.is_file():
+                return None
+            if wall_active and wall_check_text and not _builtins_wall_existing_file_ok(src, turn, cmap):
+                return None
+            descriptor = make_file_descriptor(
+                ctx.config.home,
+                kind="file_rename",
+                path=str(dst),
+                mode="rename",
+                pre_sha256=None,
+                post_sha256=None,
+            )
+            # Carry the original path alongside; read_envelope hands it back.
+            import json as _json
 
-        meta = _json.loads(descriptor["pre_inline"])
-        meta["rename_from"] = str(src)
-        descriptor["pre_inline"] = _json.dumps(meta)
-        return descriptor
+            meta = _json.loads(descriptor["pre_inline"])
+            meta["rename_from"] = str(src)
+            descriptor["pre_inline"] = _json.dumps(meta)
+            return descriptor
+
+        return await asyncio.to_thread(_capture)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """A CASE-ONLY RENAME MUST UNDO LIKE ANY OTHER (v1.192.0).
@@ -2358,9 +2474,46 @@ class RenameFileTool(Tool):
             src, dst = self._targets(args, ctx)
         except PermissionError as exc:
             return ToolResult(ok=False, error=str(exc))
+
+        def _wall_check_paths() -> tuple[str | None, bool, Any, Any, bool]:
+            wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+            if not wall_active:
+                return None, False, None, None, False
+            if wall_err:
+                return wall_err, True, turn, cmap, wall_check_text
+            if not _builtins_wall_path_ok(src, turn, cmap, is_dir=False):
+                return (
+                    "That file belongs to a client and cannot be moved or renamed here.",
+                    True,
+                    turn,
+                    cmap,
+                    wall_check_text,
+                )
+            if not _builtins_wall_path_ok(dst, turn, cmap, is_dir=False):
+                return (
+                    "That destination belongs to a client and cannot be written here.",
+                    True,
+                    turn,
+                    cmap,
+                    wall_check_text,
+                )
+            return None, True, turn, cmap, wall_check_text
+
+        wall_err_msg, wall_active, wall_turn, wall_cmap, wall_check_text = await asyncio.to_thread(
+            _wall_check_paths
+        )
+        if wall_err_msg is not None:
+            return ToolResult(ok=False, error=wall_err_msg)
         reason = await asyncio.to_thread(unreadable_reason, src, str(args["path"]))
         if reason is not None:
             return ToolResult(ok=False, error=reason)
+        if wall_active and wall_check_text:
+            src_ok = await asyncio.to_thread(_builtins_wall_existing_file_ok, src, wall_turn, wall_cmap)
+            if not src_ok:
+                return ToolResult(
+                    ok=False,
+                    error="That file references client work and cannot be moved or renamed here.",
+                )
         # Compared as STRINGS: on Windows ``Path`` equality folds case, so
         # ``src == dst`` was True for a case variant and a capitalization fix
         # was rejected as "the same name" — which it is not.
@@ -2397,6 +2550,13 @@ class RenameFileTool(Tool):
                         "detail), or pass overwrite=true if replacing it is intended."
                     ),
                 )
+            if wall_active and wall_check_text and await asyncio.to_thread(dst.is_file):
+                dst_ok = await asyncio.to_thread(_builtins_wall_existing_file_ok, dst, wall_turn, wall_cmap)
+                if not dst_ok:
+                    return ToolResult(
+                        ok=False,
+                        error="That destination file references client work and cannot be replaced here.",
+                    )
         # THE FILE BEING REPLACED IS KEPT (v1.473.0 review): moved to the
         # app's trash before the rename, never destroyed (`_keep_replaced`).
         kept = ""

@@ -59,7 +59,8 @@ def stamp_line(text: str, now: datetime | None = None) -> str:
     an indented continuation so a multi-line note stays one entry."""
     day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
     body = str(text or "").strip()
-    body = "\n  ".join(body.splitlines()) if "\n" in body else body
+    if "\n" in body:
+        body = "\n  ".join(ln for ln in body.splitlines() if ln.strip())
     return f"- [{day}] {body}"
 
 
@@ -85,6 +86,9 @@ class NotebookTool(Tool):
     # note and never leaves the machine (v1.235.0 D12: declared for logging).
     risk_class = RiskClass.LOCAL_UI
     reversibility = Reversibility.IRREVERSIBLE
+    #: C9-A4: notebook notes may quote external/untrusted content from earlier
+    #: runs, so ``read`` output must be fenced and scanned as untrusted data.
+    returns_untrusted_content = True
 
     def __init__(self, platform) -> None:
         self.platform = platform
@@ -114,20 +118,37 @@ class NotebookTool(Tool):
             return ToolResult(ok=False, output="", error=NO_NOTEBOOK)
         try:
             if action == "read":
-                # v1.501.0 (north-star 1.3): the notebook as THIS run may be
-                # told it (the client wall), the same text the run was shown
-                # at its start; the raw file stays the owner's page's.
-                notes = await asyncio.to_thread(lambda: files.told_notes(slug, engine=engine))
-                path = str(files.folder(slug) / "NOTES.md")
+                # v1.501.0 (north-star 1.3) & C9-A4: return only the notes this
+                # run may be told (Client Wall + Local-only) and scan through
+                # promptguard.guard so blocked injections cannot bypass the
+                # notebook_block scanner via notebook(action="read").
+                def _read_and_path() -> tuple[str, str]:
+                    raw_notes = files.told_notes(slug, engine=engine)
+                    p = str(files.folder(slug) / "NOTES.md")
+                    return raw_notes, p
+
+                notes, path = await asyncio.to_thread(_read_and_path)
+                if notes.strip():
+                    from ..core.promptguard import guard
+
+                    notes = guard(
+                        notes,
+                        source=f"notebook of {slug}",
+                        event_bus=getattr(ctx, "event_bus", None) if ctx is not None else None,
+                        session_id=session_id or None,
+                        cap=None,
+                    )
                 return ToolResult(
                     ok=True,
-                    output=notes if notes.strip() else f"(your notebook is empty — {path})",
+                    output=notes if notes.strip() else f"(your notebook is empty: {path})",
                     data={"path": path, "bytes": len(notes.encode("utf-8"))},
                 )
             if action == "append":
                 if not text.strip():
                     return ToolResult(ok=False, output="", error="text is required for append")
-                line = stamp_line(text)
+                from ..detections.redact import mask as _mask
+
+                line = _mask(stamp_line(text))
                 path = await asyncio.to_thread(files.append_notes, slug, line)
                 return ToolResult(
                     ok=True,

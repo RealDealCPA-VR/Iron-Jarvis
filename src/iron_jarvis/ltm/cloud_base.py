@@ -159,9 +159,26 @@ class CloudDriveConnector(LTMConnector):
     # -- HTTP + auth ------------------------------------------------------
     def _client(self) -> Any:
         if self._http is None:
+            import inspect
+
             import httpx  # lazy: keep the import off the offline/mock path
 
-            self._http = httpx.Client(timeout=30.0, follow_redirects=True)
+            cls = httpx.Client
+            real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+            if real_cls is not None and cls is real_cls:
+                self._http = cls(timeout=30.0, follow_redirects=False, trust_env=False)
+            else:
+                try:
+                    params = inspect.signature(cls).parameters
+                    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                    extra: dict[str, Any] = {}
+                    if has_varkw or "trust_env" in params:
+                        extra["trust_env"] = False
+                    if has_varkw or "follow_redirects" in params:
+                        extra["follow_redirects"] = False
+                    self._http = cls(timeout=30.0, **extra)
+                except (TypeError, ValueError):
+                    self._http = cls(timeout=30.0)
         return self._http
 
     def _auth_headers(self, token: str) -> dict[str, str]:

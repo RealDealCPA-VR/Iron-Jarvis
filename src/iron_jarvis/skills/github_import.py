@@ -84,7 +84,26 @@ def _default_http_get(url: str, accept: str = "") -> tuple[int, bytes]:
         host = (urlsplit(current).hostname or "").lower()
         if urlsplit(current).scheme != "https" or host not in ALLOWED_HOSTS:
             raise ImportRefused("GitHub sent Iron Jarvis to another site, so nothing was read.")
-        with httpx.Client(follow_redirects=False, timeout=httpx.Timeout(TIMEOUT_S, connect=5.0)) as client:
+        import inspect
+
+        cls = httpx.Client
+        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+        timeout_arg = httpx.Timeout(TIMEOUT_S, connect=5.0)
+        if real_cls is not None and cls is real_cls:
+            cm = cls(follow_redirects=False, trust_env=False, timeout=timeout_arg)
+        else:
+            try:
+                params = inspect.signature(cls).parameters
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                extra: dict[str, Any] = {}
+                if has_varkw or "trust_env" in params:
+                    extra["trust_env"] = False
+                if has_varkw or "follow_redirects" in params:
+                    extra["follow_redirects"] = False
+                cm = cls(timeout=timeout_arg, **extra)
+            except (TypeError, ValueError):
+                cm = cls(follow_redirects=False, timeout=timeout_arg)
+        with cm as client:
             with client.stream("GET", current, headers=headers) as resp:
                 if resp.status_code in (301, 302, 307, 308) and resp.headers.get("location"):
                     current = str(httpx.URL(current).join(resp.headers["location"]))

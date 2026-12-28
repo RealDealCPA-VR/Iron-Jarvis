@@ -1053,37 +1053,6 @@ def memory_review_due(platform: Any, steward: Any, now: datetime, night: str) ->
     return True
 
 
-def _plan_local_only(engine: Any, plan: dict[str, Any]) -> bool:
-    """Does the tidy-up read Local only work (a chat switched Local only, or
-    a Local only run)? Fail closed: a list that cannot be read, or a
-    conversation whose kind is not known, is Local only."""
-    from ..core.models import Session
-    from ..providers import egress as _egress
-
-    hits = [h for h in plan.get("hits") or [] if isinstance(h, dict)]
-    if not hits and int(plan.get("conversations") or 0) > 0:
-        return True
-    kept_home = _egress.local_only_thread_ids(engine)
-    if kept_home is None:
-        return True
-    try:
-        from ..agents.orchestrator import session_local_only
-    except Exception:  # noqa: BLE001
-        return True
-    for h in hits:
-        thread = str(h.get("thread_id") or "")
-        if thread and thread in kept_home:
-            return True
-        if str(h.get("kind") or "") == "session":
-            with session_scope(engine) as db:
-                sess = db.get(Session, str(h.get("ref") or ""))
-            if sess is None or session_local_only(sess):
-                return True
-        elif not thread:
-            return True
-    return False
-
-
 def _memory_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str, Any]]:
     """The weekly memory tidy-up, when it is due (:func:`memory_review_due`)
     and the steward's plan has new conversations to read (an empty plan is
@@ -1094,6 +1063,7 @@ def _memory_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
     if getattr(platform, "orchestrator", None) is None:
         return []
     from ..daemon.routes import memory_review as MR
+    from ..memory.steward import plan_is_local_only
 
     steward = MR.steward_of(platform)
     if steward is None or not memory_review_due(platform, steward, end, night or night_of(platform.config, now_local())):
@@ -1106,7 +1076,7 @@ def _memory_jobs(platform: Any, end: datetime, night: str = "") -> list[dict[str
         "key": "memory_review", "proposer": "memory_review", "target": "",
         "provider": str(getattr(config, "default_provider", "") or ""),
         "model": str(getattr(config, "default_model", "") or ""),
-        "account": "", "local_only": _plan_local_only(platform.engine, plan),
+        "account": "", "local_only": plan_is_local_only(platform.engine, plan),
         "why": memory_why(int(plan.get("conversations") or 0)), "plan": plan,
     }]
 

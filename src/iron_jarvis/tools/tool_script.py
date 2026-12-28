@@ -564,7 +564,7 @@ class ToolScriptTool(Tool):
             from ..skills.saved_scripts import read_script
 
             home = getattr(getattr(ctx, "config", None), "home", None)
-            code, problem = await asyncio.to_thread(read_script, home, saved)
+            code, problem = await asyncio.to_thread(read_script, home, saved, ctx=ctx)
             if problem:
                 return ToolResult(ok=False, error=problem)
             params = args.get("params")

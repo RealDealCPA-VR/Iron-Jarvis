@@ -183,7 +183,7 @@ TRUSTED_SKILL_SOURCES = frozenset({"builtin", "user"})
 #: ``created_by`` values that mean somebody other than the user wrote the file.
 #: v1.464.0: "github" (somebody else's words, loaded by the user) is scanned
 #: every time; "starter" (ours) is not.
-SCANNED_CREATED_BY = frozenset({"agent", "proposal", "recording", "github"})
+SCANNED_CREATED_BY = frozenset({"agent", "proposal", "recording", "github", "plugin"})
 
 
 def scans_skill(skill: Skill) -> bool:

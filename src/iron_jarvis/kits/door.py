@@ -10,8 +10,10 @@ side-effects into reversible trash so Undo puts every part back byte-for-byte.
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,27 @@ def _make_mcp_body(
     )
 
 
+def _safe_httpx_client(httpx_mod: Any, **kwargs: Any) -> Any:
+    """Build an ``httpx.Client`` with ``trust_env=False`` and
+    ``follow_redirects=False`` without breaking test doubles that stub
+    ``httpx.Client`` with narrower signatures."""
+    cls = httpx_mod.Client
+    real_cls = getattr(getattr(httpx_mod, "_client", None), "Client", None)
+    if real_cls is not None and cls is real_cls:
+        return cls(trust_env=False, follow_redirects=False, **kwargs)
+    try:
+        params = inspect.signature(cls).parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        extra: dict[str, Any] = {}
+        if has_varkw or "trust_env" in params:
+            extra["trust_env"] = False
+        if has_varkw or "follow_redirects" in params:
+            extra["follow_redirects"] = False
+        return cls(**extra, **kwargs)
+    except (TypeError, ValueError):
+        return cls(**kwargs)
+
+
 def _register_memory_folder(platform: Any, name: str, folder_path: str) -> str:
     """Register a local folder as a live markdown LTM source via the real store."""
     import httpx
@@ -66,7 +89,7 @@ def _register_memory_folder(platform: Any, name: str, folder_path: str) -> str:
         conn = connector_from_record(
             rec,
             secret_resolver=platform.secrets.get,
-            http_factory=lambda: httpx.Client(timeout=30),
+            http_factory=lambda: _safe_httpx_client(httpx, timeout=30),
             credential_resolver=getattr(getattr(platform, "connections", None), "credential", None),
             embedder=(
                 getattr(platform, "embedder", None)
@@ -109,7 +132,14 @@ def _rollback_side_effects(platform: Any, home: Path, effects: list[dict[str, An
         try:
             if kind == "skill":
                 sdir = Path(str(eff.get("dir") or ""))
-                if sdir.is_dir():
+                backup_raw = str(eff.get("_backup_dir") or "")
+                backup = Path(backup_raw) if backup_raw else None
+                if backup is not None and backup.is_dir():
+                    if sdir.is_dir():
+                        shutil.rmtree(sdir, ignore_errors=True)
+                    shutil.copytree(backup, sdir, dirs_exist_ok=True)
+                    shutil.rmtree(backup.parent if backup.name == "skill" else backup, ignore_errors=True)
+                elif sdir.is_dir() and not eff.get("_existed_before"):
                     shutil.rmtree(sdir, ignore_errors=True)
                 if hasattr(getattr(platform, "skills", None), "repopulate"):
                     platform.skills.repopulate(home)
@@ -471,25 +501,61 @@ def add_from_target(
                     raise KitLifecycleError("missing_file", f"Skill file for '{uname}' was not found.")
                 raw_bytes = _safe_read_source_bytes(skill_src)
                 unit_files[f"{rel}/SKILL.md"] = raw_bytes
-                from ..skills.loader import save_skill
+                from ..skills.loader import SKILL_FILE, read_skill_md, save_skill, slugify as _skill_slugify
+
+                skill_name = uname if kind == "kit_manifest" else report["name"]
+                target_skill_dir = home / "skills" / _skill_slugify(skill_name)
+                existed_before = target_skill_dir.exists()
+                backup_dir = ""
+                if existed_before:
+                    if (target_skill_dir / SKILL_FILE).is_file():
+                        try:
+                            existing_meta, _ = read_skill_md(target_skill_dir)
+                            existing_by = str(existing_meta.get("created_by") or "").strip().lower()
+                        except Exception:  # noqa: BLE001 — fail closed on unreadable skill
+                            existing_by = "user"
+                        if existing_by != "plugin":
+                            raise KitLifecycleError(
+                                "skill_collision",
+                                f"A skill named '{skill_name}' already exists in your skills folder, "
+                                "so this kit did not overwrite it.",
+                            )
+                    tmp_bdir = Path(tempfile.mkdtemp(prefix="ij-kit-skill-bak-"))
+                    shutil.copytree(target_skill_dir, tmp_bdir / "skill")
+                    backup_dir = str(tmp_bdir / "skill")
 
                 raw_skill = raw_bytes.decode("utf-8", errors="replace")
-                saved_path = save_skill(
-                    home / "skills",
-                    uname if kind == "kit_manifest" else report["name"],
-                    manifest.get("description") or uname,
-                    raw_skill,
-                    created_by="plugin",
-                )
+                try:
+                    saved_path = save_skill(
+                        home / "skills",
+                        skill_name,
+                        manifest.get("description") or uname,
+                        raw_skill,
+                        created_by="plugin",
+                    )
+                except Exception:
+                    if backup_dir:
+                        bpath = Path(backup_dir)
+                        if bpath.is_dir():
+                            if target_skill_dir.is_dir():
+                                shutil.rmtree(target_skill_dir, ignore_errors=True)
+                            shutil.copytree(bpath, target_skill_dir, dirs_exist_ok=True)
+                            shutil.rmtree(bpath.parent, ignore_errors=True)
+                    raise
                 if hasattr(getattr(platform, "skills", None), "repopulate"):
                     platform.skills.repopulate(home)
                 saved_dir = saved_path.parent if saved_path.is_file() else saved_path
-                side_effects.append({
+                eff_skill: dict[str, Any] = {
                     "kind": "skill",
-                    "name": uname if kind == "kit_manifest" else report["name"],
+                    "name": skill_name,
                     "dir": str(saved_dir),
                     "slug": saved_dir.name,
-                })
+                }
+                if existed_before:
+                    eff_skill["_existed_before"] = True
+                if backup_dir:
+                    eff_skill["_backup_dir"] = backup_dir
+                side_effects.append(eff_skill)
 
             elif ukind == "workflow":
                 if x_src is not None and x_src.is_file():
@@ -763,14 +829,23 @@ def add_from_target(
                     f"Component kind '{ukind}' cannot be wired automatically yet.",
                 )
 
+        persisted_effects = [
+            {k: v for k, v in eff.items() if not str(k).startswith("_")}
+            for eff in side_effects
+        ]
         rec = install_kit(
             home,
             manifest,
             files=unit_files,
             enabled=True,
             source_path=str(src_path.resolve()) if src_path.exists() else "",
-            side_effects=side_effects,
+            side_effects=persisted_effects,
         )
+        for eff in side_effects:
+            braw = str(eff.get("_backup_dir") or "")
+            if braw:
+                bpath = Path(braw)
+                shutil.rmtree(bpath.parent if bpath.name == "skill" else bpath, ignore_errors=True)
 
         # Record initial reach policy (most closed level that works) on kit AND its extension/web_service units.
         reach_info = report.get("reach") or {}

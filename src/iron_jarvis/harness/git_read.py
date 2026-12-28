@@ -125,6 +125,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 import re
 import shlex
 import time
@@ -1103,9 +1104,313 @@ def _masked(text: str) -> str:
         return "[output withheld: it could not be checked for secrets]"
 
 
-def run(cwd: Any, command: str, args: list[str]) -> ToolResult:
+def _git_wall_context(engine: Any) -> tuple[bool, Any, Any, str, bool]:
+    """C9-A3 (P0): Load active Client Wall state for ``git_read``. Fails closed
+    when ``not turn.ok`` or the client map is unreadable. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, "", False
+    inherited = wall.inherited()
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        return (
+            True,
+            turn,
+            client_store.EMPTY_MAP,
+            "The Client Wall could not be verified, so git_read ran nothing.",
+            True,
+        )
+    try:
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, "", False
+            return (
+                True,
+                turn,
+                None,
+                "The Client Wall could not be verified, so git_read ran nothing.",
+                True,
+            )
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, "", False
+        return (
+            True,
+            turn,
+            None,
+            "The Client Wall could not be verified, so git_read ran nothing.",
+            True,
+        )
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, "", False
+    return True, turn, cmap, "", (inherited is not None or strict)
+
+
+def _walled_repo_rels(top: Path, cwd_res: Path, turn: Any, cmap: Any) -> list[str]:
+    """Collect repo-root-relative POSIX paths of all client directories under
+    *top* that *turn* may not access (confirmed, waiting, and provisional)."""
+    from ..tools.builtins import _builtins_wall_path_ok
+
+    rels: set[str] = set()
+    top_res = top.resolve()
+
+    def _add_if_inside(p: Path) -> None:
+        try:
+            rp = p.resolve()
+            rel = rp.relative_to(top_res).as_posix().strip("/")
+        except (OSError, ValueError):
+            return
+        if not rel or rel == ".":
+            return
+        if not _builtins_wall_path_ok(rp, turn, cmap, is_dir=True):
+            rels.add(rel)
+
+    for root in getattr(cmap, "confirmed", ()) or ():
+        raw = getattr(root, "path", "") or ""
+        if raw:
+            _add_if_inside(Path(raw))
+    for w in getattr(cmap, "waiting", ()) or ():
+        for h in getattr(w, "homes", ()) or ():
+            if h:
+                _add_if_inside(Path(str(h)))
+
+    # Walk shallow directories under top and cwd to catch provisional Clients/<name> folders.
+    scan_roots = [top_res] if top_res == cwd_res else [top_res, cwd_res]
+    for base in scan_roots:
+        queue: list[tuple[Path, int]] = [(base, 0)]
+        seen: set[str] = set()
+        while queue:
+            cur, depth = queue.pop(0)
+            key = os.path.normcase(str(cur))
+            if key in seen or depth > 3:
+                continue
+            seen.add(key)
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                continue
+            for ent in entries:
+                if ent.name.startswith(".") or ent.name in ("node_modules", "__pycache__", ".venv", "venv"):
+                    continue
+                try:
+                    if not ent.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                sub = Path(ent.path)
+                if not _builtins_wall_path_ok(sub, turn, cmap, is_dir=True):
+                    _add_if_inside(sub)
+                elif depth < 3:
+                    queue.append((sub, depth + 1))
+
+    # Drop nested paths already covered by a parent exclusion.
+    ordered = sorted(rels, key=lambda r: (r.count("/"), r))
+    pruned: list[str] = []
+    for rel in ordered:
+        if any(rel.startswith(p + "/") for p in pruned):
+            continue
+        pruned.append(rel)
+    return pruned
+
+
+def _arg_touches_walled(
+    command: str,
+    args: list[str],
+    top: Path,
+    cwd_res: Path,
+    turn: Any,
+    cmap: Any,
+    walled_rels: list[str],
+) -> bool:
+    """True when any explicit path or ``<rev>:<path>`` argument targets a
+    walled client path."""
+    from ..tools.builtins import _builtins_wall_path_ok
+
+    def _strip_pathspec_magic(raw_p: str) -> str:
+        s = raw_p
+        while True:
+            if s.startswith(":("):
+                close = s.find(")")
+                if close > 1:
+                    s = s[close + 1 :]
+                    continue
+                # Malformed :(... — strip leading : so path checks still inspect tail
+                s = s[2:]
+                continue
+            if len(s) >= 2 and s[0] == ":" and s[1] in ("!", "^", "/"):
+                i = 1
+                while i < len(s) and s[i] in ("!", "^", "/"):
+                    i += 1
+                s = s[i:]
+                continue
+            break
+        return s
+
+    def _path_denied(raw_p: str) -> bool:
+        import posixpath
+
+        stripped = _strip_pathspec_magic(raw_p)
+        raw_norm = stripped.replace("\\", "/")
+        cleaned = posixpath.normpath(raw_norm).lstrip("/")
+        if cleaned == ".":
+            cleaned = ""
+        if not cleaned:
+            return False
+        low = cleaned.casefold()
+        for wr in walled_rels:
+            wlow = wr.casefold()
+            if low == wlow or low.startswith(wlow + "/"):
+                return True
+        for base in (cwd_res, top):
+            cand = base / cleaned
+            if not _builtins_wall_path_ok(cand, turn, cmap, is_dir=cand.is_dir()):
+                return True
+        return False
+
+    after_dash = False
+    for idx, word in enumerate(args):
+        if word == "--":
+            after_dash = True
+            continue
+        if not after_dash and word.startswith("-"):
+            continue
+        if not after_dash and ":" in word:
+            # Handle pathspec magic prefixes (:(top)..., :!..., :^..., :/...)
+            # as well as rev:path, :0:path, HEAD:Clients/Smith/file.txt, etc.
+            if word.startswith(":(") or (len(word) >= 2 and word[0] == ":" and word[1] in ("!", "^", "/")):
+                if _path_denied(word):
+                    return True
+                continue
+            path_part = word.rsplit(":", 1)[-1]
+            if path_part and _path_denied(path_part):
+                return True
+            continue
+        # For grep, the first positional argument (when -e is absent) is the pattern.
+        if (
+            command == "grep"
+            and not after_dash
+            and idx == 0
+            and not any(a in ("-e", "--regexp") or a.startswith("--regexp=") for a in args)
+        ):
+            continue
+        if after_dash or command in ("blame", "ls-files", "diff", "log", "show", "status", "grep"):
+            if _path_denied(word):
+                return True
+    return False
+
+
+def _with_wall_exclusions(
+    command: str,
+    args: list[str],
+    cwd_res: Path,
+    walled_rels: list[str],
+) -> list[str]:
+    """Attach git pathspec exclusions ``:(exclude,top)<rel>`` for every walled
+    directory in the repository."""
+    if not walled_rels or command not in ("ls-files", "grep", "diff", "log", "show", "status", "shortlog"):
+        return list(args)
+    excl = [f":(exclude,top){rel}" for rel in walled_rels]
+    if "--" in args:
+        return [*args, *excl]
+    # For diff/log/show/shortlog, avoid placing an existing path before `--`.
+    if command in ("diff", "log", "show", "shortlog"):
+        revs_and_opts: list[str] = []
+        paths: list[str] = []
+        for word in args:
+            if word.startswith("-"):
+                revs_and_opts.append(word)
+            elif (cwd_res / word).exists():
+                paths.append(word)
+            else:
+                revs_and_opts.append(word)
+        return [*revs_and_opts, "--", *(paths or ["."]), *excl]
+    if command == "ls-files":
+        opts = [w for w in args if w.startswith("-")]
+        paths = [w for w in args if not w.startswith("-")]
+        return [*opts, "--", *(paths or ["."]), *excl]
+    if command == "status":
+        opts = [w for w in args if w.startswith("-")]
+        paths = [w for w in args if not w.startswith("-")]
+        return [*opts, "--", *(paths or ["."]), *excl]
+    # grep: pattern is already in args; restrict paths to "." minus walled dirs.
+    return [*args, "--", ".", *excl]
+
+
+def _filter_git_lines_by_wall(
+    command: str,
+    out: str,
+    top: Path,
+    cwd_res: Path,
+    turn: Any,
+    cmap: Any,
+) -> str:
+    """Secondary line-level path filter for file-listing git commands so no
+    walled client path can ever appear in output."""
+    from ..tools.builtins import _builtins_wall_path_ok
+
+    if command not in ("ls-files", "grep", "status") or not out:
+        return out
+    kept: list[str] = []
+    for line in out.splitlines():
+        candidate_rel = ""
+        if command == "ls-files":
+            candidate_rel = line.strip()
+        elif command == "grep":
+            candidate_rel = line.split(":", 1)[0].strip()
+        elif command == "status":
+            s = line.strip()
+            if len(line) >= 4 and line[2] == " ":
+                candidate_rel = line[3:].strip().split(" -> ")[-1].strip('"')
+            elif s.startswith(("modified:", "new file:", "deleted:", "renamed:")):
+                candidate_rel = s.split(":", 1)[1].strip().split(" -> ")[-1].strip('"')
+            else:
+                candidate_rel = s
+        if candidate_rel:
+            blocked = False
+            for base in (cwd_res, top):
+                p = base / candidate_rel
+                if not _builtins_wall_path_ok(p, turn, cmap, is_dir=False):
+                    blocked = True
+                    break
+            if blocked:
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def run(cwd: Any, command: str, args: list[str], *, engine: Any = None) -> ToolResult:
     """BLOCKING: one checked, read-only git call in ``cwd``."""
+    from ..core.fs_policy import fs_read_ok
     from ..git.integration import run_git
+    from ..tools.builtins import _builtins_wall_path_ok, _builtins_wall_text_ok
+
+    cwd_path = Path(str(cwd))
+    fs_ok, fs_why = fs_read_ok(str(cwd_path))
+    if not fs_ok:
+        return ToolResult(ok=False, error=fs_why, data={"command": command})
+
+    wall_active, turn, cmap, wall_err, wall_check_text = _git_wall_context(engine)
+    if wall_active:
+        if wall_err:
+            return ToolResult(ok=False, error=wall_err, data={"command": command})
+        if not _builtins_wall_path_ok(cwd_path, turn, cmap, is_dir=True):
+            return ToolResult(
+                ok=False,
+                error="That folder belongs to a client and cannot be shared here.",
+                data={"command": command},
+            )
 
     args = _default_revision(command, args)
     env = git_read_env()
@@ -1122,7 +1427,77 @@ def run(cwd: Any, command: str, args: list[str]) -> ToolResult:
         or _linked_folder(cwd, filters, env)
     if problem:
         return ToolResult(ok=False, error=problem, data={"command": command})
-    got = run_git(safe_argv(command, args, filters, files), cwd, timeout=GIT_READ_TIMEOUT_S, env=env,
+
+    top_path = cwd_path.resolve()
+    cwd_res = cwd_path.resolve()
+    run_args = list(args)
+    if wall_active:
+        top_got = run_git(
+            ["rev-parse", "--show-toplevel"],
+            cwd,
+            timeout=min(5.0, GIT_READ_TIMEOUT_S),
+            env=env,
+            identity=False,
+            encoding="utf-8",
+        )
+        if top_got.code == 0 and (top_got.out or "").strip():
+            top_path = Path(top_got.out.strip()).resolve()
+        walled_rels = _walled_repo_rels(top_path, cwd_res, turn, cmap)
+        if _arg_touches_walled(command, run_args, top_path, cwd_res, turn, cmap, walled_rels):
+            return ToolResult(
+                ok=False,
+                error="That file belongs to a client and cannot be shared here.",
+                data={"command": command},
+            )
+        if walled_rels:
+            if command == "show":
+                # Raw blob/tree objects ignore pathspecs; refuse tree objects
+                # outright, dereference tags to catch tagged trees/blobs, and
+                # refuse raw blobs unless addressed by an explicit verified
+                # <rev>:<allowed_path>. Only skip pathspec exclusions when
+                # EVERY non-flag argument is a confirmed explicit <rev>:<path>
+                # blob (never a commit selector with ":" like ":/initial" or
+                # "HEAD@{2020-01-01 00:00:00}").
+                non_flags = [a for a in run_args if a != "--" and not a.startswith("-")]
+                all_explicit_blobs = bool(non_flags)
+                for target_obj in (non_flags or ["HEAD"]):
+                    obj_kind = run_git(
+                        ["cat-file", "-t", target_obj],
+                        cwd,
+                        timeout=min(5.0, GIT_READ_TIMEOUT_S),
+                        env=env,
+                        identity=False,
+                        encoding="utf-8",
+                    )
+                    kind_word = (obj_kind.out or "").strip().lower()
+                    if obj_kind.code == 0 and kind_word == "tag":
+                        peeled = run_git(
+                            ["cat-file", "-t", f"{target_obj}^{{}}"],
+                            cwd,
+                            timeout=min(5.0, GIT_READ_TIMEOUT_S),
+                            env=env,
+                            identity=False,
+                            encoding="utf-8",
+                        )
+                        if peeled.code == 0:
+                            kind_word = (peeled.out or "").strip().lower()
+                    is_explicit_rev_path = ":" in target_obj and not target_obj.startswith(":/")
+                    if obj_kind.code == 0 and (
+                        kind_word == "tree" or (kind_word == "blob" and not is_explicit_rev_path)
+                    ):
+                        return ToolResult(
+                            ok=False,
+                            error="Cannot show raw git objects in a repository that spans client folders.",
+                            data={"command": command},
+                        )
+                    if not (obj_kind.code == 0 and kind_word == "blob" and is_explicit_rev_path):
+                        all_explicit_blobs = False
+                if not all_explicit_blobs:
+                    run_args = _with_wall_exclusions(command, run_args, cwd_res, walled_rels)
+            else:
+                run_args = _with_wall_exclusions(command, run_args, cwd_res, walled_rels)
+
+    got = run_git(safe_argv(command, run_args, filters, files), cwd, timeout=GIT_READ_TIMEOUT_S, env=env,
                   identity=False, encoding="utf-8")
     label = f"git {command}"
     if got.timed_out:
@@ -1132,11 +1507,25 @@ def run(cwd: Any, command: str, args: list[str]) -> ToolResult:
         err = _masked(str(got.err or got.out or "").strip())
         if "not a git repository" in err.lower():
             return ToolResult(ok=False, error=NOT_A_REPO, data={"command": command, "not_a_repo": True})
+        if wall_active and wall_check_text and err and not _builtins_wall_text_ok(cwd_res, err, turn, cmap):
+            return ToolResult(
+                ok=False,
+                error="Git output references client work and cannot be shared here.",
+                data={"command": command, "exit_code": got.code},
+            )
         if len(err) > ERROR_CHARS:
             err = err[:ERROR_CHARS].rstrip() + " […]"
         return ToolResult(ok=False, error=f"{label} failed: {err or 'it gave no reason'}",
                           data={"command": command, "exit_code": got.code})
     out = _masked(str(got.out or ""))
+    if wall_active:
+        out = _filter_git_lines_by_wall(command, out, top_path, cwd_res, turn, cmap)
+        if wall_check_text and out and not _builtins_wall_text_ok(cwd_res, out, turn, cmap):
+            return ToolResult(
+                ok=False,
+                error="Git output references client work and cannot be shared here.",
+                data={"command": command},
+            )
     total = len(out)
     cut = total > OUTPUT_CHARS
     if cut:
@@ -1200,7 +1589,7 @@ class GitReadTool(Tool):
         cwd = getattr(ctx, "workspace", None)
         if cwd is None or not await asyncio.to_thread(lambda: os.path.isdir(str(cwd))):
             return ToolResult(ok=False, error="git_read has no folder to read here.")
-        return await asyncio.to_thread(run, cwd, command, words)
+        return await asyncio.to_thread(run, cwd, command, words, engine=getattr(ctx, "engine", None))
 
 
 def git_read_tools() -> list[Tool]:

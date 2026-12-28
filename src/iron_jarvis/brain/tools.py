@@ -182,6 +182,79 @@ def _note_path_and_folder(conn: Any, ref: str, wall: Any) -> tuple[str, str]:
     return note_path, folder
 
 
+def _wall_check_brain_write(
+    engine: Any,
+    conn: Any,
+    *,
+    title: str = "",
+    ref: str = "",
+    to: str = "",
+) -> tuple[bool, str]:
+    """C9-A12 (P1): Fail-closed Client Wall check for ``brain_save`` and
+    ``brain_change`` covering connector folder, target/source ref, destination
+    ``to``, note title, and existing note content. BLOCKING."""
+    from pathlib import Path
+
+    from ..workmap.clients import wall
+
+    wall_on, turn, cmap, err = _wall_load_if_active(engine)
+    if not wall_on:
+        return True, ""
+    if err:
+        return False, err
+    conn_dir = str(getattr(conn, "dir", "") or "")
+    if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir):
+        return False, "That memory base belongs to a client and cannot be changed here."
+    if title:
+        if not wall.may_tell(turn, cmap, folder=conn_dir, title=title):
+            return False, "That note belongs to a client and cannot be changed here."
+        if conn_dir:
+            cand = str(Path(conn_dir) / f"{slugify(title)}.md")
+            cand_folder = wall.parent_folder(cand) or conn_dir
+            if not wall.may_tell(turn, cmap, folder=cand_folder, title=title, files=[cand]):
+                return False, "That note belongs to a client and cannot be changed here."
+            cand_p = Path(cand)
+            if cand_p.is_file():
+                try:
+                    existing = cand_p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return False, "The existing note could not be verified against the Client Wall."
+                if not _may_tell_chunked(
+                    wall, turn, cmap, folder=cand_folder, title=title, files=[cand], text=existing
+                ):
+                    return False, "That note references client work and cannot be changed here."
+    if ref:
+        note_path, note_folder = _note_path_and_folder(conn, ref, wall)
+        files = [note_path] if note_path else []
+        if not wall.may_tell(turn, cmap, folder=note_folder, title=ref, files=files):
+            return False, "That note belongs to a client and cannot be changed here."
+        if note_path and not wall.may_tell(turn, cmap, folder=note_path, title=ref, files=files):
+            return False, "That note belongs to a client and cannot be changed here."
+        if conn is not None and callable(getattr(conn, "read", None)):
+            try:
+                existing_ref = conn.read(ref)
+            except NoteOpUnsupported:
+                existing_ref = None
+            except FileNotFoundError:
+                existing_ref = None
+            except Exception:  # noqa: BLE001 — fail closed if existing note unreadable
+                if note_path and Path(note_path).exists():
+                    return False, "That note could not be verified against the Client Wall."
+                existing_ref = None
+            if existing_ref is not None and not _may_tell_chunked(
+                wall, turn, cmap, folder=note_folder, title=ref, files=files, text=str(existing_ref)
+            ):
+                return False, "That note references client work and cannot be changed here."
+    if to:
+        to_path, to_folder = _note_path_and_folder(conn, to, wall)
+        to_files = [to_path] if to_path else []
+        if not wall.may_tell(turn, cmap, folder=to_folder, title=to, files=to_files):
+            return False, "That destination belongs to a client and cannot be changed here."
+        if to_path and not wall.may_tell(turn, cmap, folder=to_path, title=to, files=to_files):
+            return False, "That destination belongs to a client and cannot be changed here."
+    return True, ""
+
+
 class BrainSearchTool(_BrainTool):
     name = "brain_search"
     permission_key = "brain_search"
@@ -629,7 +702,18 @@ class BrainSaveTool(_BrainTool, LTMAppendTool):
             return {"kind": "memory_external", "reversible": False, "tool": self.name}
         # The same masked text execute writes (v1.499.3), or Undo's hash misses.
         args, _left_out = _without_secrets(args)
-        target = await asyncio.to_thread(_plan_target, self.platform, active, str(args.get("title") or ""))
+        title = str(args.get("title") or "")
+        engine = getattr(self.platform, "engine", None) or getattr(ctx, "engine", None)
+        w_ok, _w_err = await asyncio.to_thread(_wall_check_brain_write, engine, conn, title=title)
+        if not w_ok:
+            return None
+        target = await asyncio.to_thread(_plan_target, self.platform, active, title)
+        if target is not None:
+            wt_ok, _wt_err = await asyncio.to_thread(
+                _wall_check_brain_write, engine, conn, title=title, ref=str(target["ref"])
+            )
+            if not wt_ok:
+                return None
         # The text exactly as execute writes it (stripped), or the predicted
         # after-hash never matches and Undo refuses a change it made.
         content = str(args.get("content") or "").strip()
@@ -666,6 +750,22 @@ class BrainSaveTool(_BrainTool, LTMAppendTool):
         conn = self._conn(active)
         if conn is not None and self._blocked_by_local_only(conn):
             return ToolResult(ok=False, error=_local_refusal(label, "saved"))
+        engine = getattr(self.platform, "engine", None) or getattr(ctx, "engine", None)
+        if conn is not None:
+            def _gate_save() -> tuple[bool, str]:
+                ok, err = _wall_check_brain_write(engine, conn, title=title)
+                if not ok:
+                    return False, err
+                planned = _plan_target(self.platform, active, title)
+                if planned is not None and planned.get("ref"):
+                    return _wall_check_brain_write(
+                        engine, conn, title=title, ref=str(planned["ref"])
+                    )
+                return True, ""
+
+            w_ok, w_err = await asyncio.to_thread(_gate_save)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
         if conn is None:
             res = {"ok": False, "error": f"{label} is not set up as a memory base any more"}
         else:
@@ -770,11 +870,18 @@ class BrainChangeTool(_BrainTool):
         if self._blocked_by_local_only(conn):
             return ToolResult(ok=False, error=_local_refusal(label, "changed"))
         ref = str(args.get("ref") or "")
+        to_arg = str(args.get("to") or "")
+        engine = getattr(self.platform, "engine", None) or getattr(ctx, "engine", None)
+        w_ok, w_err = await asyncio.to_thread(
+            _wall_check_brain_write, engine, conn, ref=ref, to=to_arg
+        )
+        if not w_ok:
+            return ToolResult(ok=False, error=w_err)
         _setup = getattr(conn, "setup_needed", None)
         if callable(_setup) and _setup(action):
             return ToolResult(ok=False, error=f"Nothing was changed: {_setup(action)}")
         try:
-            out = await asyncio.to_thread(conn.change, action, ref, str(args.get("to") or ""))
+            out = await asyncio.to_thread(conn.change, action, ref, to_arg)
         except Exception as exc:  # noqa: BLE001 — refused or failed: said, never claimed
             return ToolResult(ok=False, error=f"Nothing was changed in {label}: {str(exc)[:300]}")
         where = " (moved to the folder's .trash, so it can be put back)" if (

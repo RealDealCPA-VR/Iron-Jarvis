@@ -195,6 +195,33 @@ def _wall_check_full_file(path: Path, ctx: ToolContext) -> tuple[bool, str]:
     return _wall_check_text(path, full_text, ctx)
 
 
+def _wall_check_existing_target(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    """C9-A1 (P0): Verify a write/output target path (and its existing text if
+    a file is already there) against the active Client Wall. BLOCKING."""
+    ok, err = _wall_check_path(path, ctx, is_dir=False)
+    if not ok:
+        return False, err
+    if not path.is_file():
+        return True, ""
+    active, _turn, _cmap, cerr = _wall_context(ctx)
+    if not active:
+        return True, ""
+    if cerr:
+        return False, cerr
+    if path.suffix.lower() in SUPPORTED_READ:
+        return _wall_check_full_file(path, ctx)
+    try:
+        if path.stat().st_size > 4 * 1024 * 1024:
+            return False, "That document could not be verified against the Client Wall."
+        raw = path.read_bytes()
+        if b"\x00" in raw and raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+            return True, ""
+        text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — fail closed on unreadable existing target
+        return False, "That document could not be verified against the Client Wall."
+    return _wall_check_text(path, text, ctx)
+
+
 def _pdf_wall_text(source: Path, text: str, ctx: ToolContext) -> tuple[str, str]:
     """C6-A14 (P2): For ``.pdf`` sources, include AcroForm field and note text
     (``redact._with_pdf_form_text``) in the text verified by ``_wall_check_text``.
@@ -719,6 +746,9 @@ class WriteDocumentTool(Tool):
         # pre-image to <home>/undo/, both of which stayed on the loop. Same shape
         # as tools/builtins.py:369-402.
         def _capture() -> "dict[str, Any] | None":
+            w_ok, _w_err = _wall_check_existing_target(target, ctx)
+            if not w_ok:
+                return None
             if target.is_file():
                 try:
                     prior = target.read_bytes()
@@ -794,6 +824,9 @@ class WriteDocumentTool(Tool):
 
         try:
             target = await asyncio.to_thread(safe_path, ctx.workspace, args["path"])
+            w_ok, w_err = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
             from .chart_file import is_chart_file
 
             if is_chart_file(target):
@@ -1522,13 +1555,17 @@ class ConvertDocumentTool(Tool):
         """The target's prior bytes (it exists) or a delete of the new file."""
         from ..tools.undo import capture_file_inverse
 
-        try:
-            target = safe_path(ctx.workspace, args["target"])
-        except Exception:  # noqa: BLE001 — execute refuses it in words
-            return None
-        return await asyncio.to_thread(
-            capture_file_inverse, ctx.config.home, ctx.workspace, target
-        )
+        def _capture() -> "dict[str, Any] | None":
+            try:
+                target = safe_path(ctx.workspace, args["target"])
+            except Exception:  # noqa: BLE001 — execute refuses it in words
+                return None
+            w_ok, _w_err = _wall_check_existing_target(target, ctx)
+            if not w_ok:
+                return None
+            return capture_file_inverse(ctx.config.home, ctx.workspace, target)
+
+        return await asyncio.to_thread(_capture)
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return await revert_workspace_file(undo, ctx)
@@ -1554,6 +1591,9 @@ class ConvertDocumentTool(Tool):
                 tgt = safe_path(ctx.workspace, args["target"])
             except Exception as exc:
                 return f"{type(exc).__name__}: {exc}"
+            wt_ok, wt_err = _wall_check_existing_target(tgt, ctx)
+            if not wt_ok:
+                return wt_err
             t_suf = tgt.suffix.lower()
             if t_suf not in SUPPORTED_WRITE:
                 return (
@@ -2005,6 +2045,10 @@ class RedactPiiTool(Tool):
                 rel = str(target.relative_to(Path(ctx.workspace).resolve())).replace("\\", "/")
             except Exception:
                 return None
+            ws_ok, _ws_err = _wall_check_path(source, ctx, is_dir=False)
+            wt_ok, _wt_err = _wall_check_existing_target(target, ctx)
+            if not ws_ok or not wt_ok:
+                return None
             if target.is_file():
                 try:
                     prior = target.read_bytes()
@@ -2062,6 +2106,13 @@ class RedactPiiTool(Tool):
             w_ok, w_err = _wall_check_path(source, ctx, is_dir=False)
             if not w_ok:
                 return w_err
+            try:
+                tgt_preview = self._output_target(source, args, ctx)
+            except Exception as exc:  # noqa: BLE001
+                return f"{type(exc).__name__}: {exc}"
+            wt_ok, wt_err = _wall_check_existing_target(tgt_preview, ctx)
+            if not wt_ok:
+                return wt_err
             if not source.is_file():
                 from ..tools.builtins import unreadable_reason
 

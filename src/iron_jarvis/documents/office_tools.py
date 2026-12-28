@@ -274,9 +274,15 @@ class DocxEditTool(Tool):
         return source, _own_copy(args, workspace, source.stem, "edited", ".docx")
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        from .tools import _wall_check_existing_target, _wall_check_path
+
         try:
-            _source, target = await asyncio.to_thread(self._paths, args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
+            return None
+        ws_ok, _ = await asyncio.to_thread(_wall_check_path, source, ctx)
+        wt_ok, _ = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not ws_ok or not wt_ok:
             return None
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
 
@@ -327,11 +333,14 @@ class DocxEditTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
-        from .tools import _wall_check_full_file, _wall_check_path
+        from .tools import _wall_check_existing_target, _wall_check_full_file, _wall_check_path
 
         w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
         if not w_ok:
             return ToolResult(ok=False, error=w_err)
+        wt_ok, wt_err = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not wt_ok:
+            return ToolResult(ok=False, error=wt_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such document: {args.get('path')}")
         wf_ok, wf_err = await asyncio.to_thread(_wall_check_full_file, source, ctx)
@@ -621,10 +630,15 @@ class PptxEditTool(Tool):
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         from .pptx_edit import too_big
+        from .tools import _wall_check_existing_target, _wall_check_path
 
         try:
-            _source, target = await asyncio.to_thread(self._paths, args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001 — execute reports the real reason
+            return None
+        ws_ok, _ = await asyncio.to_thread(_wall_check_path, source, ctx)
+        wt_ok, _ = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not ws_ok or not wt_ok:
             return None
         if too_big(target):
             # Never read whole to keep an Undo: the write refuses this target
@@ -694,11 +708,14 @@ class PptxEditTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
-        from .tools import _wall_check_full_file, _wall_check_path
+        from .tools import _wall_check_existing_target, _wall_check_full_file, _wall_check_path
 
         w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
         if not w_ok:
             return ToolResult(ok=False, error=w_err)
+        wt_ok, wt_err = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not wt_ok:
+            return ToolResult(ok=False, error=wt_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such deck: {args.get('path')}")
         if source.suffix.lower() not in SUFFIXES:
@@ -978,9 +995,15 @@ class PdfFormFillTool(Tool):
         return source, _own_copy(args, Path(ctx.workspace), source.stem, "filled", ".pdf")
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        from .tools import _wall_check_existing_target, _wall_check_path
+
         try:
-            _source, target = await asyncio.to_thread(self._paths, args, ctx)
+            source, target = await asyncio.to_thread(self._paths, args, ctx)
         except Exception:  # noqa: BLE001
+            return None
+        ws_ok, _ = await asyncio.to_thread(_wall_check_path, source, ctx)
+        wt_ok, _ = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not ws_ok or not wt_ok:
             return None
         return await _capture_output_undo(target, _rel(target, ctx), ctx)
 
@@ -1012,11 +1035,14 @@ class PdfFormFillTool(Tool):
         allowed, reason = fs_read_ok(source)
         if not allowed:
             return ToolResult(ok=False, error=reason)
-        from .tools import _wall_check_full_file, _wall_check_path
+        from .tools import _wall_check_existing_target, _wall_check_full_file, _wall_check_path
 
         w_ok, w_err = await asyncio.to_thread(_wall_check_path, source, ctx)
         if not w_ok:
             return ToolResult(ok=False, error=w_err)
+        wt_ok, wt_err = await asyncio.to_thread(_wall_check_existing_target, target, ctx)
+        if not wt_ok:
+            return ToolResult(ok=False, error=wt_err)
         if not source.is_file():
             return ToolResult(ok=False, error=f"no such file: {args.get('path')}")
         if source.suffix.lower() != ".pdf":

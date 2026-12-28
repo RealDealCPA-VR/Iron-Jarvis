@@ -48,6 +48,77 @@ from ..tools.base import (
     unwritable_workspace_error,
 )
 from ..tools.builtins import _bool_arg, _int_arg, missing_file_reason
+
+
+class _WallDenied(Exception):
+    """Internal sentinel raised when Client Wall or fs_policy refuses access."""
+
+
+def _harness_fs_and_wall(
+    path: Path,
+    ctx: ToolContext,
+    *,
+    is_dir: bool = False,
+    action: str = "read",
+) -> tuple[bool, str, bool, Any, Any, bool]:
+    """C9-A2 (P0): Enforce ``core.fs_policy.fs_read_ok`` AND fail-closed Client
+    Wall path checks across all harness file tools. BLOCKING."""
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.builtins import _builtins_wall_context, _builtins_wall_path_ok
+
+    fs_ok, fs_why = fs_read_ok(str(path))
+    if not fs_ok:
+        return False, fs_why, False, None, None, False
+    wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+    if wall_active:
+        if wall_err:
+            return False, wall_err, True, turn, cmap, wall_check_text
+        if not _builtins_wall_path_ok(path, turn, cmap, is_dir=is_dir):
+            if is_dir:
+                msg = "That folder belongs to a client and cannot be accessed here."
+            elif action == "write":
+                msg = "That file belongs to a client and cannot be changed here."
+            else:
+                msg = "That file belongs to a client and cannot be shared here."
+            return False, msg, True, turn, cmap, wall_check_text
+    return True, "", wall_active, turn, cmap, wall_check_text
+
+
+def _check_patch_hunks_access(hunks: list[Any], ctx: ToolContext) -> tuple[bool, str]:
+    """C9-A2 (P0): Verify every hunk source and destination path (and existing
+    file contents) in an ``apply_patch`` call against ``fs_read_ok`` and the
+    active Client Wall BEFORE planning or mutating anything. BLOCKING."""
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.builtins import (
+        _builtins_wall_context,
+        _builtins_wall_existing_file_ok,
+        _builtins_wall_path_ok,
+    )
+
+    wall_active, turn, cmap, wall_err, wall_check_text = _builtins_wall_context(ctx)
+    if wall_active and wall_err:
+        return False, wall_err
+    for hunk in hunks:
+        for raw in (hunk.path, hunk.move_to):
+            if not raw:
+                continue
+            try:
+                cand = safe_path(ctx.workspace, raw)
+            except PermissionError:
+                continue  # _plan_patch / rehearsal_preflight gives the workspace error
+            fs_ok, fs_why = fs_read_ok(str(cand))
+            if not fs_ok:
+                return False, fs_why
+            if wall_active:
+                if not _builtins_wall_path_ok(cand, turn, cmap, is_dir=False):
+                    return False, "That file belongs to a client and cannot be changed here."
+                if (
+                    cand.is_file()
+                    and wall_check_text
+                    and not _builtins_wall_existing_file_ok(cand, turn, cmap)
+                ):
+                    return False, "That file references client work and cannot be changed here."
+    return True, ""
 from ..tools.undo import (
     INLINE_MAX_BYTES,
     PATCH_UNDO_KIND,
@@ -191,9 +262,19 @@ class MultiEditTool(Tool):
             return None
 
         def _capture() -> "dict[str, Any] | None":
+            from ..tools.builtins import _builtins_wall_text_ok
+
+            ok, _err, wall_active, turn, cmap, wall_check_text = _harness_fs_and_wall(
+                target, ctx, is_dir=False, action="write"
+            )
+            if not ok:
+                return None
             if not target.is_file():
                 return None
             try:
+                tf = load_text(target, str(args["path"]))
+                if wall_active and wall_check_text and not _builtins_wall_text_ok(target, tf.text, turn, cmap):
+                    return None
                 tf, new_text, _n = _multi_plan(target, str(args["path"]), edits)
             except (TextFileError, EditError):
                 return None
@@ -213,8 +294,15 @@ class MultiEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.builtins import _builtins_wall_text_ok
+
         path = safe_path(ctx.workspace, args["path"])
         label = str(args["path"])
+        ok, err, wall_active, turn, cmap, wall_check_text = await asyncio.to_thread(
+            _harness_fs_and_wall, path, ctx, is_dir=False, action="write"
+        )
+        if not ok:
+            return ToolResult(ok=False, error=err)
         reason = await asyncio.to_thread(missing_file_reason, path, label, ctx.workspace)
         if reason is not None:
             return ToolResult(ok=False, error=reason)
@@ -239,12 +327,18 @@ class MultiEditTool(Tool):
         notes: list[str] = []
 
         def _apply() -> int:
+            if wall_active and wall_check_text:
+                tf_check = load_text(path, label)
+                if not _builtins_wall_text_ok(path, tf_check.text, turn, cmap):
+                    raise _WallDenied("That file references client work and cannot be changed here.")
             tf, new_text, total = _multi_plan(path, label, edits, notes)
             atomic_write_bytes(path, tf.encode(new_text))  # v1.504.0 (4.4)
             return total
 
         try:
             total = await asyncio.to_thread(_apply)
+        except _WallDenied as exc:
+            return ToolResult(ok=False, error=str(exc))
         except EditError as exc:
             note = await asyncio.to_thread(edit_memory.note_failed_edit, ctx, path, label)
             return ToolResult(ok=False, error=edit_memory.with_note(str(exc), note))
@@ -555,6 +649,9 @@ class ApplyPatchTool(Tool):
                             f"hunk {hunk.index} ({hunk.header()}): '{raw}' is outside the session's "
                             "folder — a patch may only change files inside it"
                         ) from None
+            ok, err = _check_patch_hunks_access(hunks, ctx)
+            if not ok:
+                return err
             if after_held:
                 return ""
             _plan_patch(ctx.workspace, hunks)
@@ -569,7 +666,11 @@ class ApplyPatchTool(Tool):
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
         def _capture() -> "dict[str, Any] | None":
             try:
-                plan = _plan_patch(ctx.workspace, parse_patch(self._patch_text(args)))
+                hunks = parse_patch(self._patch_text(args))
+                ok, _err = _check_patch_hunks_access(hunks, ctx)
+                if not ok:
+                    return None
+                plan = _plan_patch(ctx.workspace, hunks)
             except (PatchError, OSError):
                 return None
             if not plan.changes():
@@ -736,12 +837,18 @@ class ApplyPatchTool(Tool):
         text = self._patch_text(args)
 
         def _run() -> PatchPlan:
-            plan = _plan_patch(ctx.workspace, parse_patch(text))
+            hunks = parse_patch(text)
+            ok, err = _check_patch_hunks_access(hunks, ctx)
+            if not ok:
+                raise _WallDenied(err)
+            plan = _plan_patch(ctx.workspace, hunks)
             _write_plan(plan)
             return plan
 
         try:
             plan = await asyncio.to_thread(_run)
+        except _WallDenied as exc:
+            return ToolResult(ok=False, error=str(exc))
         except PatchError as exc:
             return ToolResult(
                 ok=False,
@@ -808,14 +915,102 @@ class GlobTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         base = safe_path(ctx.workspace, args.get("path") or ".")
+        pattern = str(args.get("pattern", ""))
 
         def _run():
+            from ..tools.builtins import (
+                _builtins_fs_read_allowed,
+                _builtins_wall_path_ok,
+                _walk_files,
+            )
+            from .globmatch import GlobError, literal_prefix, matches_path, normalize_pattern
+            from .search import (
+                GLOB_MAX_FILES,
+                GLOB_MAX_RESULTS,
+                SEARCH_DEADLINE_S,
+                GlobReport,
+                _rel,
+                glob_files as _real_glob_files,
+            )
+
+            ok, err, wall_active, turn, cmap, _wct = _harness_fs_and_wall(
+                base, ctx, is_dir=True, action="read"
+            )
+            if not ok:
+                raise _WallDenied(err)
             if not base.is_dir():
                 return None
-            return glob_files(base, ctx.workspace.resolve(), str(args.get("pattern", "")))
+            ws_res = ctx.workspace.resolve()
+            fs_cache: dict[str, bool] = {}
+
+            def _skip_dir(d: Path) -> bool:
+                if not _builtins_fs_read_allowed(d, fs_cache)[0]:
+                    return True
+                return bool(wall_active and not _builtins_wall_path_ok(d, turn, cmap, is_dir=True))
+
+            def _include_file(f: Path) -> bool:
+                if not _builtins_fs_read_allowed(f, fs_cache)[0]:
+                    return False
+                return not (wall_active and not _builtins_wall_path_ok(f, turn, cmap, is_dir=False))
+
+            # Preserve monkeypatching of `harness.tools.glob_files` in unit tests
+            # while pruning forbidden/walled directories during real walks so
+            # hidden client files never count toward totals or crowd out results.
+            if glob_files is not _real_glob_files:
+                rep = glob_files(base, ws_res, pattern)
+                kept = [rel for rel in rep.paths if _include_file(ws_res / rel)]
+                if len(kept) != len(rep.paths):
+                    dropped = len(rep.paths) - len(kept)
+                    rep = GlobReport(
+                        paths=kept,
+                        total=max(len(kept), rep.total - dropped),
+                        walk_truncated=rep.walk_truncated,
+                    )
+                return rep
+
+            try:
+                norm = normalize_pattern(pattern)
+            except GlobError as exc:
+                raise SearchError(str(exc)) from None
+            start = base
+            prefix = literal_prefix(norm)
+            if prefix:
+                candidate = base / prefix
+                if not candidate.is_dir():
+                    return GlobReport()
+                if _skip_dir(candidate):
+                    return GlobReport()
+                start = candidate
+            report = GlobReport()
+            files, report.walk_truncated = _walk_files(
+                start,
+                limit=GLOB_MAX_FILES,
+                deadline_s=SEARCH_DEADLINE_S,
+                prune_dir=_skip_dir,
+                allow_file=_include_file,
+            )
+            hits: list[tuple[float, str]] = []
+            for fp in files:
+                rel_base = _rel(fp, base)
+                if not rel_base or not matches_path(rel_base, norm):
+                    continue
+                rel_root = _rel(fp, ws_res)
+                if not rel_root:
+                    continue
+                try:
+                    mtime = fp.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                hits.append((mtime, rel_root))
+            hits.sort(key=lambda h: (-h[0], h[1]))
+            report.total = len(hits)
+            report.paths = [h[1] for h in hits[:GLOB_MAX_RESULTS]]
+            return report
 
         try:
             report = await asyncio.to_thread(_run)
+        except _WallDenied as exc:
+            return ToolResult(ok=False, error=str(exc))
         except SearchError as exc:
             return ToolResult(ok=False, error=str(exc))
         if report is None:
@@ -1067,14 +1262,18 @@ class NotebookEditTool(Tool):
     def rehearsal_preflight(
         self, args: dict[str, Any], ctx: ToolContext, *, after_held: bool = False
     ) -> str:
-        """Leap 06-b review: ``execute``'s own path check (inside the folder)."""
+        """Leap 06-b review: ``execute``'s own path check (inside the folder,
+        fs_policy, and Client Wall)."""
         label = self._path_arg(args)
         if not label:
             return ""
         try:
-            safe_path(ctx.workspace, label)
+            target = safe_path(ctx.workspace, label)
         except (PermissionError, ValueError, OSError) as exc:
             return str(exc)
+        ok, err, *_rest = _harness_fs_and_wall(target, ctx, is_dir=False, action="write")
+        if not ok:
+            return err
         return ""
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
@@ -1085,9 +1284,19 @@ class NotebookEditTool(Tool):
             return None
 
         def _capture() -> "dict[str, Any] | None":
+            from ..tools.builtins import _builtins_wall_text_ok
+
+            ok, _err, wall_active, turn, cmap, wall_check_text = _harness_fs_and_wall(
+                target, ctx, is_dir=False, action="write"
+            )
+            if not ok:
+                return None
             if not target.is_file() or target.suffix.lower() != ".ipynb":
                 return None
             try:
+                tf = load_text(target, label)
+                if wall_active and wall_check_text and not _builtins_wall_text_ok(target, tf.text, turn, cmap):
+                    return None
                 tf, new_text, _done = _notebook_plan(target, label, args)
             except (TextFileError, ValueError):
                 return None
@@ -1107,10 +1316,17 @@ class NotebookEditTool(Tool):
         return await revert_workspace_file(undo, ctx)
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.builtins import _builtins_wall_text_ok
+
         label = self._path_arg(args)
         if not label:
             return ToolResult(ok=False, error="`path` is required (the .ipynb file)")
         path = safe_path(ctx.workspace, label)
+        ok, err, wall_active, turn, cmap, wall_check_text = await asyncio.to_thread(
+            _harness_fs_and_wall, path, ctx, is_dir=False, action="write"
+        )
+        if not ok:
+            return ToolResult(ok=False, error=err)
         reason = await asyncio.to_thread(missing_file_reason, path, label, ctx.workspace)
         if reason is not None:
             return ToolResult(ok=False, error=reason)
@@ -1118,12 +1334,18 @@ class NotebookEditTool(Tool):
             return ToolResult(ok=False, error=f"{label} is not a .ipynb notebook — use edit_file for other files")
 
         def _apply() -> str:
+            if wall_active and wall_check_text:
+                tf_check = load_text(path, label)
+                if not _builtins_wall_text_ok(path, tf_check.text, turn, cmap):
+                    raise _WallDenied("That file references client work and cannot be changed here.")
             tf, new_text, done = _notebook_plan(path, label, args)
             atomic_write_bytes(path, tf.encode(new_text))  # v1.504.0 (4.4)
             return done
 
         try:
             done = await asyncio.to_thread(_apply)
+        except _WallDenied as exc:
+            return ToolResult(ok=False, error=str(exc))
         except (TextFileError, ValueError) as exc:
             return ToolResult(ok=False, error=str(exc))
         except PermissionError as exc:
@@ -1745,6 +1967,13 @@ class FileOutlineTool(Tool):
                 return _as_own_source(ToolResult(ok=False, error=str(exc)))
 
         def _read_and_outline() -> tuple[str | None, list[str], int, bool]:
+            from ..tools.builtins import _builtins_wall_text_ok
+
+            ok, err_w, wall_active, turn, cmap, wall_check_text = _harness_fs_and_wall(
+                target, ctx, is_dir=False, action="read"
+            )
+            if not ok:
+                return err_w, [], 0, False
             reason = missing_file_reason(target, where, ctx.workspace)
             if reason is not None:
                 return reason, [], 0, False
@@ -1764,6 +1993,8 @@ class FileOutlineTool(Tool):
                 text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
             except UnicodeDecodeError:
                 text = raw.decode("utf-8", errors="replace")
+            if wall_active and wall_check_text and not _builtins_wall_text_ok(target, text, turn, cmap):
+                return "That file references client work and cannot be shared here.", [], 0, False
             total_lines = text.replace("\r\n", "\n").count("\n") + (1 if text else 0)
             # Ask for max_sym + 1 to detect truncation cleanly.
             syms = outline_source(text, target.suffix, max_symbols=max_sym + 1)
@@ -1867,6 +2098,23 @@ class SymbolInfoTool(Tool):
         coding_ws = is_build_call(getattr(ctx, "session_id", ""))
 
         def _run() -> tuple[str | None, Any, bool]:
+            from ..tools.builtins import (
+                _builtins_fs_read_allowed,
+                _builtins_wall_file_text_ok,
+                _builtins_wall_path_ok,
+                _builtins_wall_text_ok,
+            )
+            from .symbols import SymbolReport
+
+            try:
+                target = safe_path(ctx.workspace, path_arg or ".")
+            except (ValueError, PermissionError, OSError) as exc:
+                return str(exc), None, False
+            ok, err_w, wall_active, turn, cmap, wall_check_text = _harness_fs_and_wall(
+                target, ctx, is_dir=target.is_dir(), action="read"
+            )
+            if not ok:
+                return err_w, None, False
             try:
                 report = lookup_symbol(
                     ctx.workspace,
@@ -1877,7 +2125,51 @@ class SymbolInfoTool(Tool):
                 )
             except (ValueError, FileNotFoundError, PermissionError, OSError) as exc:
                 return str(exc), None, False
-            target = safe_path(ctx.workspace, path_arg or ".")
+            ws_res = ctx.workspace.resolve()
+            fs_cache: dict[str, bool] = {}
+            text_cache: dict[str, bool] = {}
+            allowed_cache: dict[str, bool] = {}
+
+            def _rel_ok(rel: str) -> bool:
+                if rel in allowed_cache:
+                    return allowed_cache[rel]
+                fp = ws_res / rel
+                if not _builtins_fs_read_allowed(fp, fs_cache)[0]:
+                    allowed_cache[rel] = False
+                    return False
+                if wall_active:
+                    if not _builtins_wall_path_ok(fp, turn, cmap, is_dir=False):
+                        allowed_cache[rel] = False
+                        return False
+                    if wall_check_text and not _builtins_wall_file_text_ok(fp, turn, cmap, text_cache):
+                        allowed_cache[rel] = False
+                        return False
+                allowed_cache[rel] = True
+                return True
+
+            kept_defs = [d for d in report.definitions if _rel_ok(d.path)]
+            kept_refs = [r for r in report.references if _rel_ok(r.path)]
+            kept_paths = tuple(p for p in report.matched_paths if _rel_ok(p))
+            filtered = (
+                len(kept_defs) != len(report.definitions)
+                or len(kept_refs) != len(report.references)
+                or len(kept_paths) != len(report.matched_paths)
+            )
+            if filtered:
+                report = SymbolReport(
+                    symbol=report.symbol,
+                    definitions=kept_defs,
+                    references=kept_refs,
+                    total_refs=len(kept_refs),
+                    truncated=False if len(kept_refs) < report.total_refs else report.truncated,
+                    reason=report.reason,
+                    elapsed_ms=report.elapsed_ms,
+                    matched_paths=kept_paths,
+                )
+            if wall_active and wall_check_text:
+                rendered_check = render_symbol_report(report)
+                if not _builtins_wall_text_ok(target, rendered_check, turn, cmap):
+                    return "That symbol search references client work and cannot be shared here.", None, False
             is_own = False
             if not (target.is_file() and target.suffix.lower() in _DOC_EXTENSIONS):
                 all_code = all(

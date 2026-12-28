@@ -178,8 +178,55 @@ def _runs_as_command(session, act) -> bool:
         return False
 
 
-def _pane_folder(raw: Any, workspace: Any):
-    """The folder a terminal an agent opens starts in (third plan PG8).
+async def _confinement_refusal(ctx: ToolContext) -> ToolResult | None:
+    """C9-A10 (P1): Refuse host Build terminals when the session is confined to
+    a sealed room or Windows fence (parity with ``repl`` / ``run_code``)."""
+    raw_sid = getattr(ctx, "session_id", "")
+    if not raw_sid:
+        return None
+    engine = getattr(ctx, "engine", None)
+    from ..sandbox import fence as _fence
+    from ..sandbox import room as R
+    from ..sandbox.shell_tool import CONFINEMENT_ROOM_REFUSED
+
+    spec = await asyncio.to_thread(R.sealed_spec, raw_sid, engine)
+    if spec is not None:
+        return ToolResult(
+            ok=False,
+            output="",
+            data={"confinement": CONFINEMENT_ROOM_REFUSED},
+            error=(
+                "Nothing was run: this session runs in a sealed room, and host "
+                "Build terminals cannot run inside it. Use shell so commands run "
+                "inside the sealed room."
+            ),
+        )
+    try:
+        fence = await asyncio.to_thread(_fence.fenced_spec, raw_sid, engine)
+    except _fence.FenceRefused as exc:
+        return ToolResult(
+            ok=False,
+            output="",
+            data={"confinement": _fence.CONFINEMENT_REFUSED},
+            error=_fence.REFUSED.format(why=str(exc).strip().rstrip(".")),
+        )
+    if fence is not None:
+        return ToolResult(
+            ok=False,
+            output="",
+            data={"confinement": _fence.CONFINEMENT_REFUSED},
+            error=_fence.REFUSED.format(
+                why=(
+                    "host Build terminals cannot run inside the Windows fence; "
+                    "use shell instead"
+                )
+            ),
+        )
+    return None
+
+
+def _pane_folder(raw: Any, workspace: Any, engine: Any = None):
+    """The folder a terminal an agent opens starts in (third plan PG8 + C9-A10).
 
     No folder named: the session's folder. A RELATIVE folder stays inside the
     session's folder (the shell tool's own ``cwd`` rule, ``safe_path``). A
@@ -187,10 +234,10 @@ def _pane_folder(raw: Any, workspace: Any):
     (``core/fs_policy.fs_read_ok``): never one of the app's protected
     folders, never outside the user's "Folders Jarvis may read", never
     outside the folder a run from another computer is confined to, and never
-    on another computer. (The lead's review: confining a terminal to the
-    session's folder alone would refuse "open a terminal in my project's folder",
-    which the user is asked about on the card anyway.) ``ValueError`` in
-    words for anything else. BLOCKING (resolves the path)."""
+    on another computer. Also enforces the active Client Wall (fail closed)
+    so a turn cannot open a shell in another client's folder or a folder that
+    spans other clients. ``ValueError`` in words for anything else.
+    BLOCKING (resolves the path)."""
     from pathlib import Path
 
     from ..core.fs_policy import fs_read_ok
@@ -201,12 +248,12 @@ def _pane_folder(raw: Any, workspace: Any):
     if not text or text == ".":
         if root is None:
             raise ValueError("there is no session folder to open a terminal in")
-        return root
-    if os.name == "nt" and _network_spelling(text):
+        folder = root
+    elif os.name == "nt" and _network_spelling(text):
         raise ValueError(
             f"the folder '{text[:120]}' is on another computer; a terminal opens on this PC only"
         )
-    if not Path(text).is_absolute():
+    elif not Path(text).is_absolute():
         if root is None:
             raise ValueError("there is no session folder to open a terminal in")
         try:
@@ -224,6 +271,47 @@ def _pane_folder(raw: Any, workspace: Any):
                 raise ValueError(f"a terminal cannot be opened in '{text[:120]}': {why}")
     if not folder.is_dir():
         raise ValueError(f"'{text}' is not a folder")
+
+    # C9-A10: Enforce fail-closed Client Wall on the terminal folder.
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if not wall.on_owner_screen():
+        inherited = wall.inherited()
+        turn = wall.current()
+        strict = bool(
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+            or not getattr(turn, "ok", True)
+        )
+        if inherited is not None or strict:
+            if not getattr(turn, "ok", True):
+                raise ValueError(
+                    "The Client Wall could not be verified, so a terminal was not opened."
+                )
+            try:
+                cmap = client_store.load_wall_map(engine)
+                if not isinstance(cmap, client_store.ClientMap):
+                    cmap = None
+            except Exception:  # noqa: BLE001 — fail closed when unreadable
+                cmap = None
+            if cmap is None:
+                raise ValueError(
+                    "The Client Wall could not be verified, so a terminal was not opened."
+                )
+            if not wall.may_tell(turn, cmap, folder=str(folder), title=folder.name):
+                raise ValueError(
+                    "That folder belongs to a client and a terminal cannot be opened there from this turn."
+                )
+            if cmap.spans(str(folder)) or (
+                getattr(turn, "spans", False)
+                and bool(getattr(turn, "folder_key", ""))
+                and wall._key(str(folder)) == getattr(turn, "folder_key", "")
+            ):
+                raise ValueError(
+                    "That folder spans client folders and a terminal cannot be opened there from this turn."
+                )
     return folder
 
 
@@ -336,17 +424,33 @@ class PaneSpawnTool(_PaneTool):
         mgr = self.mgr
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
+        confined = await _confinement_refusal(ctx)
+        if confined is not None:
+            return confined
         name = (args.get("name") or "").strip() or None
-        if name and _resolve(mgr, name) is not None:
+        existing = _resolve(mgr, name) if name else None
+        if existing is not None:
+            kept, _left = await asyncio.to_thread(
+                _told_infos, getattr(ctx, "engine", None), [existing.info()]
+            )
+            if kept:
+                return ToolResult(
+                    ok=False,
+                    error=f"a Build terminal named {name!r} already exists: names must be unique",
+                )
             return ToolResult(
                 ok=False,
-                error=f"a Build terminal named {name!r} already exists — names must be unique",
+                error=f"a Build terminal could not be opened with the name {name!r}; choose a different name",
             )
-        # Third plan PG8: the folder passes `_pane_folder`'s rule (never a
-        # protected folder, another computer, or outside the read limits).
-        # Resolved off the loop (it reads disk).
+        # Third plan PG8 + C9-A10: the folder passes `_pane_folder`'s fs_policy
+        # and Client Wall checks off the event loop.
         try:
-            cwd = await asyncio.to_thread(_pane_folder, args.get("cwd"), getattr(ctx, "workspace", None))
+            cwd = await asyncio.to_thread(
+                _pane_folder,
+                args.get("cwd"),
+                getattr(ctx, "workspace", None),
+                getattr(ctx, "engine", None),
+            )
         except ValueError as exc:
             return ToolResult(ok=False, error=str(exc))
         try:
@@ -407,12 +511,15 @@ class PaneSendTool(_PaneTool):
         asks exactly as the shell tool's would (``shell_tool.spend_check``:
         the git guard's once-only card on a coding session's branch or own
         folder, a project command's lines); None otherwise (text for a coding
-        CLI, an unknown pane) — the ordinary verdict decides."""
+        CLI, an unknown/walled pane, or confined session) — the ordinary
+        verdict decides."""
         mgr = self.mgr
         if mgr is None or not isinstance(args, dict):
             return None
+        if await _confinement_refusal(ctx) is not None:
+            return None
         text = str(args.get("text") or "")
-        session = _resolve(mgr, str(args.get("pane") or ""))
+        session, _refused = await _told_pane(mgr, str(args.get("pane") or ""), ctx)
         if not text or session is None:
             return None
         if not await asyncio.to_thread(lambda: _runs_as_command(session, session.activity())):
@@ -426,6 +533,9 @@ class PaneSendTool(_PaneTool):
         mgr = self.mgr
         if mgr is None:
             return ToolResult(ok=False, error="the Build module is not available here")
+        confined = await _confinement_refusal(ctx)
+        if confined is not None:
+            return confined
         session, refused = await _told_pane(mgr, str(args.get("pane") or ""), ctx)
         if session is None:
             return ToolResult(ok=False, error=refused)
