@@ -60,6 +60,8 @@ export function EarlierVersions({
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const busyRef = useRef(false);
+  const listRef = useRef<WorkflowVersion[] | null>(null);
+  listRef.current = list;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -80,7 +82,7 @@ export function EarlierVersions({
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       const err = e instanceof ApiError ? e : new ApiError(e instanceof Error ? e.message : String(e), 0);
       setLoadError(err);
-      setRefused(err.message);
+      if (listRef.current !== null) setRefused(err.message);
     }
   }, [name]);
 
@@ -182,7 +184,7 @@ export function EarlierVersions({
               {said}
             </p>
           ) : null}
-          {refused ? (
+          {refused && !(loadError && list === null) ? (
             <p role="alert" data-testid={`workflow-version-refused-${name}`} className="text-[12px] text-tone-danger">
               {refused}
             </p>

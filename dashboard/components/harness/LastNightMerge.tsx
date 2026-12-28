@@ -213,6 +213,8 @@ export function ResultLine({
   const [undoing, setUndoing] = useState(false);
   const [shownFor, setShownFor] = useState(merge.id);
   const mountedRef = useRef(true);
+  const mergeIdRef = useRef(merge.id);
+  mergeIdRef.current = merge.id;
   const readSeqRef = useRef(0);
   const undoBusyRef = useRef(false);
   useEffect(() => {
@@ -231,14 +233,15 @@ export function ResultLine({
     undoBusyRef.current = false;
   }
   const read = useCallback(async (): Promise<MergeRecord | null> => {
+    const targetId = merge.id;
     const seq = ++readSeqRef.current;
     try {
-      const now = await readMerge(merge.id);
-      if (!mountedRef.current || seq !== readSeqRef.current) return null;
+      const now = await readMerge(targetId);
+      if (!mountedRef.current || mergeIdRef.current !== targetId || seq !== readSeqRef.current) return null;
       setPlan(now);
       return now;
     } catch {
-      if (!mountedRef.current || seq !== readSeqRef.current) return null;
+      if (!mountedRef.current || mergeIdRef.current !== targetId || seq !== readSeqRef.current) return null;
       setPlan(null);
       return null;
     }
@@ -290,25 +293,28 @@ export function ResultLine({
                   disabled={undoing}
                   onConfirm={async () => {
                     if (undoBusyRef.current) return;
+                    const targetId = merge.id;
                     undoBusyRef.current = true;
                     setUndoing(true);
                     setProblem(null);
                     try {
-                      const done = await undoMerge(merge.id, undo.how);
-                      if (!mountedRef.current) return;
+                      const done = await undoMerge(targetId, undo.how);
+                      if (!mountedRef.current || mergeIdRef.current !== targetId) return;
                       if (done) setPlan(done);
                       if (done?.undone) onUndone?.(done);
                     } catch (e) {
-                      if (!mountedRef.current) return;
+                      if (!mountedRef.current || mergeIdRef.current !== targetId) return;
                       setProblem(errorWords(e));
                       // Undone elsewhere meanwhile (chat, Last night): said too.
                       const now = await read();
-                      if (mountedRef.current && now?.undone) onUndone?.(now);
+                      if (mountedRef.current && mergeIdRef.current === targetId && now?.undone) onUndone?.(now);
                     } finally {
-                      undoBusyRef.current = false;
-                      if (mountedRef.current) setUndoing(false);
+                      if (mergeIdRef.current === targetId) {
+                        undoBusyRef.current = false;
+                        if (mountedRef.current) setUndoing(false);
+                      }
                     }
-                    if (mountedRef.current) onChanged();
+                    if (mountedRef.current && mergeIdRef.current === targetId) onChanged();
                   }}
                 />
               </span>

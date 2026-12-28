@@ -98,6 +98,8 @@ export function KnowledgePanel({
   const mountedRef = useRef(true);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
+  const viewingRef = useRef<KnowledgeDetail | null>(null);
+  viewingRef.current = viewing;
   const openSeqRef = useRef(0);
   const savingRef = useRef(false);
   const renamingRef = useRef(false);
@@ -114,6 +116,7 @@ export function KnowledgePanel({
   const [shownFor, setShownFor] = useState(projectId);
   if (shownFor !== projectId) {
     setShownFor(projectId);
+    viewingRef.current = null;
     setViewing(null);
     setViewLoading(false);
     setViewErr(null);
@@ -124,25 +127,15 @@ export function KnowledgePanel({
     setNoteOpen(false);
     setNoteName("");
     setNoteText("");
+    setSaving(false);
+    setUploadBusy(false);
     setErr(null);
     openSeqRef.current += 1;
     savingRef.current = false;
     renamingRef.current = false;
+    uploadBusyRef.current = false;
     removingRef.current.clear();
   }
-
-  useEffect(() => {
-    openSeqRef.current += 1;
-    setViewing(null);
-    setViewLoading(false);
-    setViewErr(null);
-    setRenameDraft(null);
-    setRenaming(false);
-    setPendingDelete(null);
-    setDeletingId(null);
-    setNoteOpen(false);
-    setErr(null);
-  }, [projectId]);
 
   const base = `/projects/${encodeURIComponent(projectId)}/knowledge`;
 
@@ -186,8 +179,10 @@ export function KnowledgePanel({
     } catch (e) {
       if (mountedRef.current && projectIdRef.current === targetProject) setViewErr(errText(e));
     } finally {
-      renamingRef.current = false;
-      if (mountedRef.current) setRenaming(false);
+      if (projectIdRef.current === targetProject) {
+        renamingRef.current = false;
+        if (mountedRef.current) setRenaming(false);
+      }
     }
   }
 
@@ -210,8 +205,10 @@ export function KnowledgePanel({
     } catch (e) {
       if (mountedRef.current && projectIdRef.current === targetProject) setErr(errText(e));
     } finally {
-      savingRef.current = false;
-      if (mountedRef.current) setSaving(false);
+      if (projectIdRef.current === targetProject) {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
     }
   }
 
@@ -238,8 +235,9 @@ export function KnowledgePanel({
         failures.push(`${f.name}: ${errText(e)}`);
       }
     }
+    if (projectIdRef.current !== targetProject) return;
     uploadBusyRef.current = false;
-    if (!mountedRef.current || projectIdRef.current !== targetProject) return;
+    if (!mountedRef.current) return;
     if (added) reload();
     setErr(failures.length ? failures.join(" · ") : null);
     setUploadBusy(false);
@@ -260,22 +258,22 @@ export function KnowledgePanel({
     try {
       await del(`${base}/${encodeURIComponent(id)}`);
       if (!mountedRef.current || projectIdRef.current !== targetProject) return;
-      setViewing((cur) => {
-        if (cur && cur.id === id) {
-          setRenameDraft(null);
-          setViewErr(null);
-          return null;
-        }
-        return cur;
-      });
+      if (viewingRef.current && viewingRef.current.id === id) {
+        viewingRef.current = null;
+        setViewing(null);
+        setRenameDraft(null);
+        setViewErr(null);
+      }
       reload();
     } catch (e) {
       if (mountedRef.current && projectIdRef.current === targetProject) setErr(errText(e));
     } finally {
-      removingRef.current.delete(id);
-      if (mountedRef.current) {
-        setDeletingId((cur) => (cur === id ? null : cur));
-        setPendingDelete((cur) => (cur === id ? null : cur));
+      if (projectIdRef.current === targetProject) {
+        removingRef.current.delete(id);
+        if (mountedRef.current) {
+          setDeletingId((cur) => (cur === id ? null : cur));
+          setPendingDelete((cur) => (cur === id ? null : cur));
+        }
       }
     }
   }

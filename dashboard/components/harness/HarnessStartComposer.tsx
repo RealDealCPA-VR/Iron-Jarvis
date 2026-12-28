@@ -831,7 +831,11 @@ export function HarnessStartComposer({
     const q = reqFolder ? `?folder=${encodeURIComponent(reqFolder)}` : "";
     get<unknown>(`/build/start/slash${q}`)
       .then((r) => {
-        if (!mountedRef.current || seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) return;
+        if (!mountedRef.current) return;
+        if (seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) {
+          if (listsAsked.current === reqFolder) listsAsked.current = null;
+          return;
+        }
         const o = r && typeof r === "object" ? (r as { note?: unknown; commands_note?: unknown }) : {};
         const note = [o.note, o.commands_note].filter((x): x is string => typeof x === "string" && !!x).join(" ");
         listsFailed.current = false;
@@ -840,7 +844,11 @@ export function HarnessStartComposer({
       // An older Iron Jarvis (no such route) or one that is away: your own
       // skills still list, and a reconnect retries when it failed.
       .catch(() => {
-        if (!mountedRef.current || seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) return;
+        if (!mountedRef.current) return;
+        if (seq !== listsSeqRef.current || listFolderRef.current !== reqFolder) {
+          if (listsAsked.current === reqFolder) listsAsked.current = null;
+          return;
+        }
         listsFailed.current = true;
         setStartLists((cur) =>
           cur && cur.folder === reqFolder ? cur : { folder: reqFolder, skills: [], custom: [], note: "" },

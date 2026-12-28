@@ -885,8 +885,10 @@ export function PresetAdd({ text, app, onAdded }: { text: string; app: string; o
   useEffect(() => {
     // Once per text (a second effect run in development reads nothing new).
     if (!text.trim() || asked.current === text) return;
+    let live = true;
     asked.current = text;
     void runPreview(text, { force: true }).then((ok) => {
+      if (!live) return;
       if (!ok) {
         if (asked.current === text) asked.current = "";
         failedRef.current = true;
@@ -894,6 +896,9 @@ export function PresetAdd({ text, app, onAdded }: { text: string; app: string; o
         failedRef.current = false;
       }
     });
+    return () => {
+      live = false;
+    };
   }, [text, retryNonce, runPreview]);
 
   return (

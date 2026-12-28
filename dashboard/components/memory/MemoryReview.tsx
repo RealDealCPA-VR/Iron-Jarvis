@@ -195,12 +195,14 @@ export function MemoryReview() {
       failedRef.current = false;
       setOverview(body);
       setAbsent(false);
+      setError(null);
       setLoadError(null);
     } catch (err) {
       if (!mountedRef.current || seq !== seqRef.current) return;
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         failedRef.current = false;
         setAbsent(true);
+        setError(null);
         setLoadError(null);
         return;
       }
@@ -208,8 +210,11 @@ export function MemoryReview() {
       // A live daemon that errors is worth saying out loud; a dead one isn't
       // (status 0 = the app is simply not running, every page shows that once).
       if (err instanceof ApiError && err.status !== 0) {
-        setError(err.message);
-        if (!overviewRef.current) setLoadError({ status: err.status, message: err.message });
+        if (overviewRef.current) {
+          setError(err.message);
+        } else {
+          setLoadError({ status: err.status, message: err.message });
+        }
       }
     }
   }, []);

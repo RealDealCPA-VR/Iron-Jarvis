@@ -384,6 +384,70 @@ describe("C9-D1 (P0): YouPage preserves dirty edits, locks saves, surfaces /prof
     );
     await waitFor(() => expect(screen.getByText(/applies from your next message/i)).toBeInTheDocument());
   });
+
+  it("preserves a dirty draft when /profile revalidates on Try again and DaemonEpochContext bump (0 -> 1)", async () => {
+    let profileLoads = 0;
+    let profileMode: "initial" | "offline" | "updated" = "initial";
+    let failOptions = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/profile") {
+          profileLoads += 1;
+          if (profileMode === "offline") throw new TypeError("Failed to fetch");
+          return jsonRes({
+            profile: { ...BASE_PROFILE, about: profileMode === "initial" ? "Original bio" : "Server updated bio" },
+            preview: "preview",
+            preview_chars: 7,
+            preview_limit: 4000,
+          });
+        }
+        if (p === "/profile/options") {
+          if (failOptions) return jsonRes({ detail: "options temporarily unavailable" }, 500);
+          return jsonRes({
+            tone: [],
+            writing_style: [],
+            formatting: [],
+            reading_level: [],
+            response_length: [],
+            accessibility: [],
+            language: [],
+          });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <YouPage />
+      </DaemonEpochContext.Provider>,
+    );
+    const aboutBox = (await screen.findByDisplayValue("Original bio")) as HTMLTextAreaElement;
+    const retryBtn = await screen.findByRole("button", { name: /Try again/i });
+    fireEvent.change(aboutBox, { target: { value: "My unsaved local draft" } });
+    expect(profileLoads).toBe(1);
+
+    // 1. Trigger a reload that hits offline (status 0) while the dirty draft is open.
+    profileMode = "offline";
+    failOptions = false;
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(profileLoads).toBe(2));
+    expect(aboutBox.value).toBe("My unsaved local draft");
+
+    // 2. Daemon reconnects (epoch 0 -> 1): useApi("/profile") revalidates and gets "Server updated bio".
+    profileMode = "updated";
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <YouPage />
+      </DaemonEpochContext.Provider>,
+    );
+    await waitFor(() => expect(profileLoads).toBe(3));
+    // Unsaved dirty draft MUST NOT be overwritten by "Server updated bio"!
+    expect(aboutBox.value).toBe("My unsaved local draft");
+  });
 });
 
 /* ========================================================================== */
@@ -637,6 +701,96 @@ describe("C9-D3 (P0): HarnessStartComposer unlock & slash race, StartComposer do
     // Pressing Enter picks /review-b immediately (not blocked by slashLoading).
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(box.value).toContain("/review-b"));
+  });
+
+  it("HarnessStartComposer clears listsAsked on Folder A -> clear / -> Folder B -> Folder A and retries failed slash on epoch", async () => {
+    const slashAFirstGate = deferred<Response>();
+    let slashACount = 0;
+    let failSlashB = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/skills") return jsonRes({ skills: [] });
+        if (p.startsWith("/build/start/slash?folder=%2Fwork%2FfolderA")) {
+          slashACount += 1;
+          if (slashACount === 1) return slashAFirstGate.promise;
+          return jsonRes({
+            skills: [{ name: "review-a", invoke: "review-a", description: "Review A" }],
+            commands: [],
+          });
+        }
+        if (p.startsWith("/build/start/slash?folder=%2Fwork%2FfolderB")) {
+          if (failSlashB) return jsonRes({ detail: "slash down" }, 500);
+          return jsonRes({
+            skills: [{ name: "review-b", invoke: "review-b", description: "Review B" }],
+            commands: [],
+          });
+        }
+        if (p === "/models") return jsonRes({ models: [] });
+        if (p === "/health") return jsonRes({ ok: true, default_provider: "mock", providers: [] });
+        return jsonRes({});
+      }),
+    );
+
+    const onStart = vi.fn(async () => null);
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <HarnessStartComposer initialFolder="/work/folderA" again={{ folder: "/work/folderA", n: 1 }} onStart={onStart} />
+      </DaemonEpochContext.Provider>,
+    );
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    // Step 1: Type "/" on Folder A -> starts first fetch for Folder A.
+    fireEvent.change(box, { target: { value: "/rev", selectionStart: 4 } });
+    fireEvent.select(box, { target: { selectionStart: 4 } });
+    await waitFor(() => expect(slashACount).toBe(1));
+
+    // Step 2: Clear "/" (wantsLists becomes false) and switch to Folder B while Folder A is in flight.
+    fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <HarnessStartComposer initialFolder="/work/folderB" again={{ folder: "/work/folderB", n: 2 }} onStart={onStart} />
+      </DaemonEpochContext.Provider>,
+    );
+
+    // Folder A's first fetch settles while on Folder B -> dropped AND listsAsked must reset!
+    slashAFirstGate.resolve(
+      jsonRes({
+        skills: [{ name: "stale-a", invoke: "stale-a", description: "Stale A" }],
+        commands: [],
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Step 3: Switch back to Folder A and type "/" -> MUST re-fetch Folder A (no permanent loading deadlock)!
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <HarnessStartComposer initialFolder="/work/folderA" again={{ folder: "/work/folderA", n: 3 }} onStart={onStart} />
+      </DaemonEpochContext.Provider>,
+    );
+    fireEvent.change(box, { target: { value: "/rev", selectionStart: 4 } });
+    fireEvent.select(box, { target: { selectionStart: 4 } });
+    await screen.findByText(/review-a/);
+    expect(slashACount).toBe(2);
+
+    // Step 4: Switch to Folder B whose /build/start/slash fails with 500 -> epoch bump recovers!
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <HarnessStartComposer initialFolder="/work/folderB" again={{ folder: "/work/folderB", n: 4 }} onStart={onStart} />
+      </DaemonEpochContext.Provider>,
+    );
+    await waitFor(() => expect(screen.queryByText(/review-a/)).toBeNull());
+    failSlashB = false;
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <HarnessStartComposer initialFolder="/work/folderB" again={{ folder: "/work/folderB", n: 4 }} onStart={onStart} />
+      </DaemonEpochContext.Provider>,
+    );
+    await screen.findByText(/review-b/);
   });
 
   it("StartComposer blocks rapid double-Enter from creating duplicate coding sessions", async () => {
@@ -1305,6 +1459,8 @@ describe("C9-D8 (P1): WorkflowDraftCard double-run lock, SavedWorkflows ref race
     fireEvent.click(screen.getByTestId("workflow-versions-toggle-daily"));
     const retryBtn = await screen.findByRole("button", { name: /Try again/i });
     expect(screen.queryByText(/It has no earlier version\./i)).toBeNull();
+    // Must not render duplicate workflow-version-refused-* alert alongside LoadFailedLine.
+    expect(screen.queryByTestId("workflow-version-refused-daily")).toBeNull();
 
     fail = false;
     fireEvent.click(retryBtn);
@@ -1404,6 +1560,126 @@ describe("C9-D9 (P1): BranchMerge Retry/lock/poll, LastNightMerge ResultLine & T
     await waitFor(() => expect(onMerged).toHaveBeenCalledTimes(1));
   });
 
+  it("BranchMerge polls running merge without overlap and fires onMerged & onChanged once when settled", async () => {
+    vi.useFakeTimers();
+    const pollGate = deferred<Response>();
+    let pollCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = urlPath(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (p.startsWith("/build/merge") && method === "GET") {
+          return jsonRes({
+            emergency_stop: false,
+            refused: [],
+            merges: [],
+            landings: [
+              {
+                id: "land-poll",
+                folder: "C:\\repo",
+                base: "main",
+                summary: "1 branch ready",
+                button: "Merge it",
+                will_merge: [
+                  {
+                    task_id: "t1",
+                    title: "Poll test",
+                    branch: "ij/poll-test",
+                    commits: [{ sha: "def5678", subject: "poll" }],
+                    files: [{ path: "b.ts", added: 2, removed: 0 }],
+                    files_more: 0,
+                  },
+                ],
+                clashes: [],
+                skipped: [],
+                merged: [],
+                check: { configured: false, words: "" },
+              },
+            ],
+          });
+        }
+        if (p === "/build/merge" && method === "POST") {
+          return jsonRes({
+            merge: {
+              id: "m-poll",
+              state: "running",
+              base: "main",
+              words: "Merging…",
+              steps: [],
+              undone: false,
+              undo_words: "",
+            },
+          });
+        }
+        if (p === "/build/night/land/m-poll" && method === "GET") {
+          pollCalls += 1;
+          if (pollCalls === 1) return pollGate.promise;
+          return jsonRes({
+            id: "m-poll",
+            state: "merged",
+            base: "main",
+            words: "Merged into main.",
+            steps: [],
+            undone: false,
+            undo_words: "",
+          });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    const onMerged = vi.fn();
+    const onChanged = vi.fn();
+    render(<BranchMerge card="code:s-poll" base="main" onClose={() => {}} onMerged={onMerged} onChanged={onChanged} />);
+
+    // Flush initial preview fetch under fake timers.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const mergeBtn = screen.getByRole("button", { name: /Merge it/i });
+    await act(async () => {
+      fireEvent.click(mergeBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onMerged).toHaveBeenCalledTimes(0);
+
+    // First interval tick starts poll #1 (held pending).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(pollCalls).toBe(1);
+
+    // Second interval tick while poll #1 is STILL in flight MUST NOT fire overlapping poll #2!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(pollCalls).toBe(1);
+
+    // Resolve poll #1 as merged -> onMerged and onChanged fire ONCE each!
+    await act(async () => {
+      pollGate.resolve(
+        jsonRes({
+          id: "m-poll",
+          state: "merged",
+          base: "main",
+          words: "Merged into main.",
+          steps: [],
+          undone: false,
+          undo_words: "",
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onMerged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it("LastNightMerge.ResultLine clears stale plan across merge.id change and locks Undo", async () => {
     const undoGate = deferred<Response>();
     let undoPosts = 0;
@@ -1468,6 +1744,50 @@ describe("C9-D9 (P1): BranchMerge Retry/lock/poll, LastNightMerge ResultLine & T
     rerender(<ResultLine merge={m2} onChanged={() => {}} />);
     await waitFor(() => expect(screen.getByText("Base M2")).toBeInTheDocument());
     expect(screen.queryByText("Plan M1 words")).toBeNull();
+
+    // Also verify switching merge.id mid-undo drops the old merge's undo settlement cleanly!
+    const undoMidGate = deferred<Response>();
+    const onChangedSpy = vi.fn();
+    const onUndoneSpy = vi.fn();
+    cleanup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = urlPath(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (p === "/build/night/land/m1" && method === "GET") {
+          return jsonRes({
+            id: "m1",
+            state: "merged",
+            words: "Plan M1 mid",
+            steps: [],
+            undone: false,
+            undo_words: "",
+            undo: { how: "put_back", button: "Undo", words: "Moves main back." },
+          });
+        }
+        if (p === "/build/night/land/m2" && method === "GET") {
+          return jsonRes({ detail: "not found" }, 500);
+        }
+        if (p === "/build/night/land/m1/undo" && method === "POST") return undoMidGate.promise;
+        return jsonRes({});
+      }),
+    );
+    const r2 = render(<ResultLine merge={m1} onChanged={onChangedSpy} onUndone={onUndoneSpy} />);
+    await screen.findByText("Plan M1 mid");
+    fireEvent.click(screen.getByRole("button", { name: /^Undo$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Undo this merge\?/i }));
+    // Switch m1 -> m2 while m1's undo is still in flight.
+    r2.rerender(<ResultLine merge={m2} onChanged={onChangedSpy} onUndone={onUndoneSpy} />);
+    await waitFor(() => expect(screen.getByText("Base M2")).toBeInTheDocument());
+    undoMidGate.resolve(jsonRes({ id: "m1", state: "merged", words: "Plan M1 mid", steps: [], undone: true, undo_words: "Undone M1 late." }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Undone M1 late.")).toBeNull();
+    expect(onChangedSpy).not.toHaveBeenCalled();
+    expect(onUndoneSpy).not.toHaveBeenCalled();
   });
 
   it("TonightList.TaskForm clears busy when onSubmit rejects unexpectedly", async () => {
@@ -1528,6 +1848,8 @@ describe("C9-D10 (P1): Memory cards surface 500 + Retry/epoch and search drops s
       </DaemonEpochContext.Provider>,
     );
     await screen.findByText(/Nothing is changed until you approve/i);
+    // Stale HTTP 500 error MUST be cleared after recovery!
+    expect(screen.queryByText(/steward failed/i)).toBeNull();
 
     cleanup();
     status = 404;
