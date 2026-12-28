@@ -580,15 +580,23 @@ def test_c11_b3_batch_documents_client_wall_blocks_post_ocr_and_cached_records(
 def test_c11_b4_task_door_blocks_loopback_metadata_query_and_dns_rebinding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. valid_reply_to rejects loopback, unspecified, metadata, link-local, query/fragment, userinfo, traversal.
+    # 1. valid_reply_to rejects loopback, 0.0.0.0/8, 6to4/teredo, shorthand/octal/hex IPv4,
+    #    metadata, link-local, query/fragment, userinfo, traversal.
     bad_urls = (
         "http://127.0.0.1:8787/agents/remote/victim/inbound",
         "https://127.0.0.1/agents/remote/victim/inbound",
         "http://[::1]:8787/agents/remote/v6loop/inbound",
         "http://[::ffff:127.0.0.1]:8787/agents/remote/mapped/inbound",
+        "http://[2002:7f00:0001::]:8787/agents/remote/sixtofour/inbound",
+        "http://[2002:a9fe:a9fe::]:8787/agents/remote/sixtofourmeta/inbound",
         "http://localhost:8787/agents/remote/victim/inbound",
         "http://sub.localhost:8787/agents/remote/victim/inbound",
         "http://0.0.0.0:8787/agents/remote/unspec/inbound",
+        "http://0.0.0.1:8787/agents/remote/thisnet/inbound",
+        "http://127.1:8787/agents/remote/short/inbound",
+        "http://0177.0.0.1:8787/agents/remote/octal/inbound",
+        "http://0x7f.0.0.1:8787/agents/remote/hexpart/inbound",
+        "http://169.254.43518:8787/agents/remote/metashort/inbound",
         "http://2130706433:8787/agents/remote/dec/inbound",
         "http://0x7f000001:8787/agents/remote/hex/inbound",
         "http://169.254.169.254/agents/remote/meta/inbound",
@@ -602,6 +610,10 @@ def test_c11_b4_task_door_blocks_loopback_metadata_query_and_dns_rebinding(
     )
     for bad in bad_urls:
         assert td.valid_reply_to(bad) is False, f"expected valid_reply_to to reject {bad}"
+
+    # 1b. Production httpx.AsyncClient MUST NOT be falsely flagged as test-patched
+    #     (guards against dead production DNS-rebinding checks on httpx 0.28+).
+    assert td._httpx_async_client_patched() is False
 
     # 2. Paired Tailscale peers (100.64.0.0/10, *.ts.net) and LAN peers remain allowed.
     for good in (
@@ -690,6 +702,14 @@ def test_c11_b5_comm_channels_routes_credentials_and_httpx_post_block_ssrf(
         "http://hooks.slack.com/services/T0/B0/unit-downgrade",
         "https://user:pass@hooks.slack.com/services/T0/B0/unit-userinfo",
         "https://2130706433/hook",
+        "https://127.1/hook",
+        "https://0177.0.0.1/hook",
+        "https://0x7f.0.0.1/hook",
+        "https://169.254.43518/hook",
+        "https://10.1/hook",
+        "https://192.168.1/hook",
+        "https://0.0.0.1/hook",
+        "https://[2002:7f00:0001::]/hook",
     )
 
     # 1. _channel_config_problem and validate_channel_webhook_url reject all unsafe URLs.
@@ -841,7 +861,42 @@ def test_c11_b6_openai_responses_incomplete_drops_cut_function_calls() -> None:
     assert streamed.cut_calls == ["write_file"]
     assert streamed.finish_reason == "max_tokens"
 
-    # 4. Control: complete response with valid function_call still executes normally.
+    # 4. Mixed output: 1 complete function_call + 1 truncated function_call on
+    #    response.incomplete (max_output_tokens) MUST keep finish_reason="max_tokens"
+    #    so reply_budget.cut_off_round triggers recovery instead of silently dropping the cut call.
+    from iron_jarvis.providers.reply_budget import cut_off_round
+
+    mixed_event = {
+        "type": "response.incomplete",
+        "response": {
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [
+                {
+                    "type": "function_call",
+                    "call_id": "call_good_1",
+                    "name": "read_file",
+                    "status": "completed",
+                    "arguments": '{"path": "notes.txt"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_cut_3",
+                    "name": "write_file",
+                    "status": "incomplete",
+                    "arguments": '{"path": "out.txt", "content": "partial',
+                },
+            ],
+            "usage": {"input_tokens": 80, "output_tokens": 512},
+        },
+    }
+    mixed = OpenAIAdapter._parse_sse(f"data: {json.dumps(mixed_event)}\n\n")
+    assert mixed.finish_reason == "max_tokens"
+    assert mixed.cut_calls == ["write_file"]
+    assert [tc.name for tc in mixed.tool_calls] == ["read_file"]
+    assert cut_off_round(mixed, has_tools=True) == ["write_file"]
+
+    # 5. Control: complete response with valid function_call still executes normally.
     completed_event = {
         "type": "response.completed",
         "response": {
@@ -1064,7 +1119,7 @@ def test_c11_b10_derive_thread_documents_blocks_unc_and_checks_policy_before_sta
 
 
 def test_c11_b11_sentinel_watcher_blocks_traversal_junctions_and_symlinks(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client_a = tmp_path / "client_a_inbox"
     client_b = tmp_path / "client_b_secret"
@@ -1076,12 +1131,14 @@ def test_c11_b11_sentinel_watcher_blocks_traversal_junctions_and_symlinks(
     out_of_scope = client_b / "client_b_tax.pdf"
     out_of_scope.write_text("secret", encoding="utf-8")
 
-    # 1. validate_watch_spec rejects .. segments, drive prefixes, and NUL bytes.
+    # 1. validate_watch_spec rejects .. segments, drive prefixes, leading slashes, and NUL bytes.
     for bad_pat in (
         "../client_b_secret/*.pdf",
         "..\\client_b_secret\\*.pdf",
         "sub/../../client_b_secret/*.pdf",
         "C:*.pdf",
+        "\\client_b_secret\\*.pdf",
+        "/client_b_secret/*.pdf",
         "bad\x00.pdf",
     ):
         with pytest.raises(ValueError):
@@ -1090,6 +1147,11 @@ def test_c11_b11_sentinel_watcher_blocks_traversal_junctions_and_symlinks(
     with pytest.raises(ValueError):
         validate_watch_spec(f"{client_a}/../client_b_secret/*.pdf")
 
+    # Leading slash / backslash patterns also raise in default_scanner across Windows and Linux.
+    for lead_pat in ("/client_b_secret/*.pdf", "\\client_b_secret\\*.pdf"):
+        with pytest.raises(ValueError):
+            default_scanner(str(client_a), lead_pat)
+
     # 2. default_scanner ignores .. traversal patterns and returns zero outside files.
     assert default_scanner(str(client_a), "../client_b_secret/*.pdf") == {}
     assert default_scanner(str(client_a), "..\\client_b_secret\\*.pdf") == {}
@@ -1097,6 +1159,29 @@ def test_c11_b11_sentinel_watcher_blocks_traversal_junctions_and_symlinks(
     # Control: valid relative glob inside client_a finds only in_scope.
     found_valid = default_scanner(str(client_a), "*.pdf")
     assert set(found_valid.keys()) == {str(in_scope)}
+
+    # 2b. Windows OneDrive Files-On-Demand cloud placeholder reparse points
+    #     (FILE_ATTRIBUTE_REPARSE_POINT=0x400, IO_REPARSE_TAG_CLOUD=0x9000101A)
+    #     MUST stay visible to default_scanner (only SYMLINK / MOUNT_POINT are skipped).
+    orig_lstat = os.lstat
+
+    def _mock_cloud_lstat(p: Any, *a: Any, **kw: Any) -> Any:
+        real_st = orig_lstat(p, *a, **kw)
+        if Path(str(p)) == in_scope:
+            return types.SimpleNamespace(
+                st_mode=real_st.st_mode,
+                st_mtime=real_st.st_mtime,
+                st_file_attributes=0x400,
+                st_reparse_tag=0x9000101A,
+            )
+        return real_st
+
+    monkeypatch.setattr(os, "lstat", _mock_cloud_lstat)
+    found_cloud = default_scanner(str(client_a), "*.pdf")
+    assert set(found_cloud.keys()) == {str(in_scope)}
+    found_cloud_rec = default_scanner(str(client_a), "**/*.pdf")
+    assert set(found_cloud_rec.keys()) == {str(in_scope)}
+    monkeypatch.setattr(os, "lstat", orig_lstat)
 
     # 3. Windows NTFS directory junction pointing outside watch root (Windows only).
     if sys.platform == "win32":
@@ -1223,29 +1308,127 @@ def test_c11_b12_hand_over_code_clone_config_and_post_patch_driver_neutralizatio
     ):
         assert expected in local_after, f"missing local neutralization {expected!r} in:\n{local_after}"
 
-    # 3. Malicious patches touching .git/ or creating escaping symlinks are refused BEFORE git apply.
-    dotgit_patch = tmp_path / "dotgit.patch"
-    dotgit_patch.write_text(
-        "diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\n"
-        "new file mode 100755\n"
-        "--- /dev/null\n"
-        "+++ b/.git/hooks/pre-commit\n"
-        "@@ -0,0 +1 @@\n"
-        "+#!/bin/sh\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(HC._GitFailed):
-        HC.apply_changes(str(unpacked.repo), dotgit_patch)
+    # 3. Malicious patches touching .git/ (plain, C-quoted octal, trailing-dot Windows),
+    #    escaped .. traversal, escaping symlinks, binary symlinks, or mode-only 120000
+    #    changes are ALL refused BEFORE git apply.
+    bad_patches = {
+        "dotgit.patch": (
+            "diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\n"
+            "new file mode 100755\n"
+            "--- /dev/null\n"
+            "+++ b/.git/hooks/pre-commit\n"
+            "@@ -0,0 +1 @@\n"
+            "+#!/bin/sh\n"
+        ),
+        "dotgit_octal.patch": (
+            'diff --git "a/.g\\151t/hooks/pre-commit" "b/.g\\151t/hooks/pre-commit"\n'
+            "new file mode 100755\n"
+            "--- /dev/null\n"
+            '+++ "b/.g\\151t/hooks/pre-commit"\n'
+            "@@ -0,0 +1 @@\n"
+            "+#!/bin/sh\n"
+        ),
+        "dotgit_trailing_dot.patch": (
+            "diff --git a/.git./hooks/pre-commit b/.git./hooks/pre-commit\n"
+            "new file mode 100755\n"
+            "--- /dev/null\n"
+            "+++ b/.git./hooks/pre-commit\n"
+            "@@ -0,0 +1 @@\n"
+            "+#!/bin/sh\n"
+        ),
+        "octal_traversal.patch": (
+            'diff --git "a/sub/\\056\\056/\\056\\056/escape.txt" "b/sub/\\056\\056/\\056\\056/escape.txt"\n'
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            '+++ "b/sub/\\056\\056/\\056\\056/escape.txt"\n'
+            "@@ -0,0 +1 @@\n"
+            "+escaped\n"
+        ),
+        "symlink_escape.patch": (
+            "diff --git a/escape_link b/escape_link\n"
+            "new file mode 120000\n"
+            "--- /dev/null\n"
+            "+++ b/escape_link\n"
+            "@@ -0,0 +1 @@\n"
+            "+../../../outside.txt\n"
+        ),
+        "symlink_binary.patch": (
+            "diff --git a/bin_link b/bin_link\n"
+            "new file mode 120000\n"
+            "index 0000000..1111111\n"
+            "GIT binary patch\n"
+            "literal 10\n"
+            "RcmZQzU|<0R002M$0003100000\n"
+        ),
+        "symlink_mode_only.patch": (
+            "diff --git a/hello.txt b/hello.txt\n"
+            "old mode 100644\n"
+            "new mode 120000\n"
+        ),
+        "symlink_to_git.patch": (
+            "diff --git a/git_link b/git_link\n"
+            "new file mode 120000\n"
+            "--- /dev/null\n"
+            "+++ b/git_link\n"
+            "@@ -0,0 +1 @@\n"
+            "+.git/config\n"
+        ),
+        "inflated_hunk_git.patch": (
+            "diff --git a/hello.txt b/hello.txt\n"
+            "--- a/hello.txt\n"
+            "+++ b/hello.txt\n"
+            "@@ -1,1 +1,5 @@\n"
+            " hi\n"
+            "diff --git a/.git/config b/.git/config\n"
+            "--- a/.git/config\n"
+            "+++ b/.git/config\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+[core]\n"
+        ),
+    }
+    for fname, body in bad_patches.items():
+        pf = tmp_path / fname
+        pf.write_text(body, encoding="utf-8")
+        with pytest.raises(HC._GitFailed, match=".*"):
+            HC.apply_changes(str(unpacked.repo), pf)
 
-    symlink_escape_patch = tmp_path / "symlink_escape.patch"
-    symlink_escape_patch.write_text(
-        "diff --git a/escape_link b/escape_link\n"
-        "new file mode 120000\n"
-        "--- /dev/null\n"
-        "+++ b/escape_link\n"
-        "@@ -0,0 +1 @@\n"
-        "+../../../outside.txt\n",
+    # 4. Regression guards against false positives in _reject_unsafe_patch:
+    #    (a) Normal file whose index SHA contains "120000" and adds lines with ':' / '..'
+    #    (b) Normal SQL file deleting a '-- note: remove old query' comment ('--- note: ...' in hunk)
+    fp_sha_patch = tmp_path / "fp_sha.patch"
+    fp_sha_patch.write_text(
+        "diff --git a/app.py b/app.py\n"
+        "index 9a120000..4b825dc 100644\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        " x = 1\n"
+        "+url = 'https://example.test:8080/a/../b'\n",
         encoding="utf-8",
     )
-    with pytest.raises(HC._GitFailed):
-        HC.apply_changes(str(unpacked.repo), symlink_escape_patch)
+    HC._reject_unsafe_patch(unpacked.repo, fp_sha_patch)
+
+    fp_sql_patch = tmp_path / "fp_sql.patch"
+    fp_sql_patch.write_text(
+        "diff --git a/query.sql b/query.sql\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/query.sql\n"
+        "+++ b/query.sql\n"
+        "@@ -1,2 +1,1 @@\n"
+        "--- note: remove old query\n"
+        " SELECT 1;\n",
+        encoding="utf-8",
+    )
+    HC._reject_unsafe_patch(unpacked.repo, fp_sql_patch)
+
+    # Real end-to-end apply_changes() with a hunk deleting '-- note: ...' line succeeds cleanly.
+    sql_repo = unpacked.repo / "query.sql"
+    sql_repo.write_text("-- note: remove old query\nSELECT 1;\n", encoding="utf-8")
+    _git(unpacked.repo, "add", "query.sql")
+    _git(unpacked.repo, "commit", "-q", "-m", "add sql")
+    sql_repo.write_text("SELECT 1;\n", encoding="utf-8")
+    real_sql_patch = tmp_path / "real_sql.patch"
+    real_sql_patch.write_text(_git(unpacked.repo, "diff"), encoding="utf-8")
+    _git(unpacked.repo, "checkout", "--", "query.sql")
+    HC.apply_changes(str(unpacked.repo), real_sql_patch)
+    assert sql_repo.read_text(encoding="utf-8") == "SELECT 1;\n"

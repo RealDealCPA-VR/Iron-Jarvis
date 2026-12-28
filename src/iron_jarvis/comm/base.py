@@ -468,18 +468,51 @@ _INTERNAL_WEBHOOK_SUFFIXES = (
 
 
 def _parse_numeric_ipv4(host: str) -> Any:
-    """Parse single-label decimal/hex/octal IPv4 spellings (e.g. ``2130706433``,
-    ``0x7f000001``) into an ``IPv4Address``, or return ``None``."""
+    """Parse 1-to-4-part BSD ``inet_aton`` IPv4 spellings (decimal, ``0x`` hex,
+    and ``0`` octal) such as ``127.1``, ``0177.0.0.1``, ``0x7f.0.0.1``,
+    ``169.254.43518``, ``10.1``, ``192.168.1``, ``2130706433``, or
+    ``0x7f000001`` into an ``IPv4Address``, or return ``None``."""
     import ipaddress
 
-    if "." in host or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", host):
+    parts = host.split(".")
+    if not (1 <= len(parts) <= 4):
         return None
+    vals: list[int] = []
+    for part in parts:
+        if not part or not re.fullmatch(r"0x[0-9a-f]+|[0-9]+", part):
+            return None
+        try:
+            if part.startswith("0x"):
+                v = int(part, 16)
+            elif len(part) > 1 and part.startswith("0"):
+                if any(ch not in "01234567" for ch in part):
+                    return None
+                v = int(part, 8)
+            else:
+                v = int(part, 10)
+        except ValueError:
+            return None
+        vals.append(v)
     try:
-        num = (
-            int(host, 16)
-            if host.startswith("0x")
-            else (int(host, 8) if len(host) > 1 and host.startswith("0") else int(host))
-        )
+        if len(vals) == 1:
+            num = vals[0]
+            if not (0 <= num <= 0xFFFFFFFF):
+                return None
+        elif len(vals) == 2:
+            a, b = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFFFFFF):
+                return None
+            num = (a << 24) | b
+        elif len(vals) == 3:
+            a, b, c = vals
+            if not (0 <= a <= 0xFF and 0 <= b <= 0xFF and 0 <= c <= 0xFFFF):
+                return None
+            num = (a << 24) | (b << 16) | c
+        else:
+            a, b, c, d = vals
+            if any(not (0 <= x <= 0xFF) for x in (a, b, c, d)):
+                return None
+            num = (a << 24) | (b << 16) | (c << 8) | d
         return ipaddress.IPv4Address(num)
     except (ValueError, ipaddress.AddressValueError):
         return None
@@ -584,7 +617,7 @@ def httpx_post(
     """
     import httpx
 
-    post_patched = getattr(httpx.post, "__module__", "") != "httpx"
+    post_patched = getattr(httpx.post, "__module__", "") not in ("httpx", "httpx._api")
     _validate_comm_post_url(url, resolve_dns=(not post_patched) or _dns_is_custom_stub())
 
     # Short connect timeout so an unreachable/offline destination fails fast

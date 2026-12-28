@@ -1375,10 +1375,10 @@ class OpenAIAdapter(LLMAdapter):
         clamped = min(raw_cached, in_tok)
         if clamped > 0:
             usage_dict["cache_read_input_tokens"] = clamped
-        if tool_calls:
-            finish = "tool_use"
-        elif at_limit or cut_calls:
+        if cut_calls or at_limit:
             finish = "max_tokens"
+        elif tool_calls:
+            finish = "tool_use"
         else:
             finish = "stop"
         return LLMResponse(

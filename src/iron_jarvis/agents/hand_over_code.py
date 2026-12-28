@@ -1968,9 +1968,79 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
     return Unpacked(repo=target.resolve(), folder=folder)
 
 
+_HUNK_HDR_RX = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _unescape_git_path(raw: str) -> str:
+    """Decode git C-quoted patch paths (octal ``\\NNN``, ``\\xHH``, ``\\\\``,
+    ``\\"``) so escaped ``.git`` or ``..`` segments cannot bypass checks."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+    if "\\" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    n = len(s)
+    simple = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+    while i < n:
+        ch = s[i]
+        if ch != "\\" or i + 1 >= n:
+            out.extend(ch.encode("utf-8"))
+            i += 1
+            continue
+        nxt = s[i + 1]
+        if nxt in simple:
+            out.append(simple[nxt])
+            i += 2
+        elif i + 3 < n and all(c in "01234567" for c in s[i + 1 : i + 4]):
+            out.append(int(s[i + 1 : i + 4], 8) & 0xFF)
+            i += 4
+        elif nxt == "x" and i + 3 < n and all(c in "0123456789abcdefABCDEF" for c in s[i + 2 : i + 4]):
+            out.append(int(s[i + 2 : i + 4], 16))
+            i += 4
+        else:
+            out.extend(nxt.encode("utf-8"))
+            i += 2
+    return out.decode("utf-8", errors="replace")
+
+
+def _split_diff_git_paths(rest: str) -> list[str]:
+    """Tokenize the paths after ``diff --git ``, keeping quoted strings intact."""
+    tokens: list[str] = []
+    i = 0
+    n = len(rest)
+    while i < n:
+        while i < n and rest[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        if rest[i] == '"':
+            j = i + 1
+            while j < n:
+                if rest[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if rest[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            tokens.append(rest[i:j])
+            i = j
+        else:
+            j = i
+            while j < n and rest[j] != " ":
+                j += 1
+            tokens.append(rest[i:j])
+            i = j
+    return tokens
+
+
 def _patch_path_unsafe(raw_path: str) -> bool:
-    """True when a patch path targets ``.git/``, is absolute, or escapes via ``..``."""
-    p = raw_path.strip().strip('"')
+    """True when a patch path targets ``.git/`` (including Windows trailing
+    dot/space spellings like ``.git.`` and git C-quoted escapes), is absolute,
+    or escapes via ``..``."""
+    p = _unescape_git_path(raw_path)
     if not p or p == "/dev/null":
         return False
     if p.startswith(("a/", "b/")):
@@ -1978,12 +2048,16 @@ def _patch_path_unsafe(raw_path: str) -> bool:
     if "\x00" in p or p.startswith(("/", "\\")) or ":" in p:
         return True
     segs = [s for s in p.replace("\\", "/").split("/") if s]
-    return any(s == ".." or s.lower() == ".git" for s in segs)
+    return any(s == ".." or s.rstrip(". ").lower() == ".git" for s in segs)
 
 
 def _reject_unsafe_patch(top: Path, patch: Path) -> None:
     """C11-B12: refuse any patch touching ``.git/``, escaping *top*, or
-    creating a symlink whose target escapes *top*. Raises :class:`_GitFailed`."""
+    creating/modifying a ``120000`` symlink without an inspected in-root target
+    (including binary symlink patches and mode-only ``100644`` -> ``120000``
+    changes). Tracks header vs hunk state so hunk body lines (e.g. deleted SQL
+    comments ``--- note: ...``) never false-trigger header checks. Raises
+    :class:`_GitFailed`."""
     try:
         raw = patch.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -1991,40 +2065,136 @@ def _reject_unsafe_patch(top: Path, patch: Path) -> None:
     root = top.resolve()
     cur_path = ""
     is_symlink_section = False
+    is_symlink_delete = False
+    symlink_target_lines = 0
+    in_hunk = False
+    hunk_old_rem = 0
+    hunk_new_rem = 0
+    in_binary = False
+
+    def _finish_section() -> None:
+        if is_symlink_section and not is_symlink_delete and symlink_target_lines != 1:
+            raise _GitFailed(
+                "unsafe symlink change in patch",
+                type("_R", (), {"err": cur_path or "120000"})(),
+            )
+
     for line in raw.splitlines():
+        if in_hunk:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+") and hunk_new_rem > 0:
+                hunk_new_rem -= 1
+                if is_symlink_section and not is_symlink_delete:
+                    target_str = line[1:]
+                    if not target_str or "\x00" in target_str or target_str.startswith(("/", "\\")) or ":" in target_str:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    link_parent = (root / Path(cur_path).parent) if cur_path else root
+                    try:
+                        resolved = (link_parent / target_str).resolve()
+                    except OSError:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    if not resolved.is_relative_to(root) or any(
+                        seg.rstrip(". ").lower() == ".git"
+                        for seg in resolved.relative_to(root).parts
+                    ):
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    symlink_target_lines += 1
+                    if symlink_target_lines > 1:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": cur_path or "120000"})(),
+                        )
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            if line.startswith("-") and hunk_old_rem > 0:
+                hunk_old_rem -= 1
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            if (line == "" or line.startswith(" ")) and hunk_old_rem > 0 and hunk_new_rem > 0:
+                hunk_old_rem -= 1
+                hunk_new_rem -= 1
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            # Line cannot belong to the active hunk (e.g. corrupt/inflated
+            # hunk count before the next diff header): exit hunk and inspect.
+            in_hunk = False
+
         if line.startswith("diff --git "):
+            _finish_section()
             is_symlink_section = False
+            is_symlink_delete = False
+            symlink_target_lines = 0
+            in_binary = False
             cur_path = ""
-            parts = line[len("diff --git "):].split()
+            parts = _split_diff_git_paths(line[len("diff --git "):])
             for tok in parts:
                 if _patch_path_unsafe(tok):
                     raise _GitFailed("unsafe patch path", type("_R", (), {"err": tok})())
             if len(parts) >= 2:
-                cand = parts[-1].strip().strip('"')
+                cand = _unescape_git_path(parts[-1])
                 cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
-        elif line.startswith(("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to ")):
-            val = line.split(" ", 1)[1].strip()
-            if val.startswith(("from ", "to ")):
-                val = val.split(" ", 1)[1].strip()
-            if _patch_path_unsafe(val):
-                raise _GitFailed("unsafe patch path", type("_R", (), {"err": val})())
-            if line.startswith("+++ ") and val != "/dev/null":
-                cand = val.strip().strip('"')
-                cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
-        elif line.startswith(("new file mode 120000", "new mode 120000", "index ")) and "120000" in line:
+            continue
+
+        if in_binary:
+            continue
+
+        m_hunk = _HUNK_HDR_RX.match(line)
+        if m_hunk is not None:
+            hunk_old_rem = int(m_hunk.group(2)) if m_hunk.group(2) is not None else 1
+            hunk_new_rem = int(m_hunk.group(4)) if m_hunk.group(4) is not None else 1
+            in_hunk = hunk_old_rem > 0 or hunk_new_rem > 0
+            continue
+
+        header_path: str | None = None
+        for pfx in ("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to "):
+            if line.startswith(pfx):
+                header_path = line[len(pfx):].strip()
+                if pfx in ("--- ", "+++ "):
+                    header_path = header_path.split("\t", 1)[0].strip()
+                break
+        if header_path is not None:
+            if _patch_path_unsafe(header_path):
+                raise _GitFailed("unsafe patch path", type("_R", (), {"err": header_path})())
+            if line.startswith("+++ "):
+                cand = _unescape_git_path(header_path)
+                if cand != "/dev/null":
+                    cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
+            continue
+
+        if line.strip() == "deleted file mode 120000":
+            is_symlink_delete = True
+            continue
+        if line.strip() in ("new file mode 120000", "new mode 120000"):
             is_symlink_section = True
-        elif is_symlink_section and line.startswith("+") and not line.startswith("+++ "):
-            target_str = line[1:].strip()
-            if target_str:
-                if target_str.startswith(("/", "\\")) or ":" in target_str:
-                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
-                link_parent = (root / Path(cur_path).parent) if cur_path else root
-                try:
-                    resolved = (link_parent / target_str).resolve()
-                except OSError:
-                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
-                if not resolved.is_relative_to(root):
-                    raise _GitFailed("unsafe symlink target in patch", type("_R", (), {"err": target_str})())
+            continue
+        if line.startswith("index "):
+            idx_parts = line.split()
+            if len(idx_parts) >= 3 and idx_parts[2] == "120000":
+                is_symlink_section = True
+            continue
+        if line.strip() == "GIT binary patch":
+            if is_symlink_section and not is_symlink_delete:
+                raise _GitFailed(
+                    "unsafe binary symlink patch",
+                    type("_R", (), {"err": cur_path or "120000"})(),
+                )
+            in_binary = True
+            continue
+
+    _finish_section()
 
 
 def apply_changes(work: str, patch: Path) -> None:

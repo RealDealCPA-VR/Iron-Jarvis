@@ -16,6 +16,7 @@ from __future__ import annotations
 import fnmatch
 import glob as _glob
 import os
+import stat
 from pathlib import Path
 from typing import Callable
 
@@ -52,8 +53,14 @@ def _pruned_dir_names() -> frozenset[str]:
     return frozenset(os.path.normcase(d) for d in _PRUNED_DIRS)
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+_IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+
+
 def _is_link_or_junction(path: str) -> bool:
-    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions."""
+    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions,
+    without false-flagging Windows cloud placeholder reparse points (OneDrive
+    Files-On-Demand)."""
     if os.path.islink(path):
         return True
     isj = getattr(os.path, "isjunction", None)
@@ -65,7 +72,10 @@ def _is_link_or_junction(path: str) -> bool:
             pass
     try:
         st = os.lstat(path)
-        if getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        tag = getattr(st, "st_reparse_tag", 0) or 0
+        if tag:
+            return tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
+        if isj is None and (getattr(st, "st_file_attributes", 0) & 0x400):
             return True
     except OSError:
         pass
@@ -257,7 +267,13 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
         raise FileNotFoundError(f"watch root not found: {path}")
     walk_root: Path | None = None
     if pattern:
-        if "\x00" in pattern or os.path.isabs(pattern) or Path(pattern).is_absolute() or ":" in pattern:
+        if (
+            "\x00" in pattern
+            or os.path.isabs(pattern)
+            or Path(pattern).is_absolute()
+            or ":" in pattern
+            or pattern.startswith(("/", "\\"))
+        ):
             raise ValueError(f"Non-relative pattern {pattern!r}")
         if any(seg == ".." for seg in pattern.replace("\\", "/").split("/")):
             return {}
