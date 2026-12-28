@@ -509,8 +509,21 @@ class PixioProvider(MediaProvider):
         return JobHandle(job_id=job_id, eta_s=int(eta) if eta is not None else DEFAULT_ETA_S.get(kind))
 
     async def poll(self, job_id: str) -> JobState:
+        import re as _re
+        from urllib.parse import quote as _quote
+
+        gid = str(job_id or "").strip()
+        if (
+            not gid
+            or gid in (".", "..")
+            or ".." in gid
+            or not _re.fullmatch(r"[A-Za-z0-9._-]{1,128}", gid)
+        ):
+            raise MediaError("invalid_request", "invalid generation id")
         try:
-            payload, _ = await self._api("GET", f"/api/v1/generations/{job_id}")
+            payload, _ = await self._api(
+                "GET", f"/api/v1/generations/{_quote(gid, safe='')}"
+            )
         except MediaError as exc:
             if exc.code == "unknown_model":
                 return JobState("failed", error="Pixio no longer knows this generation", raw={})

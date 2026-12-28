@@ -527,7 +527,8 @@ def _describe(unit: Unit, xml: bytes) -> str:
     from lxml import etree
 
     try:
-        el = etree.fromstring(xml)
+        parser = etree.XMLParser(resolve_entities=False, no_network=True)
+        el = etree.fromstring(xml, parser=parser)
         text = "".join(t.text or "" for t in el.iter(_w("t"))).strip()
     except Exception:  # noqa: BLE001 — a name is a nicety
         text = ""
@@ -695,7 +696,9 @@ def write_scoped_docx(
         # The bytes written must read back as the document the check passed.
         from lxml import etree
 
-        etree.fromstring(new_part)
+        etree.fromstring(
+            new_part, parser=etree.XMLParser(resolve_entities=False, no_network=True)
+        )
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(f".{dst.name}.tmp-{os.getpid()}")
         try:

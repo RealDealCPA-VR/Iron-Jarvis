@@ -2874,7 +2874,11 @@ class ModelRouter:
         if local is not None and (lacking != "vision" or _supports_vision(local)):
             return local
         would = self._first_capable(exclude=adapter, avail=avail, **kw)
-        if would is not None and not self._stays(would.provider):
+        if (
+            would is not None
+            and (lacking != "vision" or _supports_vision(would))
+            and not self._stays(would.provider)
+        ):
             # The provider the refusal below would name, already allowed by
             # the user for THIS message (they answered that refusal with "send
             # once"): the swap may go there, and only there. A scan read for
@@ -2884,6 +2888,8 @@ class ModelRouter:
             raise _egress.LocalOnlyRefused(
                 would.provider, str(getattr(would, "model", "") or ""), manager=self.manager
             )
+        if lacking == "vision" and local is not None and not _supports_vision(local):
+            return None
         return local
 
     async def _resolve_auto(

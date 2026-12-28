@@ -531,12 +531,13 @@ def _docx_notes(doc) -> list[str]:
         parts = list(doc.part.package.iter_parts())
     except Exception:
         return notes
+    parser = etree.XMLParser(resolve_entities=False, no_network=True)
     for part in parts:
         name = str(getattr(part, "partname", ""))
         if not (name.endswith("footnotes.xml") or name.endswith("endnotes.xml")):
             continue
         try:
-            root = etree.fromstring(part.blob)
+            root = etree.fromstring(part.blob, parser=parser)
         except Exception:
             continue
         for t in root.iter(W_T):

@@ -592,18 +592,35 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
 
     try:
         with zipfile.ZipFile(str(path)) as zf:
+            if zf.comment:
+                zc = zf.comment.decode("utf-8", errors="replace").strip()
+                if zc:
+                    raw_items.append(zc)
             for info in zf.infolist():
+                if info.comment:
+                    ic = info.comment.decode("utf-8", errors="replace").strip()
+                    if ic:
+                        raw_items.append(ic)
                 if info.is_dir():
                     continue
                 name = info.filename
                 low = name.lower()
                 if not low.endswith(_XML_PART_SUFFIXES):
-                    if suffix == ".xlsx" and _is_embedded(low):
+                    if _is_embedded(low):
                         try:
                             emb_data = zf.read(info)
                         except Exception:  # noqa: BLE001
                             continue
-                        if (
+                        if emb_data and emb_data.lstrip()[:5] == b"%PDF-":
+                            try:
+                                from . import pdf_redact as _pdf_redact
+
+                                raw_items.extend(
+                                    _pdf_redact._pdf_bytes_texts(emb_data, for_scan=True)
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+                        elif (
                             emb_data
                             and emb_data[:2] != b"PK"
                             and len(emb_data) <= 2_000_000
@@ -655,7 +672,7 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                         or low.startswith("ppt/notesslides/notesslide")
                     )
                     if is_body_part:
-                        paragraphs, standalone, attrs = _xml_layout(root)
+                        paragraphs, standalone, attrs = _xml_layout(root, name)
                         for segs in paragraphs:
                             joined = "".join(s.text for s in segs)
                             norm = " ".join(joined.split()).lower()
@@ -668,6 +685,14 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                             val = el.get(key) or ""
                             if val.strip():
                                 raw_items.append(val)
+                        for comment_node in _iter_xml_comments(root):
+                            if comment_node.text and comment_node.text.strip():
+                                raw_items.append(comment_node.text)
+                        for el in root.iter():
+                            if isinstance(el.tag, str):
+                                joined_cs = _comment_split_text(el).strip()
+                                if joined_cs:
+                                    raw_items.append(joined_cs)
                     else:
                         plain, _enc = _xml_texts(root, name)
                         raw_items.extend(plain)
@@ -952,17 +977,52 @@ def _standalone_rewritable(el: Any, part_name: str) -> bool:
     name = part_name.lower()
     if name.startswith("customxml/item") and not name.startswith("customxml/itemprops"):
         # Bound form data: Word refills a content control from here on open,
-        # so a value left here comes back. Leaf values only.
-        return len(el) == 0
+        # so a value left here comes back. Leaf values only (ignore comment kids).
+        return not any(isinstance(ch.tag, str) for ch in el)
     return False
 
 
-def _text_attr_keys(el: Any) -> list[str]:
+def _iter_xml_comments(root: Any):
+    """Yield every XML comment node in *root*'s document (including sibling
+    comments placed before or after the root element, C10-B1)."""
+    from lxml import etree
+
+    prev_comments: list[Any] = []
+    cur = root.getprevious()
+    while cur is not None:
+        if isinstance(cur, etree._Comment):
+            prev_comments.append(cur)
+        cur = cur.getprevious()
+    for c in reversed(prev_comments):
+        yield c
+    for c in root.iter(etree.Comment):
+        yield c
+    cur = root.getnext()
+    while cur is not None:
+        if isinstance(cur, etree._Comment):
+            yield cur
+        cur = cur.getnext()
+
+
+def _scrub_zip_comment(
+    raw_comment: bytes, fn: Callable[[str], list[_Span]]
+) -> tuple[bytes, dict[str, int]]:
+    """Scrub a ZIP archive or member comment if it matches *fn* (C10-B1)."""
+    if not raw_comment:
+        return raw_comment, {}
+    txt = raw_comment.decode("utf-8", errors="replace")
+    masked, part = _apply_spans(txt, fn(txt))
+    if part:
+        return masked.encode("utf-8"), part
+    return raw_comment, {}
+
+
+def _text_attr_keys(el: Any, part_name: str = "") -> list[str]:
     """Attributes that hold text a person wrote: alt text and names of
     pictures and shapes, hyperlink tooltips, a simple field's code, a document
     variable's value, an external link's address (``mailto:`` ...), the
-    authors of comments and tracked changes, WordArt, and a content control's
-    title, tag and list choices."""
+    authors of comments and tracked changes, WordArt, a content control's
+    title, tag and list choices, and customXml data attributes (C10-B1)."""
     from lxml import etree
 
     local = etree.QName(el).localname
@@ -1010,10 +1070,19 @@ def _text_attr_keys(el: Any) -> list[str]:
             for k in el.attrib:
                 if k in _W_VAL or k == "val":
                     keys.append(k)
+    # C10-B1: customXml/item*.xml user/schema data attributes in .docx/.pptx/.xlsx.
+    if part_name:
+        low_part = part_name.lower()
+        if low_part.startswith("customxml/item") and not low_part.startswith("customxml/itemprops"):
+            for k in el.attrib:
+                if _is_custom_xml_data_attr(k):
+                    keys.append(k)
     return list(dict.fromkeys(keys))
 
 
-def _xml_layout(root: Any) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any, str]]]:
+def _xml_layout(
+    root: Any, part_name: str = ""
+) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any, str]]]:
     """Split one part's XML into what holds text: per-paragraph streams of
     segments (in document order), elements whose own text stands alone
     (document properties, chart labels, comments in PowerPoint, stored data),
@@ -1025,7 +1094,7 @@ def _xml_layout(root: Any) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any,
         tag = el.tag
         if not isinstance(tag, str):  # a comment or processing instruction
             continue
-        for key in _text_attr_keys(el):
+        for key in _text_attr_keys(el, part_name):
             attrs.append((el, key))
         stream = _STREAM_OF.get(tag)
         sep = _SEPARATORS.get(tag)
@@ -1048,18 +1117,42 @@ def _xml_layout(root: Any) -> tuple[list[list[_Seg]], list[Any], list[tuple[Any,
     return list(groups.values()), standalone, attrs
 
 
+def _comment_split_text(el: Any) -> str:
+    """Reassemble an element's text across inline XML comment children
+    (e.g. ``<Ssn>111-22-<!-- x -->3333</Ssn>`` -> ``"111-22-3333"``, C10-B1)."""
+    from lxml import etree
+
+    comment_kids = [ch for ch in el if isinstance(ch, etree._Comment)]
+    if not comment_kids:
+        return ""
+    return "".join([el.text or ""] + [ch.tail or "" for ch in comment_kids])
+
+
 def _rewrite_xml(
     root: Any, spans_for: Callable[[str], list[_Span]], part_name: str = ""
 ) -> dict[str, int]:
+    from lxml import etree
     from urllib.parse import quote
 
     counts: dict[str, int] = {}
-    paragraphs, standalone, attrs = _xml_layout(root)
+    paragraphs, standalone, attrs = _xml_layout(root, part_name)
     for segs in paragraphs:
         _merge_counts(counts, _redact_runs(segs, spans_for))
     for el in standalone:
         if not _standalone_rewritable(el, part_name):
             continue
+        comment_kids = [ch for ch in el if isinstance(ch, etree._Comment)]
+        if comment_kids and not any(isinstance(ch.tag, str) for ch in el):
+            joined = "".join([el.text or ""] + [ch.tail or "" for ch in comment_kids])
+            masked, part = _apply_spans(joined, spans_for(joined))
+            if part:
+                el.text = masked
+                for ch in comment_kids:
+                    ch.tail = ""
+                if el.tag in _W_TEXT_TAGS:
+                    el.set(_XML_SPACE, "preserve")
+                _merge_counts(counts, part)
+                continue
         masked, part = _apply_spans(el.text, spans_for(el.text))
         if part:
             el.text = masked
@@ -1074,6 +1167,19 @@ def _rewrite_xml(
                 # Still a valid address: "mailto:%E2%96%88..." not raw blocks.
                 masked = quote(masked, safe=":/?#@!$&'()*+,;=%-._~")
             el.set(key, masked)
+            _merge_counts(counts, part)
+    for comment_node in _iter_xml_comments(root):
+        value = comment_node.text or ""
+        if not value:
+            continue
+        masked, part = _apply_spans(value, spans_for(value))
+        if part:
+            try:
+                comment_node.text = masked
+            except ValueError:
+                # XML comments forbid '--' and trailing '-'.
+                safe = masked.replace("--", " ").rstrip("-")
+                comment_node.text = safe
             _merge_counts(counts, part)
     return counts
 
@@ -1130,7 +1236,7 @@ def _drop_thumbnails(entries: list[list[Any]]) -> None:
         return
     entries[:] = [e for e in entries if e[0].filename.lower() not in names]
     for entry in entries:
-        info, _data, root, _changed = entry
+        info, root = entry[0], entry[2]
         if root is None:
             continue
         fname = info.filename.lower()
@@ -1156,6 +1262,8 @@ def _part_label(name: str) -> str:
     """Plain words for where in the file a part is."""
     n = name.lower()
     tail = n.rsplit("/", 1)[-1]
+    if n == "[zip-comment]":
+        return "the file's zip comment"
     if _is_embedded(n):
         return "an embedded file"
     if _is_picture(n):
@@ -1221,7 +1329,7 @@ def _xml_texts(root: Any, part_name: str = "") -> tuple[list[str], list[str]]:
 
     out: list[str] = []
     encoded: list[str] = []
-    paragraphs, standalone, attrs = _xml_layout(root)
+    paragraphs, standalone, attrs = _xml_layout(root, part_name)
     for segs in paragraphs:
         out.append("".join(s.text for s in segs))
     for el in standalone:
@@ -1232,13 +1340,22 @@ def _xml_texts(root: Any, part_name: str = "") -> tuple[list[str], list[str]]:
         else:
             out.append(el.text)
     out.extend(el.get(key) or "" for el, key in attrs)
+    for comment_node in _iter_xml_comments(root):
+        if comment_node.text and comment_node.text.strip():
+            out.append(comment_node.text)
+    for el in root.iter():
+        if isinstance(el.tag, str):
+            joined = _comment_split_text(el).strip()
+            if joined:
+                out.append(joined)
     return out, encoded
 
 
 def _zip_survivors(data_or_path: Any, needles: list[str], depth: int = 0) -> list[tuple[str, str]]:
     """``(value, part name)`` for each value still found in an Office zip —
-    over the XML of every part, the raw bytes of every other part, and one
-    level into embedded Office files."""
+    over the XML of every part, ZIP archive and member comments, embedded PDFs,
+    the raw bytes of every other part, and one level into embedded Office
+    files."""
     import io
     import zipfile
 
@@ -1247,11 +1364,21 @@ def _zip_survivors(data_or_path: Any, needles: list[str], depth: int = 0) -> lis
         return found
     src = io.BytesIO(data_or_path) if isinstance(data_or_path, bytes) else str(data_or_path)
     with zipfile.ZipFile(src) as zf:
+        if zf.comment:
+            zc_low = zf.comment.decode("utf-8", errors="replace").lower()
+            for v in needles:
+                if v in zc_low:
+                    found.append((v, "[zip-comment]"))
         for info in zf.infolist():
+            name = info.filename
+            if info.comment:
+                ic_low = info.comment.decode("utf-8", errors="replace").lower()
+                for v in needles:
+                    if v in ic_low:
+                        found.append((v, name))
             if info.is_dir():
                 continue
             data = zf.read(info)
-            name = info.filename
             hay: list[str] = []
             coded: list[str] = []
             root = _parse_part(data) if name.lower().endswith(_XML_PART_SUFFIXES) else None
@@ -1266,15 +1393,43 @@ def _zip_survivors(data_or_path: Any, needles: list[str], depth: int = 0) -> lis
                 except Exception:  # noqa: BLE001 — an unreadable embedded zip
                     pass
                 continue
-            else:
-                # A picture, a font or an embedded object, as bytes. Short
-                # values are skipped here: a 2-letter name turns up by chance
-                # in any compressed picture, which would refuse every file.
+            elif data.lstrip()[:5] == b"%PDF-" and depth < 1:
+                # C10-B1: embedded FlateDecode/text PDFs inside Office archives.
+                pdf_hay: list[str] = []
+                try:
+                    from . import pdf_redact as _pdf_redact
+
+                    pdf_hay = [
+                        " ".join(piece.split()).lower()
+                        for piece in _pdf_redact._pdf_bytes_texts(
+                            data, for_scan=False, _depth=depth
+                        )
+                        if piece
+                    ]
+                except Exception:  # noqa: BLE001
+                    pdf_hay = []
                 raw = data.lower()
                 for v in needles:
-                    if len(v) < _RAW_MIN_LEN:
+                    nv = " ".join(v.split()).lower()
+                    if any(v in h or (nv and nv in h) for h in pdf_hay) or (
+                        len(v) >= _RAW_MIN_LEN
+                        and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
+                    ):
+                        found.append((v, name))
+                continue
+            else:
+                # A picture, a font or an embedded object, as bytes. Short
+                # values are skipped on binary parts: a 2-letter name turns up
+                # by chance in any compressed picture, which would refuse every
+                # file. Plain-text embeddings are checked for all needle lengths.
+                raw = data.lower()
+                is_text_emb = _is_embedded(name.lower()) and b"\x00" not in data
+                for v in needles:
+                    if not is_text_emb and len(v) < _RAW_MIN_LEN:
                         continue
-                    if v.encode("utf-8") in raw or v.encode("utf-16-le") in raw:
+                    if v.encode("utf-8") in raw or (
+                        not is_text_emb and v.encode("utf-16-le") in raw
+                    ):
                         found.append((v, name))
                 continue
             for v in needles:
@@ -1318,7 +1473,7 @@ def _redact_office(
 
     counts: dict[str, int] = {}
     pictures = embedded = 0
-    # [info, data, parsed root or None, changed]
+    # [info, data, parsed root or None, changed, entry_comment]
     entries: list[list[Any]] = []
     try:
         with zipfile.ZipFile(str(src)) as zin:
@@ -1326,6 +1481,9 @@ def _redact_office(
                 data = zin.read(info)
                 root = None
                 changed = False
+                entry_comment, c_part = _scrub_zip_comment(info.comment, recording)
+                if c_part:
+                    _merge_counts(counts, c_part)
                 if info.filename.lower().endswith(_XML_PART_SUFFIXES):
                     root = _parse_part(data)
                     if root is not None:
@@ -1333,8 +1491,29 @@ def _redact_office(
                         if part:
                             _merge_counts(counts, part)
                             changed = True
-                entries.append([info, data, root, changed])
-            comment = zin.comment
+                elif (
+                    not info.is_dir()
+                    and confirmed is None
+                    and _is_embedded(info.filename)
+                    and data
+                ):
+                    if data.lstrip()[:5] == b"%PDF-":
+                        try:
+                            from . import pdf_redact as _pdf_redact
+
+                            pdf_txt = "\n".join(
+                                _pdf_redact._pdf_bytes_texts(data, for_scan=True)
+                            )
+                            if pdf_txt:
+                                recording(pdf_txt)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    elif data[:2] != b"PK" and len(data) <= 2_000_000 and b"\x00" not in data:
+                        recording(data.decode("utf-8", errors="replace"))
+                entries.append([info, data, root, changed, entry_comment])
+            comment, zc_part = _scrub_zip_comment(zin.comment, recording)
+            if zc_part:
+                _merge_counts(counts, zc_part)
     except zipfile.BadZipFile as exc:
         raise ValueError(f"this is not a readable {kind} file ({exc})") from exc
 
@@ -1358,12 +1537,19 @@ def _redact_office(
                 out.append((s_, e_, rec_cat, repl))
             return out
 
+        comment, zc_lit = _scrub_zip_comment(comment, literal)
+        if zc_lit:
+            _merge_counts(counts, zc_lit)
         for entry in entries:
             if entry[2] is not None:
                 part = _rewrite_xml(entry[2], literal, entry[0].filename)
                 if part:
                     _merge_counts(counts, part)
                     entry[3] = True
+            ec, ec_lit = _scrub_zip_comment(entry[4], literal)
+            if ec_lit:
+                entry[4] = ec
+                _merge_counts(counts, ec_lit)
 
     if counts:
         # The preview picture shows the ORIGINAL first page.
@@ -1381,14 +1567,14 @@ def _redact_office(
         if counts:
             with zipfile.ZipFile(str(dst), "w") as zout:
                 zout.comment = comment
-                for info, data, root, changed in entries:
+                for info, data, root, changed, entry_comment in entries:
                     if changed:
                         data = _serialize_part(root)
                     copy = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                     copy.compress_type = info.compress_type
                     copy.external_attr = info.external_attr
                     copy.create_system = info.create_system
-                    copy.comment = info.comment
+                    copy.comment = entry_comment
                     zout.writestr(copy, data)
         else:
             # Nothing was changed: the copy is the original file itself, never
@@ -1669,6 +1855,9 @@ def _xlsx_worksheet_texts(
                 if raw_k not in seen_attr and raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
                     out.append(raw_v)
                     seen_attr.add(raw_k)
+    for comment_node in _iter_xml_comments(root):
+        if comment_node.text and comment_node.text.strip():
+            out.append(comment_node.text)
     return out
 
 
@@ -1745,14 +1934,31 @@ def _check_xlsx_output(
     where: list[str] = []
     try:
         with zipfile.ZipFile(str(dst)) as zf:
+            if zf.comment:
+                zc_low = zf.comment.decode("utf-8", errors="replace").lower()
+                for v in needles:
+                    if v in zc_low:
+                        survivors.add(v)
+                        label = _part_label("[zip-comment]")
+                        if label not in where:
+                            where.append(label)
             for info in zf.infolist():
+                name = info.filename
+                if info.comment:
+                    ic_low = info.comment.decode("utf-8", errors="replace").lower()
+                    for v in needles:
+                        if v in ic_low:
+                            survivors.add(v)
+                            label = _part_label(name)
+                            if label not in where:
+                                where.append(label)
                 if info.is_dir():
                     continue
-                name = info.filename
                 low = name.lower()
                 if not low.endswith(_XML_PART_SUFFIXES):
-                    # C9-B1: mirror _check_office_output's non-XML and embedded-file
-                    # read-back so PII inside xl/embeddings/* fails closed.
+                    # C9-B1 / C10-B1: mirror _check_office_output's non-XML and
+                    # embedded-file (including embedded PDF) read-back so PII
+                    # inside xl/embeddings/* fails closed.
                     data = zf.read(info)
                     if data[:2] == b"PK":
                         try:
@@ -1763,6 +1969,32 @@ def _check_xlsx_output(
                                     where.append(label)
                         except Exception:  # noqa: BLE001 — unreadable embedded zip
                             pass
+                        continue
+                    if data.lstrip()[:5] == b"%PDF-":
+                        pdf_hay: list[str] = []
+                        try:
+                            from . import pdf_redact as _pdf_redact
+
+                            pdf_hay = [
+                                " ".join(piece.split()).lower()
+                                for piece in _pdf_redact._pdf_bytes_texts(
+                                    data, for_scan=False, _depth=0
+                                )
+                                if piece
+                            ]
+                        except Exception:  # noqa: BLE001
+                            pdf_hay = []
+                        raw = data.lower()
+                        for v in needles:
+                            nv = " ".join(v.split()).lower()
+                            if any(v in h or (nv and nv in h) for h in pdf_hay) or (
+                                len(v) >= _RAW_MIN_LEN
+                                and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
+                            ):
+                                survivors.add(v)
+                                label = _part_label(name)
+                                if label not in where:
+                                    where.append(label)
                         continue
                     raw = data.lower()
                     is_text_emb = _is_embedded(low) and b"\x00" not in data
@@ -2331,11 +2563,18 @@ def _redact_xlsx(
         entries: list[list[Any]] = []
         any_xml_changed = False
         with zipfile.ZipFile(str(dst)) as zf:
-            z_comment = zf.comment
+            z_comment, zc_part = _scrub_zip_comment(zf.comment, recording)
+            if zc_part:
+                _merge_counts(counts, zc_part)
+                any_xml_changed = True
             for info in zf.infolist():
                 data = zf.read(info)
                 root = None
                 part_changed = False
+                entry_comment, ec_part = _scrub_zip_comment(info.comment, recording)
+                if ec_part:
+                    _merge_counts(counts, ec_part)
+                    any_xml_changed = True
                 if not info.is_dir() and _is_aux_xlsx_xml(info.filename):
                     root = _parse_part(data)
                     if root is not None and _scrub_aux_xml_part(root, info.filename, recording):
@@ -2346,20 +2585,38 @@ def _redact_xlsx(
                     and confirmed is None
                     and _is_embedded(info.filename)
                     and data
-                    and data[:2] != b"PK"
-                    and len(data) <= 2_000_000
-                    and b"\x00" not in data
                 ):
-                    # Record auto-detected PII in embedded files so _check_xlsx_output
-                    # fails closed rather than certifying the copy clean (C9-B1).
-                    recording(data.decode("utf-8", errors="replace"))
-                entries.append([info, data, root, part_changed])
+                    if data.lstrip()[:5] == b"%PDF-":
+                        try:
+                            from . import pdf_redact as _pdf_redact
+
+                            pdf_txt = "\n".join(
+                                _pdf_redact._pdf_bytes_texts(data, for_scan=True)
+                            )
+                            if pdf_txt:
+                                recording(pdf_txt)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    elif data[:2] != b"PK" and len(data) <= 2_000_000 and b"\x00" not in data:
+                        # Record auto-detected PII in embedded files so _check_xlsx_output
+                        # fails closed rather than certifying the copy clean (C9-B1).
+                        recording(data.decode("utf-8", errors="replace"))
+                entries.append([info, data, root, part_changed, entry_comment])
         if removed and confirmed is None:
             lit_fn = _make_literal_fn()
             if lit_fn is not None:
+                z_comment, zc_lit = _scrub_zip_comment(z_comment, lit_fn)
+                if zc_lit:
+                    _merge_counts(counts, zc_lit)
+                    any_xml_changed = True
                 for entry in entries:
                     if entry[2] is not None and _scrub_aux_xml_part(entry[2], entry[0].filename, lit_fn):
                         entry[3] = True
+                        any_xml_changed = True
+                    ec, ec_lit = _scrub_zip_comment(entry[4], lit_fn)
+                    if ec_lit:
+                        entry[4] = ec
+                        _merge_counts(counts, ec_lit)
                         any_xml_changed = True
         has_thumbs = any(_is_thumbnail(e[0].filename) for e in entries)
         if counts and has_thumbs:
@@ -2374,14 +2631,14 @@ def _redact_xlsx(
             try:
                 with zipfile.ZipFile(str(tmp_dst), "w") as zout:
                     zout.comment = z_comment
-                    for info, data, root, part_changed in entries:
+                    for info, data, root, part_changed, entry_comment in entries:
                         if part_changed and root is not None:
                             data = _serialize_part(root)
                         copy = zipfile.ZipInfo(info.filename, date_time=info.date_time)
                         copy.compress_type = info.compress_type
                         copy.external_attr = info.external_attr
                         copy.create_system = info.create_system
-                        copy.comment = info.comment
+                        copy.comment = entry_comment
                         zout.writestr(copy, data)
                 tmp_dst.replace(dst)
             except Exception:
