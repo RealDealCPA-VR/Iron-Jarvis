@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ThumbsUp, ThumbsDown, Heart, MessageSquare } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
 import type { FeedbackResult } from "@/lib/types";
@@ -20,21 +20,41 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Rating | null>(null);
+  const busyRef = useRef(false);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+
+  useEffect(() => {
+    busyRef.current = false;
+    setRating(null);
+    setComment("");
+    setBusy(false);
+    setError(null);
+    setDone(null);
+  }, [sessionId]);
 
   async function send() {
-    if (!rating || busy) return;
+    if (!rating || busyRef.current || busy) return;
+    const startedSession = sessionId;
+    const chosenRating = rating;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await post<FeedbackResult>(`/sessions/${sessionId}/feedback`, {
-        rating,
+      await post<FeedbackResult>(`/sessions/${encodeURIComponent(startedSession)}/feedback`, {
+        rating: chosenRating,
         comment: comment.trim(),
       });
-      setDone(rating);
+      if (activeSessionRef.current !== startedSession) return;
+      setDone(chosenRating);
     } catch (err) {
+      if (activeSessionRef.current !== startedSession) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (activeSessionRef.current === startedSession) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -46,7 +66,7 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
             {done === "up" ? <ThumbsUp size={20} /> : <ThumbsDown size={20} />}
           </span>
           <SuccessNote>
-            Thanks — I&apos;ll remember that for next time.
+            Thanks. I&apos;ll remember that for next time.
           </SuccessNote>
           <button
             onClick={() => {
@@ -66,7 +86,7 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
   return (
     <Card title="How did I do?" icon={<Heart size={15} />}>
       <p className="mb-3.5 text-sm text-zinc-400">
-        Your call helps me get better — was this run helpful?
+        Your call helps me get better. Was this run helpful?
       </p>
 
       <div className="flex items-center gap-3">
@@ -112,9 +132,10 @@ export function SessionFeedback({ sessionId }: { sessionId: string }) {
           value={comment}
           onChange={(e) => setComment(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" && rating) send();
           }}
-          placeholder="e.g. keep summaries to 3 bullets — optional, but I learn fast from it"
+          placeholder="e.g. keep summaries to 3 bullets (optional, but I learn fast from it)"
           className="field"
         />
       </div>

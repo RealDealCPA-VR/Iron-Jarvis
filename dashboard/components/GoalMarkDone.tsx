@@ -12,7 +12,7 @@
  * A goal Jarvis checks never shows it (it ends when its check passes).
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Undo2 } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -37,35 +37,59 @@ export function GoalMarkDone({
   const [busy, setBusy] = useState(false);
   const [actionId, setActionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const activeGoalIdRef = useRef(goal.id);
+  activeGoalIdRef.current = goal.id;
+
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+    setActionId(null);
+    setError(null);
+  }, [goal.id]);
 
   async function markDone() {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    const startedGoalId = goal.id;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const res = await post<{ action_id?: string }>(`/goals/${encodeURIComponent(goal.id)}/done`);
+      const res = await post<{ action_id?: string }>(`/goals/${encodeURIComponent(startedGoalId)}/done`);
+      if (activeGoalIdRef.current !== startedGoalId) return;
       setActionId(typeof res?.action_id === "string" && res.action_id ? res.action_id : null);
       onChanged?.();
     } catch (e) {
+      if (activeGoalIdRef.current !== startedGoalId) return;
       // The daemon's own sentence ("…ends it when its check passes…").
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (activeGoalIdRef.current === startedGoalId) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function undo() {
-    if (busy || !actionId) return;
+    if (busyRef.current || busy || !actionId) return;
+    const startedGoalId = goal.id;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(actionId)}`, {});
+      if (activeGoalIdRef.current !== startedGoalId) return;
       setActionId(null);
       onChanged?.();
     } catch (e) {
+      if (activeGoalIdRef.current !== startedGoalId) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (activeGoalIdRef.current === startedGoalId) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

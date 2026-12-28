@@ -24,6 +24,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import AgentFace from "@/components/agents/AgentFace";
 import { Markdown } from "@/components/Markdown";
 import { OlderMessages } from "@/components/chat/OlderMessages";
@@ -141,8 +144,10 @@ export function RoomTranscript({
   /** 48-c: open AT this message (its place in the room, 0 = the first). */
   at?: number;
 }) {
+  const epoch = useDaemonEpoch();
   const [room, setRoom] = useState<Room | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ failure: FailureLike; notFound: boolean } | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   // 48-c: the message a history hit landed on, and whether it is gone.
   const [mark, setMark] = useState<number | null>(null);
   const [gone, setGone] = useState<string | null>(null);
@@ -156,6 +161,8 @@ export function RoomTranscript({
   }, []);
   useEffect(() => {
     let alive = true;
+    setRoom(null);
+    setError(null);
     setOlder(olderStart<Entry>("", 0));
     setMark(null);
     setGone(null);
@@ -196,16 +203,16 @@ export function RoomTranscript({
       })
       .catch((e) => {
         if (!alive) return;
-        setError(
-          e instanceof ApiError && e.status === 404
-            ? "This conversation no longer exists."
-            : "Could not load this conversation.",
-        );
+        const f = failureOf(e);
+        setError({
+          failure: f,
+          notFound: (e instanceof ApiError && e.status === 404) || f.status === 404,
+        });
       });
     return () => {
       alive = false;
     };
-  }, [thread, at, setOlder]);
+  }, [thread, at, setOlder, epoch, retryKey]);
 
   // 48-c: once the landed row is drawn, bring it to the middle of the view.
   useLayoutEffect(() => {
@@ -299,7 +306,18 @@ export function RoomTranscript({
             </p>
           ) : null}
           {error ? (
-            <p className="text-[13px] text-zinc-400">{error}</p>
+            error.notFound ? (
+              <p className="text-[13px] text-zinc-400">This conversation no longer exists.</p>
+            ) : (
+              <div role="alert" data-testid="room-load-error">
+                <LoadFailedLine
+                  thing="This conversation"
+                  error={error.failure}
+                  onRetry={() => setRetryKey((k) => k + 1)}
+                  className="text-[13px] text-zinc-400"
+                />
+              </div>
+            )
           ) : !room ? (
             <p className="text-[13px] text-zinc-500">Loading…</p>
           ) : live.length === 0 ? (

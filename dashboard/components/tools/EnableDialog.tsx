@@ -23,7 +23,7 @@
  * with different depth.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, ShieldAlert, Users } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { ErrorNote, LoaderInline } from "@/components/ui";
@@ -75,9 +75,64 @@ export function EnableDialog({
   // somewhere in settings, because this is where the user is deciding. The
   // review: "Default ask each time for new plugins."
   const [auto, setAuto] = useState(false);
+  const submittingRef = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const unlockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activePlanIdRef = useRef(plan.id);
+  activePlanIdRef.current = plan.id;
+
+  useEffect(() => {
+    if (unlockTimerRef.current !== null) {
+      clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = null;
+    }
+    submittingRef.current = false;
+    setValues({});
+    setAuto(false);
+  }, [plan.id]);
+
+  useEffect(() => {
+    if (!busy) submittingRef.current = false;
+  }, [busy, error]);
+
+  useEffect(() => {
+    return () => {
+      if (unlockTimerRef.current !== null) {
+        clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const fields = plan.fields ?? [];
   const ready = fields.every((f) => (values[f.key] ?? "").trim().length > 0);
   const help = plan.needs ? RUNTIME_HELP[plan.needs] : undefined;
+
+  function handleEnable() {
+    if (busy || !ready || submittingRef.current) return;
+    const startedPlanId = plan.id;
+    submittingRef.current = true;
+    try {
+      const maybe = onEnable(values, auto) as unknown;
+      if (maybe && typeof (maybe as PromiseLike<unknown>).then === "function") {
+        Promise.resolve(maybe).finally(() => {
+          if (activePlanIdRef.current === startedPlanId) submittingRef.current = false;
+        });
+      } else {
+        if (unlockTimerRef.current !== null) clearTimeout(unlockTimerRef.current);
+        unlockTimerRef.current = setTimeout(() => {
+          unlockTimerRef.current = null;
+          if (!busyRef.current && activePlanIdRef.current === startedPlanId) {
+            submittingRef.current = false;
+          }
+        }, 0);
+      }
+    } catch (err) {
+      if (activePlanIdRef.current === startedPlanId) submittingRef.current = false;
+      throw err;
+    }
+  }
 
   return (
     <Modal
@@ -249,7 +304,7 @@ export function EnableDialog({
         </button>
         <button
           type="button"
-          onClick={() => onEnable(values, auto)}
+          onClick={handleEnable}
           disabled={busy || !ready}
           data-testid="enable-confirm"
           className="btn-accent py-1.5 text-xs"

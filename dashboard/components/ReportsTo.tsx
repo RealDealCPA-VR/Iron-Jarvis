@@ -11,7 +11,7 @@
  */
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   type ReportsTo as ReportsToRow,
@@ -43,34 +43,62 @@ export function ReportsTo({
   const [error, setError] = useState("");
   // 39-c: the value just chosen here and the one before it (the Undo).
   const [chosen, setChosen] = useState<{ now: string; was: string } | null>(null);
+  const busyRef = useRef(false);
+  const activeKeyRef = useRef(`${kind}\0${id}`);
+  activeKeyRef.current = `${kind}\0${id}`;
+
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+    setStopped("");
+    setError("");
+    setChosen(null);
+  }, [kind, id]);
+
   if (!to && !stopped) return null;
 
   async function changeWhen(value: string, undo = false) {
+    if (busyRef.current || busy) return;
+    const startedKey = activeKeyRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const out = await setReportWhen(kind, id, value);
+      if (activeKeyRef.current !== startedKey) return;
       setChosen(undo ? null : { now: out.when, was: out.previous || "always" });
       onChanged?.();
     } catch (e) {
+      if (activeKeyRef.current !== startedKey) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (activeKeyRef.current === startedKey) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
   const whenNow = chosen?.now ?? (when && when in REPORT_WHEN_WORDS ? when : "always");
 
   async function change(threadId: string) {
+    if (busyRef.current || busy) return;
+    const startedKey = activeKeyRef.current;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const out = await setReportTarget(kind, id, threadId);
+      if (activeKeyRef.current !== startedKey) return;
       setStopped(threadId ? "" : out.previous);
       onChanged?.();
     } catch (e) {
+      if (activeKeyRef.current !== startedKey) return;
       setError(e instanceof Error ? e.message : "That could not be changed.");
     } finally {
-      setBusy(false);
+      if (activeKeyRef.current === startedKey) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

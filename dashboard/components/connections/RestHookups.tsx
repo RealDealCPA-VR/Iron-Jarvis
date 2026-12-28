@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Plug,
@@ -40,6 +40,7 @@ function IntegrationCard({
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState<"enable" | "configure" | "test" | null>(null);
+  const busyRef = useRef(false);
   const [showConfig, setShowConfig] = useState(false);
   // v1.459.0: the box opens on what is SAVED (it opened on "{}", and a Save
   // then dropped the address and how the key is sent). The daemon also keeps
@@ -51,6 +52,8 @@ function IntegrationCard({
   const [test, setTest] = useState<IntegrationTestResult | null>(null);
 
   async function toggleEnable() {
+    if (busyRef.current || busy !== null) return;
+    busyRef.current = true;
     setBusy("enable");
     setError(null);
     try {
@@ -61,12 +64,13 @@ function IntegrationCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function saveConfig() {
-    setBusy("configure");
+    if (busyRef.current || busy !== null) return;
     setError(null);
     setNote(null);
     let parsed: unknown;
@@ -74,9 +78,10 @@ function IntegrationCard({
       parsed = JSON.parse(config || "{}");
     } catch {
       setError("Config must be valid JSON.");
-      setBusy(null);
       return;
     }
+    busyRef.current = true;
+    setBusy("configure");
     try {
       await post(`/integrations/${encodeURIComponent(integ.id)}/configure`, { config: parsed });
       setNote("Configuration saved.");
@@ -85,11 +90,14 @@ function IntegrationCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function runTest() {
+    if (busyRef.current || busy !== null) return;
+    busyRef.current = true;
     setBusy("test");
     setError(null);
     setTest(null);
@@ -101,6 +109,7 @@ function IntegrationCard({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -279,6 +288,7 @@ function AddIntegrationForm({
   const [header, setHeader] = useState("");
   const [user, setUser] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const canSubmit = name.trim() !== "" && baseUrl.trim() !== "" && !busy;
@@ -292,7 +302,9 @@ function AddIntegrationForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busyRef.current || busy) return;
     if (!name.trim() || !baseUrl.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -325,6 +337,7 @@ function AddIntegrationForm({
       // Keep the form (and its values) open so the user can fix and retry.
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

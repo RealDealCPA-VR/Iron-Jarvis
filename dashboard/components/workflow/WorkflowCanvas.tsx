@@ -965,6 +965,7 @@ export function RunProgress({
               value={answerText}
               onChange={(e) => setAnswerText(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") submitAnswer(answerText);
               }}
               placeholder="Type your answer. The run continues from here."

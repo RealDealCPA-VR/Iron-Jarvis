@@ -34,11 +34,12 @@
 // in this body ON PURPOSE and refused server-side — the card grants NOTHING;
 // asks flow to the bell/phone like any run.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, DoorOpen, Loader2, Target, X } from "lucide-react";
 
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { REPORTS_HERE } from "@/lib/reports";
 
 /* ------------------------------------------------------------------------ */
@@ -216,6 +217,7 @@ export function GoalContractCard({
   const [doneWhen, setDoneWhen] = useState("");
   const [agents, setAgents] = useState<string[]>([]);
   /** The daemon's words on who decides it is done, after Create. */
+  const epoch = useDaemonEpoch();
   const [checker, setChecker] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -229,8 +231,9 @@ export function GoalContractCard({
     return () => {
       live = false;
     };
-  }, []);
+  }, [epoch]);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [created, setCreated] = useState(false);
   /** Idea 39 (39-a, review): the daemon's answer says whether the goal
    *  reports here (it keeps no chat for a phone conversation or a coding
@@ -242,7 +245,8 @@ export function GoalContractCard({
   const budgetOk = Number.isFinite(budgetNum) && budgetNum > 0;
 
   async function create() {
-    if (creating || created) return;
+    if (creatingRef.current || creating || created) return;
+    creatingRef.current = true;
     setCreating(true);
     setError(null);
     try {
@@ -271,6 +275,7 @@ export function GoalContractCard({
       // Errors verbatim — the daemon's sentence, not a paraphrase.
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }
@@ -402,7 +407,10 @@ export function GoalContractCard({
       </div>
 
       {error && (
-        <div className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger">
+        <div
+          role="alert"
+          className="mx-3.5 mb-2.5 rounded-lg border border-tone-danger/25 bg-tone-danger/[0.06] px-2.5 py-1.5 text-[12px] text-tone-danger"
+        >
           {error}
         </div>
       )}

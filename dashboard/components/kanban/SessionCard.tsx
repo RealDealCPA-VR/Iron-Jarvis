@@ -45,6 +45,7 @@ export interface CardData {
 export interface KanbanCardActions {
   reload: () => void;
   notify: (kind: "ok" | "err", text: string) => void;
+  busyIds?: ReadonlySet<string>;
 }
 
 export const KanbanActionsContext = createContext<KanbanCardActions | null>(null);
@@ -289,7 +290,9 @@ export function SessionCard({
 }) {
   // Team layout (v1.168.0): depth indents a child under its parent; a parent
   // with members gets the "Team of N" toggle. No context / no entry = flat.
+  const actions = useContext(KanbanActionsContext);
   const team = useContext(KanbanTeamContext);
+  const effectiveBusy = Boolean(busy || actions?.busyIds?.has(session.id));
   const teamInfo = team?.info.get(session.id);
   const depth = teamInfo?.depth ?? 0;
   const childCount = teamInfo?.childCount ?? 0;
@@ -383,7 +386,7 @@ export function SessionCard({
           session={session}
           lane={effLane}
           dragging={isDragging}
-          busy={busy}
+          busy={effectiveBusy}
           onApprove={onApprove}
           onReject={onReject}
           footer={footer}
@@ -436,32 +439,44 @@ function WaitingFooter({ session }: { session: SessionView }) {
 function FailedActions({ session }: { session: SessionView }) {
   const actions = useContext(KanbanActionsContext);
   const [retrying, setRetrying] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const busyRef = useRef(false);
   if (!actions) return null;
   const { reload, notify } = actions;
   // H-3 (fix 2): a goal's try is never retried here: the goal's next try
   // takes up its list, inside the goal's budget. The card says so instead.
   const goalTry = isGoalTry(session.origin);
+  const busy = retrying || dismissing;
 
   async function retry() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setRetrying(true);
     try {
-      await post<SessionView>(`/sessions/${session.id}/rerun?wait=false`);
+      await post<SessionView>(`/sessions/${encodeURIComponent(session.id)}/rerun?wait=false`);
       notify("ok", "Retry started. A fresh run is underway.");
       reload();
     } catch (err) {
       notify("err", `Could not retry: ${err instanceof ApiError ? err.message : String(err)}`);
     } finally {
+      busyRef.current = false;
       setRetrying(false);
     }
   }
 
   async function dismiss() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    setDismissing(true);
     try {
-      await del<unknown>(`/sessions/${session.id}`);
+      await del<unknown>(`/sessions/${encodeURIComponent(session.id)}`);
       notify("ok", "Session dismissed.");
       reload();
     } catch (err) {
       notify("err", `Could not dismiss: ${err instanceof ApiError ? err.message : String(err)}`);
+    } finally {
+      busyRef.current = false;
+      setDismissing(false);
     }
   }
 
@@ -479,7 +494,7 @@ function FailedActions({ session }: { session: SessionView }) {
       {!goalTry && (
         <button
           type="button"
-          disabled={retrying}
+          disabled={busy}
           onClick={retry}
           data-testid="failed-retry"
           className="inline-flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.16] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 disabled:opacity-50"
@@ -494,6 +509,7 @@ function FailedActions({ session }: { session: SessionView }) {
         confirmLabel="Confirm?"
         title="Remove this session permanently"
         onConfirm={dismiss}
+        disabled={busy}
         className="flex-1 justify-center py-1.5"
       />
     </div>
@@ -510,6 +526,7 @@ function AddContext({ session }: { session: SessionView }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [attaching, setAttaching] = useState(false);
   const [attached, setAttached] = useState<{ name: string; path: string } | null>(null);
   if (!actions) return null;
@@ -536,11 +553,12 @@ function AddContext({ session }: { session: SessionView }) {
 
   async function submit() {
     const text = note.trim();
-    if (!text) return;
+    if (!text || sendingRef.current || sending) return;
+    sendingRef.current = true;
     setSending(true);
     try {
       const message = attached ? `${text}\n\nAttached file: ${attached.path}` : text;
-      await post<SessionView>(`/sessions/${session.id}/continue`, { message, wait: false });
+      await post<SessionView>(`/sessions/${encodeURIComponent(session.id)}/continue`, { message, wait: false });
       notify(
         "ok",
         "Context sent. The agent is revising, and a new review will appear (the original stays until it lands).",
@@ -552,6 +570,7 @@ function AddContext({ session }: { session: SessionView }) {
     } catch (err) {
       notify("err", `Could not send context: ${err instanceof ApiError ? err.message : String(err)}`);
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }

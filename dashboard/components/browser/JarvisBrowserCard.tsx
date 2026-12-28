@@ -122,6 +122,8 @@ function useOnScreen(): [(node: HTMLElement | null) => void, boolean] {
 export function JarvisBrowserCard() {
   const { data, error, reload } = useApi<JarvisState>("/browser/jarvis");
   const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
+  const viewInFlightRef = useRef(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
   const [view, setView] = useState<JarvisView | null>(null);
@@ -157,6 +159,8 @@ export function JarvisBrowserCard() {
     };
   }, []);
   const fetchView = useCallback(async () => {
+    if (viewInFlightRef.current) return;
+    viewInFlightRef.current = true;
     try {
       const got = await get<JarvisView>("/browser/jarvis/view");
       if (!aliveRef.current || !watchingRef.current) return;
@@ -168,6 +172,8 @@ export function JarvisBrowserCard() {
       }
     } catch {
       /* the card's own line says what is wrong */
+    } finally {
+      viewInFlightRef.current = false;
     }
   }, [reload]);
   useEffect(() => {
@@ -177,7 +183,8 @@ export function JarvisBrowserCard() {
   useVisibleInterval(() => void fetchView(), VIEW_EVERY_MS, watching);
 
   async function act(what: string, fn: () => Promise<unknown>, done: string, fallback: string) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(what);
     setNote("");
     setProblem("");
@@ -188,6 +195,7 @@ export function JarvisBrowserCard() {
     } catch (err) {
       setProblem(problemOf(err, fallback));
     } finally {
+      busyRef.current = false;
       setBusy("");
     }
   }

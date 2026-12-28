@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   Webhook as WebhookIcon,
   ArrowDownLeft,
@@ -102,27 +102,36 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
   const [events, setEvents] = useState("");
   const [secretName, setSecretName] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [testingSlug, setTestingSlug] = useState<string | null>(null);
+  const [testingSlugs, setTestingSlugs] = useState<ReadonlySet<string>>(() => new Set());
+  const testingSlugsRef = useRef<Set<string>>(new Set());
+  const removingRef = useRef<Set<string>>(new Set());
   const [testFeedback, setTestFeedback] = useState<Record<string, WebhookTestFeedback>>({});
 
   const EMPTY_EVENTS_HINT =
     "Pick at least one event type for an outbound webhook, for example session.completed. With none listed, nothing would ever be sent.";
 
   async function remove(slugToRemove: string) {
+    if (removingRef.current.has(slugToRemove)) return;
+    removingRef.current.add(slugToRemove);
     setListError(null);
     try {
       await del(`/webhooks/${encodeURIComponent(slugToRemove)}`);
       reload();
     } catch (err) {
       setListError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingRef.current.delete(slugToRemove);
     }
   }
 
   async function testWebhook(w: Webhook) {
-    setTestingSlug(w.slug);
+    if (testingSlugsRef.current.has(w.slug)) return;
+    testingSlugsRef.current.add(w.slug);
+    setTestingSlugs(new Set(testingSlugsRef.current));
     setListError(null);
     try {
       const res = await post<{
@@ -175,12 +184,14 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
         [w.slug]: { ok: false, text: err instanceof ApiError ? err.message : String(err) },
       }));
     } finally {
-      setTestingSlug(null);
+      testingSlugsRef.current.delete(w.slug);
+      setTestingSlugs(new Set(testingSlugsRef.current));
     }
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busyRef.current || busy) return;
     if (!slug.trim()) return;
     if (direction === "outbound" && !targetUrl.trim()) {
       setFormError("Outbound webhooks need a target URL.");
@@ -194,6 +205,7 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
       setFormError(EMPTY_EVENTS_HINT);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -219,6 +231,7 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -581,14 +594,14 @@ export function WebhooksPanel({ embedded = false, onOpenRules }: WebhooksPanelPr
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={testingSlug === w.slug}
+                              disabled={testingSlugs.has(w.slug)}
                               onClick={() => void testWebhook(w)}
                               data-testid={`webhook-test-${w.slug}`}
                               title={`Test webhook ${w.slug}`}
                               className="btn-ghost btn-sm inline-flex items-center gap-1"
                             >
                               <Play size={11} aria-hidden />
-                              {testingSlug === w.slug ? "Testing…" : "Test"}
+                              {testingSlugs.has(w.slug) ? "Testing…" : "Test"}
                             </button>
                             <ConfirmButton
                               label="Remove"

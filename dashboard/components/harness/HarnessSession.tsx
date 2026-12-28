@@ -4410,6 +4410,7 @@ export function HarnessSession({
                 onChange={(e) => setRenaming(e.target.value)}
                 onBlur={() => void saveTitle()}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") void saveTitle();
                   else if (e.key === "Escape") setRenaming(null);
                 }}

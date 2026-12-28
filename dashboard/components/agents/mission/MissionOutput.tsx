@@ -41,7 +41,7 @@
 //   once, Allow for this run, Deny — never "Decline" or "for this task".
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, RotateCcw, Square } from "lucide-react";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
 import { ApiError, post } from "@/lib/api";
@@ -445,11 +445,16 @@ export function MissionOutput({
   const [acting, setActing] = useState<string | null>(null);
   const [actNote, setActNote] = useState<string | null>(null);
   const [followup, setFollowup] = useState("");
+  const [redirectNote, setRedirectNote] = useState<string | null>(null);
+  const stoppingRef = useRef(false);
+  const actingRef = useRef(false);
   const out = deliverableFor(view, live);
   const docs = view?.deliverable.documents ?? [];
   const running = view !== null && !MISSION_TERMINAL.has(view.session.status);
   const terminal = view !== null && MISSION_TERMINAL.has(view.session.status);
   const sid = view?.session.id ?? "";
+  const activeSidRef = useRef(sid);
+  activeSidRef.current = sid;
   const project = view?.session.project_id ?? "";
   const continuedAs = view?.session.continued_as ?? null;
   const failedItems = view?.deliverable.worklist?.failed ?? 0;
@@ -460,33 +465,56 @@ export function MissionOutput({
   // v1.351.0 (G09): a finish that fell short reads in the warn token.
   const headWarn = view !== null && missionHeadlineWarn(view);
 
+  useEffect(() => {
+    stoppingRef.current = false;
+    actingRef.current = false;
+    setTab("report");
+    setPicked(null);
+    setStopping(false);
+    setStopNote(null);
+    setActing(null);
+    setActNote(null);
+    setFollowup("");
+    setRedirectNote(null);
+  }, [sid]);
+
   // Keep a preview selection only while that file is still in the list.
   useEffect(() => {
     if (picked && !docs.includes(picked)) setPicked(null);
   }, [docs, picked]);
 
   const stop = async () => {
-    if (!sid) return;
+    if (!sid || stoppingRef.current || stopping) return;
+    const startedSid = sid;
+    stoppingRef.current = true;
     setStopping(true);
     setStopNote(null);
     try {
-      await post(`/sessions/${encodeURIComponent(sid)}/cancel`, {});
+      await post(`/sessions/${encodeURIComponent(startedSid)}/cancel`, {});
+      if (activeSidRef.current !== startedSid) return;
       onChanged();
     } catch (e) {
+      if (activeSidRef.current !== startedSid) return;
       setStopNote(e instanceof Error ? e.message : "Could not stop it.");
     } finally {
-      setStopping(false);
+      if (activeSidRef.current === startedSid) {
+        stoppingRef.current = false;
+        setStopping(false);
+      }
     }
   };
 
   // One press → one request → the NEW mission opens. `busy` is the button's
   // own name so the right one says "Starting…".
   const act = async (name: string, path: string, body: Record<string, unknown>) => {
-    if (!sid || acting) return;
+    if (!sid || actingRef.current || acting) return;
+    const startedSid = sid;
+    actingRef.current = true;
     setActing(name);
     setActNote(null);
     try {
       const row = openedRow(await post<unknown>(path, body));
+      if (activeSidRef.current !== startedSid) return;
       if (row) {
         if (name === "followup") setFollowup("");
         onOpen(row.id, row.project || project);
@@ -495,9 +523,13 @@ export function MissionOutput({
         onChanged();
       }
     } catch (e) {
+      if (activeSidRef.current !== startedSid) return;
       setActNote(actionError(e, name));
     } finally {
-      setActing(null);
+      if (activeSidRef.current === startedSid) {
+        actingRef.current = false;
+        setActing(null);
+      }
     }
   };
   const enc = encodeURIComponent(sid);
@@ -508,7 +540,6 @@ export function MissionOutput({
   // v1.455.0 (Wave F, item 13): "No, tell it what to do instead". The card
   // declined the step; a running objective takes no note mid-run, so the
   // words wait in the Ask for changes box, which opens once it has finished.
-  const [redirectNote, setRedirectNote] = useState<string | null>(null);
   const redirectAsk = (words: string) => {
     const note = words.trim();
     if (!note) return;
@@ -790,7 +821,7 @@ export function MissionOutput({
             value={followup}
             onChange={(e) => setFollowup(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 askForChanges();
               }

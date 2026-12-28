@@ -24,6 +24,7 @@ import { useApi } from "@/lib/useApi";
 import { useModels } from "@/lib/useModels";
 import type { AgentsResponse } from "@/lib/types";
 import { AgentsPanel } from "@/components/agents/AgentsModal";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import type { DynamicAgentFull } from "@/components/agents/SetupCard";
 import type { RosterEntry } from "@/components/agents/RosterStrip";
 import type { RemoteAgentInfo } from "@/components/agents/identity";
@@ -48,12 +49,12 @@ export function TeamScreen({
   /** v1.309.0: the roster name a link asked for (`&agent=`), if any. */
   agent?: string;
 }) {
-  const { data: agentsData, reload: reloadAgents } = useApi<AgentsResponse>("/agents");
-  const { data: remoteData, reload: reloadRemotes } = useApi<{
+  const { data: agentsData, error: agentsError, reload: reloadAgents } = useApi<AgentsResponse>("/agents");
+  const { data: remoteData, error: remoteError, reload: reloadRemotes } = useApi<{
     agents?: RemoteAgentInfo[];
     remotes?: RemoteAgentInfo[];
   }>("/agents/remote");
-  const { data: rosterData, reload: reloadRoster } = useApi<{ roster?: RosterEntry[] }>("/agents/roster");
+  const { data: rosterData, error: rosterError, reload: reloadRoster } = useApi<{ roster?: RosterEntry[] }>("/agents/roster");
   const { data: modelsData } = useModels();
   const roster = useMemo(
     () => (rosterData?.roster ?? []).filter((e): e is RosterEntry => Boolean(e) && typeof e.name === "string"),
@@ -62,6 +63,17 @@ export function TeamScreen({
   // A click inside the panel wins over the link; the link's pick holds until then.
   const [picked, setPicked] = useState<Selection | null>(null);
   const selected = picked ?? selectionFor(roster, agent);
+  const rosterFailed = Boolean(rosterError && rosterError.status !== 404 && !rosterData);
+  const secondaryError =
+    !rosterFailed
+      ? (agentsError && agentsError.status !== 404 && !agentsData ? agentsError : null) ??
+        (remoteError && remoteError.status !== 404 && !remoteData ? remoteError : null)
+      : null;
+  const retryAll = () => {
+    reloadRoster();
+    reloadAgents();
+    reloadRemotes();
+  };
   return (
     <div data-testid="team-screen" className="space-y-3">
       {/* v1.329.0: the page's two text tabs over the panel (the bordered
@@ -77,22 +89,35 @@ export function TeamScreen({
         data-testid="team-panel"
         className="flex flex-col md:h-[calc(100vh-9rem-var(--ij-strip-h,0px))] md:min-h-[32rem]"
       >
-        <AgentsPanel
-          roster={roster}
-          dynamic={(agentsData?.dynamic ?? []) as DynamicAgentFull[]}
-          remotes={remoteData?.agents ?? remoteData?.remotes ?? []}
-          models={modelsData?.models ?? []}
-          selected={selected}
-          onSelect={(kind, name) => setPicked({ kind, name })}
-          onAgentsChanged={() => {
-            reloadAgents();
-            reloadRoster();
-          }}
-          onRemotesChanged={() => {
-            reloadRemotes();
-            reloadRoster();
-          }}
-        />
+        {rosterFailed && rosterError ? (
+          <div role="alert" data-testid="team-load-error" className="px-1 py-4">
+            <LoadFailedLine thing="Your team" error={rosterError} onRetry={retryAll} />
+          </div>
+        ) : (
+          <>
+            {secondaryError && (
+              <div role="alert" data-testid="team-partial-error" className="px-1">
+                <LoadFailedLine thing="Some team details" error={secondaryError} onRetry={retryAll} />
+              </div>
+            )}
+            <AgentsPanel
+              roster={roster}
+              dynamic={(agentsData?.dynamic ?? []) as DynamicAgentFull[]}
+              remotes={remoteData?.agents ?? remoteData?.remotes ?? []}
+              models={modelsData?.models ?? []}
+              selected={selected}
+              onSelect={(kind, name) => setPicked({ kind, name })}
+              onAgentsChanged={() => {
+                reloadAgents();
+                reloadRoster();
+              }}
+              onRemotesChanged={() => {
+                reloadRemotes();
+                reloadRoster();
+              }}
+            />
+          </>
+        )}
       </section>
     </div>
   );

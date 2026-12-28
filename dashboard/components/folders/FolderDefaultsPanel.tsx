@@ -17,7 +17,7 @@
  * session with the defaults just cleared).
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, SlidersHorizontal } from "lucide-react";
 import {
   NO_FOLDER_DEFAULTS_LINE,
@@ -114,12 +114,15 @@ export function FolderDefaultsPanel<V extends "code" | "tool">({
   // start composer).
   const shown = useFolderDefaults(folder);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [problem, setProblem] = useState<string | null>(null);
   const mine = shown ? (view === "code" ? shown.code : shown.tool) : null;
   const words = mine ? describe(mine as never) : "";
   const currentWords = current ? describe(current as never) : "";
 
   async function save(value: CodeDefaults | ToolDefaults | null) {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setProblem(null);
     try {
@@ -127,6 +130,7 @@ export function FolderDefaultsPanel<V extends "code" | "tool">({
     } catch (e) {
       setProblem(e instanceof Error && e.message ? e.message : "The defaults were not saved.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

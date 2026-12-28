@@ -15,8 +15,9 @@
  * the menu is closed, never on a timer (G7). A read that fails shows nothing.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 
 /** Chat › Code's own coding tool on the record. */
 export const JARVIS_TOOL = "jarvis";
@@ -265,9 +266,24 @@ export async function undoNightlyTest(actionId: string): Promise<void> {
 export function useRecordPanel(
   folder: string | null | undefined,
   open: boolean,
+  refreshKey = 0,
 ): RecordPanel | "loading" | "failed" {
+  const epoch = useDaemonEpoch();
   const [got, setGot] = useState<{ folder: string; panel: RecordPanel | "failed" } | null>(null);
+  const [epochRetry, setEpochRetry] = useState(0);
   const where = (folder || "").trim();
+  const prevEpochRef = useRef(epoch);
+  const panelRef = useRef<RecordPanel | "failed" | null>(null);
+  panelRef.current = got && got.folder === where ? got.panel : null;
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (open && where && (panelRef.current === null || panelRef.current === "failed")) {
+      setEpochRetry((n) => n + 1);
+    }
+  }, [epoch, open, where]);
+
   useEffect(() => {
     if (!open || !where) return;
     let live = true;
@@ -283,7 +299,7 @@ export function useRecordPanel(
     return () => {
       live = false;
     };
-  }, [open, where]);
+  }, [open, where, refreshKey, epochRetry]);
   if (!where) return "failed";
   return got && got.folder === where ? got.panel : "loading";
 }

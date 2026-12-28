@@ -27,6 +27,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { get, post, patch, del, ApiError } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { usePolledApi, useApi } from "@/lib/useApi";
 import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Webhook } from "@/lib/types";
@@ -325,7 +326,7 @@ function Toggle({
       aria-checked={enabled}
       disabled={busy}
       onClick={onChange}
-      title={enabled ? "Enabled — click to disable" : "Disabled — click to enable"}
+      title={enabled ? "Enabled. Click to disable" : "Disabled. Click to enable"}
       className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
         enabled ? "bg-accent/70 shadow-[0_0_8px_1px_rgb(var(--accent-rgb)/0.35)]" : "bg-zinc-700"
       }`}
@@ -442,8 +443,9 @@ export default function ReflexPage() {
   // v1.316.0 (form-labels-not-associated): useId ties each label to its
   // field, so a screen reader names it and a click on the label focuses it.
   const fid = useId();
+  const epoch = useDaemonEpoch();
   const { data, error, loading, reload } = usePolledApi<{ rules: ReflexRule[] }>(
-    "/reflex/rules",
+    view === "rules" ? "/reflex/rules" : null,
     15000,
   );
   // Next leaps 38-a: a change from Chat beside reads the rules again at once.
@@ -528,6 +530,7 @@ export default function ReflexPage() {
   const startsApi = useApi<unknown>("/starts");
   const schedules = decodeStarts(startsApi.data).filter((row) => row.store === "schedule");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formOk, setFormOk] = useState<string | null>(null);
 
@@ -567,11 +570,13 @@ export default function ReflexPage() {
 
   // Per-row state
   const [acting, setActing] = useState<string | null>(null); // "toggle:id" | "test:id" | "rehearse:id" | "pause:id"
+  const actingRef = useRef<Set<string>>(new Set());
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
   // Leap 06-a: each row's latest rehearsal report (one at a time per rule).
   const [rehearsals, setRehearsals] = useState<Record<string, RehearsalView>>({});
   // …and a report still running, or finished and not kept, comes back after
-  // a reload (GET /rehearsals?kind=rule). One read when the page opens.
+  // a reload (GET /rehearsals?kind=rule). One read when the page opens, and
+  // again when the daemon reconnects.
   useEffect(() => {
     let alive = true;
     get<{ rehearsals?: unknown[] }>("/rehearsals?kind=rule")
@@ -588,7 +593,7 @@ export default function ReflexPage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [epoch]);
   const [rowError, setRowError] = useState<string | null>(null);
 
   const targetNeeded = action === "workflow" || action === "remote_agent";
@@ -677,6 +682,7 @@ export default function ReflexPage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busyRef.current || busy) return;
     // Client-side mirror of the backend's 400s — surface early, still trust the server.
     if (source === "webhook" && !match.trim()) {
       setFormError("A webhook rule needs a webhook slug.");
@@ -690,6 +696,7 @@ export default function ReflexPage() {
       setFormError(`A '${ACTION_LABEL[action]}' action needs a target.`);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setFormError(null);
     setFormOk(null);
@@ -729,7 +736,7 @@ export default function ReflexPage() {
           project_id: projectShown && projectId ? projectId : "",
           enabled,
         });
-        setFormOk("Rule saved — the change applies to the next signal.");
+        setFormOk("Rule saved. The change applies to the next signal.");
         resetForm();
         setOpen(false);
       } else {
@@ -759,12 +766,16 @@ export default function ReflexPage() {
       // The daemon's 400 detail is already specific — show it verbatim.
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function toggle(r: ReflexRule) {
-    setActing(`toggle:${r.id}`);
+    if (actingRef.current.has(r.id)) return;
+    const key = `toggle:${r.id}`;
+    actingRef.current.add(r.id);
+    setActing(key);
     setRowError(null);
     try {
       await patch(`/reflex/rules/${encodeURIComponent(r.id)}`, { enabled: !r.enabled });
@@ -772,13 +783,17 @@ export default function ReflexPage() {
     } catch (err) {
       setRowError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setActing(null);
+      actingRef.current.delete(r.id);
+      setActing((cur) => (cur === key ? null : cur));
     }
   }
 
   // Leap 05-a (D-05.3): the two answers to a rule that paused itself.
   async function answerPause(r: ReflexRule, how: "resume" | "keep-paused") {
-    setActing(`pause:${r.id}`);
+    if (actingRef.current.has(r.id)) return;
+    const key = `pause:${r.id}`;
+    actingRef.current.add(r.id);
+    setActing(key);
     setRowError(null);
     try {
       await post(`/reflex/rules/${encodeURIComponent(r.id)}/${how}`);
@@ -786,12 +801,16 @@ export default function ReflexPage() {
     } catch (err) {
       setRowError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setActing(null);
+      actingRef.current.delete(r.id);
+      setActing((cur) => (cur === key ? null : cur));
     }
   }
 
   async function test(r: ReflexRule) {
-    setActing(`test:${r.id}`);
+    if (actingRef.current.has(r.id)) return;
+    const key = `test:${r.id}`;
+    actingRef.current.add(r.id);
+    setActing(key);
     setRowError(null);
     try {
       const res = await post<TestResult>(`/reflex/rules/${encodeURIComponent(r.id)}/test`);
@@ -808,7 +827,8 @@ export default function ReflexPage() {
         },
       }));
     } finally {
-      setActing(null);
+      actingRef.current.delete(r.id);
+      setActing((cur) => (cur === key ? null : cur));
     }
   }
 
@@ -816,7 +836,10 @@ export default function ReflexPage() {
   // its report shows under the row. (Run now, in the row's menu, fires it
   // for real.)
   async function rehearse(r: ReflexRule) {
-    setActing(`rehearse:${r.id}`);
+    if (actingRef.current.has(r.id)) return;
+    const key = `rehearse:${r.id}`;
+    actingRef.current.add(r.id);
+    setActing(key);
     setRowError(null);
     try {
       const view = decodeRehearsal(await post<unknown>("/rehearsals", { kind: "rule", id: r.id }));
@@ -824,11 +847,14 @@ export default function ReflexPage() {
     } catch (err) {
       setRowError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setActing(null);
+      actingRef.current.delete(r.id);
+      setActing((cur) => (cur === key ? null : cur));
     }
   }
 
   async function remove(r: ReflexRule) {
+    if (actingRef.current.has(r.id)) return;
+    actingRef.current.add(r.id);
     setRowError(null);
     try {
       await del(`/reflex/rules/${encodeURIComponent(r.id)}`);
@@ -840,6 +866,8 @@ export default function ReflexPage() {
       reload();
     } catch (err) {
       setRowError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      actingRef.current.delete(r.id);
     }
   }
 
@@ -1513,7 +1541,7 @@ export default function ReflexPage() {
                       </select>
                     ) : (
                       <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-300/90">
-                        No remote agents yet — add one on the{" "}
+                        No remote agents yet. Add one on the{" "}
                         <Link href="/agents" className="underline-offset-2 hover:underline">
                           Agents
                         </Link>{" "}
@@ -1650,7 +1678,7 @@ export default function ReflexPage() {
                   </select>
                   <div className="mt-1 text-[11px] text-zinc-600">
                     {action === "workflow"
-                      ? "Grounds the run in that project's context — a workflow that carries its own project pin keeps it."
+                      ? "Grounds the run in that project's context. A workflow that carries its own project pin keeps it."
                       : "The session runs with that project's brief, instructions, and files."}
                   </div>
                 </div>
@@ -1707,7 +1735,7 @@ export default function ReflexPage() {
                 </button>
               </div>
               <div className="text-[11px] text-zinc-600">
-                Every fired rule still runs through the normal permission engine — nothing acts
+                Every fired rule still runs through the normal permission engine. Nothing acts
                 unreviewed.
               </div>
               {formOk && <SuccessNote>{formOk}</SuccessNote>}
@@ -1818,7 +1846,7 @@ export default function ReflexPage() {
           <Card>
             <div className="flex flex-wrap gap-x-6 gap-y-2 text-[11px] text-zinc-500">
               <span className="inline-flex items-center gap-1.5">
-                <WorkflowIcon size={13} className="text-accent-soft" /> workflow — runs a saved
+                <WorkflowIcon size={13} className="text-accent-soft" /> workflow: runs a saved
                 multi-step process
               </span>
               <span className="inline-flex items-center gap-1.5">
@@ -1826,7 +1854,7 @@ export default function ReflexPage() {
                 an agent on another machine
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <TerminalSquare size={13} className="text-emerald-300" /> agent — Jarvis takes the task
+                <TerminalSquare size={13} className="text-emerald-300" /> agent: Jarvis takes the task
                 on this PC
               </span>
             </div>
@@ -1889,7 +1917,7 @@ function TriggersCard() {
       setIcsUrl(""); // clear — the URL is a secret, never re-displayed
       setOk(
         enabled
-          ? "Calendar polling on — upcoming events will fire matching rules."
+          ? "Calendar polling on. Upcoming events will fire matching rules."
           : "Calendar polling off.",
       );
       reload();
@@ -1921,7 +1949,7 @@ function TriggersCard() {
   return (
     <Card title="Triggers" icon={<Antenna size={15} />}>
       <p className="mb-4 text-[12px] text-zinc-500">
-        Let the world start the work. These sources fire the same rules above — each still runs
+        Let the world start the work. These sources fire the same rules above; each still runs
         through the normal permission engine, and each is off until you turn it on.
       </p>
       <div className="space-y-3">
@@ -1963,7 +1991,7 @@ function TriggersCard() {
                 onChange={(e) => setIcsUrl(e.target.value)}
                 placeholder={
                   cal?.has_url
-                    ? "•••••• saved — paste a new URL to replace"
+                    ? "•••••• saved. Paste a new URL to replace"
                     : "https://calendar.google.com/…/basic.ics"
                 }
                 className="field font-mono"

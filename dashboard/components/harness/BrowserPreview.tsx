@@ -26,7 +26,8 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { ExternalLink, Globe, MousePointerClick, RefreshCw } from "lucide-react";
-import { get } from "@/lib/api";
+import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { isPreviewAddress } from "@/lib/buildSessions";
 import {
   agentHeadline,
@@ -103,26 +104,39 @@ export function AgentBrowserView({
   refreshKey?: number;
   pageSteps?: number;
 }) {
-  // undefined: not read yet (nothing shown); null: never opened a page.
-  const [view, setView] = useState<AgentBrowserView | null | undefined>(undefined);
-  const [gone, setGone] = useState(false);
+  const epoch = useDaemonEpoch();
+  // Keyed by threadId so switching sessions never flashes the prior session's screenshot.
+  const [loaded, setLoaded] = useState<{ threadId: string; view: AgentBrowserView | null } | null>(null);
+  const [goneFor, setGoneFor] = useState<string | null>(null);
+
+  useEffect(() => {
+    setGoneFor((cur) => (cur === threadId ? cur : null));
+    setLoaded((cur) => (cur && cur.threadId === threadId ? cur : null));
+  }, [threadId]);
 
   useEffect(() => {
     let live = true;
     get<unknown>(`/build/sessions/${encodeURIComponent(threadId)}/browser`)
       .then((raw) => {
         if (!live) return;
-        setGone(false);
-        setView(decodeAgentBrowserView(raw));
+        setGoneFor(null);
+        setLoaded({ threadId, view: decodeAgentBrowserView(raw) });
       })
-      .catch(() => {
-        // An older daemon, a deleted session: say nothing rather than guess.
-        if (live) setGone(true);
+      .catch((err) => {
+        if (!live) return;
+        // Permanently suppress only for 404 (older daemon or deleted session);
+        // transient 500/offline recovers automatically on the next daemon epoch.
+        if (err instanceof ApiError && err.status === 404) {
+          setGoneFor(threadId);
+        }
       });
     return () => {
       live = false;
     };
-  }, [threadId, refreshKey, pageSteps]);
+  }, [threadId, refreshKey, pageSteps, epoch]);
+
+  const gone = goneFor === threadId;
+  const view = loaded && loaded.threadId === threadId ? loaded.view : undefined;
 
   if (gone || view === undefined) return null;
   if (view === null) {

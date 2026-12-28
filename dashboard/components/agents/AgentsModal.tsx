@@ -35,6 +35,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Briefcase, MessageCircle, Plus, Users, WifiOff, X } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import type { ModelOption } from "@/lib/types";
 import { Empty } from "@/components/ui";
 import { Modal } from "@/components/Modal";
@@ -80,6 +81,7 @@ export const AGENT_LIST_PX = 40;
 /** Everything a row needs to draw itself, resolved once so the list and the
  *  detail panel can never disagree about who they are showing. */
 export function useFaces(): { faces: FaceMap; supported: boolean; reload: () => void } {
+  const epoch = useDaemonEpoch();
   const [faces, setFaces] = useState<FaceMap>(null);
   const [supported, setSupported] = useState(true);
 
@@ -103,7 +105,7 @@ export function useFaces(): { faces: FaceMap; supported: boolean; reload: () => 
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, epoch]);
 
   return { faces, supported, reload };
 }

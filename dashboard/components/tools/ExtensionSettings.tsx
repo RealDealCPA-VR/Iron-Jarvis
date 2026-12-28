@@ -13,7 +13,7 @@
  * - Start when first used (`lazy`).
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, put } from "@/lib/api";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 
@@ -76,8 +76,24 @@ export function ExtensionSettings({
   const [now, setNow] = useState<ExtensionPolicy>(() => ({ ...(policy ?? {}) }));
   const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const activeNameRef = useRef(name);
+  activeNameRef.current = name;
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    const next = { ...(policy ?? {}) };
+    busyRef.current = false;
+    setBusy(false);
+    setSaved(next);
+    setNow(next);
+    setFilter("");
+    setError(null);
+    setDone(false);
+    // Reset only when switching to a different extension, preserving edits during parent polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name]);
   const pins = useMemo(() => new Set(now.pinned_tools ?? []), [now.pinned_tools]);
   const filteredTools = useMemo(() => {
     const f = filter.trim().toLowerCase();
@@ -96,23 +112,31 @@ export function ExtensionSettings({
   }
 
   async function save() {
-    if (busy || !dirty) return;
+    if (busyRef.current || busy || !dirty) return;
+    const startedName = name;
+    const snapshot = now;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const res = await put<{ policy?: ExtensionPolicy }>(
-        `/mcp/servers/${encodeURIComponent(name)}/policy`,
+        `/mcp/servers/${encodeURIComponent(startedName)}/policy`,
         changes,
       );
-      const next = { ...now, ...(res?.policy ?? {}) };
+      if (activeNameRef.current !== startedName) return;
+      const next = { ...snapshot, ...(res?.policy ?? {}) };
       setSaved(next);
       setNow(next);
       setDone(true);
       onSaved?.(next);
     } catch (err) {
+      if (activeNameRef.current !== startedName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (activeNameRef.current === startedName) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

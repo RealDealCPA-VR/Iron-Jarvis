@@ -27,7 +27,7 @@
  * One column top to bottom (it reads the same at 390 px); one quiet Close.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Modal } from "@/components/Modal";
 import {
@@ -46,6 +46,7 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
   const [on, setOn] = useState(start.on);
   const [undoId, setUndoId] = useState("");
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setOn(start.on);
@@ -53,6 +54,8 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
     setFailed(false);
   }, [folder, start.on]);
   const press = async (want: boolean) => {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setFailed(false);
     try {
@@ -62,11 +65,13 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
     } catch {
       setFailed(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
   const undo = async () => {
-    if (!undoId) return;
+    if (busyRef.current || busy || !undoId) return;
+    busyRef.current = true;
     setBusy(true);
     setFailed(false);
     try {
@@ -76,6 +81,7 @@ function NightlyTestSwitch({ folder, start }: { folder: string; start: NightlySw
     } catch {
       setFailed(true);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -132,7 +138,8 @@ export function CodingRecordPanel({
   open: boolean;
   onClose: () => void;
 }) {
-  const got = useRecordPanel(folder, open);
+  const [retryKey, setRetryKey] = useState(0);
+  const got = useRecordPanel(folder, open, retryKey);
   if (!open) return null;
   return (
     <Modal label={RECORD_PANEL_TITLE} onClose={onClose} testId="record-panel" className="w-full max-w-xl">
@@ -143,9 +150,19 @@ export function CodingRecordPanel({
             Reading the record…
           </p>
         ) : got === "failed" ? (
-          <p data-testid="record-panel-failed" className="text-zinc-500">
-            The record could not be read just now.
-          </p>
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-zinc-500">
+            <p data-testid="record-panel-failed">The record could not be read just now.</p>
+            {folder && folder.trim() ? (
+              <button
+                type="button"
+                data-testid="record-panel-retry"
+                onClick={() => setRetryKey((k) => k + 1)}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+            ) : null}
+          </div>
         ) : (
           <>
             {got.sentence ? (

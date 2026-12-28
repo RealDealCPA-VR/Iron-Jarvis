@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -142,8 +142,12 @@ export function KanbanBoard({
   compact?: boolean;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const busyIdsRef = useRef<Set<string>>(new Set());
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const busyId = busyIds.size > 0 ? (busyIds.values().next().value ?? null) : null;
 
   // Project scoping is a pure client-side filter over the incoming sessions, so
   // every downstream memo (lanes, byId) derives from the scoped set.
@@ -231,11 +235,15 @@ export function KanbanBoard({
     () => ({
       reload,
       notify: (kind, text) => setToast({ kind, text }),
+      busyIds,
     }),
-    [reload],
+    [reload, busyIds],
   );
 
   async function clearLane(lane: "completed" | "failed" | "stopped") {
+    if (clearingRef.current) return;
+    clearingRef.current = true;
+    setClearing(true);
     setToast(null);
     // v1.420.0: a stopped (cancelled) session has its own lane (see laneFor).
     const statuses = lane === "completed" ? ["completed"] : lane === "failed" ? ["failed"] : ["cancelled"];
@@ -248,6 +256,9 @@ export function KanbanBoard({
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : String(err);
       setToast({ kind: "err", text: `Could not clear ${lane}: ${msg}` });
+    } finally {
+      clearingRef.current = false;
+      setClearing(false);
     }
   }
 
@@ -276,6 +287,7 @@ export function KanbanBoard({
           confirmLabel="Move to the trash?"
           title={clearTitle("completed")}
           onConfirm={() => clearLane("completed")}
+          disabled={clearing}
           className="-my-1 whitespace-nowrap"
         />
       );
@@ -288,6 +300,7 @@ export function KanbanBoard({
           confirmLabel="Move to the trash?"
           title={clearTitle("failed")}
           onConfirm={() => clearLane("failed")}
+          disabled={clearing}
           className="-my-1 whitespace-nowrap"
         />
       );
@@ -300,6 +313,7 @@ export function KanbanBoard({
           confirmLabel="Move to the trash?"
           title={clearTitle("stopped")}
           onConfirm={() => clearLane("stopped")}
+          disabled={clearing}
           className="-my-1 whitespace-nowrap"
         />
       );
@@ -308,12 +322,14 @@ export function KanbanBoard({
   }
 
   async function act(kind: "approve" | "reject", id: string) {
-    setBusyId(id);
+    if (busyIdsRef.current.has(id)) return;
+    busyIdsRef.current.add(id);
+    setBusyIds(new Set(busyIdsRef.current));
     setToast(null);
     try {
       // Approve returns { merged: <result string> } — surface the REAL outcome
       // (a merge can be non-clean) instead of always claiming "merged".
-      const res = await post<{ merged?: string }>(`/reviews/${id}/${kind}`);
+      const res = await post<{ merged?: string }>(`/reviews/${encodeURIComponent(id)}/${kind}`);
       setToast({
         kind: "ok",
         text:
@@ -326,7 +342,8 @@ export function KanbanBoard({
       const msg = err instanceof ApiError ? err.message : String(err);
       setToast({ kind: "err", text: `Could not ${kind}: ${msg}` });
     } finally {
-      setBusyId(null);
+      busyIdsRef.current.delete(id);
+      setBusyIds(new Set(busyIdsRef.current));
     }
   }
 

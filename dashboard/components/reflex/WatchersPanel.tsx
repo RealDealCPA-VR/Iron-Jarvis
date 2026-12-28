@@ -109,6 +109,10 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
 
   const [enabling, setEnabling] = useState(false);
   const [polling, setPolling] = useState(false);
+  const enablingRef = useRef(false);
+  const pollingRef = useRef(false);
+  const submitRef = useRef(false);
+  const removingRef = useRef<Set<string>>(new Set());
   const [statusOk, setStatusOk] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -172,6 +176,8 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
   }
 
   async function enableSentinels() {
+    if (enablingRef.current || enabling) return;
+    enablingRef.current = true;
     setEnabling(true);
     setStatusOk(null);
     setStatusError(null);
@@ -185,11 +191,14 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     } catch (err) {
       setStatusError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      enablingRef.current = false;
       setEnabling(false);
     }
   }
 
   async function pollNow() {
+    if (pollingRef.current || polling) return;
+    pollingRef.current = true;
     setPolling(true);
     setStatusOk(null);
     setStatusError(null);
@@ -215,13 +224,16 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     } catch (err) {
       setStatusError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      pollingRef.current = false;
       setPolling(false);
     }
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitRef.current || busy) return;
     if (!name.trim() || !path.trim()) return;
+    submitRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -251,7 +263,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
       }
       await post("/sentinels", body);
       setOk(
-        `Watcher "${name.trim()}" added. Its first check records a baseline — pre-existing files never fire.`,
+        `Watcher "${name.trim()}" added. Its first check records a baseline, so pre-existing files never fire.`,
       );
       setName("");
       setPath("");
@@ -263,17 +275,22 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      submitRef.current = false;
       setBusy(false);
     }
   }
 
   async function remove(sentinelName: string) {
+    if (removingRef.current.has(sentinelName)) return;
+    removingRef.current.add(sentinelName);
     setDeleteError(null);
     try {
       await del(`/sentinels/${encodeURIComponent(sentinelName)}`);
       reload();
     } catch (err) {
       setDeleteError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      removingRef.current.delete(sentinelName);
     }
   }
 
@@ -417,7 +434,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
                     onChange={(e) => setName(e.target.value)}
                     placeholder="downloads-watch"
                     readOnly={!!editingName}
-                    title={editingName ? "The name is the watcher's key — delete and re-add to rename it" : undefined}
+                    title={editingName ? "The name is the watcher's key. Delete and re-add to rename it" : undefined}
                     className={`field ${editingName ? "opacity-70" : ""}`}
                   />
                 </div>
@@ -554,7 +571,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
                     ))}
                   </select>
                   <div className="mt-1 text-[11px] text-zinc-600">
-                    Carried onto the suggestion — a noticed change is never marked high risk.
+                    Carried onto the suggestion. A noticed change is never marked high risk.
                   </div>
                 </div>
               </div>
@@ -585,7 +602,7 @@ export function WatchersPanel({ embedded = false, onOpenRules }: WatchersPanelPr
                 </button>
               </div>
               <div className="text-[11px] text-zinc-600">
-                Adding never scans or fires — the first check records a baseline, so
+                Adding never scans or fires. The first check records a baseline, so
                 pre-existing files won&apos;t flood the backlog.
               </div>
               {ok && <SuccessNote>{ok}</SuccessNote>}

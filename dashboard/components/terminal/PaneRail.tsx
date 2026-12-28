@@ -546,6 +546,7 @@ export function PaneRail({
                       onChange={(e) => setDraft(e.target.value)}
                       onBlur={() => commit(p.id, p.label)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter") commit(p.id, p.label);
                         // Escape ABANDONS. A rename you cannot back out of is
                         // one people stop starting.

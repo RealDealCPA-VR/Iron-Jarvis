@@ -14,7 +14,7 @@
  * the table will be; `edit` is the same editor opened from the world header.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, Sparkles, Users, X } from "lucide-react";
 import { put, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -63,15 +63,35 @@ export function TeamEditor({
   onCancel?: () => void;
 }) {
   const path = `/projects/${encodeURIComponent(projectId)}/team`;
-  const { data, error, loading } = useApi<TeamResponse>(path);
+  const { data, error, loading, reload } = useApi<TeamResponse>(path);
   const [draft, setDraft] = useState<WorldMember[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const activeProjectRef = useRef(projectId);
+  const prevProjectRef = useRef(projectId);
+  const staleDataRef = useRef<TeamResponse | null>(null);
+  activeProjectRef.current = projectId;
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (prevProjectRef.current !== projectId) {
+      prevProjectRef.current = projectId;
+      staleDataRef.current = data;
+    }
+    savingRef.current = false;
+    setDraft(null);
+    setSaving(false);
+    setSaveError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
   // Seed the draft ONCE from the daemon's team; later polls of nothing (this
   // is a single GET) never clobber what the user is arranging.
   useEffect(() => {
-    if (draft === null && data) setDraft(Array.isArray(data.team) ? data.team : []);
+    if (draft === null && data && data !== staleDataRef.current) {
+      staleDataRef.current = null;
+      setDraft(Array.isArray(data.team) ? data.team : []);
+    }
   }, [data, draft]);
 
   const team = draft ?? [];
@@ -97,6 +117,9 @@ export function TeamEditor({
   }
 
   async function save() {
+    if (savingRef.current || saving) return;
+    const startedProject = projectId;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -105,13 +128,18 @@ export function TeamEditor({
       const res = await put<Partial<TeamResponse> & { thread_id?: string | null }>(path, {
         members: teamWireNames(team),
       });
+      if (activeProjectRef.current !== startedProject) return;
       const saved = res && Array.isArray(res.team) ? res.team : team;
       const tid = res && typeof res.thread_id === "string" && res.thread_id ? res.thread_id : null;
       await onSaved(saved, tid);
     } catch (e) {
+      if (activeProjectRef.current !== startedProject) return;
       setSaveError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setSaving(false);
+      if (activeProjectRef.current === startedProject) {
+        savingRef.current = false;
+        setSaving(false);
+      }
     }
   }
 
@@ -145,7 +173,14 @@ export function TeamEditor({
         <ErrorNote>
           {/* v1.354.0 (G59): the panels' one "couldn't load" sentence; the
               code and the server's words ride the hover title. */}
-          <span title={failureDetail(error)}>{couldntLoad("The team", error)}</span>
+          <span title={failureDetail(error)}>{couldntLoad("The team", error)}</span>{" "}
+          <button
+            type="button"
+            onClick={reload}
+            className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          >
+            Try again
+          </button>
         </ErrorNote>
       ) : (
         <>
@@ -155,7 +190,7 @@ export function TeamEditor({
             </h3>
             {team.length === 0 ? (
               <p data-testid="team-empty" className="text-sm text-zinc-500">
-                Nobody yet — add a suggestion or anyone from your agents below.
+                Nobody yet. Add a suggestion or anyone from your agents below.
               </p>
             ) : (
               <ul className="flex flex-wrap gap-2">
@@ -280,7 +315,7 @@ export function TeamEditor({
           </div>
 
           <p data-testid="team-reseat-note" className="text-xs text-zinc-500">
-            The team applies to the next objective you start in this project — Jarvis hands
+            The team applies to the next objective you start in this project. Jarvis hands
             that work only to these agents.
           </p>
 

@@ -21,7 +21,7 @@
 //   ask says so in amber, sorted first, instead of "Working".
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { takeMissionStart } from "@/lib/missionStart";
 import { ArrowUp, FolderKanban } from "lucide-react";
 import { COMPOSER_CARD_EDGE, composerChipClass } from "@/lib/composerChips";
@@ -131,6 +131,7 @@ export function MissionComposer({
   const [picked, setPicked] = useState("");
   const projectId = fixedProject || picked;
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const { data: projData } = useApi<{ projects: Project[] }>(fixedProject ? null : "/projects");
   const { data: missionData } = useApi<unknown>(
@@ -147,7 +148,8 @@ export function MissionComposer({
 
   const start = async () => {
     const text = objective.trim();
-    if (!text || busy) return;
+    if (!text || busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -166,6 +168,7 @@ export function MissionComposer({
             : "Could not start the objective.",
       );
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -264,7 +267,7 @@ export function MissionComposer({
           </p>
         )}
         {error && (
-          <p data-testid="mission-start-error" className="px-2 text-[12px] text-tone-danger">
+          <p data-testid="mission-start-error" role="alert" className="px-2 text-[12px] text-tone-danger">
             {error}
           </p>
         )}

@@ -442,6 +442,7 @@ export function DirectoryTree({
               value={typedRoot}
               onChange={(e) => setTypedRoot(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   goTypedRoot();
@@ -585,6 +586,7 @@ export function DirectoryTree({
                 value={typedRoot}
                 onChange={(e) => setTypedRoot(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     goTypedRoot();

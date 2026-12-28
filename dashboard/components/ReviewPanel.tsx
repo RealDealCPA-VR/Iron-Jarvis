@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, X, GitBranch, ShieldCheck } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
 import type { Review } from "@/lib/types";
@@ -18,20 +18,38 @@ export function ReviewPanel({
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
+
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(null);
+    setResult(null);
+    setError(null);
+  }, [sessionId]);
 
   async function act(kind: "approve" | "reject") {
+    if (busyRef.current || busy !== null) return;
+    const startedSession = sessionId;
+    busyRef.current = true;
     setBusy(kind);
     setError(null);
     try {
-      const res = await post<Record<string, unknown>>(`/reviews/${sessionId}/${kind}`);
+      const res = await post<Record<string, unknown>>(`/reviews/${encodeURIComponent(startedSession)}/${kind}`);
+      if (activeSessionRef.current !== startedSession) return;
       setResult(
-        kind === "approve" ? `Approved — merged ${res?.merged ?? ""}`.trim() : "Rejected.",
+        kind === "approve" ? `Approved: merged ${res?.merged ?? ""}`.trim() : "Rejected.",
       );
       onAction?.();
     } catch (err) {
+      if (activeSessionRef.current !== startedSession) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      if (activeSessionRef.current === startedSession) {
+        busyRef.current = false;
+        setBusy(null);
+      }
     }
   }
 
@@ -80,6 +98,7 @@ export function ReviewPanel({
         ) : (
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => act("approve")}
               disabled={busy !== null}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-emerald-500 disabled:opacity-40"
@@ -87,6 +106,7 @@ export function ReviewPanel({
               {busy === "approve" ? <LoaderInline label="Approving…" /> : <><Check size={15} /> Approve & merge</>}
             </button>
             <button
+              type="button"
               onClick={() => act("reject")}
               disabled={busy !== null}
               className="inline-flex items-center gap-2 rounded-xl border border-rose-500/40 px-4 py-2 text-sm font-semibold text-rose-200 transition-colors hover:bg-rose-500/10 disabled:opacity-40"

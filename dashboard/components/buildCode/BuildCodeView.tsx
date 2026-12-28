@@ -4331,6 +4331,7 @@ export function BuildCodeView({
           maxLength={120}
           onChange={(e) => setRenaming({ id: s.id, text: e.target.value })}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter") {
               e.preventDefault();
               void saveRename(s.id, renaming.text, s.title);

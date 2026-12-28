@@ -18,7 +18,7 @@
  * reads a value off the row.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { ApiError, patch } from "@/lib/api";
 import { ErrorNote, LoaderInline } from "@/components/ui";
@@ -141,6 +141,7 @@ export function EditPack({
   const [newEnv, setNewEnv] = useState<NewRow[]>([]);
   const [newHeaders, setNewHeaders] = useState<NewRow[]>([]);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [nothing, setNothing] = useState(false);
   const ids = useState(() => ({ n: 1 }))[0];
@@ -160,12 +161,13 @@ export function EditPack({
   }
 
   async function save() {
-    if (busy) return;
+    if (busyRef.current || busy) return;
     const b = body();
     if (Object.keys(b).length === 0) {
       setNothing(true);
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -174,6 +176,7 @@ export function EditPack({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -469,7 +472,8 @@ export function EditPack({
           type="button"
           data-testid={`edit-cancel-${name}`}
           onClick={onCancel}
-          className="text-[12px] font-medium text-zinc-500 hover:text-zinc-300"
+          disabled={busy}
+          className="text-[12px] font-medium text-zinc-500 hover:text-zinc-300 disabled:opacity-40"
         >
           Cancel
         </button>

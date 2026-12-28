@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { goalListWords, type GoalList, type GoalListItem, type GoalRecord } from "@/components/GoalsStrip";
 
 /** How many items of a group the card shows before "and N more". */
@@ -38,18 +39,37 @@ function count(v: number | null | undefined): number {
 }
 
 /** What changes when the list does: the refetch key while it is open. */
-function listKey(g: Pick<GoalRecord, "worklist" | "last_run_at">): string {
+function listKey(g: Pick<GoalRecord, "id" | "worklist" | "last_run_at">): string {
   const s = g.worklist?.summary ?? {};
-  return [s.total, s.done, s.doing, s.pending, s.failed, g.last_run_at ?? ""].join(":");
+  return [g.id, s.total, s.done, s.doing, s.pending, s.failed, g.last_run_at ?? ""].join(":");
 }
 
 export function GoalListLine({ goal }: { goal: GoalRecord }) {
+  const epoch = useDaemonEpoch();
   const words = goalListWords(goal);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<GoalList["items"] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const key = listKey(goal);
   const loadedFor = useRef<string | null>(null);
+  const prevEpochRef = useRef(epoch);
+
+  useEffect(() => {
+    setItems(null);
+    setFailed(false);
+    loadedFor.current = null;
+  }, [goal.id]);
+
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    if (open && failed) {
+      loadedFor.current = null;
+      setFailed(false);
+      setRetryNonce((n) => n + 1);
+    }
+  }, [epoch, open, failed]);
 
   useEffect(() => {
     // Read only while the list is open on screen, once per change of its
@@ -78,7 +98,7 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
       // A read cut short (closed, or the counts moved on) is read again.
       if (!settled) loadedFor.current = null;
     };
-  }, [open, key, goal.id]);
+  }, [open, key, goal.id, retryNonce]);
 
   if (!words) return null;
   const summary = goal.worklist?.summary ?? {};
@@ -106,7 +126,21 @@ export function GoalListLine({ goal }: { goal: GoalRecord }) {
           // A block inside the line's <dd>: the groups stack under it.
           <div data-testid={`goal-list-items-${goal.id}`} className="mt-1.5 space-y-2">
             {failed ? (
-              <p className="text-zinc-500">The list could not be read just now. Show it again in a moment.</p>
+              <p className="text-zinc-500">
+                The list could not be read just now.{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    loadedFor.current = null;
+                    setFailed(false);
+                    setRetryNonce((n) => n + 1);
+                  }}
+                  className="font-medium text-accent-soft underline-offset-2 hover:underline"
+                >
+                  Try again
+                </button>
+                .
+              </p>
             ) : items == null ? (
               <p className="text-zinc-600">Reading the list…</p>
             ) : (

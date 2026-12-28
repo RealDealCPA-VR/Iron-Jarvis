@@ -34,9 +34,12 @@
  * No new card styles: Tonight's row look, the calm Badge and ConfirmButton.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ExternalLink, Loader2, Sunrise } from "lucide-react";
 import { Badge, ConfirmButton } from "@/components/ui";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import {
   afterKeepWords,
   attemptName,
@@ -118,9 +121,10 @@ function NightTaskRow({
   onChanged: () => void;
   onOpenSession: (threadId: string, opts?: { changes?: boolean }) => void;
 }) {
-  const [busy, setBusy] = useState<"" | "push" | "pr">("");
+  const [busy, setBusy] = useState<"" | "push" | "pr" | "throw">("");
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  const actionRef = useRef(false);
   const words = nightStateWords(row.state);
   const s = row.session;
   const live = s.exists && s.hasBranch && !s.removed;
@@ -141,20 +145,28 @@ function NightTaskRow({
   }, [readAttempts, row.state]);
 
   async function keep(turnId: string, attempt: string) {
-    if (keeping || busy) return;
+    if (actionRef.current || keeping || busy) return;
+    actionRef.current = true;
     setKeeping(attempt);
     setProblem(null);
     setSaid(null);
-    const out = await keepAttempt(row.threadId, turnId, attempt);
-    setKeeping(null);
-    if (out.ok) setSaid([out.words, out.note].filter(Boolean).join(" ") || "Kept.");
-    else setProblem(out.words);
-    await readAttempts();
-    onChanged();
+    try {
+      const out = await keepAttempt(row.threadId, turnId, attempt);
+      if (out.ok) setSaid([out.words, out.note].filter(Boolean).join(" ") || "Kept.");
+      else setProblem(out.words);
+      await readAttempts();
+      onChanged();
+    } catch (e) {
+      setProblem(errorWords(e));
+    } finally {
+      actionRef.current = false;
+      setKeeping(null);
+    }
   }
 
-  async function act(kind: "push" | "pr", fn: () => Promise<string | null>) {
-    if (busy) return;
+  async function act(kind: "push" | "pr" | "throw", fn: () => Promise<string | null>) {
+    if (actionRef.current || keeping || busy) return;
+    actionRef.current = true;
     setBusy(kind);
     setProblem(null);
     setSaid(null);
@@ -163,8 +175,10 @@ function NightTaskRow({
       if (note) setSaid(note);
     } catch (e) {
       setProblem(errorWords(e));
+    } finally {
+      actionRef.current = false;
+      setBusy("");
     }
-    setBusy("");
     onChanged();
   }
 
@@ -320,7 +334,7 @@ function NightTaskRow({
           <button
             type="button"
             data-testid={`last-night-push-${row.id}`}
-            disabled={!!busy}
+            disabled={!!busy || !!keeping}
             onClick={() =>
               void act("push", async () => {
                 await pushNightBranch(row.threadId);
@@ -337,7 +351,7 @@ function NightTaskRow({
           <button
             type="button"
             data-testid={`last-night-pr-${row.id}`}
-            disabled={!!busy}
+            disabled={!!busy || !!keeping}
             onClick={() =>
               void act("pr", async () => {
                 const url = await openNightPullRequest(row.threadId);
@@ -368,17 +382,13 @@ function NightTaskRow({
               label="Throw away"
               confirmLabel="Move its folder to the trash?"
               title="Its branch folder goes to Iron Jarvis's trash; the branch itself is kept."
-              onConfirm={async () => {
-                setProblem(null);
-                setSaid(null);
-                try {
+              disabled={!!busy || !!keeping}
+              onConfirm={() =>
+                act("throw", async () => {
                   const note = await throwAwayNightFolder(row.threadId);
-                  setSaid(note || `The folder is in Iron Jarvis's trash; the branch ${row.branch} is kept.`);
-                } catch (e) {
-                  setProblem(errorWords(e));
-                }
-                onChanged();
-              }}
+                  return note || `The folder is in Iron Jarvis's trash; the branch ${row.branch} is kept.`;
+                })
+              }
             />
           </span>
         ) : null}
@@ -513,8 +523,9 @@ export function LastNightList({
   /** A night a link named (`/terminals?night=<date>`): shown open. */
   focusNight?: string | null;
 }) {
+  const epoch = useDaemonEpoch();
   const [nights, setNights] = useState<NightSummary[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ failure: FailureLike; notFound: boolean } | null>(null);
   // The earlier nights that are open (their merge preview is read only then).
   const [openOlder, setOpenOlder] = useState<ReadonlySet<string>>(() => new Set(focusNight ? [focusNight] : []));
 
@@ -523,17 +534,14 @@ export function LastNightList({
       setNights(await listSummaries());
       setLoadError(null);
     } catch (e) {
-      setLoadError(
-        e && typeof e === "object" && "status" in e && (e as { status?: number }).status === 404
-          ? "This version of Iron Jarvis has no Last night summary yet."
-          : errorWords(e),
-      );
+      const f = failureOf(e);
+      setLoadError({ failure: f, notFound: f.status === 404 });
     }
   }, []);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, epoch]);
   useVisibleInterval(() => void refresh(), NIGHT_POLL_MS);
 
   const newest = nights?.[0] ?? null;
@@ -556,20 +564,59 @@ export function LastNightList({
         </p>
       </header>
 
-      {loadError ? (
-        <p role="alert" className="px-2 text-[12px] text-tone-danger">
-          {loadError}
-        </p>
+      {nights === null && loadError ? (
+        loadError.notFound ? (
+          <p role="alert" className="px-2 text-[12px] text-tone-danger">
+            This version of Iron Jarvis has no Last night summary yet.
+          </p>
+        ) : (
+          <div role="alert" data-testid="last-night-load-error">
+            <LoadFailedLine
+              thing="Last night"
+              error={loadError.failure}
+              onRetry={() => void refresh()}
+              className="px-2 text-[12px] text-zinc-500"
+            />
+          </div>
+        )
       ) : nights === null ? (
         <p className="flex items-center gap-1.5 px-2 text-[12px] text-zinc-500">
           <Loader2 size={12} className="animate-spin" /> Reading last night…
         </p>
       ) : !newest ? (
-        <p data-testid="last-night-empty" className="px-2 text-[13px] text-zinc-500">
-          No night has ended yet. Queue tasks in Tonight; their summary is here in the morning.
-        </p>
+        <>
+          {loadError ? (
+            <p role="status" data-testid="last-night-refresh-error" className="px-2 text-[12px] text-tone-warn">
+              Couldn&apos;t refresh last night just now.{" "}
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+              .
+            </p>
+          ) : null}
+          <p data-testid="last-night-empty" className="px-2 text-[13px] text-zinc-500">
+            No night has ended yet. Queue tasks in Tonight; their summary is here in the morning.
+          </p>
+        </>
       ) : (
         <>
+          {loadError ? (
+            <p role="status" data-testid="last-night-refresh-error" className="px-2 text-[12px] text-tone-warn">
+              Couldn&apos;t refresh last night. Showing the last known summary.{" "}
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
+              .
+            </p>
+          ) : null}
           <NightBlock summary={newest} newest active onChanged={() => void refresh()} onOpenSession={onOpenSession} />
           {older.length ? (
             <div data-testid="last-night-older" className="space-y-1 pt-2">
