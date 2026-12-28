@@ -11,6 +11,7 @@ import {
 import Link from "next/link";
 import { describeEngineExit } from "@/lib/format";
 import { onTabListKeyDown } from "@/lib/tabListKeyDown";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   Sparkles,
   Image as ImageIcon,
@@ -2076,13 +2077,20 @@ function StudioView({
   const [nowTick, setNowTick] = useState(0);
 
   // Resume detection: a stored session whose terminal is still alive on the daemon.
+  const studioEpoch = useDaemonEpoch();
+  const resumeResolvedRef = useRef(false);
   useEffect(() => {
+    if (resumeResolvedRef.current) return;
     const saved = readStudioStore().session;
-    if (!saved) return;
+    if (!saved) {
+      resumeResolvedRef.current = true;
+      return;
+    }
     let cancelled = false;
-    get<StudioTail>(`/creative/studio/${saved.terminal_id}/tail?chars=1`)
+    get<StudioTail>(`/creative/studio/${encodeURIComponent(saved.terminal_id)}/tail?chars=1`)
       .then((t) => {
         if (cancelled) return;
+        resumeResolvedRef.current = true;
         if (t.alive) setResumeOffer(saved);
         else {
           // Exited — nothing to resume; say so instead of silently clearing.
@@ -2093,15 +2101,16 @@ function StudioView({
       .catch((e: unknown) => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 404) {
+          resumeResolvedRef.current = true;
           writeStudioStore({ session: undefined });
           setLostNote(true);
         }
-        // Offline/transient errors: keep the stored session for the next visit.
+        // Offline/transient errors: keep the stored session and retry on daemon reconnect.
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [studioEpoch]);
 
   // The composer stays locked until the CLI is ACTUALLY ready — the tail poll
   // clears `booting` on the real readiness signal (auto mode confirmed for a

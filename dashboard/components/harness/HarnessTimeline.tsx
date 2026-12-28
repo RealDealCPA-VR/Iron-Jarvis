@@ -600,6 +600,7 @@ export const HarnessTimeline = memo(function HarnessTimeline({
   const onPick = useCallback((key: string) => setPicked(key), []);
   const onKey = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       if (e.key !== "Escape") return;
       // Esc closes the details first, then the node's steps (the graph again).
       if (picked) setPicked(null);

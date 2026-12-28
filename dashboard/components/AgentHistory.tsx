@@ -13,7 +13,7 @@
  * command/path/url clipped, ok/failed, and any text collapsed by default.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, get } from "@/lib/api";
 import {
   Ban,
@@ -163,6 +163,8 @@ function SessionDetail({
   session: HistorySession;
   onClose: () => void;
 }) {
+  const sessionKey = `${session.harness}\0${session.id}`;
+  const [forSession, setForSession] = useState(sessionKey);
   const detail = useApi<HistorySessionDetail>(detailPath(session.harness, session.id, 0));
   // Later pages, appended in order behind the first one useApi holds.
   const [more, setMore] = useState<AgentEvent[]>([]);
@@ -171,26 +173,63 @@ function SessionDetail({
   // The daemon answered an empty page before the total was reached (the log
   // shrank under us): stop offering more — "N of M" stays on screen, honestly.
   const [ended, setEnded] = useState(false);
+  const moreLoadingRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  const prevSessionKeyRef = useRef(sessionKey);
+  useEffect(() => {
+    if (prevSessionKeyRef.current === sessionKey) return;
+    prevSessionKeyRef.current = sessionKey;
+    genRef.current += 1;
+    moreLoadingRef.current = false;
+    setForSession(sessionKey);
+    setMore([]);
+    setMoreLoading(false);
+    setMoreError(null);
+    setEnded(false);
+  }, [sessionKey]);
+
+  const sameSession = forSession === sessionKey;
+  const activeMore = sameSession ? more : [];
+  const activeEnded = sameSession ? ended : false;
   const d = detail.data;
-  const events = d ? [...(d.events ?? []), ...more] : [];
+  const events = d ? [...(d.events ?? []), ...activeMore] : [];
   const total = d ? Math.max(d.events_total ?? events.length, events.length) : 0;
-  const hasMore = !!d && !ended && events.length < total;
+  const hasMore = !!d && !activeEnded && events.length < total;
 
   async function loadMore() {
-    if (moreLoading) return;
+    if (moreLoadingRef.current) return;
+    const mine = genRef.current;
+    moreLoadingRef.current = true;
+    setForSession(sessionKey);
     setMoreLoading(true);
     setMoreError(null);
     try {
       const page = await get<HistorySessionDetail>(
         detailPath(session.harness, session.id, events.length),
       );
+      if (!mountedRef.current || genRef.current !== mine) return;
       const got = page?.events ?? [];
       setMore((prev) => [...prev, ...got]);
       if (got.length === 0) setEnded(true);
     } catch (e) {
-      setMoreError(e instanceof ApiError ? e : new ApiError(String(e), 0));
+      if (mountedRef.current && genRef.current === mine) {
+        setMoreError(e instanceof ApiError ? e : new ApiError(String(e), 0));
+      }
     } finally {
-      setMoreLoading(false);
+      if (genRef.current === mine) {
+        moreLoadingRef.current = false;
+        if (mountedRef.current) setMoreLoading(false);
+      }
     }
   }
   const findings = d?.findings ?? [];
@@ -239,6 +278,7 @@ function SessionDetail({
           </h3>
           {d.findings_error ? (
             <p
+              role="alert"
               data-testid="history-findings-error"
               className="mt-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-200"
             >

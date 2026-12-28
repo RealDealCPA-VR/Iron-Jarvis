@@ -117,7 +117,11 @@ export function FolderSortCard({
   /** The chat this card is in, read at the press (its id and Local only). */
   scope?: () => StackScope;
 }) {
-  const [rows, setRows] = useState<FolderRow[]>(card.rows);
+  const [stateForPlan, setStateForPlan] = useState(card.plan_id);
+  const [rowsState, setRowsState] = useState<{ planId: string; rows: FolderRow[] }>({
+    planId: card.plan_id,
+    rows: card.rows,
+  });
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ folder: string; name: string }>({ folder: "", name: "" });
@@ -125,114 +129,169 @@ export function FolderSortCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const busyRef = useRef(false);
+  const genRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
     };
   }, []);
+  const prevPlanIdRef = useRef(card.plan_id);
+  useEffect(() => {
+    if (prevPlanIdRef.current === card.plan_id) return;
+    prevPlanIdRef.current = card.plan_id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setStateForPlan(card.plan_id);
+    setRowsState({ planId: card.plan_id, rows: card.rows });
+    setAll(false);
+    setEditing(null);
+    setDraft({ folder: "", name: "" });
+    setPicker(false);
+    setBusy(false);
+    setError("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.plan_id]);
+
+  const samePlan = stateForPlan === card.plan_id;
+  const rows = rowsState.planId === card.plan_id ? rowsState.rows : card.rows;
+  const activeAll = samePlan ? all : false;
+  const activeEditing = samePlan ? editing : null;
+  const activeDraft = samePlan ? draft : { folder: "", name: "" };
+  const activePicker = samePlan ? picker : false;
+  const activeBusy = samePlan ? busy : false;
+  const activeError = samePlan ? error : "";
+
+  const setRows = (updater: (cur: FolderRow[]) => FolderRow[]) => {
+    setRowsState((prev) => ({
+      planId: card.plan_id,
+      rows: updater(prev.planId === card.plan_id ? prev.rows : card.rows),
+    }));
+  };
 
   const settlePile = (path: string, next: StackCard) =>
     onSettle({ ...card, piles: { ...(card.piles ?? {}), [path]: next } });
 
   function startEdit(row: FolderRow) {
     const [folder, name] = splitPlace(row.to || row.from);
+    setStateForPlan(card.plan_id);
     setDraft({ folder, name });
     setEditing(row.from);
   }
 
   function saveEdit() {
-    if (editing == null) return;
-    setRows((cur) => placeAt(cur, editing, draft.folder, draft.name));
+    if (activeEditing == null) return;
+    setRows((cur) => placeAt(cur, activeEditing, activeDraft.folder, activeDraft.name));
     setEditing(null);
   }
 
   // confirmPlan, never a bare `confirm`: a call of `confirm()` reads as the
   // browser's own prompt, and settings-panel-words G68 pins that none exists.
   async function confirmPlan() {
-    if (busyRef.current || busy) return;
+    if (busyRef.current || activeBusy) return;
+    const mine = genRef.current;
+    const snap = card;
+    const snapRows = rows;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     try {
       const res = await post<{ card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/move`,
-        moveBody(rows, card.rows),
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/move`,
+        moveBody(snapRows, snap.rows),
         { timeoutMs: 180_000 },
       );
-      if (!mountedRef.current) return;
-      const fresh = decodeFolderSortCard(res.card) ?? card;
-      onSettle({ ...fresh, piles: card.piles, undone: false });
+      if (!mountedRef.current || genRef.current !== mine) return;
+      const fresh = decodeFolderSortCard(res.card) ?? snap;
+      onSettle({ ...fresh, piles: snap.piles, undone: false });
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       // The wait may have run out while the daemon moved the files: the card
       // as it is now says what really happened, never "Nothing was moved"
       // over files that moved.
       let fresh: Card | null = null;
       try {
-        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(card.plan_id)}`);
+        const now = await get<{ card?: unknown }>(`/documents/stack/${encodeURIComponent(snap.plan_id)}`);
         fresh = decodeFolderSortCard(now.card);
       } catch {
         fresh = null;
       }
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const refused = typeof (err as { status?: unknown })?.status === "number" && (err as { status: number }).status >= 400;
       if (fresh?.applied) {
-        onSettle({ ...fresh, piles: card.piles, undone: false });
+        onSettle({ ...fresh, piles: snap.piles, undone: false });
       } else if (fresh && refused) {
         setError(errorWords(err, "The files were not moved. Nothing was changed."));
       } else {
         setError("No answer came back, so the files may still be moving. Open this chat again to see the plan as it is now.");
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function undo() {
-    if (busyRef.current || busy) return;
+    if (busyRef.current || activeBusy) return;
+    const mine = genRef.current;
+    const snap = card;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     try {
       const res = await post<{ output?: string; card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/undo`,
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/undo`,
         {},
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const said = folderUndoNote(res.output);
-      onSettle({ ...card, applied: false, undone: true, ...(said ? { undo_note: said } : {}) });
+      onSettle({ ...snap, applied: false, undone: true, ...(said ? { undo_note: said } : {}) });
     } catch (err) {
-      if (mountedRef.current) setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      if (mountedRef.current && genRef.current === mine) {
+        setError(errorWords(err, "Couldn't undo that. Try again, or use Activity."));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   async function sortPile(path: string) {
-    if (busyRef.current || busy) return;
+    if (busyRef.current || activeBusy) return;
+    const mine = genRef.current;
+    const snap = card;
     const sc = scope?.() ?? null;
     busyRef.current = true;
+    setStateForPlan(snap.plan_id);
     setBusy(true);
     setError("");
     try {
       const res = await post<{ card?: unknown }>(
-        `/documents/stack/${encodeURIComponent(card.plan_id)}/pile`,
+        `/documents/stack/${encodeURIComponent(snap.plan_id)}/pile`,
         { path, thread_id: sc?.threadId ?? "", local_only: sc?.localOnly === true },
         { timeoutMs: 600_000 },
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const pile = decodeStackCard(res.card);
       if (pile) settlePile(path, pile);
       else setError("No plan came back for that file.");
     } catch (err) {
-      if (mountedRef.current) setError(errorWords(err, "That file could not be sorted. Nothing was written."));
+      if (mountedRef.current && genRef.current === mine) {
+        setError(errorWords(err, "That file could not be sorted. Nothing was written."));
+      }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -257,7 +316,7 @@ export function FolderSortCard({
 
   if (card.applied) {
     const moved = card.rows.filter((r) => r.trash || r.to !== r.from);
-    const shown = all ? moved : moved.slice(0, FIRST_ROWS);
+    const shown = activeAll ? moved : moved.slice(0, FIRST_ROWS);
     return (
       <div className="space-y-2">
         <div
@@ -271,7 +330,7 @@ export function FolderSortCard({
             <button
               type="button"
               onClick={() => void undo()}
-              disabled={busy}
+              disabled={activeBusy}
               className="ml-auto rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-zinc-200 hover:border-white/20 disabled:opacity-50"
             >
               Undo
@@ -297,15 +356,15 @@ export function FolderSortCard({
               </li>
             ))}
           </ul>
-          {moved.length > FIRST_ROWS && !all && (
+          {moved.length > FIRST_ROWS && !activeAll && (
             <button type="button" onClick={() => setAll(true)} className="text-[12px] text-zinc-400 hover:text-zinc-100">
               Show all {moved.length}
             </button>
           )}
           <p className="text-[11px] text-zinc-500 [overflow-wrap:anywhere]">One Undo puts every file back where it was.</p>
-          {error && (
+          {activeError && (
             <p role="alert" className="text-[12px] text-tone-danger">
-              {error}
+              {activeError}
             </p>
           )}
         </div>
@@ -314,7 +373,7 @@ export function FolderSortCard({
     );
   }
 
-  const shown = all ? rows : rows.slice(0, FIRST_ROWS);
+  const shown = activeAll ? rows : rows.slice(0, FIRST_ROWS);
   return (
     <div className="space-y-2">
       <div
@@ -335,18 +394,18 @@ export function FolderSortCard({
             <li key={r.from} className="text-[12px]">
               <RowLine
                 row={r}
-                editing={editing === r.from}
+                editing={activeEditing === r.from}
                 onEdit={() => startEdit(r)}
                 onLeave={() => setRows((cur) => leaveHere(cur, r.from))}
               />
-              {editing === r.from && (
+              {activeEditing === r.from && (
                 <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="folder-edit">
                   <label className="sr-only" htmlFor={`folder-dir-${card.plan_id}`}>
                     Folder of {r.from}
                   </label>
                   <input
                     id={`folder-dir-${card.plan_id}`}
-                    value={draft.folder}
+                    value={activeDraft.folder}
                     placeholder={`${card.root_name} itself`}
                     onChange={(e) => setDraft((d) => ({ ...d, folder: e.target.value }))}
                     onKeyDown={(e) => e.stopPropagation()}
@@ -367,7 +426,7 @@ export function FolderSortCard({
                   </label>
                   <input
                     id={`folder-name-${card.plan_id}`}
-                    value={draft.name}
+                    value={activeDraft.name}
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                     onKeyDown={(e) => {
                       e.stopPropagation();
@@ -399,7 +458,7 @@ export function FolderSortCard({
             </li>
           ))}
         </ul>
-        {rows.length > FIRST_ROWS && !all && (
+        {rows.length > FIRST_ROWS && !activeAll && (
           <button
             type="button"
             data-testid="folder-show-all"
@@ -432,28 +491,28 @@ export function FolderSortCard({
               <button
                 type="button"
                 onClick={() => void sortPile(o.path)}
-                disabled={busy}
+                disabled={activeBusy}
                 className="rounded-md px-1.5 py-0.5 text-accent-soft hover:bg-accent/[0.08] disabled:opacity-50"
               >
                 Sort it into documents
               </button>
             </div>
           ))}
-        {error && (
+        {activeError && (
           <p role="alert" className="text-[12px] text-tone-danger">
-            {error}
+            {activeError}
           </p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
           <span className="mr-auto min-w-0 text-[11px] text-zinc-500 [overflow-wrap:anywhere]">
             Nothing moves until you confirm. Nothing is deleted: copies go to Iron Jarvis&apos;s trash.
           </span>
-          <Button variant="primary" size="sm" onClick={() => void confirmPlan()} disabled={busy} data-testid="folder-confirm">
+          <Button variant="primary" size="sm" onClick={() => void confirmPlan()} disabled={activeBusy} data-testid="folder-confirm">
             Confirm
           </Button>
         </div>
         <FilePickerModal
-          open={picker}
+          open={activePicker}
           pickFolders
           start={card.root}
           title={`Choose a folder inside ${card.root_name}`}

@@ -618,7 +618,8 @@ export function ConnectDoors({
           result = await post<ConnectionTestResult>(`/connections/custom/test`);
         }
       } else {
-        const answer = await post<KeySaveAnswer>(`/connections/${keyProvider}/key?check=1`, {
+        const encProvider = encodeURIComponent(keyProvider);
+        const answer = await post<KeySaveAnswer>(`/connections/${encProvider}/key?check=1`, {
           key: keyValue.trim(),
         });
         saved = answer?.saved !== false;
@@ -627,7 +628,7 @@ export function ConnectDoors({
         result =
           answer?.test && typeof answer.test.ok === "boolean"
             ? (answer.test as ConnectionTestResult)
-            : await post<ConnectionTestResult>(`/connections/${keyProvider}/test`);
+            : await post<ConnectionTestResult>(`/connections/${encProvider}/test`);
       }
       setKeyResult(result);
       setKeyNotSaved(!saved);

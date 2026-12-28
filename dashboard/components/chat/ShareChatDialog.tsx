@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Modal } from "@/components/Modal";
 
 type ShareMode = "full" | "compact";
@@ -72,10 +73,15 @@ export function ShareChatDialog({
   title: string;
   onClose: () => void;
 }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [mode, setMode] = useState<ShareMode>("full");
   const [results, setResults] = useState<Partial<Record<ShareMode, ShareResult>>>({});
   const resultsRef = useRef<Partial<Record<ShareMode, ShareResult>>>({});
   const reqSeqRef = useRef(0);
+  const htmlSeqRef = useRef(0);
+  const htmlBusyRef = useRef(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const [loading, setLoading] = useState(false);
@@ -88,15 +94,35 @@ export function ShareChatDialog({
     return () => {
       mountedRef.current = false;
       reqSeqRef.current += 1;
+      htmlSeqRef.current += 1;
+      htmlBusyRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
+  const prevThreadIdRef = useRef(threadId);
   useEffect(() => {
+    if (prevThreadIdRef.current === threadId) return;
+    prevThreadIdRef.current = threadId;
+    reqSeqRef.current += 1;
+    htmlSeqRef.current += 1;
+    htmlBusyRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     resultsRef.current = {};
     setResults({});
     setError(null);
+    setHtmlBusy(false);
+    setCopied(false);
   }, [threadId]);
 
   const load = useCallback(
@@ -114,7 +140,7 @@ export function ShareChatDialog({
       setLoading(true);
       try {
         const r = await post<ShareResult>(
-          `/chat/threads/${threadId}/share`,
+          `/chat/threads/${encodeURIComponent(threadId)}/share`,
           { mode: m },
           { signal: ctl.signal },
         );
@@ -138,6 +164,14 @@ export function ShareChatDialog({
     void load(mode);
   }, [mode, load]);
 
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (error && !resultsRef.current[mode]) {
+      void load(mode, true);
+    }
+  }, [epoch, error, mode, load]);
+
   const cur = results[mode];
   const content = cur?.content ?? "";
 
@@ -147,7 +181,9 @@ export function ShareChatDialog({
       await navigator.clipboard.writeText(content);
       if (!mountedRef.current) return;
       setCopied(true);
-      setTimeout(() => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
         if (mountedRef.current) setCopied(false);
       }, 1500);
     } catch {
@@ -164,22 +200,30 @@ export function ShareChatDialog({
   }
 
   async function downloadHtml() {
+    if (htmlBusyRef.current) return;
+    htmlBusyRef.current = true;
+    const seq = ++htmlSeqRef.current;
+    const snapMode = mode;
+    const snapTitle = title;
     setHtmlBusy(true);
     setError(null);
     try {
-      const r = await post<ShareResult>(`/chat/threads/${threadId}/share`, {
-        mode,
+      const r = await post<ShareResult>(`/chat/threads/${encodeURIComponent(threadId)}/share`, {
+        mode: snapMode,
         format: "html",
       });
-      if (!mountedRef.current) return;
-      const suffix = mode === "compact" ? "-compacted" : "";
-      downloadText(`${slugify(title)}${suffix}.html`, r.content, "text/html");
+      if (!mountedRef.current || htmlSeqRef.current !== seq) return;
+      const suffix = snapMode === "compact" ? "-compacted" : "";
+      downloadText(`${slugify(snapTitle)}${suffix}.html`, r.content, "text/html");
     } catch (e) {
-      if (mountedRef.current) {
+      if (mountedRef.current && htmlSeqRef.current === seq) {
         setError(e instanceof ApiError ? e.message : String(e));
       }
     } finally {
-      if (mountedRef.current) setHtmlBusy(false);
+      if (htmlSeqRef.current === seq) {
+        htmlBusyRef.current = false;
+        if (mountedRef.current) setHtmlBusy(false);
+      }
     }
   }
 

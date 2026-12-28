@@ -7177,7 +7177,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     target.updatedAt = stamp;
     target.syncedLen = server.length;
     target.rebase = local.length ? { local, server } : undefined;
-    const path = `/chat/threads/${t.id}`;
+    const path = `/chat/threads/${encodeURIComponent(t.id)}`;
     const had = cachedGet<ThreadDetail>(path);
     cacheSet(path, { ...(had ?? { title: "" }), ...t, messages: server } satisfies ThreadDetail);
     messagesRef.current = server;
@@ -7823,12 +7823,13 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     let mergedOlder: unknown = undefined;
     try {
       res = await put<ThreadSaveResult>(
-        `/chat/threads/${target.id ?? "new"}`,
+        `/chat/threads/${target.id ? encodeURIComponent(target.id) : "new"}`,
         conditional(sent),
       );
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 409 && target.id)) throw e;
-      const fresh = await get<ThreadDetail>(`/chat/threads/${target.id}`);
+      const encTargetId = encodeURIComponent(target.id);
+      const fresh = await get<ThreadDetail>(`/chat/threads/${encTargetId}`);
       mergedOlder = fresh.older;
       const server = Array.isArray(fresh.messages) ? fresh.messages : [];
       const k = Math.min(syncedAtSend, sent.length);
@@ -7840,7 +7841,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // the daemon's line is REPLACED by this window's own message.
       sent = mergeByTurn(server, sent.slice(k));
       res = await put<ThreadSaveResult>(
-        `/chat/threads/${target.id}`,
+        `/chat/threads/${encTargetId}`,
         conditional(sent),
       );
     }
@@ -7856,7 +7857,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // persona this save carried ride the copy too (the daemon stores them
       // wholesale), so a paint never restores a setup older than the one on
       // disk. (An adopt that landed meanwhile already wrote the newer copy.)
-      const cachePath = `/chat/threads/${res.id}`;
+      const cachePath = `/chat/threads/${encodeURIComponent(res.id)}`;
       const had = cachedGet<ThreadDetail>(cachePath);
       cacheSet(cachePath, {
         ...(had ?? { title: "" }),
@@ -8179,7 +8180,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // a turn sent before the GET answers saves into THIS thread under the
     // cached version stamp, and the CL3 409 merge re-bases it onto whatever
     // is newer on disk, so a stale copy can never clobber the thread.
-    const path = `/chat/threads/${id}`;
+    const path = `/chat/threads/${encodeURIComponent(id)}`;
     const cached = cachedGet<ThreadDetail>(path);
     const seeded = Boolean(cached && Array.isArray(cached.messages));
     let seedTarget: SaveTarget | null = null;
@@ -8423,7 +8424,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
 
   async function removeThread(id: string) {
     try {
-      await del<void>(`/chat/threads/${id}`);
+      await del<void>(`/chat/threads/${encodeURIComponent(id)}`);
       setThreads((prev) => prev.filter((t) => t.id !== id));
       // v1.328.0: a chat deleted from the Archived view leaves that list too.
       setArchivedThreads((prev) => prev.filter((t) => t.id !== id));
@@ -8654,7 +8655,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     setRememberedId(null);
     try {
       await post<{ ok: boolean; ref: string; source: string; distilled: boolean }>(
-        `/chat/threads/${id}/remember`,
+        `/chat/threads/${encodeURIComponent(id)}/remember`,
         {},
       );
       setRememberedId(id);
@@ -9749,7 +9750,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // null) — this poll runs every 1.5 s and reads only the session row, so
       // the whole transcript no longer comes along on every tick.
       const res = await get<{ session?: SessionView } & Partial<SessionView>>(
-        `/sessions/${id}?transcript=0`,
+        `/sessions/${encodeURIComponent(id)}?transcript=0`,
       );
       // The turn may have been torn down (Stop / New chat / thread switch)
       // while the fetch was airborne — never append into another conversation.
@@ -9837,7 +9838,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       // message so it survives a reload with the thread.
       let runResult: RunResult | undefined;
       try {
-        const r = await get<RunResult>(`/sessions/${id}/result`);
+        const r = await get<RunResult>(`/sessions/${encodeURIComponent(id)}/result`);
         if (r?.found) runResult = r;
       } catch {
         /* no card; the reply still lands */
@@ -10290,7 +10291,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
       return;
     }
     try {
-      const info = await get<CompactionInfo>(`/chat/threads/${id}/compaction`);
+      const info = await get<CompactionInfo>(`/chat/threads/${encodeURIComponent(id)}/compaction`);
       if (compactionGenRef.current === gen) setCompaction(info.found ? info : null);
     } catch {
       if (compactionGenRef.current === gen) setCompaction(null);
@@ -12707,7 +12708,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
         // v1.402.0: Keep going continues the stopped run's OWN session and
         // resumes its conversation (`resume`).
         const continueOf = opts.keepGoing || sessionId;
-        session = await post<SessionView>(`/sessions/${continueOf}/continue`, {
+        session = await post<SessionView>(`/sessions/${encodeURIComponent(continueOf ?? "")}/continue`, {
           message: task,
           wait: false,
           ...(opts.keepGoing ? { resume: true } : {}),
@@ -13489,7 +13490,7 @@ function ChatConversation({ surfaceHidden = false }: { surfaceHidden?: boolean }
     // AGENT: ask the daemon to cancel the session.
     if (!awaitingId) return;
     tts.cancel();
-    post(`/sessions/${awaitingId}/cancel`).catch(() => {});
+    post(`/sessions/${encodeURIComponent(awaitingId)}/cancel`).catch(() => {});
     // The STORE is the truth. With `textInState: false` the `text` field stays
     // empty, so reading it here would save "Stopped." over whatever the agent
     // had already written — losing the user's partial answer to a speed change.

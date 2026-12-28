@@ -57,6 +57,7 @@ import type { MentionFileTarget } from "@/components/terminal/FilesPanel";
 import { NextStepBox } from "@/components/chat/NextStepBox";
 import { codeNextStep, codeReplyFacts, gitFacts, type NextAction } from "@/lib/nextStep";
 import { ApiError, get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { terminalsHref } from "@/lib/ironProxy";
 import { openedPaneId } from "@/lib/paneAccounts";
 // Harness gaps (fix 2, fix 3): the chat's failure line and receipt facts.
@@ -1188,14 +1189,41 @@ export function HarnessSession({
   // v1.379.0: the three lists "/" reads, read ONCE per session — and awaited
   // by a send that starts with "/name" (a waiting message sent after a reload
   // never opened the menu that reads them, and would go as plain text).
+  const slashEpoch = useDaemonEpoch();
+  const seenSlashEpochRef = useRef(slashEpoch);
+  const slashMountedRef = useRef(true);
+  const slashSeqRef = useRef(0);
+  const slashFailedRef = useRef(false);
   const listsPromise = useRef<Promise<{
     yours: SkillOption[];
     folder: SkillOption[];
     custom: CustomCommand[];
   }> | null>(null);
+  useEffect(() => {
+    slashMountedRef.current = true;
+    return () => {
+      slashMountedRef.current = false;
+      slashSeqRef.current += 1;
+    };
+  }, []);
+  useEffect(() => {
+    slashSeqRef.current += 1;
+    listsPromise.current = null;
+    slashFailedRef.current = false;
+  }, [threadId]);
+  useEffect(() => {
+    if (slashEpoch === seenSlashEpochRef.current) return;
+    seenSlashEpochRef.current = slashEpoch;
+    if (slashFailedRef.current) {
+      listsPromise.current = null;
+      slashFailedRef.current = false;
+    }
+  }, [slashEpoch]);
   function ensureSlashLists() {
     if (!listsPromise.current) {
+      const seq = ++slashSeqRef.current;
       const id = encodeURIComponent(threadId);
+      let anyFailed = false;
       const noteOf = (r: unknown) => {
         const note = r && typeof r === "object" ? (r as { note?: unknown }).note : "";
         return typeof note === "string" ? note : "";
@@ -1203,32 +1231,51 @@ export function HarnessSession({
       listsPromise.current = Promise.all([
         get<unknown>("/skills")
           .then((r) => decodeSkills(r, "yours"))
-          .catch(() => [] as SkillOption[])
+          .catch(() => {
+            anyFailed = true;
+            return [] as SkillOption[];
+          })
           .then((s) => {
-            setYourSkills(s);
+            if (slashMountedRef.current && seq === slashSeqRef.current) setYourSkills(s);
             return s;
           }),
         get<unknown>(`/build/sessions/${id}/skills`)
           .then((r) => {
-            setFolderSkillNote(noteOf(r));
+            if (slashMountedRef.current && seq === slashSeqRef.current) setFolderSkillNote(noteOf(r));
             return decodeSkills(r, "folder");
           })
-          .catch(() => [] as SkillOption[])
+          .catch(() => {
+            anyFailed = true;
+            return [] as SkillOption[];
+          })
           .then((s) => {
-            setFolderSkills(s);
+            if (slashMountedRef.current && seq === slashSeqRef.current) setFolderSkills(s);
             return s;
           }),
         get<unknown>(`/build/sessions/${id}/commands`)
           .then((r) => {
-            setCommandsNote(noteOf(r));
+            if (slashMountedRef.current && seq === slashSeqRef.current) setCommandsNote(noteOf(r));
             return decodeCommands(r);
           })
-          .catch(() => [] as CustomCommand[])
+          .catch(() => {
+            anyFailed = true;
+            return [] as CustomCommand[];
+          })
           .then((c) => {
-            setCustomCommands(c);
+            if (slashMountedRef.current && seq === slashSeqRef.current) setCustomCommands(c);
             return c;
           }),
-      ]).then(([yours, folder, custom]) => ({ yours, folder, custom }));
+      ]).then(([yours, folder, custom]) => {
+        if (seq === slashSeqRef.current) {
+          if (anyFailed) {
+            listsPromise.current = null;
+            slashFailedRef.current = true;
+          } else {
+            slashFailedRef.current = false;
+          }
+        }
+        return { yours, folder, custom };
+      });
     }
     return listsPromise.current;
   }

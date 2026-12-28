@@ -12,6 +12,7 @@
 
 import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 
 /** A running clock in the app's own duration words (v1.455.0, Wave F item
  *  18: it read "12s" / "1:05" beside a settled "1 min 5 s"): 12000 → "12 s",
@@ -39,13 +40,26 @@ export function elapsedWords(ms: number | null | undefined): string | null {
  *  re-renders ALONE each tick, so keep it in a small leaf (v1.348.0: exported
  *  for the live work line in components/chat/WorkLine). */
 export function useNow(active: boolean): number {
+  const visible = useDocumentVisible();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
+    const sync = () => {
+      if (typeof document === "undefined" || !document.hidden) setNow(Date.now());
+    };
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [active]);
+  useEffect(() => {
+    if (!active || !visible) return;
     setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [active]);
+  }, [active, visible]);
   return now;
 }
 

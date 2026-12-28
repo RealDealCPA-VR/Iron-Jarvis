@@ -45,6 +45,7 @@ import { LastNightList } from "@/components/harness/LastNightList";
 import { choosePaneNext, type SessionTerminalApi } from "@/components/harness/HarnessPanes";
 import type { RailPane } from "@/components/terminal/PaneRail";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { ApiError } from "@/lib/api";
 import { BUILD_SESSION_EVENT, sessionOfEvent } from "@/lib/buildLinks";
 import type { BranchDraft } from "@/lib/buildNext";
@@ -303,9 +304,43 @@ export function IjHarnessView({
     void refresh();
   }
 
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const mountedRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const archivedSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+      archivedSeqRef.current += 1;
+    };
+  }, []);
+
+  const applyInitialPick = useCallback(
+    (list: BuildFolder[]) => {
+      // A session started before the list answered is already the pick.
+      if (pickedRef.current) return;
+      const { start } = initial;
+      const wanted = start.left;
+      const listed = (id: string | null) => !!id && list.some((f) => f.sessions.some((s) => s.id === id));
+      // A session from the URL is opened even when the list does not have it
+      // yet (it may be archived); a remembered one only while it is listed.
+      const pick = initialSession ?? (listed(wanted) ? wanted : null) ?? list[0]?.sessions[0]?.id ?? null;
+      const right =
+        pick && start.left === pick && start.right && (initialSession || listed(start.right)) ? start.right : null;
+      pickedRef.current = true;
+      setSplit(pick ? { left: pick, right, focus: right ? start.focus : "left" } : ONE);
+    },
+    [initial, initialSession],
+  );
+
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
       const { folders: list, workRoot: root } = await listSessionsWithRoot();
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return null;
       // v1.417.0 (C2.1): an answer equal to the list on screen changes
       // nothing — the poll every 4 s used to redraw the whole view (and the
       // session in it) for an unchanged list.
@@ -316,8 +351,10 @@ export function IjHarnessView({
       // v1.384.0 review: a kept reply of a session that no longer answers is
       // dropped now, not only when that session is opened again.
       dropEndedTurns(new Set(list.flatMap((f) => f.sessions.filter((s) => s.running).map((s) => s.id))));
+      applyInitialPick(list);
       return list;
     } catch (e) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return null;
       setListError(
         e && typeof e === "object" && "status" in e && (e as { status?: number }).status === 404
           ? "This version of Iron Jarvis has no coding sessions yet."
@@ -327,25 +364,11 @@ export function IjHarnessView({
       );
       return null;
     }
-  }, []);
+  }, [applyInitialPick]);
 
   useEffect(() => {
-    void refresh().then((list) => {
-      // A session started before the list answered is already the pick.
-      if (pickedRef.current) return;
-      const { start } = initial;
-      const wanted = start.left;
-      const listed = (id: string | null) => !!id && !!list?.some((f) => f.sessions.some((s) => s.id === id));
-      // A session from the URL is opened even when the list does not have it
-      // yet (it may be archived); a remembered one only while it is listed.
-      const pick = initialSession ?? (listed(wanted) ? wanted : null) ?? list?.[0]?.sessions[0]?.id ?? null;
-      const right =
-        pick && start.left === pick && start.right && (initialSession || listed(start.right)) ? start.right : null;
-      pickedRef.current = true;
-      setSplit(pick ? { left: pick, right, focus: right ? start.focus : "left" } : ONE);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void refresh();
+  }, [refresh]);
 
   useVisibleInterval(() => void refresh(), SESSION_LIST_POLL_MS);
 
@@ -354,16 +377,26 @@ export function IjHarnessView({
   // An Iron Jarvis that cannot list them (or any failure) shows no fold.
   const [archived, setArchived] = useState<BuildFolder[] | null>(null);
   const refreshArchived = useCallback(async () => {
+    const seq = ++archivedSeqRef.current;
     try {
       const list = await listArchivedSessions();
+      if (!mountedRef.current || seq !== archivedSeqRef.current) return;
       setArchived((prev) => (sameFolders(prev, list) ? prev : list));
     } catch {
+      if (!mountedRef.current || seq !== archivedSeqRef.current) return;
       setArchived(null);
     }
   }, []);
   useEffect(() => {
     void refreshArchived();
   }, [refreshArchived]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    void refresh();
+    void refreshArchived();
+  }, [epoch, refresh, refreshArchived]);
   const changed = useCallback(() => {
     void refresh();
     void refreshArchived();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -27,6 +27,7 @@ import { couldntLoad, failureDetail } from "@/lib/loadFailed";
 import { OFFLINE_WORDS } from "@/lib/offlineWords";
 import { STATUS_HREF } from "@/lib/loopWords";
 import { useApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { guideChatPath } from "@/lib/mission";
 import { BUILD_BLURB, CODING_SESSION, CODING_VIEW_NAME } from "@/lib/buildWords";
 import { HELP_GUIDE_EVENT, announceHelpLink, headingSlug, readGuideLink, sectionMatches, textOf } from "@/lib/helpLinks";
@@ -345,52 +346,74 @@ const GUIDE_MD: Components = {
  * state again.
  */
 function GuidesCard() {
-  const { data, error, loading } = useApi<{ docs: HelpDocMeta[] }>("/helpdocs");
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const { data, error, loading, reload } = useApi<{ docs: HelpDocMeta[] }>("/helpdocs");
   const [openSlug, setOpenSlug] = useState<string | null>(null);
   const [doc, setDoc] = useState<HelpDocBody | null>(null);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
-  // Guards a stale response landing after the user switched guides (or closed
-  // the viewer): only the fetch for the CURRENTLY open slug may set state.
-  const wanted = useRef<string | null>(null);
+  // Monotonic sequence guards stale responses across switch, close, reopen (ABA), and unmount.
+  const docSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   // The door's guide link, read once (undefined = not read yet, null = none
   // or already used) and the section still to bring into view.
   const link = useRef<{ guide: string; section: string } | null | undefined>(undefined);
   const pendingSection = useRef<string>("");
   const viewer = useRef<HTMLDivElement | null>(null);
 
-  const close = () => {
-    wanted.current = null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      docSeqRef.current += 1;
+    };
+  }, []);
+
+  const close = useCallback(() => {
+    docSeqRef.current += 1;
     setOpenSlug(null);
     setDoc(null);
     setDocError(null);
     setDocLoading(false);
-  };
+  }, []);
 
-  const openGuide = (slug: string) => {
-    if (openSlug === slug) {
-      close(); // second click on the open guide toggles it shut
-      return;
-    }
-    wanted.current = slug;
+  const loadGuide = useCallback((slug: string) => {
+    const seq = ++docSeqRef.current;
     setOpenSlug(slug);
     setDoc(null);
     setDocError(null);
     setDocLoading(true);
     get<HelpDocBody>(`/helpdocs/${encodeURIComponent(slug)}`)
       .then((d) => {
-        if (wanted.current !== slug) return;
+        if (!mountedRef.current || docSeqRef.current !== seq) return;
         setDoc(d);
         setDocLoading(false);
       })
       .catch((e: unknown) => {
-        if (wanted.current !== slug) return;
+        if (!mountedRef.current || docSeqRef.current !== seq) return;
         // The daemon 404s honestly when a doc is missing from the install —
         // show its message, never a blank panel.
         setDocError(e instanceof ApiError ? e.message : String(e));
         setDocLoading(false);
       });
+  }, []);
+
+  const openGuide = (slug: string) => {
+    if (openSlug === slug) {
+      close(); // second click on the open guide toggles it shut
+      return;
+    }
+    loadGuide(slug);
   };
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (openSlug && docError && !doc) {
+      loadGuide(openSlug);
+    }
+  }, [epoch, openSlug, docError, doc, loadGuide]);
 
   const docs = data?.docs ?? [];
   const openMeta = docs.find((d) => d.slug === openSlug);
@@ -462,12 +485,22 @@ function GuidesCard() {
         </div>
       )}
       {!loading && error && (
-        <div className="mt-4">
-          <ErrorNote>
-            {/* v1.354.0 (G59): the panels' one "couldn't load" sentence;
-                the code rides the hover title. */}
-            <span title={failureDetail(error)}>{couldntLoad("The guides", error)}</span>
-          </ErrorNote>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <ErrorNote>
+              {/* v1.354.0 (G59): the panels' one "couldn't load" sentence;
+                  the code rides the hover title. */}
+              <span title={failureDetail(error)}>{couldntLoad("The guides", error)}</span>
+            </ErrorNote>
+          </div>
+          <button
+            type="button"
+            data-testid="help-guides-retry"
+            onClick={reload}
+            className="btn-ghost shrink-0 px-2.5 py-1 text-[12px]"
+          >
+            Retry
+          </button>
         </div>
       )}
       {!loading && !error && docs.length === 0 && (
@@ -537,7 +570,19 @@ function GuidesCard() {
             {docLoading ? (
               <LoaderInline label="Loading guide…" />
             ) : docError ? (
-              <ErrorNote>{docError}</ErrorNote>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <ErrorNote>{docError}</ErrorNote>
+                </div>
+                <button
+                  type="button"
+                  data-testid="help-guide-retry"
+                  onClick={() => loadGuide(openSlug)}
+                  className="btn-ghost shrink-0 px-2.5 py-1 text-[12px]"
+                >
+                  Retry
+                </button>
+              </div>
             ) : doc ? (
               <ReactMarkdown remarkPlugins={[remarkGfm]} components={GUIDE_MD}>
                 {doc.markdown}

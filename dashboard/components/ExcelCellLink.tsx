@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { post } from "@/lib/api";
 import { EXCEL_SHOW_FAILED, EXCEL_SHOW_TITLE, type ExcelCellTarget } from "@/lib/excelCellLink";
 
@@ -15,17 +15,28 @@ import { EXCEL_SHOW_FAILED, EXCEL_SHOW_TITLE, type ExcelCellTarget } from "@/lib
 export function ExcelCellLink({ target, children }: { target: ExcelCellTarget; children?: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function show() {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setWords("");
     try {
       await post("/excel/live/goto", target);
     } catch (e) {
-      setWords(e instanceof Error && e.message ? e.message : EXCEL_SHOW_FAILED);
+      if (mountedRef.current) setWords(e instanceof Error && e.message ? e.message : EXCEL_SHOW_FAILED);
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

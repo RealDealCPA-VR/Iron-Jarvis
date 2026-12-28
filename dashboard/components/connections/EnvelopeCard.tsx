@@ -926,6 +926,7 @@ export function EnvelopeRowControls({
       </button>
       {error && (
         <span
+          role="alert"
           data-testid={`measure-error-${provider}-${model}`}
           className={`w-full basis-full text-[11px] leading-relaxed text-tone-warn${noteClassName ? ` ${noteClassName}` : ""}`}
         >

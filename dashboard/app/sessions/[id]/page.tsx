@@ -466,7 +466,7 @@ export default function SessionDetailPage({
     setActing("stop");
     setActionError(null);
     try {
-      await post(`/sessions/${startedId}/cancel`);
+      await post(`/sessions/${encodeURIComponent(startedId)}/cancel`);
       if (mountedRef.current && idRef.current === startedId) detail.reload();
     } catch (err) {
       if (mountedRef.current && idRef.current === startedId) {
@@ -487,10 +487,10 @@ export default function SessionDetailPage({
     setActing("rerun");
     setActionError(null);
     try {
-      const s = await post<SessionView>(`/sessions/${startedId}/rerun?wait=false`);
+      const s = await post<SessionView>(`/sessions/${encodeURIComponent(startedId)}/rerun?wait=false`);
       if (!mountedRef.current || idRef.current !== startedId) return;
       if (s?.id) {
-        router.push(`/sessions/${s.id}`);
+        router.push(`/sessions/${encodeURIComponent(s.id)}`);
       } else {
         setActionError("Could not open the new run. Try refreshing your runs list.");
       }
@@ -533,7 +533,7 @@ export default function SessionDetailPage({
     setActing("continue");
     setActionError(null);
     try {
-      const s = await post<SessionView>(`/sessions/${startedId}/continue`, {
+      const s = await post<SessionView>(`/sessions/${encodeURIComponent(startedId)}/continue`, {
         message,
         wait: false,
         // v1.354.0 (G20): a follow-up to a run a restart cut off RESUMES its
@@ -543,7 +543,7 @@ export default function SessionDetailPage({
       });
       if (!mountedRef.current || idRef.current !== startedId) return;
       if (s?.id) {
-        router.push(`/sessions/${s.id}`);
+        router.push(`/sessions/${encodeURIComponent(s.id)}`);
       } else {
         setActionError("Could not open the continued run. Try refreshing your runs list.");
       }
@@ -594,7 +594,7 @@ export default function SessionDetailPage({
     setActing("delete");
     setActionError(null);
     try {
-      await del(`/sessions/${startedId}`);
+      await del(`/sessions/${encodeURIComponent(startedId)}`);
       if (!mountedRef.current || idRef.current !== startedId) return;
       router.push("/sessions");
     } catch (err) {
@@ -609,7 +609,7 @@ export default function SessionDetailPage({
   }
 
   function exportUrl(format: "md" | "json") {
-    const base = `${API_BASE}/sessions/${id}/export?format=${format}`;
+    const base = `${API_BASE}/sessions/${encodeURIComponent(id)}/export?format=${format}`;
     const t = ijToken();
     return t ? `${base}&token=${encodeURIComponent(t)}` : base;
   }

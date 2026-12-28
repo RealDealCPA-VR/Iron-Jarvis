@@ -19,6 +19,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Orbit, RefreshCw } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { decodeCodingTools, type CodingTool } from "@/lib/buildApp";
 import { launchAppSignIn, paneHref } from "@/lib/cliSignIn";
 import { Badge } from "@/components/ui";
@@ -58,6 +60,11 @@ const ROW_LINK =
   "font-medium text-accent-soft underline decoration-accent/40 underline-offset-2 transition-colors hover:text-accent";
 
 export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const visible = useDocumentVisible();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const [tools, setTools] = useState<CodingTool[] | null>(null);
   const [note, setNote] = useState<string>("");
   const [busy, setBusy] = useState(false);
@@ -65,12 +72,17 @@ export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
+  const seqRef = useRef(0);
+  const signInBusyRef = useRef(false);
+  const pendingTriesRef = useRef(0);
 
   const read = useCallback(async (recheck: boolean, tries: number) => {
     if (timer.current) {
       clearTimeout(timer.current);
       timer.current = null;
     }
+    pendingTriesRef.current = 0;
+    const seq = ++seqRef.current;
     let got: CodingTool[];
     try {
       const raw = await get<unknown>(`/build/app/harnesses${recheck ? "?recheck=antigravity" : ""}`);
@@ -80,12 +92,21 @@ export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
     } catch {
       return; // an older daemon, or the daemon is not answering: say nothing
     }
-    if (!alive.current) return;
+    if (!alive.current || seq !== seqRef.current) return;
     setTools(got);
     const t = got.find((x) => x.id === "antigravity");
     setNote(t?.modelsNote ?? "");
     if (t?.modelsReading && tries > 0) {
-      timer.current = setTimeout(() => void read(false, tries - 1), AGY_REREAD_MS);
+      if (visibleRef.current) {
+        pendingTriesRef.current = tries - 1;
+        timer.current = setTimeout(() => {
+          timer.current = null;
+          void read(false, tries - 1);
+        }, AGY_REREAD_MS);
+      } else {
+        // Tab hidden: pause retries without burning AGY_REREAD_TRIES.
+        pendingTriesRef.current = tries;
+      }
     }
   }, []);
 
@@ -94,9 +115,37 @@ export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
     void read(false, AGY_REREAD_TRIES);
     return () => {
       alive.current = false;
-      if (timer.current) clearTimeout(timer.current);
+      seqRef.current += 1;
+      pendingTriesRef.current = 0;
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
     };
   }, [read]);
+
+  useEffect(() => {
+    if (!visible) {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+        // Preserve the try that was about to run once the user returns.
+        pendingTriesRef.current = Math.min(AGY_REREAD_TRIES, pendingTriesRef.current + 1);
+      }
+      return;
+    }
+    if (pendingTriesRef.current > 0 && !timer.current) {
+      const tries = pendingTriesRef.current;
+      pendingTriesRef.current = 0;
+      void read(false, tries);
+    }
+  }, [visible, read]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (tools === null) void read(false, AGY_REREAD_TRIES);
+  }, [epoch, tools, read]);
 
   useEffect(() => {
     if (lookAgain > 0) void read(true, AGY_REREAD_TRIES);
@@ -106,14 +155,18 @@ export function AntigravityRow({ lookAgain = 0 }: { lookAgain?: number }) {
   if (state === null) return null;
 
   async function signIn() {
+    if (signInBusyRef.current) return;
+    signInBusyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      setPane(await launchAppSignIn("agy"));
+      const opened = await launchAppSignIn("agy");
+      if (alive.current) setPane(opened);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (alive.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      signInBusyRef.current = false;
+      if (alive.current) setBusy(false);
     }
   }
 

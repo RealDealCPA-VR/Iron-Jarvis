@@ -42,6 +42,7 @@ import { ModelServersPanel, type EndpointNodeDump } from "@/components/fleet/Mod
 import { useApi } from "@/lib/useApi";
 import { useFocusRef } from "@/lib/useFocusRef";
 import { useDaemon } from "@/lib/daemon";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { OLLAMA_LOCAL_URL, isDemoDefault, providerDisplay, type HealthRow, type KeySaveAnswer } from "@/lib/onboarding";
 
 /** v1.449.0 (item 25): what the card says under a key that failed its
@@ -681,6 +682,8 @@ function ConnectionCard({
   const [impact, setImpact] = useState<DefaultImpact | null>(null);
   const [afterNote, setAfterNote] = useState<string | null>(null);
   const defaultProvider = health?.default_provider ?? "";
+  const epoch = useDaemonEpoch();
+  const encProvider = encodeURIComponent(conn.provider);
   useEffect(() => {
     let live = true;
     if (!isDefault || !conn.connected) {
@@ -693,7 +696,7 @@ function ConnectionCard({
     return () => {
       live = false;
     };
-  }, [isDefault, conn.connected, conn.provider]);
+  }, [isDefault, conn.connected, conn.provider, epoch]);
 
   /* --- API key connect ----------------------------------------------------- */
   async function connectKey(e: React.FormEvent) {
@@ -710,7 +713,7 @@ function ConnectionCard({
       // check is NOT saved — the box keeps it for a fix, the Test's words
       // say why, and "Nothing was saved" says what did not change. An
       // older daemon ignores `check` and answers without `saved`.
-      const answer = await post<KeySaveAnswer>(`/connections/${conn.provider}/key?check=1`, {
+      const answer = await post<KeySaveAnswer>(`/connections/${encProvider}/key?check=1`, {
         key: key.trim(),
       });
       if (!mountedRef.current) return;
@@ -722,7 +725,7 @@ function ConnectionCard({
       const result =
         answer?.test && typeof answer.test.ok === "boolean"
           ? (answer.test as ConnectionTestResult)
-          : await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
+          : await post<ConnectionTestResult>(`/connections/${encProvider}/test`);
       if (!mountedRef.current) return;
       setTest(result);
       // The checked route makes nothing the default; while replies are
@@ -755,7 +758,7 @@ function ConnectionCard({
     setBusy(true);
     setError(null);
     try {
-      const result = await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
+      const result = await post<ConnectionTestResult>(`/connections/${encProvider}/test`);
       if (mountedRef.current) setTest(result);
     } catch (err) {
       if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
@@ -774,7 +777,7 @@ function ConnectionCard({
     setTest(null);
     setAfterNote(null);
     try {
-      const res = await del<unknown>(`/connections/${conn.provider}`);
+      const res = await del<unknown>(`/connections/${encProvider}`);
       if (!mountedRef.current) return;
       // v1.449.0 (item 24): the daemon moved the default BEFORE the account
       // went; say where it landed, in its own words.
@@ -799,7 +802,7 @@ function ConnectionCard({
     setBusy(true);
     setError(null);
     try {
-      await post(`/connections/${conn.provider}/default`);
+      await post(`/connections/${encProvider}/default`);
       if (!mountedRef.current) return;
       onChanged(); // reload the connections list (this card's badge)
       refreshDaemon(); // re-poll /health so the topbar model switcher updates too
@@ -820,7 +823,7 @@ function ConnectionCard({
     setNeedsSecrets(false);
     setTest(null);
     try {
-      const { authorization_url } = await get<OAuthStart>(`/oauth/${conn.provider}/start`);
+      const { authorization_url } = await get<OAuthStart>(`/oauth/${encProvider}/start`);
       if (!mountedRef.current) return;
       window.open(
         authorization_url,
@@ -852,7 +855,7 @@ function ConnectionCard({
     setBusy(true);
     setError(null);
     try {
-      await post(`/oauth/${conn.provider}/complete`, { code: manualCode.trim() });
+      await post(`/oauth/${encProvider}/complete`, { code: manualCode.trim() });
       if (!mountedRef.current) return;
       setTest({ ok: true, detail: `${conn.display_name} connected via OAuth.` });
       setManualCode("");
@@ -964,6 +967,7 @@ function ConnectionCard({
             aria-label="Authorization code"
             autoComplete="off"
             autoFocus
+            disabled={busy}
             className="field font-mono text-xs"
           />
           <p className="text-[11px] leading-relaxed text-zinc-500">
@@ -980,6 +984,7 @@ function ConnectionCard({
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={() => {
                 setManualOpen(false);
                 setManualCode("");
@@ -1237,6 +1242,7 @@ function ConnectionCard({
                   aria-label="API key"
                   autoComplete="off"
                   autoFocus
+                  disabled={busy}
                   className="field font-mono text-xs"
                 />
                 <p className="text-[11px] leading-relaxed text-zinc-500">
@@ -1270,6 +1276,7 @@ function ConnectionCard({
                   </button>
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => {
                       setOpen(false);
                       setKey("");
@@ -1445,16 +1452,28 @@ function UseOllamaAction() {
   const { refresh } = useDaemon();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   async function connect() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await put("/settings", { values: { ollama_base_url: OLLAMA_LOCAL_URL } });
+      if (!mountedRef.current) return;
       refresh(); // the row turns green on this answer, not the next poll
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
   return (
@@ -1843,12 +1862,24 @@ export default function ConnectionsPage() {
     short?: string[];
   } | null>(null);
 
+  const rescanBusyRef = useRef(false);
+  const pageMountedRef = useRef(true);
+  useEffect(() => {
+    pageMountedRef.current = true;
+    return () => {
+      pageMountedRef.current = false;
+    };
+  }, []);
+
   async function rescanClis() {
+    if (rescanBusyRef.current) return;
+    rescanBusyRef.current = true;
     setRescanBusy(true);
     setRescanNote(null);
     setAgyLookAgain((n) => n + 1);
     try {
       const r = await post<{ detected: RescannedModel[] }>("/providers/rescan");
+      if (!pageMountedRef.current) return;
       const detected = r.detected ?? [];
       const label = (id: string) => CLI_PROVIDERS.find((p) => p.provider === id)?.name ?? id;
       const ready = [...new Set(detected.filter((m) => m.available).map((m) => m.provider))];
@@ -1887,12 +1918,15 @@ export default function ConnectionsPage() {
       reload(); // connections list
       refreshHealth(); // /health providers → the "Detected" pills below
     } catch (err) {
-      setRescanNote({
-        ok: false,
-        text: err instanceof ApiError ? err.message : String(err),
-      });
+      if (pageMountedRef.current) {
+        setRescanNote({
+          ok: false,
+          text: err instanceof ApiError ? err.message : String(err),
+        });
+      }
     } finally {
-      setRescanBusy(false);
+      rescanBusyRef.current = false;
+      if (pageMountedRef.current) setRescanBusy(false);
     }
   }
 
@@ -1905,6 +1939,7 @@ export default function ConnectionsPage() {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     }
     function onKeyDown(e: KeyboardEvent) {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         if (hasOpenModal()) return;
         setMenuOpen(false);

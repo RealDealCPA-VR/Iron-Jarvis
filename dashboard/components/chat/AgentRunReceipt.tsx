@@ -29,7 +29,7 @@
  * piece, in the same words.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Cpu, FolderOpen } from "lucide-react";
 import { post, ApiError } from "@/lib/api";
 import { WorkRow } from "@/components/chat/WorkLine";
@@ -92,6 +92,14 @@ export function AgentRunReceipt({
 }) {
   const [openErr, setOpenErr] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { models: catalog } = useModels();
   const tools = run.tools ?? [];
   const lines = runActionLines(
@@ -112,15 +120,17 @@ export function AgentRunReceipt({
   });
 
   async function openFolder() {
-    if (!folder || opening) return;
+    if (!folder || openingRef.current) return;
+    openingRef.current = true;
     setOpening(true);
     setOpenErr(null);
     try {
       await post("/documents/open", { path: folder });
     } catch (e) {
-      setOpenErr(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current) setOpenErr(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setOpening(false);
+      openingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }
 

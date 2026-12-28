@@ -129,6 +129,7 @@ export function PageQuestion({
       role="group"
       aria-label={state.words}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         // AN review: a HELD Enter (or Space) must never answer yes. The key
         // that pressed Undo moves the focus here; its auto-repeat would
         // otherwise click "Undo it" a moment later with no decision made.

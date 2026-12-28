@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 
 /**
  * The failed turn's Retry (v1.312.0, chat-retry-only-when-default-down).
@@ -42,6 +43,7 @@ export function RetryTurnButton({
   /** Opens the model menu. The page suggests no model and switches nothing. */
   onChooseModel: () => void;
 }) {
+  const visible = useDocumentVisible();
   const [deadline, setDeadline] = useState(() =>
     cooldownS > 0 ? Date.now() + cooldownS * 1000 : 0,
   );
@@ -52,11 +54,25 @@ export function RetryTurnButton({
     setNow(Date.now());
   }, [cooldownS]);
   const left = deadline > now ? Math.ceil((deadline - now) / 1000) : 0;
+  const counting = left > 0;
   useEffect(() => {
-    if (left <= 0) return;
+    if (!counting) return;
+    const sync = () => {
+      if (typeof document === "undefined" || !document.hidden) setNow(Date.now());
+    };
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [counting]);
+  useEffect(() => {
+    if (!counting || !visible) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [left > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [counting, visible]);
 
   // "Choose another model…" is decided by the SAME local countdown as Retry
   // (v1.312.0): read from the polled number instead, it outlived the wait by

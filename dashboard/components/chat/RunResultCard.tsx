@@ -525,7 +525,7 @@ export function RunResultCard({
     setBusy("cancel");
     setErr(null);
     try {
-      await post(`/sessions/${startedSession}/cancel`, {});
+      await post(`/sessions/${encodeURIComponent(startedSession)}/cancel`, {});
       if (mountedRef.current && sessionIdRef.current === startedSession) setNote("Stopped.");
     } catch (e) {
       if (mountedRef.current && sessionIdRef.current === startedSession) {

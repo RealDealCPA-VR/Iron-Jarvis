@@ -128,7 +128,7 @@ export function BeforeAfter({ id }: { id: string }) {
 
   if (error) {
     return (
-      <p data-testid="before-after-error" className="flex flex-wrap items-center gap-2 text-[12px] text-tone-warn [overflow-wrap:anywhere]">
+      <p role="alert" data-testid="before-after-error" className="flex flex-wrap items-center gap-2 text-[12px] text-tone-warn [overflow-wrap:anywhere]">
         <span>The before and after could not be read: {error}</span>
         <button
           type="button"

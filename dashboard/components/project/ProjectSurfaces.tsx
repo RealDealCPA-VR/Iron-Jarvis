@@ -13,6 +13,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useEvents } from "@/lib/useEvents";
 import type { SessionView } from "@/lib/types";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
@@ -61,6 +62,7 @@ export interface ProjectApproval {
 const APPROVAL_EVENTS = { types: ["approval.requested", "approval.resolved"] };
 
 export function useProjectApprovals(projectId: string): ProjectApproval[] {
+  const epoch = useDaemonEpoch();
   const { events } = useEvents(100, APPROVAL_EVENTS);
   const [pending, setPending] = useState<ProjectApproval[]>([]);
   // approval ids already routed (so a re-scan of the same buffer is a no-op),
@@ -74,6 +76,14 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
   // and so hands back a NEW array each time — so a per-run "cancelled" flag
   // cannot mean "throw this answer away"; only a PROJECT switch may.
   const active = useRef<string>(projectId);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     active.current = projectId;
@@ -131,7 +141,7 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
             // project's pause here. Skipping the write costs one re-lookup.
             if (active.current === projectId) member.current.set(sid, mine);
           } catch {
-            seen.current.delete(aid); // unknown — retry on the next scan
+            if (active.current === projectId) seen.current.delete(aid); // unknown — retry on the next scan
             continue;
           }
         }
@@ -144,7 +154,7 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
         // its own work instead: the write is idempotent (deduped by id and by
         // `resolved`), and the only thing that truly invalidates it is a
         // PROJECT switch, which `active` — not `cancelled` — answers.
-        if (!mine || resolved.current.has(aid) || active.current !== projectId)
+        if (!mountedRef.current || !mine || resolved.current.has(aid) || active.current !== projectId)
           continue;
         const tool = String(e.payload?.tool ?? "");
         const args = (e.payload?.args ?? undefined) as
@@ -167,7 +177,7 @@ export function useProjectApprovals(projectId: string): ProjectApproval[] {
         );
       }
     })();
-  }, [events, projectId]);
+  }, [events, projectId, epoch]);
 
   return pending;
 }

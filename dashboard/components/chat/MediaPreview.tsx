@@ -29,6 +29,7 @@
 
 import { memo, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   clockOf,
   decodeRecordingLines,
@@ -65,6 +66,10 @@ export function MediaPreview({
   /** "Open in …" words, for a file this panel cannot play. */
   openWith: string;
 }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const mediaKey = `${recording ?? ""}\0${fileUrl}`;
+  const [forKey, setForKey] = useState(mediaKey);
   const player = useRef<HTMLMediaElement | null>(null);
   const litRef = useRef<HTMLLIElement | null>(null);
   const [lines, setLines] = useState<RecordingLine[]>([]);
@@ -77,6 +82,8 @@ export function MediaPreview({
   const litIndex = useRef(-1);
   const nowRef = useRef<number | undefined>(time);
   const linesRef = useRef<RecordingLine[]>([]);
+  const linesSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [failed, setFailed] = useState(false);
   const scrollNext = useRef(true);
   // A pressed time, 0:00 included: it plays from there once it can.
@@ -84,7 +91,44 @@ export function MediaPreview({
   const src = mediaSrc(fileUrl, pressed);
   // "Playing from": the last time pressed, on the card or on a line here.
   const [playingFrom, setPlayingFrom] = useState<number | undefined>(pressed);
-  const longOne = lines.some((l) => l.time.split(":").length === 3);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      linesSeqRef.current += 1;
+    };
+  }, []);
+
+  const prevMediaKeyRef = useRef(mediaKey);
+  useEffect(() => {
+    if (prevMediaKeyRef.current === mediaKey) return;
+    prevMediaKeyRef.current = mediaKey;
+    linesSeqRef.current += 1;
+    linesRef.current = [];
+    litIndex.current = -1;
+    nowRef.current = pressed;
+    scrollNext.current = true;
+    setForKey(mediaKey);
+    setFailed(false);
+    setLines([]);
+    setTruncated(false);
+    setLinesError("");
+    setLoaded(false);
+    setLit(-1);
+    setPlayingFrom(pressed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaKey]);
+
+  const sameMedia = forKey === mediaKey;
+  const activeLines = sameMedia ? lines : [];
+  const activeTruncated = sameMedia ? truncated : false;
+  const activeLinesError = sameMedia ? linesError : "";
+  const activeLoaded = sameMedia ? loaded : false;
+  const activeLit = sameMedia ? lit : -1;
+  const activeFailed = sameMedia ? failed : false;
+  const activePlayingFrom = sameMedia ? playingFrom : pressed;
+  const longOne = activeLines.some((l) => l.time.split(":").length === 3);
 
   /** The player is at `t`: the lit line follows, drawn only when it moves. */
   const follow = useCallback((t: number | undefined) => {
@@ -96,14 +140,14 @@ export function MediaPreview({
     }
   }, []);
 
-  // The transcript's lines, once per recording.
-  useEffect(() => {
+  const loadLines = useCallback(() => {
     if (!recording) return;
-    let alive = true;
+    const seq = ++linesSeqRef.current;
+    setForKey(mediaKey);
     setLinesError("");
     get<unknown>(`/documents/recording/${encodeURIComponent(recording)}/lines`)
       .then((raw) => {
-        if (!alive) return;
+        if (!mountedRef.current || seq !== linesSeqRef.current) return;
         const got = decodeRecordingLines(raw);
         linesRef.current = got.lines;
         setLines(got.lines);
@@ -112,23 +156,35 @@ export function MediaPreview({
         follow(nowRef.current);
       })
       .catch((err: unknown) => {
-        if (!alive) return;
+        if (!mountedRef.current || seq !== linesSeqRef.current) return;
         const msg = (err as { message?: string })?.message;
         setLinesError(typeof msg === "string" && msg.trim() ? msg : "The transcript could not be shown.");
         setLoaded(true);
       });
+  }, [recording, mediaKey, follow]);
+
+  // The transcript's lines, once per recording.
+  useEffect(() => {
+    if (!recording) return;
+    loadLines();
     return () => {
-      alive = false;
+      linesSeqRef.current += 1;
     };
-  }, [recording, follow]);
+  }, [recording, loadLines]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (recording && activeLinesError) loadLines();
+  }, [epoch, recording, activeLinesError, loadLines]);
 
   // The lit line into view: at the start, and after a line's time is
   // pressed (never while it plays: that would fight the user's own scroll).
   useEffect(() => {
-    if (!scrollNext.current || lit < 0) return;
+    if (!scrollNext.current || activeLit < 0) return;
     scrollNext.current = false;
     litRef.current?.scrollIntoView?.({ block: "center" });
-  }, [lit, lines]);
+  }, [activeLit, activeLines]);
 
   const startAt = useCallback(
     (seconds: number | undefined) => {
@@ -167,7 +223,7 @@ export function MediaPreview({
     }
     window.addEventListener(OPEN_PLACE_EVENT, onPlace);
     return () => window.removeEventListener(OPEN_PLACE_EVENT, onPlace);
-  });
+  }, [path, startAt]);
 
   // Stable, so a row's memo holds while the lit line moves.
   const playLine = useCallback(
@@ -198,7 +254,7 @@ export function MediaPreview({
 
   return (
     <div data-testid="media-preview" className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
-      {failed ? (
+      {activeFailed ? (
         <p role="alert" className="text-[12px] text-zinc-400 [overflow-wrap:anywhere]">
           {name} could not be played here. Try Download or Open in {openWith}.
         </p>
@@ -208,25 +264,37 @@ export function MediaPreview({
       ) : (
         <audio {...shared} className="w-full shrink-0" />
       )}
-      {playingFrom !== undefined && (
+      {activePlayingFrom !== undefined && (
         <p data-testid="media-preview-from" className="shrink-0 text-[12px] text-zinc-300">
-          {PLAYING_FROM} {clockOf(playingFrom, longOne)}
+          {PLAYING_FROM} {clockOf(activePlayingFrom, longOne)}
         </p>
       )}
       {recording && (
         <section className="flex min-h-0 flex-1 flex-col">
           <h4 className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-zinc-500">{TRANSCRIPT_HEADING}</h4>
-          {linesError ? (
-            <p className="text-[12px] text-zinc-400 [overflow-wrap:anywhere]">{linesError}</p>
-          ) : loaded && !lines.length ? (
+          {activeLinesError ? (
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-zinc-400">
+              <p role="alert" data-testid="media-preview-lines-error" className="min-w-0 [overflow-wrap:anywhere]">
+                {activeLinesError}
+              </p>
+              <button
+                type="button"
+                data-testid="media-preview-lines-retry"
+                onClick={loadLines}
+                className="shrink-0 rounded-md px-1.5 py-0.5 text-accent-soft hover:bg-white/[0.06]"
+              >
+                Retry
+              </button>
+            </div>
+          ) : activeLoaded && !activeLines.length ? (
             <p className="text-[12px] text-zinc-400">{NO_LINES_WORDS}</p>
           ) : (
             <ul data-testid="media-preview-lines" className="mt-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-1">
-              {lines.map((line, i) => (
+              {activeLines.map((line, i) => (
                 <TranscriptRow
                   key={`${line.start}-${i}`}
                   line={line}
-                  isLit={i === lit}
+                  isLit={i === activeLit}
                   name={name}
                   litRef={litRef}
                   onPlay={playLine}
@@ -234,9 +302,9 @@ export function MediaPreview({
               ))}
             </ul>
           )}
-          {truncated && (
+          {activeTruncated && (
             <p className="shrink-0 text-[11px] text-zinc-500">
-              Only the first {lines.length.toLocaleString("en-US")} lines are shown here; the whole transcript is in
+              Only the first {activeLines.length.toLocaleString("en-US")} lines are shown here; the whole transcript is in
               its file.
             </p>
           )}

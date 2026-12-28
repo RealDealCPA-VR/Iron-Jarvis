@@ -50,28 +50,51 @@ function BundleRow({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const tickable = bundle.skills.filter(canTick);
   const chosen = tickable.filter((s) => picked[s.name] ?? true).map((s) => s.name);
 
   const load = async (skills: string[] | null) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      const raw = await post(`/templates/skill-bundles/${bundle.id}/load`, skills ? { skills } : {});
+      const raw = await post(
+        `/templates/skill-bundles/${encodeURIComponent(bundle.id)}/load`,
+        skills ? { skills } : {},
+      );
+      if (!mountedRef.current) return;
       onChanged(loadWords(decodeLoad(raw)));
     } catch (e) {
+      if (!mountedRef.current) return;
       onChanged(errorWords(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const remove = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
     try {
-      const raw = await post(`/templates/skill-bundles/${bundle.id}/remove`, {});
+      const raw = await post(`/templates/skill-bundles/${encodeURIComponent(bundle.id)}/remove`, {});
+      if (!mountedRef.current) return;
       onChanged(removeWords(decodeRemove(raw)));
     } catch (e) {
+      if (!mountedRef.current) return;
       onChanged(errorWords(e));
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   };
 
@@ -106,6 +129,7 @@ function BundleRow({
               confirmLabel="Remove these skills?"
               title="Moves this bundle's skills to the trash folder. A skill you changed is kept."
               testId={`skill-bundle-remove-${bundle.id}`}
+              disabled={busy}
               onConfirm={remove}
             />
           )}
@@ -175,6 +199,8 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [armed, setArmed] = useState(false);
   const lookSeqRef = useRef(0);
+  const lookBusyRef = useRef(false);
+  const loadBusyRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -189,7 +215,8 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
 
   const look = async () => {
     const targetUrl = url.trim();
-    if (busy || !targetUrl) return;
+    if (lookBusyRef.current || loadBusyRef.current || !targetUrl) return;
+    lookBusyRef.current = true;
     const seq = ++lookSeqRef.current;
     setLooking(true);
     setProblem("");
@@ -210,16 +237,20 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
       if (!mountedRef.current || seq !== lookSeqRef.current) return;
       setProblem(errorWords(e));
     } finally {
-      if (mountedRef.current && seq === lookSeqRef.current) setLooking(false);
+      if (seq === lookSeqRef.current) {
+        lookBusyRef.current = false;
+        if (mountedRef.current) setLooking(false);
+      }
     }
   };
 
   const load = async () => {
-    if (busy || !preview || chosen.length === 0) return;
+    if (lookBusyRef.current || loadBusyRef.current || !preview || chosen.length === 0) return;
     if (!armed) {
       setArmed(true);
       return;
     }
+    loadBusyRef.current = true;
     setLoading(true);
     setProblem("");
     try {
@@ -237,6 +268,7 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
     } catch (e) {
       if (mountedRef.current) setProblem(errorWords(e));
     } finally {
+      loadBusyRef.current = false;
       if (mountedRef.current) setLoading(false);
     }
   };
@@ -282,6 +314,7 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
               disabled={loading}
               onChange={(e) => {
                 lookSeqRef.current += 1;
+                lookBusyRef.current = false;
                 setLooking(false);
                 setUrl(e.target.value);
                 setArmed(false);

@@ -83,14 +83,22 @@ export function RecordingCard({
   /** The chat this card is in, read at the press (its id and Local only). */
   scope?: () => RecordingScope;
 }) {
-  const [card, setCard] = useState<Card>(initial);
+  const [cardState, setCardState] = useState<Card>(initial);
+  const [stateForId, setStateForId] = useState(initial.recording_id);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const genRef = useRef(0);
   const mountedRef = useRef(true);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const settled = useRef(onSettle);
   settled.current = onSettle;
+
+  const sameRecording = stateForId === initial.recording_id;
+  const card = cardState.recording_id === initial.recording_id ? cardState : initial;
+  const activeBusy = sameRecording ? busy : false;
+  const activeError = sameRecording ? error : "";
+  const activeNote = sameRecording ? note : "";
   const card0 = useRef(card);
   card0.current = card;
 
@@ -98,11 +106,25 @@ export function RecordingCard({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      genRef.current += 1;
     };
   }, []);
 
-  // `initial` is read once: the card then follows its job (a reopened chat
-  // mounts it again from the message, where each settled state is kept).
+  const prevRecordingIdRef = useRef(initial.recording_id);
+  useEffect(() => {
+    if (prevRecordingIdRef.current === initial.recording_id) return;
+    prevRecordingIdRef.current = initial.recording_id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setStateForId(initial.recording_id);
+    setCardState(initial);
+    setBusy(false);
+    setError("");
+    setNote("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial.recording_id]);
+
+  const setCard = setCardState;
 
   const working = stillWorking(card);
   const id = card.recording_id;
@@ -184,17 +206,21 @@ export function RecordingCard({
   }, [id, working]);
 
   async function writeNotes() {
-    if (!card.offer || busy || busyRef.current) return;
+    if (!card.offer || activeBusy || busyRef.current) return;
+    const mine = genRef.current;
+    const snap = card;
+    const snapId = id;
     busyRef.current = true;
+    setStateForId(snapId);
     setBusy(true);
     setError("");
     setNote("");
     try {
       const res = await post<{ ok?: boolean; changed?: boolean; why?: string; card?: unknown }>(
-        `/documents/recording/${encodeURIComponent(id)}/notes`,
-        notesBody(card, scope?.() ?? null),
+        `/documents/recording/${encodeURIComponent(snapId)}/notes`,
+        notesBody(snap, scope?.() ?? null),
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const fresh = decodeRecordingCard(res.card);
       if (res.changed && fresh?.offer) {
         setNote(`Nothing was sent. The notes would now be written with ${fresh.offer.name}.`);
@@ -206,17 +232,20 @@ export function RecordingCard({
         settled.current(fresh);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && genRef.current === mine) {
         setError(errorWords(err, "The notes were not started. Nothing was sent."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
   /** 33-b: open the recording beside the chat, playing from `seconds`. */
   function playFrom(seconds: number) {
+    setStateForId(id);
     setNote("");
     const shown = !!card.source && openPlace(card.source, { time: seconds, recording: id });
     if (!shown) setNote(playElsewhereWords(card.source_name));
@@ -225,17 +254,20 @@ export function RecordingCard({
   /** 33-b: the card's Stop. The record answers at once ("Stopping…"); the
    *  card goes on reading it until the recording has ended. */
   async function stopIt() {
-    if (busy || busyRef.current) return;
+    if (activeBusy || busyRef.current) return;
+    const mine = genRef.current;
+    const snapId = id;
     busyRef.current = true;
+    setStateForId(snapId);
     setBusy(true);
     setError("");
     setNote("");
     try {
       const res = await post<{ ok?: boolean; why?: string; card?: unknown }>(
-        `/documents/recording/${encodeURIComponent(id)}/stop`,
+        `/documents/recording/${encodeURIComponent(snapId)}/stop`,
         {},
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || genRef.current !== mine) return;
       const fresh = decodeRecordingCard(res.card);
       if (!res.ok && res.why) setNote(res.why);
       if (fresh) {
@@ -243,12 +275,14 @@ export function RecordingCard({
         if (!stillWorking(fresh)) settled.current(fresh);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && genRef.current === mine) {
         setError(errorWords(err, "It was not stopped. Try again."));
       }
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      if (genRef.current === mine) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 
@@ -301,7 +335,7 @@ export function RecordingCard({
                 variant="secondary"
                 size="sm"
                 onClick={() => void stopIt()}
-                disabled={busy}
+                disabled={activeBusy}
                 data-testid="recording-stop"
                 title={
                   card.status === "notes"
@@ -375,7 +409,7 @@ export function RecordingCard({
           <p className="min-w-0 flex-1 basis-64 text-[12px] text-zinc-300 [overflow-wrap:anywhere]">
             The transcript is ready. {offerWords(card.offer)}
           </p>
-          <Button variant="primary" size="sm" onClick={() => void writeNotes()} disabled={busy} data-testid="recording-write-notes">
+          <Button variant="primary" size="sm" onClick={() => void writeNotes()} disabled={activeBusy} data-testid="recording-write-notes">
             Write the notes
           </Button>
         </div>
@@ -410,10 +444,10 @@ export function RecordingCard({
           </Link>
         </div>
       )}
-      {note && <p className="text-[12px] text-zinc-300 [overflow-wrap:anywhere]">{note}</p>}
-      {error && (
+      {activeNote && <p className="text-[12px] text-zinc-300 [overflow-wrap:anywhere]">{activeNote}</p>}
+      {activeError && (
         <p role="alert" className="text-[12px] text-tone-danger">
-          {error}
+          {activeError}
         </p>
       )}
     </div>

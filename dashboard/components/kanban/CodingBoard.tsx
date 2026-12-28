@@ -259,7 +259,7 @@ export function CodingBoard({ projectId = "", embedded = false }: { projectId?: 
       {embedded ? <h2 className="px-1 text-sm font-semibold text-zinc-200">Coding</h2> : null}
       {note ? (
         <p
-          role="status"
+          role={note.ok ? "status" : "alert"}
           data-testid="coding-board-note"
           className={`break-words text-[12.5px] ${note.ok ? "text-emerald-300" : "text-rose-300"}`}
         >

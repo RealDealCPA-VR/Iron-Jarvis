@@ -16,9 +16,10 @@
  * it is shown as text, never as markup, and never reaches a model.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Globe, Plus, Search, X } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { ErrorNote, LoaderInline } from "@/components/ui";
 import { PresetAdd } from "@/components/tools/AddPack";
 import {
@@ -149,40 +150,66 @@ export function PublicResults({
   // older answer arriving late is dropped). Not undone by an effect's
   // cleanup, so React running the effect twice in development (StrictMode)
   // still sends the words once.
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const sent = useRef("");
   const newest = useRef(0);
+  const busyRef = useRef<"search" | "more" | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const runSearch = useCallback((targetWords: string) => {
+    const mine = ++newest.current;
+    busyRef.current = "search";
+    setBusy("search");
+    setError(null);
+    setAnswer(null);
+    get<unknown>(searchPath(targetWords), { timeoutMs: SEARCH_WAIT_MS })
+      .then((res) => {
+        if (mountedRef.current && newest.current === mine) setAnswer(readAnswer(res));
+      })
+      .catch((err) => {
+        if (mountedRef.current && newest.current === mine) setError(errorText(err));
+      })
+      .finally(() => {
+        if (newest.current === mine) {
+          busyRef.current = null;
+          if (mountedRef.current) setBusy(null);
+        }
+      });
+  }, []);
 
   useEffect(() => {
     const press = `${ask}\n${words}`;
     if (sent.current === press) return;
     sent.current = press;
-    const mine = ++newest.current;
-    setBusy("search");
-    setError(null);
-    setAnswer(null);
-    get<unknown>(searchPath(words), { timeoutMs: SEARCH_WAIT_MS })
-      .then((res) => {
-        if (newest.current === mine) setAnswer(readAnswer(res));
-      })
-      .catch((err) => {
-        if (newest.current === mine) setError(errorText(err));
-      })
-      .finally(() => {
-        if (newest.current === mine) setBusy(null);
-      });
-  }, [words, ask]);
+    runSearch(words);
+  }, [words, ask, runSearch]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (error && !answer) runSearch(words);
+  }, [epoch, error, answer, words, runSearch]);
 
   async function more() {
-    if (!answer || !answer.next || busy) return;
+    if (!answer || !answer.next || busyRef.current !== null) return;
     // A new press while the next page is asked for wins (its answer is not
     // joined to the old one).
     const mine = newest.current;
+    busyRef.current = "more";
     setBusy("more");
     setError(null);
     try {
       const shown = answer.results.map((r) => r.add_name);
       const next = readAnswer(await get<unknown>(searchPath(words, answer.next, shown), { timeoutMs: SEARCH_WAIT_MS }));
-      if (newest.current !== mine) return;
+      if (!mountedRef.current || newest.current !== mine) return;
       // A result already shown (the same list entry, or the same name) is
       // not shown twice.
       const have = new Set([...shown, ...answer.results.map((r) => r.id).filter(Boolean)]);
@@ -194,9 +221,12 @@ export function PublicResults({
         left_out_withdrawn: answer.left_out_withdrawn + next.left_out_withdrawn,
       });
     } catch (err) {
-      if (newest.current === mine) setError(errorText(err));
+      if (mountedRef.current && newest.current === mine) setError(errorText(err));
     } finally {
-      if (newest.current === mine) setBusy(null);
+      if (newest.current === mine) {
+        busyRef.current = null;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
@@ -222,7 +252,22 @@ export function PublicResults({
           <LoaderInline label={SEARCHING_PUBLIC} />
         </p>
       )}
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+          <button
+            type="button"
+            data-testid="public-retry"
+            disabled={busy !== null}
+            onClick={() => (answer ? void more() : runSearch(words))}
+            className="btn-ghost shrink-0 px-2.5 py-1 text-[12px] disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {answer && results.length === 0 && (
         <p className="text-[12px] text-zinc-500" data-testid="public-nothing">
           {nothingMatches(answer.words || words)}

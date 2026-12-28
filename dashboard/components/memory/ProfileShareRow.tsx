@@ -139,7 +139,7 @@ export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) 
                       type="button"
                       data-testid={`profile-share-overwrite-${c.cli}`}
                       disabled={isBusy}
-                      onClick={() => void act(c.cli, () => post(`/profile/share/${c.cli}/overwrite`, { path: f.path }))}
+                      onClick={() => void act(c.cli, () => post(`/profile/share/${encodeURIComponent(c.cli)}/overwrite`, { path: f.path }))}
                       title="Put Jarvis's block back in this file"
                       className={ACTION}
                     >
@@ -152,7 +152,7 @@ export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) 
                           type="button"
                           data-testid={`profile-share-keep-${c.cli}`}
                           disabled={isBusy}
-                          onClick={() => void act(c.cli, () => post(`/profile/share/${c.cli}/keep`, { path: f.path }))}
+                          onClick={() => void act(c.cli, () => post(`/profile/share/${encodeURIComponent(c.cli)}/keep`, { path: f.path }))}
                           title="Leave your version; Jarvis stops updating this file"
                           className={ACTION}
                         >

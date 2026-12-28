@@ -21,6 +21,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import {
   answerRoom,
   fetchRoom,
@@ -51,16 +53,37 @@ function folderLabel(path: string): string {
 }
 
 export function SealedRoomLine() {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const visible = useDocumentVisible();
   const [view, setView] = useState<RoomView | null>(null);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [busy, setBusy] = useState(false);
   const [card, setCard] = useState(false);
   const reads = useRef(0);
+  const seqRef = useRef(0);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const wasHiddenRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setView(await fetchRoom());
+      const next = await fetchRoom();
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      setView(next);
       setError("");
     } catch (e) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
@@ -69,26 +92,48 @@ export function SealedRoomLine() {
     void load();
   }, [load]);
 
-  // 29-d: a paced read of the setup's step, only while it runs.
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    void load();
+  }, [epoch, load]);
+
+  // 29-d: a paced read of the setup's step, only while it runs and the tab is visible.
   const running = view?.setup?.state === "running";
   useEffect(() => {
     if (!running) {
       reads.current = 0;
+      wasHiddenRef.current = false;
+      return;
+    }
+    if (!visible) {
+      wasHiddenRef.current = true;
       return;
     }
     if (reads.current >= SETUP_READS) return;
+    if (wasHiddenRef.current) {
+      wasHiddenRef.current = false;
+      reads.current += 1;
+      void load();
+      return;
+    }
     const t = setTimeout(() => {
       reads.current += 1;
       void load();
     }, SETUP_READ_MS);
     return () => clearTimeout(t);
-  }, [running, view, load]);
+  }, [running, view, visible, load]);
 
   if (error) {
     return (
-      <p data-testid="sealed-room-line" className="px-3 pt-1 text-[12px] text-zinc-500">
-        The sealed room could not be read: {error}
-      </p>
+      <div data-testid="sealed-room-line" className="flex flex-wrap items-center gap-2 px-3 pt-1 text-[12px] text-zinc-500">
+        <p role="alert" className="min-w-0">
+          The sealed room could not be read: {error}
+        </p>
+        <button type="button" data-testid="sealed-room-retry" onClick={() => void load()} className={PRESS}>
+          Retry
+        </button>
+      </div>
     );
   }
   if (!view) return null;
@@ -125,8 +170,13 @@ export function SealedRoomLine() {
         </p>
       ) : null}
       {setup && setup.state === "failed" && setup.words ? (
-        <p data-testid="sealed-room-setup-failed" className="break-words text-zinc-500">
+        <p role="alert" data-testid="sealed-room-setup-failed" className="break-words text-zinc-500">
           {setup.words}
+        </p>
+      ) : null}
+      {actionError ? (
+        <p role="alert" data-testid="sealed-room-action-error" className="break-words text-tone-danger">
+          {actionError}
         </p>
       ) : null}
       {setup && setup.offer && setup.state !== "running" ? (
@@ -137,25 +187,49 @@ export function SealedRoomLine() {
               <button
                 type="button"
                 data-testid="sealed-room-setup-yes"
+                disabled={busy}
                 onClick={async () => {
+                  if (busyRef.current) return;
+                  busyRef.current = true;
+                  setBusy(true);
+                  setActionError("");
                   setCard(false);
                   try {
-                    setView(await startRoomSetup());
+                    const next = await startRoomSetup();
+                    if (!mountedRef.current) return;
+                    seqRef.current += 1;
+                    setView(next);
                   } catch (e) {
-                    setError(e instanceof Error ? e.message : String(e));
+                    if (!mountedRef.current) return;
+                    setActionError(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    busyRef.current = false;
+                    if (mountedRef.current) setBusy(false);
                   }
                 }}
-                className={PRESS}
+                className={`${PRESS} disabled:opacity-50`}
               >
                 {SETUP_YES}
               </button>
-              <button type="button" data-testid="sealed-room-setup-not-now" onClick={() => setCard(false)} className={PRESS}>
+              <button
+                type="button"
+                data-testid="sealed-room-setup-not-now"
+                disabled={busy}
+                onClick={() => setCard(false)}
+                className={`${PRESS} disabled:opacity-50`}
+              >
                 {SETUP_NOT_NOW}
               </button>
             </div>
           </div>
         ) : (
-          <button type="button" data-testid="sealed-room-setup" onClick={() => setCard(true)} className={PRESS}>
+          <button
+            type="button"
+            data-testid="sealed-room-setup"
+            disabled={busy}
+            onClick={() => setCard(true)}
+            className={`${PRESS} disabled:opacity-50`}
+          >
             {SETUP_PRESS}
           </button>
         )
@@ -189,14 +263,26 @@ export function SealedRoomLine() {
                 <button
                   type="button"
                   data-testid="sealed-room-forget"
+                  disabled={busy}
                   onClick={async () => {
+                    if (busyRef.current) return;
+                    busyRef.current = true;
+                    setBusy(true);
+                    setActionError("");
                     try {
-                      setView(await answerRoom(f.folder, "forget"));
+                      const next = await answerRoom(f.folder, "forget");
+                      if (!mountedRef.current) return;
+                      seqRef.current += 1;
+                      setView(next);
                     } catch (e) {
-                      setError(e instanceof Error ? e.message : String(e));
+                      if (!mountedRef.current) return;
+                      setActionError(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      busyRef.current = false;
+                      if (mountedRef.current) setBusy(false);
                     }
                   }}
-                  className="rounded-lg px-1.5 py-0.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+                  className="rounded-lg px-1.5 py-0.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 disabled:opacity-50"
                 >
                   {folderPressWords(f, bwrap)}
                 </button>

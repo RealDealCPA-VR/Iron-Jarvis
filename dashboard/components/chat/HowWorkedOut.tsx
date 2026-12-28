@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { get } from "@/lib/api";
 import { showCellInExcel } from "@/components/SourceLink";
@@ -43,35 +43,96 @@ import {
  * or changed. The status line is always mounted so a screen reader hears it.
  */
 export function HowWorkedOut({ mark, onClose }: { mark: SourceMark; onClose: () => void }) {
-  const [trail, setTrail] = useState<SourceMark[]>([mark]);
-  const [words, setWords] = useState("");
+  const [trailState, setTrailState] = useState<{ rootId: string; trail: SourceMark[] }>({
+    rootId: mark.id,
+    trail: [mark],
+  });
+  const [wordsState, setWordsState] = useState<{ rootId: string; words: string }>({
+    rootId: mark.id,
+    words: "",
+  });
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const genRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  const prevMarkIdRef = useRef(mark.id);
+  useEffect(() => {
+    if (prevMarkIdRef.current === mark.id) return;
+    prevMarkIdRef.current = mark.id;
+    genRef.current += 1;
+    busyRef.current = false;
+    setTrailState({ rootId: mark.id, trail: [mark] });
+    setWordsState({ rootId: mark.id, words: "" });
+    setBusy(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mark.id]);
+
+  const trail = trailState.rootId === mark.id ? trailState.trail : [mark];
+  const words = wordsState.rootId === mark.id ? wordsState.words : "";
+  const setWords = (next: string) => setWordsState({ rootId: mark.id, words: next });
+  const setTrail = (updater: (cur: SourceMark[]) => SourceMark[]) =>
+    setTrailState((prev) => ({
+      rootId: mark.id,
+      trail: updater(prev.rootId === mark.id ? prev.trail : [mark]),
+    }));
+
   const current = trail[trail.length - 1];
   const { label, expression, more } = calcOf(current);
   const ownCell = excelTargetOf(current) || (atOf(current).cell ? atOf(current) : null);
 
   async function openInput(m: SourceMark) {
-    setWords("");
     if (isCalc(m)) {
-      if (busy) return;
+      if (busyRef.current) return;
+      const mine = genRef.current;
+      busyRef.current = true;
+      setWords("");
       setBusy(true);
       try {
         // An input worked out itself: its own inputs are asked for now.
-        const res = await get<{ marks: SourceMark[] }>(`/sources/${m.id}`);
+        const res = await get<{ marks: SourceMark[] }>(`/sources/${encodeURIComponent(m.id)}`);
+        if (!mountedRef.current || genRef.current !== mine) return;
         const next = (res.marks ?? []).find((x) => x.id === m.id && isCalc(x));
         if (next) setTrail((t) => [...t, next]);
         else setWords(PLACE_FAILED);
       } catch (e) {
-        setWords(e instanceof Error && e.message ? e.message : PLACE_FAILED);
+        if (mountedRef.current && genRef.current === mine) {
+          setWords(e instanceof Error && e.message ? e.message : PLACE_FAILED);
+        }
       } finally {
-        setBusy(false);
+        if (genRef.current === mine) {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
       }
       return;
     }
     if (excelTargetOf(m)) {
-      setWords(await showCellInExcel(m));
+      if (busyRef.current) return;
+      const mine = genRef.current;
+      busyRef.current = true;
+      setWords("");
+      setBusy(true);
+      try {
+        const msg = await showCellInExcel(m);
+        if (mountedRef.current && genRef.current === mine) setWords(msg);
+      } finally {
+        if (genRef.current === mine) {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
+      }
       return;
     }
+    setWords("");
     if (!m.present) {
       setWords(FILE_GONE);
       return;
@@ -80,11 +141,25 @@ export function HowWorkedOut({ mark, onClose }: { mark: SourceMark; onClose: () 
   }
 
   async function showOwnCell() {
-    setWords("");
     if (excelTargetOf(current)) {
-      setWords(await showCellInExcel(current));
+      if (busyRef.current) return;
+      const mine = genRef.current;
+      const snap = current;
+      busyRef.current = true;
+      setWords("");
+      setBusy(true);
+      try {
+        const msg = await showCellInExcel(snap);
+        if (mountedRef.current && genRef.current === mine) setWords(msg);
+      } finally {
+        if (genRef.current === mine) {
+          busyRef.current = false;
+          if (mountedRef.current) setBusy(false);
+        }
+      }
       return;
     }
+    setWords("");
     if (!current.present) {
       setWords(FILE_GONE);
       return;
@@ -128,9 +203,10 @@ export function HowWorkedOut({ mark, onClose }: { mark: SourceMark; onClose: () 
       {ownCell && (
         <button
           type="button"
+          disabled={busy}
           onClick={() => void showOwnCell()}
           data-testid="how-worked-out-cell"
-          className="self-start text-left text-[12px] text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent"
+          className="self-start text-left text-[12px] text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent disabled:opacity-50"
         >
           {SHOW_CELL}: {markWhere(current)}
         </button>
@@ -155,9 +231,10 @@ export function HowWorkedOut({ mark, onClose }: { mark: SourceMark; onClose: () 
                   <button
                     key={m.id}
                     type="button"
+                    disabled={busy}
                     onClick={() => void openInput(m)}
                     data-testid="how-worked-out-input"
-                    className="ml-2 break-words text-left text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent"
+                    className="ml-2 break-words text-left text-accent-soft underline decoration-accent/30 underline-offset-2 hover:decoration-accent disabled:opacity-50"
                   >
                     {isCalc(m) ? WORKED_OUT_TOO : m.name ? markWhere(m) : placeWords(atOf(m))}
                   </button>

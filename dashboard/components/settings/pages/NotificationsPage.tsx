@@ -40,6 +40,7 @@ import { PageShell, Reveal } from "@/components/motion";
 import { ChooserTiles } from "@/components/ChooserTiles";
 import { PageGrid } from "@/components/PageGrid";
 import { useFocusRef } from "@/lib/useFocusRef";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { withPhoneChat } from "@/lib/phoneChat";
 import { BellNotices } from "@/components/settings/BellNotices";
 
@@ -377,6 +378,7 @@ export default function ChannelsPage() {
   const [addEvents, setAddEvents] = useState<string[]>(DESTINATION_EVENT_OPTIONS.map((e) => e.key));
   // Telegram chat-id auto-detect (N3): poll getUpdates while the user goes and
   // messages their bot — the classic "what is my chat id" wall, removed.
+  const visible = useDocumentVisible();
   const [detecting, setDetecting] = useState(false);
   const [detectErr, setDetectErr] = useState<string | null>(null);
   const [detectNote, setDetectNote] = useState<string | null>(null);
@@ -385,11 +387,18 @@ export default function ChannelsPage() {
   const detectTimeoutRef = useRef<number | null>(null);
   const detectGenRef = useRef(0);
   const detectInFlightRef = useRef(false);
+  const detectingRef = useRef(false);
+  const detectPollRef = useRef<(() => Promise<void>) | null>(null);
+  const detectWasHiddenRef = useRef(false);
   const detectMountedRef = useRef(true);
+  const manifestCopyTimerRef = useRef<number | null>(null);
 
   function stopDetect() {
     detectGenRef.current += 1;
     detectInFlightRef.current = false;
+    detectingRef.current = false;
+    detectPollRef.current = null;
+    detectWasHiddenRef.current = false;
     if (detectTimerRef.current !== null) {
       window.clearInterval(detectTimerRef.current);
       detectTimerRef.current = null;
@@ -405,13 +414,43 @@ export default function ChannelsPage() {
     return () => {
       detectMountedRef.current = false;
       stopDetect();
+      if (manifestCopyTimerRef.current !== null) {
+        window.clearTimeout(manifestCopyTimerRef.current);
+        manifestCopyTimerRef.current = null;
+      }
     };
   }, []); // never leak the poller or timeout
 
+  useEffect(() => {
+    if (!detecting) {
+      detectWasHiddenRef.current = false;
+      return;
+    }
+    if (!visible) {
+      detectWasHiddenRef.current = true;
+      if (detectTimerRef.current !== null) {
+        window.clearInterval(detectTimerRef.current);
+        detectTimerRef.current = null;
+      }
+      return;
+    }
+    if (detectWasHiddenRef.current) {
+      detectWasHiddenRef.current = false;
+      void detectPollRef.current?.();
+    }
+    const id = window.setInterval(() => void detectPollRef.current?.(), 2500);
+    detectTimerRef.current = id;
+    return () => {
+      window.clearInterval(id);
+      if (detectTimerRef.current === id) detectTimerRef.current = null;
+    };
+  }, [detecting, visible]);
+
   function startDetect() {
     const token = (addValues["token"] ?? "").trim();
-    if (!token || detecting) return;
+    if (!token || detectingRef.current) return;
     stopDetect();
+    detectingRef.current = true;
     const gen = ++detectGenRef.current;
     setDetectErr(null);
     setDetectNote(null);
@@ -444,8 +483,8 @@ export default function ChannelsPage() {
         if (gen === detectGenRef.current) detectInFlightRef.current = false;
       }
     };
+    detectPollRef.current = poll;
     void poll();
-    detectTimerRef.current = window.setInterval(() => void poll(), 2500);
     // Watching an unmessaged bot forever helps nobody — give up after 90s.
     detectTimeoutRef.current = window.setTimeout(() => {
       if (!detectMountedRef.current || gen !== detectGenRef.current) return;
@@ -516,8 +555,13 @@ export default function ChannelsPage() {
     if (!manifest) return;
     try {
       await navigator.clipboard.writeText(manifest);
+      if (!detectMountedRef.current) return;
       setManifestCopied(true);
-      window.setTimeout(() => setManifestCopied(false), 2000);
+      if (manifestCopyTimerRef.current !== null) window.clearTimeout(manifestCopyTimerRef.current);
+      manifestCopyTimerRef.current = window.setTimeout(() => {
+        manifestCopyTimerRef.current = null;
+        if (detectMountedRef.current) setManifestCopied(false);
+      }, 2000);
     } catch {
       /* clipboard blocked — the YAML is still selectable in the <pre> */
     }
