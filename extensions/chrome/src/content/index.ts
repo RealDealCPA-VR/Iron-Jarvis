@@ -81,7 +81,10 @@ function refuseUnapprovedSensitiveField(params: Record<string, unknown>): void {
     (params["snapshot_id"] as string | undefined) ?? null,
   );
   if (isSensitiveField(resolved.node)) {
-    throw new BridgeError("PERMISSION_DENIED", { sensitive_field: true });
+    throw new BridgeError("EXTENSION_ERROR", {
+      detail:
+        "Refused typing into a password or payment field without approval. Call browser_read_page so Iron Jarvis can ask the user first.",
+    });
   }
 }
 

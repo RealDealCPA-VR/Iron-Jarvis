@@ -1677,6 +1677,10 @@ class _ActingTool(_BrowserTool):
                 # yes that came from away from this PC writes nothing and
                 # opens nothing.
                 return _jarvis_refusal(JARVIS_SITE_FROM_PHONE.format(host=ask_site))
+            if self.method == P.METHOD_TYPE_TEXT and self._bound_to != JARVIS and isinstance(params, dict):
+                # C13-C3: the user explicitly approved this typing action in
+                # Your Browser, so content/index.ts may type into a sensitive field.
+                params["sensitive_approved"] = True
 
         # Read BEFORE the send (v1.510.0, B3): a BROWSER_NOT_CONNECTED raised
         # with no browser on the socket means nothing went; raised after a

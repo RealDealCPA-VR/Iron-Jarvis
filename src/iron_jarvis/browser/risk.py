@@ -251,6 +251,38 @@ OWN_APP_WORDS = (
 _REASON_NAME_CHARS = 80
 
 
+_CODEHOST_PORT_CACHE: tuple[str, int, int, int | None] | None = None
+
+
+def _codehost_port_from_home(home: Any) -> int | None:
+    """Read the live detached Code Host loopback port from
+    ``<home>/hosted/codehost.json`` cached by ``(path, mtime_ns, size)``
+    (stdlib-only, C13-C8)."""
+    global _CODEHOST_PORT_CACHE
+    if not home:
+        return None
+    try:
+        import json
+        import stat
+        from pathlib import Path
+
+        path = Path(home) / "hosted" / "codehost.json"
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > 16_384:
+            return None
+        key_path = str(path)
+        cached = _CODEHOST_PORT_CACHE
+        if cached is not None and cached[0] == key_path and cached[1] == st.st_mtime_ns and cached[2] == st.st_size:
+            return cached[3]
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        port = rec.get("port") if isinstance(rec, dict) else None
+        valid = port if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= 65535 else None
+        _CODEHOST_PORT_CACHE = (key_path, st.st_mtime_ns, st.st_size, valid)
+        return valid
+    except Exception:  # noqa: BLE001 — missing/corrupt record adds nothing
+        return None
+
+
 def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
     """The ports Iron Jarvis's own daemon, dashboard, Phone Door, Iron-Proxy,
     and Code Host answer on (B10, C13-C8).
@@ -258,7 +290,8 @@ def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
     ``include_configured_phone`` defaults to ``False`` so callers like
     ``folder_defaults.app_ports()`` (H-25) only read process/env/runtime ports
     that a same-round ``config_change`` cannot move; :func:`own_app_refusal`
-    passes ``True`` so browser actions also refuse any custom ``phone_port``.
+    passes ``True`` so browser actions also refuse any custom ``phone_port``
+    and the live Code Host ephemeral port recorded under ``config.home``.
     """
     ports = set(OWN_APP_DEFAULT_PORTS) | set(_LIVE_OWN_APP_PORTS)
     for name in OWN_APP_PORT_ENV:
@@ -268,7 +301,8 @@ def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
             if 0 < val <= 65535:
                 ports.add(val)
     if include_configured_phone:
-        # Include the active configured phone_port when a live Config is bound.
+        # Include the active configured phone_port and live Code Host port when
+        # a live Config is bound.
         try:
             from ..core.fs_policy import _bound_config
 
@@ -276,6 +310,9 @@ def own_app_ports(*, include_configured_phone: bool = False) -> frozenset[int]:
             phone_port = getattr(cfg, "phone_port", None) if cfg is not None else None
             if isinstance(phone_port, int) and not isinstance(phone_port, bool) and 0 < phone_port <= 65535:
                 ports.add(phone_port)
+            ch_port = _codehost_port_from_home(getattr(cfg, "home", None) if cfg is not None else None)
+            if ch_port is not None:
+                ports.add(ch_port)
         except Exception:  # noqa: BLE001 — memory-only best effort
             pass
     # Include the active Iron-Proxy port when the service is already loaded.

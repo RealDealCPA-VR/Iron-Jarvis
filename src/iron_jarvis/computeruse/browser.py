@@ -325,8 +325,11 @@ class PlaywrightBrowser:
         from .policy import (
             _PASSWORD_AUTOCOMPLETE,
             _PASSWORD_FIELD_TYPES,
+            _PASSWORD_WORDS,
             _PAYMENT_AUTOCOMPLETE,
             _PAYMENT_FIELD_TYPES,
+            _PAYMENT_WORDS,
+            _PII_WORDS,
         )
 
         ftype = str(attrs.get("type") or "").strip().lower()
@@ -334,6 +337,14 @@ class PlaywrightBrowser:
         if ftype in _PASSWORD_FIELD_TYPES or ftype in _PAYMENT_FIELD_TYPES:
             return True
         if ac_tokens & (_PASSWORD_AUTOCOMPLETE | _PAYMENT_AUTOCOMPLETE):
+            return True
+        raw_hay = " ".join(
+            str(attrs.get(k) or "")
+            for k in ("name", "id", "ariaLabel", "placeholder", "autocomplete")
+        ).lower()
+        norm_hay = raw_hay.replace("_", " ").replace("-", " ")
+        hay = f"{raw_hay} {norm_hay}"
+        if any(w in hay for w in (*_PASSWORD_WORDS, *_PAYMENT_WORDS, *_PII_WORDS)):
             return True
         return False
 

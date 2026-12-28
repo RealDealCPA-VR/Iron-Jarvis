@@ -224,6 +224,16 @@ test("C13-C14: iron-proxy.mjs stays pure LF, matches SOURCE.txt SHA-256, and ref
       "profile home under a symlinked/junctioned provider ancestor must be refused"
     );
     assert.equal(fs.readFileSync(victimFile, "utf8"), "DO_NOT_DELETE");
+
+    // Paths nested >32 levels deep MUST fail closed (reachedRoot guard).
+    const deepParts = Array.from({ length: 34 }, (_, i) => `d${i}`);
+    const deepHome = path.join(cliHomes, ...deepParts);
+    fs.mkdirSync(deepHome, { recursive: true });
+    assert.equal(
+      await ctx.isSafeCliHomeToDeleteC13(cliHomes, deepHome),
+      false,
+      "path >32 levels deep must fail closed instead of skipping upper ancestor lstat checks"
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -281,10 +291,15 @@ test("C13-C3: Chrome add-on content/index.ts enforces sensitive-field refusal be
     isSensitiveField: (node) => Boolean(node && node.sensitive),
   });
 
-  // Unapproved sensitive field throws PERMISSION_DENIED with sensitive_field mark.
+  // Unapproved sensitive field throws EXTENSION_ERROR (never PERMISSION_DENIED) with approval detail.
   assert.throws(
     () => ctx.refuseUnapprovedSensitiveField({ target: { isPw: true } }),
-    (err) => err && err.code === "PERMISSION_DENIED" && err.fmt && err.fmt.sensitive_field === true
+    (err) =>
+      err &&
+      err.code === "EXTENSION_ERROR" &&
+      err.fmt &&
+      typeof err.fmt.detail === "string" &&
+      err.fmt.detail.includes("without approval")
   );
   // Benign field passes.
   assert.doesNotThrow(() => ctx.refuseUnapprovedSensitiveField({ target: { isPw: false } }));

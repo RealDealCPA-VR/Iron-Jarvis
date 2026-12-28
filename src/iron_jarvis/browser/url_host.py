@@ -247,26 +247,24 @@ def parse(url: object) -> BrowserAddress:
     return BrowserAddress(text, scheme, host, port, True, bool(at), "; ".join(problems), bad_port)
 
 
-_WRAPPER_SCHEMES: tuple[str, ...] = ("blob:", "filesystem:")
-_MAX_UNWRAP_DEPTH = 32
-
-
 def unwrap_nested(url: object) -> str:
-    """Strip repeated ``blob:`` and ``filesystem:`` wrapper schemes (C13-C8).
-
-    Bounded so deeply nested wrappers remain O(N) while revealing the inner
-    origin for ``host_and_port`` and ``local_page_kind`` checks.
-    """
+    """Strip ALL leading ``blob:`` and ``filesystem:`` wrapper schemes in a
+    single O(N) pointer pass so arbitrarily deep chains reveal the inner origin
+    for ``host_and_port`` and ``local_page_kind`` checks (C13-C8)."""
     text = clean(url)
-    for _ in range(_MAX_UNWRAP_DEPTH):
-        low = text.lower()
-        for prefix in _WRAPPER_SCHEMES:
-            if low.startswith(prefix):
-                text = clean(text[len(prefix):])
-                break
+    low = text.lower()
+    pos = 0
+    n = len(text)
+    while pos < n:
+        while pos < n and ord(low[pos]) <= 0x20:
+            pos += 1
+        if low.startswith("blob:", pos):
+            pos += 5
+        elif low.startswith("filesystem:", pos):
+            pos += 11
         else:
             break
-    return text
+    return clean(text[pos:]) if pos else text
 
 
 def host_and_port(url: object) -> tuple[str, int | None] | None:

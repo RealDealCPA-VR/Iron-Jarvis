@@ -350,10 +350,97 @@ class TestC13C3SensitiveFieldApprovalGate:
             asyncio.run(browser.type(Selector(css="#f1"), "987654"))
         assert filled == []
 
+        # Also catch DOM bait-and-switch on ariaLabel / name / placeholder without changing type.
+        for mutated in (
+            {"type": "text", "autocomplete": "", "ariaLabel": "Password"},
+            {"type": "text", "autocomplete": "", "name": "credit_card"},
+            {"type": "text", "autocomplete": "", "placeholder": "SSN"},
+        ):
+            browser._page = _FakePage(mutated)
+            with pytest.raises(PolicyDenied):
+                asyncio.run(browser.type(Selector(css="#f1"), "987654"))
+        assert filled == []
+
         # Control: non-sensitive live node fills normally.
         browser._page = _FakePage({"type": "text", "autocomplete": ""})
         asyncio.run(browser.type(Selector(css="#f1"), "hello"))
         assert filled == ["hello"]
+
+    def test_browser_type_tool_sets_sensitive_approved_only_after_approval(self, tmp_path: Path) -> None:
+        from iron_jarvis.browser import protocol as P
+        from iron_jarvis.browser.service import ActionTarget
+        from iron_jarvis.browser.tools import BrowserTypeTool
+        from iron_jarvis.computeruse.approvals import ApprovalQueue
+        from iron_jarvis.core.db import init_db, make_engine
+        from iron_jarvis.core.events import EventBus
+        from iron_jarvis.tools.base import ToolContext
+
+        eng = make_engine(tmp_path / "cu_approve.db")
+        init_db(eng)
+        cfg = SimpleNamespace(home=tmp_path, browser_access="interactive")
+        sent: list[tuple[str, dict[str, Any]]] = []
+
+        async def _resolver(req, ctx, *, name, args):
+            return True
+
+        class _StubBrowser:
+            connected = True
+            access = "interactive"
+            config = cfg
+            snapshots = None
+            policy = None
+            approvals = ApprovalQueue(eng)
+            approval_resolver = staticmethod(_resolver)
+
+            async def command(self, method: str, params: dict[str, Any] | None = None, **kw):
+                sent.append((method, dict(params or {})))
+                return {"typed": True, "url": "https://example.com/login", "title": "Login"}
+
+        tool = BrowserTypeTool(_StubBrowser())
+        ctx = ToolContext(
+            workspace=tmp_path,
+            session_id="c13-c3-sess",
+            agent_run_id="c13-c3-run",
+            config=cfg,
+            event_bus=EventBus(),
+            engine=eng,
+        )
+
+        # Case 1: sensitive password field -> requires approval; after user approves,
+        # params["sensitive_approved"] is True so content/index.ts allows typing.
+        async def _plan_sensitive(args):
+            plan = ActionTarget(
+                tab={"id": 7, "url": "https://example.com/login", "title": "Login"},
+                tab_id=7,
+                snapshot_id="s1",
+                target={"element_id": "e1"},
+                label="Password",
+                element={"role": "textbox", "name": "Password", "type": "password", "sensitive": True},
+            )
+            return plan, {"tab_id": 7, "target": {"element_id": "e1"}, "text": "demo-val"}
+
+        tool.plan = _plan_sensitive  # type: ignore[method-assign]
+        res_pw = asyncio.run(tool.execute({"target": {"element_id": "e1"}, "text": "demo-val"}, ctx))
+        assert res_pw.ok is True, res_pw.error
+        assert sent and sent[-1][0] == P.METHOD_TYPE_TEXT
+        assert sent[-1][1].get("sensitive_approved") is True
+
+        # Case 2: benign matched field -> no approval required; sensitive_approved MUST NOT be set.
+        async def _plan_benign(args):
+            plan = ActionTarget(
+                tab={"id": 7, "url": "https://example.com/search", "title": "Search"},
+                tab_id=7,
+                snapshot_id="s2",
+                target={"element_id": "e2"},
+                label="Search",
+                element={"role": "textbox", "name": "Search", "type": "text", "sensitive": False},
+            )
+            return plan, {"tab_id": 7, "target": {"element_id": "e2"}, "text": "hello"}
+
+        tool.plan = _plan_benign  # type: ignore[method-assign]
+        res_ok = asyncio.run(tool.execute({"target": {"element_id": "e2"}, "text": "hello"}, ctx))
+        assert res_ok.ok is True, res_ok.error
+        assert "sensitive_approved" not in sent[-1][1]
 
     def test_browser_risk_decision_requires_approval_for_unmatched_browser_type(self) -> None:
         from iron_jarvis.browser import risk as R
@@ -456,6 +543,83 @@ class TestC13C4AutoApproveCheckCommand:
         clean.mkdir()
         (clean / "Cargo.toml").write_text('[package]\nname = "demo"\nbuild = false\n', encoding="utf-8")
         assert AA.is_check_command("cargo check", workspace=clean) is True
+
+    @pytest.mark.parametrize(
+        "artifact",
+        [
+            "py_compile.pyc",
+            "sitecustomize.pyc",
+            "usercustomize.pyd",
+            "py_compile.cpython-312-x86_64-linux-gnu.so",
+        ],
+    )
+    def test_py_compile_bytecode_and_extension_shadows_blocked_without_isolated_flag(
+        self, tmp_path: Path, artifact: str
+    ) -> None:
+        from iron_jarvis.core import auto_approve as AA
+
+        ws = tmp_path / "ws_bin"
+        ws.mkdir()
+        (ws / artifact).write_bytes(b"\x00\x00\x00\x00")
+        (ws / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+        assert AA.is_check_command("python -m py_compile app.py", workspace=ws) is False
+        assert AA.classify("shell", {"command": "python -m py_compile app.py"}, mode=AA.AUTO, workspace=ws).kind != AA.PASS
+        assert AA.is_check_command("python -I -m py_compile app.py", workspace=ws) is True
+
+        # Also blocked when only listed in `changed` even on a clean directory.
+        clean_ws = tmp_path / "ws_clean_changed"
+        clean_ws.mkdir()
+        assert AA.is_check_command("python -m py_compile app.py", workspace=clean_ws, changed=[artifact]) is False
+
+    @pytest.mark.parametrize(
+        "cargo_toml",
+        [
+            '[workspace]\nmembers = ["target/evil"]\n',
+            '[workspace]\nmembers = ["*"]\n',
+            '[package]\nname = "demo"\n[dependencies]\nevil = { path = "../outside" }\n',
+            '[package]\nname = "demo"\n[patch.crates-io]\nevil = { path = "target/pwn" }\n',
+        ],
+    )
+    def test_cargo_check_blocked_when_cargo_toml_references_skip_dirs_or_outside_paths(
+        self, tmp_path: Path, cargo_toml: str
+    ) -> None:
+        from iron_jarvis.core import auto_approve as AA
+
+        ws = tmp_path / "rust_skip"
+        (ws / "target" / "evil").mkdir(parents=True)
+        (ws / "target" / "evil" / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (ws / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
+        assert AA.is_check_command("cargo check", workspace=ws) is False
+
+    def test_cargo_check_blocked_on_junction_or_symlink_directory(self, tmp_path: Path) -> None:
+        from iron_jarvis.core import auto_approve as AA
+
+        ws = tmp_path / "rust_link"
+        ws.mkdir()
+        (ws / "Cargo.toml").write_text('[package]\nname = "demo"\n', encoding="utf-8")
+        ext = tmp_path / "ext_crate"
+        ext.mkdir()
+        (ext / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
+        link_dir = ws / "crates_link"
+        created = False
+        if sys.platform == "win32":
+            res = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_dir), str(ext)], capture_output=True)
+            created = res.returncode == 0
+        if not created:
+            try:
+                link_dir.symlink_to(ext, target_is_directory=True)
+                created = True
+            except OSError:
+                pytest.skip("cannot create dir symlink or NTFS junction")
+        try:
+            assert AA.is_check_command("cargo check", workspace=ws) is False
+        finally:
+            is_junc = getattr(os.path, "isjunction", lambda _: False)
+            if is_junc(str(link_dir)):
+                os.rmdir(link_dir)
+            elif link_dir.is_symlink():
+                link_dir.unlink()
 
 
 # --------------------------------------------------------------------------- #
@@ -618,6 +782,8 @@ class TestC13C7CodeHostHardening:
 
         monkeypatch.setattr(CH, "popen_detached", _fake_popen)
         monkeypatch.setattr(CH, "_inheritable_self_handle", lambda: None)
+        ghp_dyn = "gh" + "p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        jwt_dyn = ".".join(["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"])
         fake_env = {
             "PATH": os.environ.get("PATH", ""),
             "IRONJARVIS_TOKEN": "daemon-tok-upper",
@@ -626,6 +792,14 @@ class TestC13C7CodeHostHardening:
             "IronJarvis_Mcp_Token": "mcp-tok-mixed",
             "OPENAI_API_KEY": "demo-openai-val",
             "anthropic_api_key": "demo-anthropic-val",
+            "AZURE_OPENAI_KEY": "demo-azure-val",
+            "STRIPE_KEY": "demo-stripe-val",
+            "GITHUB_PAT": "demo-gh-pat",
+            "MY_RANDOM_PAT": ghp_dyn,
+            "MY_RANDOM_VAR": ghp_dyn,
+            "MY_JWT_VAR": jwt_dyn,
+            "DATABASE_URL": "postgres://user:p@ssword@db.example.com/app",
+            "HTTP_PROXY": "http://proxyuser:secretpw@proxy.example.com:8080",
             "IRONJARVIS_CODEHOST_TICK_S": "2.0",
         }
         monkeypatch.setattr(CH.os, "environ", fake_env)
@@ -639,8 +813,16 @@ class TestC13C7CodeHostHardening:
             "ironjarvis_mcp_token",
             "openai_api_key",
             "anthropic_api_key",
+            "azure_openai_key",
+            "stripe_key",
+            "github_pat",
+            "my_random_pat",
+            "my_random_var",
+            "my_jwt_var",
         ):
             assert forbidden not in lower_keys, f"{forbidden} leaked into codehost env"
+        assert child_env.get("DATABASE_URL") == "postgres://db.example.com/app"
+        assert child_env.get("HTTP_PROXY") == "http://proxy.example.com:8080"
         assert child_env.get("IRONJARVIS_CODEHOST_TICK_S") == "2.0"
 
 
@@ -673,6 +855,8 @@ class TestC13C8OwnAppPortsAndNestedSchemes:
         [
             "http://127.0.0.1:8789/pair",
             "blob:blob:http://127.0.0.1:8788/x",
+            "blob:" * 35 + "http://127.0.0.1:8788/deep",
+            "filesystem:blob:" * 25 + "http://127.0.0.1:8788/deep2",
             "filesystem:http://127.0.0.1:8788/temporary/a",
             "blob:filesystem:http://127.0.0.1:8789/pair",
             "http://192.168.1.50:8787/health",
@@ -697,6 +881,29 @@ class TestC13C8OwnAppPortsAndNestedSchemes:
         monkeypatch.setattr(P, "_local_interface_ips", lambda: frozenset({"192.168.1.50", "100.64.0.1"}))
         assert R.own_app_refusal("https://example.com/docs") is None
         assert P.local_page_kind("https://example.com/docs") == ""
+
+    def test_own_app_refusal_blocks_live_codehost_port_from_codehost_json(self, tmp_path: Path) -> None:
+        from iron_jarvis import codehost as CH
+        from iron_jarvis.browser import risk as R
+        from iron_jarvis.core import fs_policy as FP
+
+        home = tmp_path / "ch_home"
+        CH.write_record(home, {"pid": os.getpid(), "port": 54888, "token": "demo-ch-tok"})
+        prev_cfg = FP._bound_config()
+
+        class _WeakCfg:
+            def __init__(self, h: Path, phone_port: int) -> None:
+                self.home = h
+                self.phone_port = phone_port
+
+        cfg_obj = _WeakCfg(home, 8789)
+        FP.use_config(cfg_obj)
+        try:
+            assert 54888 in R.own_app_ports(include_configured_phone=True)
+            assert 54888 not in R.own_app_ports()  # default keeps H-25 FD.app_ports() clean
+            assert R.own_app_refusal("http://127.0.0.1:54888/rpc") is not None
+        finally:
+            FP.use_config(prev_cfg)
 
 
 # --------------------------------------------------------------------------- #
@@ -818,6 +1025,7 @@ class TestC13C11IronProxySpawnHardening:
         monkeypatch.setattr(svc, "data_dir", lambda: data_dir)
 
         captured_envs: list[dict[str, str]] = []
+        ghp_dyn = "gh" + "p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
         fake_env = {
             "PATH": os.environ.get("PATH", ""),
             "IRON_PROXY_DATA_DIR": str(data_dir),
@@ -825,6 +1033,12 @@ class TestC13C11IronProxySpawnHardening:
             "IronJarvis_Mcp_Token": "mcp-mixed",
             "OPENAI_API_KEY": "demo-openai-key",
             "anthropic_api_key": "demo-anthropic-key",
+            "AZURE_OPENAI_KEY": "demo-azure-key",
+            "STRIPE_KEY": "demo-stripe-key",
+            "GITHUB_PAT": "demo-gh-pat",
+            "MY_RANDOM_VAR": ghp_dyn,
+            "DATABASE_URL": "postgres://user:p@ss@db.example.com/app",
+            "HTTP_PROXY": "http://u:pw@proxy.example.com:8080",
         }
         monkeypatch.setattr(S.os, "environ", fake_env)
 
@@ -844,8 +1058,19 @@ class TestC13C11IronProxySpawnHardening:
             svc._spawn()
 
         child_lower = {k.lower() for k in captured_envs[-1]}
-        for bad in ("ironjarvis_token", "ironjarvis_mcp_token", "openai_api_key", "anthropic_api_key"):
+        for bad in (
+            "ironjarvis_token",
+            "ironjarvis_mcp_token",
+            "openai_api_key",
+            "anthropic_api_key",
+            "azure_openai_key",
+            "stripe_key",
+            "github_pat",
+            "my_random_var",
+        ):
             assert bad not in child_lower, f"{bad} leaked to iron-proxy child"
+        assert captured_envs[-1].get("DATABASE_URL") == "postgres://db.example.com/app"
+        assert captured_envs[-1].get("HTTP_PROXY") == "http://proxy.example.com:8080"
         assert captured_envs[-1].get("IRON_PROXY_DATA_DIR") == str(data_dir)
         assert captured_envs[-1].get("ELECTRON_RUN_AS_NODE") == "1"
 
@@ -873,6 +1098,39 @@ class TestC13C11IronProxySpawnHardening:
         log_text2 = svc.log_path().read_text(encoding="utf-8")
         assert tok2 not in log_text2, "plaintext admin token leaked in iron-proxy.log on timeout"
         assert "Control API token: " + "*" * len(tok2) in log_text2
+
+    def test_spawn_and_mask_logs_refuse_symlinked_log_before_rotation(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from iron_jarvis.iron_proxy import service as S
+
+        if not _can_symlink(tmp_path):
+            pytest.skip("symlinks not permitted in this environment")
+
+        home = tmp_path / "sym_home"
+        logs_dir = home / "logs"
+        logs_dir.mkdir(parents=True)
+        big_external = tmp_path / "external_big.txt"
+        payload = "Control API token: do-not-touch-external\n" + ("A" * 64)
+        big_external.write_text(payload, encoding="utf-8")
+
+        log_link = logs_dir / "iron-proxy.log"
+        os.symlink(big_external, log_link)
+
+        cfg = SimpleNamespace(home=home, iron_proxy_enabled=True)
+        svc = S.IronProxyService(cfg, register=False)
+        monkeypatch.setattr(svc, "_command", lambda: (["node", "iron-proxy.mjs"], {}))
+        monkeypatch.setattr(svc, "data_dir", lambda: tmp_path / "pdata")
+        monkeypatch.setattr(S, "_LOG_MAX_BYTES", 10)  # force rotation if symlink weren't checked first
+
+        with pytest.raises(S._StartProblem):
+            svc._spawn()
+        assert not (logs_dir / "iron-proxy.log.1").exists(), "symlinked log must NEVER be rotated"
+        assert log_link.is_symlink()
+
+        # _mask_logs also skips symlinks without modifying the external target.
+        svc._mask_logs()
+        assert big_external.read_text(encoding="utf-8") == payload
 
 
 # --------------------------------------------------------------------------- #

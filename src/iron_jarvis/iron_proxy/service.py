@@ -53,6 +53,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -77,22 +78,94 @@ _LOG_MAX_BYTES = 2 * 1024 * 1024
 #: terminals manager strips from a pane, ``terminals.manager._DAEMON_ONLY_ENV``).
 _DAEMON_ONLY_ENV = ("IRONJARVIS_TOKEN", "IRONJARVIS_MCP_TOKEN")
 _DAEMON_ONLY_ENV_UPPER = frozenset(n.upper() for n in _DAEMON_ONLY_ENV) | {"IRONJARVIS_INSTALL_TOKEN"}
-#: C13-C11: ambient secret / provider-key env names stripped case-insensitively
-#: before spawning Iron-Proxy (stdlib-only so dependency graph stays unchanged).
-_AMBIENT_SECRET_ENV_RX = re.compile(
-    r"(?:^|_)(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|AUTH_KEY)(?:$|_)"
+#: C13-C11: ambient secret / provider-key env names, URL userinfo, and
+#: secret-shaped values stripped case-insensitively before spawning Iron-Proxy
+#: (stdlib-only so dependency graph stays unchanged).
+_KEEP_PROXY_ENV_NAMES: frozenset[str] = frozenset({"PWD", "SSH_AUTH_SOCK", "OLDPWD"})
+_SEARCH_PATH_ENV_VARS: frozenset[str] = frozenset({
+    "PATH", "PATHEXT", "PYTHONPATH", "NODE_PATH", "GOPATH",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    "CLASSPATH", "PKG_CONFIG_PATH", "MANPATH", "INFOPATH", "PSMODULEPATH",
+    "HOMEPATH", "CMAKE_PREFIX_PATH", "CMAKE_MODULE_PATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+})
+_SECRET_NAME_WORDS: tuple[str, ...] = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE",
+    "CREDENTIAL", "CRED", "BEARER", "OAUTH", "COOKIE", "JWT",
+    "WEBHOOK", "PRIVATE", "ASKPASS",
+)
+_SECRET_NAME_PARTS: frozenset[str] = frozenset({"PAT", "DSN", "PASS", "PWD"})
+_SECRET_VENDOR_PREFIXES: tuple[str, ...] = (
+    "OPENAI_", "ANTHROPIC_", "GEMINI_", "XAI_", "GROQ_",
+    "AZURE_OPENAI_", "STRIPE_", "GITHUB_", "GH_",
+    "AWS_SECRET", "AWS_ACCESS", "AWS_SESSION", "PIXIO_",
+)
+_AUTH_ENV_RX = re.compile(r"AUTH(?!OR(?:S|ED)?(?:_|$))")
+_PART_SPLIT_RX = re.compile(r"[^A-Z0-9]+")
+_URL_USERINFO_MULTI_RX = re.compile(
+    r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"<>]*:[^/\s?#"<>]*@|((?:git\+)?https?://)[^/\s?#"<>]+@)"""
+)
+_SECRET_VALUE_RX = re.compile(
+    r"(?i:accountkey\s*=|sharedaccesssignature\s*=|[?&]sig=)"
+    r"|(?i:hooks\.slack\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/"
+    r"|webhook\.office\.com/|outlook\.office(?:365)?\.com/webhook)"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+    r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"|\bsk-ant-[A-Za-z0-9_-]{16,}"
+    r"|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"
+    r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+    r"|\bAIza[0-9A-Za-z_-]{30,}"
+    r"|\bnpm_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{30,}"
+    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}|\bAKIA[0-9A-Z]{16}\b"
 )
 
 
+def _is_link_path(path: Path) -> bool:
+    """True when *path* is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        if os.name == "nt" and os.path.lexists(path):
+            st = os.lstat(path)
+            if bool(getattr(st, "st_file_attributes", 0) & 0x400):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _is_secret_proxy_env_name(name: str) -> bool:
+    up = str(name or "").upper()
+    if not up:
+        return True
+    if up in _DAEMON_ONLY_ENV_UPPER:
+        return True
+    if up in _KEEP_PROXY_ENV_NAMES:
+        return False
+    if any(up.startswith(p) for p in _SECRET_VENDOR_PREFIXES):
+        return True
+    if any(word in up for word in _SECRET_NAME_WORDS) or _AUTH_ENV_RX.search(up):
+        return True
+    return any(part in _SECRET_NAME_PARTS for part in _PART_SPLIT_RX.split(up))
+
+
 def _clean_proxy_env(source: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
-    """Scrub daemon tokens and ambient secret env vars case-insensitively
-    before applying Iron-Proxy's explicit launch *extra* env (C13-C11)."""
+    """Scrub daemon tokens, ambient secret env vars, URL userinfo, and
+    secret-shaped values case-insensitively before applying Iron-Proxy's
+    explicit launch *extra* env (C13-C11)."""
     env: dict[str, str] = {}
     for k, v in source.items():
-        up = str(k).upper()
-        if up in _DAEMON_ONLY_ENV_UPPER or _AMBIENT_SECRET_ENV_RX.search(up):
+        key = str(k)
+        if _is_secret_proxy_env_name(key):
             continue
-        env[str(k)] = str(v)
+        val = str(v)
+        if "://" in val and "@" in val:
+            val = _URL_USERINFO_MULTI_RX.sub(lambda m: m.group(1) or m.group(2) or "", val)
+        if val and key.upper() not in _SEARCH_PATH_ENV_VARS and _SECRET_VALUE_RX.search(val):
+            continue
+        env[key] = val
     env.update(extra)
     return env
 
@@ -575,7 +648,11 @@ class IronProxyService:
         bounded, never raises."""
         try:
             log_path = self.log_path()
+            if _is_link_path(log_path.parent):
+                return
             for path in (log_path, log_path.with_suffix(".log.1")):
+                if _is_link_path(path):
+                    continue
                 if path.is_file():
                     mask_token_in_log(path, self._token)
         except Exception:  # noqa: BLE001 — masking never fails a start
@@ -934,10 +1011,25 @@ class IronProxyService:
         data_dir = self.data_dir()
         data_dir.mkdir(parents=True, exist_ok=True)
         log_path = self.log_path()
+        log_backup = log_path.with_suffix(".log.1")
+        # C13-C11: check symlinks/junctions BEFORE mkdir, rotation, or open so
+        # a symlinked log or backup cannot be stat-followed or rotated.
+        if _is_link_path(log_path.parent) or _is_link_path(log_path) or _is_link_path(log_backup):
+            raise _StartProblem(f"Iron-Proxy log path {log_path} is a symbolic link and cannot be used.")
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        if _is_link_path(log_path.parent) or _is_link_path(log_path) or _is_link_path(log_backup):
+            raise _StartProblem(f"Iron-Proxy log path {log_path} is a symbolic link and cannot be used.")
         try:
-            if log_path.exists() and log_path.stat().st_size > _LOG_MAX_BYTES:
-                os.replace(log_path, log_path.with_suffix(".log.1"))
+            if os.path.lexists(log_path):
+                st = os.lstat(log_path)
+                if stat.S_ISLNK(st.st_mode):
+                    raise _StartProblem(
+                        f"Iron-Proxy log path {log_path} is a symbolic link and cannot be used."
+                    )
+                if st.st_size > _LOG_MAX_BYTES:
+                    os.replace(log_path, log_backup)
+        except _StartProblem:
+            raise
         except OSError:
             pass
         env = _clean_proxy_env(dict(os.environ), extra)
@@ -949,7 +1041,7 @@ class IronProxyService:
         # C13-C11: create/open iron-proxy.log owner-only (0o600 on POSIX,
         # refusing symlinks) and ALWAYS mask the startup token in a finally
         # block so early exits and timeouts never leave plaintext tokens on disk.
-        if log_path.is_symlink():
+        if _is_link_path(log_path):
             raise _StartProblem(f"Iron-Proxy log path {log_path} is a symbolic link and cannot be used.")
         log_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
         log_fd = os.open(str(log_path), log_flags, 0o600)

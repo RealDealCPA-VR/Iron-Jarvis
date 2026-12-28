@@ -942,35 +942,113 @@ def _is_link_path(path: Path) -> bool:
 
 
 #: C13-C7: daemon credentials and ambient provider/cloud secrets stripped from
-#: the detached Code Host process environment (case-insensitive, stdlib-only).
+#: the detached Code Host process environment (case-insensitive, stdlib-only,
+#: mirroring ``sandbox/native.py`` secret-name, URL-userinfo, and secret-value
+#: scrubbing without adding a dep-graph edge).
 _DAEMON_ONLY_ENV_UPPER: frozenset[str] = frozenset({
     "IRONJARVIS_TOKEN",
     "IRONJARVIS_MCP_TOKEN",
     "IRONJARVIS_INSTALL_TOKEN",
 })
-_SECRET_ENV_RX = None
+_KEEP_HOST_ENV_NAMES: frozenset[str] = frozenset({"PWD", "SSH_AUTH_SOCK", "OLDPWD"})
+_SEARCH_PATH_ENV_VARS: frozenset[str] = frozenset({
+    "PATH", "PATHEXT", "PYTHONPATH", "NODE_PATH", "GOPATH",
+    "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    "CLASSPATH", "PKG_CONFIG_PATH", "MANPATH", "INFOPATH", "PSMODULEPATH",
+    "HOMEPATH", "CMAKE_PREFIX_PATH", "CMAKE_MODULE_PATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+})
+_SECRET_NAME_WORDS: tuple[str, ...] = (
+    "KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE",
+    "CREDENTIAL", "CRED", "BEARER", "OAUTH", "COOKIE", "JWT",
+    "WEBHOOK", "PRIVATE", "ASKPASS",
+)
+_SECRET_NAME_PARTS: frozenset[str] = frozenset({"PAT", "DSN", "PASS", "PWD"})
+_SECRET_VENDOR_PREFIXES: tuple[str, ...] = (
+    "OPENAI_", "ANTHROPIC_", "GEMINI_", "XAI_", "GROQ_",
+    "AZURE_OPENAI_", "STRIPE_", "GITHUB_", "GH_",
+    "AWS_SECRET", "AWS_ACCESS", "AWS_SESSION", "PIXIO_",
+)
+_AUTH_ENV_RX = None
+_PART_SPLIT_RX = None
+_URL_USERINFO_MULTI_RX = None
+_SECRET_VALUE_RX = None
+
+
+def _ensure_env_regexes() -> None:
+    global _AUTH_ENV_RX, _PART_SPLIT_RX, _URL_USERINFO_MULTI_RX, _SECRET_VALUE_RX
+    if _AUTH_ENV_RX is not None:
+        return
+    import re
+
+    _AUTH_ENV_RX = re.compile(r"AUTH(?!OR(?:S|ED)?(?:_|$))")
+    _PART_SPLIT_RX = re.compile(r"[^A-Z0-9]+")
+    _URL_USERINFO_MULTI_RX = re.compile(
+        r"""(?i)\b(?:([a-z][a-z0-9+.-]*://)[^/\s:?#"<>]*:[^/\s?#"<>]*@|((?:git\+)?https?://)[^/\s?#"<>]+@)"""
+    )
+    _SECRET_VALUE_RX = re.compile(
+        r"(?i:accountkey\s*=|sharedaccesssignature\s*=|[?&]sig=)"
+        r"|(?i:hooks\.slack\.com/(?:services|workflows|triggers)/|discord(?:app)?\.com/api/webhooks/"
+        r"|webhook\.office\.com/|outlook\.office(?:365)?\.com/webhook)"
+        r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+        r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+        r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+        r"|\bsk-ant-[A-Za-z0-9_-]{16,}"
+        r"|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}"
+        r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
+        r"|\bAIza[0-9A-Za-z_-]{30,}"
+        r"|\bnpm_[A-Za-z0-9]{30,}|\bglpat-[A-Za-z0-9_-]{16,}|\bhf_[A-Za-z0-9]{30,}"
+        r"|\bxox[baprs]-[0-9A-Za-z-]{10,}|\bAKIA[0-9A-Z]{16}\b"
+    )
 
 
 def _is_secret_env_name(name: str) -> bool:
-    global _SECRET_ENV_RX
-    import re
-
+    _ensure_env_regexes()
     up = str(name or "").upper()
+    if not up:
+        return True
     if up in _DAEMON_ONLY_ENV_UPPER:
         return True
     if up.startswith("IRONJARVIS_CODEHOST_") or up == PARENT_HANDLE_ENV:
         return False
-    if _SECRET_ENV_RX is None:
-        _SECRET_ENV_RX = re.compile(
-            r"(?:^|_)(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|AUTH_KEY)(?:$|_)"
-        )
-    return bool(_SECRET_ENV_RX.search(up))
+    if up in _KEEP_HOST_ENV_NAMES:
+        return False
+    if any(up.startswith(p) for p in _SECRET_VENDOR_PREFIXES):
+        return True
+    if any(word in up for word in _SECRET_NAME_WORDS) or _AUTH_ENV_RX.search(up):
+        return True
+    return any(part in _SECRET_NAME_PARTS for part in _PART_SPLIT_RX.split(up))
+
+
+def _strip_url_userinfo(value: str) -> str:
+    _ensure_env_regexes()
+    if "://" not in value or "@" not in value:
+        return value
+    return _URL_USERINFO_MULTI_RX.sub(lambda m: m.group(1) or m.group(2) or "", value)
+
+
+def _is_secret_env_value(name: str, value: str) -> bool:
+    _ensure_env_regexes()
+    if not value or str(name or "").upper() in _SEARCH_PATH_ENV_VARS:
+        return False
+    return bool(_SECRET_VALUE_RX.search(value))
 
 
 def _clean_host_env(source: Any) -> dict[str, str]:
-    """Return a copy of *source* with daemon tokens and ambient secret env vars
-    scrubbed case-insensitively (C13-C7)."""
-    return {str(k): str(v) for k, v in dict(source).items() if not _is_secret_env_name(str(k))}
+    """Return a copy of *source* with daemon tokens, ambient secret env vars,
+    URL credentials, and secret-shaped values scrubbed case-insensitively
+    (C13-C7)."""
+    out: dict[str, str] = {}
+    for k, v in dict(source).items():
+        key = str(k)
+        if _is_secret_env_name(key):
+            continue
+        cleaned = _strip_url_userinfo(str(v))
+        if _is_secret_env_value(key, cleaned):
+            continue
+        out[key] = cleaned
+    return out
 
 
 def write_record(home: Any, rec: dict[str, Any]) -> None:

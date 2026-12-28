@@ -4558,13 +4558,19 @@ async function isSafeCliHomeToDeleteC13(cliHomesRoot, targetHome) {
   try {
     let cur = resolve(targetHome);
     const rootRes = resolve(cliHomesRoot);
+    let reachedRoot = false;
     for (let depth = 0; depth < 32; depth++) {
       const lst = await lstatC13(cur);
       if (lst.isSymbolicLink()) return false;
       const parent = dirnameC13(cur);
-      if (samePath(parent, rootRes) || parent === cur) break;
+      if (samePath(parent, rootRes)) {
+        reachedRoot = true;
+        break;
+      }
+      if (parent === cur) return false;
       cur = parent;
     }
+    if (!reachedRoot) return false;
     const realRoot = await canonicalPathC13(cliHomesRoot);
     const realParent = await canonicalPathC13(dirnameC13(targetHome));
     const realTarget = await canonicalPathC13(targetHome);

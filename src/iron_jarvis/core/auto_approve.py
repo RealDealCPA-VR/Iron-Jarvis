@@ -1009,39 +1009,108 @@ def is_check_command(
                     except OSError:
                         return False
 
-        # `python -m py_compile` without `-I`: fail closed if shadow startup
-        # files (`<name>.py`) OR package dirs (`<name>/` / `<name>/__init__.py`)
-        # exist in workspace/cwd or were changed (C13-C4).
+        # `python -m py_compile` without `-I`: fail closed if ANY shadow module
+        # artifact (`<name>`, `<name>.py`, `<name>.pyc`, `<name>.pyd`, `<name>.so`,
+        # package dirs, symlinks) exists in workspace/cwd or was changed (C13-C4).
         if target_prog in ("python", "python3", "py") and not all(_py_compile_isolated(w) for w in readings):
             for folder in check_dirs:
-                for mod in _PY_SHADOW_NAMES:
-                    for candidate in (folder / f"{mod}.py", folder / mod):
-                        try:
-                            if os.path.lexists(candidate) or candidate.exists():
-                                return False
-                        except OSError:
-                            return False
+                try:
+                    with os.scandir(folder) as it:
+                        for entry in it:
+                            low_name = entry.name.lower()
+                            for mod in _PY_SHADOW_NAMES:
+                                if low_name == mod or low_name.startswith(f"{mod}."):
+                                    return False
+                except OSError:
+                    return False
             for item in changed or ():
                 low = str(item or "").replace("\\", "/").lstrip("./").lower()
+                parts = [p for p in low.split("/") if p]
+                base = parts[-1] if parts else ""
                 for mod in _PY_SHADOW_NAMES:
-                    if (
-                        low == f"{mod}.py"
-                        or low.endswith(f"/{mod}.py")
-                        or low == mod
-                        or low.startswith(f"{mod}/")
-                        or f"/{mod}/" in low
-                        or low.endswith(f"/{mod}")
-                    ):
+                    if base == mod or base.startswith(f"{mod}.") or mod in parts:
                         return False
 
         # `cargo check` compiles & executes `build.rs` (at root OR inside any
         # nested Cargo workspace member) even on a fresh/untrusted repo with
         # `changed=()` (C13-C4): fail closed whenever ANY `build.rs` exists in
         # the workspace tree (or a `Cargo.toml` configures a custom `build =`
-        # script, or the walk cannot inspect the tree safely).
+        # script or path/member pointing outside or into a skipped directory,
+        # or a symlink/junction directory exists in the tree).
         if target_prog == "cargo":
             skip_dirs = frozenset({".git", "target", "node_modules", ".venv", "venv"})
             max_walk_dirs = 2000
+            is_junc = getattr(os.path, "isjunction", None)
+
+            def _unsafe_cargo_path(raw: Any, *, allow_glob: bool = False) -> bool:
+                if not isinstance(raw, str):
+                    return True
+                cleaned = raw.strip().replace("\\", "/")
+                if not cleaned:
+                    return False
+                if cleaned.startswith("/") or re.match(r"^[A-Za-z]:", cleaned) or os.path.isabs(raw.strip()):
+                    return True
+                segs = [s for s in cleaned.split("/") if s and s != "."]
+                if not segs:
+                    return False
+                if any(s == ".." or s.lower() in skip_dirs for s in segs):
+                    return True
+                if allow_glob and any(ch in segs[0] for ch in "*?["):
+                    # A top-level glob like `*` or `t*/*` can match `target/...`.
+                    return True
+                return False
+
+            def _cargo_toml_unsafe(toml_data: Any) -> bool:
+                if not isinstance(toml_data, dict):
+                    return True
+                pkg = toml_data.get("package")
+                if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
+                    return True
+                ws = toml_data.get("workspace")
+                if isinstance(ws, dict):
+                    members = ws.get("members")
+                    if members is not None:
+                        if not isinstance(members, list):
+                            return True
+                        if any(_unsafe_cargo_path(m, allow_glob=True) for m in members):
+                            return True
+                    ws_deps = ws.get("dependencies")
+                    if isinstance(ws_deps, dict):
+                        for spec in ws_deps.values():
+                            if isinstance(spec, dict) and "path" in spec and _unsafe_cargo_path(spec["path"]):
+                                return True
+                for dep_key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                    deps = toml_data.get(dep_key)
+                    if isinstance(deps, dict):
+                        for spec in deps.values():
+                            if isinstance(spec, dict) and "path" in spec and _unsafe_cargo_path(spec["path"]):
+                                return True
+                target_tbl = toml_data.get("target")
+                if isinstance(target_tbl, dict):
+                    for target_cfg in target_tbl.values():
+                        if not isinstance(target_cfg, dict):
+                            continue
+                        for dep_key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                            deps = target_cfg.get(dep_key)
+                            if isinstance(deps, dict):
+                                for spec in deps.values():
+                                    if isinstance(spec, dict) and "path" in spec and _unsafe_cargo_path(spec["path"]):
+                                        return True
+                patch_tbl = toml_data.get("patch")
+                if isinstance(patch_tbl, dict):
+                    for patch_reg in patch_tbl.values():
+                        if not isinstance(patch_reg, dict):
+                            continue
+                        for spec in patch_reg.values():
+                            if isinstance(spec, dict) and "path" in spec and _unsafe_cargo_path(spec["path"]):
+                                return True
+                replace_tbl = toml_data.get("replace")
+                if isinstance(replace_tbl, dict):
+                    for spec in replace_tbl.values():
+                        if isinstance(spec, dict) and "path" in spec and _unsafe_cargo_path(spec["path"]):
+                            return True
+                return False
+
             for folder in check_dirs:
                 walked = 0
                 try:
@@ -1054,8 +1123,8 @@ def is_check_command(
                             if dn.lower() in skip_dirs:
                                 continue
                             full_d = os.path.join(dirpath, dn)
-                            if os.path.islink(full_d):
-                                return False  # fail closed on symlinked dir in Rust tree
+                            if os.path.islink(full_d) or (callable(is_junc) and is_junc(full_d)):
+                                return False  # fail closed on symlink/junction dir in Rust tree
                             pruned.append(dn)
                         dirnames[:] = pruned
                         for fn in filenames:
@@ -1070,8 +1139,7 @@ def is_check_command(
                                     toml_data = tomllib.loads(toml_text)
                                 except Exception:  # noqa: BLE001 — fail closed on unreadable/invalid Cargo.toml
                                     return False
-                                pkg = toml_data.get("package") if isinstance(toml_data, dict) else None
-                                if isinstance(pkg, dict) and "build" in pkg and pkg["build"] is not False:
+                                if _cargo_toml_unsafe(toml_data):
                                     return False
                 except OSError:
                     return False
