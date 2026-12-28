@@ -165,7 +165,7 @@ describe("the pane identity has a way IN (source-pinned)", () => {
     expect(header.length).toBeGreaterThan(200);
     expect(header).toContain('data-testid="pane-name"');
     expect(header).toContain("setRenaming(true)");
-    expect(pane).toContain("patch(`/terminals/${info.id}`, { name: next })");
+    expect(pane).toContain("patch(`/terminals/${encodeURIComponent(info.id)}`, { name: next })");
   });
 
   it("abandons a rename on Escape rather than committing it", () => {
@@ -181,7 +181,7 @@ describe("the pane identity has a way IN (source-pinned)", () => {
     // launched CLI is sniffed out of the scrollback instead.
     const launch = pane.slice(pane.indexOf("function launchCli"), pane.indexOf("Pending screen snippets"));
     expect(launch).toContain("setPaneCli(cli.id)");
-    expect(launch).toContain("patch(`/terminals/${info.id}`, { agent_cli: cli.id })");
+    expect(launch).toContain("patch(`/terminals/${encId}`, { agent_cli: cli.id })");
   });
 
   it("echoes a rename locally instead of waiting on the 2.5s poll", () => {

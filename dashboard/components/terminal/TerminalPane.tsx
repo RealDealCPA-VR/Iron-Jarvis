@@ -1042,6 +1042,7 @@ export function TerminalPane({
 
   const mountedRef = useRef(true);
   const paneGenRef = useRef(0);
+  const adoptGenRef = useRef(0);
   const aiBusyRef = useRef(false);
   const wfBusyRef = useRef(false);
   const adoptBusyRef = useRef(false);
@@ -1057,6 +1058,7 @@ export function TerminalPane({
     return () => {
       mountedRef.current = false;
       paneGenRef.current += 1;
+      adoptGenRef.current += 1;
       if (ctxCopiedTimerRef.current !== null) {
         window.clearTimeout(ctxCopiedTimerRef.current);
         ctxCopiedTimerRef.current = null;
@@ -1081,6 +1083,7 @@ export function TerminalPane({
     if (prevPaneIdRef.current === info.id) return;
     prevPaneIdRef.current = info.id;
     paneGenRef.current += 1;
+    adoptGenRef.current += 1;
     aiBusyRef.current = false;
     wfBusyRef.current = false;
     adoptBusyRef.current = false;
@@ -1265,11 +1268,16 @@ export function TerminalPane({
   // v1.798.0: inline busy/error state for one-click "Open in Code view".
   const [adoptBusy, setAdoptBusy] = useState(false);
   const [adoptError, setAdoptError] = useState<string | null>(null);
+  const adoptKey = `${info.id}\0${agentCli ?? ""}`;
+  const prevAdoptKeyRef = useRef(adoptKey);
   useEffect(() => {
+    if (prevAdoptKeyRef.current === adoptKey) return;
+    prevAdoptKeyRef.current = adoptKey;
+    adoptGenRef.current += 1;
     adoptBusyRef.current = false;
     setAdoptBusy(false);
     setAdoptError(null);
-  }, [info.id, agentCli]);
+  }, [adoptKey]);
   // WHICH CLI THIS PANE IS RUNNING. launchCli has always known it and threw it
   // away after a 5s toast; the snippet route needs it to format the image
   // reference the way that CLI wants to be handed a path (mirrors Creative
@@ -1287,18 +1295,18 @@ export function TerminalPane({
   async function runAdoptToCode() {
     if (!onAdoptToCode || adoptBusyRef.current) return;
     adoptBusyRef.current = true;
-    const gen = paneGenRef.current;
+    const gen = adoptGenRef.current;
     setAdoptBusy(true);
     setAdoptError(null);
     try {
       const err = await onAdoptToCode();
-      if (!mountedRef.current || gen !== paneGenRef.current) return;
+      if (!mountedRef.current || gen !== adoptGenRef.current) return;
       if (err) setAdoptError(err);
     } catch (e) {
-      if (!mountedRef.current || gen !== paneGenRef.current) return;
+      if (!mountedRef.current || gen !== adoptGenRef.current) return;
       setAdoptError(e instanceof ApiError && e.message ? e.message : e instanceof Error ? e.message : "Could not open in Code view.");
     } finally {
-      if (gen === paneGenRef.current) {
+      if (gen === adoptGenRef.current) {
         adoptBusyRef.current = false;
         if (mountedRef.current) setAdoptBusy(false);
       }

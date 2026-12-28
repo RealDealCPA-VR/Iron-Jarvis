@@ -445,6 +445,8 @@ describe("C14-D2: TerminalPane locks, encoded info.id routes, Blob URL & timer h
       "aiBusyRef",
       "wfBusyRef",
       "adoptBusyRef",
+      "adoptGenRef",
+      "prevAdoptKeyRef",
       "snipSendingRef",
       "ctxCopiedTimerRef",
       "launchHintTimerRef",
@@ -453,6 +455,7 @@ describe("C14-D2: TerminalPane locks, encoded info.id routes, Blob URL & timer h
     ]) {
       expect(src).toContain(refName);
     }
+    expect(src).toContain("gen !== adoptGenRef.current");
     // Zero raw `${info.id}` interpolation in /terminals/ API routes.
     expect(src).not.toMatch(/\/terminals\/\$\{info\.id\}/);
     // All 4 timer refs cleared on unmount.
@@ -588,6 +591,18 @@ describe("C14-D3: IjHarnessView cold-start preservation, HarnessSidebar locks & 
       startGate.resolve(null);
       await startGate.promise;
     });
+
+    // Enter Choose mode, select session "s1", and double-click Archive synchronously -> strictly 1 onArchive call.
+    fireEvent.click(screen.getByTestId("harness-choose"));
+    fireEvent.click(screen.getByText("Work 1"));
+    const archiveBtn = screen.getByTestId("harness-choose-archive");
+    fireEvent.click(archiveBtn);
+    fireEvent.click(archiveBtn);
+    expect(onArchive).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      archiveGate.resolve(null);
+      await archiveGate.promise;
+    });
   });
 
   it("HarnessSession clears failed listsPromise on rejection and on epoch bump, guarding state updates with slashMountedRef", () => {
@@ -596,6 +611,9 @@ describe("C14-D3: IjHarnessView cold-start preservation, HarnessSidebar locks & 
     expect(src).toContain("slashFailedRef");
     expect(src).toContain("slashSeqRef");
     expect(src).toContain("slashMountedRef");
+    expect(src).toContain("prevSlashThreadIdRef");
+    expect(src).toContain("setFolderSkills([]);");
+    expect(src).toContain("setCustomCommands([]);");
     expect(src).toContain("if (anyFailed)");
     expect(src).toContain("listsPromise.current = null;");
   });
@@ -1396,14 +1414,19 @@ describe("C14-D8: mutation locks, duplicate-append prevention, encoded undo & al
     fireEvent.click(moreBtn);
     expect(offset10Calls).toBe(1);
     await act(async () => {
-      moreGate.resolve(jsonRes({ events: [{ action: "file.write", tool: "edit", text: "second" }], events_total: 2 }));
+      moreGate.resolve(jsonRes({ detail: "page failed" }, 500));
       await Promise.resolve();
       await Promise.resolve();
     });
+    const ahSrc = readDash("components/AgentHistory.tsx");
+    expect(ahSrc).toContain("const activeMoreLoading = sameSession ? moreLoading : false;");
+    expect(ahSrc).toContain("const activeMoreError = sameSession ? moreError : null;");
+    expect(ahSrc).toContain("disabled={activeMoreLoading}");
   });
 
-  it("PublicResults locks more(), adds Retry button, and recovers search error on epoch bump", async () => {
+  it("PublicResults locks more() and Retry double-click when !answer, and recovers search error on epoch bump", async () => {
     let searchCalls = 0;
+    const retryGate = deferred<Response>();
     const moreGate = deferred<Response>();
     let moreCalls = 0;
 
@@ -1417,6 +1440,7 @@ describe("C14-D8: mutation locks, duplicate-append prevention, encoded undo & al
         }
         searchCalls += 1;
         if (searchCalls === 1) return jsonRes({ detail: "offline" }, 503);
+        if (searchCalls === 2) return retryGate.promise;
         return jsonRes({
           words: "git",
           results: [{ id: "r1", add_name: "git-mcp", title: "Git", blurb: "Git tools", hosted: false, auth: "none" }],
@@ -1433,8 +1457,20 @@ describe("C14-D8: mutation locks, duplicate-append prevention, encoded undo & al
       </DaemonEpochContext.Provider>,
     );
 
-    expect(await screen.findByTestId("public-retry")).toBeInTheDocument();
+    const retryBtn = await screen.findByTestId("public-retry");
     expect(searchCalls).toBe(1);
+
+    // Same-tick double-click on public-retry when !answer fires strictly 1 retry GET.
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    expect(searchCalls).toBe(2);
+
+    await act(async () => {
+      retryGate.resolve(jsonRes({ detail: "still offline" }, 503));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("public-retry")).toBeInTheDocument();
 
     // Epoch bump auto-recovers.
     rerender(
@@ -1446,7 +1482,11 @@ describe("C14-D8: mutation locks, duplicate-append prevention, encoded undo & al
     fireEvent.click(moreBtn);
     fireEvent.click(moreBtn);
     expect(moreCalls).toBe(1);
-    moreGate.resolve(jsonRes({ words: "git", results: [], next: "", left_out: 0, left_out_withdrawn: 0 }));
+    await act(async () => {
+      moreGate.resolve(jsonRes({ words: "git", results: [], next: "", left_out: 0, left_out_withdrawn: 0 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
   });
 
   it("EndpointModelPicker locks fetchModels double-click and renders error with role=alert", async () => {
@@ -1495,9 +1535,10 @@ describe("C14-D8: mutation locks, duplicate-append prevention, encoded undo & al
 /* ============================================================================ */
 
 describe("C14-D9: ShareChatDialog, MediaPreview & GuidesCard anti-race and recovery", () => {
-  it("ShareChatDialog encodes threadId, locks downloadHtml double-click, recovers on epoch bump, and cleans copy timer", async () => {
+  it("ShareChatDialog encodes threadId, locks downloadHtml double-click, scopes state per threadId on Render 1, recovers on epoch bump, and cleans copy timer", async () => {
     let fullCalls = 0;
     const htmlGate = deferred<Response>();
+    const threadBGate = deferred<Response>();
     const posts: { url: string; body: Record<string, unknown> }[] = [];
     const threadId = "th/1?a#b";
 
@@ -1507,6 +1548,7 @@ describe("C14-D9: ShareChatDialog, MediaPreview & GuidesCard anti-race and recov
         const url = reqUrl(input);
         const body = JSON.parse(String(init?.body ?? "{}"));
         posts.push({ url, body });
+        if (url.includes(encodeURIComponent("th/2"))) return threadBGate.promise;
         if (body.format === "html") return htmlGate.promise;
         fullCalls += 1;
         if (fullCalls === 1) return jsonRes({ detail: "offline" }, 503);
@@ -1538,7 +1580,27 @@ describe("C14-D9: ShareChatDialog, MediaPreview & GuidesCard anti-race and recov
     const htmlPosts = posts.filter((p) => p.body.format === "html");
     expect(htmlPosts.length).toBe(1);
     expect(htmlPosts[0].url).toContain(`/chat/threads/${encodeURIComponent(threadId)}/share`);
-    htmlGate.resolve(jsonRes({ content: "<html>ok</html>", mode: "full", format: "html", title: "My Chat", messages: 2 }));
+    await act(async () => {
+      htmlGate.resolve(jsonRes({ content: "<html>ok</html>", mode: "full", format: "html", title: "My Chat", messages: 2 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Switching threadId immediately hides Thread A's transcript and disables Copy/.md while Thread B loads.
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <ShareChatDialog threadId="th/2" title="Other Chat" onClose={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    expect(screen.queryByText("Hello transcript")).toBeNull();
+    expect(screen.getByRole("button", { name: /Copy/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /\.md/i })).toBeDisabled();
+    await act(async () => {
+      threadBGate.resolve(jsonRes({ content: "Thread B body", mode: "full", format: "md", title: "Other Chat", messages: 1 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("Thread B body")).toBeInTheDocument();
     unmount();
   });
 
@@ -1835,6 +1897,8 @@ describe("C14-D10: cold-start epoch recovery and stale-fetch guards across 7 sur
     const creativeSrc = readDash("app/creative/page.tsx");
     expect(creativeSrc).toContain("useDaemonEpoch");
     expect(creativeSrc).toContain("/creative/studio/${encodeURIComponent(saved.terminal_id)}/tail?chars=1");
+    expect(creativeSrc).toContain("/creative/studio/${encodeURIComponent(session.terminalId)}/tail?chars=4000");
+    expect(creativeSrc).not.toContain("/creative/studio/${session.terminalId}/tail");
   });
 });
 
@@ -2036,6 +2100,7 @@ describe("C14-D12: encodeURIComponent across remaining dynamic route call sites"
         const method = reqMethod(init);
         if (method === "POST") {
           posts.push(url);
+          if (url.includes("/revert")) return jsonRes({ reverted: [{ action_id: "a1" }], skipped: [], considered: 1 });
           return jsonRes({ id: "next/2?x" });
         }
         if (url.includes(`/sessions/${encodeURIComponent(rawId)}`) && !url.includes("/evaluation") && !url.includes("/review")) {
@@ -2080,16 +2145,16 @@ describe("C14-D12: encodeURIComponent across remaining dynamic route call sites"
             result={{
               found: true,
               session_id: rawId,
-              status: "running",
+              status: "failed",
               task: "Do work",
-              summary: "Working",
+              summary: "Failed",
               steps: 1,
               tools_used: [],
               tools_failed: [],
               files_created: [],
               files_changed: [],
               errors: [],
-              revertable: 0,
+              revertable: 2,
               duration_s: null,
             }}
           />
@@ -2103,6 +2168,13 @@ describe("C14-D12: encodeURIComponent across remaining dynamic route call sites"
     await waitFor(() =>
       expect(posts.some((p) => p.includes(`/sessions/${encodeURIComponent(rawId)}/cancel`))).toBe(true),
     );
+
+    const revertBtn = await screen.findByRole("button", { name: /Revert \(2\)/i });
+    fireEvent.click(revertBtn);
+    await waitFor(() =>
+      expect(posts.some((p) => p.includes(`/sessions/${encodeURIComponent(rawId)}/revert`))).toBe(true),
+    );
+    expect(screen.getByTestId("run-result-open").getAttribute("href")).toBe(`/sessions/${encodeURIComponent(rawId)}`);
 
     const overwriteBtn = await screen.findByTestId("profile-share-overwrite-tool/a?b");
     fireEvent.click(overwriteBtn);
@@ -2308,26 +2380,23 @@ describe("C14-D14: live error announcement role=alert sweep", () => {
         if (url.includes("/changes/chg-1/before-after")) return jsonRes({ detail: "cannot read diff" }, 500);
         if (method === "GET" && url.includes("/envelope")) return jsonRes({ found: false });
         if (method === "POST" && url.includes("/envelope")) return jsonRes({ detail: "probe busy" }, 409);
-        if (method === "GET" && url.includes("/build/coding-board")) {
+        if (method === "GET" && url.includes("/board/coding")) {
           return jsonRes({
-            lanes: {
-              queued: [],
-              working: [
-                {
-                  id: "c1",
-                  kind: "session",
-                  lane: "working",
-                  title: "Card 1",
-                  why: "Running",
-                  folder: "/p",
-                  folder_name: "p",
-                  tool: "claude",
-                  session_id: "s1",
-                },
-              ],
-              waiting: [],
-              done: [],
-            },
+            cards: [
+              {
+                id: "code:c1",
+                kind: "code",
+                lane: "working",
+                title: "Card 1",
+                why: "Running",
+                folder: "/p",
+                folder_name: "p",
+                tool: "claude",
+                session_id: "s1",
+                turn_id: "t1",
+                stop: "turn",
+              },
+            ],
           });
         }
         if (method === "POST") return jsonRes({ detail: "action refused" }, 409);
@@ -2351,8 +2420,11 @@ describe("C14-D14: live error announcement role=alert sweep", () => {
     const measureErr = await screen.findByTestId("measure-error-openai-gpt-5");
     expect(measureErr.getAttribute("role")).toBe("alert");
 
-    // CodingBoard note uses role={note.ok ? "status" : "alert"}.
-    const boardSrc = readDash("components/kanban/CodingBoard.tsx");
-    expect(boardSrc).toContain('role={note.ok ? "status" : "alert"}');
+    // Live CodingBoard error note announces via role="alert".
+    const moveTrigger = await screen.findByTestId("coding-move-code:c1");
+    fireEvent.click(moveTrigger);
+    fireEvent.click(screen.getByTestId("coding-move-stop"));
+    const boardNote = await screen.findByTestId("coding-board-note");
+    expect(boardNote.getAttribute("role")).toBe("alert");
   });
 });

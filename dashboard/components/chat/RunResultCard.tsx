@@ -495,7 +495,7 @@ export function RunResultCard({
         reverted: { action_id: string }[];
         skipped: { reason: string }[];
         considered: number;
-      }>(`/sessions/${startedSession}/revert`, {});
+      }>(`/sessions/${encodeURIComponent(startedSession)}/revert`, {});
       if (!mountedRef.current || sessionIdRef.current !== startedSession) return;
       // Honest either way: a partial revert says how many, and WHY the rest
       // stayed (usually "the file changed since", which is a refusal to
@@ -581,7 +581,7 @@ export function RunResultCard({
             className="flex min-w-0 items-start gap-2 text-[13px] leading-5 text-tone-warn"
           >
             <AlertTriangle size={14} aria-hidden="true" className="mt-[3px] shrink-0" />
-            <a href={`/sessions/${result.session_id}`} className="min-w-0 hover:underline">
+            <a href={`/sessions/${encodeURIComponent(result.session_id)}`} className="min-w-0 hover:underline">
               {uncheckedNote(result)}
             </a>
           </p>
@@ -769,7 +769,7 @@ export function RunResultCard({
         {/* The intelligence plan, release 4 (same note as the quiet form). */}
         {unchecked && (
           <a
-            href={`/sessions/${result.session_id}`}
+            href={`/sessions/${encodeURIComponent(result.session_id)}`}
             data-testid="run-result-unchecked"
             className="block rounded-lg border border-tone-warn/25 bg-tone-warn/[0.06] px-2.5 py-2 text-[12px] leading-relaxed text-tone-warn hover:underline"
           >
@@ -934,7 +934,7 @@ export function RunResultCard({
         )}
         {/* v1.358.0 (lane 8C): the settled row's words for the same link. */}
         <a
-          href={`/sessions/${result.session_id}`}
+          href={`/sessions/${encodeURIComponent(result.session_id)}`}
           data-testid="run-result-open"
           className="ml-auto text-[12px] text-zinc-500 transition-colors hover:text-zinc-300"
         >

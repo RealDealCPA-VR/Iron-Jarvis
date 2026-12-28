@@ -200,6 +200,8 @@ function SessionDetail({
 
   const sameSession = forSession === sessionKey;
   const activeMore = sameSession ? more : [];
+  const activeMoreLoading = sameSession ? moreLoading : false;
+  const activeMoreError = sameSession ? moreError : null;
   const activeEnded = sameSession ? ended : false;
   const d = detail.data;
   const events = d ? [...(d.events ?? []), ...activeMore] : [];
@@ -319,12 +321,12 @@ function SessionDetail({
               ))}
             </ul>
           )}
-          {moreError ? (
+          {activeMoreError ? (
             <div className="mt-2">
-              {moreError.status === 0 ? (
+              {activeMoreError.status === 0 ? (
                 <OfflineHint />
               ) : (
-                <DataError error={moreError} what="more events" />
+                <DataError error={activeMoreError} what="more events" />
               )}
             </div>
           ) : null}
@@ -332,11 +334,11 @@ function SessionDetail({
             <button
               type="button"
               data-testid="history-show-more"
-              disabled={moreLoading}
+              disabled={activeMoreLoading}
               onClick={loadMore}
               className="mt-2 text-[11.5px] font-medium text-accent-soft hover:underline disabled:opacity-60"
             >
-              {moreLoading
+              {activeMoreLoading
                 ? "Loading…"
                 : `Show more (${events.length.toLocaleString()} of ${total.toLocaleString()} events shown)`}
             </button>

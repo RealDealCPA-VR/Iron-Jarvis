@@ -75,9 +75,11 @@ export function ShareChatDialog({
 }) {
   const epoch = useDaemonEpoch();
   const seenEpochRef = useRef(epoch);
+  const [forThreadId, setForThreadId] = useState(threadId);
   const [mode, setMode] = useState<ShareMode>("full");
   const [results, setResults] = useState<Partial<Record<ShareMode, ShareResult>>>({});
   const resultsRef = useRef<Partial<Record<ShareMode, ShareResult>>>({});
+  const resultsThreadRef = useRef(threadId);
   const reqSeqRef = useRef(0);
   const htmlSeqRef = useRef(0);
   const htmlBusyRef = useRef(false);
@@ -119,6 +121,8 @@ export function ShareChatDialog({
       copyTimerRef.current = null;
     }
     resultsRef.current = {};
+    resultsThreadRef.current = threadId;
+    setForThreadId(threadId);
     setResults({});
     setError(null);
     setHtmlBusy(false);
@@ -130,6 +134,11 @@ export function ShareChatDialog({
       abortRef.current?.abort();
       abortRef.current = null;
       const seq = ++reqSeqRef.current;
+      if (resultsThreadRef.current !== threadId) {
+        resultsRef.current = {};
+        resultsThreadRef.current = threadId;
+      }
+      setForThreadId(threadId);
       setError(null);
       if (!force && resultsRef.current[m]) {
         setLoading(false);
@@ -147,10 +156,12 @@ export function ShareChatDialog({
         if (!mountedRef.current || reqSeqRef.current !== seq) return;
         const next = { ...resultsRef.current, [m]: r };
         resultsRef.current = next;
+        setForThreadId(threadId);
         setResults(next);
       } catch (e) {
         if (!mountedRef.current || reqSeqRef.current !== seq) return;
         if (e instanceof ApiError && e.cancelled) return;
+        setForThreadId(threadId);
         setError(e instanceof ApiError ? e.message : String(e));
       } finally {
         if (abortRef.current === ctl) abortRef.current = null;
@@ -164,15 +175,22 @@ export function ShareChatDialog({
     void load(mode);
   }, [mode, load]);
 
+  const sameThread = forThreadId === threadId;
+  const activeResults = sameThread ? results : {};
+  const activeLoading = sameThread ? loading : true;
+  const activeError = sameThread ? error : null;
+  const activeHtmlBusy = sameThread ? htmlBusy : false;
+  const activeCopied = sameThread ? copied : false;
+
   useEffect(() => {
     if (epoch === seenEpochRef.current) return;
     seenEpochRef.current = epoch;
-    if (error && !resultsRef.current[mode]) {
+    if (activeError && !resultsRef.current[mode]) {
       void load(mode, true);
     }
-  }, [epoch, error, mode, load]);
+  }, [epoch, activeError, mode, load]);
 
-  const cur = results[mode];
+  const cur = activeResults[mode];
   const content = cur?.content ?? "";
 
   async function copy() {
@@ -241,7 +259,7 @@ export function ShareChatDialog({
     <Modal
       label={`Share ${title}`}
       onClose={onClose}
-      busy={htmlBusy}
+      busy={activeHtmlBusy}
       className="w-full max-w-[38rem]"
       testId="share-chat"
     >
@@ -253,7 +271,7 @@ export function ShareChatDialog({
           <button
             type="button"
             onClick={onClose}
-            disabled={htmlBusy}
+            disabled={activeHtmlBusy}
             title="Close"
             aria-label="Close"
             className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-zinc-200 disabled:opacity-50"
@@ -272,9 +290,9 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => {
-                if (!htmlBusy) setMode("full");
+                if (!activeHtmlBusy) setMode("full");
               }}
-              disabled={htmlBusy}
+              disabled={activeHtmlBusy}
               aria-pressed={mode === "full"}
               title="The complete conversation, word for word"
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors disabled:opacity-50 ${
@@ -288,9 +306,9 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => {
-                if (!htmlBusy) setMode("compact");
+                if (!activeHtmlBusy) setMode("compact");
               }}
-              disabled={htmlBusy}
+              disabled={activeHtmlBusy}
               aria-pressed={mode === "compact"}
               title="A short digest of the conversation, written by your model"
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium transition-colors disabled:opacity-50 ${
@@ -312,35 +330,35 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => void load("compact", true)}
-              disabled={loading || htmlBusy}
+              disabled={activeLoading || activeHtmlBusy}
               title="Write the digest again"
               className="btn-ghost ml-auto px-2 py-1 text-[12px]"
             >
-              <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Redo
+              <RefreshCw size={12} className={activeLoading ? "animate-spin" : ""} /> Redo
             </button>
           )}
         </div>
 
         {/* Preview — exactly what Copy puts on the clipboard ---------------- */}
         <div className="min-h-[14rem] flex-1 overflow-y-auto px-4 py-3">
-          {loading && !cur ? (
+          {activeLoading && !cur ? (
             <div className="flex h-full min-h-[12rem] items-center justify-center gap-2 text-[13px] text-zinc-500">
               <Loader2 size={15} className="animate-spin" />
               {mode === "compact" ? "compacting the conversation…" : "loading…"}
             </div>
-          ) : error ? (
+          ) : activeError ? (
             <div
               role="alert"
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-tone-danger/30 bg-tone-danger/[0.06] px-3 py-2.5 text-[13px] leading-relaxed text-tone-danger"
             >
-              <span className="min-w-0 flex-1">{error}</span>
+              <span className="min-w-0 flex-1">{activeError}</span>
               <button
                 type="button"
                 onClick={() => void load(mode, true)}
-                disabled={loading || htmlBusy}
+                disabled={activeLoading || activeHtmlBusy}
                 className="btn-ghost shrink-0 px-2.5 py-1 text-[12px] text-zinc-200"
               >
-                <RefreshCw size={12} className={loading ? "animate-spin" : ""} /> Retry
+                <RefreshCw size={12} className={activeLoading ? "animate-spin" : ""} /> Retry
               </button>
             </div>
           ) : (
@@ -356,10 +374,10 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => void copy()}
-              disabled={!content || loading}
+              disabled={!content || activeLoading}
               className="btn-accent py-1.5 text-[13px]"
             >
-              {copied ? (
+              {activeCopied ? (
                 <>
                   <Check size={14} /> Copied
                 </>
@@ -372,7 +390,7 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={downloadMd}
-              disabled={!content || loading}
+              disabled={!content || activeLoading}
               title="Save as a markdown file"
               className="btn-ghost py-1.5 text-[13px]"
             >
@@ -381,11 +399,11 @@ export function ShareChatDialog({
             <button
               type="button"
               onClick={() => void downloadHtml()}
-              disabled={!content || loading || htmlBusy}
+              disabled={!content || activeLoading || activeHtmlBusy}
               title="Save as a self-contained web page (opens in any browser)"
               className="btn-ghost py-1.5 text-[13px]"
             >
-              {htmlBusy ? <Loader2 size={14} className="animate-spin" /> : <FileCode2 size={14} />}{" "}
+              {activeHtmlBusy ? <Loader2 size={14} className="animate-spin" /> : <FileCode2 size={14} />}{" "}
               .html
             </button>
             <span className="mx-1 hidden h-4 w-px bg-white/10 sm:block" />

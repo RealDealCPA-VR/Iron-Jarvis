@@ -261,7 +261,11 @@ export function PublicResults({
             type="button"
             data-testid="public-retry"
             disabled={busy !== null}
-            onClick={() => (answer ? void more() : runSearch(words))}
+            onClick={() => {
+              if (busyRef.current !== null) return;
+              if (answer) void more();
+              else runSearch(words);
+            }}
             className="btn-ghost shrink-0 px-2.5 py-1 text-[12px] disabled:opacity-50"
           >
             Retry

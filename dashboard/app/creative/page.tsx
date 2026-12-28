@@ -2160,7 +2160,7 @@ function StudioView({
       let shouldContinue = false;
       try {
         const t = await get<StudioTail>(
-          `/creative/studio/${session.terminalId}/tail?chars=4000`,
+          `/creative/studio/${encodeURIComponent(session.terminalId)}/tail?chars=4000`,
           { timeoutMs: 8000 },
         );
         if (cancelled) return;

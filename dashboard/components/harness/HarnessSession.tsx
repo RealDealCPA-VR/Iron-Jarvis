@@ -1206,10 +1206,17 @@ export function HarnessSession({
       slashSeqRef.current += 1;
     };
   }, []);
+  const prevSlashThreadIdRef = useRef(threadId);
   useEffect(() => {
+    if (prevSlashThreadIdRef.current === threadId) return;
+    prevSlashThreadIdRef.current = threadId;
     slashSeqRef.current += 1;
     listsPromise.current = null;
     slashFailedRef.current = false;
+    setFolderSkills([]);
+    setFolderSkillNote("");
+    setCustomCommands([]);
+    setCommandsNote("");
   }, [threadId]);
   useEffect(() => {
     if (slashEpoch === seenSlashEpochRef.current) return;
