@@ -384,9 +384,13 @@ def _agent_provider_model(platform: Any, agent_name: str, fallback_provider: str
 def _workflow_stays_local(platform: Any, wf_def: Any) -> tuple[bool, str]:
     """Verify every step in *wf_def* stays on this network under Local only."""
     from ..providers import egress
+    from ..providers.failure_words import peer_gone_words
 
     if wf_def is None:
         return False, "This workflow could not be checked for Local only safety, so it was not rehearsed."
+
+    providers = getattr(platform, "providers", None)
+    cfg = getattr(platform, "config", None)
 
     def _walk(steps: Any) -> tuple[bool, str]:
         for step in steps or ():
@@ -398,9 +402,10 @@ def _workflow_stays_local(platform: Any, wf_def: Any) -> tuple[bool, str]:
                     str(getattr(step, "provider", "") or ""),
                     str(getattr(step, "model", "") or ""),
                 )
-                if not egress.stays_on_this_network(
-                    prov, getattr(platform, "providers", None), getattr(platform, "config", None), model=mod
-                ):
+                gone = egress.peer_gone_name(prov, providers)
+                if gone:
+                    return False, f"{peer_gone_words(gone)} So it was not rehearsed."
+                if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
                     return (
                         False,
                         f"This chat is Local only and the workflow uses a model outside this network ({prov or 'default'}), so it was not rehearsed.",
@@ -427,6 +432,7 @@ def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, 
     not call a cloud model or remote host before starting a rehearsal.
     Local-only and pure-local subjects still work in Local-only turns. BLOCKING."""
     from ..providers import egress
+    from ..providers.failure_words import peer_gone_words
 
     providers = getattr(platform, "providers", None)
     cfg = getattr(platform, "config", None)
@@ -456,6 +462,9 @@ def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, 
         if bool(getattr(subject, "local_only", False)) and not str(getattr(subject, "agent_name", "") or "").strip():
             return True, ""
         prov, mod = _agent_provider_model(platform, str(getattr(subject, "agent_name", "") or ""))
+        gone = egress.peer_gone_name(prov, providers)
+        if gone:
+            return False, f"{peer_gone_words(gone)} So it was not rehearsed."
         if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
             return (
                 False,
@@ -484,6 +493,9 @@ def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, 
             str(payload.get("provider") or ""),
             str(payload.get("model") or ""),
         )
+        gone = egress.peer_gone_name(prov, providers)
+        if gone:
+            return False, f"{peer_gone_words(gone)} So it was not rehearsed."
         if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
             return (
                 False,
@@ -495,6 +507,9 @@ def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, 
         if bool(getattr(subject, "local_only", False)) and not str(getattr(subject, "agent_name", "") or "").strip():
             return True, ""
         prov, mod = _agent_provider_model(platform, str(getattr(subject, "agent_name", "") or ""))
+        gone = egress.peer_gone_name(prov, providers)
+        if gone:
+            return False, f"{peer_gone_words(gone)} So it was not rehearsed."
         if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
             return (
                 False,
@@ -517,6 +532,9 @@ def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, 
             str(getattr(subject, "provider", "") or ""),
             str(getattr(subject, "model", "") or ""),
         )
+        gone = egress.peer_gone_name(prov, providers)
+        if gone:
+            return False, f"{peer_gone_words(gone)} So it was not rehearsed."
         if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
             return (
                 False,

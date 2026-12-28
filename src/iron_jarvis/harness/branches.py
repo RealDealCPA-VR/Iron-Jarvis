@@ -1418,10 +1418,10 @@ def commit(facts: dict[str, str], message: str, *, screen: Any = None, timeout: 
 
         try:
             guard_host_git(wt)
+            safe = host_git_args()
+            add_args, repos = add_all_plan(wt)
         except RoomRefused as exc:
             raise GitRefused(f"Iron Jarvis committed nothing: {exc}.", 409) from None
-        safe = host_git_args()
-        add_args, repos = add_all_plan(wt)
     _require_on_branch(facts, wt)
     added = None
     ok = False

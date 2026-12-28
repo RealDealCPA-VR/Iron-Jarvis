@@ -2924,6 +2924,10 @@ def test_every_reading_of_cost_or_place_asks_the_gone_check_or_says_why_it_need_
         ("harness/swarm_runtime.py", "make_worker_step_runner.run_worker_step"),
         # v1.806.0 (Instant skill capture): egress check asks peer_gone_name before Local only.
         ("skills/capture.py", "_check_model_egress"),
+        # Cycle 9 (rehearsal_runs): Local-only rehearsal checks ask peer_gone_name first
+        # (behaviour test: tests/test_c9_wire_integration.py::test_c9_wire_rehearsal_peer_gone_names_computer_instead_of_cloud).
+        ("tools/rehearsal_runs.py", "_subject_stays_local"),
+        ("tools/rehearsal_runs.py", "_workflow_stays_local._walk"),
         ("workmap/recap.py", "_next_chat_job"), ("workmap/recap.py", "_next_run_job"),
         ("workmap/recap.py", "_run_still_ready"), ("workmap/recap.py", "_still_ready"),
     }
