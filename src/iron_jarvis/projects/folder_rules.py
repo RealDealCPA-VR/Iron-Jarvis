@@ -195,13 +195,13 @@ def _usable_folder(root: Any, *, engine: Any = None) -> Path | None:
     from ..tools.base import _network_spelling
 
     raw = str(root or "").strip()
-    if not raw:
+    if not raw or _network_spelling(raw):
         return None
     p = Path(raw)
     if not p.is_absolute():
         return None
     ok, _why = fs_read_ok(str(p))
-    if not ok or _network_spelling(raw):
+    if not ok:
         return None
     try:
         if _is_link_or_junction(p) or not p.is_dir():
@@ -231,8 +231,10 @@ def _read_one(
     from ..tools.base import _network_spelling
 
     raw_path = str(path)
+    if not raw_path or _network_spelling(raw_path):
+        return None
     ok, _why = fs_read_ok(raw_path)
-    if not ok or _network_spelling(raw_path):
+    if not ok:
         return None
     try:
         if _is_link_or_junction(path):

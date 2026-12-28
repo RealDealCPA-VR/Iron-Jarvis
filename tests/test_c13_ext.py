@@ -1012,15 +1012,22 @@ def test_c13_a7_folder_rules_blocks_junction_escape_client_wall_and_pre_policy_u
         own = folder_rules.read_rule_files(beta_dir, ["AGENTS.md"], engine=platform.engine)
         assert len(own) == 1 and "BETA SAFE AGENTS" in own[0].text
 
-    # 3) Pre-policy UNC probing: fs_read_ok runs BEFORE Path.is_dir / Path.is_file
-    #    and is_dir / is_file are NEVER called for UNC paths.
+    # 3) Pre-policy UNC & fs_read_ok ordering:
+    #    - UNC / network spellings are rejected before ANY filesystem probe
+    #      (is_dir, is_file, stat, lstat, resolve) on BOTH Windows and POSIX
+    #      (where PosixPath(r"\\evil.invalid\share\repo").is_absolute() is False).
+    #    - Policy-denied local absolute paths call fs_read_ok BEFORE any stat/
+    #      is_dir/is_file/resolve probe.
     calls: list[tuple[str, str]] = []
     real_is_dir = Path.is_dir
     real_is_file = Path.is_file
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+    real_resolve = Path.resolve
 
     def _spy_fs_read_ok(p: str) -> tuple[bool, str]:
         calls.append(("fs_read_ok", str(p)))
-        return False, "network share denied"
+        return False, "policy denied"
 
     def _spy_is_dir(self: Path) -> bool:
         calls.append(("is_dir", str(self)))
@@ -1030,13 +1037,44 @@ def test_c13_a7_folder_rules_blocks_junction_escape_client_wall_and_pre_policy_u
         calls.append(("is_file", str(self)))
         return real_is_file(self)
 
+    def _spy_stat(self: Path, *args, **kwargs):
+        calls.append(("stat", str(self)))
+        return real_stat(self, *args, **kwargs)
+
+    def _spy_lstat(self: Path):
+        calls.append(("lstat", str(self)))
+        return real_lstat(self)
+
+    def _spy_resolve(self: Path, *args, **kwargs) -> Path:
+        calls.append(("resolve", str(self)))
+        return real_resolve(self, *args, **kwargs)
+
     monkeypatch.setattr(fs_policy, "fs_read_ok", _spy_fs_read_ok)
     monkeypatch.setattr(Path, "is_dir", _spy_is_dir)
     monkeypatch.setattr(Path, "is_file", _spy_is_file)
+    monkeypatch.setattr(Path, "stat", _spy_stat)
+    monkeypatch.setattr(Path, "lstat", _spy_lstat)
+    monkeypatch.setattr(Path, "resolve", _spy_resolve)
 
-    unc = r"\\evil.invalid\share\repo"
-    assert folder_rules._usable_folder(unc) is None
-    assert folder_rules._read_one(Path(unc + r"\AGENTS.md")) is None
+    for unc_dir, unc_file in (
+        (r"\\evil.invalid\share\repo", r"\\evil.invalid\share\repo\AGENTS.md"),
+        ("//evil.invalid/share/repo", "//evil.invalid/share/repo/AGENTS.md"),
+    ):
+        assert folder_rules._usable_folder(unc_dir) is None
+        assert folder_rules._read_one(Path(unc_file)) is None
+    assert calls == []
+
+    # Simulate Linux PosixPath where backslash UNC paths report is_absolute() == False.
+    with monkeypatch.context() as posix_mp:
+        posix_mp.setattr(Path, "is_absolute", lambda self: False)
+        assert folder_rules._usable_folder(r"\\evil.invalid\share\repo") is None
+        assert folder_rules._read_one(Path(r"\\evil.invalid\share\repo\AGENTS.md")) is None
+    assert calls == []
+
+    # Local absolute path denied by fs_read_ok: policy runs before any stat/is_dir/is_file.
+    denied_dir = tmp_path / "denied_repo"
+    assert folder_rules._usable_folder(denied_dir) is None
+    assert folder_rules._read_one(denied_dir / "AGENTS.md") is None
     assert [c[0] for c in calls] == ["fs_read_ok", "fs_read_ok"]
 
 
