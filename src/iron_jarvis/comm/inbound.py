@@ -2324,7 +2324,8 @@ class InboundPoller:
         from ..agents.orchestrator import EmergencyStopOn
         from ..providers import egress as _egress
 
-        _esc_local_only = await self._thread_is_local_only(tid)
+        _effective_tid = tid or str(getattr(thread, "id", "") or "")
+        _esc_local_only = await self._thread_is_local_only(_effective_tid)
         if _esc_local_only:
             _spawn_kwargs["options"] = {
                 **dict(_spawn_kwargs.get("options") or {}),
@@ -2450,7 +2451,8 @@ class InboundPoller:
         from ..providers import egress as _egress
 
         who = f"remote:{remote_name}"
-        _remote_local_only = await self._thread_is_local_only(tid)
+        _effective_tid = tid or str(getattr(thread, "id", "") or "")
+        _remote_local_only = await self._thread_is_local_only(_effective_tid)
         _refused_local_only = False
         if _remote_local_only:
             def _lookup_remote_url() -> str:

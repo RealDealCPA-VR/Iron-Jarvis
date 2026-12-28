@@ -1516,7 +1516,8 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
     # C9-B1: PivotCache / PivotTable string items and metadata attributes.
     "s": ("v",),
     "pivotcachedefinition": ("refreshedby",),
-    "cachefield": ("name", "caption"),
+    "worksheetsource": ("sheet", "name"),
+    "cachefield": ("name", "caption", "formula"),
     "pivottabledefinition": ("name", "datacaption", "rowheadercaption", "colheadercaption"),
     "pivotfield": ("name",),
     "datafield": ("name",),
@@ -1530,6 +1531,7 @@ _XLSX_PLAIN_ATTRS: dict[str, tuple[str, ...]] = {
 _XLSX_PIVOT_ATTR_LOCALS = frozenset({
     "s",
     "pivotcachedefinition",
+    "worksheetsource",
     "cachefield",
     "pivottabledefinition",
     "pivotfield",
@@ -1537,6 +1539,24 @@ _XLSX_PIVOT_ATTR_LOCALS = frozenset({
     "pagefield",
     "item",
 })
+_XML_STRUCT_ATTR_NS = (
+    "{http://www.w3.org/2000/xmlns/}",
+    "{http://www.w3.org/XML/1998/namespace}",
+    "{http://www.w3.org/2001/XMLSchema-instance}",
+)
+
+
+def _is_custom_xml_data_attr(attr_key: str) -> bool:
+    """True for user/schema data attributes in ``customXml/item*.xml`` (excluding
+    structural ``xmlns`` / ``xml:*`` / ``xsi:*`` attributes, C9-B1)."""
+    if not attr_key:
+        return False
+    if attr_key.startswith(_XML_STRUCT_ATTR_NS):
+        return False
+    low = attr_key.lower()
+    if low == "xmlns" or low.startswith(("xmlns:", "xml:", "xsi:")):
+        return False
+    return True
 
 
 def _xlsx_joined_runs(el: Any) -> str:
@@ -1670,6 +1690,9 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
     plain, coded = _xml_texts(root, part_name)
     low_part = part_name.lower()
     is_ext_link = low_part.startswith("xl/externallinks/")
+    is_custom_item = low_part.startswith("customxml/item") and not low_part.startswith(
+        "customxml/itemprops"
+    )
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
@@ -1685,6 +1708,10 @@ def _xlsx_part_texts(root: Any, part_name: str) -> tuple[list[str], list[str]]:
         for attr_key in _XLSX_PLAIN_ATTRS.get(local, ()):
             for raw_k, raw_v in el.attrib.items():
                 if raw_k.rsplit("}", 1)[-1].lower() == attr_key and raw_v:
+                    plain.append(raw_v)
+        if is_custom_item:
+            for raw_k, raw_v in el.attrib.items():
+                if _is_custom_xml_data_attr(raw_k) and raw_v:
                     plain.append(raw_v)
     return plain, coded
 
@@ -2225,6 +2252,9 @@ def _redact_xlsx(
         low = part_name.lower()
         is_pivot = low.startswith(("xl/pivotcache/", "xl/pivottables/"))
         is_ext_link = low.startswith("xl/externallinks/")
+        is_custom_item = low.startswith("customxml/item") and not low.startswith(
+            "customxml/itemprops"
+        )
         for el in root.iter():
             if not isinstance(el.tag, str):
                 continue
@@ -2285,6 +2315,16 @@ def _redact_xlsx(
                         el.set("name", masked_pn)
                         _merge_counts(counts, part_pn)
                         changed_here = True
+            if is_custom_item:
+                for attr_k in list(el.attrib):
+                    if _is_custom_xml_data_attr(attr_k):
+                        raw_v = el.get(attr_k) or ""
+                        if raw_v:
+                            masked_cx, part_cx = _apply_spans(raw_v, fn(raw_v))
+                            if part_cx:
+                                el.set(attr_k, masked_cx)
+                                _merge_counts(counts, part_cx)
+                                changed_here = True
         return changed_here
 
     try:

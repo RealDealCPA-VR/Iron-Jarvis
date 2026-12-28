@@ -987,13 +987,16 @@ def _iter_embedded_file_streams(pdf: Any):
             continue
 
 
-def _embedded_stream_texts(stream: Any, *, for_scan: bool = False) -> list[str]:
+def _embedded_stream_texts(
+    stream: Any, *, for_scan: bool = False, _depth: int = 0
+) -> list[str]:
     """Decode text from an embedded file stream for scan or read-back
     verification (C9-B2). When *for_scan* is True, only clean text-decodable
-    streams (plain UTF-8/CSV/XML/JSON/UTF-16-BOM or text/XML entries inside an
-    embedded ZIP) are returned so binary attachments do not trigger regex
-    noise. When *for_scan* is False, UTF-8 and UTF-16-LE extractions run on
-    binary payloads too so targets cannot hide in binary attachments."""
+    streams (plain UTF-8/CSV/XML/JSON/UTF-16-BOM, nested PDFs up to depth 1, or
+    text/XML entries inside an embedded ZIP) are returned so binary attachments
+    do not trigger regex noise. When *for_scan* is False, UTF-8 and UTF-16-LE
+    extractions run on binary payloads too so targets cannot hide in binary
+    attachments."""
     import io
     import zipfile
 
@@ -1011,11 +1014,14 @@ def _embedded_stream_texts(stream: Any, *, for_scan: bool = False) -> list[str]:
             with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                 total = 0
                 for idx, info in enumerate(zf.infolist()):
-                    if idx >= _MAX_EMBEDDED_ZIP_ENTRIES or info.is_dir():
+                    if idx >= _MAX_EMBEDDED_ZIP_ENTRIES:
                         break
+                    if info.is_dir():
+                        continue
                     if total >= cap:
                         break
-                    data = zf.read(info)[: max(0, cap - total)]
+                    with zf.open(info) as zfh:
+                        data = zfh.read(max(0, cap - total))
                     total += len(data)
                     low = info.filename.lower()
                     if low.endswith((".xml", ".rels", ".vml")):
@@ -1029,6 +1035,28 @@ def _embedded_stream_texts(stream: Any, *, for_scan: bool = False) -> list[str]:
             if not for_scan:
                 out.append(chunk.decode("utf-8", errors="ignore"))
                 out.append(chunk.decode("utf-16-le", errors="ignore"))
+        return out
+    if chunk[:5] == b"%PDF-" and _depth < 1 and len(raw) <= cap:
+        try:
+            from pikepdf import Pdf
+
+            with Pdf.open(io.BytesIO(raw)) as sub_pdf:
+                out.extend(_form_and_note_text(sub_pdf))
+                out.extend(_every_string_in(sub_pdf, _embed_depth=_depth + 1))
+        except Exception:  # noqa: BLE001
+            if not for_scan:
+                out.append(chunk.decode("utf-8", errors="ignore"))
+                out.append(chunk.decode("utf-16-le", errors="ignore"))
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(io.BytesIO(raw)) as pl_pdf:
+                for page in pl_pdf.pages[:50]:
+                    pt = page.extract_text() or ""
+                    if pt:
+                        out.append(pt)
+        except Exception:  # noqa: BLE001
+            pass
         return out
     if b"\x00" not in chunk:
         text = chunk.decode("utf-8", errors="replace")
@@ -1638,7 +1666,7 @@ _SKIP_STREAM_TYPES = {"/XRef", "/ObjStm", "/EmbeddedFile", "/FontDescriptor"}
 _SKIP_STREAM_SUBTYPES = {"/Image", "/Type1C", "/CIDFontType0C", "/OpenType"}
 
 
-def _every_string_in(pdf: Any) -> list[str]:
+def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
     """Every string anywhere in the file: dictionary values, the strings drawn
     by any page or form stream, field values, notes, metadata.
 
@@ -1716,7 +1744,9 @@ def _every_string_in(pdf: Any) -> list[str]:
                 if isinstance(fval, String):
                     out.append(str(fval))
         for stream in _iter_embedded_file_streams(pdf):
-            out.extend(_embedded_stream_texts(stream, for_scan=False))
+            out.extend(
+                _embedded_stream_texts(stream, for_scan=False, _depth=_embed_depth)
+            )
     except Exception:  # noqa: BLE001
         pass
     return out

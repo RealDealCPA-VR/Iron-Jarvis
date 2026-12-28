@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -169,8 +170,12 @@ def test_c9_b1_xlsx_pivot_customxml_extlinks_and_embeddings(tmp_path: Path):
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'refreshedBy="Jane Reviewer (jane@taxfirm.example)">'
+        '<cacheSource type="worksheet">'
+        '<worksheetSource ref="A1:B5" sheet="Client 123-45-6789" name="Named_ws.src@taxfirm.example"/>'
+        "</cacheSource>"
         '<cacheFields count="1">'
-        '<cacheField name="Client 123-45-6789" caption="Contact alice.pivot@taxfirm.example">'
+        '<cacheField name="Client 123-45-6789" caption="Contact alice.pivot@taxfirm.example" '
+        'formula="Formula cf.formula@taxfirm.example">'
         '<sharedItems><s v="123-45-6789"/><s v="alice.pivot@taxfirm.example"/></sharedItems>'
         "</cacheField>"
         "</cacheFields>"
@@ -191,7 +196,9 @@ def test_c9_b1_xlsx_pivot_customxml_extlinks_and_embeddings(tmp_path: Path):
     ).encode("utf-8")
     custom_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        "<taxData><ssn>555-44-3333</ssn><email>cxml@taxfirm.example</email></taxData>"
+        '<taxData xmlns:t="http://example.test/tax">'
+        '<client ssn="555-44-3333" email="attr@taxfirm.example"/>'
+        "<ssn>555-44-3333</ssn><email>cxml@taxfirm.example</email></taxData>"
     ).encode("utf-8")
     ext_link = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -220,11 +227,14 @@ def test_c9_b1_xlsx_pivot_customxml_extlinks_and_embeddings(tmp_path: Path):
     expected_pii = {
         "123-45-6789",
         "jane@taxfirm.example",
+        "Named_ws.src@taxfirm.example",
+        "cf.formula@taxfirm.example",
         "alice.pivot@taxfirm.example",
         "987-65-4321",
         "bob.pt@taxfirm.example",
         "carol.pf@taxfirm.example",
         "555-44-3333",
+        "attr@taxfirm.example",
         "cxml@taxfirm.example",
         "extlink@taxfirm.example",
     }
@@ -363,6 +373,52 @@ def test_c9_b2_pdf_embedded_files_and_filespec_scan_scrub_and_fail_closed(tmp_pa
     assert counts_ef
     assert "verified gone" in note_ef
     assert dst_clean_ef.exists()
+
+    # Embedded ZIP_DEFLATED with leading directory entry ("folder/") MUST NOT short-circuit scan/verify.
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("folder/", b"")
+        zf.writestr("folder/secret.csv", b"123-45-6789,zipdir@taxfirm.example\n")
+    src_zip_ef = tmp_path / "packet_zip_dir.pdf"
+    _make_simple_pdf(src_zip_ef, "Clean cover page")
+    with pikepdf.open(str(src_zip_ef), allow_overwriting_input=True) as pdf:
+        zstream = pdf.make_stream(zip_buf.getvalue())
+        zstream[Name("/Type")] = Name("/EmbeddedFile")
+        zfs = pdf.make_indirect(
+            Dictionary(Type=Name("/Filespec"), F=String("archive.zip"), EF=Dictionary(F=zstream))
+        )
+        pdf.Root[Name("/Names")] = Dictionary(
+            EmbeddedFiles=Dictionary(Names=Array([String("archive.zip"), zfs]))
+        )
+        pdf.save(str(src_zip_ef))
+    zip_scanned = {f["value"] for f in scan_document(src_zip_ef)}
+    assert {"123-45-6789", "zipdir@taxfirm.example"} <= zip_scanned
+    dst_zip_ef = tmp_path / "packet_zip_dir.redacted.pdf"
+    with pytest.raises(ValueError, match="embedded file"):
+        redact_file(src_zip_ef, dst_zip_ef, style="black", only_terms=["123-45-6789"])
+    assert not dst_zip_ef.exists()
+
+    # Nested Flate-compressed PDF attachment MUST be scanned and fail closed on redaction.
+    inner_pdf_path = tmp_path / "inner_k1.pdf"
+    _make_simple_pdf(inner_pdf_path, "Schedule K-1 SSN 123-45-6789 inner.pdf@taxfirm.example")
+    src_nested_pdf = tmp_path / "packet_nested_pdf.pdf"
+    _make_simple_pdf(src_nested_pdf, "Clean portfolio cover")
+    with pikepdf.open(str(src_nested_pdf), allow_overwriting_input=True) as pdf:
+        pstream = pdf.make_stream(inner_pdf_path.read_bytes())
+        pstream[Name("/Type")] = Name("/EmbeddedFile")
+        pfs = pdf.make_indirect(
+            Dictionary(Type=Name("/Filespec"), F=String("schedule_k1.pdf"), EF=Dictionary(F=pstream))
+        )
+        pdf.Root[Name("/Names")] = Dictionary(
+            EmbeddedFiles=Dictionary(Names=Array([String("schedule_k1.pdf"), pfs]))
+        )
+        pdf.save(str(src_nested_pdf))
+    nested_scanned = {f["value"] for f in scan_document(src_nested_pdf)}
+    assert {"123-45-6789", "inner.pdf@taxfirm.example"} <= nested_scanned
+    dst_nested_pdf = tmp_path / "packet_nested_pdf.redacted.pdf"
+    with pytest.raises(ValueError, match="embedded file"):
+        redact_file(src_nested_pdf, dst_nested_pdf, style="black", only_terms=["123-45-6789"])
+    assert not dst_nested_pdf.exists()
     with pikepdf.open(str(dst_clean_ef)) as out_pdf:
         names_arr = out_pdf.Root["/Names"]["/EmbeddedFiles"]["/Names"]
         assert "tree.key@taxfirm.example" not in str(names_arr[0])
@@ -759,6 +815,24 @@ async def test_c9_b6_local_only_phone_chat_preserved_across_all_three_handoffs(
     assert ext_res["reason"] == "local_only"
     assert round_calls == []
     assert tstore.get_setup_value(rec.id, "addressee") == ""
+
+    # Regression (#786): empty tid (e.g. transient _safe_append failure) MUST still
+    # fall back to thread.id rather than failing open for Local-only threads.
+    ext_empty_tid = await poller._handle_remote_chat(
+        "telegram", ch, msg, thread_row, "", "@ext_bot help", "u1", "ext_bot"
+    )
+    assert ext_empty_tid["status"] == "remote_refused"
+    assert ext_empty_tid["reason"] == "local_only"
+    assert round_calls == []
+
+    monkeypatch.setattr(poller, "_safe_append", lambda *_a, **_kw: "")
+    res_empty_tid = await poller._handle_chat("telegram", ch, msg, "run deep audit 2", "User 1")
+    await poller.drain()
+    assert res_empty_tid["status"] == "chat_escalated"
+    assert len(create_calls) == 2
+    assert create_calls[1]["kw"].get("options", {}).get("local_only") is True
+    assert create_calls[1]["local_only_now"] is True
+    assert run_scopes == [True, True]
 
     lan_res = await poller._handle_remote_chat(
         "telegram", ch, msg, thread_row, rec.id, "@lan_bot help", "u1", "lan_bot"
@@ -1377,8 +1451,19 @@ def test_c9_b13_media_deliver_sanitizes_ext_rel_dir_and_enforces_workspace(tmp_p
     assert dest.exists()
     assert not (tmp_path / "escaped.png").exists()
 
-    # 2. Traversal / absolute / backslash rel_dir raises ValueError without writing.
-    for bad_dir in ("../escaped_rel", "a/../b", "/abs/evil", r"a\..\b", "C:\\evil", ".."):
+    # 2. Traversal / absolute / backslash / Windows trailing-space-or-dot rel_dir raises ValueError.
+    for bad_dir in (
+        "../escaped_rel",
+        "a/../b",
+        "/abs/evil",
+        r"a\..\b",
+        "C:\\evil",
+        "..",
+        "a/.. ",
+        "   ",
+        "a/foo.",
+        "a/ bar",
+    ):
         with pytest.raises(ValueError):
             deliver(
                 b"img-bytes",

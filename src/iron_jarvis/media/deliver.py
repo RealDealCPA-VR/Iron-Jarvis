@@ -52,7 +52,7 @@ def _validate_rel_dir(rel_dir: str) -> str:
     for seg in rel_dir.split("/"):
         if not seg:
             continue
-        if seg in (".", ".."):
+        if seg != seg.strip() or seg.rstrip(". ") in ("", ".", "..") or seg.endswith("."):
             raise ValueError(f"unsafe media delivery directory: {rel_dir!r}")
         parts.append(seg)
     if not parts:
