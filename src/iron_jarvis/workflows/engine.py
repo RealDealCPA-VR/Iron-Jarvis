@@ -1891,7 +1891,15 @@ class WorkflowEngine:
                     # and nothing is delivered; ``workflows/waits`` carries it
                     # on. A cancel that lands first wins (compare-and-set).
                     if await self._park_wait(
-                        run_id, workflow.name, ask, outputs, person_started=person_started
+                        run_id,
+                        workflow.name,
+                        ask,
+                        outputs,
+                        person_started=person_started,
+                        folder=str(getattr(latest, "folder", "") or getattr(record, "folder", "") or ""),
+                        local_only=bool(
+                            getattr(latest, "local_only", False) or getattr(record, "local_only", False)
+                        ),
                     ):
                         refreshed = await asyncio.to_thread(self._get_record, run_id)
                         return refreshed if refreshed is not None else record
@@ -2345,6 +2353,8 @@ class WorkflowEngine:
         outputs: dict,
         *,
         person_started: bool = False,
+        folder: str = "",
+        local_only: "bool | None" = None,
     ) -> bool:
         """Park the run on its "Wait until": the step reads "Waiting until
         ...", the run ``models.WAITING_UNTIL`` with the wait's plan in
@@ -2384,15 +2394,25 @@ class WorkflowEngine:
                     p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
                 ):
                     extra_kw: dict[str, Any] = {}
-                    if "started_by" in params or any(
+                    has_varkw = any(
                         p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-                    ):
+                    )
+                    if "started_by" in params or has_varkw:
                         if run_id in self._app_runs:
                             extra_kw["started_by"] = self._app_runs[run_id] or (
                                 "person" if person_started else ""
                             )
                         elif person_started:
                             extra_kw["started_by"] = "person"
+                    if "folder" in params or has_varkw:
+                        extra_kw["folder"] = str(folder or waiting.get("workspace") or "")
+                    if "local_only" in params or has_varkw:
+                        if local_only is None:
+                            from ..providers.egress import local_only_now
+
+                            extra_kw["local_only"] = bool(local_only_now())
+                        else:
+                            extra_kw["local_only"] = bool(local_only)
                     note_parked(
                         run_id,
                         waiting=json.loads(waiting_s),

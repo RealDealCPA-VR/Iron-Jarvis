@@ -477,18 +477,23 @@ def _tryout_path_allowed(
                     base_res = base.resolve()
             except OSError:
                 base_res = None
-        if base_res is not None:
-            # Check symlink/junction ancestors strictly inside base if p sits lexically under base.
+        lex_under = False
+        if base_res is not None and base is not None:
             try:
                 p.relative_to(base)
                 lex_under = True
             except ValueError:
                 lex_under = False
-            if lex_under and _has_link_or_junction_ancestor(p, stop_at=base):
-                return None
+        # Check EVERY ancestor for symlink/junction — bounded to `base` when inside
+        # `base`, and all the way to filesystem root for `from elsewhere/` paths
+        # (C13-A12; skips standard POSIX /var, /tmp, /etc OS links when stop_at=None).
+        if _has_link_or_junction_ancestor(p, stop_at=base if lex_under else None):
+            return None
         if not p.is_file():
             return None
         resolved = p.resolve(strict=True)
+        if _is_link_or_junction(resolved):
+            return None
     except OSError:
         return None
     ok_res, _why_res = fs_read_ok(str(resolved))
@@ -797,7 +802,10 @@ def practice_copy(
                 dest = folder / "from elsewhere" / f"{p.stem} ({k}){p.suffix}"
                 k += 1
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, dest)
+        resolved_src = p.resolve(strict=True)
+        if _is_link_or_junction(resolved_src):
+            continue
+        shutil.copy2(resolved_src, dest)
         mapping[str(p)] = str(dest)
     words = ref.words
     pairs = sorted(mapping.items(), key=lambda kv: -len(kv[0]))

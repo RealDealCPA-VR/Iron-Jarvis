@@ -1190,16 +1190,19 @@ def begin(vault: Any, cfg: dict[str, Any], *, port: int, challenge: str = "") ->
         "state",
         "code_challenge",
         "code_challenge_method",
+        "code_verifier",
         "scope",
         "resource",
         "nonce",
         "prompt",
         "response_mode",
+        "request",
+        "request_uri",
     }
     extra_query = [
         (k, v)
         for k, v in parse_qsl(ap.query, keep_blank_values=True)
-        if k.lower() not in reserved_oauth
+        if k.strip().lower() not in reserved_oauth
     ]
     query = extra_query + list(params.items())
     address = urlunparse((ap.scheme, ap.netloc, ap.path, ap.params, urlencode(query), ""))

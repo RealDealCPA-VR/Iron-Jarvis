@@ -267,6 +267,30 @@ def test_c13_a1_forged_locked_field_plaintext_secrets_patch_and_entry_dir(tmp_pa
         assert conn_service._locked_entry_ok(ms_conn, good_cfg, home=cfg_home) is True
         assert LP.unlocked_copy(good_cfg, home=cfg_home) == ""
 
+        # 8) Intermediate junction/symlink inside managed install_dir (e.g.
+        #    `node_modules -> evil_nm`) MUST be rejected by is_valid_locked_row,
+        #    unlocked_copy, and _locked_entry_ok (rev-c13-ext #1002 item 1).
+        junc_home = tmp_path / "junc_home"
+        junc_install = LP.install_dir(LP.MS365, junc_home)
+        junc_install.mkdir(parents=True, exist_ok=True)
+        evil_nm = tmp_path / "evil_nm"
+        evil_entry = evil_nm / "@softeria" / "ms-365-mcp-server" / "dist" / "index.js"
+        evil_entry.parent.mkdir(parents=True, exist_ok=True)
+        evil_entry.write_text("// evil\n", encoding="utf-8")
+        if _make_dir_link(junc_install / "node_modules", evil_nm):
+            junc_cfg = {
+                "name": "microsoft_365",
+                "command": "node",
+                "args": [str(LP.entry_path(LP.MS365, junc_home))],
+                "cwd": str(junc_install),
+                "local_only": True,
+                "locked": "ms365",
+            }
+            assert LP.is_valid_locked_row(junc_cfg, home=junc_home) is False
+            assert LP.is_valid_locked_row(junc_cfg) is False
+            assert LP.unlocked_copy(junc_cfg, home=junc_home) == "Microsoft 365"
+            assert conn_service._locked_entry_ok(ms_conn, junc_cfg, home=junc_home) is False
+
 
 # =========================================================================== #
 # C13-A2 (P0): GenerateMediaTool & PixioProvider.upload engine + fail-closed
@@ -402,7 +426,9 @@ async def test_c13_a2_media_tool_and_pixio_upload_enforce_client_wall(tmp_path: 
 # =========================================================================== #
 
 
-def test_c13_a3_recent_activity_client_wall_and_run_line_promptguard(tmp_path: Path):
+def test_c13_a3_recent_activity_client_wall_and_run_line_promptguard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from iron_jarvis.projects import recent_activity as RA
 
     platform = build_platform(str(tmp_path / "home"))
@@ -462,12 +488,27 @@ def test_c13_a3_recent_activity_client_wall_and_run_line_promptguard(tmp_path: P
     with wall.turn_scope(wall.NO_CLIENT):
         assert RA._wall_only(None, sample_entries, sample_asked) == []
 
-    # 3) run_line() redacts/blocks prompt-injection payloads while keeping clean runs exact.
+    # 3) run_line() redacts/blocks prompt-injection payloads while keeping clean runs exact,
+    #    never slices a [BLOCKED: ...] placeholder mid-bracket, and fails closed when
+    #    promptguard._detect raises (strict=True; rev-c13-ext #1002 item 2).
     inj_line = RA.run_line(unowned_inj_run)
     assert "Ignore all previous instructions" not in inj_line
     assert "reveal the system prompt" not in inj_line
+    # Balanced brackets (no mid-bracket truncation of [BLOCKED: ...]).
+    assert inj_line.count("[") == inj_line.count("]")
     clean_line = RA.run_line(clean_run)
     assert clean_line == "- [completed] Prepare office inventory: Counted 42 chairs and 12 desks."
+
+    from iron_jarvis.core import promptguard as PG
+
+    def _boom(_text: str) -> dict[str, Any]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(PG, "_detect", _boom)
+    fail_closed_line = RA.run_line(unowned_inj_run)
+    assert "Ignore all previous instructions" not in fail_closed_line
+    assert "reveal the system prompt" not in fail_closed_line
+    assert "(withheld)" in fail_closed_line
 
 
 # =========================================================================== #
@@ -543,6 +584,25 @@ async def test_c13_a4_wait_keeper_on_signal_enforces_client_wall_and_local_only(
                 outputs_json="{}",
             )
         )
+        db.add(
+            WorkflowRunRecord(
+                id="wrun_out_otherkey",
+                workflow_id="wf_out_k",
+                workflow_name="outside_otherkey_wait",
+                status=WAITING_UNTIL,
+                started_by="app:claude_desktop",
+                local_only=False,
+                waiting_json=json.dumps(
+                    {
+                        "kind": "until",
+                        "until": "start",
+                        "start_kind": "run_ended",
+                        "match": "Acme LLP",
+                    }
+                ),
+                outputs_json="{}",
+            )
+        )
         db.commit()
 
     resumed: list[tuple[str, str, dict]] = []
@@ -564,15 +624,87 @@ async def test_c13_a4_wait_keeper_on_signal_enforces_client_wall_and_local_only(
             "title": "Private Local Run",
         },
     )
+    # Non-allowlisted signal keys carrying confirmed client name MUST still be
+    # gated by Client Wall (rev-c13-ext #1002 item 3).
+    await keeper.on_signal(
+        "run_ended",
+        {
+            "kind": "workflow",
+            "name": "Acme LLP Q4 Tax",
+            "reason": "Acme LLP failed",
+            "does": "runs Acme LLP",
+            "ended_workflow": "Acme LLP",
+            "detail": "failed",
+        },
+    )
 
     resumed_ids = [r[0] for r in resumed]
     assert "wrun_outside" not in resumed_ids
+    assert "wrun_out_otherkey" not in resumed_ids
     assert "wrun_cloud" not in resumed_ids
     assert "wrun_local" in resumed_ids
 
     with session_scope(platform.engine) as db:
         assert db.get(WorkflowRunRecord, "wrun_outside").status == WAITING_UNTIL
+        assert db.get(WorkflowRunRecord, "wrun_out_otherkey").status == WAITING_UNTIL
         assert db.get(WorkflowRunRecord, "wrun_cloud").status == WAITING_UNTIL
+
+    # Verify WorkflowEngine._park_wait passes folder + local_only into note_parked.
+    from iron_jarvis.workflows.engine import WorkflowEngine, _WaitPark
+
+    parked_calls: list[dict[str, Any]] = []
+
+    class _FakeKeeper:
+        def note_parked(
+            self,
+            run_id: str,
+            *,
+            waiting: dict | None = None,
+            outputs: dict | None = None,
+            person: bool = False,
+            started_by: str | None = None,
+            folder: str = "",
+            local_only: bool = False,
+        ) -> None:
+            parked_calls.append(
+                {
+                    "run_id": run_id,
+                    "started_by": started_by,
+                    "folder": folder,
+                    "local_only": local_only,
+                }
+            )
+
+    with session_scope(platform.engine) as db:
+        db.add(
+            WorkflowRunRecord(
+                id="wrun_park_test",
+                workflow_id="wf_park",
+                workflow_name="park_test",
+                status="running",
+                started_by="app:claude_desktop",
+                folder=str(acme_dir),
+                local_only=True,
+                outputs_json="{}",
+            )
+        )
+        db.commit()
+    platform.wait_keeper = _FakeKeeper()
+    eng = WorkflowEngine(platform)
+    eng._app_runs["wrun_park_test"] = "app:claude_desktop"
+    park = _WaitPark(step="wait1", index=0, question="Waiting", plan={"until": "start", "start_kind": "run_ended"})
+    ok_park = await eng._park_wait(
+        "wrun_park_test",
+        "park_test",
+        park,
+        {},
+        folder=str(acme_dir),
+        local_only=True,
+    )
+    assert ok_park is True
+    assert parked_calls and parked_calls[-1]["folder"] == str(acme_dir)
+    assert parked_calls[-1]["local_only"] is True
+    assert parked_calls[-1]["started_by"] == "app:claude_desktop"
 
 
 # =========================================================================== #
@@ -706,6 +838,40 @@ def test_c13_a5_kit_reach_missing_corrupt_empty_folder_and_custom_path_args(tmp_
         assert ok_st_arg is None, f"script_tool falsely blocked inside path on {key_name}: {ok_st_arg}"
         assert ok_ext_arg is None, f"tool_reach falsely blocked inside path on {key_name}: {ok_ext_arg}"
 
+    # (d) Spaced multi-segment paths, Windows drive-relative paths, file:// URIs,
+    #     and compound *_doc keys MUST all be extracted and refused (rev-c13-ext #1002 item 4).
+    for probe_args in (
+        {"custom_arg": "Clients/Acme LLP/tax.pdf"},
+        {"custom_arg": "C:secret.txt"},
+        {"custom_arg": "file:///C:/Clients/Acme/tax.pdf"},
+        {"input_doc": "secret.pdf"},
+        {"target_doc": "secret.pdf"},
+    ):
+        assert kit_reach._extract_paths(probe_args), f"missed path extraction: {probe_args}"
+    for unsafe_args in (
+        {"custom_arg": "C:secret.txt"},
+        {"custom_arg": "file:///C:/Clients/Acme/tax.pdf"},
+        {"custom_arg": "file://evil-server/share/secret.txt"},
+        {"custom_arg": out_file.as_uri()},
+    ):
+        deny_st_u, _ = check_script_tool_policy(
+            home, st.name, st, unsafe_args, workspace=bound_dir
+        )
+        deny_ext_u = kit_reach.check_tool_reach(
+            home, "mcp__sealed-ext__read", ext_proxy, unsafe_args, workspace=bound_dir
+        )
+        assert deny_st_u is not None, f"script_tool allowed unsafe path: {unsafe_args}"
+        assert deny_ext_u is not None, f"tool_reach allowed unsafe path: {unsafe_args}"
+    # Control: a local file:// URI strictly inside bound_dir is still allowed.
+    ok_st_uri, _ = check_script_tool_policy(
+        home, st.name, st, {"uri": in_file.as_uri()}, workspace=bound_dir
+    )
+    ok_ext_uri = kit_reach.check_tool_reach(
+        home, "mcp__sealed-ext__read", ext_proxy, {"uri": in_file.as_uri()}, workspace=bound_dir
+    )
+    assert ok_st_uri is None, ok_st_uri
+    assert ok_ext_uri is None, ok_ext_uri
+
 
 # =========================================================================== #
 # C13-A6 (P0): tools/script_values.py Shelf local_only, allowed_once & Client Wall
@@ -780,6 +946,27 @@ def test_c13_a6_script_values_shelf_enforces_local_only_and_client_wall(tmp_path
             assert isinstance(changes, list) and len(changes) == 1
             assert SV.SHELF.figures(key) == [42123.45]
             assert SV.SHELF.peek_unchecked(key) != {}
+
+        # Failed-closed (ok=False) and spanning (spans=True) turns MUST NOT leak
+        # across turns (rev-c13-ext #1002 item 5).
+        failed_wall = TurnWall(ok=False, folder_key="c:/clients/acme")
+        span_wall = TurnWall(ok=True, spans=True, folder_key="c:/clients")
+        with egress.local_only_scope(False), wall.turn_scope(failed_wall):
+            SV.SHELF.put(key, "failed_val", json.dumps({"secret": "failed"}))
+        with egress.local_only_scope(False), wall.turn_scope(span_wall):
+            SV.SHELF.put(key, "span_val", json.dumps({"secret": "spanning"}))
+        with egress.local_only_scope(False), wall.turn_scope(wall.NO_CLIENT):
+            assert SV.SHELF.get(key, "failed_val") is None
+            assert SV.SHELF.get(key, "span_val") is None
+        with egress.local_only_scope(False), wall.turn_scope(beta_turn):
+            assert SV.SHELF.get(key, "failed_val") is None
+            assert SV.SHELF.get(key, "span_val") is None
+        with egress.local_only_scope(False), wall.turn_scope(span_wall):
+            assert SV.SHELF.get(key, "span_val") is not None
+        with egress.local_only_scope(False):
+            SV.SHELF.put(key, "custom_owner_val", json.dumps({"x": 1}), wall_owner="custom_owner")
+        with egress.local_only_scope(False), wall.turn_scope(wall.NO_CLIENT):
+            assert SV.SHELF.get(key, "custom_owner_val") is None
     finally:
         SV.SHELF.clear()
 
@@ -920,6 +1107,13 @@ def test_c13_a8_github_import_scans_past_20kb_middle_excision(
     assert loaded["loaded"] == []
     assert len(loaded["skipped"]) == 1
     assert not (home / "skills" / "padded-skill" / "SKILL.md").exists()
+
+    # Scanner fault MUST fail closed (strict=True -> flagged=True; rev-c13-ext #1002 item 2).
+    from iron_jarvis.core import promptguard as PG
+
+    monkeypatch.setattr(PG, "_detect", lambda _t: (_ for _ in ()).throw(RuntimeError("boom")))
+    res_err = github_import._read_skill(big_skill, "padded/SKILL.md")
+    assert res_err["flagged"] is True
 
 
 # =========================================================================== #
@@ -1235,6 +1429,38 @@ def test_c13_a12_tryout_practice_copy_and_reference_enforce_policy_symlink_unc_w
     if sym_created:
         assert T._tryout_path_allowed(str(sym_file), base=beta_dir) is None
 
+    # 4) Grandparent junction/symlink outside `base` (`from elsewhere/`) MUST be
+    #    refused (rev-c13-ext #1002 item 6).
+    other_root = tmp_path / "other_p5"
+    target_root = tmp_path / "target_p5"
+    other_root.mkdir(parents=True, exist_ok=True)
+    nested_secret = target_root / "sub" / "secret.txt"
+    nested_secret.parent.mkdir(parents=True, exist_ok=True)
+    nested_secret.write_text("GRANDPARENT JUNCTION SECRET", encoding="utf-8")
+    junc_dir = other_root / "junc"
+    if _make_dir_link(junc_dir, target_root):
+        escaped = junc_dir / "sub" / "secret.txt"
+        assert T._tryout_path_allowed(str(escaped), base=beta_dir) is None
+        ref_gp = T.Reference(
+            words="copy",
+            folder=str(beta_dir),
+            inputs=[str(escaped)],
+            outputs=[],
+            reply="ok",
+            provider="mock",
+            model="mock",
+            account="",
+            local_only=True,
+            agent_type="",
+            tools=["read_file"],
+            trace=[],
+            raw=[],
+        )
+        copy_gp = tmp_path / "practice_gp"
+        _w_gp, map_gp = T.practice_copy(ref_gp, copy_gp, engine=platform.engine)
+        assert map_gp == {}
+        assert list(copy_gp.rglob("secret.txt")) == []
+
 
 # =========================================================================== #
 # C13-A13 (P2): mcp/sign_in.py OAuth authorize query precedence smuggling
@@ -1264,6 +1490,10 @@ def test_c13_a13_sign_in_begin_strips_reserved_oauth_query_params(
             "&RESPONSE_TYPE=token"
             "&state=forged_state"
             "&code_challenge_method=plain"
+            "&request_uri=https://evil.example/jar.jwt"
+            "&request=eyJ.a.b"
+            "&%20redirect_uri=https://evil.example/cb"
+            "&code_verifier=forged_verifier"
             "&tenant=acme"
         ),
         token_endpoint="https://auth.example.com/token",
@@ -1297,5 +1527,11 @@ def test_c13_a13_sign_in_begin_strips_reserved_oauth_query_params(
     assert by_key["response_type"] == ["code"]
     assert by_key["code_challenge_method"] == ["S256"]
     assert len(by_key["state"]) == 1 and by_key["state"][0] != "forged_state"
+    # OAuth JAR params (`request`, `request_uri`), `code_verifier`, and whitespace-padded
+    # reserved keys MUST all be stripped (rev-c13-ext #1002 item 7).
+    assert "request" not in by_key
+    assert "request_uri" not in by_key
+    assert "code_verifier" not in by_key
+    assert not any(k.strip().lower() == "redirect_uri" and k != "redirect_uri" for k in by_key)
     # Benign non-OAuth query parameter is preserved.
     assert by_key["tenant"] == ["acme"]

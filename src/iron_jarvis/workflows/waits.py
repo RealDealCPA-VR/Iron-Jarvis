@@ -1229,37 +1229,88 @@ def _signal_wall_ok(
                     return False
             return True
         sig_paths: list[str] = []
-        for raw_p in str(ctx.get("path") or "").splitlines():
-            if raw_p.strip():
-                sig_paths.append(raw_p.strip())
-        if isinstance(ctx.get("file"), str) and ctx["file"].strip():
-            sig_paths.append(ctx["file"].strip())
-        sig_folder = str(ctx.get("folder") or "").strip()
+        sig_folders: list[str] = []
+        for k in ("path", "file", "file_path", "filepath"):
+            val = ctx.get(k)
+            if isinstance(val, str):
+                for raw_p in val.splitlines():
+                    if raw_p.strip() and raw_p.strip() not in sig_paths:
+                        sig_paths.append(raw_p.strip())
+        for k in ("folder", "workspace", "workspace_path", "cwd", "dir", "directory"):
+            val = ctx.get(k)
+            if isinstance(val, str) and val.strip() and val.strip() not in sig_folders:
+                sig_folders.append(val.strip())
+        sig_folder = sig_folders[0] if sig_folders else ""
         title_parts = [
             str(ctx.get(k) or "").strip()
-            for k in ("title", "subject", "sender", "slug")
+            for k in ("title", "name", "ended_name", "subject", "sender", "slug", "ended_workflow")
             if isinstance(ctx.get(k), str) and ctx.get(k).strip()
         ]
-        snip_parts = [
-            str(ctx.get(k) or "").strip()
-            for k in ("text", "detail", "subject", "sender", "title", "site", "path", "file", "folder")
-            if isinstance(ctx.get(k), str) and ctx.get(k).strip()
-        ]
+        # Collect EVERY string value from context (bounded recursion) so no key
+        # that `_matches()` can match (e.g. name, reason, does, ended_workflow,
+        # body, what, summary) can evade Client Wall checks (C13-A4).
+        all_strings: list[str] = []
+
+        def _collect_strings(obj: Any, depth: int = 0) -> None:
+            if depth > 4 or len(all_strings) >= 200:
+                return
+            if isinstance(obj, str):
+                s = obj.strip()
+                if s:
+                    all_strings.append(s)
+            elif isinstance(obj, dict):
+                for sub_v in obj.values():
+                    _collect_strings(sub_v, depth + 1)
+            elif isinstance(obj, (list, tuple)):
+                for sub_v in obj:
+                    _collect_strings(sub_v, depth + 1)
+
+        _collect_strings(ctx)
         sig_title = " ".join(title_parts)
-        sig_snip = " ".join(snip_parts)
-        if not wall.may_tell(
-            turn,
-            cmap,
-            folder=sig_folder,
-            title=sig_title,
-            files=sig_paths,
-            snippet=sig_snip,
-        ):
-            return False
+        # Check chunks under wall.TEXT_MAX so long values cannot push a client
+        # name past the scanner window.
+        chunks: list[str] = []
+        buf: list[str] = []
+        buf_len = 0
+        for piece in all_strings:
+            if len(piece) > 3000:
+                if buf:
+                    chunks.append(" ".join(buf))
+                    buf = []
+                    buf_len = 0
+                for off in range(0, len(piece), 3000):
+                    chunks.append(piece[off : off + 3000])
+                continue
+            if buf and buf_len + len(piece) + 1 > 3000:
+                chunks.append(" ".join(buf))
+                buf = [piece]
+                buf_len = len(piece)
+            else:
+                buf.append(piece)
+                buf_len += len(piece) + (1 if buf_len else 0)
+        if buf:
+            chunks.append(" ".join(buf))
+        if not chunks:
+            chunks = [""]
+        for chunk in chunks:
+            if not wall.may_tell(
+                turn,
+                cmap,
+                folder=sig_folder,
+                title=sig_title,
+                files=sig_paths,
+                snippet=chunk,
+            ):
+                return False
+        for fstr in sig_folders[1:]:
+            if not wall.may_tell(
+                turn, cmap, folder=fstr, title=sig_title, files=sig_paths, snippet=chunks[0]
+            ):
+                return False
         for pstr in sig_paths:
             parent = wall.parent_folder(pstr)
             if parent and not wall.may_tell(
-                turn, cmap, folder=parent, title=sig_title, files=[pstr], snippet=sig_snip
+                turn, cmap, folder=parent, title=sig_title, files=[pstr], snippet=chunks[0]
             ):
                 return False
         return True

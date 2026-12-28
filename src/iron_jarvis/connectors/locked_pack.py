@@ -333,8 +333,18 @@ def is_valid_locked_row(
     expected_entry = cwd / Path(pkg.entry)
     if not pathcase.same(entry, expected_entry):
         return False
-    if _is_link_or_junction(cwd) or _is_link_or_junction(entry):
-        return False
+    # Reject symlink/junction on cwd, entry, and EVERY intermediate segment
+    # between entry and cwd (e.g. a hijacked `node_modules` junction; C13-A1).
+    cur = entry
+    while True:
+        if _is_link_or_junction(cur):
+            return False
+        if pathcase.same(cur, cwd):
+            break
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
     expected_dir_name = f"{pkg.key}-{lock_hash(pkg)}"
     if cwd.name != expected_dir_name or cwd.parent.name != FOLDER:
         return False
@@ -343,9 +353,24 @@ def is_valid_locked_row(
         if _is_link_or_junction(expected_dir):
             return False
         try:
-            if not pathcase.same(cwd.resolve(), expected_dir.resolve()):
+            expected_res = expected_dir.resolve()
+            cwd_res = cwd.resolve()
+            entry_res = entry.resolve()
+            if not pathcase.same(cwd_res, expected_res):
                 return False
-            if not pathcase.same(entry.resolve(), (expected_dir / pkg.entry).resolve()):
+            if not pathcase.within(entry_res, expected_res):
+                return False
+            if not pathcase.same(entry_res, expected_res / Path(pkg.entry)):
+                return False
+        except OSError:
+            return False
+    else:
+        try:
+            cwd_res = cwd.resolve()
+            entry_res = entry.resolve()
+            if not pathcase.within(entry_res, cwd_res):
+                return False
+            if not pathcase.same(entry_res, cwd_res / Path(pkg.entry)):
                 return False
         except OSError:
             return False

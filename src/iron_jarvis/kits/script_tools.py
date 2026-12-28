@@ -1947,13 +1947,16 @@ def check_script_tool_policy(
                 except OSError:
                     ws_invalid = True
 
+        from .reach import _decode_file_uri
+
         for raw_p in _extract_paths(args):
-            if is_unsafe_path_spelling(raw_p):
+            norm_p = _decode_file_uri(raw_p)
+            if norm_p is None or is_unsafe_path_spelling(norm_p):
                 return (
                     f"'{kit_id}' is limited to its allowed folder; unsafe path was stopped.",
                     "outside allowed reach",
                 )
-            cand = Path(raw_p)
+            cand = Path(norm_p)
             if not cand.is_absolute():
                 # C7-A10 (P1): Resolve relative paths against ctx.workspace,
                 # NEVER against bound_path (which let relative names escape to

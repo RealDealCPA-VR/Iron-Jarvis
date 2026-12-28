@@ -172,19 +172,21 @@ def _is_rehearsal_run(s: Any) -> bool:
 
 def _scan_run_field(raw: Any, limit: int, *, fallback: str) -> str:
     """Scan a run's task or summary through promptguard before it enters a
-    system prompt (C13-A3). Clean text keeps its exact slice; flagged text is
-    replaced with promptguard's safe placeholder so stored prompt injections
-    cannot survive into future turns."""
+    system prompt (C13-A3). Uses ``strict=True`` so scanner faults fail closed
+    to ``(withheld)`` rather than leaking raw text, and avoids slicing a
+    ``[BLOCKED: ...]`` placeholder mid-bracket."""
     text = str(raw or "")
     if not text:
         return fallback
     try:
         from ..core.promptguard import scan_context
 
-        res = scan_context(text, source="recent project activity", cap=None)
+        res = scan_context(text, source="recent project activity", cap=None, strict=True)
         if res.blocked:
             cleaned = " ".join(res.text.split())
-            return (cleaned or "(withheld)")[:limit]
+            if not cleaned or len(cleaned) > limit:
+                return "(withheld)"[:limit]
+            return cleaned
     except Exception:  # noqa: BLE001 — fail closed when scanner errors
         return "(withheld)"[:limit]
     return text[:limit]
@@ -210,7 +212,7 @@ def run_line(s: Any) -> str:
     try:
         from ..core.promptguard import scan_context
 
-        if scan_context(f"{task}: {summary}", source="recent project activity", cap=None).blocked:
+        if scan_context(f"{task}: {summary}", source="recent project activity", cap=None, strict=True).blocked:
             return f"- [{status}] (withheld): (withheld)"
     except Exception:  # noqa: BLE001 — fail closed when scanner errors
         return f"- [{status}] (withheld): (withheld)"
@@ -251,9 +253,12 @@ def _safe_title(raw: Any, source: str) -> str:
     title = _clean_title(raw)
     if not title:
         return ""
-    from ..core.promptguard import scan_context
+    try:
+        from ..core.promptguard import scan_context
 
-    if scan_context(title, source=source, cap=None).blocked:
+        if scan_context(title, source=source, cap=None, strict=True).blocked:
+            return ""
+    except Exception:  # noqa: BLE001 — fail closed when scanner errors
         return ""
     return title
 

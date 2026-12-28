@@ -170,8 +170,12 @@ def _capture_isolation(
     wall_owner: Any = _UNSET_ISO,
     wall_folder: Any = _UNSET_ISO,
     wall_outside: "bool | None" = None,
-) -> "tuple[bool, str | None, str, bool]":
-    """Capture the turn's Local-only and Client Wall provenance (C13-A6)."""
+    wall_ok: "bool | None" = None,
+    wall_spans: "bool | None" = None,
+) -> "tuple[bool, str | None, str, bool, bool, bool]":
+    """Capture the turn's Local-only and Client Wall provenance (C13-A6).
+    Fails closed (`wall_ok=False`, `local_only=True`) if isolation state cannot
+    be read."""
     if local_only is None:
         try:
             from ..providers import egress
@@ -180,24 +184,38 @@ def _capture_isolation(
         except Exception:  # noqa: BLE001 — fail closed to local_only
             local_only = True
     turn = None
-    if wall_owner is _UNSET_ISO or wall_folder is _UNSET_ISO or wall_outside is None:
+    turn_failed = False
+    if (
+        wall_owner is _UNSET_ISO
+        or wall_folder is _UNSET_ISO
+        or wall_outside is None
+        or wall_ok is None
+        or wall_spans is None
+    ):
         try:
             from ..workmap.clients import wall
 
             turn = wall.current()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
             turn = None
+            turn_failed = True
     if wall_owner is _UNSET_ISO:
         wall_owner = getattr(turn, "owner", None) if turn is not None else None
     if wall_folder is _UNSET_ISO:
         wall_folder = str(getattr(turn, "folder_key", "") or "") if turn is not None else ""
     if wall_outside is None:
         wall_outside = bool(getattr(turn, "outside", False)) if turn is not None else False
+    if wall_ok is None:
+        wall_ok = False if (turn_failed or turn is None) else bool(getattr(turn, "ok", False))
+    if wall_spans is None:
+        wall_spans = bool(getattr(turn, "spans", False)) if turn is not None else False
     return (
         bool(local_only),
         str(wall_owner) if wall_owner else None,
         str(wall_folder or ""),
         bool(wall_outside),
+        bool(wall_ok),
+        bool(wall_spans),
     )
 
 
@@ -206,6 +224,8 @@ def _isolation_ok(
     wall_owner: "str | None",
     wall_folder: str,
     wall_outside: bool,
+    wall_ok: bool = True,
+    wall_spans: bool = False,
 ) -> "tuple[bool, str]":
     """Return ``(allowed, reason_code)`` for reading a kept script value,
     figure, or unchecked note under the current turn's egress scope and
@@ -223,23 +243,23 @@ def _isolation_ok(
         from ..workmap.clients import wall
 
         if not wall.on_owner_screen():
+            if not wall_ok:
+                return False, "client_wall"
             turn = wall.current()
             if not getattr(turn, "ok", False):
                 return False, "client_wall"
             cur_owner = getattr(turn, "owner", None)
             cur_outside = bool(getattr(turn, "outside", False))
             cur_spans = bool(getattr(turn, "spans", False))
+            cur_folder = str(getattr(turn, "folder_key", "") or "")
             if wall_owner is not None:
-                if cur_outside:
+                if cur_outside or cur_owner != wall_owner:
                     return False, "client_wall"
-                if cur_owner is not None:
-                    if cur_owner != wall_owner:
-                        return False, "client_wall"
-                else:
-                    # General / un-owned turn (NO_CLIENT or spanning) must NEVER
-                    # receive confirmed/waiting/folder client script values.
-                    if str(wall_owner).startswith(("client:", "waiting:", "folder:")) or cur_spans:
-                        return False, "client_wall"
+            if wall_spans:
+                if cur_outside or cur_owner is not None or not cur_spans:
+                    return False, "client_wall"
+                if wall_folder and cur_folder != wall_folder:
+                    return False, "client_wall"
     except Exception:  # noqa: BLE001 — fail closed
         return False, "client_wall"
     return True, ""
@@ -256,6 +276,8 @@ class _Kept:
         "wall_owner",
         "wall_folder",
         "wall_outside",
+        "wall_ok",
+        "wall_spans",
     )
 
     def __init__(
@@ -268,6 +290,8 @@ class _Kept:
         wall_owner: "str | None" = None,
         wall_folder: str = "",
         wall_outside: bool = False,
+        wall_ok: bool = True,
+        wall_spans: bool = False,
     ) -> None:
         self.text = text
         self.summary = summary[:_SUMMARY_CHARS]
@@ -278,6 +302,8 @@ class _Kept:
         self.wall_owner = str(wall_owner) if wall_owner else None
         self.wall_folder = str(wall_folder or "")
         self.wall_outside = bool(wall_outside)
+        self.wall_ok = bool(wall_ok)
+        self.wall_spans = bool(wall_spans)
 
 
 class Shelf:
@@ -295,11 +321,11 @@ class Shelf:
         #: (:func:`note_figures`).
         self._figures: "OrderedDict[str, list[float]]" = OrderedDict()
         #: ``key -> [(figure, isolation_tuple)]`` for C13-A6 isolation.
-        self._figures_tagged: "OrderedDict[str, list[tuple[float, tuple[bool, str | None, str, bool]]]]" = OrderedDict()
+        self._figures_tagged: "OrderedDict[str, list[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]]]" = OrderedDict()
         #: ``key -> path -> (figures, when)``: see :meth:`note_unchecked`.
         self._unchecked: "OrderedDict[str, OrderedDict[str, tuple[list[str], float]]]" = OrderedDict()
         #: ``key -> path -> isolation_tuple`` companion map for C13-A6.
-        self._unchecked_meta: "dict[str, dict[str, tuple[bool, str | None, str, bool]]]" = {}
+        self._unchecked_meta: "dict[str, dict[str, tuple[bool, str | None, str, bool, bool, bool]]]" = {}
 
     # -- writing ---------------------------------------------------------------
 
@@ -314,6 +340,8 @@ class Shelf:
         wall_owner: Any = _UNSET_ISO,
         wall_folder: Any = _UNSET_ISO,
         wall_outside: "bool | None" = None,
+        wall_ok: "bool | None" = None,
+        wall_spans: "bool | None" = None,
     ) -> str:
         """Hold *text* (JSON) as *name* for *key*. Returns its summary.
         Raises ``ValueError`` with a sentence when it cannot be held."""
@@ -327,11 +355,13 @@ class Shelf:
             value = json.loads(text)
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"the value is not plain data ({exc})") from None
-        lo, w_owner, w_folder, w_out = _capture_isolation(
+        lo, w_owner, w_folder, w_out, w_ok, w_spans = _capture_isolation(
             local_only=local_only,
             wall_owner=wall_owner,
             wall_folder=wall_folder,
             wall_outside=wall_outside,
+            wall_ok=wall_ok,
+            wall_spans=wall_spans,
         )
         kept = _Kept(
             text,
@@ -341,6 +371,8 @@ class Shelf:
             wall_owner=w_owner,
             wall_folder=w_folder,
             wall_outside=w_out,
+            wall_ok=w_ok,
+            wall_spans=w_spans,
         )
         with self._lock:
             self._purge_locked()
@@ -381,7 +413,12 @@ class Shelf:
             if kept is None:
                 return None, ""
             ok, why = _isolation_ok(
-                kept.local_only, kept.wall_owner, kept.wall_folder, kept.wall_outside
+                kept.local_only,
+                kept.wall_owner,
+                kept.wall_folder,
+                kept.wall_outside,
+                kept.wall_ok,
+                kept.wall_spans,
             )
             if not ok:
                 return None, why
@@ -398,7 +435,14 @@ class Shelf:
             return [
                 n
                 for n, k in names.items()
-                if _isolation_ok(k.local_only, k.wall_owner, k.wall_folder, k.wall_outside)[0]
+                if _isolation_ok(
+                    k.local_only,
+                    k.wall_owner,
+                    k.wall_folder,
+                    k.wall_outside,
+                    k.wall_ok,
+                    k.wall_spans,
+                )[0]
             ]
 
     # -- a kept value with nowhere to go ----------------------------------------
@@ -408,8 +452,8 @@ class Shelf:
         the new ones always fit, older ones while there is room."""
         iso = _capture_isolation()
         with self._lock:
-            tagged: list[tuple[float, tuple[bool, str | None, str, bool]]] = []
-            seen: set[tuple[float, tuple[bool, str | None, str, bool]]] = set()
+            tagged: list[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]] = []
+            seen: set[tuple[float, tuple[bool, str | None, str, bool, bool, bool]]] = set()
             for v in values[:MAX_FIGURES]:
                 entry = (abs(float(v)), iso)
                 if entry not in seen:
@@ -506,7 +550,7 @@ class Shelf:
             fresh = time.monotonic() - UNCHECKED_TTL_S
             out: dict[str, list[str]] = {}
             keep_files: OrderedDict[str, tuple[list[str], float]] = OrderedDict()
-            keep_meta: dict[str, tuple[bool, str | None, str, bool]] = {}
+            keep_meta: dict[str, tuple[bool, str | None, str, bool, bool, bool]] = {}
             for p, (figs, at) in files.items():
                 if at < fresh:
                     continue

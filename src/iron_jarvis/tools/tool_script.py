@@ -759,10 +759,14 @@ class ToolScriptTool(Tool):
             _keep_wall_owner = getattr(_keep_turn, "owner", None)
             _keep_wall_folder = str(getattr(_keep_turn, "folder_key", "") or "")
             _keep_wall_outside = bool(getattr(_keep_turn, "outside", False))
-        except Exception:  # noqa: BLE001
+            _keep_wall_ok = bool(getattr(_keep_turn, "ok", False))
+            _keep_wall_spans = bool(getattr(_keep_turn, "spans", False))
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
             _keep_wall_owner = None
             _keep_wall_folder = ""
             _keep_wall_outside = False
+            _keep_wall_ok = False
+            _keep_wall_spans = False
 
         def on_keep(name: str, text: Any, plan: bool) -> dict[str, Any]:
             # `tools.keep` / `tools.plan`. On the worker's thread: the shelf
@@ -813,6 +817,8 @@ class ToolScriptTool(Tool):
                     wall_owner=_keep_wall_owner,
                     wall_folder=_keep_wall_folder,
                     wall_outside=_keep_wall_outside,
+                    wall_ok=_keep_wall_ok,
+                    wall_spans=_keep_wall_spans,
                 )
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}

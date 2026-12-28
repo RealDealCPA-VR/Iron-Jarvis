@@ -73,22 +73,62 @@ _PATH_KEY_RX = re.compile(
 _MAYBE_PATH_KEYS = frozenset(
     {"input", "inputs", "output", "outputs", "doc", "docs", "document", "documents", "files", "paths"}
 )
-_WIN_DRIVE_RX = re.compile(r"^[A-Za-z]:[\\/]")
+_MAYBE_PATH_KEY_RX = re.compile(
+    r"(?:^|_)(?:input|output|doc|document|files|paths|attachment|artifact|report|sheet|template|archive)(?:s)?(?:$|_)",
+    re.IGNORECASE,
+)
+_WIN_DRIVE_RX = re.compile(r"^[A-Za-z]:\S")
 _POSIX_ABS_RX = re.compile(r"^/[^\s/]")
 _REL_PATH_RX = re.compile(r"^(?:\.\.?[\\/]|~[\\/])")
 _DOT_EXT_FILE_RX = re.compile(r"^[^/\s\\:<>|*?\"']+\.[A-Za-z0-9]{1,8}$")
+_SPACED_DOT_EXT_FILE_RX = re.compile(r"^[^/\\:<>|*?\"'\n\r]{1,240}\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_SLASH_FILE_TAIL_RX = re.compile(r"/[^/\\:*?\"<>|\n\r]+\.[A-Za-z0-9]{1,8}$")
 _DATE_OR_FRAC_RX = re.compile(r"^\d{1,4}/\d{1,4}(?:/\d{1,4})?$")
 _URL_SCHEME_RX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
+def _decode_file_uri(raw: str) -> str | None:
+    """Decode a local ``file://`` URI to a local filesystem path string, or
+    return ``None`` if it names a remote host or is malformed (fail closed).
+    Non-``file:`` strings are returned unchanged."""
+    s = str(raw or "").strip()
+    if not s.lower().startswith("file:"):
+        return s
+    from urllib.parse import unquote
+    from urllib.request import url2pathname
+
+    try:
+        parsed = urlparse(s)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "file":
+        return None
+    host = (parsed.netloc or "").strip().lower()
+    if host and host != "localhost":
+        return None
+    if not parsed.path:
+        return None
+    decoded = unquote(parsed.path)
+    if "\x00" in decoded:
+        return None
+    try:
+        local = url2pathname(decoded)
+    except Exception:  # noqa: BLE001
+        return None
+    return local or None
+
+
 def _looks_like_fs_path(raw: str) -> bool:
     """True when an arbitrary string argument value looks like a filesystem
-    path (drive letter, UNC/device, POSIX absolute, traversal, home-relative,
-    backslash path, or multi-segment relative path; excluding URLs and dates)."""
+    path (drive letter including drive-relative, ``file:`` URI, UNC/device,
+    POSIX absolute, traversal, home-relative, backslash path, or multi-segment
+    relative path including spaced folder names; excluding web URLs and dates)."""
     s = raw.strip()
     if not s or len(s) > 4096 or "\n" in s or "\r" in s:
         return False
     low = s.lower()
+    if low.startswith("file:"):
+        return True
     if _URL_SCHEME_RX.match(s) or low.startswith(("mailto:", "data:", "javascript:")):
         return False
     if s.startswith(("\\\\", "//")):
@@ -100,9 +140,16 @@ def _looks_like_fs_path(raw: str) -> bool:
     if "\\" in s:
         return True
     if "/" in s and not _DATE_OR_FRAC_RX.match(s):
-        # Multi-segment relative path without spaces (e.g. `clients/acme/tax.pdf` or `data/in.csv`).
+        # Reject prose separators like "yes / no" while catching both unspaced
+        # relative paths (`data/in.csv`) and spaced multi-segment paths
+        # (`Clients/Acme LLP/tax.pdf`).
         if not any(ch.isspace() for ch in s):
             return True
+        if " /" not in s and "/ " not in s:
+            if _SLASH_FILE_TAIL_RX.search(s):
+                return True
+            if s.count("/") >= 2 and ", " not in s and "; " not in s:
+                return True
     return False
 _SCREEN_FILE_TOOLS: frozenset[str] = frozenset(
     {
@@ -376,7 +423,7 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
             for k, v in obj.items():
                 kl = str(k).lower()
                 is_path_key = kl in _PATH_ARG_KEYS or bool(_PATH_KEY_RX.search(kl))
-                is_maybe_key = kl in _MAYBE_PATH_KEYS
+                is_maybe_key = kl in _MAYBE_PATH_KEYS or bool(_MAYBE_PATH_KEY_RX.search(kl))
                 if is_path_key:
                     if isinstance(v, str) and v.strip():
                         _add(v)
@@ -391,13 +438,18 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
                 elif is_maybe_key:
                     if isinstance(v, str) and v.strip():
                         s = v.strip()
-                        if _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s):
+                        if _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s) or _SPACED_DOT_EXT_FILE_RX.match(s):
                             _add(s)
                     elif isinstance(v, list):
                         for item in v:
                             if isinstance(item, str) and item.strip():
                                 s = item.strip()
-                                if kl in ("files", "inputs", "paths") or _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s):
+                                if (
+                                    kl in ("files", "inputs", "paths")
+                                    or _looks_like_fs_path(s)
+                                    or _DOT_EXT_FILE_RX.match(s)
+                                    or _SPACED_DOT_EXT_FILE_RX.match(s)
+                                ):
                                     _add(s)
                             elif isinstance(item, (dict, list)):
                                 _walk(item, key_hint=kl)
@@ -738,9 +790,10 @@ def check_tool_reach(
                         ws_invalid = True
 
             for raw_p in arg_paths:
-                if is_unsafe_path_spelling(raw_p):
+                norm_p = _decode_file_uri(raw_p)
+                if norm_p is None or is_unsafe_path_spelling(norm_p):
                     return f"'{item_id}' is limited to its allowed folder; unsafe path was stopped."
-                candidate = Path(raw_p)
+                candidate = Path(norm_p)
                 if not candidate.is_absolute():
                     if ws_invalid or ws_path is None:
                         return (
