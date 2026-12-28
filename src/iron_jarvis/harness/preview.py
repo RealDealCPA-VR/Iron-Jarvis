@@ -18,7 +18,11 @@ Only an address on this PC or the user's own network is ever accepted
 
 from __future__ import annotations
 
+import ipaddress
+import os
+import re
 from contextvars import ContextVar, Token
+from typing import Any
 from urllib.parse import urlsplit
 
 from ..providers.egress import current_scope, private_host
@@ -30,10 +34,147 @@ PREVIEW_ADDRESS: ContextVar[str] = ContextVar("ij_preview_address", default="")
 MAX_ADDRESS_CHARS = 2000
 
 
-def local_address(url: str) -> str:
+#: C14-A13: Cloud metadata hostnames and Iron Jarvis's own control-plane ports
+#: that neither the Browser pane nor the agent browser may ever target.
+_IMDS_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+_CONTROL_PLANE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
+
+
+def _reserved_control_ports() -> frozenset[int]:
+    ports = set(_CONTROL_PLANE_PORTS)
+    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+_NUMERIC_LABEL_RX = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
+
+
+def _parse_lenient_ipv4(host: str) -> tuple[ipaddress.IPv4Address | None, bool]:
+    """Parse WHATWG/``inet_aton`` non-canonical IPv4 spellings (decimal/hex/octal
+    integers and 2/3/4-part shorthand/octal/hex forms like ``2852039166``,
+    ``0xa9fea9fe``, ``025177524776``, ``169.254.43518``, ``127.1``,
+    ``0177.0.0.1``, ``0``). Returns ``(ipv4_or_none, malformed_numeric)``."""
+    if not host or ":" in host:
+        return None, False
+    labels = host.split(".")
+    if not labels or not all(_NUMERIC_LABEL_RX.fullmatch(lbl) for lbl in labels):
+        return None, False
+    if len(labels) > 4:
+        return None, True
+    vals: list[int] = []
+    for lbl in labels:
+        low = lbl.lower()
+        try:
+            if low.startswith("0x"):
+                if len(low) <= 2:
+                    return None, True
+                val = int(low, 16)
+            elif len(low) > 1 and low.startswith("0"):
+                if any(ch not in "01234567" for ch in low):
+                    return None, True
+                val = int(low, 8)
+            else:
+                val = int(low, 10)
+        except ValueError:
+            return None, True
+        vals.append(val)
+    for v in vals[:-1]:
+        if v < 0 or v > 255:
+            return None, True
+    last_bits = 8 * (5 - len(vals))
+    if vals[-1] < 0 or vals[-1] >= (1 << last_bits):
+        return None, True
+    acc = 0
+    for v in vals[:-1]:
+        acc = (acc << 8) | v
+    acc = (acc << last_bits) | vals[-1]
+    return ipaddress.IPv4Address(acc), False
+
+
+def _embedded_ipv4s(ip: ipaddress.IPv6Address) -> tuple[ipaddress.IPv4Address, ...]:
+    out: list[ipaddress.IPv4Address] = []
+    for candidate in (ip.ipv4_mapped, ip.sixtofour):
+        if candidate is not None:
+            out.append(candidate)
+    teredo = ip.teredo
+    if teredo is not None:
+        out.extend(teredo)
+    return tuple(out)
+
+
+def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = True) -> bool:
+    """True when ``parts`` (from ``urlsplit``) targets cloud metadata IMDS,
+    link-local/multicast/unspecified addresses, non-canonical IPv4 spellings,
+    or Iron Jarvis's own loopback control-plane ports (C14-A13)."""
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return True
+    has_zone = "%" in host
+    if has_zone and ":" not in host:
+        return True
+    bare_host = host.split("%", 1)[0]
+    if bare_host in _IMDS_HOSTS:
+        return True
+    try:
+        port = parts.port
+    except ValueError:
+        return True
+    eff_port = port or (443 if parts.scheme == "https" else 80)
+    try:
+        ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(bare_host)
+    except ValueError:
+        ip = None
+    if ip is None:
+        lenient_ip, bad_num = _parse_lenient_ipv4(bare_host)
+        if bad_num:
+            return True
+        if lenient_ip is not None:
+            # Parse non-canonical IPv4 spellings (decimal/hex/octal/shorthand)
+            # into IPv4Address so IMDS, link-local, unspecified, multicast, and
+            # loopback control-plane targets are refused, while preserving
+            # odd dev-server spellings like http://2130706433:5173/ ("ask").
+            ip = lenient_ip
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            else:
+                for emb in _embedded_ipv4s(ip):
+                    if emb.is_link_local or emb.is_multicast or emb.is_unspecified or str(emb) in _IMDS_HOSTS:
+                        return True
+                    if emb.is_loopback and eff_port in _reserved_control_ports():
+                        return True
+        if ip.is_multicast or ip.is_unspecified or str(ip) in _IMDS_HOSTS:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address) and ip.is_link_local:
+            return True
+        if isinstance(ip, ipaddress.IPv6Address) and ip.is_link_local:
+            if not allow_ipv6_zone_link_local or not has_zone:
+                return True
+        if ip.is_loopback and eff_port in _reserved_control_ports():
+            return True
+    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
+        return True
+    return False
+
+
+def local_address(url: str, *, allow_ipv6_zone_link_local: bool = True) -> str:
     """``url`` cleaned, when it is an http(s) address on this PC or the user's
-    own network; "" for anything else (a public site, another scheme, an
-    address with a user name or password in it, garbage). Never raises."""
+    own network; "" for anything else (a public site, cloud metadata IMDS,
+    Iron Jarvis's own control-plane ports, another scheme, an address with a
+    user name or password in it, garbage). Never raises."""
     try:
         raw = str(url or "").strip()
         if not raw or len(raw) > MAX_ADDRESS_CHARS:
@@ -47,8 +188,13 @@ def local_address(url: str) -> str:
             # A dev server that listens on every address prints
             # "http://0.0.0.0:3000": a browser opens that as this PC (the
             # Browser pane does the same, lib/buildSessions.addressesIn).
-            port = f":{parts.port}" if parts.port else ""
-            raw = parts._replace(netloc=f"localhost{port}").geturl()
+            # Bare 0.0.0.0 without an explicit port is rejected.
+            if not parts.port:
+                return ""
+            raw = parts._replace(netloc=f"localhost:{parts.port}").geturl()
+            parts = urlsplit(raw)
+        if _is_blocked_local_target(parts, allow_ipv6_zone_link_local=allow_ipv6_zone_link_local):
+            return ""
         if not private_host(raw):
             return ""
         return raw

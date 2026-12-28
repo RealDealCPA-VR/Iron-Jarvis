@@ -75,60 +75,13 @@ def local_upload_problem(
 
     from ..core.fs_policy import fs_read_ok
     from ..creative.service import media_kind
-    from ..tools.base import _network_spelling
     from ..tools.pixio import client_wall_upload_problem
 
     p = Path(path)
-    is_net = _network_spelling(str(p))
 
-    if is_net:
-        # Check media_kind, fs_read_ok, and Client Wall purely by text BEFORE
-        # ever stat'ing a UNC/device path, and NEVER return "" early to bypass
-        # is_file / size.
-        if media_kind(p.name) is None:
-            return (
-                f"'{p.suffix}' is not a media file — only image/video/audio "
-                "may be published to the public CDN"
-            )
-        ok, reason = fs_read_ok(str(p))
-        if not ok:
-            return f"blocked: {reason}"
-        wall_err = client_wall_upload_problem(p, engine=engine)
-        if wall_err:
-            return wall_err
-        if not state:
-            return ""
-        if not p.is_file():
-            return f"no such file: {p}"
-        try:
-            resolved_net = p.resolve(strict=True)
-        except OSError:
-            return f"no such file: {p}"
-        if media_kind(resolved_net.name) is None:
-            return (
-                f"'{resolved_net.suffix}' is not a media file — only image/video/audio "
-                "may be published to the public CDN"
-            )
-        wall_err = client_wall_upload_problem(p, resolved_net, engine=engine)
-        if wall_err:
-            return wall_err
-        if resolved_net.stat().st_size > max_bytes:
-            return "file too large to publish (200MB max)"
-        return ""
-
-    if not state:
-        if media_kind(p.name) is None:
-            return (
-                f"'{p.suffix}' is not a media file — only image/video/audio "
-                "may be published to the public CDN"
-            )
-        ok, reason = fs_read_ok(str(p))
-        if not ok:
-            return f"blocked: {reason}"
-        return client_wall_upload_problem(p, engine=engine)
-
-    if not p.is_file():
-        return f"no such file: {p}"
+    # C14-A4: Always validate media kind, fs_read_ok, and Client Wall BEFORE
+    # stat/is_file/resolve so neither UNC/device probes nor protected/client
+    # file-existence oracles can happen on missing vs existing paths.
     if media_kind(p.name) is None:
         return (
             f"'{p.suffix}' is not a media file — only image/video/audio "
@@ -140,8 +93,12 @@ def local_upload_problem(
     wall_err = client_wall_upload_problem(p, engine=engine)
     if wall_err:
         return wall_err
+    if not state:
+        return ""
+    if not p.is_file():
+        return f"no such file: {p}"
     # Resolve symlinks so `innocent.png -> tax_return.pdf` or a symlink into a
-    # client folder cannot bypass media_kind or the Client Wall.
+    # protected/client folder cannot bypass media_kind, fs_read_ok, or the Client Wall.
     try:
         resolved = p.resolve(strict=True)
     except OSError:
@@ -151,6 +108,9 @@ def local_upload_problem(
             f"'{resolved.suffix}' is not a media file — only image/video/audio "
             "may be published to the public CDN"
         )
+    ok_res, reason_res = fs_read_ok(str(resolved))
+    if not ok_res:
+        return f"blocked: {reason_res}"
     wall_err = client_wall_upload_problem(p, resolved, engine=engine)
     if wall_err:
         return wall_err

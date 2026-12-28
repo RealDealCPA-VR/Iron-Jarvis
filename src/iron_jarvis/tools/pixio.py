@@ -100,10 +100,52 @@ _POLL_SECONDS = 5.0
 _DEFAULT_TIMEOUT_SECONDS = 600
 
 
+def _session_is_low_trust(engine: Any, session_id: str) -> bool:
+    """True when ``session_id`` has a persisted Session row with ``trust == TRUST_LOW``.
+    BLOCKING; never raises on missing tables or synthetic test doubles."""
+    if engine is None or not session_id:
+        return False
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+        from ..core.trust import TRUST_LOW
+
+        with session_scope(engine) as db:
+            row = db.get(Session, session_id)
+            return row is not None and str(getattr(row, "trust", "") or "") == TRUST_LOW
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _low_trust_refusal(ctx: ToolContext, action_label: str) -> ToolResult | None:
+    """C14-A4: Block paid generation or public CDN upload during low-trust or
+    tainted turns (chat ContextVar or persisted low-trust Session)."""
+    from ..core.trust import current_turn_trust
+
+    is_low, is_tainted = current_turn_trust()
+    if not (is_low or is_tainted):
+        engine = getattr(ctx, "engine", None)
+        sid = str(getattr(ctx, "session_id", "") or "").strip()
+        if engine is not None and sid:
+            is_low = await asyncio.to_thread(_session_is_low_trust, engine, sid)
+    if is_low or is_tainted:
+        return ToolResult(
+            ok=False,
+            error=(
+                f"{action_label} is blocked in a low-trust or tainted conversation "
+                "so untrusted content cannot spend credits or publish files."
+            ),
+        )
+    return None
+
+
 class _PixioTool(Tool):
     """Shared plumbing: key resolution, authenticated round-trips, result delivery."""
 
     permission_key = "pixio"  # one switch governs the whole creative group
+    #: C14-A4: Remote Pixio API payloads (model metadata, param schemas, URLs,
+    #: status details) come from an external service and must be fenced/scanned.
+    returns_untrusted_content = True
 
     def __init__(
         self,
@@ -349,6 +391,9 @@ class PixioGenerateTool(_PixioTool):
         self._poll_seconds = poll_seconds  # test hook — production keeps ~5s
 
     async def _run(self, key: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        blocked = await _low_trust_refusal(ctx, "pixio_generate")
+        if blocked is not None:
+            return blocked
         model_id = str(args.get("model_id") or "").strip()
         if not model_id:
             return ToolResult(ok=False, error="model_id is required")
@@ -646,6 +691,9 @@ class PixioUploadTool(_PixioTool):
         )
 
     async def _run(self, key: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        blocked = await _low_trust_refusal(ctx, "pixio_upload")
+        if blocked is not None:
+            return blocked
         raw_path = str(args.get("path") or "").strip()
         remote = str(args.get("url") or "").strip()
         endpoint = "images" if str(args.get("endpoint") or "") == "images" else "media"

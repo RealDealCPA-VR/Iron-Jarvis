@@ -197,6 +197,13 @@ def last_working_folder(platform: Any, *, for_model: bool = False) -> str:
 
             if not may_recall_local_only_chats():
                 return ""
+        if for_model:
+            # C14-A15: Enforce the Client Wall before exposing the newest
+            # coding folder (and its project MCP configs) to a model turn.
+            from ..projects.folder_rules import _wall_allows_path
+
+            if not _wall_allows_path(Path(newest[1]), engine=engine):
+                return ""
         return newest[1]
     except Exception:  # noqa: BLE001 — a scan never raises
         return ""
@@ -441,6 +448,8 @@ def claude_plugins_file() -> Path | None:
 
 def _read_json_object(path: Path) -> dict[str, Any] | None:
     """A small JSON object off the disk (read-only, size-capped), or None."""
+    if _network_spelling(str(path)) or _link_targets_network(path):
+        return None
     try:
         if not path.is_file():
             return None
@@ -481,36 +490,130 @@ def _install_root(records: Any) -> Path | None:
 
 def _network_spelling(path: Any) -> bool:
     """A network share or device path (``\\\\host\\share``, ``//host/share``,
-    ``\\\\?\\UNC\\…``), judged on the TEXT before anything touches the disk:
-    a stat or a resolve of such a path is an SMB connection, which sends the
-    user's Windows sign-in to that host (the v1.379.0 lesson). Only a local
-    drive behind a device prefix (``\\\\?\\C:\\…``) is let through."""
-    import re
+    ``\\\\?\\UNC\\…``, ``\\\\.\\…``, ``\\??\\…``), judged on the TEXT before
+    anything touches the disk (matching ``tools.base._network_spelling``,
+    C14-A15). Only a local drive behind a prefix (``\\\\?\\C:\\…``) passes."""
+    from ..tools.base import _network_spelling as _base_network_spelling
 
-    t = str(path or "").strip().replace("/", "\\")
-    if not t.startswith("\\\\"):
+    return _base_network_spelling(str(path or ""))
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        return bool(path.is_symlink() or is_junction(path))
+    except OSError:
+        return True
+
+
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _link_targets_network(path: Path | str, *, _hops: int = 16) -> bool:
+    """Walk components strictly top-down and follow up to 16 link/junction hops
+    checking each target's text for UNC/SMB/device paths BEFORE any
+    ``resolve()`` or child ``lstat()`` (C14-A15)."""
+    raw = str(path or "").strip()
+    if not raw:
         return False
-    return not re.match(r"^\\\\[?.]\\[A-Za-z]:(\\|$)", t)
+    if _network_spelling(raw):
+        return True
+    p = Path(raw)
+    if not p.is_absolute():
+        try:
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
+        except OSError:
+            return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return True
+        if _is_link_or_junction(cur):
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _link_targets_network(next_full, _hops=_hops - 1)
+    return False
 
 
 def _inside(root: Path, rel: str) -> Path | None:
     """``root/rel`` when it stays inside ``root`` (a manifest names files
-    RELATIVE to its plugin; a path that climbs out is not read).
+    RELATIVE to its plugin; a path or symlink/junction that climbs out or
+    points to a network share is refused BEFORE resolving/reading, C14-A15)."""
+    from ..core import pathcase
 
-    v1.435.0 review: a plugin's manifest is written by the plugin's author,
-    and ``.resolve()`` touches the disk — an absolute or network ``rel``
-    (``\\\\evil\\share\\x.json``) is refused by its text first, before
-    anything resolves it (chat's ``app_import`` can start this scan)."""
-    if _network_spelling(rel) or Path(rel).is_absolute() or Path(rel).drive or str(rel).startswith(("\\", "/")):
+    if (
+        _network_spelling(str(root))
+        or _network_spelling(rel)
+        or Path(rel).is_absolute()
+        or Path(rel).drive
+        or str(rel).startswith(("\\", "/"))
+    ):
+        return None
+    if _link_targets_network(root):
         return None
     try:
         base = root.resolve()
-        target = (root / rel).resolve()
     except (OSError, RuntimeError, ValueError):
         return None
+    if _network_spelling(str(base)):
+        return None
+    # Walk ``rel`` strictly top-down from ``root`` BEFORE touching any child
+    # segment so a symlink/junction targeting UNC or outside ``root`` is refused
+    # before ``lstat``/``resolve`` ever descends into it.
+    cur = root
+    for part in Path(rel).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if os.path.normcase(str(cur)) == os.path.normcase(str(root)):
+                return None
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return None
+        if _is_link_or_junction(cur):
+            if _link_targets_network(cur):
+                return None
+            try:
+                cur_real = cur.resolve()
+            except (OSError, RuntimeError, ValueError):
+                return None
+            if _network_spelling(str(cur_real)) or not pathcase.within(cur_real, base):
+                return None
+            cur = cur_real
     try:
-        target.relative_to(base)
-    except ValueError:
+        target = cur.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if _network_spelling(str(target)) or not pathcase.within(target, base):
         return None
     return target
 
@@ -547,6 +650,8 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
     of those — a bundle file is not read)."""
     from .import_config import _parse_text
 
+    if _network_spelling(str(root)) or _link_targets_network(root):
+        return []
     specs: list[PackSpec] = []
     seen: set[str] = set()
 
@@ -560,8 +665,9 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
         found, _readable, _note = parse_file(path, source="claude-code")
         specs.extend(found)
 
-    _add_file(root / ".mcp.json")
-    manifest = _read_json_object(root / ".claude-plugin" / "plugin.json")
+    _add_file(_inside(root, ".mcp.json"))
+    manifest_path = _inside(root, ".claude-plugin/plugin.json")
+    manifest = _read_json_object(manifest_path) if manifest_path is not None else None
     declared = manifest.get("mcpServers") if isinstance(manifest, dict) else None
     for item in declared if isinstance(declared, list) else [declared]:
         if isinstance(item, str) and item.strip().lower().endswith(".json"):
@@ -572,7 +678,7 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
             inline, _ok = _parse_text(
                 _json.dumps({"mcpServers": item}),
                 source="claude-code",
-                origin=str(root / ".claude-plugin" / "plugin.json"),
+                origin=str(manifest_path or (root / ".claude-plugin" / "plugin.json")),
                 kind_hint="json",
             )
             specs.extend(inline)

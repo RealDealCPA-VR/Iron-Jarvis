@@ -50,7 +50,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Iterable
 
 #: The contract's version. A manifest states the one it was written for; a
 #: host refuses one it does not implement (``contract_unsupported``).
@@ -141,6 +141,41 @@ _REVISION_RX = re.compile(REVISION_PATTERN)
 _FINGERPRINT_RX = re.compile(FINGERPRINT_PATTERN)
 _PLACE_RX = re.compile(PLACE_PATTERN)
 _OWN_PAGE_RX = re.compile(OWN_PAGE_PATTERN)
+_OWN_PAGE_PORT_RX = re.compile(r"^http://127\.0\.0\.1:([1-9][0-9]{1,4})(?:/[A-Za-z0-9._~/-]*)?$")
+
+#: C14-A6: Loopback ports reserved by Iron Jarvis itself (daemon, dashboard,
+#: Iron-Proxy) that a plug-in's ``own_page`` same-origin iframe must never target.
+RESERVED_OWN_PAGE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
+_MANIFEST_RESERVED_OWN_PAGE_PORTS: frozenset[int] = frozenset({8787, 8788})
+
+
+def valid_own_page_url(
+    url: str,
+    *,
+    reserved_ports: Iterable[int] | None = None,
+    extra_reserved_ports: Iterable[int] = (),
+) -> bool:
+    """True when ``url`` is a valid ``http://127.0.0.1:<port>/...`` plug-in
+    own-page address with an unprivileged TCP port ``1024 <= port <= 65535``
+    and not targeting Iron Jarvis's reserved loopback ports (8787, 8788, 8765,
+    or any caller-supplied ``extra_reserved_ports``). Pure."""
+    if not isinstance(url, str):
+        return False
+    m = _OWN_PAGE_PORT_RX.fullmatch(url)
+    if m is None:
+        return False
+    port = int(m.group(1))
+    if not (1024 <= port <= 65535):
+        return False
+    blocked = set(RESERVED_OWN_PAGE_PORTS if reserved_ports is None else (int(p) for p in reserved_ports))
+    for extra in extra_reserved_ports or ():
+        try:
+            val = int(extra)
+            if 1 <= val <= 65535:
+                blocked.add(val)
+        except (TypeError, ValueError):
+            continue
+    return port not in blocked
 
 #: Names Windows keeps for devices: a file called this cannot be made there,
 #: whatever its extension.
@@ -463,7 +498,7 @@ def _check_own_pages(pages: Any, out: list[Refusal]) -> None:
             address = page["address"]
             if not _is_text(address):
                 out.append(Refusal("wrong_type", pointer(*here, "address"), "text expected"))
-            elif not _OWN_PAGE_RX.fullmatch(address):
+            elif not valid_own_page_url(address, reserved_ports=_MANIFEST_RESERVED_OWN_PAGE_PORTS):
                 out.append(Refusal("bad_address", pointer(*here, "address")))
 
 

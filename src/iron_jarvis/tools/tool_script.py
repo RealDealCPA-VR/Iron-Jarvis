@@ -510,9 +510,15 @@ class ToolScriptTool(Tool):
         try:
             from ..providers import egress
 
-            if egress.current_scope().on and (
+            _sc = egress.current_scope()
+            if (_sc.on or _sc.unread) and (
                 name in egress.INTERNET_TOOLS or egress.reaches_outside(tool, self._registry)
             ):
+                if _sc.unread:
+                    return (
+                        f"whether this chat is Local only could not be read and `{name}` "
+                        "reaches outside this PC. Call it directly, so the user can allow that one call"
+                    )
                 return (
                     f"this chat is Local only and `{name}` reaches outside this "
                     "PC. Call it directly, so the user can allow that one call"
@@ -749,7 +755,8 @@ class ToolScriptTool(Tool):
         try:
             from ..providers import egress as _egress
 
-            _keep_local_only = bool(_egress.current_scope().on)
+            _sc = _egress.current_scope()
+            _keep_local_only = bool(_sc.on or _sc.unread)
         except Exception:  # noqa: BLE001 — fail closed
             _keep_local_only = True
         try:

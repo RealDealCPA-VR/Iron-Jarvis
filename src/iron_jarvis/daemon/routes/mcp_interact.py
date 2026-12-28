@@ -254,7 +254,15 @@ def _screen_prompt(pack: str, name: str, result: Any) -> dict[str, Any]:
             continue
         role = "assistant" if str(m.get("role") or "") == "assistant" else "user"
         text = _content_text(m.get("content"))
-        scan = scan_context(text, source=f"{pack} prompt {name}")
+        try:
+            scan = scan_context(text, source=f"{pack} prompt {name}", strict=True)
+        except Exception:  # noqa: BLE001 — fail closed when scanner faults (C14-A10)
+            flagged = True
+            messages.append({
+                "role": role,
+                "text": "[BLOCKED: prompt text could not be checked and was removed]",
+            })
+            continue
         if scan.blocked:
             flagged = True
             scans.append(scan)

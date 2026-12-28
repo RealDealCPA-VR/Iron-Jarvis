@@ -17,12 +17,13 @@ and permission engine as chat.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from ..core import pathcase
-from .contract import _ID_RX, _OWN_PAGE_RX
+from .contract import _ID_RX, _OWN_PAGE_RX, valid_own_page_url
 from .lifecycle import KITS_DIR, get_installed_kit
 
 #: C4-A1 (P0): Explicit non-network, read-only, Client-Wall-aware allowlist for
@@ -65,12 +66,25 @@ SAVED_PAGE_CSP = (
 )
 
 
+def _env_reserved_ports() -> tuple[int, ...]:
+    out: list[int] = []
+    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                out.append(val)
+    return tuple(out)
+
+
 def own_page_csp(url: str) -> str:
     """Build a strict CSP for a plug-in's own localhost page, permitting
     connections ONLY to that exact ``http://127.0.0.1:<port>`` origin."""
     clean = str(url or "").strip()
-    if not _OWN_PAGE_RX.fullmatch(clean):
-        raise ValueError("An extension's own page must be on http://127.0.0.1:<port>.")
+    if not valid_own_page_url(clean, extra_reserved_ports=_env_reserved_ports()):
+        raise ValueError(
+            "An extension's own page must be on http://127.0.0.1:<port> with an unprivileged non-reserved port."
+        )
     parsed = urlparse(clean)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     return (
@@ -114,7 +128,7 @@ def list_screens(home: Path | str) -> list[dict[str, Any]]:
             else:
                 page_url = str(page_entry or "").strip()
                 page_name = ""
-            if _OWN_PAGE_RX.fullmatch(page_url):
+            if valid_own_page_url(page_url, extra_reserved_ports=_env_reserved_ports()):
                 screens.append({
                     "kit_id": kit_id,
                     "name": page_name or (f"{kit['name']} page" if idx == 0 else f"{kit['name']} page {idx + 1}"),

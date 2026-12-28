@@ -67,6 +67,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import secrets as _secrets
 import threading
@@ -604,14 +605,18 @@ def _fetch(
         if left <= 0:
             raise SignInError(UNREACHABLE.format(host=_host_of(current), why=TOOK_TOO_LONG), status=504)
         bound = min(FETCH_TIMEOUT_S, left)
+        from ..core import http as _http
+
         hop_end = time.monotonic() + bound
-        loopback = is_loopback_url(current)
         try:
-            client = httpx.Client(
+            # C14-A14: Always construct OAuth HTTP clients with trust_env=False
+            # and follow_redirects=False via core.http.client so ambient
+            # HTTP_PROXY/HTTPS_PROXY cannot intercept OAuth secrets/tokens or
+            # bypass _check_resolved_ips() SSRF validation.
+            client = _http.client(
                 follow_redirects=False,
                 timeout=httpx.Timeout(bound, connect=min(CONNECT_TIMEOUT_S, bound)),
-                # A loopback sign-in server is never reached through a proxy.
-                trust_env=not loopback,
+                trust_env=False,
             )
         except Exception as exc:  # noqa: BLE001 — e.g. a proxy setting it cannot read
             log.info("a %s fetch to %s could not start (%s)", purpose, _host_of(current), type(exc).__name__)
@@ -1248,9 +1253,17 @@ def _token_record(data: dict[str, Any], old: dict | None = None) -> dict[str, An
         record["refresh_token"] = refresh
     expires_in = data.get("expires_in")
     if isinstance(expires_in, str) and expires_in.isdigit():
-        expires_in = int(expires_in)
-    if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool) and expires_in > 0:
-        record["expires_at"] = _clock() + float(expires_in)
+        try:
+            expires_in = int(expires_in)
+        except (ValueError, OverflowError):
+            expires_in = None
+    if isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool):
+        try:
+            secs = float(expires_in)
+        except (OverflowError, ValueError, TypeError):
+            secs = None
+        if secs is not None and math.isfinite(secs) and 0 < secs <= 315_360_000:
+            record["expires_at"] = _clock() + secs
     scope = _scope_words(data.get("scope"))
     if scope:
         record["scope"] = scope

@@ -314,23 +314,141 @@ def _walk(root: Path) -> "tuple[list[str], list[dict[str, str]]]":
 # --------------------------------------------------------------------------- #
 
 
-def can_copy(folder: str) -> str:
+def _strip_local_win_prefix(text: str) -> str:
+    if len(text) >= 6 and text[:4] in ("\\\\?\\", "\\??\\") and text[4].isalpha() and text[5] == ":":
+        return text[4:]
+    return text
+
+
+def _link_hop_network(where: Path | str, *, _hops: int = 16) -> bool:
+    """Walk components top-down and follow up to 16 symlink/junction hops
+    without calling ``resolve()``; return True if any component or target
+    spells a network/device location (C14-A12)."""
+    from ..tools.base import _network_spelling
+
+    raw = str(where or "").strip()
+    if not raw:
+        return False
+    if _network_spelling(raw):
+        return True
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    p = Path(raw)
+    if not p.is_absolute():
+        try:
+            p = Path(os.path.abspath(raw)) if ".." not in p.parts else (Path(os.getcwd()) / p)
+        except OSError:
+            return True
+    parts = p.parts
+    if not parts:
+        return False
+    cur = Path(parts[0])
+    if _network_spelling(str(cur)):
+        return True
+    for idx in range(1, len(parts)):
+        part = parts[idx]
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        cur = cur / part
+        if _network_spelling(str(cur)):
+            return True
+        try:
+            is_link = cur.is_symlink() or bool(is_junction(cur))
+        except OSError:
+            return True
+        if is_link:
+            if _hops <= 0:
+                return True
+            try:
+                raw_target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(raw_target):
+                return True
+            clean = _strip_local_win_prefix(raw_target)
+            nxt = Path(clean)
+            if not nxt.is_absolute():
+                nxt = cur.parent / nxt
+            rest = parts[idx + 1 :]
+            next_full = nxt.joinpath(*rest) if rest else nxt
+            return _link_hop_network(next_full, _hops=_hops - 1)
+    return False
+
+
+def can_copy(folder: str, *, engine: Any = None) -> str:
     """Why ``folder`` cannot get plain copies ("" = it can). Its spelling
-    first (a network place, a drive's top or the home folder), then it must
-    be a folder on this PC. BLOCKING (a stat)."""
+    first (a network place, a drive's top or the home folder), then symlinks
+    and junctions, real target policy (``fs_policy`` and Client Wall), and
+    directory existence. BLOCKING."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+    from ..tools.base import _network_spelling as _base_network_spelling
     from .branches import _top_folder
     from .sessions import _network_spelling
 
     text = str(folder or "").strip()
     if not text:
         return NOT_MADE.format(why="no folder")
-    if _network_spelling(text):
+    if _network_spelling(text) or _base_network_spelling(text):
         return NETWORK
     where = Path(text)
     if not where.is_absolute() or _top_folder(where):
         return TOP_FOLDER
+    if _link_hop_network(where):
+        return NETWORK
     if not where.is_dir():
         return NOT_MADE.format(why="the folder is not there")
+    try:
+        real = where.resolve(strict=True)
+    except OSError:
+        return NOT_MADE.format(why="the folder could not be opened")
+    if _network_spelling(str(real)) or _base_network_spelling(str(real)):
+        return NETWORK
+    if _top_folder(real):
+        return TOP_FOLDER
+    try:
+        if is_protected_path(str(where)) or is_protected_path(str(real)):
+            return NOT_MADE.format(why="that folder is protected")
+        ok_real, why_real = fs_read_ok(str(real))
+        if not ok_real:
+            return NOT_MADE.format(why=why_real or "Iron Jarvis may not read that folder")
+        if str(where) != str(real):
+            ok_where, why_where = fs_read_ok(str(where))
+            if not ok_where:
+                return NOT_MADE.format(why=why_where or "Iron Jarvis may not read that folder")
+    except Exception:  # noqa: BLE001 — fail closed on policy error
+        return NOT_MADE.format(why="that folder's permissions could not be checked")
+    # Client Wall enforcement (C14-A12): refuse spanning/foreign client folders
+    # or unreadable wall state before copying files into <home>/workspaces/council/.
+    try:
+        from ..workmap.clients import store as client_store, wall
+
+        if not wall.on_owner_screen():
+            cur = wall.current()
+            if not getattr(cur, "ok", True):
+                return NOT_MADE.format(why="the Client Wall could not be verified")
+            if engine is not None:
+                turn, cmap = wall.turn_and_map(engine, str(real), "")
+                if not getattr(turn, "ok", False) or cmap is None:
+                    return NOT_MADE.format(why="the Client Wall could not be verified")
+                if getattr(turn, "spans", False):
+                    return NOT_MADE.format(why="that folder holds more than one client's work")
+                if not wall.may_tell(cur, cmap, folder=str(real), title=real.name):
+                    return NOT_MADE.format(why="that folder belongs to another client")
+            else:
+                empty = client_store.EMPTY_MAP
+                if empty.spans(str(real)):
+                    return NOT_MADE.format(why="that folder holds more than one client's work")
+                if (
+                    getattr(cur, "outside", False)
+                    or getattr(cur, "owner", None) is not None
+                    or getattr(cur, "spans", False)
+                ):
+                    if not wall.may_tell(cur, empty, folder=str(real), title=real.name):
+                        return NOT_MADE.format(why="that folder belongs to another client")
+    except Exception:  # noqa: BLE001 — fail closed on Client Wall error
+        return NOT_MADE.format(why="the Client Wall could not be verified")
     return ""
 
 
@@ -407,14 +525,14 @@ def _read_json(p: Path, want: str) -> "dict[str, Any] | None":
     return got if isinstance(got, dict) else None
 
 
-def make(home: Path, folder: str, copy_id: str, n: int) -> dict[str, Any]:
+def make(home: Path, folder: str, copy_id: str, n: int, *, engine: Any = None) -> dict[str, Any]:
     """ONE plain copy of ``folder`` for attempt ``n`` of the council
     ``copy_id``: the files the screen lets through, each one's hash in a
     manifest beside the copy. Answers the attempt's copy facts ``{copy,
     manifest, manifest_sha, folder, left_out}``. Raises :class:`CopyRefused`
     (the half-made copy is removed: it holds nothing of the user's that is
     not still in their folder). BLOCKING."""
-    problem = can_copy(folder)
+    problem = can_copy(folder, engine=engine)
     if problem:
         raise CopyRefused(problem)
     src = Path(folder)
@@ -467,13 +585,13 @@ def make(home: Path, folder: str, copy_id: str, n: int) -> dict[str, Any]:
             "left_out": left}
 
 
-def make_all(home: Path, folder: str, copy_id: str, count: int) -> list[dict[str, Any]]:
+def make_all(home: Path, folder: str, copy_id: str, count: int, *, engine: Any = None) -> list[dict[str, Any]]:
     """:func:`make` for each attempt; all or nothing (a failure removes the
     copies made). BLOCKING."""
     made: list[dict[str, Any]] = []
     try:
         for n in range(1, int(count) + 1):
-            made.append(make(home, folder, copy_id, n))
+            made.append(make(home, folder, copy_id, n, engine=engine))
     except CopyRefused:
         for got in made:
             _remove_quietly(Path(got["copy"]), Path(got["manifest"]))

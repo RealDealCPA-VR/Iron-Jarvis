@@ -1535,7 +1535,15 @@ def _reply_files(engine: Any, session_id: str) -> tuple[list[dict[str, str]], li
             from .hand_over import BACK_FILE_BYTES, BACK_FILES_MAX, BACK_TOTAL_BYTES
 
             caps = Caps(count=BACK_FILES_MAX, each=BACK_FILE_BYTES, total=BACK_TOTAL_BYTES)
-        picked = files_made(engine, session_id, caps)
+        import inspect as _inspect
+
+        _sig = _inspect.signature(files_made)
+        if "outside" in _sig.parameters or any(
+            p.kind == _inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values()
+        ):
+            picked = files_made(engine, session_id, caps, outside=True)
+        else:
+            picked = files_made(engine, session_id, caps)
     except Exception:  # noqa: BLE001
         return [], []
     left.extend(safe_filename(name) for name, _why in picked.left)

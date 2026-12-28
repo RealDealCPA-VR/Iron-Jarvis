@@ -135,7 +135,8 @@ def _tool_rows_low_trust(tool_rows: list[dict[str, Any]]) -> bool:
 
 def _resolve_folder_client(engine: Any, folder: str) -> str:
     """Resolve confirmed client id (``client_<12 hex>``) for *folder*, or ``""``.
-    Raises :class:`CaptureRefused` if the Client Wall cannot be verified."""
+    Raises :class:`CaptureRefused` if the Client Wall cannot be verified or if
+    *folder* spans multiple clients or belongs to an unconfirmed client (C14-A7)."""
     clean = str(folder or "").strip()
     if not clean:
         return ""
@@ -148,9 +149,21 @@ def _resolve_folder_client(engine: Any, folder: str) -> str:
             status=409,
             code="client_wall_unreadable",
         )
+    if getattr(turn, "spans", False):
+        raise CaptureRefused(
+            "This folder spans multiple clients. Open one client's folder before capturing a skill.",
+            status=409,
+            code="client_wall_ambiguous",
+        )
     owner = str(getattr(turn, "owner", "") or "")
     if owner.startswith("client:"):
         return owner[len("client:") :]
+    if owner:
+        raise CaptureRefused(
+            "This folder belongs to an unconfirmed client, so a skill cannot be captured until the client is confirmed.",
+            status=409,
+            code="client_wall_ambiguous",
+        )
     return ""
 
 
@@ -826,6 +839,17 @@ def _collision_safe_name(platform: Any, name: str, skills_root: Path) -> str:
     )
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symbolic link or Windows NTFS directory junction."""
+    import os
+
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        return bool(path.is_symlink() or is_junction(path))
+    except OSError:
+        return True
+
+
 def _save_directly_sync(
     platform: Any,
     *,
@@ -838,18 +862,75 @@ def _save_directly_sync(
     client: str = "",
 ) -> tuple[str, str, Path, bool]:
     """Write ``<home>/skills/<slug>/SKILL.md`` and refresh the skill registry. BLOCKING."""
+    from ..core import pathcase
+    from .loader import read_skill_md
+
     cfg = getattr(platform, "config", None)
     if cfg is None or not getattr(cfg, "home", None):
         raise CaptureRefused("Iron Jarvis could not locate the skills folder.", status=500, code="no_home")
     skills_root = Path(cfg.home) / "skills"
+    if _is_link_or_junction(skills_root):
+        raise CaptureRefused(
+            "The skills folder cannot be a symbolic link or junction.",
+            status=409,
+            code="unsafe_path",
+        )
     target_name = _validate_skill_name(name)
     if overwrite:
         target_slug = slugify(target_name)
-        existed = (skills_root / target_slug / SKILL_FILE).is_file()
     else:
         target_name = _collision_safe_name(platform, target_name, skills_root)
         target_slug = slugify(target_name)
-        existed = False
+
+    target_dir = skills_root / target_slug
+    target_file = target_dir / SKILL_FILE
+    if _is_link_or_junction(target_dir) or _is_link_or_junction(target_file):
+        raise CaptureRefused(
+            "A skill destination cannot be a symbolic link or junction.",
+            status=409,
+            code="unsafe_path",
+        )
+    try:
+        root_resolved = skills_root.resolve()
+        dir_resolved = target_dir.resolve()
+    except OSError as exc:
+        raise CaptureRefused(
+            "Iron Jarvis could not verify the skill destination folder.",
+            status=409,
+            code="unsafe_path",
+        ) from exc
+    if not pathcase.within(dir_resolved, root_resolved):
+        raise CaptureRefused(
+            "Skill destination escaped the skills folder.",
+            status=409,
+            code="unsafe_path",
+        )
+
+    existed = overwrite and target_file.is_file()
+    if existed:
+        try:
+            existing_meta, _existing_body = read_skill_md(target_dir)
+        except Exception as exc:  # noqa: BLE001 — fail closed on unreadable skill
+            raise CaptureRefused(
+                "The existing skill could not be read to verify ownership, so nothing was overwritten.",
+                status=409,
+                code="unreadable_skill",
+            ) from exc
+        existing_client = str((existing_meta or {}).get("client") or "").strip()
+        caller_client = str(client or "").strip()
+        if existing_client != caller_client:
+            msg = (
+                "That skill belongs to a different client and cannot be overwritten here."
+                if existing_client
+                else "That is a shared skill and cannot be overwritten from a client folder."
+            )
+            raise CaptureRefused(
+                msg,
+                status=409,
+                code="client_wall_mismatch",
+            )
+        if bool((existing_meta or {}).get("local_only", False)):
+            local_only = True
 
     extra_meta: dict[str, Any] = {}
     if local_only:

@@ -831,9 +831,12 @@ def _build_transport(cfg: dict[str, Any], secret_resolver: SecretResolver | None
             elif auth.get("value"):
                 value = auth["value"]
             if value:
-                header = auth.get("header", "Authorization")
-                fmt = auth.get("format", "Bearer {value}")
-                headers[header] = fmt.format(value=value)
+                header = str(auth.get("header") or "Authorization")
+                fmt = str(auth.get("format") or "Bearer {value}")
+                val_str = str(value)
+                headers[header] = (
+                    fmt.replace("{value}", val_str) if "{value}" in fmt else f"Bearer {val_str}"
+                )
         # 45-a: no credential of any kind, in any way a row holds one
         # (``secrets.holds_credential``, the one rule): a 401 may mean a
         # browser sign-in is wanted.

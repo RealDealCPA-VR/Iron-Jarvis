@@ -39,6 +39,7 @@ import asyncio
 import concurrent.futures
 import json
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -617,13 +618,25 @@ INSTRUCTIONS_HEAD = (
 )
 
 
+_APP_INSTR_TAG_RX = re.compile(r"<\s*(/?)\s*app-instructions\b", re.IGNORECASE)
+
+
+def _safe_app_label(app: str) -> str:
+    cleaned = re.sub(r'[\x00-\x1f\x7f"<>`&]+', " ", str(app or ""))
+    return " ".join(cleaned.split())[:80] or "app"
+
+
+def _defang_app_instructions(text: str) -> str:
+    return _APP_INSTR_TAG_RX.sub(lambda m: f"({m.group(1)}app-instructions", text or "")
+
+
 def instructions_block(names: Iterable[str]) -> str:
     """The ``instructions`` each app of the reply sent when it started (MCP
-    ``initialize``), fenced as the app's own words, scanned
-    (``core/promptguard``: a flagged text is left out whole), each cut to
-    :data:`INSTRUCTIONS_CHARS`, all to :data:`INSTRUCTIONS_TOTAL`. "" when no
-    app of the reply sent any. BLOCKING (the scan): call it off the loop.
-    Never raises."""
+    ``initialize``), fenced as the app's own words, scanned strictly
+    (``core/promptguard``: a flagged or unscannable text is left out whole),
+    each cut to :data:`INSTRUCTIONS_CHARS`, all to :data:`INSTRUCTIONS_TOTAL`.
+    "" when no app of the reply sent any. BLOCKING (the scan): call it off the
+    loop. Never raises."""
     try:
         from ..core.promptguard import scan_context
 
@@ -634,17 +647,28 @@ def instructions_block(names: Iterable[str]) -> str:
             text = str(getattr(_live(app), "server_instructions", "") or "").strip()
             if not text:
                 continue
-            scan = scan_context(text[:50_000], source=f"the app {app}'s instructions", cap=None)
+            try:
+                scan = scan_context(
+                    text[:50_000],
+                    source=f"the app {app}'s instructions",
+                    cap=None,
+                    strict=True,
+                )
+            except Exception:  # noqa: BLE001 — fail closed when scanner faults (C14-A10)
+                log.warning("app %r: instructions scan failed; leaving out", app, exc_info=True)
+                continue
             if scan.blocked:
                 log.warning("app %r: its instructions were flagged and left out", app)
                 continue
             text = " ".join(str(scan.text or "").split()) if len(text) > INSTRUCTIONS_CHARS else str(scan.text or "")
+            text = _defang_app_instructions(text)
             if len(text) > INSTRUCTIONS_CHARS:
                 text = text[: INSTRUCTIONS_CHARS - 1].rstrip() + "…"
             if used + len(text) > INSTRUCTIONS_TOTAL:
                 break
             used += len(text)
-            parts.append(f"\n## {app}\n<app-instructions app=\"{app}\">\n{text}\n</app-instructions>")
+            safe_app = _safe_app_label(app)
+            parts.append(f"\n## {safe_app}\n<app-instructions app=\"{safe_app}\">\n{text}\n</app-instructions>")
         return (INSTRUCTIONS_HEAD + "".join(parts)) if parts else ""
     except Exception:  # noqa: BLE001 — the reply goes on without it
         log.debug("reading the apps' instructions failed", exc_info=True)
@@ -760,6 +784,8 @@ class AppToolsFindTool(Tool):
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
     permission_key = FINDER
+    #: C14-A10: Returns remote MCP tool names and descriptions; fence & scan output.
+    returns_untrusted_content = True
     input_schema = {
         "type": "object",
         "properties": {
