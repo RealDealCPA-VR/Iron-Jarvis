@@ -344,6 +344,14 @@ TAINTED_DENY: frozenset[str] = frozenset(
 CODE_DENY: frozenset[str] = frozenset({"run_code", "code_run", "repl", "run_data_script"})
 
 
+#: C9-A6 (P0): ``rehearse`` enumerates automations and spawns model-consuming
+#: runs, so every low-trust or tainted run is kept away from it. Kept apart from
+#: ``LOW_TRUST_DENY`` / ``CODE_DENY`` so dashboard ``lib/trustWords.ts`` stays
+#: in lockstep with ``LOW_TRUST_DENY | CODE_DENY`` while ``deny_names``,
+#: ``low_trust_overrides``, and ``kept_away`` all enforce it across every lane.
+REHEARSE_LOW_TRUST_DENY: frozenset[str] = frozenset({"rehearse"})
+
+
 #: v1.509.0 (second review F1, decision E1): the tools that READ ACROSS THIS
 #: COMPUTER — its memory, lessons, notes, memory base, past chats and runs,
 #: clients, and files outside the run's own folder — kept away from a run
@@ -391,6 +399,8 @@ REMOTE_RUN_DENY: frozenset[str] = frozenset(
         # not on REMOTE_RUN_TOOLS, refused to such a run anyway.
         "memory_used",
         "file_search",
+        # C9-A6 (P0): rehearsing enumerates this PC's automations and spawns runs.
+        "rehearse",
     }
 )
 
@@ -498,12 +508,12 @@ def deny_names(
     *,
     registry: Any = None,
 ) -> frozenset[str]:
-    """The names kept away from a low run NOW: ``LOW_TRUST_DENY`` and
-    ``CODE_DENY`` (plus registered custom host tools and their permission keys
-    when *registry* is supplied, C5-A1), plus ``TAINTED_DENY`` once the run has
-    read flagged content, plus ``REMOTE_RUN_DENY`` for a run another computer's
-    task started."""
-    names = LOW_TRUST_DENY | CODE_DENY
+    """The names kept away from a low run NOW: ``LOW_TRUST_DENY``,
+    ``CODE_DENY``, ``REHEARSE_LOW_TRUST_DENY`` (plus registered custom host
+    tools and their permission keys when *registry* is supplied, C5-A1), plus
+    ``TAINTED_DENY`` once the run has read flagged content, plus
+    ``REMOTE_RUN_DENY`` for a run another computer's task started."""
+    names = LOW_TRUST_DENY | CODE_DENY | REHEARSE_LOW_TRUST_DENY
     if tainted:
         names = names | TAINTED_DENY
     if remote:
@@ -600,7 +610,7 @@ def normalize_trust(value: object) -> str:
 
 def low_trust_overrides(
     base: Mapping[str, str] | None,
-    names: Iterable[str] = LOW_TRUST_DENY | CODE_DENY,
+    names: Iterable[str] = LOW_TRUST_DENY | CODE_DENY | REHEARSE_LOW_TRUST_DENY,
     *,
     registry: Any = None,
 ) -> dict[str, str]:
@@ -669,7 +679,11 @@ def low_trust_refusal(tool: str, tainted: bool, *, is_custom: bool = False) -> s
 
 def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
     """The names in ``armed`` (order kept) that low trust keeps away."""
-    blocked = LOW_TRUST_DENY | (custom_deny_names(registry) if registry is not None else frozenset())
+    blocked = (
+        LOW_TRUST_DENY
+        | REHEARSE_LOW_TRUST_DENY
+        | (custom_deny_names(registry) if registry is not None else frozenset())
+    )
     return [str(t) for t in armed if str(t) in blocked]
 
 

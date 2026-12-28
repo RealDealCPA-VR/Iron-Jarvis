@@ -160,6 +160,67 @@ def _wall_filter_ltm_hits(
     return True, kept, ""
 
 
+def _wall_check_ltm_append(
+    engine: Any,
+    conn: Any,
+    title: str,
+) -> tuple[bool, str]:
+    """C9-A12 (P1): Fail-closed Client Wall check for ``ltm_append`` covering
+    connector folder, target note path, title, and existing note contents.
+    BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return True, ""
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not getattr(turn, "ok", True):
+        cmap = client_store.EMPTY_MAP
+    else:
+        try:
+            cmap = client_store.load_wall_map(engine)
+            if not isinstance(cmap, client_store.ClientMap):
+                if engine is None and not strict:
+                    return True, ""
+                return False, "The Client Wall could not be verified, so nothing was written."
+        except Exception:  # noqa: BLE001 — fail closed when unreadable
+            if engine is None and not strict:
+                return True, ""
+            return False, "The Client Wall could not be verified, so nothing was written."
+        has_clients = bool(
+            cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+        )
+        if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+            return True, ""
+
+    conn_dir = str(getattr(conn, "dir", "") or "")
+    note_path = str(Path(conn_dir) / f"{slugify(title)}.md") if (conn_dir and title) else ""
+    note_folder = wall.parent_folder(note_path) if note_path else conn_dir
+    files = [note_path] if note_path else []
+    if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir, title=title, files=files):
+        return False, "That memory base belongs to a client and cannot be written here."
+    if not wall.may_tell(turn, cmap, folder=note_folder, title=title, files=files):
+        return False, "That note belongs to a client and cannot be written here."
+    if note_path:
+        p = Path(note_path)
+        if p.is_file():
+            try:
+                existing = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False, "That note could not be verified against the Client Wall."
+            if not _may_tell_chunked(
+                wall, turn, cmap, folder=note_folder, title=title, files=files, text=existing
+            ):
+                return False, "That note references client work and cannot be written here."
+    return True, ""
+
+
 class LTMSearchTool(Tool):
     """Search long-term memory connectors (Obsidian / brain / Notion)."""
 
@@ -316,8 +377,12 @@ class LTMAppendTool(Tool):
         args = _without_secrets(args)[0]
         path = Path(directory) / f"{slugify(args['title'])}.md"
         content = args["content"]
+        engine = getattr(ctx, "engine", None) or getattr(self.manager, "engine", None)
 
         def _capture() -> "dict[str, Any] | None":
+            w_ok, _w_err = _wall_check_ltm_append(engine, conn, str(args.get("title") or ""))
+            if not w_ok:
+                return None
             if path.is_file():
                 try:
                     prior = path.read_text(encoding="utf-8").encode("utf-8")
@@ -418,18 +483,25 @@ class LTMAppendTool(Tool):
         # local-only chat it goes only to a base on this PC.
         from ..providers import egress as _egress
 
+        conn = self.manager.get(source)
         if _egress.current_scope().on:
-            conn = self.manager.get(source)
             if conn is not None and not _egress.ltm_connector_is_local(conn):
                 return ToolResult(ok=False, error=_local_only_refusal(source, "written to"))
         # v1.499.3: the SAME masked text capture_undo predicted from, so the
         # Undo's "changed since" hash still matches what was written.
         args, left_out = _without_secrets(args)
+        engine = getattr(ctx, "engine", None) or getattr(self.manager, "engine", None)
+        if conn is not None:
+            w_ok, w_err = await asyncio.to_thread(
+                _wall_check_ltm_append, engine, conn, str(args.get("title") or "")
+            )
+            if not w_ok:
+                return ToolResult(ok=False, error=w_err)
         try:
             ref = await asyncio.to_thread(
                 self.manager.append, args["title"], args["content"], source
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
             return ToolResult(ok=False, error=str(exc))
         return ToolResult(
             ok=True,

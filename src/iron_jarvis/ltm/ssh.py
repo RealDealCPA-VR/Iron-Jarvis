@@ -33,6 +33,7 @@ class SSHBrainConnector(LTMConnector):
         username: str = "",
         password_resolver: Callable[[], str | None] | None = None,
         key_path: str = "",
+        known_hosts_path: str = "",
         sftp_factory: Callable[[], Any] | None = None,
         timeout: int = 10,
     ) -> None:
@@ -42,6 +43,7 @@ class SSHBrainConnector(LTMConnector):
         self.username = username
         self._password_resolver = password_resolver or (lambda: None)
         self.key_path = key_path
+        self.known_hosts_path = known_hosts_path
         self._sftp_factory = sftp_factory
         self._timeout = timeout
 
@@ -50,8 +52,10 @@ class SSHBrainConnector(LTMConnector):
         """Return ``(closer, sftp)``; ``closer()`` tears the connection down.
 
         A ``sftp_factory`` (tests) short-circuits the network entirely. Otherwise
-        a paramiko SSHClient connects with a private key (``key_path``) or the
-        vault-resolved password, and opens an SFTP channel.
+        a paramiko SSHClient connects with verified host keys (system
+        ``known_hosts`` plus optional ``known_hosts_path`` under
+        ``RejectPolicy``), a private key (``key_path``) or the vault-resolved
+        password, and opens an SFTP channel.
         """
         if self._sftp_factory is not None:
             sftp = self._sftp_factory()
@@ -60,7 +64,14 @@ class SSHBrainConnector(LTMConnector):
         import paramiko  # lazy: only when a real remote source is used
 
         client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        load_system = getattr(client, "load_system_host_keys", None)
+        if callable(load_system):
+            load_system()
+        if self.known_hosts_path:
+            load_custom = getattr(client, "load_host_keys", None)
+            if callable(load_custom):
+                load_custom(self.known_hosts_path)
+        client.set_missing_host_key_policy(paramiko.RejectPolicy())
         kwargs: dict[str, Any] = {
             "hostname": self.host,
             "port": self.port,
@@ -76,11 +87,35 @@ class SSHBrainConnector(LTMConnector):
         try:
             client.connect(**kwargs)
         except Exception as exc:  # noqa: BLE001 — surface as a clean, actionable error
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
             raise ValueError(
-                f"could not connect to {self.host}:{self.port} — "
+                f"could not connect to {self.host}:{self.port}: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
-        return (client.close, client.open_sftp())
+        try:
+            sftp = client.open_sftp()
+        except Exception as exc:  # noqa: BLE001 — never leak the open SSH socket
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise ValueError(
+                f"could not open SFTP session on {self.host}:{self.port}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+
+        def _close() -> None:
+            try:
+                sftp_close = getattr(sftp, "close", None)
+                if callable(sftp_close):
+                    sftp_close()
+            finally:
+                client.close()
+
+        return (_close, sftp)
 
     def _md_files(self, sftp: Any) -> list[str]:
         try:

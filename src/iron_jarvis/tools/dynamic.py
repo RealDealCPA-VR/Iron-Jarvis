@@ -478,23 +478,39 @@ class ToolCreateTool(Tool):
                     f"got {bad[0]!r}"
                 ),
             )
+        # C9-A14: Never persist raw secrets in DynamicToolRecord description or
+        # argv_json (both are stored in SQLite and advertised into future prompts).
+        from ..detections.redact import mask as _mask
+
+        argv_clean = [str(c) for c in command]
+        if any(_mask(arg) != arg for arg in argv_clean):
+            return ToolResult(
+                ok=False,
+                error=(
+                    "Refused: command contains a secret or token. Store secrets in "
+                    "Settings and pass them via environment or vault references instead."
+                ),
+            )
+        description = _mask(str(args.get("description", "")))
+
         # THE PROGRAM MUST EXIST (v1.205.0). Refused HERE, before anything is
         # persisted: a dead tool used to be committed, advertised to every
         # future run, and fail forever ("command not found: 'mv'", 22/22 on a
         # live task). The refusal names the missing program and the built-in
         # that already covers the job, so the proposing agent can pick that
         # instead. Same check, same wording as POST /tools/custom.
-        not_installed = missing_program_error(
-            [str(c) for c in command if str(c).strip()]
+        not_installed = await asyncio.to_thread(
+            missing_program_error, [c for c in argv_clean if c.strip()]
         )
         if not_installed:
             return ToolResult(ok=False, error=not_installed)
         try:
-            rec = self.p.tools_registry.register(
+            rec = await asyncio.to_thread(
+                self.p.tools_registry.register,
                 name,
-                str(args.get("description", "")),
+                description,
                 params,
-                [str(c) for c in command],
+                argv_clean,
                 int(args.get("timeout_seconds", 60) or 60),
                 created_by=getattr(ctx, "session_id", ""),
             )
@@ -520,28 +536,36 @@ class ToolListTool(Tool):
         self.p = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        rows = self.p.tools_registry.list()
-        if not rows:
+        def _load_lines() -> tuple[list[str], list[str]]:
+            rows = self.p.tools_registry.list()
+            if not rows:
+                return [], []
+            # A dead tool is LISTED but marked (v1.205.0): tool_list is management,
+            # so hiding it would make it undeletable by an agent, while offering it
+            # unmarked invites the call that can only fail.
+            lines: list[str] = []
+            names: list[str] = []
+            for r in rows:
+                try:
+                    argv = [str(a) for a in json.loads(r.argv_json or "[]")]
+                except (TypeError, ValueError):
+                    argv = []
+                mark = (
+                    " [unavailable: its program is not installed on this machine]"
+                    if missing_program_error(argv)
+                    else ""
+                )
+                lines.append(f"{r.name}: {r.description}{mark}")
+                names.append(r.name)
+            return lines, names
+
+        lines, names = await asyncio.to_thread(_load_lines)
+        if not names:
             return ToolResult(ok=True, output="(no custom tools yet)", data={"tools": []})
-        # A dead tool is LISTED but marked (v1.205.0): tool_list is management,
-        # so hiding it would make it undeletable by an agent — but offering it
-        # unmarked invites the call that can only fail.
-        lines = []
-        for r in rows:
-            try:
-                argv = [str(a) for a in json.loads(r.argv_json or "[]")]
-            except (TypeError, ValueError):
-                argv = []
-            mark = (
-                " [unavailable: its program is not installed on this machine]"
-                if missing_program_error(argv)
-                else ""
-            )
-            lines.append(f"{r.name}: {r.description}{mark}")
         return ToolResult(
             ok=True,
             output="\n".join(lines),
-            data={"tools": [r.name for r in rows]},
+            data={"tools": names},
         )
 
 
@@ -562,7 +586,7 @@ class ToolDeleteTool(Tool):
         name = str(args.get("name", "")).strip()
         if name not in set(self.p.registry.custom_names()):
             return ToolResult(ok=False, error=f"no custom tool '{name}'")
-        self.p.tools_registry.remove(name)
+        await asyncio.to_thread(self.p.tools_registry.remove, name)
         self.p.registry.unregister(name)
         return ToolResult(ok=True, output=f"deleted custom tool '{name}'")
 

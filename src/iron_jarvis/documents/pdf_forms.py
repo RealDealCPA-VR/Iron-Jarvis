@@ -207,6 +207,16 @@ def fill_form(src: Path, dst: Path, values: dict[str, Any]) -> dict[str, Any]:
     try:
         with open(tmp, "wb") as fh:
             writer.write(fh)
+        # RE-OPEN AND CHECK BEFORE REPLACING dst so a failed verification never
+        # overwrites or deletes a pre-existing file at dst.
+        after = {f["name"]: f for f in list_fields(tmp)}
+        missed = [n for n, want in resolved.items() if not _same(after.get(n, {}).get("value"), want)]
+        if missed:
+            raise FormError(
+                "these fields did not take in the written copy: "
+                + ", ".join(missed)
+                + "; no file was kept"
+            )
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -215,19 +225,6 @@ def fill_form(src: Path, dst: Path, values: dict[str, Any]) -> dict[str, Any]:
             except OSError:
                 pass
 
-    # RE-OPEN AND CHECK — the only thing that makes "filled" true.
-    after = {f["name"]: f for f in list_fields(dst)}
-    missed = [n for n, want in resolved.items() if not _same(after.get(n, {}).get("value"), want)]
-    if missed:
-        try:
-            dst.unlink()
-        except OSError:
-            pass
-        raise FormError(
-            "these fields did not take in the written copy: "
-            + ", ".join(missed)
-            + " — no file was kept"
-        )
     still_empty = [
         n for n, f in after.items()
         if f["type"] == "text" and not str(f.get("value") or "").strip()

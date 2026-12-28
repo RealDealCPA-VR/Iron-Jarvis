@@ -39,9 +39,11 @@ Publishes ``work.open_item_changed {id, status}``.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from typing import Any
 
+from ..core.ids import new_id
 from ..tools.base import Reversibility, RiskClass, Tool, ToolContext, ToolResult
 
 CLOSE_NAME = "open_item_close"
@@ -185,27 +187,79 @@ class _OpenItemTool(Tool):
         except Exception:  # noqa: BLE001 — an event is a courtesy; the change landed
             pass
 
+    _capture_lately: bool = False
+
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> "dict[str, Any] | None":
+        from ..tools.undo import INLINE_MAX_BYTES, save_preimage
         from . import open_items
+        from .clients import wall
 
         item_id = _item_id(dict(args or {}))
         if not item_id:
             return None
+        if wall.inherited() is not None and not wall.on_owner_screen():
+            why, item = await asyncio.to_thread(self._find, item_id, lately=self._capture_lately)
+            if item is None or why:
+                return None
         before = await asyncio.to_thread(open_items.snapshot, self._engine(), item_id)
         if before is None:
             return None
-        return {"kind": "open_item", "id": item_id, "before": before}
+        envelope: dict[str, Any] = {"id": item_id, "before": before}
+        encoded = json.dumps(envelope, ensure_ascii=False)
+        raw_bytes = encoded.encode("utf-8")
+        pre_ref: str | None = None
+        if len(raw_bytes) <= INLINE_MAX_BYTES:
+            pre_inline = encoded
+        else:
+            home = getattr(getattr(ctx, "config", None), "home", None)
+            if not home:
+                return None
+            pre_ref = await asyncio.to_thread(save_preimage, home, new_id("undo"), raw_bytes)
+            pre_inline = json.dumps({"id": item_id, "spilled": True}, ensure_ascii=False)
+        return {
+            "kind": "open_item",
+            "reversible": True,
+            "pre_ref": pre_ref,
+            "pre_inline": pre_inline,
+            "pre_sha256": None,
+            "post_sha256": None,
+        }
 
     async def revert(self, undo: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..tools.undo import delete_preimage, load_preimage, read_envelope
         from . import open_items
 
         if not isinstance(undo, dict) or undo.get("kind") != "open_item":
             return ToolResult(ok=False, error="That is not an open item.")
-        item_id = str(undo.get("id") or "")
-        ok = await asyncio.to_thread(open_items.restore, self._engine(), item_id,
-                                     undo.get("before") if isinstance(undo.get("before"), dict) else None)
+        env = read_envelope(undo)
+        if not isinstance(env, dict):
+            env = {}
+        home = getattr(getattr(ctx, "config", None), "home", None)
+        if env.get("spilled") and undo.get("pre_ref"):
+            if not home:
+                return ToolResult(ok=False, error="Cannot undo this open item: pre-image store is unavailable.")
+            try:
+                raw_loaded = await asyncio.to_thread(load_preimage, home, str(undo["pre_ref"]))
+                parsed = json.loads(raw_loaded.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    return ToolResult(ok=False, error="Could not read the saved pre-image for this open item.")
+                env = parsed
+            except Exception:  # noqa: BLE001
+                return ToolResult(ok=False, error="Could not read the saved pre-image for this open item.")
+        item_id = str(env.get("id") or undo.get("id") or "").strip()
+        before_val = env.get("before") if "before" in env else undo.get("before")
+        if not item_id:
+            return ToolResult(ok=False, error="That open item is not on record any more.")
+        ok = await asyncio.to_thread(
+            open_items.restore,
+            self._engine(),
+            item_id,
+            before_val if isinstance(before_val, dict) else None,
+        )
         if not ok:
             return ToolResult(ok=False, error="That open item is not on record any more.")
+        if home and undo.get("pre_ref"):
+            await asyncio.to_thread(delete_preimage, home, undo.get("pre_ref"))
         got = await asyncio.to_thread(open_items.get, self._engine(), item_id)
         await self._changed(got)
         return ToolResult(ok=True, output="The open item is back as it was.")
@@ -292,6 +346,7 @@ class OpenItemCloseTool(_OpenItemTool):
 class OpenItemReopenTool(_OpenItemTool):
     name = REOPEN_NAME
     permission_key = REOPEN_NAME
+    _capture_lately = True
     description = (
         "Reopen an open item of this folder that was closed in the last 14 days (marked done, no "
         "longer needed, or settled by its own conversation), when the USER asks. With no item, it "

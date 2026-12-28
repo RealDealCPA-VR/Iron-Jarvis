@@ -143,17 +143,463 @@ def _find_goal(platform: Any, ident: str) -> Any:
     return None
 
 
-def _names(platform: Any, kind: str) -> list[str]:
+_WALL_CHUNK_CHARS = 3500
+_WALL_CHUNK_STEP = 3300
+
+#: Outbound tools a workflow step cannot run inside a Local-only rehearsal.
+_LOCAL_ONLY_BLOCKED_TOOLS = frozenset({
+    "web_search",
+    "web_fetch",
+    "browse",
+    "web_action",
+    "web_extract",
+    "web_look",
+    "rest_call",
+    "delegate_remote",
+    "generate_media",
+    "phone_send",
+    "send_to_computer",
+})
+
+
+def _rehearsal_wall_state(platform: Any, *, from_tool: bool = False) -> tuple[bool, Any, Any, str]:
+    """C9-A6 (P0): Load active Client Wall state for rehearsal lookup/start.
+    Fails closed when ``not turn.ok`` or the client map is unreadable. BLOCKING."""
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False, None, None, ""
+    inherited = wall.inherited()
+    turn = wall.current()
+    strict = bool(
+        getattr(turn, "outside", False)
+        or getattr(turn, "owner", None) is not None
+        or getattr(turn, "spans", False)
+        or not getattr(turn, "ok", True)
+    )
+    if not (from_tool or inherited is not None or strict):
+        return False, turn, None, ""
+    if not getattr(turn, "ok", True):
+        return (
+            True,
+            turn,
+            client_store.EMPTY_MAP,
+            "The Client Wall could not be verified, so no rehearsal was started.",
+        )
+    engine = getattr(platform, "engine", None)
     try:
-        if kind == "rule":
-            return [r.name for r in platform.reflex.list() if r.name][:20]
-        if kind == "workflow":
+        cmap = client_store.load_wall_map(engine)
+        if not isinstance(cmap, client_store.ClientMap):
+            if engine is None and not strict:
+                return False, turn, None, ""
+            return (
+                True,
+                turn,
+                None,
+                "The Client Wall could not be verified, so no rehearsal was started.",
+            )
+    except Exception:  # noqa: BLE001 — fail closed when unreadable
+        if engine is None and not strict:
+            return False, turn, None, ""
+        return (
+            True,
+            turn,
+            None,
+            "The Client Wall could not be verified, so no rehearsal was started.",
+        )
+    has_clients = bool(
+        cmap.confirmed or cmap.waiting or cmap.names or cmap.waiting_names
+    )
+    if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
+        return False, turn, None, ""
+    return True, turn, cmap, ""
+
+
+def _project_root(platform: Any, project_id: Any) -> str:
+    pid = str(project_id or "").strip()
+    engine = getattr(platform, "engine", None)
+    if not pid or engine is None:
+        return ""
+    try:
+        from ..core.models import Project
+
+        with session_scope(engine) as db:
+            proj = db.get(Project, pid)
+            return str(getattr(proj, "root", "") or "") if proj is not None else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _subject_folders_and_text(platform: Any, kind: str, subject: Any) -> tuple[list[str], str, str]:
+    """Return ``(folders, title, text)`` describing a rehearsal subject for
+    Client Wall checks. BLOCKING."""
+    folders: list[str] = []
+    texts: list[str] = []
+    title = str(getattr(subject, "name", "") or getattr(subject, "title", "") or "")
+
+    def _add_folder(val: Any) -> None:
+        s = str(val or "").strip()
+        if s and s not in folders:
+            folders.append(s)
+
+    def _add_text(val: Any) -> None:
+        s = str(val or "").strip()
+        if s:
+            texts.append(s)
+
+    _add_text(title)
+    _add_folder(getattr(subject, "workspace_root", ""))
+    _add_folder(getattr(subject, "folder", ""))
+    _add_folder(_project_root(platform, getattr(subject, "project_id", None)))
+
+    if kind == "rule":
+        _add_text(getattr(subject, "match", ""))
+        _add_text(getattr(subject, "task_template", ""))
+        _add_text(getattr(subject, "target", ""))
+        decoded = subject.decoded_start() if hasattr(subject, "decoded_start") else {}
+        if isinstance(decoded, dict):
+            _add_folder(decoded.get("path"))
+            _add_text(decoded.get("name"))
+    elif kind == "schedule":
+        try:
+            payload = json.loads(getattr(subject, "payload_json", "") or "{}")
+        except (TypeError, ValueError):
+            payload = {}
+        if isinstance(payload, dict):
+            _add_folder(payload.get("workspace_root"))
+            _add_folder(payload.get("folder"))
+            _add_folder(_project_root(platform, payload.get("project_id")))
+            _add_text(payload.get("task"))
+            _add_text(payload.get("workflow"))
+            _add_text(payload.get("message"))
+    elif kind == "workflow":
+        _add_text(getattr(subject, "description", ""))
+        _add_text(getattr(subject, "steps_json", ""))
+    elif kind == "goal":
+        _add_text(getattr(subject, "objective", ""))
+        _add_text(getattr(subject, "done_when", ""))
+    elif kind == "offer":
+        _add_text(getattr(subject, "task", ""))
+        _add_text(getattr(subject, "words", ""))
+        _add_text(getattr(subject, "steps_json", ""))
+    return folders, title, "\n".join(texts)
+
+
+def _wall_allows_subject(platform: Any, kind: str, subject: Any, turn: Any, cmap: Any) -> bool:
+    """Fail-closed Client Wall check over every folder and chunked text of
+    *subject*. BLOCKING."""
+    from ..workmap.clients import wall
+
+    folders, title, full_text = _subject_folders_and_text(platform, kind, subject)
+    for fld in folders or [""]:
+        if not wall.may_tell(
+            turn,
+            cmap,
+            folder=fld,
+            title=title,
+            snippet=full_text[:_WALL_CHUNK_CHARS],
+        ):
+            return False
+    # Also run named attribution with folder="" so client names in text are caught
+    # even when the subject sits in the current turn's own folder.
+    if not wall.may_tell(turn, cmap, folder="", title=title, snippet=full_text[:_WALL_CHUNK_CHARS]):
+        return False
+    pos = _WALL_CHUNK_STEP
+    while pos < len(full_text):
+        if not wall.may_tell(turn, cmap, folder="", title="", snippet=full_text[pos : pos + _WALL_CHUNK_CHARS]):
+            return False
+        pos += _WALL_CHUNK_STEP
+    return True
+
+
+def _subject_is_local_only(platform: Any, kind: str, subject: Any) -> bool:
+    """C9-A6 (P0): True when *subject* is marked Local-only or tied to a
+    Local-only chat/workflow. Fails closed on corrupt payloads or read errors.
+    BLOCKING."""
+    from ..providers import egress
+
+    if bool(getattr(subject, "local_only", False)):
+        return True
+    engine = getattr(platform, "engine", None)
+    tid = str(getattr(subject, "chat_thread_id", "") or "").strip()
+    if tid and egress.thread_local_only_or_unread(engine, tid):
+        return True
+    if kind == "schedule":
+        try:
+            payload = json.loads(getattr(subject, "payload_json", "") or "{}")
+            if not isinstance(payload, dict):
+                return True
+        except (TypeError, ValueError):
+            return True
+        if payload.get("local_only") is True:
+            return True
+        ptid = str(payload.get("chat_thread_id") or "").strip()
+        if ptid and egress.thread_local_only_or_unread(engine, ptid):
+            return True
+        if str(getattr(subject, "kind", "") or "") == "workflow":
+            wf_name = str(payload.get("workflow") or "").strip()
+            if wf_name and engine is not None:
+                wf_rec = _find_workflow(platform, wf_name)
+                if wf_rec is not None and bool(getattr(wf_rec, "local_only", False)):
+                    return True
+    elif kind == "rule":
+        if str(getattr(subject, "action", "") or "") == "workflow":
+            wf_name = str(getattr(subject, "target", "") or "").strip()
+            if wf_name and engine is not None:
+                wf_rec = _find_workflow(platform, wf_name)
+                if wf_rec is not None and bool(getattr(wf_rec, "local_only", False)):
+                    return True
+    elif kind == "goal":
+        try:
+            from ..agents import chat_delivery as CD
+
+            target_tid = CD.report_target_of(engine, "goal", getattr(subject, "id", ""))
+            if target_tid and egress.thread_local_only_or_unread(engine, target_tid):
+                return True
+        except Exception:  # noqa: BLE001 — fail closed if report target unreadable
+            return True
+    return False
+
+
+def _agent_provider_model(platform: Any, agent_name: str, fallback_provider: str = "", fallback_model: str = "") -> tuple[str, str]:
+    """Resolve the (provider, model) an unattended run will use."""
+    cfg = getattr(platform, "config", None)
+    prov = str(fallback_provider or "").strip()
+    mod = str(fallback_model or "").strip()
+    aname = str(agent_name or "").strip()
+    if aname and not prov:
+        reg = getattr(platform, "agents_registry", None)
+        rec = reg.get(aname) if reg is not None and hasattr(reg, "get") else None
+        if rec is not None:
+            prov = str(getattr(rec, "provider", "") or "").strip() or prov
+            mod = str(getattr(rec, "model", "") or "").strip() or mod
+    if not prov:
+        prov = str(getattr(cfg, "default_provider", "") or "").strip()
+    if not mod:
+        mod = str(getattr(cfg, "default_model", "") or "").strip()
+    return prov, mod
+
+
+def _workflow_stays_local(platform: Any, wf_def: Any) -> tuple[bool, str]:
+    """Verify every step in *wf_def* stays on this network under Local only."""
+    from ..providers import egress
+
+    if wf_def is None:
+        return False, "This workflow could not be checked for Local only safety, so it was not rehearsed."
+
+    def _walk(steps: Any) -> tuple[bool, str]:
+        for step in steps or ():
+            skind = str(getattr(step, "kind", "") or "")
+            if skind == "agent":
+                prov, mod = _agent_provider_model(
+                    platform,
+                    str(getattr(step, "agent", "") or ""),
+                    str(getattr(step, "provider", "") or ""),
+                    str(getattr(step, "model", "") or ""),
+                )
+                if not egress.stays_on_this_network(
+                    prov, getattr(platform, "providers", None), getattr(platform, "config", None), model=mod
+                ):
+                    return (
+                        False,
+                        f"This chat is Local only and the workflow uses a model outside this network ({prov or 'default'}), so it was not rehearsed.",
+                    )
+            elif skind == "tool":
+                tname = str(getattr(step, "tool", "") or "").strip()
+                if tname in _LOCAL_ONLY_BLOCKED_TOOLS or tname.startswith("mcp__"):
+                    return (
+                        False,
+                        f"This chat is Local only and the workflow calls an external tool ({tname}), so it was not rehearsed.",
+                    )
+            for branch in (getattr(step, "steps", None), getattr(step, "else_steps", None)):
+                if branch:
+                    ok, why = _walk(branch)
+                    if not ok:
+                        return False, why
+        return True, ""
+
+    return _walk(getattr(wf_def, "steps", None))
+
+
+def _subject_stays_local(platform: Any, kind: str, subject: Any) -> tuple[bool, str]:
+    """C9-A6 (P0): When the active turn is Local only, verify *subject* does
+    not call a cloud model or remote host before starting a rehearsal.
+    Local-only and pure-local subjects still work in Local-only turns. BLOCKING."""
+    from ..providers import egress
+
+    providers = getattr(platform, "providers", None)
+    cfg = getattr(platform, "config", None)
+
+    if kind == "workflow":
+        try:
             from ..workflows.store import WorkflowStore
 
-            return [w.name for w in WorkflowStore(platform.engine).list()][:20]
-        if kind == "goal":
-            return [g.name for g in platform.goal_engine.store.list() if g.name][:20]
-        return [t.name for t in platform.scheduler.list()][:20]
+            wf = WorkflowStore(platform.engine).load_def(subject.name)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False, "This workflow could not be verified for Local only safety, so it was not rehearsed."
+        return _workflow_stays_local(platform, wf)
+
+    if kind == "rule":
+        action = str(getattr(subject, "action", "") or "")
+        if action == "remote_agent":
+            return (
+                False,
+                "This chat is Local only and that rule sends work to another computer, so it was not rehearsed.",
+            )
+        if action == "workflow":
+            wf_name = str(getattr(subject, "target", "") or "").strip()
+            wf_rec = _find_workflow(platform, wf_name) if wf_name else None
+            if wf_rec is None:
+                return False, "This chat is Local only and that rule's workflow could not be checked, so it was not rehearsed."
+            return _subject_stays_local(platform, "workflow", wf_rec)
+        if bool(getattr(subject, "local_only", False)) and not str(getattr(subject, "agent_name", "") or "").strip():
+            return True, ""
+        prov, mod = _agent_provider_model(platform, str(getattr(subject, "agent_name", "") or ""))
+        if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
+            return (
+                False,
+                f"This chat is Local only and that rule runs on a cloud model ({prov or 'default'}), so it was not rehearsed.",
+            )
+        return True, ""
+
+    if kind == "schedule":
+        try:
+            payload = json.loads(getattr(subject, "payload_json", "") or "{}")
+            if not isinstance(payload, dict):
+                return False, "This schedule could not be verified for Local only safety, so it was not rehearsed."
+        except (TypeError, ValueError):
+            return False, "This schedule could not be verified for Local only safety, so it was not rehearsed."
+        if str(getattr(subject, "kind", "") or "") == "workflow":
+            wf_name = str(payload.get("workflow") or "").strip()
+            wf_rec = _find_workflow(platform, wf_name) if wf_name else None
+            if wf_rec is None:
+                return False, "This chat is Local only and that schedule's workflow could not be checked, so it was not rehearsed."
+            return _subject_stays_local(platform, "workflow", wf_rec)
+        if payload.get("local_only") is True and not str(payload.get("provider") or "").strip() and not str(payload.get("agent_name") or "").strip():
+            return True, ""
+        prov, mod = _agent_provider_model(
+            platform,
+            str(payload.get("agent_name") or ""),
+            str(payload.get("provider") or ""),
+            str(payload.get("model") or ""),
+        )
+        if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
+            return (
+                False,
+                f"This chat is Local only and that schedule runs on a cloud model ({prov or 'default'}), so it was not rehearsed.",
+            )
+        return True, ""
+
+    if kind == "goal":
+        if bool(getattr(subject, "local_only", False)) and not str(getattr(subject, "agent_name", "") or "").strip():
+            return True, ""
+        prov, mod = _agent_provider_model(platform, str(getattr(subject, "agent_name", "") or ""))
+        if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
+            return (
+                False,
+                f"This chat is Local only and that goal runs on a cloud model ({prov or 'default'}), so it was not rehearsed.",
+            )
+        return True, ""
+
+    if kind == "offer":
+        from ..scheduling import offers as O
+
+        if getattr(subject, "kind", "") == O.KIND_STEPS:
+            try:
+                wf = O.workflow_def(subject)
+            except Exception:  # noqa: BLE001
+                return False, "This offer could not be verified for Local only safety, so it was not rehearsed."
+            return _workflow_stays_local(platform, wf)
+        prov, mod = _agent_provider_model(
+            platform,
+            "",
+            str(getattr(subject, "provider", "") or ""),
+            str(getattr(subject, "model", "") or ""),
+        )
+        if not egress.stays_on_this_network(prov, providers, cfg, model=mod):
+            return (
+                False,
+                f"This chat is Local only and that offer runs on a cloud model ({prov or 'default'}), so it was not rehearsed.",
+            )
+        return True, ""
+
+    return False, "This chat is Local only and that rehearsal could not be verified local, so nothing ran."
+
+
+def _should_withhold_local_only(*, from_tool: bool) -> bool:
+    """True when the active turn is cloud-bound or outside and must not see or
+    rehearse Local-only subjects."""
+    from ..providers import egress
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return False
+    inherited = wall.inherited()
+    turn = wall.current()
+    if not (from_tool or inherited is not None or getattr(turn, "outside", False)):
+        return False
+    if getattr(turn, "outside", False) or not getattr(turn, "ok", True):
+        return True
+    try:
+        return not bool(egress.may_recall_local_only_chats())
+    except Exception:  # noqa: BLE001 — fail closed
+        return True
+
+
+def _subject_visible(
+    platform: Any,
+    kind: str,
+    subject: Any,
+    *,
+    from_tool: bool = False,
+    wall_state: tuple[bool, Any, Any, str] | None = None,
+) -> bool:
+    """True iff the active turn may see or rehearse *subject* under BOTH Client
+    Wall and Local-only withholding rules. BLOCKING."""
+    wall_on, turn, cmap, wall_err = (
+        wall_state if wall_state is not None else _rehearsal_wall_state(platform, from_tool=from_tool)
+    )
+    if wall_on:
+        if wall_err or cmap is None:
+            return False
+        if not _wall_allows_subject(platform, kind, subject, turn, cmap):
+            return False
+    if _should_withhold_local_only(from_tool=from_tool) and _subject_is_local_only(platform, kind, subject):
+        return False
+    return True
+
+
+def _names(platform: Any, kind: str, *, from_tool: bool = False) -> list[str]:
+    try:
+        wall_state = _rehearsal_wall_state(platform, from_tool=from_tool)
+        if wall_state[0] and wall_state[3]:
+            return []
+        if kind == "rule":
+            items = [r for r in platform.reflex.list() if r.name]
+        elif kind == "workflow":
+            from ..workflows.store import WorkflowStore
+
+            items = list(WorkflowStore(platform.engine).list())
+        elif kind == "goal":
+            items = [g for g in platform.goal_engine.store.list() if g.name]
+        else:
+            items = list(platform.scheduler.list())
+        from ..providers import egress
+
+        local_only_active = False
+        if from_tool:
+            try:
+                local_only_active = bool(egress.local_only_now())
+            except Exception:  # noqa: BLE001 — fail closed
+                local_only_active = True
+        visible = [
+            it.name
+            for it in items
+            if _subject_visible(platform, kind, it, from_tool=from_tool, wall_state=wall_state)
+            and (not local_only_active or _subject_stays_local(platform, kind, it)[0])
+        ]
+        return visible[:20]
     except Exception:  # noqa: BLE001
         return []
 
@@ -195,29 +641,44 @@ def destination_names(platform: Any, names: Any = None) -> str:
 # --------------------------------------------------------------------------- #
 
 
-async def start(platform: Any, kind: str, ident: str) -> dict[str, Any]:
+async def start(platform: Any, kind: str, ident: str, *, from_tool: bool = False) -> dict[str, Any]:
     """Start a rehearsal of the rule or schedule ``ident`` (its id or its
     name) and return its report (status ``running``, or already settled for
     a rule that hands work to another computer, or ``failed`` in words).
     Raises :class:`RehearsalRefused` for an unknown kind or subject."""
+    from ..providers import egress
+
     k = _KIND_ALIASES.get(str(kind or "").strip().lower(), "")
     if not k:
         raise RehearsalRefused(UNKNOWN_KIND_WORDS)
     ident = " ".join(str(ident or "").split())
     if k == "offer":
-        return await start_offer(platform, ident)
+        return await start_offer(platform, ident, from_tool=from_tool)
     if not ident:
         raise RehearsalRefused(f"Say which {k} to rehearse.")
+    wall_state = await asyncio.to_thread(_rehearsal_wall_state, platform, from_tool=from_tool)
+    if wall_state[0] and wall_state[3]:
+        raise RehearsalRefused(wall_state[3], status=403)
     finder = {"rule": _find_rule, "workflow": _find_workflow, "goal": _find_goal}.get(k, _find_schedule)
     subject = await asyncio.to_thread(finder, platform, ident)
+    if subject is not None:
+        visible = await asyncio.to_thread(
+            _subject_visible, platform, k, subject, from_tool=from_tool, wall_state=wall_state
+        )
+        if not visible:
+            subject = None
     if subject is None:
-        names = await asyncio.to_thread(_names, platform, k)
+        names = await asyncio.to_thread(_names, platform, k, from_tool=from_tool)
         listed = ", ".join(f"“{n}”" for n in names)
         what = _PLURAL_KIND.get(k, k + "s")
         raise RehearsalRefused(
             f"There is no {k} called “{ident}”." + (f" Your {what}: {listed}." if listed else ""),
             status=404,
         )
+    if egress.local_only_now():
+        stays_ok, stays_why = await asyncio.to_thread(_subject_stays_local, platform, k, subject)
+        if not stays_ok:
+            raise RehearsalRefused(stays_why, status=409)
     store = _store(platform)
     if k == "workflow":
         return await _start_workflow(platform, store, subject)
@@ -290,7 +751,7 @@ _FINISH_EVENTS = ("session.completed", "agent.completed")
 _WEBHOOKS_MAX = 10
 
 
-async def start_offer(platform: Any, offer_id: str) -> dict[str, Any]:
+async def start_offer(platform: Any, offer_id: str, *, from_tool: bool = False) -> dict[str, Any]:
     """Next leaps 19-b: rehearse a schedule Iron Jarvis OFFERS (Improvements)
     before it exists: the schedule Accept would save (``scheduling/offers.
     task_of``, not saved) runs through the schedule's own door
@@ -302,6 +763,7 @@ async def start_offer(platform: Any, offer_id: str) -> dict[str, Any]:
     while another press is starting one, gets that one (a conditional write
     claims the offer first). The offer keeps the newest
     rehearsal's id; its report is ``GET /rehearsals/{id}``."""
+    from ..providers import egress
     from ..scheduling import offers as O
 
     oid = " ".join(str(offer_id or "").split())
@@ -309,9 +771,22 @@ async def start_offer(platform: Any, offer_id: str) -> dict[str, Any]:
         oid = oid.split(":", 1)[1]  # the id suggestion_list shows
     if not oid:
         raise RehearsalRefused("Say which offer to rehearse.")
+    wall_state = await asyncio.to_thread(_rehearsal_wall_state, platform, from_tool=from_tool)
+    if wall_state[0] and wall_state[3]:
+        raise RehearsalRefused(wall_state[3], status=403)
     row = await asyncio.to_thread(O.get, platform.engine, oid)
+    if row is not None:
+        visible = await asyncio.to_thread(
+            _subject_visible, platform, "offer", row, from_tool=from_tool, wall_state=wall_state
+        )
+        if not visible:
+            row = None
     if row is None:
         raise RehearsalRefused("There is no such offer.", status=404)
+    if egress.local_only_now():
+        stays_ok, stays_why = await asyncio.to_thread(_subject_stays_local, platform, "offer", row)
+        if not stays_ok:
+            raise RehearsalRefused(stays_why, status=409)
     if row.status != O.WAITING:
         raise RehearsalRefused("This offer was already answered, so it is not rehearsed.", status=409)
     if O.claim_is_live(row.rehearsal_id):
@@ -1231,6 +1706,9 @@ class RehearseTool(Tool):
     permission_key = "rehearse"
     reversibility = Reversibility.READONLY
     risk_class = RiskClass.READ
+    #: C9-A6 (P0): Rehearsal reports quote files, signals, and automation names
+    #: read during execution, so output must be fenced and scanned as untrusted.
+    returns_untrusted_content = True
     #: Each call starts a run (it uses the model once): a call a restart cut
     #: off is never started again by itself.
     replay = False
@@ -1247,12 +1725,17 @@ class RehearseTool(Tool):
         self.platform = platform
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..core.trust import current_turn_trust, low_trust_refusal
+
+        is_low, is_tainted = current_turn_trust()
+        if is_low:
+            return ToolResult(ok=False, error=low_trust_refusal("rehearse", is_tainted))
         if getattr(ctx, "rehearsal_id", ""):
             return ToolResult(ok=False, error="A rehearsal cannot start another rehearsal.")
         kind = str(args.get("kind") or "")
         name = str(args.get("name") or "")
         try:
-            view = await start(self.platform, kind, name)
+            view = await start(self.platform, kind, name, from_tool=True)
         except RehearsalRefused as exc:
             return ToolResult(ok=False, error=exc.words)
         subject = view["subject"]["name"] or name

@@ -206,6 +206,11 @@ class PdfArrangeTool(Tool):
             return None
 
         def _capture() -> "dict[str, Any] | None":
+            from .tools import _wall_check_existing_target
+
+            w_ok, _ = _wall_check_existing_target(target, ctx)
+            if not w_ok:
+                return None
             if target.is_file():
                 try:
                     prior = target.read_bytes()
@@ -242,7 +247,7 @@ class PdfArrangeTool(Tool):
             )
 
         def _prepare() -> "tuple[list[tuple[Path, dict[str, Any]]], Path] | str":
-            from .tools import _wall_check_full_file, _wall_check_path
+            from .tools import _wall_check_existing_target, _wall_check_full_file, _wall_check_path
 
             srcs: list[tuple[Path, dict[str, Any]]] = []
             for item in raw_inputs:
@@ -265,6 +270,9 @@ class PdfArrangeTool(Tool):
                 tgt = safe_path(ctx.workspace, str(args.get("output") or ""))
             except Exception as exc:
                 return f"{type(exc).__name__}: {exc}"
+            wt_ok, wt_err = _wall_check_existing_target(tgt, ctx)
+            if not wt_ok:
+                return wt_err
             if tgt.suffix.lower() != ".pdf":
                 return f"output must end in .pdf: {args.get('output')!r}"
             tgt_res = tgt.resolve()
@@ -411,11 +419,17 @@ class PdfSplitTool(Tool):
         the same reason the read-based hooks do (v1.153.1)."""
 
         def _capture() -> "dict[str, Any] | None":
+            from .tools import _wall_check_path
+
             try:
                 src = _resolve_read_path(str(args.get("path") or ""), ctx)
                 out_dir = self._out_dir(args, ctx)
                 rel = _workspace_rel(out_dir, ctx) or "."
             except Exception:
+                return None
+            ws_ok, _ = _wall_check_path(src, ctx, is_dir=False)
+            wo_ok, _ = _wall_check_path(out_dir, ctx, is_dir=True)
+            if not ws_ok or not wo_ok:
                 return None
             prefix = f"{src.stem}-part"
             existing = (
@@ -591,6 +605,9 @@ class PdfSplitTool(Tool):
                 od = self._out_dir(args, ctx)
             except Exception as exc:
                 return f"{type(exc).__name__}: {exc}"
+            wo_ok, wo_err = _wall_check_path(od, ctx, is_dir=True)
+            if not wo_ok:
+                return wo_err
             return s, od
 
         prepared = await asyncio.to_thread(_prepare)

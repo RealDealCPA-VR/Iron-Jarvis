@@ -569,7 +569,7 @@ class ConsultTool(Tool):
         try:
             from ..profile import profile_block
 
-            prefs = profile_block(self.platform, include=("how",))
+            prefs = await asyncio.to_thread(profile_block, self.platform, include=("how",))
             if prefs:
                 system += "\n\n" + prefs
         except Exception:  # noqa: BLE001 — never break a consult
@@ -586,7 +586,7 @@ class ConsultTool(Tool):
         learning = getattr(self.platform, "learning", None)
         if learning is not None:
             try:
-                system = learning.apply_to_prompt(system)
+                system = await asyncio.to_thread(learning.apply_to_prompt, system)
             except Exception:  # noqa: BLE001 — never break a consult
                 pass
 
