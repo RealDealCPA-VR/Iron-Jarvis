@@ -25,7 +25,9 @@ from .contract import (
     CONTRACT,
     _GITHUB_RX,
     _ID_RX,
+    Refusal,
     validate_manifest,
+    valid_own_page_url,
 )
 
 MAX_SPEC_BYTES = 10 * 1024 * 1024  # 10 MB cap for OpenAPI / JSON files
@@ -451,7 +453,17 @@ def _inspect_local_file(path: Path) -> dict[str, Any]:
             if parsed.get("openapi") or parsed.get("swagger"):
                 return inspect_openapi_spec(raw, str(path))
             if "contract" in parsed and "units" in parsed:
-                refusals = validate_manifest(parsed)
+                refusals = list(validate_manifest(parsed))
+                raw_pages = parsed.get("own_pages")
+                if isinstance(raw_pages, list):
+                    for idx, page in enumerate(raw_pages):
+                        addr = page.get("address") if isinstance(page, dict) else None
+                        if isinstance(addr, str) and not valid_own_page_url(addr):
+                            loc = f"/own_pages/{idx}/address"
+                            if not any(r.code == "bad_address" and r.where == loc for r in refusals):
+                                refusals.append(
+                                    Refusal("bad_address", loc, "reserved or invalid localhost port")
+                                )
                 units_list = list(parsed.get("units") or [])
                 source_obj = parsed.get("source") if isinstance(parsed.get("source"), dict) else {}
                 gives_parts: list[str] = []
@@ -734,17 +746,36 @@ def _inspect_local_folder(folder: Path) -> dict[str, Any]:
     if is_mcp:
         entrypoint_ready = True
         if len(start_cmd) >= 2 and start_cmd[0] == "node":
-            ep_cand = folder / start_cmd[1]
-            ep = ep_cand.resolve()
+            from ..tools.base import _network_spelling
+            from .script_tools import is_unsafe_path_spelling
+
+            raw_ep = str(start_cmd[1] or "").strip()
+            ep_p = Path(raw_ep) if raw_ep else None
             if (
-                _child_is_link(ep_cand)
-                or not pathcase.within(ep, folder.resolve())
-                or not ep.is_file()
+                not raw_ep
+                or _network_spelling(raw_ep)
+                or raw_ep.startswith(("/", "\\"))
+                or (ep_p is not None and (ep_p.is_absolute() or bool(ep_p.drive)))
+                or bool(is_unsafe_path_spelling(raw_ep))
             ):
                 entrypoint_ready = False
                 warnings.append(
-                    f"Entrypoint '{start_cmd[1]}' was not found yet — build the project before switching it on."
+                    f"Entrypoint '{_clean_text(raw_ep, 80)}' is not a safe relative path inside this project."
                 )
+            else:
+                ep_cand = folder / raw_ep
+                if _child_is_link(ep_cand):
+                    entrypoint_ready = False
+                    warnings.append(
+                        f"Entrypoint '{_clean_text(raw_ep, 80)}' is a symbolic link or junction and was refused."
+                    )
+                else:
+                    ep = ep_cand.resolve()
+                    if not pathcase.within(ep, folder.resolve()) or not ep.is_file():
+                        entrypoint_ready = False
+                        warnings.append(
+                            f"Entrypoint '{_clean_text(raw_ep, 80)}' was not found yet (build the project before switching it on)."
+                        )
         elif not start_cmd:
             entrypoint_ready = False
             warnings.append("Could not determine a start command from package.json or pyproject.toml.")
@@ -924,6 +955,53 @@ def _inspect_github_url(url: str) -> dict[str, Any]:
     }
 
 
+def _local_target_policy_refusal(path: Path, platform: Any = None) -> str:
+    """Enforce fs_policy (protected roots + readable_folders) and Client Wall
+    before reading any local file or folder in ``inspect_target``. Fails closed."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+
+    try:
+        if is_protected_path(path):
+            return "That path is protected and cannot be inspected here."
+        ok, why = fs_read_ok(str(path))
+        if not ok:
+            return why or "That path is not readable under the current folder permissions."
+    except Exception:  # noqa: BLE001 — fail closed
+        return "That path could not be checked against folder permissions."
+
+    try:
+        from ..workmap.clients import store as client_store, wall
+
+        if not wall.on_owner_screen():
+            turn = wall.current()
+            if not getattr(turn, "ok", True):
+                return "The Client Wall could not be verified for this path."
+            engine = getattr(platform, "engine", None)
+            strict = bool(
+                getattr(turn, "outside", False)
+                or getattr(turn, "owner", None) is not None
+                or getattr(turn, "spans", False)
+            )
+            cmap = None
+            if engine is not None:
+                cmap = client_store.load_wall_map(engine)
+                if not isinstance(cmap, client_store.ClientMap):
+                    return "The Client Wall could not be verified for this path."
+            elif strict:
+                cmap = client_store.EMPTY_MAP
+            if cmap is not None:
+                parent_str = str(path.parent) if path.parent != path else str(path)
+                cand_str = str(path)
+                if (
+                    not wall.may_tell(turn, cmap, folder=parent_str, title=path.name, files=[cand_str])
+                    or not wall.may_tell(turn, cmap, folder=cand_str, title=path.name, files=[cand_str])
+                ):
+                    return "That path belongs to a client protected by the Client Wall."
+    except Exception:  # noqa: BLE001 — fail closed
+        return "The Client Wall could not be verified for this path."
+    return ""
+
+
 def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
     """Inspect any user-provided target (app name, local file/folder, GitHub
     URL, OpenAPI file) read-only and return one plain-English card."""
@@ -975,7 +1053,14 @@ def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
                 "manifest": None,
             }
         p = Path(raw).expanduser()
-        if p.exists():
+        looks_like_path = (
+            p.is_absolute()
+            or "/" in raw
+            or "\\" in raw
+            or raw.startswith("~")
+            or p.exists()
+        )
+        if looks_like_path:
             if has_link_or_junction_ancestor(p):
                 return {
                     "target": raw,
@@ -993,10 +1078,29 @@ def inspect_target(target: str, platform: Any = None) -> dict[str, Any]:
                     "refusal_reason": "Symbolic links and directory junctions are refused.",
                     "manifest": None,
                 }
-            if p.is_file():
-                return _inspect_local_file(p)
-            if p.is_dir():
-                return _inspect_local_folder(p)
+            policy_why = _local_target_policy_refusal(p, platform=platform)
+            if policy_why:
+                return {
+                    "target": raw,
+                    "detected_kind": "unsafe_path",
+                    "supported": False,
+                    "id": "",
+                    "name": p.name[:80],
+                    "what_it_is": "Refused protected or disallowed local path.",
+                    "gives": [],
+                    "needs": [],
+                    "installs_packages": 0,
+                    "reach": {"level": "sealed", "hosts": []},
+                    "logins": "none",
+                    "warnings": [],
+                    "refusal_reason": policy_why,
+                    "manifest": None,
+                }
+            if p.exists():
+                if p.is_file():
+                    return _inspect_local_file(p)
+                if p.is_dir():
+                    return _inspect_local_folder(p)
 
     # 3. GitHub URL.
     if low.startswith("https://github.com/") or low.startswith("http://github.com/"):

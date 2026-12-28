@@ -262,17 +262,50 @@ def _work_folder() -> str:
 _GLOB_RX = re.compile(r"[*?\[]")
 
 
+def _is_network_or_network_link(path: Path | str) -> bool:
+    """True if ``path`` is spelled as a UNC/SMB/device path or is a symlink or
+    junction targeting one. Checked BEFORE any stat/is_file/lexists call (C14-A9)."""
+    from ..tools.base import _network_spelling
+
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    if _network_spelling(raw):
+        return True
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        p = Path(raw)
+        if p.is_symlink() or bool(is_junction(p)):
+            try:
+                target = os.readlink(p)
+            except OSError:
+                return True
+            if _network_spelling(target):
+                return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def _in_tree(word: str) -> bool:
     """Does ``word`` name a file or folder of the turn's working tree (or a
     pattern of paths)? One ``lexists``, only for a ``reset`` / ``checkout``
     word. False when there is no folder to look in."""
+    from ..tools.base import _network_spelling
+
+    if not word or word.startswith("-"):
+        return False
+    if _network_spelling(word):
+        return False
     if _GLOB_RX.search(word):
         return True
     folder = _work_folder()
-    if not folder or not word or word.startswith("-"):
+    if not folder or _network_spelling(folder):
         return False
     try:
         path = word if os.path.isabs(word) else os.path.join(folder, word)
+        if _network_spelling(path):
+            return False
         return os.path.lexists(path)
     except (OSError, ValueError):
         return False
@@ -391,6 +424,8 @@ def _value(raw: str) -> str:
 def _read_config(path: Path) -> "tuple[dict[str, str], list[str]]":
     """``({alias: body}, [include paths as written])`` of ONE config file
     (cached by its stat). Never raises: an unreadable file has none."""
+    if _is_network_or_network_link(path):
+        return {}, []
     try:
         st = path.stat()
     except OSError:
@@ -445,6 +480,10 @@ def _read_config(path: Path) -> "tuple[dict[str, str], list[str]]":
 
 
 def _collect(path: Path, out: dict[str, str], depth: int, seen: set[str]) -> None:
+    from ..tools.base import _network_spelling
+
+    if _is_network_or_network_link(path):
+        return
     key = os.path.normcase(str(path))
     if depth > _INCLUDE_DEPTH or key in seen:
         return
@@ -452,9 +491,16 @@ def _collect(path: Path, out: dict[str, str], depth: int, seen: set[str]) -> Non
     aliases, includes = _read_config(path)
     out.update(aliases)
     for inc in includes:
-        target = Path(os.path.expanduser(inc))
+        if _network_spelling(inc):
+            continue
+        expanded = os.path.expanduser(inc)
+        if _network_spelling(expanded):
+            continue
+        target = Path(expanded)
         if not target.is_absolute():
             target = path.parent / target
+        if _is_network_or_network_link(target):
+            continue
         # An [includeIf] is followed whatever its condition: an extra alias
         # can only make this guard stricter (none can hide a git command).
         _collect(target, out, depth + 1, seen)
@@ -472,24 +518,42 @@ def _repo_config(folder: str) -> "Path | None":
     """The repository config git reads for ``folder`` (a checkout's
     ``.git/config``; a worktree's ``.git`` file names its git dir, whose
     ``commondir`` holds the shared config)."""
-    if not folder:
+    from ..tools.base import _network_spelling
+
+    if not folder or _network_spelling(folder):
         return None
     dot = Path(folder) / ".git"
+    if _is_network_or_network_link(dot):
+        return None
     try:
         if dot.is_dir():
-            return dot / "config"
+            cfg = dot / "config"
+            return None if _is_network_or_network_link(cfg) else cfg
         if dot.is_file():
             text = dot.read_text(encoding="utf-8", errors="replace").strip()
             if text.lower().startswith("gitdir:"):
-                gitdir = Path(text.split(":", 1)[1].strip())
+                raw_gitdir = text.split(":", 1)[1].strip()
+                if not raw_gitdir or _network_spelling(raw_gitdir):
+                    return None
+                gitdir = Path(raw_gitdir)
                 if not gitdir.is_absolute():
                     gitdir = Path(folder) / gitdir
+                if _is_network_or_network_link(gitdir):
+                    return None
                 common = gitdir / "commondir"
+                if _is_network_or_network_link(common):
+                    return None
                 if common.is_file():
                     rel = common.read_text(encoding="utf-8", errors="replace").strip()
+                    if not rel or _network_spelling(rel):
+                        return None
                     base = Path(rel) if Path(rel).is_absolute() else gitdir / rel
-                    return base / "config"
-                return gitdir / "config"
+                    if _is_network_or_network_link(base):
+                        return None
+                    cfg = base / "config"
+                    return None if _is_network_or_network_link(cfg) else cfg
+                cfg = gitdir / "config"
+                return None if _is_network_or_network_link(cfg) else cfg
     except OSError:
         return None
     return None

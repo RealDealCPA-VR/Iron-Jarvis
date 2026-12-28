@@ -11,11 +11,14 @@ side-effects into reversible trash so Undo puts every part back byte-for-byte.
 from __future__ import annotations
 
 import inspect
+import ipaddress
 import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -33,6 +36,171 @@ from .lifecycle import (
 )
 from .reach import clear_reach, get_reach, set_reach
 from .scope import clear_all_scopes_for_item
+
+
+_IMDS_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+
+
+def _control_plane_ports() -> frozenset[int]:
+    ports = {8787, 8788, 8765}
+    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _validate_web_service_base_url(base_url: str, svc_name: str) -> None:
+    """Reject non-HTTP(S) schemes, credentials in URL, cloud metadata/link-local
+    IPs, unspecified/multicast IPs, and Iron Jarvis's own control-plane ports
+    before registering a web service hookup (C14-A5)."""
+    raw = str(base_url or "").strip()
+    try:
+        parts = urlsplit(raw)
+    except ValueError as exc:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' has an invalid server URL.",
+        ) from exc
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' must use an http:// or https:// server URL with a host name.",
+        )
+    if parts.username or parts.password:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' cannot embed credentials inside its server URL.",
+        )
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' has an invalid server port.",
+        ) from exc
+    eff_port = port or (443 if parts.scheme.lower() == "https" else 80)
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    bare_host = host.split("%", 1)[0]
+    if bare_host in _IMDS_HOSTS:
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' points at a blocked cloud metadata host.",
+        )
+    try:
+        ip = ipaddress.ip_address(bare_host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or str(ip) in _IMDS_HOSTS:
+            raise KitLifecycleError(
+                "unsafe_base_url",
+                f"'{svc_name}' points at a blocked link-local or metadata address.",
+            )
+        if ip.is_loopback and eff_port in _control_plane_ports():
+            raise KitLifecycleError(
+                "unsafe_base_url",
+                f"'{svc_name}' cannot target Iron Jarvis's own local service port.",
+            )
+    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _control_plane_ports():
+        raise KitLifecycleError(
+            "unsafe_base_url",
+            f"'{svc_name}' cannot target Iron Jarvis's own local service port.",
+        )
+
+
+def _validate_memory_folder_target(folder_target: Path, platform: Any) -> str:
+    """Validate a local memory_base folder against unsafe spellings, symlinks or
+    junctions, fs_policy, and Client Wall before registering it (C14-A5)."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+    from .script_tools import (
+        has_link_or_junction_ancestor,
+        is_link_or_junction,
+        is_unsafe_path_spelling,
+    )
+
+    why_spell = is_unsafe_path_spelling(str(folder_target))
+    if why_spell:
+        raise KitLifecycleError("unsafe_path", why_spell)
+    if is_link_or_junction(folder_target) or has_link_or_junction_ancestor(folder_target):
+        raise KitLifecycleError(
+            "symlink_refused",
+            "Memory base folder cannot be or traverse a symbolic link or junction.",
+        )
+    try:
+        if is_protected_path(folder_target):
+            raise KitLifecycleError(
+                "unsafe_path",
+                "Memory base folder cannot be inside a protected directory.",
+            )
+        ok, why = fs_read_ok(str(folder_target))
+        if not ok:
+            raise KitLifecycleError(
+                "unsafe_path",
+                why or "Memory base folder is not readable under the current folder permissions.",
+            )
+        folder_abs = str(folder_target.resolve(strict=True))
+        if is_protected_path(folder_abs):
+            raise KitLifecycleError(
+                "unsafe_path",
+                "Memory base folder cannot resolve inside a protected directory.",
+            )
+        ok_res, why_res = fs_read_ok(folder_abs)
+        if not ok_res:
+            raise KitLifecycleError(
+                "unsafe_path",
+                why_res or "Memory base folder is not readable under the current folder permissions.",
+            )
+    except KitLifecycleError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — fail closed
+        raise KitLifecycleError(
+            "unsafe_path",
+            "Memory base folder could not be verified.",
+        ) from exc
+
+    try:
+        from ..workmap.clients import store as client_store, wall
+
+        if not wall.on_owner_screen():
+            turn = wall.current()
+            if not getattr(turn, "ok", True):
+                raise KitLifecycleError(
+                    "client_wall_refused",
+                    "The Client Wall could not be verified for this memory base folder.",
+                )
+            engine = getattr(platform, "engine", None)
+            if engine is not None:
+                cmap = client_store.load_wall_map(engine)
+                if not isinstance(cmap, client_store.ClientMap):
+                    raise KitLifecycleError(
+                        "client_wall_refused",
+                        "The Client Wall could not be verified for this memory base folder.",
+                    )
+                if not wall.may_tell(turn, cmap, folder=folder_abs, title=Path(folder_abs).name):
+                    raise KitLifecycleError(
+                        "client_wall_refused",
+                        "That folder belongs to a client protected by the Client Wall.",
+                    )
+    except KitLifecycleError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — fail closed
+        raise KitLifecycleError(
+            "client_wall_refused",
+            "The Client Wall could not be verified for this memory base folder.",
+        ) from exc
+    return folder_abs
 
 
 def _make_mcp_body(
@@ -255,6 +423,19 @@ def add_from_target(
             "not_ready",
             f"'{report['name']}' needs additional setup before it can be added.",
         )
+    from .contract import valid_own_page_url
+
+    for page_entry in manifest.get("own_pages") or []:
+        page_addr = (
+            str(page_entry.get("address") or "").strip()
+            if isinstance(page_entry, dict)
+            else str(page_entry or "").strip()
+        )
+        if page_addr and not valid_own_page_url(page_addr, extra_reserved_ports=_control_plane_ports()):
+            raise KitLifecycleError(
+                "bad_own_page",
+                "An extension's own page must use an unprivileged non-reserved localhost port.",
+            )
 
     src_path = Path(target).expanduser()
     bundle_root = src_path.parent if (kind == "kit_manifest" and src_path.is_file()) else src_path
@@ -569,6 +750,14 @@ def add_from_target(
                 raw_wf = _safe_read_source_bytes(wf_src)
                 unit_files[rel] = raw_wf
                 wf_name, wf_desc, wf_steps = _parse_workflow_payload(raw_wf, uname, wf_src.suffix.lower())
+                from ..workflows.checks import step_problem
+
+                wf_prob = step_problem(wf_steps, platform)
+                if wf_prob:
+                    raise KitLifecycleError(
+                        "invalid_workflow",
+                        f"Workflow '{wf_name}' has an invalid step: {wf_prob}",
+                    )
                 if getattr(platform, "engine", None) is not None:
                     from ..workflows.store import WorkflowStore
 
@@ -626,6 +815,7 @@ def add_from_target(
                         "missing_base_url",
                         f"'{svc_name}' does not declare a server URL (servers[0].url), so it cannot be registered as a web service yet.",
                     )
+                _validate_web_service_base_url(base_url, svc_name)
                 svc_payload = {
                     "id": report["id"],
                     "name": svc_name,
@@ -650,7 +840,7 @@ def add_from_target(
 
             elif ukind == "memory_base":
                 folder_target = x_src if (x_src is not None and x_src.is_dir()) else bundle_root_resolved
-                folder_abs = str(folder_target.resolve())
+                folder_abs = _validate_memory_folder_target(folder_target, platform)
                 meta = {"id": report["id"], "name": report["name"], "path": folder_abs}
                 unit_files[rel] = (json.dumps(meta, indent=2) + "\n").encode("utf-8")
                 if getattr(platform, "engine", None) is not None and getattr(platform, "ltm", None) is not None:
@@ -666,8 +856,8 @@ def add_from_target(
 
                 if kind == "kit_manifest":
                     ext_src = _safe_bundle_path(bundle_root_resolved, rel)
-                    if ext_src.is_file():
-                        raw_ext = ext_src.read_bytes()
+                    if ext_src.is_file() or ext_src.is_symlink():
+                        raw_ext = _safe_read_source_bytes(ext_src)
                         unit_files[rel] = raw_ext
                         ext_cfg = json.loads(raw_ext.decode("utf-8", errors="replace"))
                         pack_name = str(ext_cfg.get("name") or uname)

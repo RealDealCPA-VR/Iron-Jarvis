@@ -311,7 +311,7 @@ def judge(url: str, allowed: "set[str] | frozenset[str]", preview_origin: str) -
     raw = str(url or "").strip()
     if raw == "about:blank":
         return Verdict("ok", raw, "")
-    clean = local_address(raw)
+    clean = local_address(raw, allow_ipv6_zone_link_local=False)
     if not clean:
         return Verdict("refuse")
     org = origin(clean)

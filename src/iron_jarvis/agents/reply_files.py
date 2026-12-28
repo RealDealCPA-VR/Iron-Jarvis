@@ -126,42 +126,167 @@ def _mb(n: float) -> str:
     return f"{mb:.0f} MB" if mb >= 1 else f"{max(mb, 0.1):.1f} MB"
 
 
+def _inside_folder_match(raw: str, folders: list[Path]) -> tuple[Path | None, Path | None]:
+    """``(resolved_path, matched_folder)`` when ``raw`` is not a network/device
+    spelling and resolves inside one of ``folders``, else ``(None, None)``."""
+    from ..tools.base import _network_spelling, safe_path
+
+    if _network_spelling(raw):
+        return None, None
+    for folder in folders:
+        if _network_spelling(str(folder)):
+            continue
+        try:
+            resolved = safe_path(folder, raw)
+            if _network_spelling(str(resolved)):
+                continue
+            return resolved, folder
+        except Exception:  # noqa: BLE001 — outside this one (or unreadable)
+            continue
+    return None, None
+
+
 def inside_a_folder(raw: str, folders: list[Path]) -> Path | None:
     """``raw`` resolved (links followed) when it is inside one of
     ``folders``, else ``None``: the workspace check every file tool uses
     (``tools.base.safe_path``). Never raises."""
-    from ..tools.base import safe_path
-
-    for folder in folders:
-        try:
-            return safe_path(folder, raw)
-        except Exception:  # noqa: BLE001 — outside this one (or unreadable)
-            continue
-    return None
+    return _inside_folder_match(raw, folders)[0]
 
 
 def _kept_here(path: Path) -> bool:
-    """Whether ``path`` is in a protected place (``core.fs_policy``), which
-    no file ever leaves this PC from. Unknown reads as protected."""
+    """Whether ``path`` is in a protected or unreadable place (``core.fs_policy``),
+    which no file ever leaves this PC from. Unknown reads as protected."""
     try:
-        from ..core.fs_policy import is_protected_path
+        from ..core.fs_policy import fs_read_ok, is_protected_path
 
-        return bool(is_protected_path(path))
+        if bool(is_protected_path(path)):
+            return True
+        ok, _why = fs_read_ok(str(path))
+        return not bool(ok)
     except Exception:  # noqa: BLE001
         return True
 
 
-def pick(paths: list[str], folders: list[Path], caps: Caps) -> Picked:
+def _wall_allows_reply_file(
+    inside: Path,
+    matched_folder: Path | None,
+    *,
+    engine: Any = None,
+    wall_turn: Any = None,
+    wall_map: Any = None,
+    wall_failed: bool = False,
+) -> bool:
+    """Whether ``inside`` may leave this PC under the Client Wall. Fails closed
+    on any error or unreadable wall state."""
+    if wall_failed:
+        return False
+    try:
+        from ..workmap.clients import TurnWall, store as client_store, wall
+
+        def _check(turn_obj: Any, cmap_obj: Any) -> bool:
+            if not getattr(turn_obj, "ok", False) or cmap_obj is None:
+                return False
+            return bool(
+                wall.may_tell(
+                    turn_obj,
+                    cmap_obj,
+                    folder=str(inside.parent),
+                    title=inside.stem,
+                    files=[str(inside)],
+                    snippet=inside.stem,
+                )
+                and wall.may_tell(
+                    turn_obj,
+                    cmap_obj,
+                    folder=str(inside),
+                    title=inside.stem,
+                    files=[str(inside)],
+                    snippet=inside.stem,
+                )
+            )
+
+        if wall_turn is not None or wall_map is not None:
+            return _check(wall_turn, wall_map)
+
+        if engine is not None:
+            ws = str(matched_folder) if matched_folder is not None else ""
+            turn_obj, cmap_obj = wall.turn_and_map(engine, ws, "")
+            return _check(turn_obj, cmap_obj)
+
+        # No engine or explicit wall passed: enforce active turn wall (if unhealthy
+        # or scoped) and text-only provisional wall against the matched folder.
+        cur = wall.current()
+        if not wall.on_owner_screen():
+            if not getattr(cur, "ok", True):
+                return False
+            if (
+                getattr(cur, "outside", False)
+                or getattr(cur, "owner", None) is not None
+                or getattr(cur, "spans", False)
+            ):
+                if not _check(cur, client_store.EMPTY_MAP):
+                    return False
+        if matched_folder is not None:
+            empty = client_store.EMPTY_MAP
+            base_owner, _home, base_root = wall._owner_of_folder(empty, str(matched_folder))
+            base_turn = TurnWall(
+                owner=base_owner,
+                client=base_root,
+                spans=False,
+                ok=True,
+                folder_key=wall._key(str(matched_folder)),
+            )
+            if not _check(base_turn, empty):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+
+
+def pick(
+    paths: list[str],
+    folders: list[Path],
+    caps: Caps,
+    *,
+    engine: Any = None,
+    wall_turn: Any = None,
+    wall_map: Any = None,
+) -> Picked:
     """The files of ``paths`` that are inside ``folders`` and fit ``caps``,
     in order, each once; the rest named with why. BLOCKING. Never raises."""
+    from ..tools.base import _network_spelling
+
     out = Picked()
     seen: set[str] = set()
+    wall_failed = False
+    eff_turn = wall_turn
+    eff_map = wall_map
+    if eff_turn is not None and eff_map is None:
+        wall_failed = True
+    elif eff_turn is None and eff_map is not None:
+        wall_failed = True
+    elif eff_turn is not None and not getattr(eff_turn, "ok", False):
+        wall_failed = True
+    elif eff_turn is None and engine is not None:
+        try:
+            from ..workmap.clients import wall
+
+            ws = str(folders[0]) if folders else ""
+            eff_turn, eff_map = wall.turn_and_map(engine, ws, "")
+            if not getattr(eff_turn, "ok", False) or eff_map is None:
+                wall_failed = True
+        except Exception:  # noqa: BLE001 — fail closed
+            wall_failed = True
+
     for raw in paths or []:
         raw = str(raw or "").strip()
         if not raw:
             continue
         name = Path(raw).name or raw
-        inside = inside_a_folder(raw, folders) if folders else None
+        if _network_spelling(raw):
+            inside, matched_folder = None, None
+        else:
+            inside, matched_folder = _inside_folder_match(raw, folders) if folders else (None, None)
         # 10-c review 6: each file once, left out or picked (its resolved
         # path when it has one, else the path as given).
         key = file_key(inside if inside is not None else raw)
@@ -176,8 +301,18 @@ def pick(paths: list[str], folders: list[Path], caps: Caps) -> Picked:
             leave("it is not in the folder this work was done in")
             continue
         if _kept_here(inside):
-            # 07-a (D-07.1) and every other protected place (the vault, the
-            # Jarvis browser's sign-ins): never sent to another computer.
+            # 07-a (D-07.1) and every other protected or disallowed place:
+            # never sent to another computer or phone.
+            leave("it is kept on this PC only")
+            continue
+        if not _wall_allows_reply_file(
+            inside,
+            matched_folder,
+            engine=engine,
+            wall_turn=eff_turn,
+            wall_map=eff_map,
+            wall_failed=wall_failed,
+        ):
             leave("it is kept on this PC only")
             continue
         try:
@@ -242,11 +377,44 @@ def run_documents(engine: Any, session_id: str) -> list[str]:
         return []
 
 
-def files_made(engine: Any, session_id: str, caps: Caps) -> Picked:
+def _is_remote_run(engine: Any, session_id: str) -> bool:
+    """True when ``session_id`` is a remote peer run (``origin == "remote:..."``)."""
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Session
+
+        with session_scope(engine) as db:
+            row = db.get(Session, session_id)
+            origin = str(getattr(row, "origin", "") or "").strip().lower() if row is not None else ""
+        return origin.startswith("remote:")
+    except Exception:  # noqa: BLE001 — fail closed as outside
+        return True
+
+
+def files_made(engine: Any, session_id: str, caps: Caps, *, outside: bool | None = None) -> Picked:
     """What the run ``session_id`` (and its workers) made, read off its own
     ledger, inside the folders it worked in, within ``caps``. BLOCKING.
     Never raises (a run that cannot be read picks nothing)."""
     docs = run_documents(engine, session_id)
     if not docs:
         return Picked()
-    return pick(docs, run_folders(engine, session_id), caps)
+    folders = run_folders(engine, session_id)
+    wall_turn = None
+    wall_map = None
+    try:
+        from ..workmap.clients import TurnWall, store as client_store, wall
+
+        if engine is None:
+            wall_turn, wall_map = TurnWall(ok=False), client_store.EMPTY_MAP
+        else:
+            use_outside = _is_remote_run(engine, session_id) if outside is None else bool(outside)
+            if use_outside:
+                wall_turn, wall_map = wall.outside_and_map(engine)
+            else:
+                ws = str(folders[0]) if folders else ""
+                wall_turn, wall_map = wall.turn_and_map(engine, ws, "")
+    except Exception:  # noqa: BLE001 — fail closed
+        from ..workmap.clients import TurnWall, store as client_store
+
+        wall_turn, wall_map = TurnWall(ok=False), client_store.EMPTY_MAP
+    return pick(docs, folders, caps, engine=engine, wall_turn=wall_turn, wall_map=wall_map)

@@ -122,9 +122,9 @@ async def test_the_panes_page_runs_without_a_card_and_any_other_asks():
     try:
         same = await tool.spend_check({"url": "http://127.0.0.1:5173/other"}, None)
         assert same is not None and same.ask is False
-        other = await tool.spend_check({"url": "http://localhost:8765/"}, None)
+        other = await tool.spend_check({"url": "http://localhost:9000/"}, None)
         assert other is not None and other.ask is True
-        assert "http://localhost:8765/" in other.words and "Browser" in other.words
+        assert "http://localhost:9000/" in other.words and "Browser" in other.words
         assert "pane" not in other.words  # a retired word on a card (v13600 scan)
         # v1.569.0: an address the tool REFUSES says "no card".
         public = await tool.spend_check({"url": "https://example.com"}, None)

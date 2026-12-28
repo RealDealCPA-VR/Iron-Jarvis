@@ -197,6 +197,13 @@ def last_working_folder(platform: Any, *, for_model: bool = False) -> str:
 
             if not may_recall_local_only_chats():
                 return ""
+        if for_model:
+            # C14-A15: Enforce the Client Wall before exposing the newest
+            # coding folder (and its project MCP configs) to a model turn.
+            from ..projects.folder_rules import _wall_allows_path
+
+            if not _wall_allows_path(Path(newest[1]), engine=engine):
+                return ""
         return newest[1]
     except Exception:  # noqa: BLE001 — a scan never raises
         return ""
@@ -481,36 +488,94 @@ def _install_root(records: Any) -> Path | None:
 
 def _network_spelling(path: Any) -> bool:
     """A network share or device path (``\\\\host\\share``, ``//host/share``,
-    ``\\\\?\\UNC\\…``), judged on the TEXT before anything touches the disk:
-    a stat or a resolve of such a path is an SMB connection, which sends the
-    user's Windows sign-in to that host (the v1.379.0 lesson). Only a local
-    drive behind a device prefix (``\\\\?\\C:\\…``) is let through."""
-    import re
+    ``\\\\?\\UNC\\…``, ``\\\\.\\…``, ``\\??\\…``), judged on the TEXT before
+    anything touches the disk (matching ``tools.base._network_spelling``,
+    C14-A15). Only a local drive behind a prefix (``\\\\?\\C:\\…``) passes."""
+    from ..tools.base import _network_spelling as _base_network_spelling
 
-    t = str(path or "").strip().replace("/", "\\")
-    if not t.startswith("\\\\"):
-        return False
-    return not re.match(r"^\\\\[?.]\\[A-Za-z]:(\\|$)", t)
+    return _base_network_spelling(str(path or ""))
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        return bool(path.is_symlink() or is_junction(path))
+    except OSError:
+        return True
+
+
+def _link_targets_network(path: Path) -> bool:
+    """Walk up to 16 link/junction hops from ``path`` checking each target's
+    text for UNC/SMB/device paths BEFORE any ``resolve()``."""
+    cur = path
+    for _ in range(16):
+        if _network_spelling(str(cur)):
+            return True
+        if not _is_link_or_junction(cur):
+            return False
+        try:
+            raw_target = os.readlink(cur)
+        except OSError:
+            return True
+        if _network_spelling(raw_target):
+            return True
+        nxt = Path(raw_target)
+        cur = nxt if nxt.is_absolute() else (cur.parent / nxt)
+    return True
 
 
 def _inside(root: Path, rel: str) -> Path | None:
     """``root/rel`` when it stays inside ``root`` (a manifest names files
-    RELATIVE to its plugin; a path that climbs out is not read).
+    RELATIVE to its plugin; a path or symlink/junction that climbs out or
+    points to a network share is refused BEFORE resolving/reading, C14-A15)."""
+    from ..core import pathcase
 
-    v1.435.0 review: a plugin's manifest is written by the plugin's author,
-    and ``.resolve()`` touches the disk — an absolute or network ``rel``
-    (``\\\\evil\\share\\x.json``) is refused by its text first, before
-    anything resolves it (chat's ``app_import`` can start this scan)."""
-    if _network_spelling(rel) or Path(rel).is_absolute() or Path(rel).drive or str(rel).startswith(("\\", "/")):
+    if (
+        _network_spelling(str(root))
+        or _network_spelling(rel)
+        or Path(rel).is_absolute()
+        or Path(rel).drive
+        or str(rel).startswith(("\\", "/"))
+    ):
+        return None
+    if _link_targets_network(root):
         return None
     try:
         base = root.resolve()
-        target = (root / rel).resolve()
     except (OSError, RuntimeError, ValueError):
         return None
+    if _network_spelling(str(base)):
+        return None
+    cand = root / rel
+    # Inspect every component from ``cand`` up to ``root`` BEFORE resolving so
+    # a symlink/junction targeting a UNC share or outside ``root`` never probes SMB
+    # or reads outside the plugin folder.
+    root_abs = Path(os.path.abspath(str(root)))
+    cur = Path(os.path.abspath(str(cand)))
+    seen: set[str] = set()
+    while True:
+        key = os.path.normcase(str(cur))
+        if key in seen or key == os.path.normcase(str(root_abs)):
+            break
+        seen.add(key)
+        if _is_link_or_junction(cur):
+            if _link_targets_network(cur):
+                return None
+            try:
+                cur_real = cur.resolve()
+            except (OSError, RuntimeError, ValueError):
+                return None
+            if _network_spelling(str(cur_real)) or not pathcase.within(cur_real, base):
+                return None
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
     try:
-        target.relative_to(base)
-    except ValueError:
+        target = cand.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if _network_spelling(str(target)) or not pathcase.within(target, base):
         return None
     return target
 
@@ -547,6 +612,8 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
     of those — a bundle file is not read)."""
     from .import_config import _parse_text
 
+    if _network_spelling(str(root)) or _link_targets_network(root):
+        return []
     specs: list[PackSpec] = []
     seen: set[str] = set()
 
@@ -560,8 +627,9 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
         found, _readable, _note = parse_file(path, source="claude-code")
         specs.extend(found)
 
-    _add_file(root / ".mcp.json")
-    manifest = _read_json_object(root / ".claude-plugin" / "plugin.json")
+    _add_file(_inside(root, ".mcp.json"))
+    manifest_path = _inside(root, ".claude-plugin/plugin.json")
+    manifest = _read_json_object(manifest_path) if manifest_path is not None else None
     declared = manifest.get("mcpServers") if isinstance(manifest, dict) else None
     for item in declared if isinstance(declared, list) else [declared]:
         if isinstance(item, str) and item.strip().lower().endswith(".json"):
@@ -572,7 +640,7 @@ def _plugin_specs(root: Path) -> list[PackSpec]:
             inline, _ok = _parse_text(
                 _json.dumps({"mcpServers": item}),
                 source="claude-code",
-                origin=str(root / ".claude-plugin" / "plugin.json"),
+                origin=str(manifest_path or (root / ".claude-plugin" / "plugin.json")),
                 kind_hint="json",
             )
             specs.extend(inline)

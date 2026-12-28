@@ -18,6 +18,8 @@ Only an address on this PC or the user's own network is ever accepted
 
 from __future__ import annotations
 
+import ipaddress
+import os
 from contextvars import ContextVar, Token
 from urllib.parse import urlsplit
 
@@ -30,10 +32,72 @@ PREVIEW_ADDRESS: ContextVar[str] = ContextVar("ij_preview_address", default="")
 MAX_ADDRESS_CHARS = 2000
 
 
-def local_address(url: str) -> str:
+#: C14-A13: Cloud metadata hostnames and Iron Jarvis's own control-plane ports
+#: that neither the Browser pane nor the agent browser may ever target.
+_IMDS_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+_CONTROL_PLANE_PORTS: frozenset[int] = frozenset({8787, 8788, 8765})
+
+
+def _reserved_control_ports() -> frozenset[int]:
+    ports = set(_CONTROL_PLANE_PORTS)
+    for key in ("IRONJARVIS_PORT", "IRONJARVIS_DASHBOARD_PORT", "IRON_PROXY_PORT"):
+        raw = str(os.environ.get(key) or "").strip()
+        if raw.isdigit():
+            val = int(raw)
+            if 1 <= val <= 65535:
+                ports.add(val)
+    return frozenset(ports)
+
+
+def _is_blocked_local_target(parts: Any, *, allow_ipv6_zone_link_local: bool = True) -> bool:
+    """True when ``parts`` (from ``urlsplit``) targets cloud metadata IMDS,
+    link-local/multicast/unspecified addresses, or Iron Jarvis's own loopback
+    control-plane ports (C14-A13)."""
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return True
+    has_zone = "%" in host
+    bare_host = host.split("%", 1)[0]
+    if bare_host in _IMDS_HOSTS:
+        return True
+    try:
+        port = parts.port
+    except ValueError:
+        return True
+    eff_port = port or (443 if parts.scheme == "https" else 80)
+    try:
+        ip = ipaddress.ip_address(bare_host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_multicast or ip.is_unspecified or str(ip) in _IMDS_HOSTS:
+            return True
+        if isinstance(ip, ipaddress.IPv4Address) and ip.is_link_local:
+            return True
+        if isinstance(ip, ipaddress.IPv6Address) and ip.is_link_local:
+            if not allow_ipv6_zone_link_local or not has_zone:
+                return True
+        if ip.is_loopback and eff_port in _reserved_control_ports():
+            return True
+    elif (bare_host == "localhost" or bare_host.endswith(".localhost")) and eff_port in _reserved_control_ports():
+        return True
+    return False
+
+
+def local_address(url: str, *, allow_ipv6_zone_link_local: bool = True) -> str:
     """``url`` cleaned, when it is an http(s) address on this PC or the user's
-    own network; "" for anything else (a public site, another scheme, an
-    address with a user name or password in it, garbage). Never raises."""
+    own network; "" for anything else (a public site, cloud metadata IMDS,
+    Iron Jarvis's own control-plane ports, another scheme, an address with a
+    user name or password in it, garbage). Never raises."""
     try:
         raw = str(url or "").strip()
         if not raw or len(raw) > MAX_ADDRESS_CHARS:
@@ -47,8 +111,13 @@ def local_address(url: str) -> str:
             # A dev server that listens on every address prints
             # "http://0.0.0.0:3000": a browser opens that as this PC (the
             # Browser pane does the same, lib/buildSessions.addressesIn).
-            port = f":{parts.port}" if parts.port else ""
-            raw = parts._replace(netloc=f"localhost{port}").geturl()
+            # Bare 0.0.0.0 without an explicit port is rejected.
+            if not parts.port:
+                return ""
+            raw = parts._replace(netloc=f"localhost:{parts.port}").geturl()
+            parts = urlsplit(raw)
+        if _is_blocked_local_target(parts, allow_ipv6_zone_link_local=allow_ipv6_zone_link_local):
+            return ""
         if not private_host(raw):
             return ""
         return raw

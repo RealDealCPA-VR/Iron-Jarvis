@@ -171,7 +171,34 @@ def plugins_root() -> Path:
     return Path(raw).expanduser() if raw else config_dir() / "plugins"
 
 
+def _is_network_path(path: Path | str) -> bool:
+    """True if ``path`` spells a UNC/SMB/device location or is a symlink or
+    junction targeting one. Checked BEFORE any ``resolve()``/``stat()`` (C14-A11)."""
+    from ..tools.base import _network_spelling
+
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    if _network_spelling(raw):
+        return True
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        p = Path(raw)
+        if p.is_symlink() or bool(is_junction(p)):
+            try:
+                target = os.readlink(p)
+            except OSError:
+                return True
+            if _network_spelling(target):
+                return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def _read_json(path: Path) -> Any:
+    if _is_network_path(path):
+        return None
     try:
         if not path.is_file() or path.stat().st_size > MAX_JSON_BYTES:
             return None
@@ -181,10 +208,14 @@ def _read_json(path: Path) -> Any:
 
 
 def _inside(child: Path, parent: Path) -> bool:
+    if _is_network_path(child) or _is_network_path(parent):
+        return False
     try:
         c = child.resolve()
         p = parent.resolve()
     except OSError:
+        return False
+    if _is_network_path(c) or _is_network_path(p):
         return False
     return c == p or p in c.parents
 
@@ -270,6 +301,8 @@ def _text_of(value: Any) -> str:
 def _read_file(path: Path) -> tuple[dict[str, Any], str] | None:
     """``(fields, body)`` of a command file, cached by (path, mtime, size);
     None when it is too large, unreadable or not UTF-8."""
+    if _is_network_path(path):
+        return None
     try:
         st = path.stat()
     except OSError:
@@ -460,6 +493,8 @@ def _on(pid: str, manifest: dict[str, Any], enabled: dict[str, bool]) -> bool:
 
 
 def _plugin(pid: str, entry_name: str, root: Path) -> Plugin | None:
+    if _is_network_path(root):
+        return None
     try:
         if not root.is_dir():
             return None
@@ -491,7 +526,7 @@ def _installed(folders: list[str]) -> list[tuple[str, str, Path]]:
             if not isinstance(entry, dict):
                 continue
             path = str(entry.get("installPath") or "").strip()
-            if not path:
+            if not path or _is_network_path(path):
                 continue
             scope = str(entry.get("scope") or "user").strip().lower()
             if scope in ("project", "local"):
@@ -636,7 +671,10 @@ def _plugin_commands(plugin: Plugin, budget: list[int]) -> list[Command]:
                     plugin=plugin.label, path="", plugin_root=root, inline=body,
                 ))
             elif isinstance(value.get("source"), str):
-                path = plugin.root / value["source"]
+                raw_src = value["source"].strip()
+                if not raw_src or _is_network_path(raw_src):
+                    continue
+                path = plugin.root / raw_src
                 if _inside(path, plugin.root) and path.is_file():
                     cmd = _command_from(path, name, SOURCE_PLUGIN, plugin.label, root, extra)
                     if cmd is not None:
@@ -644,9 +682,9 @@ def _plugin_commands(plugin: Plugin, budget: list[int]) -> list[Command]:
         return out
     paths = spec if isinstance(spec, list) else [spec]
     for raw in paths:
-        if not isinstance(raw, str):
+        if not isinstance(raw, str) or not raw.strip() or _is_network_path(raw):
             continue
-        path = plugin.root / raw
+        path = plugin.root / raw.strip()
         if not _inside(path, plugin.root):
             continue
         if path.is_dir():
@@ -666,8 +704,8 @@ def _plugin_skill_dirs(plugin: Plugin) -> list[Path]:
     bases = [plugin.root / "skills"]
     spec = plugin.manifest.get("skills")
     for raw in spec if isinstance(spec, list) else ([spec] if isinstance(spec, str) else []):
-        if isinstance(raw, str):
-            bases.append(plugin.root / raw)
+        if isinstance(raw, str) and raw.strip() and not _is_network_path(raw):
+            bases.append(plugin.root / raw.strip())
     out: list[Path] = []
     for base in bases:
         if not _inside(base, plugin.root):
@@ -1019,6 +1057,9 @@ class Expanded:
     #: v1.381.0: the command's own shell lines, as the model would run them
     #: (:func:`_command_shell_texts`) — [] when it has none.
     lines: list[str] = field(default_factory=list)
+    #: C14-A11: True when a scanned project/plugin command contained blocked
+    #: prompt-injection fragments so callers can lower turn trust.
+    flagged: bool = False
 
     @property
     def asks_first(self) -> bool:
@@ -1061,12 +1102,28 @@ def expand(cmd: Command, args: str, *, folder: str, read_room: int,
         raise CommandRefused(f"The command /{cmd.name} has nothing to run: its file holds only a header.")
     ignored = [k for k in ("allowed-tools", "model") if meta.get(k)]
     scanned = cmd.source in SCANNED_SOURCES
+    flagged = False
     if scanned:
-        from ..core.promptguard import guard
+        from ..core.promptguard import publish_blocked, scan_context
 
         label = f"plugin {cmd.plugin}" if cmd.source == SOURCE_PLUGIN else "this folder"
-        body = guard(body, source=f"command /{cmd.name} ({label})", event_bus=event_bus,
-                     session_id=session_id, cap=None)
+        try:
+            res = scan_context(
+                body,
+                source=f"command /{cmd.name} ({label})",
+                cap=None,
+                strict=True,
+            )
+        except Exception:  # noqa: BLE001 — fail closed when scanner faults (C14-A11)
+            log.warning("claude command scan failed for /%s", cmd.name, exc_info=True)
+            raise CommandRefused(
+                f"The command /{cmd.name} could not be checked for safety, so it was not run.",
+                409,
+            ) from None
+        if res.blocked:
+            flagged = True
+            publish_blocked(event_bus, session_id, res)
+        body = res.text
     if folder:
         body = body.replace("${CLAUDE_PROJECT_DIR}", str(folder))
     if cmd.plugin_root:
@@ -1113,7 +1170,7 @@ def expand(cmd: Command, args: str, *, folder: str, read_room: int,
         left = refs
     return Expanded(
         name=cmd.name, source=cmd.source, plugin=cmd.plugin, text=text, files=files, left=left,
-        shell_lines=shell, scanned=scanned, ignored=ignored, lines=lines,
+        shell_lines=shell, scanned=scanned, ignored=ignored, lines=lines, flagged=flagged,
     )
 
 

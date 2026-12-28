@@ -439,14 +439,16 @@ class DownloadManageTool(Tool):
             folder.mkdir(parents=True, exist_ok=True)
         if not folder.is_dir():
             return {"error": f"{folder} is not a folder on this PC"}
-        in_work = same_path(str(folder), str(ctx.workspace)) or _within(folder, Path(ctx.workspace))
-        if not in_work:
-            problem = root_problem(folder)
-            if problem:
-                return {"error": problem}
+        problem = _dest_policy_problem(
+            folder, Path(ctx.workspace), require_exists=True, leaf_name=src.name
+        )
+        if problem:
+            return {"error": problem}
         if same_path(str(folder), str(src.parent)) and action == "move":
             return {"error": f"{src.name} is already in {folder}"}
         dst = free_name(folder, src.name)
+        if _is_link_or_junction(dst):
+            return {"error": f"{dst} is a symbolic link or junction and cannot be used here"}
         if wall_active and not _download_path_allowed(dst, turn, cmap, name=dst.name):
             return {"error": "That destination belongs to a client and cannot be written to here."}
         return {"entry": entry, "src": src, "dst": dst, "action": action,
@@ -458,10 +460,8 @@ class DownloadManageTool(Tool):
         goes, in its own words, with none that reads the disk's state (the
         download's entry, whether source or destination exist): the action,
         a network or device path, a rename that is a name and a good one,
-        and a destination folder outside the work folder that this app may
-        write in. BLOCKING. Never raises."""
-        from ..core.fs_policy import root_problem
-
+        and destination folder policy (including protected/disallowed roots
+        and symlinks/junctions even inside the work folder). BLOCKING. Never raises."""
         action = str(args.get("action") or "").strip().lower()
         ref = str(args.get("download") or "").strip()
         to = str(args.get("to") or "").strip().strip('"')
@@ -476,17 +476,14 @@ class DownloadManageTool(Tool):
                 return "for rename give the new NAME only; to change the folder use move"
             return name_problem(to) or ""
         if not to:
-            return "" if action == "copy" else "give the folder to move it to in `to`"
+            if action != "copy":
+                return "give the folder to move it to in `to`"
+            folder = Path(ctx.workspace)
+            return _dest_policy_problem(folder, Path(ctx.workspace), require_exists=False)
         folder = Path(to)
         if not folder.is_absolute():
             folder = Path(ctx.workspace) / folder
-        in_work = same_path(str(folder), str(ctx.workspace)) or _within(folder, Path(ctx.workspace))
-        if not in_work:
-            try:
-                return root_problem(folder) or ""
-            except Exception:  # noqa: BLE001 — a check that cannot run says nothing
-                return ""
-        return ""
+        return _dest_policy_problem(folder, Path(ctx.workspace), require_exists=False)
 
     async def capture_undo(self, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any] | None:
         plan = await asyncio.to_thread(self._plan, args, ctx)
@@ -659,6 +656,89 @@ class DownloadManageTool(Tool):
             return await asyncio.to_thread(_do)
         except OSError as exc:
             return ToolResult(ok=False, error=f"undo: could not put it back: {exc}")
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """True when ``path`` is a symbolic link or Windows NTFS directory junction."""
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    try:
+        return bool(path.is_symlink() or is_junction(path))
+    except OSError:
+        return True
+
+
+def _link_chain_problem(folder: Path, *, stop_at: Path | None = None, leaf_name: str = "") -> str:
+    """Refuse symlinks/junctions on destination folders or targets (and any
+    link pointing to a network/device spelling BEFORE resolving)."""
+    candidates = [folder]
+    if leaf_name:
+        candidates.append(folder / leaf_name)
+    for cand in candidates:
+        if _network_or_device(str(cand)):
+            return "Iron Jarvis does not work with files on a network share or device path here"
+        if _is_link_or_junction(cand):
+            try:
+                raw_target = os.readlink(cand)
+            except OSError:
+                return f"{cand} is a symbolic link or junction and cannot be used here"
+            if _network_or_device(raw_target):
+                return "Iron Jarvis does not work with files on a network share or device path here"
+            return f"{cand} is a symbolic link or junction and cannot be used here"
+    if stop_at is not None:
+        stop_abs = Path(os.path.abspath(str(stop_at)))
+        cur = Path(os.path.abspath(str(folder)))
+        seen: set[str] = set()
+        while True:
+            key = os.path.normcase(str(cur))
+            if key in seen or key == os.path.normcase(str(stop_abs)):
+                break
+            seen.add(key)
+            if _is_link_or_junction(cur):
+                return f"{cur} is a symbolic link or junction and cannot be used here"
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    return ""
+
+
+def _dest_policy_problem(
+    folder: Path,
+    workspace: Path,
+    *,
+    require_exists: bool,
+    leaf_name: str = "",
+) -> str:
+    """Unconditional policy check for move/copy destinations (C14-A3): enforces
+    symlink/junction safety, ``is_protected_path``, ``fs_read_ok``, and
+    ``root_problem`` even when ``folder`` lies inside ``workspace``. Fails closed."""
+    from ..core.fs_policy import fs_read_ok, is_protected_path, root_problem
+
+    if _network_or_device(str(folder)):
+        return "Iron Jarvis does not work with files on a network share or device path here"
+    in_work = same_path(str(folder), str(workspace)) or _within(folder, workspace)
+    link_err = _link_chain_problem(folder, stop_at=workspace if in_work else None, leaf_name=leaf_name)
+    if link_err:
+        return link_err
+    try:
+        resolved = folder.resolve()
+    except OSError:
+        return f"{folder} could not be checked"
+    if _network_or_device(str(resolved)):
+        return "Iron Jarvis does not work with files on a network share or device path here"
+    try:
+        if is_protected_path(folder) or is_protected_path(resolved):
+            return f"folder is protected and cannot be written to here: {folder}"
+        ok, why = fs_read_ok(str(resolved))
+        if not ok:
+            return why or f"folder is not allowed here: {folder}"
+        if not in_work:
+            return root_problem(folder) or ""
+        if require_exists or folder.is_dir():
+            return root_problem(folder) or ""
+        return root_problem(folder, for_reading=True, _must_exist=False) or ""
+    except Exception:  # noqa: BLE001 — fail closed on policy check error
+        return f"folder could not be checked against file policy: {folder}"
 
 
 def _within(target: Path, root: Path) -> bool:

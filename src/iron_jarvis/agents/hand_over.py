@@ -485,10 +485,51 @@ def _folder_of(db: Any, setup_json: str, project_id: Any) -> str:
     return folder
 
 
-def _files_of(messages_json: str, folder: str) -> tuple[list[PackFile], int]:
+def _has_network_link(path: Path) -> bool:
+    """True when ``path`` or any symlink/junction component along it spells or
+    points to a UNC/SMB/device path. Checked BEFORE any ``resolve()`` or disk
+    read so Windows never opens an SMB/NTLM connection."""
+    import os
+
+    from ..tools.base import _network_spelling
+
+    raw = str(path)
+    if _network_spelling(raw):
+        return True
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    cur = Path(os.path.abspath(raw))
+    seen: set[str] = set()
+    while True:
+        key = str(cur)
+        if key in seen:
+            break
+        seen.add(key)
+        try:
+            is_link = cur.is_symlink() or bool(is_junction(cur))
+        except OSError:
+            return True
+        if is_link:
+            try:
+                target = os.readlink(cur)
+            except OSError:
+                return True
+            if _network_spelling(target):
+                return True
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _files_of(messages_json: str, folder: str, *, engine: Any = None) -> tuple[list[PackFile], int]:
     """The files the chat used that are INSIDE ``folder`` (resolved, links
-    followed, existing files only), and how many it used outside it."""
+    followed, existing files only, allowed by fs_policy and the Client Wall),
+    and how many it used outside or blocked."""
     from ..agents.remote_files import safe_filename
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+    from ..tools.base import _network_spelling
+    from ..workmap.clients import TurnWall, store as client_store, wall
     from ..workmap.collect import replied_and_files
 
     try:
@@ -496,24 +537,110 @@ def _files_of(messages_json: str, folder: str) -> tuple[list[PackFile], int]:
     except Exception:  # noqa: BLE001 — no files read is no files sent
         pairs = []
     base: Path | None = None
-    if folder:
+    if folder and not _network_spelling(folder):
         try:
-            base = Path(folder).resolve(strict=True)
-        except OSError:
+            cand_base = Path(folder)
+            if not _has_network_link(cand_base):
+                resolved_base = cand_base.resolve(strict=True)
+                if not _network_spelling(str(resolved_base)):
+                    base = resolved_base
+        except (OSError, ValueError):
             base = None
+
+    # Enforce Client Wall against the chat folder (fail closed when unreadable).
+    wall_failed = False
+    wall_turn: TurnWall | None = None
+    wall_map: Any = None
+    if base is not None:
+        if engine is not None:
+            try:
+                wall_turn, wall_map = wall.turn_and_map(engine, str(base), "")
+                if not getattr(wall_turn, "ok", False) or wall_map is None:
+                    wall_failed = True
+            except Exception:  # noqa: BLE001 — fail closed
+                wall_failed = True
+        else:
+            try:
+                cur_wall = wall.current()
+                if not wall.on_owner_screen() and not getattr(cur_wall, "ok", True):
+                    wall_failed = True
+                else:
+                    wall_map = client_store.EMPTY_MAP
+                    base_owner, _home, base_root = wall._owner_of_folder(wall_map, str(base))
+                    wall_turn = TurnWall(
+                        owner=base_owner,
+                        client=base_root,
+                        spans=False,
+                        ok=True,
+                        folder_key=wall._key(str(base)),
+                    )
+            except Exception:  # noqa: BLE001 — fail closed
+                wall_failed = True
+
     out: list[PackFile] = []
     seen: set[str] = set()
     outside = 0
     for path, _how in pairs:
+        raw_p = str(path or "").strip()
+        if not raw_p:
+            continue
+        if _network_spelling(raw_p):
+            outside += 1
+            continue
+        cand = Path(raw_p)
+        if _has_network_link(cand):
+            outside += 1
+            continue
         try:
-            real = Path(str(path)).resolve(strict=True)
+            real = cand.resolve(strict=True)
         except (OSError, ValueError):
+            continue
+        if _network_spelling(str(real)):
+            outside += 1
             continue
         key = str(real).casefold()
         if key in seen:
             continue
         seen.add(key)
         if base is None or not real.is_relative_to(base):
+            outside += 1
+            continue
+        try:
+            if is_protected_path(cand) or is_protected_path(real):
+                outside += 1
+                continue
+            read_ok, _why = fs_read_ok(str(real))
+            if not read_ok:
+                outside += 1
+                continue
+        except Exception:  # noqa: BLE001 — fail closed
+            outside += 1
+            continue
+        if wall_failed or wall_turn is None or wall_map is None:
+            outside += 1
+            continue
+        try:
+            if (
+                not wall.may_tell(
+                    wall_turn,
+                    wall_map,
+                    folder=str(real.parent),
+                    title=real.stem,
+                    files=[str(real)],
+                    snippet=real.stem,
+                )
+                or not wall.may_tell(
+                    wall_turn,
+                    wall_map,
+                    folder=str(real),
+                    title=real.stem,
+                    files=[str(real)],
+                    snippet=real.stem,
+                )
+            ):
+                outside += 1
+                continue
+        except Exception:  # noqa: BLE001 — fail closed
             outside += 1
             continue
         if not real.is_file():
@@ -617,7 +744,7 @@ def build_package(engine: Any, thread_id: str, home: Any = "", *, own_turn: bool
             if pkg.refusal:
                 return pkg
         else:
-            pkg.files, pkg.outside = _files_of(messages_json, folder)
+            pkg.files, pkg.outside = _files_of(messages_json, folder, engine=engine)
     except Exception:  # noqa: BLE001 — in words, never the exception's text
         log.warning("hand-over: the chat could not be read", exc_info=True)
         pkg.refusal = UNREADABLE
@@ -1511,6 +1638,18 @@ def _history_text(rows: list[dict[str, str]], left_out: int, caller: str) -> str
     return "\n".join(lines)
 
 
+def _clean_untrusted_label(value: Any, cap: int = 240) -> str:
+    """Single-line peer-supplied text with control characters stripped and
+    fence markers defanged."""
+    import re
+
+    from ..core.promptguard import defang
+
+    raw = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    flat = " ".join(raw.split())[:cap]
+    return defang(flat)
+
+
 def run_task_text(caller: str, title: str, files: list[dict[str, Any]], rows: list[dict[str, str]],
                   left_out: int, *, window: int | None = None, ratio: float | None = None,
                   intro: str = "") -> str:
@@ -1520,23 +1659,28 @@ def run_task_text(caller: str, title: str, files: list[dict[str, Any]], rows: li
     from ..computeruse.safety import wrap_untrusted
     from ..context.budget import DEFAULT_WINDOW, plan_history
 
-    head = (intro or task_intro(caller)) + f"\n\nThe chat: {title}"
+    head = intro or task_intro(caller)
+    safe_title = _clean_untrusted_label(title, cap=TITLE_CHARS) or "a chat"
+    meta_lines = [f"The chat: {safe_title}"]
     if files:
-        head += "\nIts files, in your folder: " + ", ".join(
-            f"{f.get('name')} ({_mb(int(f.get('size') or 0))})" for f in files
+        safe_files = ", ".join(
+            f"{_clean_untrusted_label(f.get('name'), cap=160) or 'file'} ({_mb(int(f.get('size') or 0))})"
+            for f in files
         )
+        meta_lines.append("Its files, in your folder: " + safe_files)
+    meta_block = "\n".join(meta_lines)
     win = int(window or 0) or DEFAULT_WINDOW
     room = max(1, min(HISTORY_TOKENS, win // 2))
     kept = rows
     more = 0
     if len(rows) > 1:
-        plan = plan_history(rows[1:], window=room, system_text=head + "\n" + rows[0].get("content", ""),
+        plan = plan_history(rows[1:], window=room, system_text=head + "\n" + meta_block + "\n" + rows[0].get("content", ""),
                             chars_per_token=ratio, reserve=0, max_messages=HISTORY_ROWS_MAX)
         kept = [rows[0], *[{"role": str(m.get("role")), "content": str(m.get("content"))}
                            for m in plan.messages]]
         more = len(rows) - len(kept)
     conversation = _history_text(kept, left_out + more, caller)
-    return head + "\n\n" + wrap_untrusted(conversation)
+    return head + "\n\n" + wrap_untrusted(meta_block + "\n\n" + conversation)
 
 
 def _make_chat(engine: Any, bus: Any, caller: str, inc_id: str, title: str, folder: Path,
