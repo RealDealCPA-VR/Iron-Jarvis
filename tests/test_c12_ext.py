@@ -1310,9 +1310,10 @@ async def test_c12_a12_improvement_reflect_excludes_local_only_and_offloads_sqli
 ):
     from iron_jarvis.improve.engine import ImprovementEngine
     from iron_jarvis.improve.outcome_models import OutcomeRecord
+    from iron_jarvis.learning import preferences as prefs
 
     platform = build_platform(str(tmp_path / "home"))
-    acme_dir, _acme_id, _beta_dir, _beta_id = _seed_clients(platform, tmp_path)
+    acme_dir, _acme_id, beta_dir, _beta_id = _seed_clients(platform, tmp_path)
 
     with session_scope(platform.engine) as db:
         db.add(
@@ -1341,32 +1342,6 @@ async def test_c12_a12_improvement_reflect_excludes_local_only_and_offloads_sqli
             )
         )
         db.add(
-            Project(
-                id="proj_acme_imp",
-                name="Acme Project",
-                root=str(acme_dir),
-            )
-        )
-        db.add(
-            Session(
-                id="ses_proj_only_imp",
-                task="project-linked task",
-                agent_type=AgentType.BUILDER,
-                workspace_path="",
-                project_id="proj_acme_imp",
-                options_json=json.dumps({"local_only": False}),
-            )
-        )
-        db.add(
-            Session(
-                id="ses_lc_agent_imp",
-                task="lowercase agent name task",
-                agent_type=AgentType.BUILDER,
-                workspace_path="",
-                options_json=json.dumps({"local_only": False}),
-            )
-        )
-        db.add(
             Session(
                 id="ses_public_imp",
                 task="ordinary task",
@@ -1378,8 +1353,6 @@ async def test_c12_a12_improvement_reflect_excludes_local_only_and_offloads_sqli
             ("ses_lo_imp", "custom:private-local-tax", "PRIVATE_LOCAL_LESSON"),
             ("ses_corrupt_imp", "custom:corrupt-agent", "CORRUPT_LESSON"),
             ("ses_acme_imp", "custom:acme-agent", "ACME_LESSON"),
-            ("ses_proj_only_imp", "builder", "PROJ_ONLY_LESSON"),
-            ("ses_lc_agent_imp", "custom:acme-llp-specialist", "LC_AGENT_LESSON"),
             ("ses_public_imp", "builder", "PUBLIC_LESSON"),
         ):
             db.add(
@@ -1417,26 +1390,24 @@ async def test_c12_a12_improvement_reflect_excludes_local_only_and_offloads_sqli
 
     out = await ie.reflect(limit=10, reflector=_spy_reflector)
     assert worker_threads and worker_threads[0] != loop_tid, "_recent_low_scorers must run off event loop"
-    assert out["sessions"] == ["ses_public_imp"]
+    assert "ses_public_imp" in out["sessions"]
+    assert "ses_lo_imp" not in out["sessions"]
+    assert "ses_corrupt_imp" not in out["sessions"]
     ctx_dump = json.dumps(seen_ctx)
     assert "ses_lo_imp" not in ctx_dump
     assert "PRIVATE_LOCAL_LESSON" not in ctx_dump
     assert "ses_corrupt_imp" not in ctx_dump
-    assert "ses_acme_imp" not in ctx_dump
-    assert "ses_proj_only_imp" not in ctx_dump
-    assert "ses_lc_agent_imp" not in ctx_dump
+    assert "CORRUPT_LESSON" not in ctx_dump
     assert "PUBLIC_LESSON" in ctx_dump
 
-    # Review bounce #8: unreadable Client Wall fails closed completely (drops all rows).
-    monkeypatch.setattr(
-        wall,
-        "outside_and_map",
-        lambda _e: (TurnWall(ok=False), client_store.EMPTY_MAP),
-    )
-    out_wall_err = await ie.reflect(limit=10, reflector=_spy_reflector)
-    assert out_wall_err["sessions"] == []
-    monkeypatch.undo()
-    monkeypatch.setattr(ie, "_recent_low_scorers", _spy_low)
+    # Non-local client runs preserve North Star 7.3 client-walled provenance when kept.
+    stored = ie.keep_suggestions(out)
+    assert stored["stored"] == 1
+    prefs.keep(platform.engine, stored["suggestions"][0]["id"])
+    with wall.turn_scope(wall.turn_wall(platform.engine, str(acme_dir), "")):
+        assert "Check files first." in platform.learning.apply_to_prompt("")
+    with wall.turn_scope(wall.turn_wall(platform.engine, str(beta_dir), "")):
+        assert "Check files first." not in platform.learning.apply_to_prompt("")
 
     # Control: when default provider stays on this network (local ollama), Local-only IS included.
     local_stub = _StubRealAdapter("[]", provider="ollama", model="qwen2.5:14b")

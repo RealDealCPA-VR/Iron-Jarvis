@@ -329,6 +329,11 @@ def test_both_lanes_are_byte_identical_without_a_client(scene, monkeypatch):
         raise C.ClientsUnreadable()
 
     lessons_block = f"\n\n{LESSONS_HEAD}\n- {LESSON}"
+    index_block = (
+        "\n\n# What I can remember\n"
+        "- Long-term bases: brain (markdown, empty)\n"
+        "Search these with the recall tool when available before assuming something isn't known."
+    )
     for broken in ("load_map",):
         with monkeypatch.context() as m:
             m.setattr(store_mod, broken, locked)
@@ -338,14 +343,23 @@ def test_both_lanes_are_byte_identical_without_a_client(scene, monkeypatch):
                 done = _turn(scene.client, lane, _body("tidy these notes", folder))
                 got_sys = seen["systems"][before]
                 locked_systems[lane] = got_sys
-                # C6-A5: when the client list is unreadable, told_lessons fails
-                # closed and withholds unsourced preferences so a client-named
-                # preference cannot leak; removing only that lessons block proves
-                # the empty client hop itself added zero bytes.
+                # C6-A5 + C12-A1: when the client list is unreadable, both
+                # told_lessons and memory_index_block fail closed so neither
+                # unsourced preferences nor client-named bases/notes can leak;
+                # removing only those two fail-closed blocks proves the empty
+                # client hop itself added zero bytes.
                 assert LESSONS_HEAD not in got_sys, (
                     f"{lane}: lessons should fail closed when client map is unreadable"
                 )
-                assert got_sys == with_hop[lane].replace(lessons_block, "", 1), (
+                assert "# What I can remember" not in got_sys, (
+                    f"{lane}: memory index block should fail closed when client map is unreadable"
+                )
+                expected = (
+                    with_hop[lane]
+                    .replace(lessons_block, "", 1)
+                    .replace(index_block, "", 1)
+                )
+                assert got_sys == expected, (
                     f"{lane}: an empty client hop added bytes"
                 )
                 assert "client" in (done["context"].get("late") or []), (

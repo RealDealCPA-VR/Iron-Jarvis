@@ -2518,7 +2518,6 @@ def _redact_xlsx(
             or low.startswith("xl/pivottables/")
             or low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
             or low.startswith("xl/externallinks/")
-            or low == "xl/connections.xml"
             or low.startswith("xl/querytables/")
             or low.startswith("xl/richdata/")
             or (low.startswith("customxml/item") and not low.startswith("customxml/itemprops"))
@@ -2539,7 +2538,7 @@ def _redact_xlsx(
         is_pivot = low.startswith(("xl/pivotcache/", "xl/pivottables/"))
         is_slicer_timeline = low.startswith(_XLSX_SLICER_TIMELINE_PREFIXES)
         is_ext_link = low.startswith("xl/externallinks/")
-        is_conn_qt = low == "xl/connections.xml" or low.startswith("xl/querytables/")
+        is_qt = low.startswith("xl/querytables/")
         is_rich_data = low.startswith("xl/richdata/")
         is_custom_item = low.startswith("customxml/item") and not low.startswith(
             "customxml/itemprops"
@@ -2609,7 +2608,7 @@ def _redact_xlsx(
                                 el.set(attr_k, masked_ex)
                                 _merge_counts(counts, part_ex)
                                 changed_here = True
-            if is_conn_qt and local in _XLSX_CONN_QT_ATTR_LOCALS:
+            if is_qt and local in _XLSX_CONN_QT_ATTR_LOCALS:
                 target_attrs = _XLSX_PLAIN_ATTRS.get(local, ())
                 for attr_k in list(el.attrib):
                     if attr_k.rsplit("}", 1)[-1].lower() in target_attrs:

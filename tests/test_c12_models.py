@@ -234,18 +234,22 @@ def test_c12_b2_xlsx_connections_querytables_richdata_and_fail_closed(tmp_path: 
         "</rvData>"
     ).encode("utf-8")
 
-    # (a) connections.xml only
+    # (a) connections.xml only: scanned AND fails closed in BOTH auto-detect and explicit modes
+    # (matching C5-B10 uneditable connections.xml invariant; never certifies copy clean).
     src_conn = _make_xlsx_with_parts(
         tmp_path / "conn_only.xlsx", {"xl/connections.xml": conn_xml}
     )
     assert "456-78-9012" in {f["value"] for f in scan_document(src_conn)}
     dst_conn = tmp_path / "conn_only.out.xlsx"
-    counts_conn, _ = redact_file(src_conn, dst_conn)
-    assert counts_conn.get("ssn", 0) >= 1
-    with zipfile.ZipFile(str(dst_conn)) as zf:
-        assert b"456-78-9012" not in zf.read("xl/connections.xml")
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(src_conn, dst_conn)
+    assert not dst_conn.exists()
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(src_conn, dst_conn, only_terms=["456-78-9012"])
+    assert not dst_conn.exists()
 
-    # (b) mixed externalLink + connections.xml
+    # (b) mixed externalLink + connections.xml: scan finds both and auto-detect fails closed
+    # without leaving an output copy containing unredacted connections.xml PII.
     src_mix = _make_xlsx_with_parts(
         tmp_path / "mixed.xlsx",
         {
@@ -256,11 +260,9 @@ def test_c12_b2_xlsx_connections_querytables_richdata_and_fail_closed(tmp_path: 
     mix_found = {f["value"] for f in scan_document(src_mix)}
     assert {"111-22-3333", "456-78-9012"} <= mix_found
     dst_mix = tmp_path / "mixed.out.xlsx"
-    counts_mix, _ = redact_file(src_mix, dst_mix)
-    assert counts_mix.get("ssn", 0) >= 2
-    with zipfile.ZipFile(str(dst_mix)) as zf:
-        assert b"111-22-3333" not in zf.read("xl/externalLinks/externalLink1.xml")
-        assert b"456-78-9012" not in zf.read("xl/connections.xml")
+    with pytest.raises(ValueError, match="still in the copy"):
+        redact_file(src_mix, dst_mix)
+    assert not dst_mix.exists()
 
     # (c) queryTables/*.xml
     src_qt = _make_xlsx_with_parts(

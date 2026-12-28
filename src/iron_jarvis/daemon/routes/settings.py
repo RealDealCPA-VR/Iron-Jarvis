@@ -600,8 +600,13 @@ def register(app: FastAPI, d) -> None:
         actor = "desktop" if body.get("actor") == "desktop" else "settings_page"
         try:
             change = config_writer(d).apply(values, actor=actor, device_id=device_id)
-        except (SettingError, ValueError) as exc:
+        except SettingError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="a device setting needs a valid device id",
+            )
         return change.as_dict()
 
     @app.post("/runs/busy/not-now")

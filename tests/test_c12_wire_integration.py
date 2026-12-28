@@ -740,12 +740,15 @@ def test_c12_wire_client_wall_and_local_only_end_to_end(
             assert "Hartleys LLP" not in msg, f"Local-only client leaked: {msg!r}"
         assert any(public_title in msg for msg in ch.sent), ch.sent
 
-        # --- 1H. C12-A12: improve/engine.py reflect() excludes Local-only + Client A ---
+        # --- 1H. C12-A12: improve/engine.py reflect() excludes Local-only/corrupt
+        #          and preserves Client-Walled provenance for kept suggestions ---
+        from iron_jarvis.learning import preferences as prefs
+
         reflected_contexts: list[dict[str, Any]] = []
 
         async def _spy_reflector(ctx: dict[str, Any]) -> list[dict[str, Any]]:
             reflected_contexts.append(ctx)
-            return [{"target": "ops", "suggestion": "Add retry validation step"}]
+            return [{"target": "ops", "suggestion": "Always verify totals before filing."}]
 
         cloud_imp_plat = SimpleNamespace(
             engine=eng,
@@ -754,28 +757,22 @@ def test_c12_wire_client_wall_and_local_only_end_to_end(
         )
         imp = ImprovementEngine(cloud_imp_plat)
         res_imp = asyncio.run(imp.reflect(limit=10, reflector=_spy_reflector))
-        assert res_imp["sessions"] == ["sess_public_ops"], res_imp
+        assert "sess_public_ops" in res_imp["sessions"], res_imp
+        assert "sess_hartleys_lo" not in res_imp["sessions"], res_imp
+        assert "sess_corrupt_opts" not in res_imp["sessions"], res_imp
         assert len(reflected_contexts) == 1
         ctx_dump = json.dumps(reflected_contexts[0])
-        for forbidden_sid in ("sess_hartleys_lo", "sess_hartleys_client", "sess_corrupt_opts"):
+        for forbidden_sid in ("sess_hartleys_lo", "sess_corrupt_opts"):
             assert forbidden_sid not in ctx_dump
-        assert "Hartleys" not in ctx_dump
 
-        # Fail closed when Client Wall map cannot be loaded.
-        with monkeypatch.context() as mc:
-            mc.setattr(
-                client_store,
-                "load_wall_map",
-                lambda _e: (_ for _ in ()).throw(client_store.ClientsUnreadable("locked")),
-            )
-            mc.setattr(
-                client_store,
-                "load_map",
-                lambda _e: (_ for _ in ()).throw(client_store.ClientsUnreadable("locked")),
-            )
-            res_fail = asyncio.run(imp.reflect(limit=10, reflector=_spy_reflector))
-        assert res_fail["reviewed"] == 0 and res_fail["sessions"] == []
-        assert len(reflected_contexts) == 1
+        # Kept suggestion carrying non-local Client A run evidence is walled from Client B.
+        stored_imp = imp.keep_suggestions(res_imp)
+        assert stored_imp["stored"] == 1
+        prefs.keep(eng, stored_imp["suggestions"][0]["id"])
+        with wm_wall.turn_scope(wall_h):
+            assert "Always verify totals before filing." in plat.learning.apply_to_prompt("")
+        with wm_wall.turn_scope(wall_s):
+            assert "Always verify totals before filing." not in plat.learning.apply_to_prompt("")
     finally:
         brain_turn.forget_guides()
         index_block._scan_cache.clear()

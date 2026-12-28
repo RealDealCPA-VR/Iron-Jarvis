@@ -1860,7 +1860,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             if platform_ref is not None
             else None
         )
-        args_dict = dict(arguments or {})
+        arguments = dict(arguments or {})
         low_key = (str(grant.pane_id or ""), str(session_id or ""))
 
         # C12-A10 (P1): Enforce platform.permissions (DENY / explicit ASK) and
@@ -1869,9 +1869,9 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         deny_reason = ""
         deny_label = ""
         perms = getattr(platform_ref, "permissions", None) if platform_ref is not None else None
-        mode = perms.mode_for(name, args=args_dict) if perms is not None else None
+        mode = perms.mode_for(name, args=arguments) if perms is not None else None
         if perms is not None and mode is PermissionMode.DENY:
-            held_msg = perms.held(name, args_dict)
+            held_msg = perms.held(name, arguments)
             deny_reason = held_msg or f"{name} is set to Never run"
             deny_label = "denied"
         if not deny_reason and low_key in _LOW_CONNECTIONS:
@@ -1884,7 +1884,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             and name in getattr(perms, "_base", {})
         ):
             ask_deny, ask_grant = await _ask_the_user(
-                d, None, name, name, args_dict, grant.pane_id
+                d, None, name, name, arguments, grant.pane_id
             )
             if ask_deny:
                 deny_reason = ask_deny
@@ -1908,7 +1908,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                 platform_ref,
                 ctx,
                 name,
-                args_dict,
+                arguments,
                 verdict=PermissionMode.DENY,
                 ok=False,
                 output=deny_reason,
@@ -1917,7 +1917,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             )
             return {"content": [{"type": "text", "text": deny_reason}], "isError": True}
 
-        res = await execute_delegate_tool(d, grant, name, args_dict)
+        res = await execute_delegate_tool(d, grant, name, arguments)
         if not res.get("isError"):
             blocks = res.get("content") or []
             raw_text = str(blocks[0].get("text") or "") if blocks and isinstance(blocks[0], dict) else ""
@@ -1950,7 +1950,7 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
             platform_ref,
             ctx,
             name,
-            args_dict,
+            arguments,
             verdict=PermissionMode.ALLOW,
             ok=not bool(res.get("isError")),
             output=res_text,

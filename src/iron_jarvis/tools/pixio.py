@@ -608,6 +608,30 @@ class PixioUploadTool(_PixioTool):
             p, state=state, max_bytes=self._MAX_UPLOAD, engine=engine
         )
 
+    def _check_local_problem(
+        self, p: "Any", *, state: bool = True, engine: Any = None
+    ) -> str:
+        """Invoke ``_local_problem`` while keeping backward compatibility with
+        subclasses overriding ``_local_problem(self, p, *, state=True)`` and
+        still enforcing the Client Wall unconditionally."""
+        if type(self)._local_problem is PixioUploadTool._local_problem:
+            return self._local_problem(p, state=state, engine=engine)
+        from pathlib import Path
+
+        from .base import _network_spelling
+
+        raw_s = str(p)
+        resolved = None
+        if not _network_spelling(raw_s):
+            try:
+                resolved = Path(p).resolve()
+            except OSError:
+                resolved = None
+        wall_err = client_wall_upload_problem(p, resolved, engine=engine)
+        if wall_err:
+            return wall_err
+        return self._local_problem(p, state=state)
+
     preflight_state_tests = ("the file is there", "its size")
 
     def rehearsal_preflight(
@@ -623,7 +647,7 @@ class PixioUploadTool(_PixioTool):
         p = Path(raw_path)
         if not p.is_absolute():
             p = ctx.workspace / raw_path
-        return self._local_problem(
+        return self._check_local_problem(
             p, state=not after_held, engine=getattr(ctx, "engine", None)
         )
 
@@ -661,7 +685,7 @@ class PixioUploadTool(_PixioTool):
         engine = getattr(ctx, "engine", None)
 
         def _validate_read_and_publish() -> tuple[str | None, str, int]:
-            problem = self._local_problem(p, engine=engine)
+            problem = self._check_local_problem(p, engine=engine)
             if problem:
                 return problem, "", 0
             with p.open("rb") as fh:

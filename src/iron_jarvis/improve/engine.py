@@ -587,16 +587,17 @@ class ImprovementEngine:
         fallback. This is ON-DEMAND only — it is never called automatically by the
         default install or the test suite.
         """
-        # C12-A12 (P1): Only include Local-only / client-owned sessions when
-        # reflection runs on a local model on this network, and offload SQLite
-        # reads off the asyncio event loop.
+        # C12-A12 (P1): Only include Local-only (and corrupt-options) sessions
+        # when reflection runs on a local model on this network, and offload
+        # SQLite reads off the asyncio event loop. Non-local client runs stay
+        # eligible and carry `/sessions/<id>` evidence so kept suggestions remain
+        # Client-Walled per run provenance (North Star 7.3).
         is_local = _reflect_stays_local(self.p)
         low = await asyncio.to_thread(
             self._recent_low_scorers,
             limit=limit,
             threshold=threshold,
             include_local_only=is_local,
-            include_client_sessions=is_local,
         )
         context = self._reflection_context(low, threshold)
         suggestions: list[dict] = []
@@ -719,9 +720,7 @@ class ImprovementEngine:
         limit: int,
         threshold: float,
         include_local_only: bool = False,
-        include_client_sessions: bool = False,
     ) -> list[OutcomeRecord]:
-        from ..core.models import Project
         from ..providers.egress import setup_local_only_read
 
         want = max(1, int(limit))
@@ -736,7 +735,6 @@ class ImprovementEngine:
                 )
             )
             sessions_by_id: dict[str, Session] = {}
-            projects_by_id: dict[str, Project] = {}
             for o in rows:
                 sid = str(o.session_id or "")
                 if sid and sid not in sessions_by_id:
@@ -744,36 +742,7 @@ class ImprovementEngine:
                     if srow is not None:
                         db.expunge(srow)
                         sessions_by_id[sid] = srow
-                        pid = str(getattr(srow, "project_id", "") or "").strip()
-                        if pid and pid not in projects_by_id:
-                            prow = db.get(Project, pid)
-                            if prow is not None:
-                                db.expunge(prow)
-                                projects_by_id[pid] = prow
                 db.expunge(o)
-
-        wall_mod = None
-        out_turn = None
-        out_cmap = None
-        sess_folders: dict[str, str] = {}
-        if not include_client_sessions:
-            try:
-                from ..workmap.clients import wall as _wall
-
-                wall_mod = _wall
-                out_turn, out_cmap = _wall.outside_and_map(self.engine)
-                if not getattr(out_turn, "ok", False):
-                    return []
-                resolved_map = _wall.session_owners(
-                    self.engine,
-                    out_cmap,
-                    [str(o.session_id or "") for o in rows if o.session_id],
-                )
-                if resolved_map is None:
-                    return []
-                sess_folders = resolved_map
-            except Exception:  # noqa: BLE001 — fail closed on client check error
-                return []
 
         kept: list[OutcomeRecord] = []
         for o in rows:
@@ -782,50 +751,6 @@ class ImprovementEngine:
             if not include_local_only and sess is not None:
                 lo = setup_local_only_read(getattr(sess, "options_json", ""))
                 if lo is None or lo is True:
-                    continue
-            if not include_client_sessions and wall_mod is not None and out_turn is not None and out_cmap is not None:
-                ws = str(getattr(sess, "workspace_path", "") or "").strip() if sess is not None else ""
-                proj_folder = str(sess_folders.get(sid, "") or "").strip()
-                pid = str(getattr(sess, "project_id", "") or "").strip() if sess is not None else ""
-                prow = projects_by_id.get(pid) if pid else None
-                direct_proj_root = str(getattr(prow, "root", "") or "").strip() if prow is not None else ""
-                direct_proj_name = str(getattr(prow, "name", "") or "").strip() if prow is not None else ""
-                direct_proj_brief = str(getattr(prow, "brief", "") or "").strip() if prow is not None else ""
-                agent_lbl = str(getattr(o, "agent_name", "") or o.agent_type or "")
-                lessons_txt = " ".join(str(x) for x in _loads(o.lessons_applied))
-                if proj_folder and not wall_mod.may_tell(out_turn, out_cmap, folder=proj_folder):
-                    continue
-                if direct_proj_root and not wall_mod.may_tell(out_turn, out_cmap, folder=direct_proj_root):
-                    continue
-                if (direct_proj_name or direct_proj_brief) and not wall_mod.may_tell(
-                    out_turn,
-                    out_cmap,
-                    folder=direct_proj_root or proj_folder or ws,
-                    title=direct_proj_name,
-                    snippet=direct_proj_brief[:3500],
-                ):
-                    continue
-                if ws and ws != proj_folder and not wall_mod.may_tell(out_turn, out_cmap, folder=ws):
-                    continue
-                if not wall_mod.may_tell(
-                    out_turn,
-                    out_cmap,
-                    folder=proj_folder or direct_proj_root or ws,
-                    title=agent_lbl,
-                    snippet=lessons_txt[:3500],
-                ):
-                    continue
-                for slug_candidate in (agent_lbl, direct_proj_name):
-                    spaced = " ".join(
-                        slug_candidate.replace(":", " ").replace("-", " ").replace("_", " ").split()
-                    )
-                    if spaced:
-                        named_hit = wall_mod.names_in(out_cmap, spaced)
-                        if named_hit is None or named_hit:
-                            break
-                else:
-                    named_hit = frozenset()
-                if named_hit is None or named_hit:
                     continue
             kept.append(o)
             if len(kept) >= want:

@@ -356,34 +356,34 @@ def validate_mcp_brain_url(
     """
     raw = str(url or "").strip()
     if not raw:
-        raise ValueError("MCP brain URL is required")
+        raise ValueError("MCP memory base URL is required")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        raise ValueError("MCP brain URL contains control characters")
+        raise ValueError("MCP memory base URL contains control characters")
     if "://" not in raw:
-        raise ValueError("MCP brain URL must include http:// or https:// scheme")
+        raise ValueError("MCP memory base URL must include http:// or https:// scheme")
     after_scheme = raw.split("://", 1)[1]
     authority = re.split(r"[/?#]", after_scheme, maxsplit=1)[0]
     if "\\" in authority:
-        raise ValueError("MCP brain URL authority contains backslash")
+        raise ValueError("MCP memory base URL authority contains backslash")
     parsed = urlparse(raw)
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
         raise ValueError(
-            f"MCP brain URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
+            f"MCP memory base URL scheme {parsed.scheme or '(none)'!r} is not allowed (http/https only)"
         )
     host = (parsed.hostname or "").strip().rstrip(".").lower()
     if not host:
-        raise ValueError("MCP brain URL has no host")
+        raise ValueError("MCP memory base URL has no host")
     try:
         port = parsed.port
     except ValueError as exc:
-        raise ValueError(f"MCP brain URL has invalid port: {exc}") from exc
+        raise ValueError(f"MCP memory base URL has invalid port: {exc}") from exc
     eff_port = port if port is not None else (443 if scheme == "https" else 80)
 
     if host in _METADATA_HOSTS or host.endswith(".metadata.google.internal"):
-        raise ValueError(f"MCP brain URL host {host!r} is a blocked metadata host")
+        raise ValueError(f"MCP memory base URL host {host!r} is a blocked metadata host")
     if _is_noncanonical_ipv4_host(host):
-        raise ValueError(f"MCP brain URL uses non-canonical IPv4 host {host!r}")
+        raise ValueError(f"MCP memory base URL uses non-canonical IPv4 host {host!r}")
 
     if host == "localhost" or host.endswith(".localhost"):
         why = _check_mcp_ip(
@@ -393,7 +393,7 @@ def validate_mcp_brain_url(
             require_private=require_private,
         )
         if why:
-            raise ValueError(f"MCP brain URL host {host!r} refused: {why}")
+            raise ValueError(f"MCP memory base URL host {host!r} refused: {why}")
         return raw
 
     bare_host = host.split("%", 1)[0] if ":" in host else host
@@ -409,7 +409,7 @@ def validate_mcp_brain_url(
             require_private=require_private,
         )
         if why:
-            raise ValueError(f"MCP brain URL IP {host!r} refused: {why}")
+            raise ValueError(f"MCP memory base URL IP {host!r} refused: {why}")
         return raw
 
     if not resolve_dns:
@@ -422,15 +422,15 @@ def validate_mcp_brain_url(
             infos = socket.getaddrinfo(host, eff_port, type=socket.SOCK_STREAM)
             addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
     except OSError as exc:
-        raise ValueError(f"could not resolve MCP brain host {host!r}: {exc}") from exc
+        raise ValueError(f"could not resolve MCP memory base host {host!r}: {exc}") from exc
     if not addrs:
-        raise ValueError(f"MCP brain host {host!r} resolved to no addresses")
+        raise ValueError(f"MCP memory base host {host!r} resolved to no addresses")
     for raw_addr in addrs:
         try:
             ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
         except ValueError as exc:
             raise ValueError(
-                f"MCP brain host {host!r} resolved to invalid IP {raw_addr!r}"
+                f"MCP memory base host {host!r} resolved to invalid IP {raw_addr!r}"
             ) from exc
         why = _check_mcp_ip(
             ip,
@@ -439,7 +439,7 @@ def validate_mcp_brain_url(
             require_private=require_private,
         )
         if why:
-            raise ValueError(f"MCP brain host {host!r} resolves to refused IP {ip}: {why}")
+            raise ValueError(f"MCP memory base host {host!r} resolves to refused IP {ip}: {why}")
     return raw
 
 
