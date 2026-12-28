@@ -59,7 +59,8 @@ def stamp_line(text: str, now: datetime | None = None) -> str:
     an indented continuation so a multi-line note stays one entry."""
     day = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
     body = str(text or "").strip()
-    body = "\n  ".join(body.splitlines()) if "\n" in body else body
+    if "\n" in body:
+        body = "\n  ".join(ln for ln in body.splitlines() if ln.strip())
     return f"- [{day}] {body}"
 
 

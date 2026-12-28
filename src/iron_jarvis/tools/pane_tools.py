@@ -291,28 +291,27 @@ def _pane_folder(raw: Any, workspace: Any, engine: Any = None):
                     "The Client Wall could not be verified, so a terminal was not opened."
                 )
             try:
-                cmap = client_store.load_wall_map(engine) if engine is not None else None
-                if cmap is not None and not isinstance(cmap, client_store.ClientMap):
+                cmap = client_store.load_wall_map(engine)
+                if not isinstance(cmap, client_store.ClientMap):
                     cmap = None
             except Exception:  # noqa: BLE001 — fail closed when unreadable
                 cmap = None
-            if cmap is None and (engine is not None or strict):
-                if engine is not None:
-                    raise ValueError(
-                        "The Client Wall could not be verified, so a terminal was not opened."
-                    )
-                cmap = client_store.EMPTY_MAP
-            if cmap is not None:
-                if not wall.may_tell(turn, cmap, folder=str(folder), title=folder.name):
-                    raise ValueError(
-                        "That folder belongs to a client and a terminal cannot be opened there from this turn."
-                    )
-                if (getattr(turn, "owner", None) is not None or getattr(turn, "outside", False)) and cmap.spans(
-                    str(folder)
-                ):
-                    raise ValueError(
-                        "That folder spans client folders and a terminal cannot be opened there from this turn."
-                    )
+            if cmap is None:
+                raise ValueError(
+                    "The Client Wall could not be verified, so a terminal was not opened."
+                )
+            if not wall.may_tell(turn, cmap, folder=str(folder), title=folder.name):
+                raise ValueError(
+                    "That folder belongs to a client and a terminal cannot be opened there from this turn."
+                )
+            if cmap.spans(str(folder)) or (
+                getattr(turn, "spans", False)
+                and bool(getattr(turn, "folder_key", ""))
+                and wall._key(str(folder)) == getattr(turn, "folder_key", "")
+            ):
+                raise ValueError(
+                    "That folder spans client folders and a terminal cannot be opened there from this turn."
+                )
     return folder
 
 

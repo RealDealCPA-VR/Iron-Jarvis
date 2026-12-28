@@ -250,12 +250,12 @@ def _notes_entries(text: str) -> list[tuple[str, bool, list[str], list[str]]]:
     under an unknown folder, so it is never told."""
     out: list[tuple[str, bool, list[str], list[str]]] = []
     for line in text.split("\n"):
-        if _is_continuation(line) and out:
-            out[-1][2].append(line)
-            out[-1][3].append(line)
-            continue
         if _is_continuation(line):
-            out.append(("\0", True, [line], [line]))  # an orphan: nobody knows its folder
+            if out and any(ln.strip() for ln in out[-1][2]):
+                out[-1][2].append(line)
+                out[-1][3].append(line)
+            else:
+                out.append(("\0", True, [line], [line]))  # orphan: never attach to blank/missing head
             continue
         key, is_local, shown = _split_trailing_markers(line)
         out.append((key, is_local, [shown], [line]))
@@ -602,14 +602,17 @@ class AgentFiles:
             key = _turn_folder()
             rebuilt: list[str] = []
             for ln in text.split("\n"):
-                if _is_continuation(ln):
-                    rebuilt.append(_strip_markers(ln))
+                clean = _strip_markers(ln)
+                if not clean.strip():
+                    rebuilt.append("")
+                elif _is_continuation(ln) and rebuilt and rebuilt[-1].strip():
+                    rebuilt.append(clean)
+                elif _is_continuation(ln):
+                    rebuilt.append(_marked(clean.lstrip(), key, local_only=local_only))
+                elif clean in raw_of:
+                    rebuilt.append(raw_of[clean])
                 else:
-                    clean = _strip_markers(ln)
-                    if clean in raw_of:
-                        rebuilt.append(raw_of[clean])
-                    else:
-                        rebuilt.append(_marked(clean, key, local_only=local_only))
+                    rebuilt.append(_marked(clean, key, local_only=local_only))
             body = "\n".join(rebuilt)
             text = "\n".join([*hidden, body]) if hidden else body
         _atomic_write(path, _trim_to_bytes(text, NOTES_CAP_BYTES))
@@ -626,12 +629,22 @@ class AgentFiles:
         raw_add = _mask_note_text(str(line or "").rstrip("\n"))
         key = _turn_folder()
         local_only = _turn_local_only()
-        parts = raw_add.split("\n")
-        if parts:
-            parts[0] = _marked(parts[0], key, local_only=local_only)
-            for idx in range(1, len(parts)):
-                parts[idx] = _strip_markers(parts[idx])
+        parts: list[str] = []
+        for raw_part in raw_add.split("\n"):
+            clean_part = _strip_markers(raw_part)
+            if not clean_part.strip():
+                # Never keep blank lines inside an appended note; a blank line
+                # would detach subsequent indented lines into an unmarked entry.
+                continue
+            if _is_continuation(raw_part) and parts and any(p.strip() for p in parts):
+                parts.append(clean_part)
+            elif _is_continuation(raw_part):
+                parts.append(_marked(clean_part.lstrip(), key, local_only=local_only))
+            else:
+                parts.append(_marked(clean_part, key, local_only=local_only))
         addition = "\n".join(parts)
+        if not addition:
+            return str(self._notes_path(name))
         if current and not current.endswith("\n"):
             current += "\n"
         path = self._notes_path(name)

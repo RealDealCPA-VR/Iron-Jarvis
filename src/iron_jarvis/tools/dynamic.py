@@ -483,7 +483,8 @@ class ToolCreateTool(Tool):
         from ..detections.redact import mask as _mask
 
         argv_clean = [str(c) for c in command]
-        if any(_mask(arg) != arg for arg in argv_clean):
+        joined_argv = " ".join(argv_clean)
+        if any(_mask(arg) != arg for arg in argv_clean) or _mask(joined_argv) != joined_argv:
             return ToolResult(
                 ok=False,
                 error=(
@@ -491,6 +492,17 @@ class ToolCreateTool(Tool):
                     "Settings and pass them via environment or vault references instead."
                 ),
             )
+
+        def _mask_nested(val: Any) -> Any:
+            if isinstance(val, str):
+                return _mask(val)
+            if isinstance(val, list):
+                return [_mask_nested(v) for v in val]
+            if isinstance(val, dict):
+                return {k: _mask_nested(v) for k, v in val.items()}
+            return val
+
+        params = [_mask_nested(p) for p in params]
         description = _mask(str(args.get("description", "")))
 
         # THE PROGRAM MUST EXIST (v1.205.0). Refused HERE, before anything is

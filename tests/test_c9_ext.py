@@ -540,6 +540,65 @@ async def test_c9_a3_git_read_enforces_client_wall_in_spanning_repo(
         r_fail = await tool.execute({"command": "ls-files"}, ctx)
         assert not r_fail.ok
 
+    # Review regression (C9-A3): folder name != client name + colon commit selectors,
+    # annotated tags to blob/tree, and git pathspec magic prefixes.
+    ws2 = tmp_path / "WorkNonMatch"
+    folder_a = ws2 / "FolderA"
+    folder_b = ws2 / "FolderB"
+    folder_a.mkdir(parents=True)
+    folder_b.mkdir(parents=True)
+    cmap2 = client_store.ClientMap(
+        version=1,
+        confirmed=(
+            ClientRoot("c_acme", "Acme Corp", wm_keys.folder_key(wm_keys.home_folder(str(folder_a))), str(folder_a)),
+            ClientRoot("c_beta", "Beta LLC", wm_keys.folder_key(wm_keys.home_folder(str(folder_b))), str(folder_b)),
+        ),
+        waiting=(),
+        names={
+            "c_acme": ("Acme Corp", client_names.signature("Acme Corp"), ()),
+            "c_beta": ("Beta LLC", client_names.signature("Beta LLC"), ()),
+        },
+        waiting_names={},
+    )
+    monkeypatch.setattr(client_store, "load_map", lambda e: cmap2)
+
+    def _git2(*args: str) -> str:
+        res = subprocess.run(["git", *args], cwd=str(ws2), check=True, capture_output=True, text=True)
+        return res.stdout.strip()
+
+    _git2("init")
+    _git2("config", "user.email", "test@example.com")
+    _git2("config", "user.name", "Test User")
+    (folder_a / "ledger.txt").write_text("SECRET_LEDGER_ROW_991122\n", encoding="utf-8")
+    (ws2 / "public.txt").write_text("PUBLIC_ROW_445566\n", encoding="utf-8")
+    _git2("add", ".")
+    _git2("commit", "-m", "initial")
+    blob_a = _git2("rev-parse", "HEAD:FolderA/ledger.txt")
+    tree_a = _git2("rev-parse", "HEAD:FolderA")
+    _git2("tag", "-a", "tag_blob", blob_a, "-m", "annotated blob tag")
+    _git2("tag", "-a", "tag_tree", tree_a, "-m", "annotated tree tag")
+
+    ctx2 = _ctx(platform, ws2)
+    span2 = wall.turn_wall(platform.engine, str(ws2), "inspect git")
+    assert span2.spans is True
+    with wall.turn_scope(span2):
+        for sel_args in (
+            [":/initial"],
+            ["HEAD@{2020-01-01 00:00:00}"],
+            ["HEAD:public.txt", ":/initial"],
+        ):
+            r_sel = await tool.execute({"command": "show", "args": sel_args}, ctx2)
+            assert "SECRET_LEDGER_ROW_991122" not in (r_sel.output or "")
+            assert "FolderA/ledger.txt" not in (r_sel.output or "")
+
+        assert not (await tool.execute({"command": "show", "args": ["tag_blob"]}, ctx2)).ok
+        assert not (await tool.execute({"command": "show", "args": ["tag_tree"]}, ctx2)).ok
+        assert not (await tool.execute({"command": "diff", "args": ["--", ":(top)FolderA/ledger.txt"]}, ctx2)).ok
+        assert not (await tool.execute({"command": "ls-files", "args": ["--", ":(icase)foldera/ledger.txt"]}, ctx2)).ok
+        # Positive control: allowed blob still succeeds
+        r_ok2 = await tool.execute({"command": "show", "args": ["HEAD:public.txt"]}, ctx2)
+        assert r_ok2.ok and "PUBLIC_ROW_445566" in r_ok2.output
+
 
 # --------------------------------------------------------------------------- #
 # C9-A4: Agent NOTES.md (notebook tool) 4-way security fix
@@ -625,6 +684,46 @@ async def test_c9_a4_agent_notebook_four_way_security(
         r_inj = await nb_tool.execute({"action": "read"}, ctx_hart)
         assert r_inj.ok
         assert inj not in r_inj.output
+
+    # 5. Review regressions (C9-A4): blank-line append, direct multi-line append_notes,
+    # blank-line write_notes, and orphan indented line after blank line never leak.
+    notes_path.write_text("", encoding="utf-8")
+    with wall.turn_scope(smith_turn), egress.local_only_scope(True):
+        r_blank = await nb_tool.execute(
+            {"action": "append", "text": "Line one\n\nSECRET_AFTER_BLANK_LINE"},
+            ctx_smith,
+        )
+        assert r_blank.ok, r_blank.error
+        af.append_notes(slug, "Direct line 1\nSECRET_DIRECT_LINE_2")
+        r_smith_local = await nb_tool.execute({"action": "read"}, ctx_smith)
+        assert r_smith_local.ok
+        assert "SECRET_AFTER_BLANK_LINE" in r_smith_local.output
+        assert "SECRET_DIRECT_LINE_2" in r_smith_local.output
+
+    for leak_turn, leak_ctx, leak_local in (
+        (hart_turn, ctx_hart, False),
+        (hart_turn, ctx_hart, True),
+        (smith_turn, ctx_smith, False),
+    ):
+        with wall.turn_scope(leak_turn), egress.local_only_scope(leak_local):
+            r_chk = await nb_tool.execute({"action": "read"}, leak_ctx)
+            assert r_chk.ok
+            assert "SECRET_AFTER_BLANK_LINE" not in r_chk.output
+            assert "SECRET_DIRECT_LINE_2" not in r_chk.output
+
+    # write_notes with blank line followed by indented line
+    notes_path.write_text("", encoding="utf-8")
+    with wall.turn_scope(smith_turn), egress.local_only_scope(True):
+        af.write_notes(slug, "Line one\n\n  SECRET_WRITE_AFTER_BLANK", engine=platform.engine)
+    with wall.turn_scope(hart_turn), egress.local_only_scope(False):
+        assert "SECRET_WRITE_AFTER_BLANK" not in af.told_notes(slug, engine=platform.engine)
+    with wall.turn_scope(smith_turn), egress.local_only_scope(False):
+        assert "SECRET_WRITE_AFTER_BLANK" not in af.told_notes(slug, engine=platform.engine)
+
+    # Raw blank line + indented continuation on disk is treated as an orphan (never told)
+    notes_path.write_text("\n  ORPHAN_AFTER_BLANK\n", encoding="utf-8")
+    with wall.turn_scope(hart_turn), egress.local_only_scope(False):
+        assert "ORPHAN_AFTER_BLANK" not in af.told_notes(slug, engine=platform.engine)
 
 
 # --------------------------------------------------------------------------- #
@@ -1199,6 +1298,48 @@ async def test_c9_a10_pane_tools_client_wall_name_oracle_and_confinement(
         assert not r_fenced_spawn.ok and not r_fenced_send.ok
         assert sc_fenced is None
 
+    # 4. Review regressions (C9-A10): folder name != client name; spanning turn
+    # refuses opening a PTY in the spanning root; cross-client turn with
+    # engine=None refuses both when load_map succeeds and fails closed when unreadable.
+    ws_nm = tmp_path / "WorkPaneNM"
+    folder_a = ws_nm / "FolderA"
+    folder_b = ws_nm / "FolderB"
+    folder_a.mkdir(parents=True)
+    folder_b.mkdir(parents=True)
+    cmap_nm = client_store.ClientMap(
+        version=1,
+        confirmed=(
+            ClientRoot("c_acme", "Acme Corp", wm_keys.folder_key(wm_keys.home_folder(str(folder_a))), str(folder_a)),
+            ClientRoot("c_beta", "Beta LLC", wm_keys.folder_key(wm_keys.home_folder(str(folder_b))), str(folder_b)),
+        ),
+        waiting=(),
+        names={
+            "c_acme": ("Acme Corp", client_names.signature("Acme Corp"), ()),
+            "c_beta": ("Beta LLC", client_names.signature("Beta LLC"), ()),
+        },
+        waiting_names={},
+    )
+    monkeypatch.setattr(client_store, "load_map", lambda e: cmap_nm)
+    span_nm = wall.turn_wall(platform.engine, str(ws_nm), "open terminal")
+    beta_nm = wall.turn_wall(platform.engine, str(folder_b), "open terminal")
+    assert span_nm.spans is True
+    assert beta_nm.owner == "client:c_beta"
+
+    with wall.turn_scope(span_nm):
+        with pytest.raises(ValueError, match="spans client"):
+            _pane_folder(None, str(ws_nm), engine=platform.engine)
+    with wall.turn_scope(beta_nm):
+        with pytest.raises(ValueError):
+            _pane_folder(str(folder_a), str(folder_b), engine=None)
+        # Also fails closed when load_map raises with engine=None
+        monkeypatch.setattr(
+            client_store,
+            "load_map",
+            lambda e: (_ for _ in ()).throw(client_store.ClientsUnreadable("no db")),
+        )
+        with pytest.raises(ValueError, match="Client Wall"):
+            _pane_folder(str(folder_a), str(folder_b), engine=None)
+
 
 # --------------------------------------------------------------------------- #
 # C9-A11: pdf_forms.fill_form preserves pre-existing dst on verify failure
@@ -1516,7 +1657,7 @@ async def test_c9_a14_tool_create_secret_masking_and_off_loop_execution(
     list_t = dyn_mod.ToolListTool(platform)
     remove_t = dyn_mod.ToolDeleteTool(platform)
 
-    # 1. Secret literal in command argv is REFUSED and not stored
+    # 1. Secret literal in command argv (single arg OR split across argv) is REFUSED
     r_bad_cmd = await create_t.execute(
         {
             "name": "bad_secret_cmd",
@@ -1528,6 +1669,19 @@ async def test_c9_a14_tool_create_secret_masking_and_off_loop_execution(
     assert not r_bad_cmd.ok
     with session_scope(platform.engine) as db:
         assert db.exec(select(DynamicToolRecord).where(DynamicToolRecord.name == "bad_secret_cmd")).first() is None
+
+    bare_tok = ("A" * 16) + ("B" * 16)
+    r_split_cmd = await create_t.execute(
+        {
+            "name": "bad_split_secret_cmd",
+            "description": "Calls internal endpoint",
+            "command": [sys.executable, "-c", "print(1)", "Authorization:", "Bearer " + bare_tok],
+        },
+        ctx,
+    )
+    assert not r_split_cmd.ok
+    with session_scope(platform.engine) as db:
+        assert db.exec(select(DynamicToolRecord).where(DynamicToolRecord.name == "bad_split_secret_cmd")).first() is None
 
     # 2. Secret in description is masked before persisting AND helpers hop off event loop
     observed_tids: dict[str, int] = {}
@@ -1561,6 +1715,14 @@ async def test_c9_a14_tool_create_secret_masking_and_off_loop_execution(
         {
             "name": "ping_svc",
             "description": f"Calls internal API using {secret}",
+            "parameters": [
+                {
+                    "name": "auth_header",
+                    "type": "string",
+                    "description": f"Example header: {secret}",
+                    "default": secret,
+                }
+            ],
             "command": [sys.executable, "-c", "print('pong')"],
         },
         ctx,
@@ -1570,7 +1732,10 @@ async def test_c9_a14_tool_create_secret_masking_and_off_loop_execution(
         rec = db.exec(select(DynamicToolRecord).where(DynamicToolRecord.name == "ping_svc")).first()
         assert rec is not None
         assert secret not in (rec.description or "")
+        assert bare_tok not in (rec.description or "")
         assert secret not in (rec.argv_json or "")
+        assert bare_tok not in (rec.params_json or "")
+        assert secret not in (rec.params_json or "")
 
     r_list = await list_t.execute({}, ctx)
     assert r_list.ok and "ping_svc" in r_list.output

@@ -1238,10 +1238,31 @@ def _arg_touches_walled(
     walled client path."""
     from ..tools.builtins import _builtins_wall_path_ok
 
+    def _strip_pathspec_magic(raw_p: str) -> str:
+        s = raw_p
+        while True:
+            if s.startswith(":("):
+                close = s.find(")")
+                if close > 1:
+                    s = s[close + 1 :]
+                    continue
+                # Malformed :(... — strip leading : so path checks still inspect tail
+                s = s[2:]
+                continue
+            if len(s) >= 2 and s[0] == ":" and s[1] in ("!", "^", "/"):
+                i = 1
+                while i < len(s) and s[i] in ("!", "^", "/"):
+                    i += 1
+                s = s[i:]
+                continue
+            break
+        return s
+
     def _path_denied(raw_p: str) -> bool:
         import posixpath
 
-        raw_norm = raw_p.replace("\\", "/")
+        stripped = _strip_pathspec_magic(raw_p)
+        raw_norm = stripped.replace("\\", "/")
         cleaned = posixpath.normpath(raw_norm).lstrip("/")
         if cleaned == ".":
             cleaned = ""
@@ -1266,7 +1287,12 @@ def _arg_touches_walled(
         if not after_dash and word.startswith("-"):
             continue
         if not after_dash and ":" in word:
-            # Handle rev:path, :0:path, HEAD:Clients/Smith/file.txt, etc.
+            # Handle pathspec magic prefixes (:(top)..., :!..., :^..., :/...)
+            # as well as rev:path, :0:path, HEAD:Clients/Smith/file.txt, etc.
+            if word.startswith(":(") or (len(word) >= 2 and word[0] == ":" and word[1] in ("!", "^", "/")):
+                if _path_denied(word):
+                    return True
+                continue
             path_part = word.rsplit(":", 1)[-1]
             if path_part and _path_denied(path_part):
                 return True
@@ -1426,10 +1452,14 @@ def run(cwd: Any, command: str, args: list[str], *, engine: Any = None) -> ToolR
         if walled_rels:
             if command == "show":
                 # Raw blob/tree objects ignore pathspecs; refuse tree objects
-                # outright and refuse raw blobs unless addressed by an explicit
-                # verified <rev>:<allowed_path> in a repo spanning client folders.
+                # outright, dereference tags to catch tagged trees/blobs, and
+                # refuse raw blobs unless addressed by an explicit verified
+                # <rev>:<allowed_path>. Only skip pathspec exclusions when
+                # EVERY non-flag argument is a confirmed explicit <rev>:<path>
+                # blob (never a commit selector with ":" like ":/initial" or
+                # "HEAD@{2020-01-01 00:00:00}").
                 non_flags = [a for a in run_args if a != "--" and not a.startswith("-")]
-                explicit_rev_paths = bool(non_flags) and all(":" in a for a in non_flags)
+                all_explicit_blobs = bool(non_flags)
                 for target_obj in (non_flags or ["HEAD"]):
                     obj_kind = run_git(
                         ["cat-file", "-t", target_obj],
@@ -1440,15 +1470,29 @@ def run(cwd: Any, command: str, args: list[str], *, engine: Any = None) -> ToolR
                         encoding="utf-8",
                     )
                     kind_word = (obj_kind.out or "").strip().lower()
+                    if obj_kind.code == 0 and kind_word == "tag":
+                        peeled = run_git(
+                            ["cat-file", "-t", f"{target_obj}^{{}}"],
+                            cwd,
+                            timeout=min(5.0, GIT_READ_TIMEOUT_S),
+                            env=env,
+                            identity=False,
+                            encoding="utf-8",
+                        )
+                        if peeled.code == 0:
+                            kind_word = (peeled.out or "").strip().lower()
+                    is_explicit_rev_path = ":" in target_obj and not target_obj.startswith(":/")
                     if obj_kind.code == 0 and (
-                        kind_word == "tree" or (kind_word == "blob" and ":" not in target_obj)
+                        kind_word == "tree" or (kind_word == "blob" and not is_explicit_rev_path)
                     ):
                         return ToolResult(
                             ok=False,
                             error="Cannot show raw git objects in a repository that spans client folders.",
                             data={"command": command},
                         )
-                if not explicit_rev_paths:
+                    if not (obj_kind.code == 0 and kind_word == "blob" and is_explicit_rev_path):
+                        all_explicit_blobs = False
+                if not all_explicit_blobs:
                     run_args = _with_wall_exclusions(command, run_args, cwd_res, walled_rels)
             else:
                 run_args = _with_wall_exclusions(command, run_args, cwd_res, walled_rels)
