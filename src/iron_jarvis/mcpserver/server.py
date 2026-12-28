@@ -1732,6 +1732,100 @@ _LOW_CONNECTIONS: dict[tuple[str, str], str] = {}
 _LOW_MAX = 256
 
 
+async def _record_delegate_invocation(
+    platform: Any,
+    ctx: Any,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    verdict: Any,
+    ok: bool,
+    output: str,
+    denied: bool = False,
+    deny_label: str = "",
+) -> None:
+    """C12-A10 (P1): Record an allowed or denied ``_DELEGATE_TOOLS`` call in
+    the ``ToolInvocation`` audit ledger (off the event loop) and publish the
+    matching ``TOOL_DENIED`` / ``TOOL_EXECUTED`` event. Never raises."""
+    if platform is None:
+        return
+    engine = getattr(platform, "engine", None)
+    event_bus = getattr(platform, "event_bus", None)
+    session_id = str(getattr(ctx, "session_id", "") or "")
+    agent_run_id = str(getattr(ctx, "agent_run_id", "") or "")
+
+    import json
+
+    from ..core.db import session_scope
+    from ..core.events import EventType
+    from ..core.ids import new_id
+    from ..core.models import ToolInvocation
+    from ..detections.redact import mask as _redact_mask
+
+    inv_id = new_id("tool")
+    safe_args = str(_redact_mask(json.dumps(arguments or {}, default=str)))[:4000]
+    safe_output = str(_redact_mask(str(output or "")))[:4000]
+
+    def _write_row() -> None:
+        if engine is None:
+            return
+        with session_scope(engine) as db:
+            db.add(
+                ToolInvocation(
+                    id=inv_id,
+                    session_id=session_id,
+                    agent_run_id=agent_run_id,
+                    tool=name,
+                    args_json=safe_args,
+                    verdict=verdict,
+                    ok=bool(ok),
+                    output=safe_output,
+                )
+            )
+            db.commit()
+
+    try:
+        await asyncio.to_thread(_write_row)
+    except Exception:  # noqa: BLE001 — ledger write must never crash tool call
+        logger.warning(
+            "/mcp could not record ToolInvocation for %s", name, exc_info=True
+        )
+    if event_bus is not None:
+        mode_val = getattr(verdict, "value", str(verdict))
+        try:
+            if denied:
+                await event_bus.publish(
+                    EventType.TOOL_DENIED,
+                    {
+                        "tool": name,
+                        "mode": mode_val,
+                        "reason": safe_output,
+                        "invocation_id": inv_id,
+                        "reversibility": None,
+                        "risk_class": None,
+                        "kind": deny_label or "denied",
+                    },
+                    session_id=session_id,
+                )
+            else:
+                await event_bus.publish(
+                    EventType.TOOL_EXECUTED,
+                    {
+                        "tool": name,
+                        "ok": bool(ok),
+                        "mode": mode_val,
+                        "invocation_id": inv_id,
+                        "reversibility": None,
+                        "risk_class": None,
+                    },
+                    session_id=session_id,
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug(
+                "/mcp could not publish delegate tool event for %s", name, exc_info=True
+            )
+
+
 async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                      sessions: "McpSessionRegistry | None" = None,
                      session_id: str = "") -> dict[str, Any]:
@@ -1756,9 +1850,74 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
     otherwise cross the wire twice.
     """
     if name in _DELEGATE_TOOLS:
+        from ..core.trust import low_trust_refusal
         from ..hosted.multi_team import execute_delegate_tool
+        from ..tools.permissions import PermissionMode
 
-        res = await execute_delegate_tool(d, grant, name, dict(arguments or {}))
+        platform_ref = getattr(d, "platform", None)
+        ctx = (
+            await _door_context(d, grant, platform_ref)
+            if platform_ref is not None
+            else None
+        )
+        args_dict = dict(arguments or {})
+        low_key = (str(grant.pane_id or ""), str(session_id or ""))
+
+        # C12-A10 (P1): Enforce platform.permissions (DENY / explicit ASK) and
+        # _LOW_CONNECTIONS taint gate BEFORE executing delegate tools, and
+        # record every denied and executed call in the ToolInvocation ledger.
+        deny_reason = ""
+        deny_label = ""
+        perms = getattr(platform_ref, "permissions", None) if platform_ref is not None else None
+        mode = perms.mode_for(name, args=args_dict) if perms is not None else None
+        if perms is not None and mode is PermissionMode.DENY:
+            held_msg = perms.held(name, args_dict)
+            deny_reason = held_msg or f"{name} is set to Never run"
+            deny_label = "denied"
+        if not deny_reason and low_key in _LOW_CONNECTIONS:
+            deny_reason = low_trust_refusal(name, True)
+            deny_label = "low trust"
+        if (
+            not deny_reason
+            and perms is not None
+            and mode is PermissionMode.ASK
+            and name in getattr(perms, "_base", {})
+        ):
+            ask_deny, ask_grant = await _ask_the_user(
+                d, None, name, name, args_dict, grant.pane_id
+            )
+            if ask_deny:
+                deny_reason = ask_deny
+                deny_label = "denied"
+            elif ask_grant:
+                now = await asyncio.to_thread(_grant_now, d, grant)
+                if now is None:
+                    reason = MCP_GRANT_GONE_REASON
+                else:
+                    refusal = _door_refusal(d, now, sessions, session_id, name)
+                    reason = refusal[2] if refusal is not None else ""
+                if reason:
+                    deny_reason = f"{MCP_ASK_NO_LONGER_ALLOWED_MESSAGE}: {reason}"
+                    deny_label = "denied"
+                elif low_key in _LOW_CONNECTIONS:
+                    deny_reason = low_trust_refusal(name, True)
+                    deny_label = "low trust"
+
+        if deny_reason:
+            await _record_delegate_invocation(
+                platform_ref,
+                ctx,
+                name,
+                args_dict,
+                verdict=PermissionMode.DENY,
+                ok=False,
+                output=deny_reason,
+                denied=True,
+                deny_label=deny_label,
+            )
+            return {"content": [{"type": "text", "text": deny_reason}], "isError": True}
+
+        res = await execute_delegate_tool(d, grant, name, args_dict)
         if not res.get("isError"):
             blocks = res.get("content") or []
             raw_text = str(blocks[0].get("text") or "") if blocks and isinstance(blocks[0], dict) else ""
@@ -1768,14 +1927,12 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                 fenced, inj = fence_outside_words(raw_text)
                 if inj.get("flagged"):
                     res = {"content": [{"type": "text", "text": fenced}], "isError": False}
-                    low_key = (str(grant.pane_id or ""), str(session_id or ""))
                     if low_key not in _LOW_CONNECTIONS:
                         _LOW_CONNECTIONS[low_key] = str(inj.get("category") or "")
                         while len(_LOW_CONNECTIONS) > _LOW_MAX:
                             _LOW_CONNECTIONS.pop(next(iter(_LOW_CONNECTIONS)))
                         from ..agents.inbound_scan import publish_held_back
 
-                        platform_ref = getattr(d, "platform", None)
                         await publish_held_back(
                             getattr(platform_ref, "event_bus", None),
                             source="what a delegated coding tool wrote",
@@ -1783,6 +1940,22 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
                             tool=name,
                             pane_id=str(grant.pane_id or ""),
                         )
+        res_blocks = res.get("content") or []
+        res_text = (
+            str(res_blocks[0].get("text") or "")
+            if res_blocks and isinstance(res_blocks[0], dict)
+            else ""
+        )
+        await _record_delegate_invocation(
+            platform_ref,
+            ctx,
+            name,
+            args_dict,
+            verdict=PermissionMode.ALLOW,
+            ok=not bool(res.get("isError")),
+            output=res_text,
+            denied=False,
+        )
         return res
     registry = _registry(d)
     platform = getattr(d, "platform", None)

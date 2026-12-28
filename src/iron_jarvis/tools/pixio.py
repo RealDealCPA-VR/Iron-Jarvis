@@ -469,6 +469,92 @@ class PixioStatusTool(_PixioTool):
         )
 
 
+def client_wall_upload_problem(
+    path: Any, resolved: Any = None, *, engine: Any = None
+) -> str:
+    """C12-A4 (P0): Return a refusal reason if publishing local file ``path``
+    (or its resolved symlink target ``resolved``) to Pixio's public CDN would
+    violate the active Client Wall, else ``""``. Fails closed when ``not turn.ok``
+    or when the client map cannot be read. BLOCKING when ``engine`` is provided."""
+    from pathlib import Path
+
+    from ..workmap.clients import store as client_store
+    from ..workmap.clients import wall
+
+    if wall.on_owner_screen():
+        return ""
+    turn = wall.current()
+    if not getattr(turn, "ok", False):
+        return "blocked: Client Wall could not be verified, so public upload was refused"
+    if engine is None:
+        if (
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+        ):
+            return "blocked: Client Wall could not be verified, so public upload was refused"
+        return ""
+    try:
+        cmap = client_store.load_wall_map(engine)
+    except Exception:  # noqa: BLE001 — fail closed
+        return "blocked: Client Wall could not be read, so public upload was refused"
+
+    def _slug_allowed(label: str) -> bool:
+        spaced = " ".join(
+            str(label or "")
+            .replace("-", " ")
+            .replace("_", " ")
+            .replace("/", " ")
+            .replace("\\", " ")
+            .split()
+        )
+        if not spaced:
+            return True
+        try:
+            found = wall.names_in(cmap, spaced)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if found is None:
+            return False
+        if not found:
+            return True
+        if getattr(turn, "outside", False):
+            return False
+        owner = getattr(turn, "owner", None)
+        if owner is not None:
+            return found <= {owner}
+        confirmed = {
+            o[len("client:") :] for o in found if str(o).startswith("client:")
+        }
+        if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+            return False
+        return True
+
+    candidates = [path]
+    if resolved is not None and str(resolved) != str(path):
+        candidates.append(resolved)
+    for cand in candidates:
+        cstr = str(cand)
+        parent = wall.parent_folder(cstr)
+        stem = getattr(cand, "stem", "") or Path(cstr).stem
+        snippet = " ".join(str(stem).replace("-", " ").replace("_", " ").split())
+        if (
+            not wall.may_tell(
+                turn, cmap, folder=parent, title=stem, files=[cstr], snippet=snippet
+            )
+            or not wall.may_tell(
+                turn, cmap, folder=cstr, title=stem, files=[cstr], snippet=snippet
+            )
+            or not _slug_allowed(stem)
+            or not _slug_allowed(cstr)
+        ):
+            return (
+                "blocked: this file belongs to a client protected by the Client Wall "
+                "and cannot be published to a public CDN"
+            )
+    return ""
+
+
 class PixioUploadTool(_PixioTool):
     name = "pixio_upload"
     description = (
@@ -511,12 +597,16 @@ class PixioUploadTool(_PixioTool):
         super().__init__(key_resolver, http, artifact_sink)
         self._http_upload = http_upload or _default_http_upload
 
-    def _local_problem(self, p: "Any", *, state: bool = True) -> str:
+    def _local_problem(
+        self, p: "Any", *, state: bool = True, engine: Any = None
+    ) -> str:
         """Why the local file ``p`` cannot be published, or "". ``state``:
         also test that it is there and its size. BLOCKING."""
         from ..media.pixio_http import local_upload_problem
 
-        return local_upload_problem(p, state=state, max_bytes=self._MAX_UPLOAD)
+        return local_upload_problem(
+            p, state=state, max_bytes=self._MAX_UPLOAD, engine=engine
+        )
 
     preflight_state_tests = ("the file is there", "its size")
 
@@ -533,7 +623,9 @@ class PixioUploadTool(_PixioTool):
         p = Path(raw_path)
         if not p.is_absolute():
             p = ctx.workspace / raw_path
-        return self._local_problem(p, state=not after_held)
+        return self._local_problem(
+            p, state=not after_held, engine=getattr(ctx, "engine", None)
+        )
 
     async def _run(self, key: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw_path = str(args.get("path") or "").strip()
@@ -563,10 +655,13 @@ class PixioUploadTool(_PixioTool):
         if not p.is_absolute():
             p = ctx.workspace / raw_path
 
-        # C9-B14: run blocking disk validation, bounded read (MAX_UPLOAD + 1 to
-        # prevent TOCTOU growth past 200 MB), and multipart POST off the loop.
+        # C9-B14 + C12-A4: run blocking disk + Client Wall validation, bounded
+        # read (MAX_UPLOAD + 1 to prevent TOCTOU growth past 200 MB), and
+        # multipart POST off the loop.
+        engine = getattr(ctx, "engine", None)
+
         def _validate_read_and_publish() -> tuple[str | None, str, int]:
-            problem = self._local_problem(p)
+            problem = self._local_problem(p, engine=engine)
             if problem:
                 return problem, "", 0
             with p.open("rb") as fh:

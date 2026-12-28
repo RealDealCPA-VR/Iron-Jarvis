@@ -196,7 +196,8 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=503, detail="improvement engine unavailable")
         from ...learning.preferences import publish_suggested_noticed
 
-        out = await d.platform.improvement.reflect(limit=limit)
+        bounded_limit = max(1, min(int(limit), 50))
+        out = await d.platform.improvement.reflect(limit=bounded_limit)
         out = await asyncio.to_thread(d.platform.improvement.keep_suggestions, out)
         for row in out.pop("_minted", []):
             await publish_suggested_noticed(d.platform.event_bus, row)

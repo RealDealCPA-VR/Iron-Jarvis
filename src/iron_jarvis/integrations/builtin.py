@@ -74,16 +74,73 @@ REST_SPEC = IntegrationSpec(
 )
 
 
-def _httpx_get(url: str, headers: dict[str, str] | None = None) -> dict:
-    """Default real HTTP GET wrapper (imported lazily to keep import cheap)."""
+#: C12-A8 (P1): Hard cap on integration health-check response bodies (64 KiB).
+_HEALTH_GET_MAX_BYTES = 64 * 1024
+
+
+def _httpx_get(
+    url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    max_bytes: int = _HEALTH_GET_MAX_BYTES,
+) -> dict:
+    """Default real HTTP GET wrapper (imported lazily to keep import cheap).
+
+    C12-A8 (P1): Hardened with ``trust_env=False`` (ambient proxy cannot hijack
+    vaulted auth headers), ``follow_redirects=False`` (redirects cannot bypass
+    SSRF validation), and a bounded streaming read (``max_bytes``, default 64 KiB).
+    Falls back ONLY for monkeypatched non-httpx test doubles that omit those kwargs.
+    """
     import httpx
 
-    resp = httpx.get(url, headers=headers or {}, timeout=10)
-    return {
-        "ok": resp.is_success,
-        "status_code": resp.status_code,
-        "text": resp.text,
+    target = httpx.Client
+    is_real = getattr(target, "__module__", "").startswith("httpx")
+    kw: dict[str, Any] = {
+        "timeout": 10.0,
+        "trust_env": False,
+        "follow_redirects": False,
     }
+    try:
+        client_cm = target(**kw)
+    except TypeError:
+        if is_real:
+            raise
+        kw.pop("trust_env", None)
+        kw.pop("follow_redirects", None)
+        client_cm = target(**kw)
+    with client_cm as client:
+        stream_fn = getattr(client, "stream", None)
+        if callable(stream_fn):
+            with stream_fn("GET", url, headers=headers or {}) as resp:
+                chunks: list[bytes] = []
+                total = 0
+                iter_bytes = getattr(resp, "iter_bytes", None)
+                if callable(iter_bytes):
+                    for chunk in iter_bytes():
+                        if not chunk:
+                            continue
+                        room = max_bytes - total
+                        if room <= 0:
+                            break
+                        piece = chunk[:room]
+                        chunks.append(piece)
+                        total += len(piece)
+                        if total >= max_bytes:
+                            break
+                    body = b"".join(chunks).decode("utf-8", errors="replace")
+                else:
+                    body = str(getattr(resp, "text", "") or "")[:max_bytes]
+                return {
+                    "ok": bool(resp.is_success),
+                    "status_code": resp.status_code,
+                    "text": body,
+                }
+        resp = client.get(url, headers=headers or {})
+        return {
+            "ok": bool(resp.is_success),
+            "status_code": resp.status_code,
+            "text": str(getattr(resp, "text", "") or "")[:max_bytes],
+        }
 
 
 class RestApiIntegration(Integration):

@@ -32,7 +32,7 @@ from .brain import MarkdownBrainConnector
 from .dropbox import DropboxConnector
 from .gdrive import GoogleDriveConnector
 from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
-from .notion import NotionConnector
+from .notion import NotionConnector, validate_database_id
 from .onedrive import OneDriveConnector
 from .ssh import SSHBrainConnector
 
@@ -127,6 +127,31 @@ class CustomSourceStore:
             )
         if kind == "ssh" and not (host.strip() and path.strip()):
             raise ValueError("an ssh source needs a host and a remote path")
+        if kind == "notion":
+            database_id = validate_database_id(database_id)
+        if kind == "mcp":
+            import json as _json
+
+            from .mcp_brain import validate_mcp_brain_url
+
+            mcp_cfg: dict[str, Any] = {}
+            if config_json:
+                try:
+                    parsed_mcp = _json.loads(config_json)
+                    if isinstance(parsed_mcp, dict):
+                        mcp_cfg = parsed_mcp
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"invalid mcp config_json: {exc}") from exc
+            endpoint_url = (endpoint_url or "").strip()
+            cfg_url = str(mcp_cfg.get("url") or "").strip()
+            allow_local_mcp = bool(mcp_cfg.get("allow_local", False))
+            for candidate_url in (endpoint_url, cfg_url):
+                if candidate_url:
+                    validate_mcp_brain_url(
+                        candidate_url,
+                        allow_local=allow_local_mcp,
+                        resolve_dns=False,
+                    )
         if kind == "http_rag":
             if not endpoint_url.strip():
                 raise ValueError("an http_rag source needs an endpoint_url")
@@ -307,7 +332,7 @@ def connector_from_record(
         mcp_secret = rec.token_secret
         conn = McpBrainConnector(
             rec.name,
-            url=rec.endpoint_url or str(cfg.get("url") or ""),
+            url=str(rec.endpoint_url or "").strip() or str(cfg.get("url") or "").strip(),
             headers=dict(cfg.get("headers") or {}),
             token_resolver=(
                 (lambda: secret_resolver(mcp_secret)) if mcp_secret else None
@@ -316,6 +341,7 @@ def connector_from_record(
             args=list(cfg.get("args") or []),
             env=dict(cfg.get("env") or {}),
             roles=_decode_roles(getattr(rec, "roles_json", "")),
+            allow_local=bool(cfg.get("allow_local", False)),
         )
     else:  # pragma: no cover — add() validates kind, but stay defensive
         raise ValueError(f"unknown LTM source kind {rec.kind!r}")

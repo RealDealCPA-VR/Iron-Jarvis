@@ -126,9 +126,13 @@ def register(app: FastAPI, d) -> None:
             return HTTPException(status_code=400, detail=str(exc))
 
         if body.toml:
+            # C12-A6 (P0): Parse body.toml strictly as inline TOML off the event
+            # loop — never interpret an HTTP JSON string as a local/UNC file path.
             try:
-                wf = load_workflow_toml(body.toml)
-            except UnknownStepKind as exc:
+                wf = await asyncio.to_thread(
+                    load_workflow_toml, body.toml, allow_path=False
+                )
+            except ValueError as exc:
                 raise _refused(exc)
         elif body.name and body.steps is not None:
             # Project pin + C7-B2 saved Local-only/folder inheritance: an

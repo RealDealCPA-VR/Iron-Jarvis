@@ -55,6 +55,83 @@ class IntegrationListTool(Tool):
         )
 
 
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "instance-data.ec2.internal",
+})
+_LOCAL_V4_NETS = None
+_LOCAL_V6_NETS = None
+
+
+def _ip_stays_local(ip: Any) -> bool:
+    import ipaddress
+
+    global _LOCAL_V4_NETS, _LOCAL_V6_NETS
+    if _LOCAL_V4_NETS is None:
+        _LOCAL_V4_NETS = (
+            ipaddress.ip_network("127.0.0.0/8"),
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+            ipaddress.ip_network("100.64.0.0/10"),
+        )
+        _LOCAL_V6_NETS = (
+            ipaddress.ip_network("::1/128"),
+            ipaddress.ip_network("fc00::/7"),
+        )
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            return _ip_stays_local(inner)
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    if ip.is_loopback:
+        return True
+    if ip.is_reserved:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in net for net in _LOCAL_V4_NETS)
+    return any(ip in net for net in _LOCAL_V6_NETS)
+
+
+def _url_stays_on_local_network(url: str) -> bool:
+    """Pure offline check whether *url* targets loopback or a private/LAN host
+    (never cloud metadata, never link-local, never 6to4/Teredo public tunnels,
+    never public internet)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return False
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if (
+        host in _BLOCKED_METADATA_HOSTS
+        or host.endswith(".metadata.google.internal")
+        or host.endswith(".metadata.goog")
+    ):
+        return False
+    if host == "localhost" or host.endswith(
+        (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+    ):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return _ip_stays_local(ip)
+
+
 class IntegrationTestTool(Tool):
     """Test connectivity for one integration by id (§19)."""
 
@@ -72,16 +149,35 @@ class IntegrationTestTool(Tool):
         self._registry = registry
         self._resolver = secret_resolver
 
-    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        integration_id = str(args.get("id", "")).strip()
-        if not integration_id:
-            return ToolResult(ok=False, error="missing required arg 'id'")
+    def _run_test_sync(self, integration_id: str, local_only: bool) -> ToolResult:
+        if local_only:
+            spec = self._registry.get_spec(integration_id)
+            if spec is not None and spec.kind != "mock":
+                cfg = self._registry.stored_config(integration_id)
+                base_url = str(cfg.get("base_url") or "").strip()
+                if not _url_stays_on_local_network(base_url):
+                    return ToolResult(
+                        ok=False,
+                        error=(
+                            "This session is Local only, so testing an external "
+                            "integration is refused."
+                        ),
+                    )
         result = self._registry.test(integration_id, self._resolver)
         return ToolResult(
             ok=bool(result.get("ok")),
             output=str(result.get("detail", "")),
             data=result,
         )
+
+    async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        from ..core.events import _local_only_now
+
+        integration_id = str(args.get("id", "")).strip()
+        if not integration_id:
+            return ToolResult(ok=False, error="missing required arg 'id'")
+        local_only = bool(getattr(ctx, "local_only", False) or _local_only_now())
+        return await asyncio.to_thread(self._run_test_sync, integration_id, local_only)
 
 
 # --------------------------------------------------------------------------- #

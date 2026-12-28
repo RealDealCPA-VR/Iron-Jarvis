@@ -83,6 +83,7 @@ _HOSTNAME_RE = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,62})(?:\.[a-z0-9_](?:[a-z0
 INTERNET_TOOLS: frozenset[str] = frozenset({
     "web_search", "web_fetch", "delegate_remote", "model_download",
     "pixio_generate", "pixio_upload", "pixio_models", "pixio_params", "pixio_status",
+    "integration_test",
 })
 
 #: Tools that run a command or a script (v1.332.0). Any of them can open a

@@ -582,25 +582,53 @@ def step_at(workflow: "WorkflowDef", at: Any) -> Step:
     return step
 
 
-def _read_toml_text(path_or_str: str | Path) -> str:
-    """Return TOML text from either a filesystem path or a literal string."""
+def _read_toml_text(path_or_str: str | Path, *, allow_path: bool = True) -> str:
+    """Return TOML text from either a filesystem path or a literal string.
+
+    C12-A6 (P0): HTTP callers pass ``allow_path=False`` so request bodies are
+    parsed strictly as inline TOML without touching the filesystem. When
+    ``allow_path=True`` (CLI/local callers), UNC/device spellings are rejected
+    before any ``stat()`` and file reads must satisfy ``fs_policy.fs_read_ok``.
+    """
+    if not allow_path:
+        if isinstance(path_or_str, Path):
+            raise ValueError("workflow TOML must be inline text, not a file path")
+        return str(path_or_str)
+
+    from ..core.fs_policy import fs_read_ok
+    from ..tools.base import _network_spelling
+
     if isinstance(path_or_str, Path):
+        raw = str(path_or_str)
+        if _network_spelling(raw):
+            raise ValueError("workflow file path on a network or device location is refused")
+        ok, reason = fs_read_ok(raw)
+        if not ok:
+            raise ValueError(f"blocked: {reason}")
         return path_or_str.read_text(encoding="utf-8")
+
     text = str(path_or_str)
-    # Treat the argument as a path only if it actually points at a file; a
-    # multi-line TOML string would raise on Path.is_file (guarded below).
-    try:
-        candidate = Path(text)
-        if candidate.is_file():
+    # Multi-line strings are always inline TOML; only single-line values could
+    # be filesystem paths. Reject UNC/device paths before any stat().
+    if "\n" not in text and "\r" not in text:
+        if _network_spelling(text):
+            raise ValueError("workflow file path on a network or device location is refused")
+        try:
+            candidate = Path(text)
+            is_file = candidate.is_file()
+        except (OSError, ValueError):
+            is_file = False
+        if is_file:
+            ok, reason = fs_read_ok(str(candidate))
+            if not ok:
+                raise ValueError(f"blocked: {reason}")
             return candidate.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        pass
     return text
 
 
-def load_workflow_toml(path_or_str: str | Path) -> WorkflowDef:
+def load_workflow_toml(path_or_str: str | Path, *, allow_path: bool = True) -> WorkflowDef:
     """Load a workflow from a ``.toml`` file path or a raw TOML string."""
-    data = tomllib.loads(_read_toml_text(path_or_str))
+    data = tomllib.loads(_read_toml_text(path_or_str, allow_path=allow_path))
     return load_workflow(data)
 
 

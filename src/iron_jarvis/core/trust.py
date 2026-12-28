@@ -362,6 +362,17 @@ SWARM_LOW_TRUST_DENY: frozenset[str] = frozenset(
     {"swarm_spawn", "swarm_merge", "swarm_retire"}
 )
 
+#: C12-A4 / C12-A8 (P0/P1): Public-CDN media upload (``pixio_upload``) and
+#: authenticated external integration probe (``integration_test``) are kept
+#: away from every low-trust or tainted run. Kept apart from ``LOW_TRUST_DENY``
+#: / ``CODE_DENY`` (matching ``REHEARSE_LOW_TRUST_DENY`` and
+#: ``SWARM_LOW_TRUST_DENY``) so dashboard ``lib/trustWords.ts`` stays in
+#: lockstep with ``LOW_TRUST_DENY | CODE_DENY`` while ``deny_names``,
+#: ``low_trust_overrides``, and ``kept_away`` enforce them across every lane.
+OUTBOUND_LOW_TRUST_DENY: frozenset[str] = frozenset(
+    {"pixio_upload", "integration_test"}
+)
+
 
 #: v1.509.0 (second review F1, decision E1): the tools that READ ACROSS THIS
 #: COMPUTER — its memory, lessons, notes, memory base, past chats and runs,
@@ -522,7 +533,13 @@ def deny_names(
     tools and their permission keys when *registry* is supplied, C5-A1), plus
     ``TAINTED_DENY`` once the run has read flagged content, plus
     ``REMOTE_RUN_DENY`` for a run another computer's task started."""
-    names = LOW_TRUST_DENY | CODE_DENY | REHEARSE_LOW_TRUST_DENY | SWARM_LOW_TRUST_DENY
+    names = (
+        LOW_TRUST_DENY
+        | CODE_DENY
+        | REHEARSE_LOW_TRUST_DENY
+        | SWARM_LOW_TRUST_DENY
+        | OUTBOUND_LOW_TRUST_DENY
+    )
     if tainted:
         names = names | TAINTED_DENY
     if remote:
@@ -619,7 +636,13 @@ def normalize_trust(value: object) -> str:
 
 def low_trust_overrides(
     base: Mapping[str, str] | None,
-    names: Iterable[str] = LOW_TRUST_DENY | CODE_DENY | REHEARSE_LOW_TRUST_DENY | SWARM_LOW_TRUST_DENY,
+    names: Iterable[str] = (
+        LOW_TRUST_DENY
+        | CODE_DENY
+        | REHEARSE_LOW_TRUST_DENY
+        | SWARM_LOW_TRUST_DENY
+        | OUTBOUND_LOW_TRUST_DENY
+    ),
     *,
     registry: Any = None,
 ) -> dict[str, str]:
@@ -692,6 +715,7 @@ def kept_away(armed: Iterable[str], *, registry: Any = None) -> list[str]:
         LOW_TRUST_DENY
         | REHEARSE_LOW_TRUST_DENY
         | SWARM_LOW_TRUST_DENY
+        | OUTBOUND_LOW_TRUST_DENY
         | (custom_deny_names(registry) if registry is not None else frozenset())
     )
     return [str(t) for t in armed if str(t) in blocked]

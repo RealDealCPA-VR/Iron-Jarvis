@@ -126,40 +126,92 @@ def register_tools_and_skills(app: FastAPI, d) -> None:
         """USE a skill right here: the skill's full instructions + the user's
         request go to the model in one shot (retry/failover included) and the
         result comes straight back — no session plumbing."""
-        sk = d.platform.skills.get(name)
+        import contextlib
+
+        from ...personas.voice import voice_section
+        from ...profile import profile_block
+        from ...providers import egress
+        from ...providers.adapters.base import LLMMessage
+        from ...providers.failure_words import peer_gone_words
+        from ...skills.framework import guarded_instructions
+
+        sk = await asyncio.to_thread(d.platform.skills.get, name)
         if sk is None:
             raise HTTPException(status_code=404, detail="no such skill")
         if not (body.request or "").strip():
             raise HTTPException(status_code=400, detail="request is required")
         provider = body.provider or d.platform.config.default_provider
         model = body.model or d.platform.config.default_model
+        is_local_only = bool(getattr(sk, "local_only", False))
+        # C12-A3 (P0): Local-only skills may never be sent to a cloud model.
+        # Check peer_gone_name first (42-a invariant) before judging network place.
+        if is_local_only:
+            gone = egress.peer_gone_name(provider, d.platform.providers)
+            if gone:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{peer_gone_words(gone)} Pick another model and try again.",
+                )
+            if not egress.stays_on_this_network(
+                provider, d.platform.providers, d.platform.config, model=model
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "This skill is Local only, so it cannot be sent to a cloud "
+                        "model. Pick a local model and try again."
+                    ),
+                )
         try:
-            adapter = d.platform.providers.get(provider, model)
+            adapter = await asyncio.to_thread(d.platform.providers.get, provider, model)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=plain_failure("That model could not be used. Choose another model in Settings.", exc))
-        from ...providers.adapters.base import LLMMessage
+            raise HTTPException(
+                status_code=400,
+                detail=plain_failure(
+                    "That model could not be used. Choose another model in Settings.", exc
+                ),
+            )
+        if is_local_only:
+            eff_provider = str(getattr(adapter, "provider", "") or provider)
+            eff_model = str(getattr(adapter, "model", "") or model)
+            if not egress.stays_on_this_network(
+                eff_provider, d.platform.providers, d.platform.config, model=eff_model
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "This skill is Local only, so it cannot be sent to a cloud "
+                        "model. Pick a local model and try again."
+                    ),
+                )
 
+        instructions = guarded_instructions(
+            sk,
+            event_bus=getattr(d.platform, "event_bus", None),
+            session_id="chat",
+            cap=8000,
+        )
         system = (
             "Fulfil the user's request by FOLLOWING this skill playbook exactly.\n\n"
-            f"# Skill: {sk.name}\n{sk.instructions[:8000]}"
+            f"# Skill: {sk.name}\n{instructions}"
         )
         # THE IDENTITY SPINE (v1.506.0, north-star 6.9): the reply comes
         # straight back to the user, so it carries the voice and the profile
         # like every other seam (agents/runtime.py, same order and text). The
         # playbook leads; both are bounded and never raise.
-        from ...personas.voice import voice_section
-        from ...profile import profile_block
-
-        system += voice_section(d.platform)
-        _profile = profile_block(d.platform)
+        voice = await asyncio.to_thread(voice_section, d.platform)
+        _profile = await asyncio.to_thread(profile_block, d.platform)
+        system += voice
         if _profile:
             system += "\n\n" + _profile
-        resp, used_provider, used_model = await d._one_shot_complete(
-            provider,
-            adapter,
-            system=system,
-            messages=[LLMMessage(role="user", content=body.request.strip()[:6000])],
-        )
+        scope_cm = egress.local_only_scope(True) if is_local_only else contextlib.nullcontext()
+        with scope_cm:
+            resp, used_provider, used_model = await d._one_shot_complete(
+                provider,
+                adapter,
+                system=system,
+                messages=[LLMMessage(role="user", content=body.request.strip()[:6000])],
+            )
         return {
             "reply": resp.text or "(no reply)",
             "skill": sk.name,

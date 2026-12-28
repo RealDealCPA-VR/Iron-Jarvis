@@ -845,6 +845,14 @@ class MemoryFabric:
         ltm = self.ltm
         if ltm is None:
             return []
+        # C12-A7 (P0): Under Local-only scope, restrict LTM search to local
+        # connectors even when MemoryFabric.recall() is invoked directly.
+        from ..providers import egress as _egress
+
+        if _egress.current_scope().on:
+            ltm = _egress.local_ltm(ltm)
+            if ltm is None:
+                return []
         try:
             if bases:
                 raw = []
@@ -906,16 +914,21 @@ class MemoryFabric:
         return self._walled_notes(out) if out else out
 
     def _walled_notes(self, hits: list[FabricHit]) -> list[FabricHit]:
-        """THE CLIENT WALL over long-term note passages: a note whose file path
-        (``ref``), title, or snippet belongs to or names another client is not
+        """THE CLIENT WALL over long-term note passages (C12-A7 hardened): a
+        note whose connector folder, resolved file path (``ref``), title,
+        snippet, or full note body belongs to or names another client is not
         recalled into this turn (``workmap.clients.wall.may_tell``). The
         owner's own screens are not walled, and a fabric with no database has
-        no client record to wall by. Fails closed when the turn failed closed
-        or the client record cannot be read. Runs in the store's job thread,
-        which carries the caller's context. Never raises."""
+        no client record to wall by. Fails closed when the turn failed closed,
+        the client record cannot be read, or full note text cannot be read.
+        Runs in the store's job thread, which carries the caller's context.
+        Never raises."""
         if not hits:
             return hits
         try:
+            from pathlib import Path
+
+            from ..ltm.base import NoteOpUnsupported
             from ..workmap.clients import store as client_store
             from ..workmap.clients import wall
 
@@ -927,21 +940,134 @@ class MemoryFabric:
             if self.engine is None:
                 return hits
             cmap = client_store.load_wall_map(self.engine)
-            out: list[FabricHit] = []
-            for h in hits:
-                ref = str(h.ref or "")
-                is_url = ref.lower().startswith(("http://", "https://"))
-                folder = "" if is_url else wall.parent_folder(ref)
-                files = [ref] if folder else ()
-                if wall.may_tell(
+            ltm = self.ltm
+
+            def _may_tell_chunked(
+                *, folder: str, title: str, files: Any, text: str
+            ) -> bool:
+                full = str(text or "")[:200_000]
+                if not wall.may_tell(
                     turn,
                     cmap,
                     folder=folder,
-                    title=h.title or "",
+                    title=title,
                     files=files,
-                    snippet=h.snippet or "",
+                    snippet=full[:3500],
                 ):
-                    out.append(h)
+                    return False
+                if len(full) <= 3500:
+                    return True
+                pos = 3000
+                while pos < len(full):
+                    if not wall.may_tell(
+                        turn,
+                        cmap,
+                        folder=folder,
+                        title="",
+                        files=files,
+                        snippet=full[pos : pos + 3500],
+                    ):
+                        return False
+                    pos += 3000
+                return True
+
+            def _slug_allowed(label: str) -> bool:
+                spaced = " ".join(
+                    str(label or "")
+                    .replace("-", " ")
+                    .replace("_", " ")
+                    .split()
+                )
+                if not spaced:
+                    return True
+                try:
+                    found = wall.names_in(cmap, spaced)
+                except Exception:  # noqa: BLE001 — fail closed
+                    return False
+                if found is None:
+                    return False
+                if not found:
+                    return True
+                if getattr(turn, "outside", False):
+                    return False
+                owner = getattr(turn, "owner", None)
+                if owner is not None:
+                    return found <= {owner}
+                confirmed = {
+                    o[len("client:") :]
+                    for o in found
+                    if str(o).startswith("client:")
+                }
+                if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+                    return False
+                return True
+
+            out: list[FabricHit] = []
+            for h in hits:
+                origin = str((h.extra or {}).get("origin") or "").strip()
+                if origin and not _slug_allowed(origin):
+                    continue
+                conn = None
+                if ltm is not None and origin and callable(getattr(ltm, "get", None)):
+                    try:
+                        conn = ltm.get(origin)
+                    except Exception:  # noqa: BLE001
+                        conn = None
+                conn_dir = str(getattr(conn, "dir", "") or "").strip()
+                if conn_dir and not wall.may_tell(turn, cmap, folder=conn_dir):
+                    continue
+                ref = str(h.ref or "")
+                is_url = ref.lower().startswith(("http://", "https://"))
+                resolved_ref = ref
+                if not is_url and ref and conn_dir:
+                    try:
+                        p_ref = Path(ref)
+                        if not p_ref.is_absolute():
+                            resolved_ref = str(Path(conn_dir) / p_ref)
+                    except (OSError, ValueError):
+                        resolved_ref = ref
+                folder = "" if is_url else (wall.parent_folder(resolved_ref) or conn_dir)
+                files = [resolved_ref] if (not is_url and resolved_ref) else ()
+                title = h.title or ""
+                if title and not _slug_allowed(title):
+                    continue
+                if not is_url and resolved_ref:
+                    try:
+                        ref_stem = Path(resolved_ref).stem
+                    except (OSError, ValueError):
+                        ref_stem = ""
+                    if ref_stem and not _slug_allowed(ref_stem):
+                        continue
+                if not _may_tell_chunked(
+                    folder=folder, title=title, files=files, text=h.snippet or ""
+                ):
+                    continue
+                if not is_url and resolved_ref and not wall.may_tell(
+                    turn, cmap, folder=resolved_ref, title=title, files=files
+                ):
+                    continue
+                # Full-body scan beyond 200-char snippet truncation (C12-A7).
+                full_text: str | None = None
+                if conn is not None and ref and callable(getattr(conn, "read", None)):
+                    try:
+                        full_text = str(conn.read(ref))
+                    except NoteOpUnsupported:
+                        full_text = None
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable note
+                        continue
+                if full_text is None and not is_url and resolved_ref:
+                    try:
+                        p_full = Path(resolved_ref)
+                        if p_full.is_file():
+                            with p_full.open("r", encoding="utf-8", errors="replace") as fh:
+                                full_text = fh.read(200_000)
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable file
+                        continue
+                if full_text is not None and not _may_tell_chunked(
+                    folder=folder, title=title, files=files, text=full_text
+                ):
+                    continue
+                out.append(h)
             return out
         except Exception:  # noqa: BLE001 — unsure: no note passage
             log.debug("memory fabric: the client wall could not be read for notes", exc_info=True)

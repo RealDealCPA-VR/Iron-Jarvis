@@ -12,12 +12,31 @@ handled gracefully: ``search`` returns ``[]`` and ``append`` raises a clear erro
 from __future__ import annotations
 
 from typing import Any, Callable
+from urllib.parse import quote
 
 import re
 
-from .base import CHANGE_ACTIONS, LTMConnector, NoteOpUnsupported
+from .base import CHANGE_ACTIONS, LTMConnector, NoteOpUnsupported, _mask_ltm_text
 
 _PAGE_ID_RX = re.compile(r"([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
+#: C12-A9 (P1): Strict Notion database ID syntax (blocks URL path traversal,
+#: query/fragment smuggling, and control characters while permitting UUID/32-hex
+#: and alphanumeric hyphenated IDs).
+_DATABASE_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def validate_database_id(database_id: Any) -> str:
+    """Validate a Notion database ID before interpolating it into API URLs."""
+    val = str(database_id or "").strip()
+    if (
+        not val
+        or ".." in val
+        or "/" in val
+        or "\\" in val
+        or not _DATABASE_ID_RX.fullmatch(val)
+    ):
+        raise ValueError(f"invalid Notion database_id: {val[:60]!r}")
+    return val
 
 #: Notion's own limits (v1.406.0 review): one text piece holds at most 2,000
 #: characters and one rich_text array 100 pieces; a page of children is 100
@@ -55,12 +74,22 @@ class NotionConnector(LTMConnector):
         http: Any,
         title_property: str = "Name",
     ) -> None:
-        self.database_id = database_id
+        self.database_id = validate_database_id(database_id)
         self.token_resolver = token_resolver
         self.http = http
         self.title_property = title_property
         #: v1.408.0: the database's REAL title column was looked up once.
         self._title_checked = False
+
+    @staticmethod
+    def _check_local_only() -> None:
+        """C12-A9 (P1): Refuse outbound Notion cloud requests under Local only."""
+        from ..providers import egress as _egress
+
+        if _egress.current_scope().on:
+            raise RuntimeError(
+                "This session is Local only, so Notion cannot be accessed."
+            )
 
     # -- the title column (v1.408.0) ---------------------------------------
     @staticmethod
@@ -120,6 +149,7 @@ class NotionConnector(LTMConnector):
 
     # -- LTMConnector -----------------------------------------------------
     def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
+        self._check_local_only()
         headers = self._headers()
         if headers is None:
             return []  # missing token -> empty, never a crash
@@ -139,25 +169,28 @@ class NotionConnector(LTMConnector):
         return hits[:k]
 
     def append(self, title: str, content: str) -> str:
+        self._check_local_only()
         headers = self._headers()
         if headers is None:
             raise RuntimeError(
                 "Notion token not configured; set the Notion token secret to append."
             )
+        safe_title = _mask_ltm_text(str(title or ""))
+        safe_content = _mask_ltm_text(str(content or ""))
         url = f"{API_BASE}/pages"
 
         def build() -> dict[str, Any]:
             return {
                 "parent": {"database_id": self.database_id},
                 "properties": {
-                    self.title_property: {"title": [{"text": {"content": title}}]}
+                    self.title_property: {"title": [{"text": {"content": safe_title}}]}
                 },
                 "children": [
                     {
                         "object": "block",
                         "type": "paragraph",
                         # v1.406.0 review: in pieces Notion accepts (see update).
-                        "paragraph": {"rich_text": rich_text_pieces(content)},
+                        "paragraph": {"rich_text": rich_text_pieces(safe_content)},
                     }
                 ],
             }
@@ -210,6 +243,7 @@ class NotionConnector(LTMConnector):
         return self._json(patch(url, json=body, headers=headers))
 
     def read(self, ref: str) -> str:
+        self._check_local_only()
         headers = self._need_headers()
         pid = self.page_id(ref)
         lines: list[str] = []
@@ -220,7 +254,7 @@ class NotionConnector(LTMConnector):
         for _ in range(READ_MAX_PAGES):
             url = f"{API_BASE}/blocks/{pid}/children?page_size=100"
             if cursor:
-                url += f"&start_cursor={cursor}"
+                url += f"&start_cursor={quote(cursor, safe='')}"
             data = self._json(self.http.get(url, headers=headers))
             for block in data.get("results", []) or []:
                 kind = block.get("type", "")
@@ -235,19 +269,22 @@ class NotionConnector(LTMConnector):
         return "\n\n".join(lines)
 
     def update(self, ref: str, content: str) -> str:
+        self._check_local_only()
         headers = self._need_headers()
         pid = self.page_id(ref)
+        safe_content = _mask_ltm_text(str(content or ""))
         # v1.406.0 review: Notion refuses a text piece over 2,000 characters
         # (a 400 the save path read as "unavailable", so the note was queued
         # and every Retry failed the same way). One paragraph, in pieces.
         body = {"children": [{
             "object": "block", "type": "paragraph",
-            "paragraph": {"rich_text": rich_text_pieces(content)},
+            "paragraph": {"rich_text": rich_text_pieces(safe_content)},
         }]}
         self._patch(f"{API_BASE}/blocks/{pid}/children", body, headers)
         return ref
 
     def change(self, action: str, ref: str, to: str = "") -> str:
+        self._check_local_only()
         action = str(action or "").strip().lower()
         if action not in CHANGE_ACTIONS:
             raise NoteOpUnsupported(f"notion: unknown change {action!r}")
@@ -258,8 +295,9 @@ class NotionConnector(LTMConnector):
             self._patch(f"{API_BASE}/pages/{pid}", {"archived": True}, headers)
             return ref
         if action == "rename" and str(to or "").strip():
+            safe_to = _mask_ltm_text(str(to).strip())
             self._patch(f"{API_BASE}/pages/{pid}", {"properties": {
-                self.title_property: {"title": [{"text": {"content": str(to).strip()}}]}
+                self.title_property: {"title": [{"text": {"content": safe_to}}]}
             }}, headers)
             return ref
         raise NoteOpUnsupported(f"notion: Iron Jarvis cannot {action} a page — do it in Notion")

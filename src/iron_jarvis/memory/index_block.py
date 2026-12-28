@@ -83,6 +83,128 @@ def _one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
+def _is_injection_label(text: Any) -> bool:
+    """C12-A1 (P0): True if a base name or file stem carries prompt-injection
+    text (checked both verbatim and with slug hyphens/underscores spaced)."""
+    raw = _one_line(text)
+    if not raw:
+        return False
+    try:
+        from ..computeruse.safety import detect_injection
+
+        if detect_injection(raw).get("flagged"):
+            return True
+        spaced = " ".join(raw.replace("-", " ").replace("_", " ").split())
+        if spaced != raw and detect_injection(spaced).get("flagged"):
+            return True
+        return False
+    except Exception:  # noqa: BLE001 — fail closed so unscanned text never injects
+        return True
+
+
+def _safe_label(text: Any) -> str:
+    """Fold whitespace and defang untrusted-content fence markers."""
+    raw = _one_line(text)
+    if not raw:
+        return ""
+    try:
+        from ..core.promptguard import defang
+
+        return _one_line(defang(raw))
+    except Exception:  # noqa: BLE001
+        return raw
+
+
+def _wall_state(platform: Any) -> tuple[bool, Any, Any, Any, bool]:
+    """C12-A1 (P0): Resolve ``(active, wall_mod, turn, cmap, failed_closed)``.
+
+    Skips filtering only on the owner's own screens (``wall.on_owner_screen()``).
+    Fails closed when ``not turn.ok`` or ``client_store.load_wall_map(engine)``
+    raises. Always loads via ``load_wall_map`` (H-37 invariant)."""
+    try:
+        from ..workmap.clients import store as client_store
+        from ..workmap.clients import wall as client_wall
+    except Exception:  # noqa: BLE001 — fail closed
+        return True, None, None, None, True
+    if client_wall.on_owner_screen():
+        return False, client_wall, None, None, False
+    turn = client_wall.current()
+    if not getattr(turn, "ok", False):
+        return True, client_wall, turn, None, True
+    engine = getattr(platform, "engine", None)
+    if engine is None:
+        return False, client_wall, turn, None, False
+    try:
+        cmap = client_store.load_wall_map(engine)
+    except Exception:  # noqa: BLE001 — fail closed
+        return True, client_wall, turn, None, True
+    return True, client_wall, turn, cmap, False
+
+
+def _name_snippet(label: str) -> str:
+    return " ".join(label.replace("-", " ").replace("_", " ").split())
+
+
+def _wall_allows_slug(wall_mod: Any, turn: Any, cmap: Any, label: str) -> bool:
+    """Case-insensitive client-name check for lowercase file stems and slugified
+    base names (``wall.may_tell``'s prose detector is case-sensitive, whereas
+    note filenames and connector slugs are routinely lowercase)."""
+    spaced = _name_snippet(label)
+    if not spaced:
+        return True
+    try:
+        found = wall_mod.names_in(cmap, spaced)
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if found is None:
+        return False
+    if not found:
+        return True
+    if getattr(turn, "outside", False):
+        return False
+    owner = getattr(turn, "owner", None)
+    if owner is not None:
+        return found <= {owner}
+    confirmed = {o[len("client:") :] for o in found if str(o).startswith("client:")}
+    if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+        return False
+    return True
+
+
+def _project_allowed_by_wall(
+    platform: Any, project_id: "str | None", wall_mod: Any, turn: Any, cmap: Any
+) -> bool:
+    """C12-A1 (P0): True iff the project row (if present) is allowed by the
+    active Client Wall. Fails closed on DB errors."""
+    if not project_id:
+        return True
+    engine = getattr(platform, "engine", None)
+    if engine is None:
+        return True
+    try:
+        from ..core.db import session_scope
+        from ..core.models import Project
+
+        with session_scope(engine) as db:
+            proj = db.get(Project, project_id)
+            if proj is None:
+                return True
+            p_root = str(getattr(proj, "root", "") or "").strip()
+            p_name = str(getattr(proj, "name", "") or "").strip()
+            p_brief = str(getattr(proj, "brief", "") or "").strip()
+    except Exception:  # noqa: BLE001 — fail closed
+        return False
+    if p_root and not wall_mod.may_tell(turn, cmap, folder=p_root):
+        return False
+    if (p_name or p_brief) and not wall_mod.may_tell(
+        turn, cmap, folder=p_root, title=p_name, snippet=p_brief[:3500]
+    ):
+        return False
+    if p_name and not _wall_allows_slug(wall_mod, turn, cmap, p_name):
+        return False
+    return True
+
+
 def _clamp(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
@@ -192,9 +314,12 @@ def _bases_line(conns: list[Any], files_by_name: dict[str, list]) -> str:
     parts: list[str] = []
     for conn in conns[:_MAX_BASES_LISTED]:
         try:
-            name = _one_line(getattr(conn, "name", ""))
+            raw_name = str(getattr(conn, "name", ""))
+            name = _safe_label(raw_name)
+            if not name:
+                continue
             kind = _kind_of(conn)
-            files = files_by_name.get(name)
+            files = files_by_name.get(raw_name)
             if files is not None:
                 n = len(files)
                 count = "empty" if n == 0 else f"{n} note" + ("s" if n != 1 else "")
@@ -349,8 +474,8 @@ def _recent_titles(
     for name in names:
         for path, mtime in files_by_name.get(name) or []:
             try:
-                title = _one_line(getattr(path, "stem", "")) or _one_line(path)
-                if not title:
+                title = _safe_label(getattr(path, "stem", "")) or _safe_label(path)
+                if not title or _is_injection_label(title):
                     continue
                 stamped.append((mtime, _clamp(title, _TITLE_CHARS)))
             except Exception:  # noqa: BLE001 — skip one bad file, keep the rest
@@ -371,13 +496,62 @@ def memory_index_block(
     """The compact "# What I can remember" prompt block, or ``""`` when there
     is nothing to say (no bases, no graph rows, no titles). NEVER raises."""
     try:
-        conns = _connectors(platform)
+        wall_on, wall_mod, wall_turn, wall_cmap, wall_err = _wall_state(platform)
+        raw_conns = _connectors(platform)
+        raw_conn_names = {_one_line(getattr(c, "name", "")) for c in raw_conns}
+        conns: list[Any] = []
         files_by_name: dict[str, list] = {}
-        for conn in conns:
-            files = _local_notes(conn)
-            if files is not None:
-                files_by_name[str(getattr(conn, "name", ""))] = files
+        if not (wall_on and wall_err):
+            for conn in raw_conns:
+                cname = _safe_label(getattr(conn, "name", ""))
+                if not cname or _is_injection_label(cname):
+                    continue
+                cdir = str(getattr(conn, "dir", "") or "").strip()
+                if wall_on:
+                    cfiles = [cdir] if cdir else ()
+                    if not wall_mod.may_tell(
+                        wall_turn,
+                        wall_cmap,
+                        folder=cdir,
+                        title=cname,
+                        files=cfiles,
+                        snippet=_name_snippet(cname),
+                    ) or not _wall_allows_slug(wall_mod, wall_turn, wall_cmap, cname):
+                        continue
+                conns.append(conn)
+                files = _local_notes(conn)
+                if files is not None:
+                    kept_files: list[tuple[Any, float]] = []
+                    for path, mtime in files:
+                        try:
+                            pstr = str(path)
+                            stem = _safe_label(getattr(path, "stem", "")) or _safe_label(pstr)
+                            if wall_on:
+                                parent = wall_mod.parent_folder(pstr) or cdir
+                                if not wall_mod.may_tell(
+                                    wall_turn,
+                                    wall_cmap,
+                                    folder=parent,
+                                    title=stem,
+                                    files=[pstr],
+                                    snippet=_name_snippet(stem),
+                                ) or not _wall_allows_slug(wall_mod, wall_turn, wall_cmap, stem):
+                                    continue
+                                if cdir and not wall_mod.may_tell(
+                                    wall_turn,
+                                    wall_cmap,
+                                    folder=cdir,
+                                    title=stem,
+                                    files=[pstr],
+                                    snippet=_name_snippet(stem),
+                                ):
+                                    continue
+                            kept_files.append((path, mtime))
+                        except Exception:  # noqa: BLE001 — fail closed on bad entry
+                            continue
+                    files_by_name[str(getattr(conn, "name", ""))] = kept_files
 
+        visible_conn_names = {_one_line(getattr(c, "name", "")) for c in conns}
         lines: list[str] = []
         bases = _bases_line(conns, files_by_name)
         if bases:
@@ -385,7 +559,31 @@ def memory_index_block(
         graph = _graph_line(platform)
         if graph:
             lines.append(graph)
-        bound = _project_bases(platform, project_id)
+        bound = None if (wall_on and wall_err) else _project_bases(platform, project_id)
+        if bound:
+            if wall_on and not _project_allowed_by_wall(
+                platform, project_id, wall_mod, wall_turn, wall_cmap
+            ):
+                bound = None
+            else:
+                filtered_bound: list[str] = []
+                for bname in bound:
+                    clean_b = _safe_label(bname)
+                    if not clean_b or _is_injection_label(clean_b):
+                        continue
+                    if wall_on:
+                        if clean_b in raw_conn_names and clean_b not in visible_conn_names:
+                            continue
+                        if not wall_mod.may_tell(
+                            wall_turn,
+                            wall_cmap,
+                            folder="",
+                            title=clean_b,
+                            snippet=_name_snippet(clean_b),
+                        ) or not _wall_allows_slug(wall_mod, wall_turn, wall_cmap, clean_b):
+                            continue
+                    filtered_bound.append(clean_b)
+                bound = filtered_bound or None
         if bound:
             lines.append(
                 _clamp(
@@ -395,8 +593,10 @@ def memory_index_block(
                 )
             )
         try:
-            titles = _recent_titles(
-                conns, files_by_name, bound, int(limit_titles or 0)
+            titles = (
+                []
+                if (wall_on and wall_err)
+                else _recent_titles(conns, files_by_name, bound, int(limit_titles or 0))
             )
         except Exception:  # noqa: BLE001 — titles are a bonus, never the block
             titles = []

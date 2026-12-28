@@ -468,11 +468,14 @@ def _build(platform, project_id, query, *, event_bus, session_id, with_search,
                     )
                     receipt["guide"] = "unreadable"
     # SKILLS — trusted as every skill is (outside skills scanned).
+    # C12-A3 (P0): Enforce Local-only and Client Wall on profile-attached
+    # skills (failing closed if wall_on and wall_err).
     skills = [s for s in p.get("skills") or [] if isinstance(s, str)]
     registry = getattr(platform, "skills", None)
-    if skills and registry is not None:
+    if skills and registry is not None and not (wall_on and wall_err):
         from ..skills.client_only import may_offer
         from ..skills.framework import guarded_instructions
+        from ..skills.tools import _skill_local_only_allowed, skill_allowed_by_wall
 
         parts: list[str] = []
         used = 0
@@ -480,6 +483,12 @@ def _build(platform, project_id, query, *, event_bus, session_id, with_search,
             sk = registry.get(name)
             if sk is None or not may_offer(sk):
                 continue  # 19-c: a client's skill only in that client's folders
+            if not _skill_local_only_allowed(sk):
+                continue  # C12-A3: local_only skill withheld on cloud/outside turns
+            if wall_on and not skill_allowed_by_wall(
+                sk, wall_turn, wall_cmap, check_invocable=False
+            ):
+                continue  # C12-A3: untagged client-naming skill withheld across Client Wall
             # 19-c: its own name: ``body`` is the block's lines (a profile
             # with a skill used to end the whole brain block in a TypeError).
             text = guarded_instructions(sk, event_bus=event_bus, session_id=session_id, cap=SKILLS_CAP)
