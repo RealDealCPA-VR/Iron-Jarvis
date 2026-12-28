@@ -639,9 +639,10 @@ def _end_window(proc: Any) -> None:
             if sigterm is not None and callable(killpg):
                 try:
                     stamped = getattr(proc, "_ij_pgid", 0)
+                    valid_stamped = isinstance(stamped, int) and not isinstance(stamped, bool) and stamped > 0
                     pgid = (
                         stamped
-                        if isinstance(stamped, int) and not isinstance(stamped, bool) and stamped > 0
+                        if valid_stamped
                         else (getpgid(proc.pid) if callable(getpgid) else 0)
                     )
                     own_pgid = getpgrp() if callable(getpgrp) else (getpgid(0) if callable(getpgid) else None)
@@ -652,7 +653,7 @@ def _end_window(proc: Any) -> None:
                         and pgid > 0
                         and pgid != os.getpid()
                         and (own_pgid is None or pgid != own_pgid)
-                        and (stamped or pgid == proc_pid)
+                        and (valid_stamped or pgid == proc_pid)
                     ):
                         killpg(pgid, sigterm)
                         sent = True

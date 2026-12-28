@@ -98,10 +98,21 @@ def shown_host(host: str) -> str:
     return f"{text}{SPELLED_OUT_NOTE}" if spelled_out(text) else text
 
 
+def _canonical_ipv6(text: str) -> str:
+    """Canonical RFC 5952 IPv6 string, rejecting zone IDs and invalid literals."""
+    if "%" in text:
+        return ""
+    try:
+        return str(ipaddress.IPv6Address(text))
+    except ValueError:
+        return ""
+
+
 def host_of(url: str) -> str:
     """The host of ``url`` (lower case, no port, no ``www.`` dropped, H-23:
     in plain letters, :func:`ascii_host`), or "" when it has none
-    (``about:blank``, a ``data:`` page).
+    (``about:blank``, a ``data:`` page). IPv6 literals are normalised via
+    ``ipaddress.IPv6Address`` so expanded and compressed forms map to one row.
 
     Read the browser's way (``url_host.parse``), never Python's ``urlsplit``:
     ``https://evil.example\\@allowed.example/`` opens evil.example, so it is
@@ -109,7 +120,12 @@ def host_of(url: str) -> str:
     found = url_host.parse(url)
     if found.scheme not in ("http", "https"):
         return ""
-    return ascii_host(found.host.strip().lower().rstrip("."))
+    raw_host = found.host.strip().lower().rstrip(".")
+    if not raw_host:
+        return ""
+    if ":" in raw_host:
+        return _canonical_ipv6(raw_host)
+    return ascii_host(raw_host)
 
 
 def clean_host(raw: str) -> str:
@@ -131,24 +147,14 @@ def clean_host(raw: str) -> str:
             return ""
         inner = authority[1:end]
         after = authority[end + 1 :]
-        if "%" in inner:
-            return ""
         if after:
             if not after.startswith(":") or not after[1:].isascii() or not after[1:].isdigit():
                 return ""
             if int(after[1:]) > 65535:
                 return ""
-        try:
-            return str(ipaddress.IPv6Address(inner))
-        except ValueError:
-            return ""
+        return _canonical_ipv6(inner)
     if authority.count(":") >= 2:
-        if "%" in authority:
-            return ""
-        try:
-            return str(ipaddress.IPv6Address(authority))
-        except ValueError:
-            return ""
+        return _canonical_ipv6(authority)
     host = authority.split(":", 1)[0].rstrip(".")
     if not host or any(ch.isspace() for ch in host):
         return ""

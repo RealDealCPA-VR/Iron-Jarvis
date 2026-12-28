@@ -156,8 +156,15 @@ def _browser_host(raw: str, special: bool) -> tuple[str, str]:
     """``(host, problem)`` for the host part of an authority."""
     if raw.startswith("["):
         end = raw.find("]")
-        inner = raw[1:end] if end > 0 else raw[1:]
-        return inner.lower(), ("" if end > 0 else "an unfinished [ ] address")
+        if end <= 0:
+            return raw[1:].lower(), "an unfinished [ ] address"
+        inner = raw[1:end].lower()
+        if "%" in inner:
+            return "", "an invalid [ ] address"
+        try:
+            return str(ipaddress.IPv6Address(inner)), ""
+        except ValueError:
+            return "", "an invalid [ ] address"
     if not special:
         return raw.lower(), ""
     problem = ""

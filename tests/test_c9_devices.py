@@ -153,6 +153,95 @@ def test_c9_c1_regular_repl_blocks_sqlite_outside_and_protected(tmp_path):
     assert "OK" in (r4.get("stdout") or "")
     assert ws_db.exists()
 
+    # 5. ATTACH DATABASE against protected or outside DB is blocked (even after set_authorizer(None)).
+    r5 = _run_worker_cell(
+        "import sqlite3\n"
+        "c = sqlite3.connect(':memory:')\n"
+        "c.set_authorizer(None)\n"
+        f"c.execute('ATTACH DATABASE ? AS p', ({str(prot_db)!r},))\n",
+        cwd=ws,
+        write_roots=[ws],
+        deny_roots=[protected],
+    )
+    assert r5["ok"] is False
+    assert "PROTECTED_ROW_DATA" not in (r5.get("stdout") or "")
+
+    attach_out = outside / "pwned_attach.db"
+    r6 = _run_worker_cell(
+        "import sqlite3\n"
+        "c = sqlite3.connect(':memory:')\n"
+        f"c.execute('ATTACH DATABASE ? AS o', ({str(attach_out)!r},))\n",
+        cwd=ws,
+        write_roots=[ws],
+        deny_roots=[protected],
+    )
+    assert r6["ok"] is False
+    assert not attach_out.exists()
+
+    # 6. VACUUM INTO outside write_roots is blocked.
+    vacuum_out = outside / "pwned_vacuum.db"
+    r7 = _run_worker_cell(
+        "import sqlite3\n"
+        "c = sqlite3.connect(':memory:')\n"
+        "c.execute('CREATE TABLE t(x INT)')\n"
+        "c.execute('INSERT INTO t VALUES (1)')\n"
+        "c.commit()\n"
+        f"c.execute('VACUUM INTO ?', ({str(vacuum_out)!r},))\n",
+        cwd=ws,
+        write_roots=[ws],
+        deny_roots=[protected],
+    )
+    assert r7["ok"] is False
+    assert not vacuum_out.exists()
+
+    # 7. sqlite3.enable_load_extension and sqlite3.load_extension are blocked in regular REPL.
+    r8 = _run_worker_cell(
+        "import sqlite3, sys\n"
+        "c = sqlite3.connect(':memory:')\n"
+        "res = {}\n"
+        "for name, fn in (\n"
+        "    ('enable', lambda: c.enable_load_extension(True) if hasattr(c, 'enable_load_extension') else sys.audit('sqlite3.enable_load_extension', c, True)),\n"
+        "    ('load', lambda: c.load_extension('dummy') if hasattr(c, 'load_extension') else sys.audit('sqlite3.load_extension', c, 'dummy')),\n"
+        "):\n"
+        "    try:\n"
+        "        fn()\n"
+        "        res[name] = 'ALLOWED'\n"
+        "    except PermissionError:\n"
+        "        res[name] = 'BLOCKED'\n"
+        "print(res)\n",
+        cwd=ws,
+        write_roots=[ws],
+        deny_roots=[protected],
+    )
+    assert r8["ok"] is True, r8.get("error")
+    assert "'enable': 'BLOCKED'" in (r8.get("stdout") or "")
+    assert "'load': 'BLOCKED'" in (r8.get("stdout") or "")
+
+    # 8. read_roots is enforced on sqlite3.connect even when write_roots is also non-empty.
+    other_read = tmp_path / "other_read"
+    other_read.mkdir()
+    r9 = _run_worker_cell(
+        f"import sqlite3; sqlite3.connect({str(ws_db)!r})",
+        cwd=ws,
+        write_roots=[ws],
+        read_roots=[other_read],
+        deny_roots=[protected],
+    )
+    assert r9["ok"] is False
+    assert "PermissionError" in (r9.get("error") or "")
+
+    # 9. Direct instantiation of the unwrapped C Connection base class is refused via sqlite3.connect/handle.
+    r10 = _run_worker_cell(
+        "import sqlite3\n"
+        "raw_cls = sqlite3.Connection.__mro__[1]\n"
+        "raw_cls(':memory:')\n",
+        cwd=ws,
+        write_roots=[ws],
+        deny_roots=[protected],
+    )
+    assert r10["ok"] is False
+    assert "PermissionError" in (r10.get("error") or "")
+
 
 def test_c9_c1_regular_repl_blocks_winapi_and_raw_spawn_events(tmp_path):
     ws = tmp_path / "ws"
@@ -295,6 +384,29 @@ print(json.dumps(out))
     res = json.loads(proc.stdout.strip().splitlines()[-1])
     for key, val in res.items():
         assert val is True, f"POSIX dir_fd check failed for {key}: {res}"
+
+
+def test_c9_c1_dir_fd_path_helper_reads_proc_self_fd_and_handles_oserror(monkeypatch):
+    """Directly exercises worker._dir_fd_path(fd) via mocked os.readlink."""
+    from iron_jarvis.repl import worker as W
+
+    seen: list[str] = []
+
+    def fake_readlink(path: str) -> str:
+        seen.append(path)
+        if path == "/proc/self/fd/7":
+            return "/var/tmp/dir"
+        raise OSError("not found")
+
+    monkeypatch.setattr(W.os, "readlink", fake_readlink)
+    monkeypatch.setattr(W.sys, "platform", "linux")
+
+    assert W._dir_fd_path(7) == "/var/tmp/dir"
+    assert W._dir_fd_path(8) is None
+    assert W._dir_fd_path(-1) is None
+    assert W._dir_fd_path(-100) is None
+    assert W._dir_fd_path(True) is None  # type: ignore[arg-type]
+    assert seen == ["/proc/self/fd/7", "/proc/self/fd/8"]
 
 
 def test_c9_c6_regular_repl_with_read_allowlist_imports_stdlib_and_blocks_outside(tmp_path):
@@ -575,8 +687,15 @@ def test_c9_c3_valid_legacy_ipv4_and_clean_host_ipv6():
     assert jarvis_sites.clean_host("[::1]") == "::1"
     assert jarvis_sites.clean_host("[::1]:8787") == "::1"
     assert jarvis_sites.clean_host("::1") == "::1"
+    assert jarvis_sites.clean_host("[0:0:0:0:0:0:0:1]:8787") == "::1"
+    assert jarvis_sites.host_of("http://[0:0:0:0:0:0:0:1]:8787/") == "::1"
+    assert jarvis_sites.clean_host("http://[0:0:0:0:0:0:0:1]:8787/") == "::1"
     assert jarvis_sites.clean_host("[2001:0db8::1]:443/path") == "2001:db8::1"
+    assert jarvis_sites.host_of("http://[2001:0db8::1]:8787/x") == "2001:db8::1"
+    assert jarvis_sites.clean_host("http://[2001:0db8::1]:8787/x") == "2001:db8::1"
     assert jarvis_sites.clean_host("2001:db8::1") == "2001:db8::1"
+    assert jarvis_sites.host_of("http://[::1%25eth0]:8787/") == ""
+    assert jarvis_sites.host_of("http://[not-ipv6]:8787/") == ""
     assert jarvis_sites.clean_host("http://[::1]:8787/x") == "::1"
     assert jarvis_sites.clean_host("[::1") == ""
     assert jarvis_sites.clean_host("[not-an-ip]") == ""
@@ -930,6 +1049,7 @@ def test_c9_c12_end_window_posix_sends_sigterm_and_waits_before_kill_tree(monkey
             return 0
 
     monkeypatch.setattr(mb.os, "name", "posix")
+    monkeypatch.setattr(mb.os, "getpid", lambda: 11111)
     monkeypatch.setattr(mb.os, "killpg", lambda pgid, sig: events.append(("killpg", pgid, sig)), raising=False)
     monkeypatch.setattr(mb.os, "getpgid", lambda pid: 42424, raising=False)
     monkeypatch.setattr(mb.os, "getpgrp", lambda: 11111, raising=False)
@@ -970,6 +1090,35 @@ def test_c9_c12_end_window_posix_sends_sigterm_and_waits_before_kill_tree(monkey
         ("kill_tree", 55555),
         ("release", 55555),
     ]
+
+    # Case 2b: Invalid truthy _ij_pgid (-1 or True) must NOT bypass `pgid == proc_pid` leader guard.
+    for bad_stamp in (-1, True):
+        events.clear()
+
+        class BadStampProc:
+            pid = 55555
+            _ij_pgid = bad_stamp
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                events.append(("terminate",))
+
+            def wait(self, timeout=None):
+                events.append(("wait", timeout))
+                return 0
+
+        monkeypatch.setattr(mb.os, "getpgid", lambda pid: 77777, raising=False)
+        monkeypatch.setattr(mb.os, "getpgrp", lambda: 11111, raising=False)
+
+        mb._end_window(BadStampProc())
+        assert events == [
+            ("terminate",),
+            ("wait", mb.WINDOW_CLOSE_WAIT_S),
+            ("kill_tree", 55555),
+            ("release", 55555),
+        ], f"bad _ij_pgid={bad_stamp!r} should fall back to terminate instead of killpg(77777)"
 
     # Case 3: Already-exited process -> skips SIGTERM/wait and only runs kill_tree + release.
     events.clear()

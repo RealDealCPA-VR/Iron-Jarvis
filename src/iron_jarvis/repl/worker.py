@@ -513,6 +513,11 @@ _RAW_FILE_EVENTS = frozenset({
     "_winapi.CreateFile", "_winapi.CreateNamedPipe", "_winapi.CreateJunction",
 })
 
+#: SQLite native extension loading bypasses `_FFI_EVENTS` by loading DLLs/SOs.
+_SQLITE_EXT_EVENTS = frozenset({
+    "sqlite3.enable_load_extension", "sqlite3.load_extension",
+})
+
 #: FFI reaches the filesystem through the C library, raising no audit event at
 #: all, so leaving it open would make the write rule advisory.
 _FFI_EVENTS = frozenset({"ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle"})
@@ -884,10 +889,98 @@ def _sqlite_target(raw: str) -> str | None:
     return raw
 
 
-#: Thread-safe stack of resolved base directories active during a guarded
+#: Thread-local stack of resolved base directories active during a guarded
 #: `os.open(..., dir_fd=...)` call so the CPython `open` audit event (which
-#: omits `dir_fd`) resolves relative paths against the true `dir_fd` directory.
-_ACTIVE_OPEN_DIR_BASE: list[str] = []
+#: omits `dir_fd`) resolves relative paths against the true `dir_fd` directory
+#: without leaking across concurrent threads.
+_ACTIVE_OPEN_STATE = threading.local()
+
+
+def _active_open_stack() -> list[str]:
+    stack = getattr(_ACTIVE_OPEN_STATE, "bases", None)
+    if stack is None:
+        stack = []
+        _ACTIVE_OPEN_STATE.bases = stack
+    return stack
+
+
+#: Thread-local re-entrancy depth inside our confined `sqlite3.connect` wrapper.
+_SQLITE_CONNECT_STATE = threading.local()
+_CONFINED_SQLITE_CONN_CLS: type | None = None
+
+
+def _guard_sqlite() -> type | None:
+    """Confine regular-REPL SQLite connections so `ATTACH DATABASE` and
+    `VACUUM INTO` cannot bypass path confinement via an authorizer-less handle.
+
+    Must run BEFORE `sys.addaudithook(hook)` so importing `sqlite3` is never
+    blocked by a caller's read allowlist. Returns the confined Connection class
+    (or None if sqlite3 is unavailable in this Python build)."""
+    global _CONFINED_SQLITE_CONN_CLS
+    if _CONFINED_SQLITE_CONN_CLS is not None:
+        return _CONFINED_SQLITE_CONN_CLS
+    try:
+        import _sqlite3
+        import sqlite3
+    except Exception:  # pragma: no cover - build without sqlite3
+        return None
+
+    real_connection = sqlite3.Connection
+    real_connect = sqlite3.connect
+    real_c_connect = getattr(_sqlite3, "connect", None)
+    sqlite_attach = getattr(sqlite3, "SQLITE_ATTACH", 24)
+    sqlite_deny = getattr(sqlite3, "SQLITE_DENY", 1)
+    sqlite_ok = getattr(sqlite3, "SQLITE_OK", 0)
+
+    def _sqlite_authorizer(action: int, _a1: Any, _a2: Any, _db: Any, _src: Any) -> int:
+        if action == sqlite_attach:
+            return sqlite_deny
+        return sqlite_ok
+
+    class _ConfinedConnection(real_connection):  # type: ignore[misc,valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            real_connection.set_authorizer(self, _sqlite_authorizer)
+
+        def set_authorizer(self, authorizer_callback: Any) -> None:
+            if authorizer_callback is None:
+                real_connection.set_authorizer(self, _sqlite_authorizer)
+                return
+
+            def _chained(action: int, a1: Any, a2: Any, db: Any, src: Any) -> int:
+                if action == sqlite_attach:
+                    return sqlite_deny
+                return authorizer_callback(action, a1, a2, db, src)
+
+            real_connection.set_authorizer(self, _chained)
+
+    def _wrap_connect(fn: Any) -> Any:
+        def guarded_connect(*args: Any, **kwargs: Any) -> Any:
+            if "factory" not in kwargs and len(args) < 6:
+                kwargs["factory"] = _ConfinedConnection
+            prev = getattr(_SQLITE_CONNECT_STATE, "depth", 0)
+            _SQLITE_CONNECT_STATE.depth = prev + 1
+            try:
+                conn = fn(*args, **kwargs)
+            finally:
+                _SQLITE_CONNECT_STATE.depth = prev
+            if isinstance(conn, real_connection) and not isinstance(conn, _ConfinedConnection):
+                real_connection.set_authorizer(conn, _sqlite_authorizer)
+            return conn
+
+        guarded_connect.__name__ = getattr(fn, "__name__", "connect")
+        guarded_connect.__doc__ = getattr(fn, "__doc__", None)
+        guarded_connect._ij_sqlite_guarded = True  # type: ignore[attr-defined]
+        return guarded_connect
+
+    sqlite3.Connection = _ConfinedConnection  # type: ignore[misc]
+    _sqlite3.Connection = _ConfinedConnection  # type: ignore[misc]
+    if not getattr(real_connect, "_ij_sqlite_guarded", False):
+        sqlite3.connect = _wrap_connect(real_connect)  # type: ignore[assignment]
+    if callable(real_c_connect) and not getattr(real_c_connect, "_ij_sqlite_guarded", False):
+        _sqlite3.connect = _wrap_connect(real_c_connect)  # type: ignore[assignment]
+    _CONFINED_SQLITE_CONN_CLS = _ConfinedConnection
+    return _ConfinedConnection
 
 
 def _guard_dir_fd_open(check: Any, refuse: Any) -> None:
@@ -905,11 +998,12 @@ def _guard_dir_fd_open(check: Any, refuse: Any) -> None:
                 refuse(_DIR_FD_BLOCKED)
             target = raw_path if os.path.isabs(raw_path) else os.path.join(base, raw_path)
             check(target, writing=bool(flags & _WRITE_FLAGS))
-            _ACTIVE_OPEN_DIR_BASE.append(base)
+            stack = _active_open_stack()
+            stack.append(base)
             try:
                 return real_open(path, flags, mode, dir_fd=dir_fd)
             finally:
-                _ACTIVE_OPEN_DIR_BASE.pop()
+                stack.pop()
 
         guarded_open.__name__ = getattr(real_open, "__name__", "open")
         guarded_open.__doc__ = getattr(real_open, "__doc__", None)
@@ -1021,6 +1115,8 @@ def _install_audit_hook(
                 f"Jarvis may read ({' ; '.join(read_roots)})."
             )
 
+    confined_sqlite_cls = None if isolated else _guard_sqlite()
+
     def _resolve_with_dir_fd(path_arg: Any, dir_fd_arg: Any) -> str | None:
         raw_path = _as_path(path_arg)
         if _is_valid_fd(dir_fd_arg):
@@ -1039,8 +1135,10 @@ def _install_audit_hook(
             flags = args[2] if len(args) > 2 else None
             if len(args) > 3 and _is_valid_fd(args[3]):
                 path = _resolve_with_dir_fd(args[0], args[3])
-            elif _ACTIVE_OPEN_DIR_BASE and path is not None and not os.path.isabs(path):
-                path = os.path.join(_ACTIVE_OPEN_DIR_BASE[-1], path)
+            else:
+                open_stack = _active_open_stack()
+                if open_stack and path is not None and not os.path.isabs(path):
+                    path = os.path.join(open_stack[-1], path)
             writing = False
             if isinstance(mode, str) and mode:
                 writing = any(c in mode for c in "wxa+")
@@ -1083,6 +1181,8 @@ def _install_audit_hook(
             refuse(_OUTSIDE_BLOCKED if isolated else _RAW_FILE_BLOCKED)
         elif event in _FFI_EVENTS:
             refuse(_FFI_BLOCKED)
+        elif event in _SQLITE_EXT_EVENTS:
+            refuse(_SQLITE_BLOCKED if isolated else _FFI_BLOCKED)
         elif event == "sqlite3.connect":
             if isolated:
                 refuse(_SQLITE_BLOCKED)
@@ -1094,11 +1194,22 @@ def _install_audit_hook(
                 return
             if target == "":
                 tmp_dir = os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or os.getcwd()
-                check(os.path.join(tmp_dir, "sqlite-temp.db"), writing=True)
+                temp_db = os.path.join(tmp_dir, "sqlite-temp.db")
+                check(temp_db, writing=True)
+                if read_roots:
+                    check(temp_db, writing=False)
                 return
             check(target, writing=True)
-            if not write_roots and read_roots:
+            if read_roots:
                 check(target, writing=False)
+            return
+        elif event == "sqlite3.connect/handle":
+            if isolated:
+                refuse(_SQLITE_BLOCKED)
+            conn = args[0] if args else None
+            in_guarded = getattr(_SQLITE_CONNECT_STATE, "depth", 0) > 0
+            if confined_sqlite_cls is None or (not in_guarded and not isinstance(conn, confined_sqlite_cls)):
+                refuse(_SQLITE_REPL_BLOCKED)
             return
         elif isolated:
             if event in _NETWORK_EVENTS or (
