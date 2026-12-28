@@ -2383,11 +2383,22 @@ class WorkflowEngine:
                 if "waiting" in params or any(
                     p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
                 ):
+                    extra_kw: dict[str, Any] = {}
+                    if "started_by" in params or any(
+                        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    ):
+                        if run_id in self._app_runs:
+                            extra_kw["started_by"] = self._app_runs[run_id] or (
+                                "person" if person_started else ""
+                            )
+                        elif person_started:
+                            extra_kw["started_by"] = "person"
                     note_parked(
                         run_id,
                         waiting=json.loads(waiting_s),
                         outputs=dict(outputs),
                         person=person_started,
+                        **extra_kw,
                     )
                 else:
                     # Backwards-compatible fallback for 1-arg test doubles.

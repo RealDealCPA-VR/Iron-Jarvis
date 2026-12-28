@@ -1278,8 +1278,9 @@ def test_what_an_apps_run_recalls_of_its_project_is_only_what_that_apps_wall_tel
 
 def test_an_apps_run_is_told_nothing_of_its_project_when_the_wall_cannot_be_read(scene, monkeypatch):
     """Fail closed: the clients map cannot be read, so another app's run is
-    told nothing of the project; the owner's own run is told it all (the
-    project block never asked the map)."""
+    told nothing of the project; under NO_CLIENT recent_activity fails closed
+    too (C13-A3), while on the owner's own screen (wall.owner_screen) the
+    owner's run is told it all."""
     from iron_jarvis.agents.orchestrator import APP_STARTED_OPTION
 
     pid, plain, smith = _pinned_project_with_owned_work(scene)
@@ -1293,7 +1294,10 @@ def test_an_apps_run_is_told_nothing_of_its_project_when_the_wall_cannot_be_read
     theirs = rt._project_context(Session(**base, options_json=json.dumps({APP_STARTED_OPTION: "app:" + CLAUDE})))
     mine = rt._project_context(Session(**base))
     assert theirs == ""
-    assert PROJECT_SUMMARY in mine and PLAIN_NOTE in mine, mine
+    assert PLAIN_NOTE in mine and PROJECT_SUMMARY not in mine, mine
+    with wall.owner_screen():
+        mine_screen = rt._project_context(Session(**base))
+    assert PROJECT_SUMMARY in mine_screen and PLAIN_NOTE in mine_screen, mine_screen
 
 
 def test_the_judge_of_what_an_apps_run_is_told_fails_closed(scene, monkeypatch):

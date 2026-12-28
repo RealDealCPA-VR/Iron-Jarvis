@@ -1861,9 +1861,18 @@ def check_script_tool_policy(
                 )
 
     # 3. P6 reach policy + Local-only network guard (kits/reach).
-    from .reach import _extract_hosts, _extract_paths, get_reach
+    from .reach import (
+        _extract_hosts,
+        _extract_paths,
+        _store_corrupt,
+        fallback_kit_reach,
+        get_reach,
+    )
 
-    pol = get_reach(home, "kit", kit_id)
+    corrupt = _store_corrupt(home)
+    pol = {"level": "sealed", "hosts": [], "folder": ""} if corrupt else get_reach(home, "kit", kit_id)
+    if pol is None:
+        pol = fallback_kit_reach(home, kit_id)
     declared_hosts = [str(h).lower() for h in (getattr(tool, "reach_hosts", ()) or ()) if h]
     arg_hosts = _extract_hosts(args)
     all_hosts = list(dict.fromkeys([*declared_hosts, *arg_hosts]))
@@ -1880,9 +1889,6 @@ def check_script_tool_policy(
                 f"'{kit_id}' tried to reach a network address during Local only mode and was stopped.",
                 "outside allowed reach",
             )
-
-    if pol is None:
-        return None, ""
 
     level = str(pol.get("level") or "sealed")
     allowed_hosts = {str(h).lower() for h in (pol.get("hosts") or [])}
@@ -1902,7 +1908,13 @@ def check_script_tool_policy(
                 "outside allowed reach",
             )
 
-    if bound_folder and level in ("sealed", "may_reach"):
+    if level in ("sealed", "may_reach") and not bound_folder:
+        if _extract_paths(args):
+            return (
+                f"'{kit_id}' has no allowed folder; reading or writing files was stopped.",
+                "outside allowed reach",
+            )
+    elif bound_folder and level in ("sealed", "may_reach"):
         if (
             is_unsafe_path_spelling(bound_folder)
             or is_link_or_junction(Path(bound_folder))

@@ -596,6 +596,12 @@ async def test_c12_a4_pixio_upload_client_wall_and_low_trust_deny(tmp_path: Path
     with wall.turn_scope(TurnWall(ok=True, spans=True)):
         assert client_wall_upload_problem(acme_png, engine=None) != ""
     with wall.turn_scope(wall.NO_CLIENT):
+        # C13-A2: engine=None fails closed under NO_CLIENT too; real engine or
+        # owner_screen allows un-owned public files while blocking client files.
+        assert client_wall_upload_problem(pub_png, engine=None) != ""
+        assert client_wall_upload_problem(pub_png, engine=platform.engine) == ""
+        assert client_wall_upload_problem(acme_png, engine=platform.engine) != ""
+    with wall.owner_screen():
         assert client_wall_upload_problem(pub_png, engine=None) == ""
 
     # Control: Client B CAN upload an unowned public image, and Client A CAN upload its own image.

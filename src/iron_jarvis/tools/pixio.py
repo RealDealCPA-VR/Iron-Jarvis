@@ -487,13 +487,7 @@ def client_wall_upload_problem(
     if not getattr(turn, "ok", False):
         return "blocked: Client Wall could not be verified, so public upload was refused"
     if engine is None:
-        if (
-            getattr(turn, "outside", False)
-            or getattr(turn, "owner", None) is not None
-            or getattr(turn, "spans", False)
-        ):
-            return "blocked: Client Wall could not be verified, so public upload was refused"
-        return ""
+        return "blocked: Client Wall could not be verified, so public upload was refused"
     try:
         cmap = client_store.load_wall_map(engine)
     except Exception:  # noqa: BLE001 — fail closed

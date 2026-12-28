@@ -222,6 +222,7 @@ def add_pack(
     enabled: bool = True,
     secret_headers: Iterable[str] = (),
     secret_args: Iterable[int] = (),
+    locked_key: str = "",
 ) -> dict[str, Any]:
     """Register an external MCP server (persisted; loaded live best-effort,
     guaranteed on the next restart). The body of ``routes/agents.
@@ -276,15 +277,41 @@ def add_pack(
     is_http = body.transport in ("http", "sse")
     if not is_http and not (body.command or "").strip():
         raise PackDoorError(400, "command is required")
-    # v1.428.0 review: a LOCKED app's program (Microsoft 365) is added only
-    # from its card. Every other door — a pasted config, an import, the npm
-    # door — would run it unlocked, so it is refused here, before anything.
-    from ..connectors.locked_pack import locked_elsewhere_words, unlocked_copy
+    # v1.428.0 review + C13-A1: a LOCKED app's program (Microsoft 365) is added
+    # only from its card (internal `locked_key` from connectors/service.py).
+    # Any caller attempting to forge `body.locked` or add an unlocked copy is
+    # refused before anything is persisted.
+    from ..connectors.locked_pack import (
+        is_valid_locked_row,
+        locked_elsewhere_words,
+        unlocked_copy,
+    )
 
-    _app = unlocked_copy({"name": name, "command": body.command, "args": list(body.args or []),
-                          "package": getattr(body, "package", "") or "",
-                          "url": getattr(body, "url", "") or "",
-                          "locked": getattr(body, "locked", "") or ""})
+    raw_body_locked = str(getattr(body, "locked", "") or "").strip()
+    effective_locked = str(locked_key or "").strip()
+    if raw_body_locked and raw_body_locked != effective_locked:
+        raise PackDoorError(
+            422,
+            "Locked extensions can only be set up from Settings › Connections.",
+        )
+    home = getattr(getattr(platform, "config", None), "home", None)
+    probe_cfg = {
+        "name": name,
+        "transport": body.transport,
+        "command": body.command,
+        "args": list(body.args or []),
+        "cwd": body.cwd,
+        "package": getattr(body, "package", "") or "",
+        "url": getattr(body, "url", "") or "",
+        "local_only": bool(getattr(body, "local_only", False)),
+        "locked": effective_locked,
+    }
+    if effective_locked and not is_valid_locked_row(probe_cfg, home=home):
+        raise PackDoorError(
+            422,
+            "Locked extensions can only be set up from Settings › Connections.",
+        )
+    _app = unlocked_copy(probe_cfg, home=home)
     if _app:
         raise PackDoorError(409, locked_elsewhere_words(_app))
     servers = _servers(platform)
@@ -314,13 +341,30 @@ def add_pack(
     from .secrets import store_url_secret as _store_url_secret
     from .secrets import vault_name as _vault_name
 
-    if getattr(body, "locked", ""):
-        # v1.428.0: a LOCKED card's settings are Iron Jarvis's own (an account
-        # lock, a tool filter, the path of the sign-in folder) and none is a
-        # secret — `MS365_MCP_TOKEN_CACHE_PATH` names a FILE. Kept plain, so
-        # the saved row is exactly what the card writes and its Sign in press
-        # can check it.
-        plain_env, secret_values = {str(k): str(v) for k, v in (body.env or {}).items()}, {}
+    if effective_locked:
+        # C13-A1: Never skip `_split_env()` on arbitrary input. Only the exact
+        # allowlisted non-secret env keys for the locked connector stay plain;
+        # every other key still goes through `_split_env()` into the vault.
+        allowlisted_plain: frozenset[str] = frozenset()
+        if effective_locked == "ms365":
+            from ..connectors import ms365 as _ms365
+
+            allowlisted_plain = frozenset(
+                {
+                    _ms365.TOOLS_ENV,
+                    _ms365.CLOUD_ENV,
+                    _ms365.EMAIL_ENV,
+                    _ms365.APP_ENV,
+                    _ms365.TENANT_ENV,
+                    _ms365.CACHE_ENV,
+                    _ms365.ACCOUNT_ENV,
+                }
+            )
+        raw_env = {str(k): str(v) for k, v in (body.env or {}).items()}
+        keep_plain = {k: v for k, v in raw_env.items() if k in allowlisted_plain}
+        rest_env = {k: v for k, v in raw_env.items() if k not in allowlisted_plain}
+        split_plain, secret_values = _split_env(name, rest_env)
+        plain_env = {**keep_plain, **split_plain}
     else:
         plain_env, secret_values = _split_env(name, body.env or {})
     # v1.355.0 (G44): a key the CALLER knows is a secret is one, whatever its
@@ -427,9 +471,9 @@ def add_pack(
             **({"env_secrets": env_secrets} if env_secrets else {}),
             **({"cwd": body.cwd} if body.cwd else {}),
             **({"auto_approve": True} if body.auto_approve else {}),
-            # v1.428.0: a locked card's marks (connectors.service.locked_body).
+            # v1.428.0 + C13-A1: a locked card's marks (internal `locked_key` only).
             **({"local_only": True} if getattr(body, "local_only", False) else {}),
-            **({"locked": body.locked} if getattr(body, "locked", "") else {}),
+            **({"locked": effective_locked} if effective_locked else {}),
         }
     if not enabled:
         # v1.356.0 (G78): saved switched off — `install_config` stores it and

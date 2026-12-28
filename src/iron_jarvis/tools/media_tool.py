@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import time
 from pathlib import Path
@@ -318,14 +319,18 @@ class GenerateMediaTool(Tool):
                 )
             from ..media.pixio_http import local_upload_problem
 
+            wall_engine = ctx.engine or getattr(self._platform, "engine", None)
             urls: list[str] = []
             for rel in refs:
                 path = Path(rel)
                 if not path.is_absolute():
                     path = Path(ctx.workspace) / rel
-                # C8-B2: enforce fs_read_ok (Client Wall & protected paths),
-                # media_kind, and max upload size before uploading to a public CDN.
-                problem = await asyncio.to_thread(local_upload_problem, path)
+                # C8-B2 + C13-A2: enforce fs_read_ok, Client Wall (with real
+                # engine), media_kind, and max upload size before uploading to a
+                # public CDN.
+                problem = await asyncio.to_thread(
+                    local_upload_problem, path, engine=wall_engine
+                )
                 if problem:
                     if problem.startswith("no such file:"):
                         return ToolResult(ok=False, error=f"reference file not found: {rel}")
@@ -333,7 +338,14 @@ class GenerateMediaTool(Tool):
                         ok=False, error=f"reference file rejected ({rel}): {problem}"
                     )
                 try:
-                    urls.append(await provider.upload(path))
+                    up_params = inspect.signature(provider.upload).parameters
+                    if "engine" in up_params or any(
+                        p.kind is inspect.Parameter.VAR_KEYWORD
+                        for p in up_params.values()
+                    ):
+                        urls.append(await provider.upload(path, engine=wall_engine))
+                    else:
+                        urls.append(await provider.upload(path))
                 except MediaError as exc:
                     return ToolResult(ok=False, error=f"reference upload failed: {exc.words}")
             params = {**params, "reference_urls": urls}

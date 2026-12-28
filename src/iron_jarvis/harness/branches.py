@@ -959,18 +959,36 @@ _URL_RX = re.compile(
     r"^(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?P<h1>[^/:]+)(?::\d+)?/|(?:[^@]+@)?(?P<h2>[^/:]+):)"
     r"(?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$"
 )
+_GH_HOST_RX = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+_GH_NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+
+
+def is_github_host(host: Any) -> bool:
+    """True only for strict DNS hostnames belonging to github.com, *.github.com,
+    or *.ghe.com (never arbitrary attacker domains containing 'github' or
+    leading-hyphen option tokens; C13-A11)."""
+    h = str(host or "").strip().lower()
+    if not h or len(h) > 200 or not _GH_HOST_RX.fullmatch(h):
+        return False
+    return h == "github.com" or h.endswith(".github.com") or h.endswith(".ghe.com")
 
 
 def github_repo(url: str) -> "tuple[str, str, str] | None":
-    """``(host, owner, repo)`` for a GitHub remote address (github.com or a
-    GitHub Enterprise host whose name says github), else None."""
+    """``(host, owner, repo)`` for a GitHub remote address (github.com,
+    ``*.github.com``, or ``*.ghe.com``) with safe owner/repo tokens, else None."""
     m = _URL_RX.match(str(url or "").strip())
     if not m:
         return None
     host = (m.group("h1") or m.group("h2") or "").lower()
-    if "github" not in host:
+    if not is_github_host(host):
         return None
-    return host, m.group("owner"), m.group("repo")
+    owner = m.group("owner") or ""
+    repo = m.group("repo") or ""
+    if not _GH_NAME_RX.fullmatch(owner) or not _GH_NAME_RX.fullmatch(repo):
+        return None
+    return host, owner, repo
 
 
 def compare_url(facts: dict[str, str], url: str) -> str:

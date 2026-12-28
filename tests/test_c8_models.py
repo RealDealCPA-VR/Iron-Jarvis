@@ -406,15 +406,18 @@ async def test_c8_b2_reference_paths_enforce_policy_media_kind_size_and_card(
     assert uploads == []
 
     # (c) Oversized .png (> MAX_UPLOAD_BYTES) refused by BOTH
+    from iron_jarvis.workmap.clients import wall as _wm_wall
+
     monkeypatch.setattr(fs_policy, "fs_read_ok", lambda p: (True, ""))
     monkeypatch.setattr(pixio_http, "MAX_UPLOAD_BYTES", 16)
-    res_big = await tool.execute(
-        {"kind": "image", "prompt": "portrait", "model": "pixio/avatar", "reference_paths": [str(png_file)]},
-        ctx,
-    )
-    assert res_big.ok is False and "too large" in (res_big.error or "")
-    with pytest.raises(media_base.MediaError, match="too large"):
-        await provider.upload(png_file)
+    with _wm_wall.owner_screen():
+        res_big = await tool.execute(
+            {"kind": "image", "prompt": "portrait", "model": "pixio/avatar", "reference_paths": [str(png_file)]},
+            ctx,
+        )
+        assert res_big.ok is False and "too large" in (res_big.error or "")
+        with pytest.raises(media_base.MediaError, match="too large"):
+            await provider.upload(png_file)
     assert uploads == []
 
     # (d) spend_check() with reference_paths forces ask=True even on free Maker quote
@@ -448,8 +451,11 @@ def test_c8_b2_local_upload_problem_blocks_unc_non_media_and_symlink_target(
             assert err and "not a media file" in err, (unc, st, err)
 
     # An allowed UNC .png still enforces is_file() and max_bytes (never returns "" early).
+    from iron_jarvis.workmap.clients import wall as _wm_wall
+
     monkeypatch.setattr(Path, "is_file", lambda self: False)
-    err_missing = pixio_http.local_upload_problem(r"\\fileserver\share\pic.png", state=True)
+    with _wm_wall.owner_screen():
+        err_missing = pixio_http.local_upload_problem(r"\\fileserver\share\pic.png", state=True)
     assert err_missing and "no such file" in err_missing
     monkeypatch.undo()
 
@@ -469,7 +475,8 @@ def test_c8_b2_local_upload_problem_blocks_unc_non_media_and_symlink_target(
             "resolve",
             lambda self, strict=False: target_pdf if self == link_png else orig_resolve(self, strict=strict),
         )
-    err_sym = pixio_http.local_upload_problem(link_png, state=True)
+    with _wm_wall.owner_screen():
+        err_sym = pixio_http.local_upload_problem(link_png, state=True)
     assert err_sym and "not a media file" in err_sym, err_sym
 
 

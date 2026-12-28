@@ -743,6 +743,27 @@ class ToolScriptTool(Tool):
                     results[at] = await safely(item["tool"], item["args"])
             return [r if r is not None else {"ok": False, "error": "not run"} for r in results]
 
+        # C13-A6: Capture the turn's Local-only scope and Client Wall on the
+        # async event loop before entering the REPL worker thread, so `on_keep`
+        # stamps every kept value with the exact turn's isolation context.
+        try:
+            from ..providers import egress as _egress
+
+            _keep_local_only = bool(_egress.current_scope().on)
+        except Exception:  # noqa: BLE001 — fail closed
+            _keep_local_only = True
+        try:
+            from ..workmap.clients import wall as _wall
+
+            _keep_turn = _wall.current()
+            _keep_wall_owner = getattr(_keep_turn, "owner", None)
+            _keep_wall_folder = str(getattr(_keep_turn, "folder_key", "") or "")
+            _keep_wall_outside = bool(getattr(_keep_turn, "outside", False))
+        except Exception:  # noqa: BLE001
+            _keep_wall_owner = None
+            _keep_wall_folder = ""
+            _keep_wall_outside = False
+
         def on_keep(name: str, text: Any, plan: bool) -> dict[str, Any]:
             # `tools.keep` / `tools.plan`. On the worker's thread: the shelf
             # is thread-safe and nothing here awaits.
@@ -783,7 +804,16 @@ class ToolScriptTool(Tool):
             try:
                 # Under the worker's name NOW: a chat saved while its first
                 # script ran is found by the chat's name from then on.
-                summary = script_values.SHELF.put(key_now(), name, str(text or ""), plan=plan)
+                summary = script_values.SHELF.put(
+                    key_now(),
+                    name,
+                    str(text or ""),
+                    plan=plan,
+                    local_only=_keep_local_only,
+                    wall_owner=_keep_wall_owner,
+                    wall_folder=_keep_wall_folder,
+                    wall_outside=_keep_wall_outside,
+                )
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             if not plan:

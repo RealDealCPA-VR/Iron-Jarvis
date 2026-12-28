@@ -1613,11 +1613,14 @@ async def test_c9_b14_pixio_offloop_key_and_local_problem_toctou_and_idempotency
             p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"9" * 200)
             return ""
 
+    from iron_jarvis.workmap.clients import wall as _wm_wall
+
     up_tool = _GrowingUploadTool(
         key_resolver=_key_resolver,
         http_upload=lambda *a, **kw: upload_called.append(True),
     )
-    up_res = await up_tool.execute({"path": str(img)}, ctx)
+    with _wm_wall.owner_screen():
+        up_res = await up_tool.execute({"path": str(img)}, ctx)
     assert up_res.ok is False
     assert "too large" in (up_res.error or "").lower()
     assert upload_called == []

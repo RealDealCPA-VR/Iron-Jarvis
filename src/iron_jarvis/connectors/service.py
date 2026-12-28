@@ -298,26 +298,25 @@ def locked_body(platform, connector, values: dict[str, Any]):
         env=env,
         cwd=str(entry.parents[len(Path(pkg.entry).parts) - 1]),
         local_only=bool(connector.local_only),
-        locked=connector.locked,
     )
 
 
-def _locked_entry_ok(connector, cfg: dict) -> bool:
-    """Does the saved row run THIS card's locked program, from its own folder?"""
+def _locked_entry_ok(connector, cfg: dict, *, home: "str | Path | None" = None) -> bool:
+    """Does the saved row run THIS card's locked program, from Iron Jarvis's
+    managed install folder (C13-A1)?"""
     from . import locked_pack
 
     pkg = locked_pack.PACKAGES.get(connector.locked)
-    args = [str(a) for a in (cfg.get("args") or [])]
-    if pkg is None or str(cfg.get("command") or "") != connector.command or len(args) != 1:
+    if pkg is None or str(cfg.get("command") or "") != connector.command:
         return False
-    entry = Path(args[0])
-    if not entry.as_posix().endswith(pkg.entry):
+    if cfg.get("locked") != connector.locked:
         return False
-    folder = entry.parents[len(Path(pkg.entry).parts) - 1]
-    return str(cfg.get("cwd") or "") == str(folder) and cfg.get("locked") == connector.locked
+    return locked_pack.is_valid_locked_row(cfg, home=home)
 
 
-def _locked_signin_row(connector, cfg: dict) -> "dict[str, str] | None":
+def _locked_signin_row(
+    connector, cfg: dict, *, home: "str | Path | None" = None
+) -> "dict[str, str] | None":
     """A locked card's Sign in press: only while the saved row is EXACTLY what
     the card writes (its program from the lock, its own folder, the settings
     its rules make from the row's own answers, ``local_only``)."""
@@ -325,7 +324,7 @@ def _locked_signin_row(connector, cfg: dict) -> "dict[str, str] | None":
         env_for, answers, kind_of = _locked_rules(connector)
     except ValueError:
         return None
-    if cfg.get("env_secrets") or cfg.get("arg_secrets") or not _locked_entry_ok(connector, cfg):
+    if cfg.get("env_secrets") or cfg.get("arg_secrets") or not _locked_entry_ok(connector, cfg, home=home):
         return None
     if bool(cfg.get("local_only")) != bool(connector.local_only):
         return None
@@ -358,7 +357,8 @@ def locked_signin(platform, connector_id: str) -> "tuple[list[str], dict[str, st
         return None
     server = _configured_name(platform, connector.id)
     cfg = _server_cfg(platform, server) if server else None
-    if cfg is None or _locked_signin_row(connector, cfg) is None:
+    home = getattr(getattr(platform, "config", None), "home", None)
+    if cfg is None or _locked_signin_row(connector, cfg, home=home) is None:
         return None
     from ..mcp.tools import resolve_launcher
 
@@ -368,7 +368,9 @@ def locked_signin(platform, connector_id: str) -> "tuple[list[str], dict[str, st
     return argv, env, str(cfg.get("cwd") or "")
 
 
-def signin_row(connector, cfg: "dict | None") -> "dict[str, str] | None":
+def signin_row(
+    connector, cfg: "dict | None", *, home: "str | Path | None" = None
+) -> "dict[str, str] | None":
     """What the card's Sign in press needs (v1.356.0, G60): ``{cli, label,
     account}`` — the Build set-up job to open (``POST /terminals/launch
     {cli}``), the press's words, and which kind of account it signs in.
@@ -382,7 +384,7 @@ def signin_row(connector, cfg: "dict | None") -> "dict[str, str] | None":
     if not getattr(connector, "signin_args", None) or not isinstance(cfg, dict):
         return None
     if getattr(connector, "locked", ""):
-        return _locked_signin_row(connector, cfg)
+        return _locked_signin_row(connector, cfg, home=home)
     if str(cfg.get("command") or "") != connector.command:
         return None
     if [str(a) for a in (cfg.get("args") or [])] != list(connector.args):
@@ -683,7 +685,8 @@ def _status_for(
             # v1.356.0 (G60): an app that signs in on this PC — what its Sign
             # in press opens (None until it is saved, or when the saved pack
             # no longer runs what the sign-in runs).
-            row["signin"] = signin_row(connector, cfg)
+            home = getattr(getattr(platform, "config", None), "home", None)
+            row["signin"] = signin_row(connector, cfg, home=home)
             if server and on:
                 # v1.358.0 (lane 8D): green only once it is signed in.
                 _signin_state(platform, connector, server, cfg, row)
@@ -1114,14 +1117,20 @@ def _connect_mcp(platform, connector, values: dict[str, Any]) -> dict[str, Any]:
     # drops the manifest).
     from ..mcp.pack_door import PackDoorError, add_pack
 
-    if getattr(connector, "locked", ""):
+    locked_key = str(getattr(connector, "locked", "") or "")
+    if locked_key:
         body = locked_body(platform, connector, values)
     else:
         body = pack_body(connector, values)
     secret_keys = [f.name for f in connector.fields if f.kind == "secret"]
     try:
         out = add_pack(
-            platform, body, persist=_persist(platform), secret_keys=secret_keys, replace=True
+            platform,
+            body,
+            persist=_persist(platform),
+            secret_keys=secret_keys,
+            replace=True,
+            locked_key=locked_key,
         )
     except PackDoorError as exc:  # the vault refused, a name the door refuses
         raise ValueError(exc.detail)
@@ -1275,7 +1284,8 @@ def test(platform, connector_id: str) -> dict[str, Any]:
 
             verdict = signin_seen.check_now(platform, server, signin_identity(cfg))
             if not verdict.signed_in:
-                press = signin_row(connector, cfg)
+                home = getattr(getattr(platform, "config", None), "home", None)
+                press = signin_row(connector, cfg, home=home)
                 return {
                     **result,
                     "ok": False,

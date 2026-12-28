@@ -208,7 +208,7 @@ def test_the_add_door_refuses_an_unlocked_copy(client, body):
     assert not [s for s in client.app.state.platform.config.mcp_servers if s.get("name") == body["name"]]
 
 
-def test_a_row_from_before_is_never_started(monkeypatch):
+def test_a_row_from_before_is_never_started(monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(mcp_tools, "_connect_with_timeout", lambda *a, **k: started.append(a) or (None, []))
     errors: dict = {}
@@ -216,8 +216,18 @@ def test_a_row_from_before_is_never_started(monkeypatch):
     assert mcp_tools._load_one_server(cfg, None, 1.0, record=False, errors=errors) == []
     assert started == []
     assert "set up only from its card" in errors["microsoft_365"]["error"]
-    # The locked row itself is not stopped by this rule.
-    assert LP.unlocked_copy({**cfg, "locked": "ms365"}) == ""
+    # C13-A1: A forged `locked` field on an unlocked npx row is refused, while
+    # a genuine locked-package row passes.
+    assert LP.unlocked_copy({**cfg, "locked": "ms365"}) != ""
+    locked_cfg = {
+        "name": "microsoft_365",
+        "command": "node",
+        "args": [str(LP.entry_path(LP.MS365, tmp_path))],
+        "cwd": str(LP.install_dir(LP.MS365, tmp_path)),
+        "local_only": True,
+        "locked": "ms365",
+    }
+    assert LP.unlocked_copy(locked_cfg) == ""
 
 
 def test_an_ordinary_pack_is_untouched():

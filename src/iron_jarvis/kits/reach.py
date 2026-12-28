@@ -45,11 +45,16 @@ _PATH_ARG_KEYS = frozenset(
         "file",
         "file_path",
         "filepath",
+        "filename",
+        "filenames",
+        "file_name",
         "dir",
         "directory",
         "folder",
         "root",
         "target",
+        "dest",
+        "destination",
         "src",
         "dst",
         "source",
@@ -57,8 +62,48 @@ _PATH_ARG_KEYS = frozenset(
         "revised",
         "base",
         "other",
+        "workbook",
+        "spreadsheet",
     }
 )
+_PATH_KEY_RX = re.compile(
+    r"(?:^|_)(?:file(?:name|path)?|path|dir(?:ectory)?|folder|workbook|spreadsheet|csv|pdf|xlsx|docx|dest(?:ination)?)(?:s)?(?:$|_)",
+    re.IGNORECASE,
+)
+_MAYBE_PATH_KEYS = frozenset(
+    {"input", "inputs", "output", "outputs", "doc", "docs", "document", "documents", "files", "paths"}
+)
+_WIN_DRIVE_RX = re.compile(r"^[A-Za-z]:[\\/]")
+_POSIX_ABS_RX = re.compile(r"^/[^\s/]")
+_REL_PATH_RX = re.compile(r"^(?:\.\.?[\\/]|~[\\/])")
+_DOT_EXT_FILE_RX = re.compile(r"^[^/\s\\:<>|*?\"']+\.[A-Za-z0-9]{1,8}$")
+_DATE_OR_FRAC_RX = re.compile(r"^\d{1,4}/\d{1,4}(?:/\d{1,4})?$")
+_URL_SCHEME_RX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _looks_like_fs_path(raw: str) -> bool:
+    """True when an arbitrary string argument value looks like a filesystem
+    path (drive letter, UNC/device, POSIX absolute, traversal, home-relative,
+    backslash path, or multi-segment relative path; excluding URLs and dates)."""
+    s = raw.strip()
+    if not s or len(s) > 4096 or "\n" in s or "\r" in s:
+        return False
+    low = s.lower()
+    if _URL_SCHEME_RX.match(s) or low.startswith(("mailto:", "data:", "javascript:")):
+        return False
+    if s.startswith(("\\\\", "//")):
+        return True
+    if _WIN_DRIVE_RX.match(s) or _POSIX_ABS_RX.match(s) or _REL_PATH_RX.match(s):
+        return True
+    if s == ".." or "/../" in s or "\\..\\" in s or s.endswith(("/..", "\\..")):
+        return True
+    if "\\" in s:
+        return True
+    if "/" in s and not _DATE_OR_FRAC_RX.match(s):
+        # Multi-segment relative path without spaces (e.g. `clients/acme/tax.pdf` or `data/in.csv`).
+        if not any(ch.isspace() for ch in s):
+            return True
+    return False
 _SCREEN_FILE_TOOLS: frozenset[str] = frozenset(
     {
         "read_document",
@@ -109,18 +154,52 @@ def _read_store(home: Path | str) -> dict[str, Any]:
         else:
             try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
-                data = loaded if isinstance(loaded, dict) and isinstance(loaded.get("entries"), dict) else {"version": 1, "entries": {}}
+                if isinstance(loaded, dict) and isinstance(loaded.get("entries"), dict):
+                    data = loaded
+                else:
+                    data = {"version": 1, "entries": {}, "_corrupt": True}
             except (OSError, ValueError):
-                data = {"version": 1, "entries": {}}
+                data = {"version": 1, "entries": {}, "_corrupt": True}
         _CACHE[key] = (sig, data)
         return data
+
+
+def _store_corrupt(home: Path | str) -> bool:
+    """True when ``reach.json`` exists on disk but is corrupt or unreadable
+    (C13-A5: callers MUST fail closed to Sealed)."""
+    return bool(_read_store(home).get("_corrupt"))
+
+
+def fallback_kit_reach(home: Path | str | None, kit_id: str) -> dict[str, Any]:
+    """C13-A5: Fail-closed default reach policy for an installed kit whose
+    ``reach.json`` entry is absent or whose ``reach.json`` is corrupt."""
+    sealed = {"level": "sealed", "hosts": [], "folder": ""}
+    if not home or _store_corrupt(home):
+        return sealed
+    try:
+        from .lifecycle import get_installed_kit
+
+        kit = get_installed_kit(home, kit_id)
+        if not isinstance(kit, dict):
+            return sealed
+        manifest = kit.get("manifest") if isinstance(kit.get("manifest"), dict) else {}
+        reach = manifest.get("reach") if isinstance(manifest.get("reach"), dict) else {}
+        raw_pc = str(reach.get("pc") or "sealed").strip().lower()
+        # Only a sealed or explicitly valid manifest level is accepted;
+        # `may_reach` without approved hosts in reach.json clamps to `sealed`.
+        if raw_pc == "this_pc":
+            return {"level": "this_pc", "hosts": [], "folder": ""}
+        return sealed
+    except Exception:  # noqa: BLE001 — fail closed on unreadable manifest
+        return sealed
 
 
 def _write_store(home: Path | str, data: dict[str, Any]) -> None:
     path = _reach_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".reach.{os.getpid()}.{threading.get_ident()}.tmp"
-    encoded = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    clean_data = {k: v for k, v in data.items() if k != "_corrupt"}
+    encoded = json.dumps(clean_data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     with _LOCK:
         try:
             tmp.write_text(encoded, encoding="utf-8")
@@ -284,32 +363,58 @@ def _extract_paths(args: dict[str, Any] | None) -> list[str]:
     if not isinstance(args, dict):
         return []
     paths: list[str] = []
+    seen: set[str] = set()
 
-    def _walk(obj: Any) -> None:
+    def _add(raw: str) -> None:
+        s = raw.strip()
+        if s and s not in seen:
+            seen.add(s)
+            paths.append(s)
+
+    def _walk(obj: Any, *, key_hint: str = "") -> None:
         if isinstance(obj, dict):
             for k, v in obj.items():
                 kl = str(k).lower()
-                if kl in _PATH_ARG_KEYS:
+                is_path_key = kl in _PATH_ARG_KEYS or bool(_PATH_KEY_RX.search(kl))
+                is_maybe_key = kl in _MAYBE_PATH_KEYS
+                if is_path_key:
                     if isinstance(v, str) and v.strip():
-                        paths.append(v.strip())
+                        _add(v)
                     elif isinstance(v, list):
                         for item in v:
                             if isinstance(item, str) and item.strip():
-                                paths.append(item.strip())
-                            elif isinstance(item, dict):
-                                _walk(item)
-                elif kl in ("files", "inputs", "paths") and isinstance(v, list):
-                    for item in v:
-                        if isinstance(item, str) and item.strip():
-                            paths.append(item.strip())
-                        elif isinstance(item, dict):
-                            _walk(item)
+                                _add(item)
+                            elif isinstance(item, (dict, list)):
+                                _walk(item, key_hint=kl)
+                    elif isinstance(v, dict):
+                        _walk(v, key_hint=kl)
+                elif is_maybe_key:
+                    if isinstance(v, str) and v.strip():
+                        s = v.strip()
+                        if _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s):
+                            _add(s)
+                    elif isinstance(v, list):
+                        for item in v:
+                            if isinstance(item, str) and item.strip():
+                                s = item.strip()
+                                if kl in ("files", "inputs", "paths") or _looks_like_fs_path(s) or _DOT_EXT_FILE_RX.match(s):
+                                    _add(s)
+                            elif isinstance(item, (dict, list)):
+                                _walk(item, key_hint=kl)
+                    elif isinstance(v, dict):
+                        _walk(v, key_hint=kl)
+                elif isinstance(v, str):
+                    if _looks_like_fs_path(v):
+                        _add(v)
                 elif isinstance(v, (dict, list)):
-                    _walk(v)
+                    _walk(v, key_hint=kl)
         elif isinstance(obj, list):
             for item in obj:
-                if isinstance(item, (dict, list)):
-                    _walk(item)
+                if isinstance(item, str):
+                    if _looks_like_fs_path(item):
+                        _add(item)
+                elif isinstance(item, (dict, list)):
+                    _walk(item, key_hint=key_hint)
 
     _walk(args)
     return paths
@@ -339,11 +444,15 @@ def check_screen_reach(
         is_unsafe_path_spelling,
     )
 
-    pol = get_reach(home, "kit", kit_id) if home else None
+    corrupt = bool(home and _store_corrupt(home))
+    pol = None if corrupt else (get_reach(home, "kit", kit_id) if home else None)
     if pol is None:
-        raw_pc = str((manifest_reach or {}).get("pc") or "sealed").strip().lower()
-        level = raw_pc if raw_pc in REACH_LEVELS else "sealed"
-        pol = {"level": level, "hosts": [], "folder": ""}
+        if corrupt:
+            pol = {"level": "sealed", "hosts": [], "folder": ""}
+        else:
+            raw_pc = str((manifest_reach or {}).get("pc") or "sealed").strip().lower()
+            level = raw_pc if raw_pc in REACH_LEVELS else "sealed"
+            pol = {"level": level, "hosts": [], "folder": ""}
 
     level = str(pol.get("level") or "sealed")
     allowed_hosts = {str(h).lower() for h in (pol.get("hosts") or [])}
@@ -425,6 +534,21 @@ def check_screen_reach(
     return None, bound_folder
 
 
+def _installed_kit_ids(home: Path | str) -> list[str]:
+    """Fast directory listing of installed kit ids under ``<home>/kits/``."""
+    kits_root = Path(home) / "kits"
+    try:
+        if not kits_root.is_dir():
+            return []
+        return [
+            p.name
+            for p in kits_root.iterdir()
+            if p.is_dir() and not p.name.startswith((".", "_"))
+        ]
+    except OSError:
+        return []
+
+
 def _kit_id_for_unit(home: Path | str, kind: str, item_id: str, kit_ids: list[str]) -> str | None:
     """Return the first kit id in *kit_ids* that owns ``(kind, item_id)``."""
     if not kit_ids:
@@ -442,30 +566,44 @@ def _kit_id_for_unit(home: Path | str, kind: str, item_id: str, kit_ids: list[st
             for u in kit.get("units") or []:
                 if u.get("kind") == kind and str(u.get("name") or "").casefold() == target_low:
                     return kid
+            for eff in kit.get("side_effects") or []:
+                if eff.get("kind") == kind and str(eff.get("name") or eff.get("id") or "").casefold() == target_low:
+                    return kid
     except Exception:  # noqa: BLE001
         return None
     return None
 
 
 def _effective_policies(home: Path | str, kind: str, item_id: str) -> list[dict[str, Any]]:
-    """Collect direct item policy plus owning kit policy (zero kit disk I/O
-    unless ``reach.json`` actually holds at least one ``kit:*`` entry)."""
-    entries = _read_store(home).get("entries") or {}
+    """Collect direct item policy plus owning kit policy. Fails closed to
+    Sealed when ``reach.json`` is corrupt/unreadable or when an installed kit
+    owns ``(kind, item_id)`` with no entry in ``reach.json`` (C13-A5)."""
+    store = _read_store(home)
+    if store.get("_corrupt"):
+        return [{"level": "sealed", "hosts": [], "folder": ""}]
+    entries = store.get("entries") or {}
     out: list[dict[str, Any]] = []
     direct = entries.get(_item_key(kind, item_id))
     if isinstance(direct, dict):
         out.append(dict(direct))
-    kit_ids = [
-        k[len("kit:"):]
-        for k, v in entries.items()
-        if k.startswith("kit:") and isinstance(v, dict)
-    ]
+    kit_ids = list(
+        dict.fromkeys(
+            [
+                k[len("kit:"):]
+                for k, v in entries.items()
+                if k.startswith("kit:") and isinstance(v, dict)
+            ]
+            + _installed_kit_ids(home)
+        )
+    )
     if kit_ids:
         kit_id = _kit_id_for_unit(home, kind, item_id, kit_ids)
         if kit_id:
             kit_pol = entries.get(_item_key("kit", kit_id))
             if isinstance(kit_pol, dict):
                 out.append(dict(kit_pol))
+            elif not out:
+                out.append(fallback_kit_reach(home, kit_id))
     return out
 
 
@@ -558,12 +696,14 @@ def check_tool_reach(
                         f"reaching {disallowed[0]} was stopped."
                     )
 
-        # Check folder confinement when bound to a folder (Sealed or May reach).
-        # C7-A10 (P1): Resolve relative paths against `workspace` (never against
-        # `bound_path`, which falsely allowed any relative filename when cwd was
-        # outside `bound_path`), reject unsafe spellings & symlinks/junctions,
-        # and fail closed on OSError.
-        if bound_folder and level in ("sealed", "may_reach"):
+        # Check folder confinement when Sealed or May reach (C7-A10 + C13-A5):
+        # if no folder is bound, refuse any file/folder path argument rather
+        # than failing open across the PC.
+        if level in ("sealed", "may_reach"):
+            if not bound_folder:
+                if arg_paths:
+                    return f"'{item_id}' has no allowed folder; reading or writing files was stopped."
+                continue
             from .script_tools import (
                 has_link_or_junction_ancestor,
                 is_link_or_junction,
