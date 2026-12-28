@@ -257,6 +257,13 @@ def register(app: FastAPI, d) -> None:
 
         into = (body.into or "").strip()
         if into:
+            from ...tools.base import _network_spelling
+
+            if _network_spelling(into):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"not a conversation folder under {root}: {into}",
+                )
             target = Path(into)
             try:
                 target.resolve().relative_to(root.resolve())
@@ -1358,18 +1365,12 @@ def register(app: FastAPI, d) -> None:
             provider, adapter, system=system,
             messages=[LLMMessage(role="user", content=user)],
         )
+        from ...core.jsonish import loads_object
+
         text = resp.text or ""
-        start, depth, obj = text.find("{"), 0, ""
-        if start >= 0:
-            for i in range(start, len(text)):
-                depth += (text[i] == "{") - (text[i] == "}")
-                if depth == 0:
-                    obj = text[start:i + 1]
-                    break
-        try:
-            out = _json.loads(obj)
-        except Exception:  # noqa: BLE001
-            raise HTTPException(status_code=422, detail="no valid suggestion — try again")
+        out = loads_object(text)
+        if not isinstance(out, dict):
+            raise HTTPException(status_code=422, detail="No valid suggestion was returned. Try again.")
         return {
             "filename": str(out.get("filename") or body.filename),
             "content": str(out.get("content") or body.content),
@@ -1419,7 +1420,7 @@ def register(app: FastAPI, d) -> None:
         import asyncio as _asyncio
         import os as _os
 
-        ok, reason = fs_read_ok(path)
+        ok, reason = await _asyncio.to_thread(fs_read_ok, path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
 

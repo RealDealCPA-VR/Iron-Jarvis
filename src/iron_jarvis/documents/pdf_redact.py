@@ -590,13 +590,20 @@ def redact_pdf(
                 pass
 
         if not decodable_all and not invisible_pages:
-            emb_hits = _embedded_file_hits(pdf, targets)
+            emb_state: dict[str, bool] = {"truncated": False}
+            emb_hits = _embedded_file_hits(pdf, targets, _state=emb_state)
             if emb_hits:
                 shown = ", ".join(repr(s) for s in emb_hits[:3])
                 raise EmbeddedFileContainsTarget(
                     f"this PDF has an embedded file holding {len(emb_hits)} value(s) "
                     f"you asked to remove ({shown}), which cannot be redacted in place, "
                     "so no redacted copy was kept. The original is unchanged."
+                )
+            if emb_state["truncated"]:
+                raise EmbeddedFileContainsTarget(
+                    "this PDF has an embedded file that could not be fully inspected "
+                    "(it exceeds safety limits or is unreadable), so no redacted copy "
+                    "was kept. The original is unchanged."
                 )
             raise UnsupportedPdf(
                 "this PDF uses fonts whose text cannot be matched reliably "
@@ -623,13 +630,20 @@ def redact_pdf(
         if on_picture:
             raise ValueOnPicture(on_picture)
 
-        emb_hits = _embedded_file_hits(pdf, targets)
+        emb_state2: dict[str, bool] = {"truncated": False}
+        emb_hits = _embedded_file_hits(pdf, targets, _state=emb_state2)
         if emb_hits:
             shown = ", ".join(repr(s) for s in emb_hits[:3])
             raise EmbeddedFileContainsTarget(
                 f"this PDF has an embedded file holding {len(emb_hits)} value(s) "
                 f"you asked to remove ({shown}), which cannot be redacted in place, "
                 "so no redacted copy was kept. The original is unchanged."
+            )
+        if emb_state2["truncated"]:
+            raise EmbeddedFileContainsTarget(
+                "this PDF has an embedded file that could not be fully inspected "
+                "(it exceeds safety limits or is unreadable), so no redacted copy "
+                "was kept. The original is unchanged."
             )
 
         if not decodable_all:
@@ -800,10 +814,76 @@ _MAX_OUTLINE_NODES = 10_000
 #: Tagged-PDF /StructTreeRoot walk limits (C9-B4).
 _MAX_STRUCT_DEPTH = 64
 _MAX_STRUCT_NODES = 50_000
-#: Embedded-file decode caps (C9-B2).
+#: Embedded-file decode caps (C9-B2, C14-B3).
 _MAX_EMBEDDED_SCAN_BYTES = 4 * 1024 * 1024
 _MAX_EMBEDDED_VERIFY_BYTES = 16 * 1024 * 1024
 _MAX_EMBEDDED_ZIP_ENTRIES = 64
+_MAX_EMBED_DEPTH = 3
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_PDF_NAME_HEX_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+
+
+def _decode_pdf_name(name_obj: Any) -> str:
+    """Decode a PDF ``Name`` object (or dictionary key string) to plain text,
+    stripping the leading ``/`` and expanding ``#XX`` PDF hex escapes (C14-B2)."""
+    s = str(name_obj)
+    if s.startswith("/"):
+        s = s[1:]
+    if "#" not in s:
+        return s
+    try:
+        raw_b = s.encode("latin-1", errors="ignore")
+        decoded_b = _PDF_NAME_HEX_RE.sub(lambda m: bytes([int(m.group(1), 16)]), raw_b)
+        return decoded_b.decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return s
+
+
+def _pdf_name_texts(name_obj: Any) -> list[str]:
+    """Return non-empty decoded (and raw, if different) text variants of a PDF
+    ``Name`` object or key string (C14-B2)."""
+    s = str(name_obj)
+    raw = s[1:] if s.startswith("/") else s
+    dec = _decode_pdf_name(name_obj)
+    out: list[str] = []
+    if dec:
+        out.append(dec)
+    if raw and raw != dec:
+        out.append(raw)
+    return out
+
+
+def _dest_texts(dest_obj: Any, depth: int = 0) -> list[str]:
+    """Extract matchable text from a PDF destination (``Name``, ``String``,
+    explicit ``Array`` containing strings, or destination ``Dictionary`` with
+    ``/D``, ISO 32000-1 §12.3.2, C14-B2)."""
+    from pikepdf import Array, Dictionary, Name, String
+
+    if dest_obj is None or depth > _MAX_DEPTH:
+        return []
+    out: list[str] = []
+    if isinstance(dest_obj, Name):
+        out.extend(_pdf_name_texts(dest_obj))
+    elif isinstance(dest_obj, String):
+        val = str(dest_obj)
+        if val:
+            out.append(val)
+    elif isinstance(dest_obj, Array):
+        for item in dest_obj:
+            if isinstance(item, String):
+                val = str(item)
+                if val:
+                    out.append(val)
+            elif isinstance(item, Array):
+                out.extend(_dest_texts(item, depth + 1))
+    elif isinstance(dest_obj, Dictionary):
+        try:
+            d_val = dest_obj.get("/D")
+        except Exception:  # noqa: BLE001
+            d_val = None
+        if d_val is not None:
+            out.extend(_dest_texts(d_val, depth + 1))
+    return out
 
 
 def _iter_struct_elems(pdf: Any):
@@ -858,24 +938,23 @@ def _iter_struct_elems(pdf: Any):
                         stack.append((item, depth + 1))
 
 
-def _iter_embedded_name_tree_entries(pdf: Any):
-    """Yield ``(names_array, key_index, key_obj, value_obj)`` for every entry
-    in ``/Root -> /Names -> /EmbeddedFiles`` (handling ``/Names`` and recursive
-    ``/Kids`` name-tree nodes, cycle-guarded and bounded, C9-B2)."""
+def _iter_name_tree_nodes(pdf: Any, tree_name: str):
+    """Yield every unique node ``Dictionary`` in ``/Root -> /Names -> <tree_name>``
+    (cycle-guarded and bounded, C9-B2, C14-B2)."""
     from pikepdf import Array, Dictionary
 
     try:
         names_dict = pdf.Root.get("/Names")
         if not isinstance(names_dict, Dictionary):
             return
-        ef_tree = names_dict.get("/EmbeddedFiles")
+        tree = names_dict.get(tree_name)
     except Exception:  # noqa: BLE001
         return
-    if not isinstance(ef_tree, Dictionary):
+    if not isinstance(tree, Dictionary):
         return
     seen_og: set[tuple[int, int]] = set()
     seen_ids: set[int] = set()
-    stack: list[tuple[Any, int]] = [(ef_tree, 0)]
+    stack: list[tuple[Any, int]] = [(tree, 0)]
     visited = 0
     while stack and visited < _MAX_OUTLINE_NODES:
         node, depth = stack.pop()
@@ -892,14 +971,7 @@ def _iter_embedded_name_tree_entries(pdf: Any):
                 continue
             seen_ids.add(nid)
         visited += 1
-        try:
-            names_arr = node.get("/Names")
-            if isinstance(names_arr, Array):
-                n_len = len(names_arr)
-                for idx in range(0, n_len - 1, 2):
-                    yield names_arr, idx, names_arr[idx], names_arr[idx + 1]
-        except Exception:  # noqa: BLE001
-            pass
+        yield node
         if depth + 1 <= _MAX_OUTLINE_DEPTH:
             try:
                 kids = node.get("/Kids")
@@ -909,6 +981,29 @@ def _iter_embedded_name_tree_entries(pdf: Any):
                             stack.append((kid, depth + 1))
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _iter_name_tree_entries(pdf: Any, tree_name: str):
+    """Yield ``(names_array, key_index, key_obj, value_obj)`` for every entry
+    in ``/Root -> /Names -> <tree_name>`` (handling ``/Names`` and recursive
+    ``/Kids`` name-tree nodes, cycle-guarded and bounded, C9-B2, C14-B2)."""
+    from pikepdf import Array
+
+    for node in _iter_name_tree_nodes(pdf, tree_name):
+        try:
+            names_arr = node.get("/Names")
+            if isinstance(names_arr, Array):
+                n_len = len(names_arr)
+                for idx in range(0, n_len - 1, 2):
+                    yield names_arr, idx, names_arr[idx], names_arr[idx + 1]
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _iter_embedded_name_tree_entries(pdf: Any):
+    """Yield ``(names_array, key_index, key_obj, value_obj)`` for every entry
+    in ``/Root -> /Names -> /EmbeddedFiles`` (C9-B2)."""
+    yield from _iter_name_tree_entries(pdf, "/EmbeddedFiles")
 
 
 def _iter_filespecs(pdf: Any):
@@ -1006,19 +1101,30 @@ def _iter_embedded_file_streams(pdf: Any):
 
 
 def _pdf_bytes_texts(
-    raw: bytes, *, for_scan: bool = False, _depth: int = 0
+    raw: bytes,
+    *,
+    for_scan: bool = False,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
 ) -> list[str]:
     """Extract text and every PDF string from raw PDF bytes (bounded depth/size).
 
-    Shared by PDF embedded-file verification (C9-B2) and Office embedded-PDF
-    scanning/read-back verification (C10-B1).
+    Shared by PDF embedded-file verification (C9-B2, C14-B3) and Office
+    embedded-PDF / OLE2 scanning and read-back verification (C10-B1, C14-B1).
+    Sets ``_state["truncated"] = True`` whenever recursion depth, byte limits,
+    or unreadable/corrupt PDF data prevent complete inspection.
     """
     import io
 
     if not raw:
         return []
+    if raw.lstrip()[:5] != b"%PDF-":
+        return []
     cap = _MAX_EMBEDDED_SCAN_BYTES if for_scan else _MAX_EMBEDDED_VERIFY_BYTES
-    if _depth >= 1 or len(raw) > cap or raw.lstrip()[:5] != b"%PDF-":
+    if _depth >= _MAX_EMBED_DEPTH or len(raw) > cap:
+        if _state is not None:
+            _state["truncated"] = True
         return []
     out: list[str] = []
     chunk = raw[:cap]
@@ -1028,8 +1134,17 @@ def _pdf_bytes_texts(
         with Pdf.open(io.BytesIO(raw)) as sub_pdf:
             out.extend(_form_and_note_text(sub_pdf))
             out.extend(_catalog_structure_texts(sub_pdf))
-            out.extend(_every_string_in(sub_pdf, _embed_depth=_depth + 1))
+            out.extend(
+                _every_string_in(
+                    sub_pdf,
+                    _embed_depth=_depth + 1,
+                    _embed_state=_state,
+                    _embed_budget=_budget,
+                )
+            )
     except Exception:  # noqa: BLE001
+        if _state is not None:
+            _state["truncated"] = True
         if not for_scan:
             out.append(chunk.decode("utf-8", errors="ignore"))
             out.append(chunk.decode("utf-16-le", errors="ignore"))
@@ -1046,57 +1161,153 @@ def _pdf_bytes_texts(
     return out
 
 
-def _embedded_stream_texts(
-    stream: Any, *, for_scan: bool = False, _depth: int = 0
+def _embedded_bytes_texts(
+    raw: bytes,
+    *,
+    for_scan: bool = False,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
 ) -> list[str]:
-    """Decode text from an embedded file stream for scan or read-back
-    verification (C9-B2). When *for_scan* is True, only clean text-decodable
-    streams (plain UTF-8/CSV/XML/JSON/UTF-16-BOM, nested PDFs up to depth 1, or
-    text/XML entries inside an embedded ZIP) are returned so binary attachments
-    do not trigger regex noise. When *for_scan* is False, UTF-8 and UTF-16-LE
-    extractions run on binary payloads too so targets cannot hide in binary
-    attachments."""
+    """Recursively decode text from raw embedded-file bytes (ZIP, nested PDF,
+    OLE2/CFBF, XML, UTF-8/UTF-16), setting ``_state["truncated"] = True``
+    whenever safety caps or unreadable/corrupt archives prevent complete
+    inspection (C9-B2, C14-B3)."""
     import io
     import zipfile
 
-    try:
-        raw = stream.read_bytes()
-    except Exception:  # noqa: BLE001
-        return []
     if not raw:
         return []
     cap = _MAX_EMBEDDED_SCAN_BYTES if for_scan else _MAX_EMBEDDED_VERIFY_BYTES
+    if _budget is None:
+        _budget = [cap]
+    if len(raw) > cap and _state is not None:
+        _state["truncated"] = True
     chunk = raw[:cap]
     out: list[str] = []
+
     if chunk[:2] == b"PK":
+        if _depth >= _MAX_EMBED_DEPTH:
+            if _state is not None and (
+                raw[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+                or b"\x00" in raw
+            ):
+                _state["truncated"] = True
+            return out
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                total = 0
+                if zf.comment:
+                    zc = zf.comment.decode("utf-8", errors="replace").strip()
+                    if zc:
+                        out.append(zc)
                 for idx, info in enumerate(zf.infolist()):
-                    if idx >= _MAX_EMBEDDED_ZIP_ENTRIES:
+                    if idx >= _MAX_EMBEDDED_ZIP_ENTRIES or _budget[0] <= 0:
+                        if _state is not None:
+                            _state["truncated"] = True
                         break
+                    if info.filename and info.filename.strip():
+                        out.append(info.filename.strip())
+                    if info.comment:
+                        ic = info.comment.decode("utf-8", errors="replace").strip()
+                        if ic:
+                            out.append(ic)
                     if info.is_dir():
                         continue
-                    if total >= cap:
-                        break
-                    with zf.open(info) as zfh:
-                        data = zfh.read(max(0, cap - total))
-                    total += len(data)
+                    rem = _budget[0]
+                    try:
+                        with zf.open(info) as zfh:
+                            data = zfh.read(rem + 1)
+                    except Exception:  # noqa: BLE001 — encrypted or corrupt ZIP entry
+                        if _state is not None:
+                            _state["truncated"] = True
+                        continue
+                    if len(data) > rem:
+                        _budget[0] = 0
+                        if _state is not None:
+                            _state["truncated"] = True
+                        data = data[:rem]
+                    else:
+                        _budget[0] -= len(data)
+                    if not data:
+                        continue
                     low = info.filename.lower()
                     if low.endswith((".xml", ".rels", ".vml")):
                         out.extend(_xmp_text_pieces(data))
+                    elif data.lstrip()[:5] == b"%PDF-":
+                        out.extend(
+                            _pdf_bytes_texts(
+                                data,
+                                for_scan=for_scan,
+                                _depth=_depth + 1,
+                                _budget=_budget,
+                                _state=_state,
+                            )
+                        )
+                    elif data[:2] == b"PK":
+                        out.extend(
+                            _embedded_bytes_texts(
+                                data,
+                                for_scan=for_scan,
+                                _depth=_depth + 1,
+                                _budget=_budget,
+                                _state=_state,
+                            )
+                        )
+                    elif data[:8] == _OLE2_MAGIC:
+                        from . import redact as _redact
+
+                        out.extend(
+                            _redact._ole2_embedded_texts(
+                                data,
+                                for_scan=for_scan,
+                                depth=_depth + 1,
+                                _budget=_budget,
+                                _state=_state,
+                            )
+                        )
                     elif b"\x00" not in data:
                         out.append(data.decode("utf-8", errors="replace"))
+                    elif data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                        try:
+                            decoded = data.decode("utf-16", errors="replace")
+                            if decoded:
+                                out.append(decoded)
+                        except Exception:  # noqa: BLE001
+                            pass
                     elif not for_scan:
                         out.append(data.decode("utf-8", errors="ignore"))
                         out.append(data.decode("utf-16-le", errors="ignore"))
+        except zipfile.BadZipFile:
+            if b"\x00" not in chunk and len(raw) <= cap:
+                text = chunk.decode("utf-8", errors="replace")
+                if text:
+                    out.append(text)
+            else:
+                if _state is not None:
+                    _state["truncated"] = True
+                if not for_scan:
+                    out.append(chunk.decode("utf-8", errors="ignore"))
+                    out.append(chunk.decode("utf-16-le", errors="ignore"))
         except Exception:  # noqa: BLE001
+            if _state is not None:
+                _state["truncated"] = True
             if not for_scan:
                 out.append(chunk.decode("utf-8", errors="ignore"))
                 out.append(chunk.decode("utf-16-le", errors="ignore"))
         return out
-    if chunk.lstrip()[:5] == b"%PDF-" and _depth < 1 and len(raw) <= cap:
-        return _pdf_bytes_texts(raw, for_scan=for_scan, _depth=_depth)
+
+    if chunk.lstrip()[:5] == b"%PDF-":
+        return _pdf_bytes_texts(
+            raw, for_scan=for_scan, _depth=_depth, _budget=_budget, _state=_state
+        )
+
+    if chunk[:8] == _OLE2_MAGIC:
+        from . import redact as _redact
+
+        return _redact._ole2_embedded_texts(
+            raw, for_scan=for_scan, depth=_depth, _budget=_budget, _state=_state
+        )
+
     if b"\x00" not in chunk:
         text = chunk.decode("utf-8", errors="replace")
         if text:
@@ -1119,20 +1330,63 @@ def _embedded_stream_texts(
     return out
 
 
-def _embedded_file_hits(pdf: Any, targets: list[str]) -> list[str]:
+def _embedded_stream_texts(
+    stream: Any,
+    *,
+    for_scan: bool = False,
+    _depth: int = 0,
+    _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
+) -> list[str]:
+    """Decode text from an embedded file stream for scan or read-back
+    verification (C9-B2, C14-B3)."""
+    try:
+        raw = stream.read_bytes()
+    except Exception:  # noqa: BLE001
+        if _state is not None:
+            _state["truncated"] = True
+        return []
+    return _embedded_bytes_texts(
+        raw, for_scan=for_scan, _depth=_depth, _budget=_budget, _state=_state
+    )
+
+
+def _has_uninspectable_embedded_files(path: Path) -> bool:
+    """Return True when *path* contains an embedded file whose contents exceed
+    inspection depth/entry/byte limits or fail decompression/parsing (C14-B3)."""
+    from pikepdf import Pdf
+
+    try:
+        with Pdf.open(str(path)) as pdf:
+            state: dict[str, bool] = {"truncated": False}
+            for stream in _iter_embedded_file_streams(pdf):
+                _embedded_stream_texts(stream, for_scan=False, _depth=0, _state=state)
+                if state["truncated"]:
+                    return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _embedded_file_hits(
+    pdf: Any, targets: list[str], *, _state: dict[str, bool] | None = None
+) -> list[str]:
     """Return any target values present in an embedded file stream of *pdf*
-    (C9-B2)."""
-    if not targets:
+    (C9-B2, C14-B3). When *_state* is supplied, sets ``_state["truncated"] = True``
+    if any embedded attachment cannot be completely inspected."""
+    if not targets and _state is None:
         return []
     matched: list[str] = []
     seen_targets: set[str] = set()
     for stream in _iter_embedded_file_streams(pdf):
-        pieces = _embedded_stream_texts(stream, for_scan=False)
+        pieces = _embedded_stream_texts(stream, for_scan=False, _state=_state)
         hay = [" ".join(p.split()).lower() for p in pieces if p]
         try:
             raw_low = stream.read_bytes().lower()
         except Exception:  # noqa: BLE001
             raw_low = b""
+            if _state is not None:
+                _state["truncated"] = True
         for t in targets:
             if t in seen_targets:
                 continue
@@ -1440,15 +1694,51 @@ def _catalog_structure_texts(pdf: Any) -> list[str]:
             elif isinstance(item, Array):
                 _collect_order_strings(item, depth + 1)
 
-    # C13-B3: direct String or Array destination in /Root /OpenAction (PDF 1.7 §7.7.2).
+    # C13-B3 + C14-B2: direct Name, String, or Array destination in /Root /OpenAction.
     try:
         oa = pdf.Root.get("/OpenAction")
-        if isinstance(oa, String):
-            val = str(oa)
-            if val:
-                out.append(val)
-        elif isinstance(oa, Array):
-            _collect_order_strings(oa)
+        if not isinstance(oa, Dictionary):
+            out.extend(_dest_texts(oa))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # C14-B2: /Root /Dests dictionary keys and values, plus /Names /Dests and
+    # /Names /JavaScript name-tree key strings (ISO 32000-1 §12.3.2.3).
+    try:
+        dests = pdf.Root.get("/Dests")
+        if isinstance(dests, Dictionary):
+            for dk in list(dests.keys()):
+                out.extend(_pdf_name_texts(dk))
+                try:
+                    out.extend(_dest_texts(dests.get(dk)))
+                except Exception:  # noqa: BLE001
+                    continue
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for _arr, _idx, key_obj, val_obj in _iter_name_tree_entries(pdf, "/Dests"):
+            if isinstance(key_obj, String):
+                ks = str(key_obj)
+                if ks:
+                    out.append(ks)
+            out.extend(_dest_texts(val_obj))
+        for _arr, _idx, key_obj, _val in _iter_name_tree_entries(pdf, "/JavaScript"):
+            if isinstance(key_obj, String):
+                ks = str(key_obj)
+                if ks:
+                    out.append(ks)
+        for tree_name in ("/Dests", "/JavaScript", "/EmbeddedFiles"):
+            for node in _iter_name_tree_nodes(pdf, tree_name):
+                _collect_order_strings(node.get("/Limits"))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # C14-B2: /Outlines /Dest and /Annots /Dest (Name, String, or Array).
+    try:
+        for item in _iter_outline_items(pdf):
+            out.extend(_dest_texts(item.get("/Dest")))
+        for annot in _iter_annots(pdf):
+            out.extend(_dest_texts(annot.get("/Dest")))
     except Exception:  # noqa: BLE001
         pass
 
@@ -1458,10 +1748,10 @@ def _catalog_structure_texts(pdf: Any) -> list[str]:
                 val = act.get(akey)
             except Exception:  # noqa: BLE001
                 continue
-            if isinstance(val, String):
+            if akey == "/D":
+                out.extend(_dest_texts(val))
+            elif isinstance(val, String):
                 out.append(str(val))
-            elif akey == "/D" and isinstance(val, Array):
-                _collect_order_strings(val)
         try:
             fval = act.get("/F")
         except Exception:  # noqa: BLE001
@@ -2409,11 +2699,14 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
     except Exception:  # noqa: BLE001 — the verification decides
         pass
 
-    # C13-B3: scrub non-JS catalog/page/annot/field/outline actions (/OpenAction,
-    # /AA, /A -> /URI, /F, /UF, /P, /D, /Win), /OCProperties /OCGs /Name & configs,
-    # /PageLabels /Nums /P, and /Threads /I info dicts in place.
+    # C13-B3 + C14-B2: scrub non-JS catalog/page/annot/field/outline actions
+    # (/OpenAction, /AA, /A -> /URI, /F, /UF, /P, /D, /Win), named destinations
+    # (/Root /Dests keys, /Names /Dests & /Names /JavaScript keys, /Outlines /Dest,
+    # /Annots /Dest, Name /OpenAction & /Action /D), /OCProperties /OCGs /Name &
+    # configs, /PageLabels /Nums /P, and /Threads /I info dicts in place.
     try:
         from pikepdf import Array as _Array
+        from pikepdf import Name as _Name
 
         def _scrub_str_key(node: Any, key: str) -> None:
             val = node.get(key)
@@ -2434,18 +2727,123 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
                 elif isinstance(item, _Array):
                     _scrub_order_arr(item, depth + 1)
 
-        # C13-B3: direct String or Array destination in /Root /OpenAction (PDF 1.7 §7.7.2).
+        dest_rename_map: dict[str, str] = {}
+        dest_seq = [0]
+
+        def _safe_dest_name(masked: str, taken: set[str]) -> str:
+            cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", masked.lstrip("/")).strip("_")
+            low_clean = cleaned.lower()
+            if not cleaned or any(t.lower() in low_clean for t in targets if t):
+                cleaned = ""
+            while True:
+                dest_seq[0] += 1
+                cand = f"/{cleaned}" if (cleaned and f"/{cleaned}" not in taken) else f"/d_{dest_seq[0]}"
+                if cand not in taken:
+                    taken.add(cand)
+                    return cand
+
+        def _scrub_name_value(name_obj: Any, taken: set[str]) -> Any | None:
+            raw_key = str(name_obj)
+            if raw_key in dest_rename_map:
+                return _Name(dest_rename_map[raw_key])
+            dec = _decode_pdf_name(name_obj)
+            if dec in dest_rename_map:
+                return _Name(dest_rename_map[dec])
+            masked, n = replace(dec)
+            if not n:
+                raw_no_slash = raw_key[1:] if raw_key.startswith("/") else raw_key
+                if raw_no_slash != dec:
+                    masked, n = replace(raw_no_slash)
+            if n:
+                new_key = _safe_dest_name(masked, taken)
+                dest_rename_map[raw_key] = new_key
+                dest_rename_map[dec] = new_key
+                return _Name(new_key)
+            return None
+
+        def _scrub_dest_slot(holder: Any, key: str, taken: set[str], depth: int = 0) -> None:
+            if depth > _MAX_DEPTH or not isinstance(holder, Dictionary):
+                return
+            val = holder.get(key)
+            if isinstance(val, _Name):
+                new_name = _scrub_name_value(val, taken)
+                if new_name is not None:
+                    holder[key] = new_name
+            elif isinstance(val, String):
+                _scrub_str_key(holder, key)
+            elif isinstance(val, _Array):
+                _scrub_order_arr(val)
+            elif isinstance(val, Dictionary) and "/D" in val:
+                _scrub_dest_slot(val, "/D", taken, depth + 1)
+
+        taken_dest_keys: set[str] = set()
+        dests = pdf.Root.get("/Dests")
+        if isinstance(dests, Dictionary):
+            taken_dest_keys.update(str(k) for k in dests.keys())
+            for dk in list(dests.keys()):
+                dec = _decode_pdf_name(dk)
+                masked, n = replace(dec)
+                if not n:
+                    raw_no_slash = str(dk)[1:] if str(dk).startswith("/") else str(dk)
+                    if raw_no_slash != dec:
+                        masked, n = replace(raw_no_slash)
+                target_key = str(dk)
+                if n:
+                    new_key = _safe_dest_name(masked, taken_dest_keys)
+                    dest_rename_map[str(dk)] = new_key
+                    dest_rename_map[dec] = new_key
+                    dests[new_key] = dests[dk]
+                    del dests[dk]
+                    target_key = new_key
+                _scrub_dest_slot(dests, target_key, taken_dest_keys)
+
+        # C14-B2: /Names /Dests and /Names /JavaScript name-tree keys (and /Dests values).
+        for names_arr, idx, key_obj, val_obj in _iter_name_tree_entries(pdf, "/Dests"):
+            if isinstance(key_obj, String):
+                masked, n = replace(str(key_obj))
+                if n:
+                    names_arr[idx] = String(masked)
+            if isinstance(val_obj, _Name):
+                new_name = _scrub_name_value(val_obj, taken_dest_keys)
+                if new_name is not None:
+                    names_arr[idx + 1] = new_name
+            elif isinstance(val_obj, String):
+                masked_v, nv = replace(str(val_obj))
+                if nv:
+                    names_arr[idx + 1] = String(masked_v)
+            elif isinstance(val_obj, _Array):
+                _scrub_order_arr(val_obj)
+            elif isinstance(val_obj, Dictionary) and "/D" in val_obj:
+                _scrub_dest_slot(val_obj, "/D", taken_dest_keys)
+
+        for names_arr, idx, key_obj, _val in _iter_name_tree_entries(pdf, "/JavaScript"):
+            if isinstance(key_obj, String):
+                masked, n = replace(str(key_obj))
+                if n:
+                    names_arr[idx] = String(masked)
+
+        # C14-B2: ISO 32000-1 §7.9.6 /Kids /Limits arrays repeat min/max key strings.
+        for tree_name in ("/Dests", "/JavaScript", "/EmbeddedFiles"):
+            for node in _iter_name_tree_nodes(pdf, tree_name):
+                _scrub_order_arr(node.get("/Limits"))
+
+        # C13-B3 + C14-B2: direct Name, String, or Array destination in /Root /OpenAction.
         oa = pdf.Root.get("/OpenAction")
-        if isinstance(oa, String):
-            _scrub_str_key(pdf.Root, "/OpenAction")
-        elif isinstance(oa, _Array):
-            _scrub_order_arr(oa)
+        if not isinstance(oa, Dictionary):
+            _scrub_dest_slot(pdf.Root, "/OpenAction", taken_dest_keys)
+
+        # C14-B2: /Outlines /Dest and /Annots /Dest.
+        for item in _iter_outline_items(pdf):
+            _scrub_dest_slot(item, "/Dest", taken_dest_keys)
+        for annot in _iter_annots(pdf):
+            _scrub_dest_slot(annot, "/Dest", taken_dest_keys)
 
         for act in _iter_pdf_actions(pdf):
             for akey in _ACTION_TEXT_KEYS:
-                _scrub_str_key(act, akey)
                 if akey == "/D":
-                    _scrub_order_arr(act.get("/D"))
+                    _scrub_dest_slot(act, "/D", taken_dest_keys)
+                else:
+                    _scrub_str_key(act, akey)
             fval = act.get("/F")
             if isinstance(fval, String):
                 _scrub_str_key(act, "/F")
@@ -2523,15 +2921,23 @@ _SKIP_STREAM_TYPES = {"/XRef", "/ObjStm", "/EmbeddedFile", "/FontDescriptor"}
 _SKIP_STREAM_SUBTYPES = {"/Image", "/Type1C", "/CIDFontType0C", "/OpenType"}
 
 
-def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
-    """Every string anywhere in the file: dictionary values, the strings drawn
-    by any page or form stream, field values, notes, metadata.
+def _every_string_in(
+    pdf: Any,
+    *,
+    _embed_depth: int = 0,
+    _embed_state: dict[str, bool] | None = None,
+    _embed_budget: list[int] | None = None,
+) -> list[str]:
+    """Every string anywhere in the file: dictionary values, named destinations
+    (``/Dests`` keys, ``Name`` ``/OpenAction``/``/Dest``/``/D``, ``/Names``
+    keys), the strings drawn by any page or form stream, field values, notes,
+    metadata.
 
     This is what makes the verification about the FILE rather than about the
     page text pdfplumber renders — a value left in a field, a note, a hidden
     ``/ActualText`` or the document title is found here.
     """
-    from pikepdf import Array, Dictionary, Stream, String, parse_content_stream
+    from pikepdf import Array, Dictionary, Name, Stream, String, parse_content_stream
 
     out: list[str] = []
 
@@ -2547,6 +2953,15 @@ def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
         elif isinstance(obj, Dictionary):
             for key in list(obj.keys()):
                 x = obj.get(key)
+                if key in ("/Dest", "/OpenAction", "/D") and isinstance(x, Name):
+                    out.extend(_pdf_name_texts(x))
+                elif key == "/Dests" and isinstance(x, Dictionary):
+                    for dk in list(x.keys()):
+                        out.extend(_pdf_name_texts(dk))
+                        try:
+                            out.extend(_dest_texts(x.get(dk)))
+                        except Exception:  # noqa: BLE001
+                            continue
                 if not getattr(x, "is_indirect", False):
                     walk(x, depth + 1)
 
@@ -2612,12 +3027,20 @@ def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
                     out.append(str(fval))
         for stream in _iter_embedded_file_streams(pdf):
             out.extend(
-                _embedded_stream_texts(stream, for_scan=False, _depth=_embed_depth)
+                _embedded_stream_texts(
+                    stream,
+                    for_scan=False,
+                    _depth=_embed_depth,
+                    _budget=_embed_budget,
+                    _state=_embed_state,
+                )
             )
     except Exception:  # noqa: BLE001
-        pass
-    # C13-B3: explicit catalog structures (/OpenAction, /AA, /OCGs, /PageLabels,
-    # /Threads /I) so deeply nested direct dicts/arrays never evade _verify().
+        if _embed_state is not None:
+            _embed_state["truncated"] = True
+    # C13-B3 + C14-B2: explicit catalog structures (/OpenAction, /AA, /Dests,
+    # /Names/Dests, /Names/JavaScript, /Outlines /Dest, /Annots /Dest, /OCGs,
+    # /PageLabels, /Threads /I) so deeply nested direct dicts/arrays never evade _verify().
     try:
         out.extend(_catalog_structure_texts(pdf))
     except Exception:  # noqa: BLE001
@@ -2639,10 +3062,11 @@ def _verify(written: Path, targets: list[str]) -> None:
 
     from .readers import extract_text
 
+    embed_state: dict[str, bool] = {"truncated": False}
     try:
         text = extract_text(written)
         with Pdf.open(str(written)) as pdf:
-            strings = _every_string_in(pdf)
+            strings = _every_string_in(pdf, _embed_state=embed_state)
     except Exception as exc:  # noqa: BLE001 — unverifiable is not verified
         written.unlink(missing_ok=True)
         raise RedactionUnverified(f"could not re-read the output: {exc}") from exc
@@ -2659,4 +3083,11 @@ def _verify(written: Path, targets: list[str]) -> None:
         shown = ", ".join(repr(s) for s in survivors[:3])
         raise RedactionUnverified(
             f"{len(survivors)} value(s) still extractable after redaction: {shown}"
+        )
+    if embed_state["truncated"]:
+        written.unlink(missing_ok=True)
+        raise EmbeddedFileContainsTarget(
+            "this PDF has an embedded file that could not be fully inspected "
+            "(it exceeds safety limits or is unreadable), so no redacted copy "
+            "was kept. The original is unchanged."
         )

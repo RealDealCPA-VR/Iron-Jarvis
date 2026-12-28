@@ -1491,9 +1491,12 @@ class OpenAIAdapter(LLMAdapter):
                 event = json.loads(payload)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(event, dict):
+                continue
             etype = event.get("type")
             if etype == "response.completed":
-                completed = event.get("response") or {}
+                resp_cand = event.get("response")
+                completed = resp_cand if isinstance(resp_cand, dict) else {}
             elif etype == "response.failed":
                 resp_obj = event.get("response") or {}
                 err_obj = (
@@ -2185,8 +2188,10 @@ class OpenAIAdapter(LLMAdapter):
                 chunk = json.loads(payload)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(chunk, dict):
+                continue
             u = chunk.get("usage")
-            if u:
+            if isinstance(u, dict) and u:
                 usage = u  # the include_usage chunk (choices == [])
             t = chunk.get("timings")
             if isinstance(t, dict):
@@ -2194,7 +2199,8 @@ class OpenAIAdapter(LLMAdapter):
             st = chunk.get("stats")
             if isinstance(st, dict):
                 stats = st
-            choices = chunk.get("choices") or []
+            raw_choices = chunk.get("choices")
+            choices = raw_choices if isinstance(raw_choices, list) else []
             if not choices:
                 # v1.387.0 review: a server (a LiteLLM proxy whose upstream
                 # timed out or reset) that fails MID-STREAM sends
@@ -2208,7 +2214,11 @@ class OpenAIAdapter(LLMAdapter):
                 if err:
                     raise _stream_error(self.provider, err, resp)
                 continue
-            delta = choices[0].get("delta") or {}
+            choice0 = choices[0]
+            if not isinstance(choice0, dict):
+                continue
+            raw_delta = choice0.get("delta")
+            delta = raw_delta if isinstance(raw_delta, dict) else {}
             # v1.323.0: reasoning text streams as `thinking` frames —
             # display-only, never part of the answer.
             reasoning_piece = _reasoning_of(delta)
@@ -2220,7 +2230,7 @@ class OpenAIAdapter(LLMAdapter):
                 thinking_parts.append(reasoning_piece)
                 yield {"type": "thinking", "text": reasoning_piece}
             content = delta.get("content")
-            if content:
+            if isinstance(content, str) and content:
                 if text_loop.feed(content):
                     repetition_aborted = True
                     finish_reason = "stop"
@@ -2229,7 +2239,8 @@ class OpenAIAdapter(LLMAdapter):
                 yield {"type": "text", "text": content}
             if isinstance(delta.get("refusal"), str) and delta["refusal"]:
                 refusal_parts.append(delta["refusal"])
-            for tc in delta.get("tool_calls") or []:
+            raw_tcs = delta.get("tool_calls")
+            for tc in (raw_tcs if isinstance(raw_tcs, list) else []):
                 if not isinstance(tc, dict):
                     continue
                 # C12-B8: normalize missing/null/colliding tool-call indices so
@@ -2237,7 +2248,11 @@ class OpenAIAdapter(LLMAdapter):
                 tc_id = str(tc.get("id") or "")
                 raw_idx = tc.get("index")
                 fn = tc.get("function") or {}
-                fn_name = fn.get("name") if isinstance(fn, dict) else ""
+                fn_name = (
+                    fn.get("name")
+                    if isinstance(fn, dict) and isinstance(fn.get("name"), str)
+                    else ""
+                )
                 if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
                     if tc_id and tc_id in id_to_idx:
                         idx = id_to_idx[tc_id]
@@ -2285,13 +2300,15 @@ class OpenAIAdapter(LLMAdapter):
                     slot["id"] = tc_id
                     id_to_idx[tc_id] = idx
                 if isinstance(fn, dict):
-                    if fn.get("name") and not slot["name"]:
-                        slot["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["args"] += fn["arguments"]
+                    fn_n = fn.get("name")
+                    if isinstance(fn_n, str) and fn_n and not slot["name"]:
+                        slot["name"] = fn_n
+                    fn_a = fn.get("arguments")
+                    if isinstance(fn_a, str) and fn_a:
+                        slot["args"] += fn_a
                 last_tool_idx = idx
-            if choices[0].get("finish_reason"):
-                finish_reason = choices[0]["finish_reason"]
+            if choice0.get("finish_reason"):
+                finish_reason = choice0["finish_reason"]
         # NON-SSE FALLBACK: the server ignored `stream:true` and answered with
         # one plain JSON body. Before this, that yielded zero text frames and
         # an empty final — a silent degrade that read as a dead model. Parse
@@ -2537,10 +2554,12 @@ class OpenAIAdapter(LLMAdapter):
                 event = json.loads(payload)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(event, dict):
+                continue
             etype = event.get("type")
             if etype == "response.output_text.delta":
                 delta = event.get("delta")
-                if delta:
+                if isinstance(delta, str) and delta:
                     yield {"type": "text", "text": delta}
             elif etype in _RESPONSES_REASONING_DELTAS:
                 # v1.323.0: reasoning (summary) text, display-only. This
@@ -2552,7 +2571,8 @@ class OpenAIAdapter(LLMAdapter):
                 if isinstance(delta, str) and delta:
                     yield {"type": "thinking", "text": delta}
             elif etype == "response.completed":
-                completed = event.get("response") or {}
+                resp_cand = event.get("response")
+                completed = resp_cand if isinstance(resp_cand, dict) else {}
             elif etype == "response.failed":
                 resp_obj = event.get("response") or {}
                 err_obj = (

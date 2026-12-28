@@ -41,12 +41,14 @@ def register(app: FastAPI, d) -> None:
                 status_code=502,
                 detail=plain_failure("Telegram could not be reached. Check the connection and try again.", exc),
             )
-        data = resp if isinstance(resp, dict) else {}
+        data: Any = resp if isinstance(resp, dict) else {}
         if hasattr(resp, "json"):
             try:
                 data = resp.json()
             except Exception:  # noqa: BLE001
                 data = {}
+        if not isinstance(data, dict):
+            data = {}
         if not data.get("ok"):
             raise HTTPException(
                 status_code=400,
@@ -56,21 +58,35 @@ def register(app: FastAPI, d) -> None:
                 ),
             )
         chats: dict[int, str] = {}
-        for upd in data.get("result") or []:
-            msg = upd.get("message") or upd.get("edited_message") or {}
-            chat = msg.get("chat") or {}
+        raw_result = data.get("result")
+        updates = raw_result if isinstance(raw_result, list) else []
+        for upd in updates:
+            if not isinstance(upd, dict):
+                continue
+            raw_msg = upd.get("message")
+            if not isinstance(raw_msg, dict):
+                raw_msg = upd.get("edited_message")
+            if not isinstance(raw_msg, dict):
+                continue
+            chat = raw_msg.get("chat")
+            if not isinstance(chat, dict):
+                continue
             cid = chat.get("id")
-            if cid is None:
+            if cid is None or isinstance(cid, bool):
+                continue
+            try:
+                cid_int = int(cid)
+            except (TypeError, ValueError, OverflowError):
                 continue
             label = (
                 chat.get("title")
                 or " ".join(
-                    x for x in (chat.get("first_name"), chat.get("last_name")) if x
+                    str(x) for x in (chat.get("first_name"), chat.get("last_name")) if x
                 )
                 or chat.get("username")
-                or str(cid)
+                or str(cid_int)
             )
-            chats[int(cid)] = str(label)
+            chats[cid_int] = str(label)
         return {
             "chats": [{"id": cid, "label": label} for cid, label in chats.items()],
         }

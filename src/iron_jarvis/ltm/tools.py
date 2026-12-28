@@ -164,10 +164,11 @@ def _wall_check_ltm_append(
     engine: Any,
     conn: Any,
     title: str,
+    content: str = "",
 ) -> tuple[bool, str]:
-    """C9-A12 (P1): Fail-closed Client Wall check for ``ltm_append`` covering
-    connector folder, target note path, title, and existing note contents.
-    BLOCKING."""
+    """C9-A12 (P1) + C14-B4 (P0): Fail-closed Client Wall check for ``ltm_append``
+    covering connector folder, target note path, title, incoming note content,
+    and existing note contents. BLOCKING."""
     from ..workmap.clients import store as client_store
     from ..workmap.clients import wall
 
@@ -207,6 +208,10 @@ def _wall_check_ltm_append(
         return False, "That memory base belongs to a client and cannot be written here."
     if not wall.may_tell(turn, cmap, folder=note_folder, title=title, files=files):
         return False, "That note belongs to a client and cannot be written here."
+    if content and not _may_tell_chunked(
+        wall, turn, cmap, folder=note_folder, title=title, files=files, text=str(content)
+    ):
+        return False, "That note references client work and cannot be written here."
     if note_path:
         p = Path(note_path)
         if p.is_file():
@@ -380,7 +385,9 @@ class LTMAppendTool(Tool):
         engine = getattr(ctx, "engine", None) or getattr(self.manager, "engine", None)
 
         def _capture() -> "dict[str, Any] | None":
-            w_ok, _w_err = _wall_check_ltm_append(engine, conn, str(args.get("title") or ""))
+            w_ok, _w_err = _wall_check_ltm_append(
+                engine, conn, str(args.get("title") or ""), str(args.get("content") or "")
+            )
             if not w_ok:
                 return None
             if path.is_file():
@@ -493,7 +500,11 @@ class LTMAppendTool(Tool):
         engine = getattr(ctx, "engine", None) or getattr(self.manager, "engine", None)
         if conn is not None:
             w_ok, w_err = await asyncio.to_thread(
-                _wall_check_ltm_append, engine, conn, str(args.get("title") or "")
+                _wall_check_ltm_append,
+                engine,
+                conn,
+                str(args.get("title") or ""),
+                str(args.get("content") or ""),
             )
             if not w_ok:
                 return ToolResult(ok=False, error=w_err)

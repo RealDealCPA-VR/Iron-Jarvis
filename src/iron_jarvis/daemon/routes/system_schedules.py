@@ -188,7 +188,13 @@ def register(app: FastAPI, d) -> None:
 
     @app.post("/schedules/{name}/run")
     async def run_schedule(name: str) -> dict[str, Any]:
-        await d.platform.scheduler.run_now(name)
+        try:
+            await d.platform.scheduler.run_now(name)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=plain_failure("That schedule was not found.", exc),
+            )
         rec = await asyncio.to_thread(d.platform.scheduler.get, name)
         return {
             "ran": name,

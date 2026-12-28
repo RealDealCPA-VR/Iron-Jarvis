@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..documents.readers import extract_text
-from .base import LTMConnector, MarkdownDirConnector, _cosine, _snippet, slugify
+from .base import LTMConnector, LTMWriteRefused, MarkdownDirConnector, _cosine, _snippet, slugify
 
 #: Synchronizes lazy cache initialization only for subclasses that skipped ``super().__init__``.
 _INIT_CACHE_LOCK = threading.Lock()
@@ -625,7 +625,24 @@ class CloudDriveConnector(LTMConnector):
         return [item for item in scored_opt if item is not None]
 
     # -- LTMConnector -----------------------------------------------------
+    def _check_local_only(self) -> None:
+        """C14-B4 (P0): Refuse cloud-drive LTM requests while Local only is active."""
+        try:
+            from ..providers import egress as _egress
+
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+        except Exception as exc:  # noqa: BLE001 — fail closed
+            raise LTMWriteRefused(
+                "Local only status could not be checked, so that cloud memory base was not contacted."
+            ) from exc
+        if local_only_on:
+            raise LTMWriteRefused(
+                f"Local only is on, so {self.name} (a cloud memory base) cannot be accessed."
+            )
+
     def search(self, query: str, k: int = 5) -> list[dict[str, Any]]:
+        self._check_local_only()
         token = self.token_resolver()
         if not token:
             return []  # not connected -> empty, never a crash
@@ -648,6 +665,7 @@ class CloudDriveConnector(LTMConnector):
         return [hit for _, hit in scored[:k]]
 
     def append(self, title: str, content: str) -> str:
+        self._check_local_only()
         token = self.token_resolver()
         if not token:
             raise RuntimeError(

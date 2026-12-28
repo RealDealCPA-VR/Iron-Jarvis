@@ -378,8 +378,12 @@ class GoogleAdapter(LLMAdapter):
         then keeps the old blank-response behaviour rather than inventing a
         reason.
         """
-        fb = feedback or {}
-        cands = candidates or []
+        fb = feedback if isinstance(feedback, dict) else {}
+        cands = (
+            [c for c in candidates if isinstance(c, dict)]
+            if isinstance(candidates, list)
+            else []
+        )
         block = str(fb.get("blockReason") or "").strip()
         finish = str((cands[0] if cands else {}).get("finishReason") or "").strip()
         # A real block is deterministic; a merely empty body may be transport
@@ -468,9 +472,18 @@ class GoogleAdapter(LLMAdapter):
 
     @staticmethod
     def _parse(data: dict[str, Any]) -> LLMResponse:
-        candidates = data.get("candidates") or []
+        if not isinstance(data, dict):
+            data = {}
+        raw_cands = data.get("candidates")
+        candidates = (
+            [c for c in raw_cands if isinstance(c, dict)]
+            if isinstance(raw_cands, list)
+            else []
+        )
         candidate = candidates[0] if candidates else {}
-        parts = ((candidate.get("content") or {}).get("parts")) or []
+        content_obj = candidate.get("content")
+        raw_parts = content_obj.get("parts") if isinstance(content_obj, dict) else None
+        parts = [p for p in raw_parts if isinstance(p, dict)] if isinstance(raw_parts, list) else []
         text_parts: list[str] = []
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] = []
@@ -480,16 +493,17 @@ class GoogleAdapter(LLMAdapter):
                 if isinstance(part.get("text"), str) and part["text"]:
                     thinking_parts.append(part["text"])
                 continue
-            if "text" in part and part["text"] is not None:
+            if "text" in part and isinstance(part["text"], str):
                 text_parts.append(part["text"])
             fc = part.get("functionCall")
-            if fc:
-                name = fc.get("name", "")
+            if isinstance(fc, dict):
+                name = str(fc.get("name") or "")
+                fc_args = fc.get("args")
                 tool_calls.append(
                     ToolCall(
                         id=f"{name}_{len(tool_calls)}",
                         name=name,
-                        arguments=dict(fc.get("args") or {}),
+                        arguments=dict(fc_args) if isinstance(fc_args, dict) else {},
                     )
                 )
         text = "".join(text_parts)
@@ -710,18 +724,25 @@ class GoogleAdapter(LLMAdapter):
                     chunk = json.loads(payload)
                 except json.JSONDecodeError:
                     continue
-                candidates = chunk.get("candidates") or []
-                if candidates:
-                    last_candidates = candidates
+                if not isinstance(chunk, dict):
+                    continue
+                raw_candidates = chunk.get("candidates")
+                candidates = raw_candidates if isinstance(raw_candidates, list) else []
+                dict_candidates = [c for c in candidates if isinstance(c, dict)]
+                if dict_candidates:
+                    last_candidates = dict_candidates
                 fb = chunk.get("promptFeedback")
                 if isinstance(fb, dict) and fb.get("blockReason"):
                     prompt_feedback = fb
-                candidate = candidates[0] if candidates else {}
+                candidate = dict_candidates[0] if dict_candidates else {}
                 if candidate.get("finishReason"):
                     last_finish = candidate.get("finishReason")
-                for part in ((candidate.get("content") or {}).get("parts")) or []:
-                    if isinstance(part, dict):
-                        _fold_stream_part(raw_parts, part)
+                content_obj = candidate.get("content")
+                parts_obj = content_obj.get("parts") if isinstance(content_obj, dict) else None
+                for part in (parts_obj if isinstance(parts_obj, list) else []):
+                    if not isinstance(part, dict):
+                        continue
+                    _fold_stream_part(raw_parts, part)
                     text = part.get("text")
                     if _is_thought(part):
                         # v1.323.0: a thought streams as `thinking` — never
@@ -730,17 +751,18 @@ class GoogleAdapter(LLMAdapter):
                             thinking_parts.append(text)
                             yield {"type": "thinking", "text": text}
                         continue
-                    if text:
+                    if isinstance(text, str) and text:
                         text_parts.append(text)
                         yield {"type": "text", "text": text}
                     fc = part.get("functionCall")
-                    if fc:
-                        name = fc.get("name", "")
+                    if isinstance(fc, dict):
+                        name = str(fc.get("name") or "")
+                        fc_args = fc.get("args")
                         tool_calls.append(
                             ToolCall(
                                 id=f"{name}_{len(tool_calls)}",
                                 name=name,
-                                arguments=dict(fc.get("args") or {}),
+                                arguments=dict(fc_args) if isinstance(fc_args, dict) else {},
                             )
                         )
                 meta = chunk.get("usageMetadata")

@@ -506,7 +506,9 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
                             continue
                         seen_meta.add(og)
                     _collect_xmp_stream(meta)
-            # C8-B12: /Outlines bookmarks (/Title and /A /URI).
+            # C8-B12 + C14-B2: /Outlines bookmarks (/Title, /URI, /Dest, and /A /URI).
+            from .pdf_redact import _dest_texts
+
             for item in _iter_outline_items(pdf):
                 title = item.get("/Title")
                 if isinstance(title, String):
@@ -514,6 +516,7 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
                 uri = item.get("/URI")
                 if isinstance(uri, String):
                     lines.append(str(uri))
+                lines.extend(_dest_texts(item.get("/Dest")))
                 _collect_action_uris(item.get("/A"))
             # C9-B4: Tagged-PDF /StructTreeRoot accessibility text (/Alt, /ActualText, /E, /T).
             for elem in _iter_struct_elems(pdf):
@@ -540,8 +543,10 @@ def _pdf_metadata_and_uri_text(path: Path) -> str:
                     uri = annot.get("/URI")
                     if isinstance(uri, String):
                         lines.append(str(uri))
+                    lines.extend(_dest_texts(annot.get("/Dest")))
                     _collect_action_uris(annot.get("/A"))
-            # C13-B3: non-JS /OpenAction & /AA actions, /OCProperties /OCGs /Name,
+            # C13-B3 + C14-B2: non-JS /OpenAction & /AA actions, /Root /Dests,
+            # /Names/Dests & /Names/JavaScript keys, /OCProperties /OCGs /Name,
             # /PageLabels /Nums /P, and /Threads /I info dicts.
             lines.extend(_catalog_structure_texts(pdf))
     except Exception:  # noqa: BLE001 — unread PDF handled by _with_pdf_form_text
@@ -568,10 +573,513 @@ _OFFICE_SKIP_SCAN_PARTS = frozenset({
     "xl/calcchain.xml",
 })
 _XLSX_HF_CODE_RE = re.compile(r'&"[^"]*"|&[0-9]+|&[LCRBIEUKSlcrbieuks]')
-#: Bounded recursion and decompressed byte budget for embedded Office ZIPs (C13-B1).
+#: Bounded recursion and decompressed byte budget for embedded Office ZIPs & OLE2 (C13-B1, C14-B1).
 _MAX_EMBEDDED_ZIP_DEPTH = 3
 _MAX_EMBEDDED_ZIP_TOTAL_BYTES = 16 * 1024 * 1024
 _MAX_EMBEDDED_ZIP_ENTRIES = 128
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_OLE2_MAXREGSECT = 0xFFFFFFFA
+_OLE2_ENDOFCHAIN = 0xFFFFFFFE
+_OLE2_FREESECT = 0xFFFFFFFF
+_MAX_OLE2_FAT_SECTORS = 4096
+_MAX_OLE2_SECTORS = 32_768
+_MAX_OLE2_DIR_BYTES = 1024 * 1024
+_MAX_OLE2_ENTRIES = 256
+
+
+def _read_cstr(buf: bytes, pos: int) -> tuple[str, int] | None:
+    """Read a NUL-terminated ANSI/UTF-8 string from *buf* starting at *pos*."""
+    end = buf.find(b"\x00", pos)
+    if end < 0:
+        return None
+    return buf[pos:end].decode("utf-8", errors="replace"), end + 1
+
+
+def _looks_like_utf16le_text(buf: bytes) -> bool:
+    """Heuristic for BOM-less UTF-16-LE ASCII text payloads inside OLE streams."""
+    if len(buf) < 4 or len(buf) % 2 != 0 or len(buf) > 2_000_000:
+        return False
+    sample = buf[: min(len(buf), 512)]
+    pairs = len(sample) // 2
+    zero_hi = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+    printable_lo = sum(
+        1
+        for i in range(0, len(sample), 2)
+        if sample[i] in (9, 10, 13) or 32 <= sample[i] <= 126
+    )
+    return zero_hi >= int(pairs * 0.85) and printable_lo >= int(pairs * 0.8)
+
+
+def _scan_magic_offsets(buf: bytes, *, start: int = 0, limit: int = 4) -> list[bytes]:
+    """Bounded scan of *buf* starting at *start* for embedded PDF/ZIP/OLE2
+    signatures (C14-B1)."""
+    hits: list[bytes] = []
+    seen_pos: set[int] = set()
+    for magic in (b"%PDF-", b"PK\x03\x04", _OLE2_MAGIC):
+        pos = start
+        while len(hits) < limit:
+            idx = buf.find(magic, pos)
+            if idx < 0:
+                break
+            if idx not in seen_pos:
+                seen_pos.add(idx)
+                hits.append(buf[idx:])
+            pos = idx + len(magic)
+    return hits
+
+
+def _unpack_ole_container_stream(
+    stream_name: str,
+    raw: bytes,
+    _state: dict[str, bool] | None = None,
+) -> tuple[list[str], list[tuple[bytes, bool]]]:
+    """Unpack ``\\x01Ole10Native``, ``Package``, ``CONTENTS``, or arbitrary
+    OLE2 streams into ``(header_strings, [(payload_bytes, speculative), ...])``
+    (C14-B1). Also inspects trailing bytes past ``data_len`` and scans any
+    non-standard stream for embedded ``%PDF-``/``PK\\x03\\x04``/OLE2 headers."""
+    import struct
+
+    meta: list[str] = []
+    payloads: list[tuple[bytes, bool]] = []
+    low = stream_name.strip().lstrip("\x01\x02\x03\x05").lower()
+    tail: bytes = b""
+
+    if low == "ole10native" and len(raw) >= 4:
+        parsed_native = False
+        try:
+            total_size = struct.unpack_from("<I", raw, 0)[0]
+            if total_size > len(raw) - 4 and _state is not None:
+                _state["truncated"] = True
+            # Standard Ole10Native record: [u32 total][u16 flags1][label\0][fname\0][u16 flags2][u8 unk][u32 cmd_len][cmd][u32 data_len][data]
+            if len(raw) >= 10:
+                flags1 = struct.unpack_from("<H", raw, 4)[0]
+                if flags1 == 2:
+                    r1 = _read_cstr(raw, 6)
+                    if r1 is not None:
+                        label, pos = r1
+                        r2 = _read_cstr(raw, pos)
+                        if r2 is not None:
+                            fname, pos = r2
+                            if pos + 7 <= len(raw):
+                                pos += 3  # flags2 (2) + unknown (1)
+                                cmd_len = struct.unpack_from("<I", raw, pos)[0]
+                                pos += 4
+                                if cmd_len <= len(raw) - pos and pos + cmd_len + 4 <= len(raw):
+                                    cmd = raw[pos : pos + cmd_len].rstrip(b"\x00").decode(
+                                        "utf-8", errors="replace"
+                                    )
+                                    pos += cmd_len
+                                    data_len = struct.unpack_from("<I", raw, pos)[0]
+                                    pos += 4
+                                    for s in (label, fname, cmd):
+                                        if s.strip():
+                                            meta.append(s.strip())
+                                    if data_len > len(raw) - pos:
+                                        if _state is not None:
+                                            _state["truncated"] = True
+                                        if pos < len(raw):
+                                            payloads.append((raw[pos:], False))
+                                    else:
+                                        if data_len > 0:
+                                            payloads.append((raw[pos : pos + data_len], False))
+                                        if pos + data_len < len(raw):
+                                            tail = raw[pos + data_len :]
+                                    parsed_native = True
+            # Simplified Ole10Native: [u32 payload_len][payload]
+            if not parsed_native and 0 < total_size <= len(raw) - 4:
+                inner = raw[4 : 4 + total_size]
+                if (
+                    inner.lstrip()[:5] == b"%PDF-"
+                    or inner[:2] == b"PK"
+                    or inner[:8] == _OLE2_MAGIC
+                    or b"\x00" not in inner
+                    or inner[:2] in (b"\xff\xfe", b"\xfe\xff")
+                ):
+                    payloads.append((inner, False))
+                    if 4 + total_size < len(raw):
+                        tail = raw[4 + total_size :]
+                    parsed_native = True
+        except Exception:  # noqa: BLE001
+            pass
+
+    elif low == "package" and len(raw) >= 8:
+        try:
+            sig = struct.unpack_from("<H", raw, 0)[0]
+            if sig == 2:
+                r1 = _read_cstr(raw, 2)
+                if r1 is not None:
+                    label, pos = r1
+                    r2 = _read_cstr(raw, pos)
+                    if r2 is not None:
+                        icon_path, pos = r2
+                        for s in (label, icon_path):
+                            if s.strip():
+                                meta.append(s.strip())
+                        # icon_index (4) + type (2)
+                        if pos + 10 <= len(raw):
+                            pos += 4
+                            pkg_type = struct.unpack_from("<H", raw, pos)[0]
+                            pos += 2
+                            if pkg_type == 3:
+                                path_len = struct.unpack_from("<I", raw, pos)[0]
+                                pos += 4
+                                if path_len <= len(raw) - pos and pos + path_len + 4 <= len(raw):
+                                    orig_path = raw[pos : pos + path_len].rstrip(b"\x00").decode(
+                                        "utf-8", errors="replace"
+                                    )
+                                    if orig_path.strip():
+                                        meta.append(orig_path.strip())
+                                    pos += path_len
+                                    data_len = struct.unpack_from("<I", raw, pos)[0]
+                                    pos += 4
+                                    if data_len > len(raw) - pos:
+                                        if _state is not None:
+                                            _state["truncated"] = True
+                                        if pos < len(raw):
+                                            payloads.append((raw[pos:], False))
+                                    else:
+                                        if data_len > 0:
+                                            payloads.append((raw[pos : pos + data_len], False))
+                                        if pos + data_len < len(raw):
+                                            tail = raw[pos + data_len :]
+        except Exception:  # noqa: BLE001
+            pass
+
+    if tail:
+        if tail.lstrip()[:5] == b"%PDF-" or tail[:2] == b"PK" or tail[:8] == _OLE2_MAGIC:
+            payloads.append((tail, True))
+        else:
+            for hit in _scan_magic_offsets(tail, start=0):
+                payloads.append((hit, True))
+            if b"\x00" not in tail and len(tail) <= 2_000_000:
+                t_str = tail.decode("utf-8", errors="replace").strip()
+                if t_str:
+                    meta.append(t_str)
+            elif _looks_like_utf16le_text(tail):
+                t_str = tail.decode("utf-16-le", errors="replace").strip("\x00 \r\n\t")
+                if t_str:
+                    meta.append(t_str)
+
+    if not payloads:
+        payloads.append((raw, False))
+        # Bounded magic-offset scan across ANY OLE2 stream not starting with PDF/ZIP/OLE2
+        # so custom-prefixed binary streams cannot hide FlateDecode PDFs or ZIPs (C14-B1).
+        if not (
+            raw.lstrip()[:5] == b"%PDF-" or raw[:2] == b"PK" or raw[:8] == _OLE2_MAGIC
+        ):
+            for hit in _scan_magic_offsets(raw, start=1):
+                payloads.append((hit, True))
+    return meta, payloads
+
+
+def _ole2_embedded_texts(
+    data: bytes,
+    *,
+    for_scan: bool = False,
+    depth: int = 0,
+    _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
+) -> list[str]:
+    """Bounded pure-Python MS-CFB (OLE2) Compound Binary File stream extractor
+    for ``*/embeddings/oleObject*.bin`` (C14-B1).
+
+    Unpacks OLE10Native (``\\x01Ole10Native``), ``CONTENTS``, ``Package``, and
+    other CFBF streams, recursively dispatching nested ``%PDF-``, ``PK`` ZIP /
+    OOXML, nested OLE2, and UTF-8/UTF-16 streams. Sets
+    ``_state["truncated"] = True`` whenever the container is corrupt, truncated,
+    cyclic, or exceeds recursion/entry/byte caps so verification fails closed."""
+    import struct
+
+    if not data or data[:8] != _OLE2_MAGIC:
+        return []
+    if depth >= _MAX_EMBEDDED_ZIP_DEPTH:
+        if _state is not None:
+            _state["truncated"] = True
+        return []
+    if _budget is None:
+        _budget = [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
+    if len(data) < 512:
+        if _state is not None:
+            _state["truncated"] = True
+        return []
+
+    def _fail_truncated() -> list[str]:
+        if _state is not None:
+            _state["truncated"] = True
+        return []
+
+    try:
+        major_ver = struct.unpack_from("<H", data, 26)[0]
+        byte_order = struct.unpack_from("<H", data, 28)[0]
+        sector_shift = struct.unpack_from("<H", data, 30)[0]
+        mini_sector_shift = struct.unpack_from("<H", data, 32)[0]
+        num_fat_sectors = struct.unpack_from("<I", data, 44)[0]
+        first_dir_sector = struct.unpack_from("<I", data, 48)[0]
+        mini_stream_cutoff = struct.unpack_from("<I", data, 56)[0]
+        first_minifat_sector = struct.unpack_from("<I", data, 60)[0]
+        num_minifat_sectors = struct.unpack_from("<I", data, 64)[0]
+        first_difat_sector = struct.unpack_from("<I", data, 68)[0]
+        num_difat_sectors = struct.unpack_from("<I", data, 72)[0]
+    except struct.error:
+        return _fail_truncated()
+
+    if (
+        major_ver not in (3, 4)
+        or byte_order != 0xFFFE
+        or sector_shift not in (9, 12)
+        or not (4 <= mini_sector_shift <= sector_shift)
+        or num_fat_sectors == 0
+        or num_fat_sectors > _MAX_OLE2_FAT_SECTORS
+    ):
+        return _fail_truncated()
+
+    sector_size = 1 << sector_shift
+    mini_sector_size = 1 << mini_sector_shift
+    if len(data) < sector_size:
+        return _fail_truncated()
+
+    def _read_sector(sect_id: int) -> bytes | None:
+        off = (sect_id + 1) * sector_size
+        if sect_id < 0 or off + sector_size > len(data):
+            return None
+        return data[off : off + sector_size]
+
+    # 1. DIFAT -> FAT sector IDs.
+    difat: list[int] = [
+        sid
+        for sid in struct.unpack_from("<109I", data, 76)
+        if sid <= _OLE2_MAXREGSECT
+    ]
+    cur_difat = first_difat_sector
+    seen_difat: set[int] = set()
+    difat_steps = 0
+    ents_per_sect = sector_size // 4
+    while cur_difat <= _OLE2_MAXREGSECT and difat_steps < num_difat_sectors:
+        if cur_difat in seen_difat or difat_steps >= _MAX_OLE2_FAT_SECTORS:
+            return _fail_truncated()
+        seen_difat.add(cur_difat)
+        sec = _read_sector(cur_difat)
+        if sec is None:
+            return _fail_truncated()
+        vals = struct.unpack(f"<{ents_per_sect}I", sec)
+        for sid in vals[:-1]:
+            if sid <= _OLE2_MAXREGSECT:
+                difat.append(sid)
+        cur_difat = vals[-1]
+        difat_steps += 1
+
+    if len(difat) < num_fat_sectors:
+        return _fail_truncated()
+
+    # 2. Build FAT table.
+    fat: list[int] = []
+    for fsid in difat[:num_fat_sectors]:
+        sec = _read_sector(fsid)
+        if sec is None:
+            return _fail_truncated()
+        fat.extend(struct.unpack(f"<{ents_per_sect}I", sec))
+
+    def _read_fat_chain(start: int, max_bytes: int) -> bytes:
+        chunks: list[bytes] = []
+        seen: set[int] = set()
+        cur = start
+        total = 0
+        steps = 0
+        while cur <= _OLE2_MAXREGSECT:
+            if cur in seen or cur >= len(fat) or steps >= _MAX_OLE2_SECTORS:
+                if _state is not None:
+                    _state["truncated"] = True
+                break
+            seen.add(cur)
+            sec = _read_sector(cur)
+            if sec is None:
+                if _state is not None:
+                    _state["truncated"] = True
+                break
+            if total + len(sec) > max_bytes:
+                rem = max(0, max_bytes - total)
+                if rem:
+                    chunks.append(sec[:rem])
+                if _state is not None:
+                    _state["truncated"] = True
+                break
+            chunks.append(sec)
+            total += len(sec)
+            cur = fat[cur]
+            steps += 1
+        else:
+            if cur not in (_OLE2_ENDOFCHAIN, _OLE2_FREESECT) and _state is not None:
+                _state["truncated"] = True
+        return b"".join(chunks)
+
+    # 3. Directory stream.
+    if first_dir_sector > _OLE2_MAXREGSECT:
+        return _fail_truncated()
+    dir_bytes = _read_fat_chain(first_dir_sector, _MAX_OLE2_DIR_BYTES)
+    if len(dir_bytes) < 128:
+        return _fail_truncated()
+
+    entries: list[tuple[str, int, int, int]] = []
+    num_dir_slots = len(dir_bytes) // 128
+    for idx in range(num_dir_slots):
+        if len(entries) >= _MAX_OLE2_ENTRIES:
+            if _state is not None:
+                _state["truncated"] = True
+            break
+        off = idx * 128
+        obj_type = dir_bytes[off + 66]
+        if obj_type == 0:
+            continue
+        name_len = min(struct.unpack_from("<H", dir_bytes, off + 64)[0], 64)
+        raw_name = dir_bytes[off : off + max(0, name_len - 2)]
+        name = raw_name.decode("utf-16-le", errors="replace").rstrip("\x00")
+        start_sect = struct.unpack_from("<I", dir_bytes, off + 116)[0]
+        if major_ver == 3:
+            stream_size = struct.unpack_from("<I", dir_bytes, off + 120)[0]
+        else:
+            stream_size = struct.unpack_from("<Q", dir_bytes, off + 120)[0]
+        entries.append((name, obj_type, start_sect, stream_size))
+
+    if not entries or entries[0][1] != 5:
+        return _fail_truncated()
+
+    # 4. Mini-stream + MiniFAT (when present).
+    _rname, _rtype, root_start, root_size = entries[0]
+    mini_stream = b""
+    minifat: list[int] = []
+    if root_size > 0 and root_start <= _OLE2_MAXREGSECT:
+        ms_cap = min(root_size, _MAX_EMBEDDED_ZIP_TOTAL_BYTES)
+        if root_size > _MAX_EMBEDDED_ZIP_TOTAL_BYTES and _state is not None:
+            _state["truncated"] = True
+        raw_ms = _read_fat_chain(root_start, ms_cap + sector_size)
+        if len(raw_ms) < ms_cap and _state is not None:
+            _state["truncated"] = True
+        mini_stream = raw_ms[:ms_cap]
+    if first_minifat_sector <= _OLE2_MAXREGSECT and num_minifat_sectors > 0:
+        mf_cap = min(num_minifat_sectors * sector_size, _MAX_OLE2_DIR_BYTES)
+        if num_minifat_sectors * sector_size > _MAX_OLE2_DIR_BYTES and _state is not None:
+            _state["truncated"] = True
+        mf_bytes = _read_fat_chain(first_minifat_sector, mf_cap)
+        cnt = len(mf_bytes) // 4
+        if cnt:
+            minifat = list(struct.unpack(f"<{cnt}I", mf_bytes[: cnt * 4]))
+
+    def _read_minifat_chain(start: int, size: int) -> bytes:
+        chunks: list[bytes] = []
+        seen: set[int] = set()
+        cur = start
+        total = 0
+        steps = 0
+        while cur <= _OLE2_MAXREGSECT and total < size:
+            if cur in seen or cur >= len(minifat) or steps >= _MAX_OLE2_SECTORS:
+                if _state is not None:
+                    _state["truncated"] = True
+                break
+            seen.add(cur)
+            off = cur * mini_sector_size
+            if off + mini_sector_size > len(mini_stream):
+                if _state is not None:
+                    _state["truncated"] = True
+                break
+            chunks.append(mini_stream[off : off + mini_sector_size])
+            total += mini_sector_size
+            cur = minifat[cur]
+            steps += 1
+        raw_out = b"".join(chunks)
+        if len(raw_out) < size and _state is not None:
+            _state["truncated"] = True
+        return raw_out[:size]
+
+    # 5. Extract and dispatch every stream entry (and emit all directory names).
+    out: list[str] = []
+    for sname, obj_type, start_sect, stream_size in entries[1:]:
+        clean_sname = sname.strip().lstrip("\x01\x02\x03\x05")
+        if clean_sname:
+            out.append(clean_sname)
+        if obj_type != 2 or stream_size == 0:
+            continue
+        if _budget[0] <= 0:
+            if _state is not None:
+                _state["truncated"] = True
+            break
+        if start_sect > _OLE2_MAXREGSECT:
+            if _state is not None:
+                _state["truncated"] = True
+            continue
+        rem = _budget[0]
+        read_size = min(stream_size, rem)
+        if stream_size > rem and _state is not None:
+            _state["truncated"] = True
+        if stream_size < mini_stream_cutoff:
+            sdata = _read_minifat_chain(start_sect, read_size)
+        else:
+            raw_chain = _read_fat_chain(start_sect, read_size + sector_size)
+            if len(raw_chain) < read_size and _state is not None:
+                _state["truncated"] = True
+            sdata = raw_chain[:read_size]
+        _budget[0] = max(0, _budget[0] - len(sdata))
+        if not sdata:
+            continue
+
+        meta_strs, payloads = _unpack_ole_container_stream(sname, sdata, _state=_state)
+        out.extend(meta_strs)
+        low_sname = clean_sname.lower()
+        for payload, speculative in payloads:
+            if not payload:
+                continue
+            p_state = None if speculative else _state
+            if payload.lstrip()[:5] == b"%PDF-":
+                try:
+                    from . import pdf_redact as _pdf_redact
+
+                    out.extend(
+                        _pdf_redact._pdf_bytes_texts(
+                            payload,
+                            for_scan=for_scan,
+                            _depth=depth + 1,
+                            _budget=_budget,
+                            _state=p_state,
+                        )
+                    )
+                except Exception:  # noqa: BLE001
+                    if p_state is not None:
+                        p_state["truncated"] = True
+            elif payload[:2] == b"PK":
+                out.extend(
+                    _embedded_zip_scan_texts(
+                        payload,
+                        depth=depth + 1,
+                        _budget=_budget,
+                        _state=p_state,
+                    )
+                )
+            elif payload[:8] == _OLE2_MAGIC:
+                out.extend(
+                    _ole2_embedded_texts(
+                        payload,
+                        for_scan=for_scan,
+                        depth=depth + 1,
+                        _budget=_budget,
+                        _state=p_state,
+                    )
+                )
+            elif len(payload) <= 2_000_000 and b"\x00" not in payload:
+                out.append(payload.decode("utf-8", errors="replace"))
+            elif payload[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                try:
+                    decoded = payload.decode("utf-16", errors="replace")
+                    if decoded:
+                        out.append(decoded)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif low_sname in ("ole10native", "package", "contents") and _looks_like_utf16le_text(
+                payload
+            ):
+                out.append(payload.decode("utf-16-le", errors="replace"))
+            elif not for_scan and not speculative:
+                out.append(payload.decode("utf-8", errors="ignore"))
+                out.append(payload.decode("utf-16-le", errors="ignore"))
+    return out
 #: Standard OOXML / OPC / XML namespaces whose structural attributes are not custom data.
 _OOXML_STRUCT_NS_PREFIXES = (
     "http://schemas.openxmlformats.org/",
@@ -668,6 +1176,8 @@ def _embedded_zip_scan_texts(
                     if _state is not None:
                         _state["truncated"] = True
                     break
+                if info.filename and info.filename.strip():
+                    out.append(info.filename.strip())
                 if info.comment:
                     ic = info.comment.decode("utf-8", errors="replace").strip()
                     if ic:
@@ -722,13 +1232,32 @@ def _embedded_zip_scan_texts(
                     try:
                         from . import pdf_redact as _pdf_redact
 
-                        out.extend(_pdf_redact._pdf_bytes_texts(part_data, for_scan=True))
+                        out.extend(
+                            _pdf_redact._pdf_bytes_texts(
+                                part_data,
+                                for_scan=(_state is None),
+                                _depth=depth + 1,
+                                _budget=_budget,
+                                _state=_state,
+                            )
+                        )
                     except Exception:  # noqa: BLE001
-                        pass
+                        if _state is not None:
+                            _state["truncated"] = True
                 elif part_data[:2] == b"PK":
                     out.extend(
                         _embedded_zip_scan_texts(
                             part_data,
+                            depth=depth + 1,
+                            _budget=_budget,
+                            _state=_state,
+                        )
+                    )
+                elif part_data[:8] == _OLE2_MAGIC:
+                    out.extend(
+                        _ole2_embedded_texts(
+                            part_data,
+                            for_scan=(_state is None),
                             depth=depth + 1,
                             _budget=_budget,
                             _state=_state,
@@ -813,6 +1342,8 @@ def _office_aux_scan_text(path: Path, body_text: str = "") -> str:
                                 pass
                         elif emb_data and emb_data[:2] == b"PK":
                             raw_items.extend(_embedded_zip_scan_texts(emb_data))
+                        elif emb_data and emb_data[:8] == _OLE2_MAGIC:
+                            raw_items.extend(_ole2_embedded_texts(emb_data, for_scan=True))
                         elif (
                             emb_data
                             and len(emb_data) <= 2_000_000
@@ -1610,12 +2141,18 @@ def _embedded_zip_truncated_parts(path: Path) -> list[str]:
             if low.endswith(_XML_PART_SUFFIXES) or _is_picture(low):
                 continue
             data = zf.read(info)
-            if not data or data[:2] != b"PK":
+            if not data:
                 continue
-            state: dict[str, bool] = {"truncated": False}
-            _embedded_zip_scan_texts(data, depth=0, _state=state)
-            if state["truncated"]:
-                truncated_parts.append(name)
+            if data[:2] == b"PK":
+                state: dict[str, bool] = {"truncated": False}
+                _embedded_zip_scan_texts(data, depth=0, _state=state)
+                if state["truncated"]:
+                    truncated_parts.append(name)
+            elif data[:8] == _OLE2_MAGIC:
+                state = {"truncated": False}
+                _ole2_embedded_texts(data, for_scan=False, depth=0, _state=state)
+                if state["truncated"]:
+                    truncated_parts.append(name)
     return truncated_parts
 
 
@@ -1654,6 +2191,11 @@ def _zip_survivors(
                     _state["truncated"] = True
                 break
             name = info.filename
+            if depth > 0 and name:
+                name_low = name.lower()
+                for v in needles:
+                    if v in name_low:
+                        found.append((v, name))
             if info.comment:
                 ic_low = info.comment.decode("utf-8", errors="replace").lower()
                 for v in needles:
@@ -1730,16 +2272,41 @@ def _zip_survivors(
                     pdf_hay = [
                         " ".join(piece.split()).lower()
                         for piece in _pdf_redact._pdf_bytes_texts(
-                            data, for_scan=False, _depth=0
+                            data, for_scan=False, _depth=depth, _state=_state
                         )
                         if piece
                     ]
                 except Exception:  # noqa: BLE001
                     pdf_hay = []
+                    if _state is not None:
+                        _state["truncated"] = True
                 raw = data.lower()
                 for v in needles:
                     nv = " ".join(v.split()).lower()
                     if any(v in h or (nv and nv in h) for h in pdf_hay) or (
+                        len(v) >= _RAW_MIN_LEN
+                        and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
+                    ):
+                        found.append((v, name))
+                continue
+            elif data[:8] == _OLE2_MAGIC:
+                # C14-B1: embedded OLE2/CFBF packages (*/embeddings/oleObject*.bin).
+                sub_budget = _budget if _budget is not None else [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
+                ole_hay = [
+                    " ".join(piece.split()).lower()
+                    for piece in _ole2_embedded_texts(
+                        data,
+                        for_scan=False,
+                        depth=depth,
+                        _budget=sub_budget,
+                        _state=_state,
+                    )
+                    if piece
+                ]
+                raw = data.lower()
+                for v in needles:
+                    nv = " ".join(v.split()).lower()
+                    if any(v in h or (nv and nv in h) for h in ole_hay) or (
                         len(v) >= _RAW_MIN_LEN
                         and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
                     ):
@@ -1843,6 +2410,10 @@ def _redact_office(
                         emb_txt = "\n".join(_embedded_zip_scan_texts(data))
                         if emb_txt:
                             recording(emb_txt)
+                    elif data[:8] == _OLE2_MAGIC:
+                        ole_txt = "\n".join(_ole2_embedded_texts(data, for_scan=True))
+                        if ole_txt:
+                            recording(ole_txt)
                     elif len(data) <= 2_000_000 and b"\x00" not in data:
                         recording(data.decode("utf-8", errors="replace"))
                 entries.append([info, data, root, changed, entry_comment])
@@ -2425,16 +2996,37 @@ def _check_xlsx_output(
                             pdf_hay = [
                                 " ".join(piece.split()).lower()
                                 for piece in _pdf_redact._pdf_bytes_texts(
-                                    data, for_scan=False, _depth=0
+                                    data, for_scan=False, _depth=0, _state=zip_state
                                 )
                                 if piece
                             ]
                         except Exception:  # noqa: BLE001
                             pdf_hay = []
+                            zip_state["truncated"] = True
                         raw = data.lower()
                         for v in needles:
                             nv = " ".join(v.split()).lower()
                             if any(v in h or (nv and nv in h) for h in pdf_hay) or (
+                                len(v) >= _RAW_MIN_LEN
+                                and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
+                            ):
+                                survivors.add(v)
+                                label = _part_label(name)
+                                if label not in where:
+                                    where.append(label)
+                        continue
+                    if data[:8] == _OLE2_MAGIC:
+                        ole_hay = [
+                            " ".join(piece.split()).lower()
+                            for piece in _ole2_embedded_texts(
+                                data, for_scan=False, depth=0, _state=zip_state
+                            )
+                            if piece
+                        ]
+                        raw = data.lower()
+                        for v in needles:
+                            nv = " ".join(v.split()).lower()
+                            if any(v in h or (nv and nv in h) for h in ole_hay) or (
                                 len(v) >= _RAW_MIN_LEN
                                 and (v.encode("utf-8") in raw or v.encode("utf-16-le") in raw)
                             ):
@@ -3098,6 +3690,12 @@ def _redact_xlsx(
                         emb_txt = "\n".join(_embedded_zip_scan_texts(data))
                         if emb_txt:
                             recording(emb_txt)
+                    elif data[:8] == _OLE2_MAGIC:
+                        # Record auto-detected PII in embedded OLE2 objects so
+                        # _check_xlsx_output fails closed rather than certifying clean (C14-B1).
+                        ole_txt = "\n".join(_ole2_embedded_texts(data, for_scan=True))
+                        if ole_txt:
+                            recording(ole_txt)
                     elif len(data) <= 2_000_000 and b"\x00" not in data:
                         # Record auto-detected PII in embedded files so _check_xlsx_output
                         # fails closed rather than certifying the copy clean (C9-B1).
@@ -3337,6 +3935,16 @@ def _redact_pdf(
         reverse=True,
     )
     if not values and not form_unreadable and not confirmed_terms:
+        # C14-B3: fail closed if an embedded attachment could not be fully
+        # inspected (corrupt/encrypted ZIP, nested PDF/ZIP depth/entry/byte cap).
+        from .pdf_redact import _has_uninspectable_embedded_files
+
+        if _has_uninspectable_embedded_files(src):
+            raise ValueError(
+                "this PDF has an embedded file that could not be fully inspected "
+                "(it exceeds safety limits or is unreadable), so no redacted copy "
+                "was kept. The original is unchanged."
+            )
         # NOTHING FOUND: hand back the file itself, byte for byte (v1.499.3).
         # This used to fall through to the rebuild — a legal-size page came
         # back A4 — while the tool told the user "identical copy".
