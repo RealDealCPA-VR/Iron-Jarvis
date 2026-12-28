@@ -997,17 +997,34 @@ def register(app: FastAPI, d) -> None:
         import shutil as _shutil
 
         exe = command.split()[0] if command else command
+        def _has_control_chars(s: str) -> bool:
+            return any(ord(ch) < 32 or ch in ("\x7f", "\u0085", "\u2028", "\u2029") for ch in s)
+
         if cli.get("path") and _shutil.which(exe) is None:
             rest = command[len(exe):]
             resolved = str(cli["path"])
+            if _has_control_chars(resolved):
+                raise HTTPException(
+                    status_code=400,
+                    detail="blocked: CLI executable path contains invalid control characters",
+                )
             if os.name == "nt":
-                safe_resolved = resolved.replace("'", "''")
+                # Windows PowerShell 5.1 treats ASCII ' AND Unicode curly single
+                # quotes (\u2018-\u201b) as single-quote string delimiters; double all 5.
+                safe_resolved = resolved
+                for q_char in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+                    safe_resolved = safe_resolved.replace(q_char, q_char + q_char)
                 command = f"& '{safe_resolved}'{rest}"
             else:
                 command = f"{_shlex.quote(resolved)}{rest}"
         flag = _AUTOPILOT_FLAGS.get(body.cli, "") if body.autopilot else ""
         if flag:
             command = f"{command} {flag}"
+        if _has_control_chars(command):
+            raise HTTPException(
+                status_code=400,
+                detail="blocked: CLI launch command contains invalid control characters",
+            )
         # Scrub daemon secrets before injecting only the vaulted PIXIO_API_KEY
         # so the spawned Studio terminal never inherits unscrubbed daemon env (C13-B6).
         env = build_env()

@@ -258,16 +258,29 @@ def workbook_links(text: Any) -> "list[dict[str, Any]]":
                 j -= 1
             cand = seg[j:k]
             if "\\" in cand:
-                folder = cand
+                m_win = re.search(r"(?:^|[-/])(\\\\|[A-Za-z]:\\|\\|\.\.?\\|\.(?!\d+\\\Z)[^\\]+\\)", cand)
+                folder = cand[m_win.start(1):] if m_win else cand
             elif "/" in cand:
                 # C13-B5: recognize forward-slash UNC (//host/share/), Windows
-                # drive (C:/dir/), POSIX absolute (/dir/), and relative (../dir/)
-                # paths while avoiding misreading division (A1/[book.xlsx]S!A1).
+                # drive (C:/dir/), POSIX absolute (/dir/ or after subtraction -/dir/),
+                # and relative (../dir/, ./dir/, .dotdir/, sub/.dotdir/) paths
+                # while keeping pure division (A1/[Budget.xlsx]S!A1, 10.5/[B.xlsx]S!A1,
+                # .5/[B.xlsx]S!A1) as dir="".
                 if cand.startswith(("//", "/", "./", "../")) or re.match(r"^[A-Za-z]:/", cand):
                     folder = cand
+                elif m_drive := re.search(r"(?:^|[-/])([A-Za-z]:/|//)", cand):
+                    folder = cand[m_drive.start(1):]
+                elif m_posix := re.search(r"-(\/.*)$", cand):
+                    folder = m_posix.group(1)
+                elif m_rel := re.search(r"(?:^|[-/])(\.\.?/.*)$", cand):
+                    folder = m_rel.group(1)
+                elif m_dot := re.search(r"(?:^|[-/])(\.(?!\d+/\Z)[^/]+/.*)$", cand):
+                    if cand.startswith(".") or ("-" not in cand[:m_dot.start(1)] and not re.match(r"^(?:[A-Za-z]{1,3}\d+|\d+(?:\.\d+)?)/", cand)):
+                        folder = cand
+                    else:
+                        folder = m_dot.group(1)
                 else:
-                    m_path = re.search(r"(?:[A-Za-z]:/|//|\.\.?/)", cand)
-                    folder = cand[m_path.start():] if m_path else ""
+                    folder = ""
             else:
                 folder = ""
             out.append({"dir": folder, "file": m.group(1), "index": m.group(1).isdigit() and not folder})

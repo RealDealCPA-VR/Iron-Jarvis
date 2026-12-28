@@ -1440,6 +1440,18 @@ def _catalog_structure_texts(pdf: Any) -> list[str]:
             elif isinstance(item, Array):
                 _collect_order_strings(item, depth + 1)
 
+    # C13-B3: direct String or Array destination in /Root /OpenAction (PDF 1.7 §7.7.2).
+    try:
+        oa = pdf.Root.get("/OpenAction")
+        if isinstance(oa, String):
+            val = str(oa)
+            if val:
+                out.append(val)
+        elif isinstance(oa, Array):
+            _collect_order_strings(oa)
+    except Exception:  # noqa: BLE001
+        pass
+
     for act in _iter_pdf_actions(pdf):
         for akey in _ACTION_TEXT_KEYS:
             try:
@@ -1448,6 +1460,8 @@ def _catalog_structure_texts(pdf: Any) -> list[str]:
                 continue
             if isinstance(val, String):
                 out.append(str(val))
+            elif akey == "/D" and isinstance(val, Array):
+                _collect_order_strings(val)
         try:
             fval = act.get("/F")
         except Exception:  # noqa: BLE001
@@ -2420,9 +2434,18 @@ def _scrub_metadata(pdf: Any, replace: Callable[[str], "tuple[str, int]"], targe
                 elif isinstance(item, _Array):
                     _scrub_order_arr(item, depth + 1)
 
+        # C13-B3: direct String or Array destination in /Root /OpenAction (PDF 1.7 §7.7.2).
+        oa = pdf.Root.get("/OpenAction")
+        if isinstance(oa, String):
+            _scrub_str_key(pdf.Root, "/OpenAction")
+        elif isinstance(oa, _Array):
+            _scrub_order_arr(oa)
+
         for act in _iter_pdf_actions(pdf):
             for akey in _ACTION_TEXT_KEYS:
                 _scrub_str_key(act, akey)
+                if akey == "/D":
+                    _scrub_order_arr(act.get("/D"))
             fval = act.get("/F")
             if isinstance(fval, String):
                 _scrub_str_key(act, "/F")

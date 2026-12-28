@@ -635,14 +635,24 @@ def _embedded_zip_scan_texts(
     *,
     depth: int = 0,
     _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
 ) -> list[str]:
     """Recursively extract scannable text from an embedded Office/ZIP archive
     (``b"PK"``) under ``*/embeddings/*``, bounded in recursion depth, entry
-    count, and total decompressed bytes to defeat zip bombs (C13-B1)."""
+    count, and total decompressed bytes to defeat zip bombs (C13-B1).
+
+    Falls back to plain-text UTF-8 decoding when a ``b"PK"``-prefixed part is
+    not actually a ZIP archive (e.g. plain text starting with ``PK``), and sets
+    ``_state["truncated"] = True`` whenever safety limits or unreadable ZIP
+    content prevent complete inspection so ``redact_file`` can fail closed."""
     import io
     import zipfile
 
-    if depth >= _MAX_EMBEDDED_ZIP_DEPTH or not data or data[:2] != b"PK":
+    if not data or data[:2] != b"PK":
+        return []
+    if depth >= _MAX_EMBEDDED_ZIP_DEPTH:
+        if _state is not None:
+            _state["truncated"] = True
         return []
     if _budget is None:
         _budget = [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
@@ -655,6 +665,8 @@ def _embedded_zip_scan_texts(
                     out.append(zc)
             for idx, info in enumerate(zf.infolist()):
                 if idx >= _MAX_EMBEDDED_ZIP_ENTRIES or _budget[0] <= 0:
+                    if _state is not None:
+                        _state["truncated"] = True
                     break
                 if info.comment:
                     ic = info.comment.decode("utf-8", errors="replace").strip()
@@ -667,9 +679,13 @@ def _embedded_zip_scan_texts(
                     with zf.open(info) as zfh:
                         part_data = zfh.read(rem + 1)
                 except Exception:  # noqa: BLE001
+                    if _state is not None:
+                        _state["truncated"] = True
                     continue
                 if len(part_data) > rem:
                     _budget[0] = 0
+                    if _state is not None:
+                        _state["truncated"] = True
                     part_data = part_data[:rem]
                 else:
                     _budget[0] -= len(part_data)
@@ -711,7 +727,12 @@ def _embedded_zip_scan_texts(
                         pass
                 elif part_data[:2] == b"PK":
                     out.extend(
-                        _embedded_zip_scan_texts(part_data, depth=depth + 1, _budget=_budget)
+                        _embedded_zip_scan_texts(
+                            part_data,
+                            depth=depth + 1,
+                            _budget=_budget,
+                            _state=_state,
+                        )
                     )
                 elif (
                     not _is_picture(low)
@@ -719,7 +740,17 @@ def _embedded_zip_scan_texts(
                     and b"\x00" not in part_data
                 ):
                     out.append(part_data.decode("utf-8", errors="replace"))
+    except zipfile.BadZipFile:
+        # Fake b"PK" plain-text file (not a real ZIP): decode as text so
+        # scan_document() and auto redact_file() still catch PII inside it.
+        if len(data) <= 2_000_000 and b"\x00" not in data:
+            return [data.decode("utf-8", errors="replace")]
+        if _state is not None and data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"):
+            _state["truncated"] = True
+        return out
     except Exception:  # noqa: BLE001
+        if _state is not None:
+            _state["truncated"] = True
         return out
     return out
 
@@ -1563,11 +1594,37 @@ def _xml_texts(root: Any, part_name: str = "") -> tuple[list[str], list[str]]:
     return out, encoded
 
 
+def _embedded_zip_truncated_parts(path: Path) -> list[str]:
+    """Return embedded archive part names inside *path* whose contents could not
+    be completely inspected within recursion-depth, entry-count, or byte-budget
+    safety limits (or that failed to parse as a readable ZIP, C13-B1)."""
+    import zipfile
+
+    truncated_parts: list[str] = []
+    with zipfile.ZipFile(str(path)) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            low = name.lower()
+            if low.endswith(_XML_PART_SUFFIXES) or _is_picture(low):
+                continue
+            data = zf.read(info)
+            if not data or data[:2] != b"PK":
+                continue
+            state: dict[str, bool] = {"truncated": False}
+            _embedded_zip_scan_texts(data, depth=0, _state=state)
+            if state["truncated"]:
+                truncated_parts.append(name)
+    return truncated_parts
+
+
 def _zip_survivors(
     data_or_path: Any,
     needles: list[str],
     depth: int = 0,
     _budget: list[int] | None = None,
+    _state: dict[str, bool] | None = None,
 ) -> list[tuple[str, str]]:
     """``(value, part name)`` for each value still found in an Office zip —
     over the XML of every part, ZIP archive and member comments, embedded PDFs,
@@ -1589,7 +1646,12 @@ def _zip_survivors(
                 if v in zc_low:
                     found.append((v, "[zip-comment]"))
         for idx, info in enumerate(zf.infolist()):
-            if depth > 0 and (idx >= _MAX_EMBEDDED_ZIP_ENTRIES or (_budget is not None and _budget[0] <= 0)):
+            if depth > 0 and (
+                idx >= _MAX_EMBEDDED_ZIP_ENTRIES
+                or (_budget is not None and _budget[0] <= 0)
+            ):
+                if _state is not None:
+                    _state["truncated"] = True
                 break
             name = info.filename
             if info.comment:
@@ -1601,10 +1663,17 @@ def _zip_survivors(
                 continue
             if depth > 0 and _budget is not None:
                 rem = _budget[0]
-                with zf.open(info) as zfh:
-                    data = zfh.read(rem + 1)
+                try:
+                    with zf.open(info) as zfh:
+                        data = zfh.read(rem + 1)
+                except Exception:  # noqa: BLE001
+                    if _state is not None:
+                        _state["truncated"] = True
+                    continue
                 if len(data) > rem:
                     _budget[0] = 0
+                    if _state is not None:
+                        _state["truncated"] = True
                     data = data[:rem]
                 else:
                     _budget[0] -= len(data)
@@ -1626,16 +1695,32 @@ def _zip_survivors(
                     plain, enc = _xml_texts(root, name)
                     hay = [h.lower() for h in plain]
                     coded = [h.lower() for h in enc]
-            elif data[:2] == b"PK" and depth < _MAX_EMBEDDED_ZIP_DEPTH:
-                sub_budget = _budget if _budget is not None else [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
-                try:
-                    for v, _inner in _zip_survivors(data, needles, depth + 1, _budget=sub_budget):
-                        found.append((v, name))
-                    continue
-                except zipfile.BadZipFile:
-                    pass  # Not actually a valid zip: fall through to raw-byte check
-                except Exception:  # noqa: BLE001 — an unreadable embedded zip
-                    continue
+            elif data[:2] == b"PK":
+                if depth >= _MAX_EMBEDDED_ZIP_DEPTH:
+                    if _state is not None and (
+                        data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+                        or b"\x00" in data
+                    ):
+                        _state["truncated"] = True
+                else:
+                    sub_budget = _budget if _budget is not None else [_MAX_EMBEDDED_ZIP_TOTAL_BYTES]
+                    try:
+                        for v, _inner in _zip_survivors(
+                            data, needles, depth + 1, _budget=sub_budget, _state=_state
+                        ):
+                            found.append((v, name))
+                        continue
+                    except zipfile.BadZipFile:
+                        if _state is not None and (
+                            data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+                            and (b"\x00" in data or len(data) > 2_000_000)
+                        ):
+                            _state["truncated"] = True
+                        # Not actually a valid zip: fall through to raw-byte check
+                    except Exception:  # noqa: BLE001 — an unreadable embedded zip
+                        if _state is not None:
+                            _state["truncated"] = True
+                        continue
             elif data.lstrip()[:5] == b"%PDF-" and depth < _MAX_EMBEDDED_ZIP_DEPTH:
                 # C10-B1: embedded FlateDecode/text PDFs inside Office archives.
                 pdf_hay: list[str] = []
@@ -1666,7 +1751,10 @@ def _zip_survivors(
                 # by chance in any compressed picture, which would refuse every
                 # file. Plain-text embeddings are checked for all needle lengths.
                 raw = data.lower()
-                is_text_emb = _is_embedded(low_name) and b"\x00" not in data
+                is_text_emb = (
+                    (_is_embedded(low_name) or (depth > 0 and not _is_picture(low_name)))
+                    and b"\x00" not in data
+                )
                 for v in needles:
                     if not is_text_emb and len(v) < _RAW_MIN_LEN:
                         continue
@@ -1884,6 +1972,25 @@ def _check_office_output(
     there, delete *dst* and refuse in words."""
     from .readers import extract_text
 
+    # C13-B1: fail closed whenever an embedded ZIP archive exceeds recursion,
+    # entry-count, or decompressed byte limits (or is unreadable), even when
+    # auto-detect found nothing in the truncated prefix.
+    try:
+        truncated_zips = _embedded_zip_truncated_parts(dst)
+    except Exception as exc:  # noqa: BLE001 — unread is not verified
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            f"the redacted {kind} copy could not be read back to check it, so it "
+            f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
+        ) from exc
+    if truncated_zips:
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            f"an embedded archive in this {kind} file could not be fully inspected "
+            "(it exceeds safety limits or is unreadable), so no redacted copy was "
+            "kept. The original is unchanged."
+        )
+
     needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
     for term in confirmed or []:
         t = (term or "").strip()
@@ -1897,12 +2004,13 @@ def _check_office_output(
         return
 
     where: list[str] = []
+    zip_state: dict[str, bool] = {"truncated": False}
     try:
         text = extract_text(dst).lower()
         survivors = {v for v in needles if v in text}
         if survivors:
             where.append("the document text")
-        for v, name in _zip_survivors(dst, list(needles)):
+        for v, name in _zip_survivors(dst, list(needles), _state=zip_state):
             survivors.add(v)
             label = _part_label(name)
             if label not in where:
@@ -1913,6 +2021,13 @@ def _check_office_output(
             f"the redacted {kind} copy could not be read back to check it, so it "
             f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
         ) from exc
+    if zip_state["truncated"] and not survivors:
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            f"an embedded archive in this {kind} file could not be fully inspected "
+            "(it exceeds safety limits or is unreadable), so no redacted copy was "
+            "kept. The original is unchanged."
+        )
     if not survivors:
         return
     dst.unlink(missing_ok=True)
@@ -2222,6 +2337,25 @@ def _check_xlsx_output(
     in plain words (matching :func:`_check_office_output`)."""
     import zipfile
 
+    # C13-B1: fail closed whenever an embedded ZIP archive exceeds recursion,
+    # entry-count, or decompressed byte limits (or is unreadable), even when
+    # auto-detect found nothing in the truncated prefix.
+    try:
+        truncated_zips = _embedded_zip_truncated_parts(dst)
+    except Exception as exc:  # noqa: BLE001 — unread is not verified
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            "the redacted Excel copy could not be read back to check it, so it "
+            f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
+        ) from exc
+    if truncated_zips:
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            "an embedded archive in this Excel file could not be fully inspected "
+            "(it exceeds safety limits or is unreadable), so no redacted copy was "
+            "kept. The original is unchanged."
+        )
+
     renamed_old_set = {r.lower() for r in (renamed_old or ()) if r}
     needles: dict[str, str] = {v: cat for v, (cat, _r) in removed.items()}
     for term in confirmed or []:
@@ -2235,6 +2369,7 @@ def _check_xlsx_output(
 
     survivors: set[str] = set()
     where: list[str] = []
+    zip_state: dict[str, bool] = {"truncated": False}
     try:
         with zipfile.ZipFile(str(dst)) as zf:
             if zf.comment:
@@ -2265,15 +2400,22 @@ def _check_xlsx_output(
                     data = zf.read(info)
                     if data[:2] == b"PK":
                         try:
-                            for v, _inner in _zip_survivors(data, list(needles), depth=1):
+                            for v, _inner in _zip_survivors(
+                                data, list(needles), depth=1, _state=zip_state
+                            ):
                                 survivors.add(v)
                                 label = _part_label(name)
                                 if label not in where:
                                     where.append(label)
                             continue
                         except zipfile.BadZipFile:
-                            pass  # Not a valid zip: fall through to raw-byte check
+                            if data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08") and (
+                                b"\x00" in data or len(data) > 2_000_000
+                            ):
+                                zip_state["truncated"] = True
+                            # Not a valid zip: fall through to raw-byte check
                         except Exception:  # noqa: BLE001 — unreadable embedded zip
+                            zip_state["truncated"] = True
                             continue
                     if data.lstrip()[:5] == b"%PDF-":
                         pdf_hay: list[str] = []
@@ -2344,6 +2486,13 @@ def _check_xlsx_output(
             "the redacted Excel copy could not be read back to check it, so it "
             f"was not kept. The original is unchanged. ({type(exc).__name__}: {exc})"
         ) from exc
+    if zip_state["truncated"] and not survivors:
+        dst.unlink(missing_ok=True)
+        raise ValueError(
+            "an embedded archive in this Excel file could not be fully inspected "
+            "(it exceeds safety limits or is unreadable), so no redacted copy was "
+            "kept. The original is unchanged."
+        )
     if not survivors:
         return
     dst.unlink(missing_ok=True)

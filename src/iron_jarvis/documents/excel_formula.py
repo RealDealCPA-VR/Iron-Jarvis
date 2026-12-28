@@ -1680,9 +1680,10 @@ def link_reason(
             if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
                 return _link_unreadable(name)
             continue
-        if folder.startswith("/"):
-            # C13-B5: POSIX absolute external workbook path (e.g. '/home/alice/.ironjarvis/[secret.xlsx]S'!A1).
-            sep = "" if folder.endswith("/") else "/"
+        if folder.startswith(("/", "\\")):
+            # C13-B5: POSIX absolute (/home/alice/.ironjarvis/[secret.xlsx]S!A1)
+            # or drive-rooted Windows (\secret\[taxes.xlsx]S!A1) path.
+            sep = "" if folder.endswith(("/", "\\")) else ("\\" if folder.startswith("\\") else "/")
             if _link_hits_protected_text(folder, name, fs_policy) or not readable(folder + sep + name):
                 return _link_unreadable(name)
             continue

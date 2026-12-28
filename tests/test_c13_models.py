@@ -171,6 +171,129 @@ def test_c13_b1_embedded_office_zip_archives_scan_and_fail_closed(tmp_path: Path
     assert "identical to the original" in note
 
 
+def test_c13_b1_fake_pk_plaintext_and_truncated_embedded_zips_fail_closed(
+    tmp_path: Path,
+) -> None:
+    docx = pytest.importorskip("docx")
+    pptx = pytest.importorskip("pptx")
+    openpyxl = pytest.importorskip("openpyxl")
+    from iron_jarvis.documents.redact import redact_file, scan_document
+
+    def _make_pptx(path: Path, text: str = "Board overview") -> None:
+        prs = pptx.Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_textbox(100000, 100000, 3000000, 500000).text_frame.text = text
+        prs.save(str(path))
+
+    def _make_docx(path: Path, text: str = "Executive summary") -> None:
+        d = docx.Document()
+        d.add_paragraph(text)
+        d.save(str(path))
+
+    def _make_xlsx(path: Path, text: str = "Summary") -> None:
+        wb = openpyxl.Workbook()
+        wb.active["A1"] = text
+        wb.save(str(path))
+
+    # 1A: Fake b"PK" plain-text embedded part (not a real ZIP) must be decoded
+    # as text so scan_document() finds PII and auto/confirmed redact_file() fail closed.
+    fake_pptx = tmp_path / "fake_pk.pptx"
+    _make_pptx(fake_pptx)
+    _add_zip_parts(fake_pptx, {"ppt/embeddings/fake.bin": f"PK not a zip {_SSN_A}".encode("utf-8")})
+
+    fake_docx = tmp_path / "fake_pk.docx"
+    _make_docx(fake_docx)
+    _add_zip_parts(fake_docx, {"word/embeddings/fake.bin": f"PK not a zip {_SSN_B}".encode("utf-8")})
+
+    fake_xlsx = tmp_path / "fake_pk.xlsx"
+    _make_xlsx(fake_xlsx)
+    _add_zip_parts(fake_xlsx, {"xl/embeddings/fake.bin": f"PK not a zip {_SSN_C}".encode("utf-8")})
+
+    for src, expected_ssn in (
+        (fake_pptx, _SSN_A),
+        (fake_docx, _SSN_B),
+        (fake_xlsx, _SSN_C),
+    ):
+        found = {f["value"] for f in scan_document(src)}
+        assert expected_ssn in found, f"fake-PK scan missed {expected_ssn} in {src.name}: {found}"
+
+        dst_auto = tmp_path / f"{src.stem}.auto{src.suffix}"
+        with pytest.raises(ValueError, match="still in the copy|could not be taken out"):
+            redact_file(src, dst_auto, style="label")
+        assert not dst_auto.exists()
+
+        dst_conf = tmp_path / f"{src.stem}.conf{src.suffix}"
+        with pytest.raises(ValueError, match="still in the copy|could not be taken out"):
+            redact_file(src, dst_conf, style="label", only_terms=[expected_ssn])
+        assert not dst_conf.exists()
+
+    # Clean fake-PK plain-text part (no PII) still passes cleanly without false refusal.
+    clean_fake_pk = tmp_path / "clean_fake_pk.pptx"
+    _make_pptx(clean_fake_pk)
+    _add_zip_parts(clean_fake_pk, {"ppt/embeddings/note.bin": b"PK plain summary without secrets"})
+    assert scan_document(clean_fake_pk) == []
+    clean_fake_dst = tmp_path / "clean_fake_pk.out.pptx"
+    counts_cf, _note_cf = redact_file(clean_fake_pk, clean_fake_dst, style="label")
+    assert counts_cf == {} and clean_fake_dst.exists()
+
+    # 1B(i): 17 MB zero-padded dummy entry before SSN entry (hits 16 MB byte budget).
+    buf_bytes = io.BytesIO()
+    with zipfile.ZipFile(buf_bytes, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("00_padding.bin", b"\x00" * (17 * 1024 * 1024))
+        zf.writestr("zz_secret.txt", f"Hidden SSN {_SSN_A}".encode("utf-8"))
+    bomb_bytes_zip = buf_bytes.getvalue()
+
+    pptx_byte_cap = tmp_path / "bomb_bytes.pptx"
+    _make_pptx(pptx_byte_cap)
+    _add_zip_parts(pptx_byte_cap, {"ppt/embeddings/bomb.xlsx": bomb_bytes_zip})
+
+    # Same byte-budget bomb inside an .xlsx host, plus a .pptx that ALSO has body PII.
+    xlsx_byte_cap = tmp_path / "bomb_bytes.xlsx"
+    _make_xlsx(xlsx_byte_cap)
+    _add_zip_parts(xlsx_byte_cap, {"xl/embeddings/bomb.xlsx": bomb_bytes_zip})
+
+    pptx_body_plus_bomb = tmp_path / "body_plus_bomb.pptx"
+    _make_pptx(pptx_body_plus_bomb, f"Visible slide SSN {_SSN_E}")
+    _add_zip_parts(pptx_body_plus_bomb, {"ppt/embeddings/bomb.xlsx": bomb_bytes_zip})
+
+    # 1B(ii): 129 tiny dummy entries before SSN entry (hits 128-entry cap).
+    buf_entries = io.BytesIO()
+    with zipfile.ZipFile(buf_entries, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(129):
+            zf.writestr(f"e_{i:03d}.txt", f"filler {i}".encode("utf-8"))
+        zf.writestr("z_secret.txt", f"Hidden SSN {_SSN_A}".encode("utf-8"))
+    pptx_entry_cap = tmp_path / "many_entries.pptx"
+    _make_pptx(pptx_entry_cap)
+    _add_zip_parts(pptx_entry_cap, {"ppt/embeddings/many.xlsx": buf_entries.getvalue()})
+
+    # 1B(iii): 4-level nested ZIP archive (hits depth=3 cap).
+    l4 = _make_docx_bytes(f"Depth 4 SSN {_SSN_A}")
+    cur_zip = l4
+    for lvl in (3, 2, 1):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(f"word/embeddings/level_{lvl + 1}.zip", cur_zip)
+        cur_zip = b.getvalue()
+    pptx_depth_cap = tmp_path / "deep_nest.pptx"
+    _make_pptx(pptx_depth_cap)
+    _add_zip_parts(pptx_depth_cap, {"ppt/embeddings/level_1.zip": cur_zip})
+
+    for src in (pptx_byte_cap, xlsx_byte_cap, pptx_body_plus_bomb, pptx_entry_cap, pptx_depth_cap):
+        t0 = time.perf_counter()
+        scan_document(src)
+        assert time.perf_counter() - t0 < 5.0, f"scan_document hung on {src.name}"
+
+        dst_auto = tmp_path / f"{src.stem}.auto{src.suffix}"
+        with pytest.raises(ValueError, match="could not be fully inspected|still in the copy"):
+            redact_file(src, dst_auto, style="label")
+        assert not dst_auto.exists(), f"auto redact certified unverified {src.name}"
+
+        dst_conf = tmp_path / f"{src.stem}.conf{src.suffix}"
+        with pytest.raises(ValueError, match="could not be fully inspected|still in the copy"):
+            redact_file(src, dst_conf, style="label", only_terms=[_SSN_A])
+        assert not dst_conf.exists(), f"confirmed redact certified unverified {src.name}"
+
+
 # --------------------------------------------------------------------------- #
 # C13-B2: PPTX tags, Word <w:ffData>, and uneditable XML parts
 # --------------------------------------------------------------------------- #
@@ -376,6 +499,37 @@ def test_c13_b3_pdf_catalog_actions_ocgs_pagelabels_threads(tmp_path: Path) -> N
     assert _SSN_A not in all_strings_b
     assert _SSN_B not in all_strings_b
 
+    # PDF C & D: direct String and Array /Root /OpenAction named destinations (PDF 1.7 §7.7.2).
+    pdf_c = tmp_path / "pdf_c_openaction_str.pdf"
+    _make_minimal_pdf(pdf_c, "Plain cover page with direct string OpenAction.")
+    with pikepdf.Pdf.open(str(pdf_c), allow_overwriting_input=True) as pdf:
+        pdf.Root["/OpenAction"] = pikepdf.String(f"Dest_{_SSN_A}")
+        pdf.save(str(pdf_c))
+
+    pdf_d = tmp_path / "pdf_d_openaction_arr.pdf"
+    _make_minimal_pdf(pdf_d, "Plain cover page with array OpenAction.")
+    with pikepdf.Pdf.open(str(pdf_d), allow_overwriting_input=True) as pdf:
+        pdf.Root["/OpenAction"] = pikepdf.Array([pikepdf.String(f"Named_{_SSN_B}")])
+        pdf.save(str(pdf_d))
+
+    for src_oa, expected_ssn in ((pdf_c, _SSN_A), (pdf_d, _SSN_B)):
+        scanned_oa = {f["value"] for f in scan_document(src_oa)}
+        assert expected_ssn in scanned_oa, f"scan_document missed OpenAction {expected_ssn}: {scanned_oa}"
+
+        probe_oa = tmp_path / f"probe_{src_oa.stem}.pdf"
+        probe_oa.write_bytes(src_oa.read_bytes())
+        with pytest.raises(pdf_redact.RedactionUnverified):
+            pdf_redact._verify(probe_oa, [expected_ssn])
+        assert not probe_oa.exists()
+
+        for mode, only in (("auto", None), ("conf", [expected_ssn])):
+            dst_oa = tmp_path / f"{src_oa.stem}.{mode}.pdf"
+            counts_oa, _note_oa = redact_file(src_oa, dst_oa, style="label", only_terms=only)
+            assert sum(counts_oa.values()) >= 1
+            with pikepdf.Pdf.open(str(dst_oa)) as out_pdf:
+                all_s = "\n".join(pdf_redact._every_string_in(out_pdf))
+            assert expected_ssn not in all_s, f"OpenAction {expected_ssn} leaked in {mode} mode"
+
 
 # --------------------------------------------------------------------------- #
 # C13-B4: data_sandbox blocked modules & pre-wall mkdir
@@ -511,13 +665,56 @@ def test_c13_b5_excel_outside_and_workbook_link_guards(
     rel_to_secret = "='../secret/[taxes.xlsx]Sheet1'!A1"
     assert "may not read" in XF.link_reason(rel_to_secret, workbook_path=allowed / "book.xlsx")
 
+    # Subtraction / unary-minus and unquoted dot-prefixed forward-slash paths.
+    sub_win_secret = f"=A1-{secret}\\[taxes.xlsx]Sheet1!A1"
+    links_win = W.workbook_links(sub_win_secret)
+    assert links_win and links_win[0]["dir"] == f"{secret}\\"
+    assert "may not read" in XF.link_reason(sub_win_secret)
+    with pytest.raises(XF.OutsideFormula):
+        XF.for_file(sub_win_secret)
+
+    sub_rel_win = r"=A1-..\secret\[taxes.xlsx]Sheet1!A1"
+    links_rel_win = W.workbook_links(sub_rel_win)
+    assert links_rel_win and links_rel_win[0]["dir"] == "..\\secret\\"
+    assert "may not read" in XF.link_reason(sub_rel_win, workbook_path=allowed / "book.xlsx")
+
+    for use_limit in (False, True):
+        if use_limit:
+            monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(allowed))
+        else:
+            monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
+        fs_policy.use_config(None)
+
+        for formula in (
+            "=A1-/home/alice/.ironjarvis/[secret.xlsx]Sheet1!A1",
+            "=.ironjarvis/[secret.xlsx]Sheet1!A1",
+            "=sub/.ironjarvis/[secret.xlsx]Sheet1!A1",
+        ):
+            why = XF.outside_reason(formula) or XF.link_reason(formula)
+            assert why, f"limit={use_limit} failed to reject {formula!r}"
+            with pytest.raises(XF.OutsideFormula):
+                XF.for_file(formula)
+
+    monkeypatch.setenv("IRONJARVIS_FS_ALLOWLIST", str(allowed))
+    fs_policy.use_config(None)
+    assert XF.link_reason("=0-/etc/[secret.xlsx]Sheet1!A1")
+    with pytest.raises(XF.OutsideFormula):
+        XF.for_file("=0-/etc/[secret.xlsx]Sheet1!A1")
+
     # Benign formulas must not be false-flagged.
     monkeypatch.delenv("IRONJARVIS_FS_ALLOWLIST", raising=False)
+    fs_policy.use_config(None)
     assert W.reaches_out("='Sales | 2026'!A1") == ""
     assert W.reaches_out('="a|b"') == ""
-    assert W.workbook_links("=A1/[Budget.xlsx]Sheet1!A1") == [
-        {"dir": "", "file": "Budget.xlsx", "index": False}
-    ]
+    for benign_div in (
+        "=A1/[Budget.xlsx]Sheet1!A1",
+        "=10.5/[Budget.xlsx]Sheet1!A1",
+        "=.5/[Budget.xlsx]Sheet1!A1",
+        "=A1-B1/[Budget.xlsx]Sheet1!A1",
+    ):
+        assert W.workbook_links(benign_div) == [
+            {"dir": "", "file": "Budget.xlsx", "index": False}
+        ], benign_div
     assert XF.for_file("=SUM(A1:A5)") == "=SUM(A1:A5)"
 
 
@@ -686,6 +883,68 @@ def test_c13_b6_creative_studio_start_and_publish_guards(
     assert env_passed.get("PIXIO_API_KEY") == "test-pixio-sentinel"
     assert "IRONJARVIS_TOKEN" not in env_passed
     assert "MY_DAEMON_SECRET" not in env_passed
+
+    # 2f: Windows PowerShell 5.1 Unicode curly single quotes (\u2018-\u201b) must be doubled.
+    for curly in ("\u2018", "\u2019", "\u201a", "\u201b"):
+        spawned.clear()
+        curly_path = (
+            f"C:\\Users\\O{curly}; Write-Output PWN; #\\codex.exe"
+            if os.name == "nt"
+            else f"/opt/O{curly}; echo PWN; #/codex"
+        )
+        monkeypatch.setattr(
+            "iron_jarvis.terminals.ai_clis.detect_ai_clis",
+            lambda _p=curly_path: [
+                {
+                    "id": "codex",
+                    "label": "Codex",
+                    "installed": True,
+                    "command": "codex-nonexistent-bin-c13",
+                    "path": _p,
+                    "url": "https://example.test/codex",
+                }
+            ],
+        )
+        with wall.turn_scope(wall.NO_CLIENT):
+            r_curly = client.post(
+                "/creative/studio/start",
+                json={"cli": "codex", "cwd": str(studio_dir)},
+            )
+        assert r_curly.status_code == 200, r_curly.text
+        assert len(spawned) == 1
+        written_c = spawned[0]["session"].writes[0]
+        if os.name == "nt":
+            assert f"O{curly}{curly}; Write-Output PWN; #" in written_c
+        else:
+            import shlex
+
+            assert shlex.quote(curly_path) in written_c
+
+    # 2g: Control characters (\r, \n, \x00, \u2028) in CLI path rejected with HTTP 400
+    # BEFORE spawning any terminal session or writing to PTY.
+    for ctrl in ("\r", "\n", "\x00", "\u2028"):
+        spawned.clear()
+        ctrl_path = f"C:\\Users\\foo{ctrl}echo PWNED{ctrl}\\codex.exe"
+        monkeypatch.setattr(
+            "iron_jarvis.terminals.ai_clis.detect_ai_clis",
+            lambda _p=ctrl_path: [
+                {
+                    "id": "codex",
+                    "label": "Codex",
+                    "installed": True,
+                    "command": "codex-nonexistent-bin-c13",
+                    "path": _p,
+                    "url": "https://example.test/codex",
+                }
+            ],
+        )
+        with wall.turn_scope(wall.NO_CLIENT):
+            r_ctrl = client.post(
+                "/creative/studio/start",
+                json={"cli": "codex", "cwd": str(studio_dir)},
+            )
+        assert r_ctrl.status_code == 400, (repr(ctrl), r_ctrl.status_code, r_ctrl.text)
+        assert spawned == []
 
 
 # --------------------------------------------------------------------------- #
@@ -913,6 +1172,17 @@ def test_c13_b8_grok_cli_parse_sse_incomplete_calls_refusal_and_bad_usage() -> N
     res_bad = GrokCliAdapter._parse_sse(raw_bad_usage)
     assert res_bad.text == "Hello."
     assert res_bad.usage == {"input_tokens": 0, "output_tokens": 0}
+
+    # (b2) JSON non-finite float usage values (Infinity, -Infinity, NaN) must not raise OverflowError
+    raw_inf_usage = (
+        'data: {"type":"response.completed","response":{"status":"completed",'
+        '"usage":{"input_tokens":Infinity,"output_tokens":NaN},'
+        '"output":[{"type":"message","content":[{"type":"output_text","text":"Finite."}]}]}}\n\n'
+        "data: [DONE]\n"
+    )
+    res_inf = GrokCliAdapter._parse_sse(raw_inf_usage)
+    assert res_inf.text == "Finite."
+    assert res_inf.usage == {"input_tokens": 0, "output_tokens": 0}
 
     # (c) refusal / content_filter must raise ProviderRefusal (never empty finish_reason='stop')
     raw_refusal_cf = _sse([

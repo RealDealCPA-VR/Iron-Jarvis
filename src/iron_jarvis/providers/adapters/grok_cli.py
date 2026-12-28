@@ -464,7 +464,7 @@ class GrokCliAdapter(LLMAdapter):
                 return 0
             try:
                 return max(0, int(val))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return 0
 
         usage = completed.get("usage")
