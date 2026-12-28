@@ -118,6 +118,7 @@ def build_registry(platform: Any) -> MediaRegistry:
     config = getattr(platform, "config", None)
     secrets = getattr(platform, "secrets", None)
     connections = getattr(platform, "connections", None)
+    engine = getattr(platform, "engine", None)
 
     def _pixio_key() -> str | None:
         key = None
@@ -139,7 +140,7 @@ def build_registry(platform: Any) -> MediaRegistry:
         return os.environ.get("OPENAI_API_KEY") or None
 
     providers: list[MediaProvider] = [
-        PixioProvider(key_resolver=_pixio_key, config=config),
+        PixioProvider(key_resolver=_pixio_key, config=config, engine=engine),
         OpenAIImagesProvider(key_resolver=_openai_key),
     ]
     if fake_enabled_by_env():
