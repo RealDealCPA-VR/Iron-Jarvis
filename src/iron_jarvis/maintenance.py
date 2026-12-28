@@ -940,14 +940,22 @@ def restore_backup_live(home: Path, archive: Path) -> int:
     try:
         extract_backup(archive, staging)
         all_tops = list(staging.iterdir())
-        if len(all_tops) != 1 or not all_tops[0].is_dir() or all_tops[0].is_symlink():
+        if (
+            len(all_tops) != 1
+            or not all_tops[0].is_dir()
+            or all_tops[0].is_symlink()
+            or _is_link_or_junction(str(all_tops[0]))
+        ):
             raise ValueError(f"not an Iron Jarvis backup (top-level entries: {len(all_tops)})")
         src_home = all_tops[0]
         db_src = src_home / _DB_NAME
-        if db_src.is_symlink():
+        if db_src.is_symlink() or _is_link_or_junction(str(db_src)):
             raise ValueError("backup database entry is a disallowed symlink")
         moved = 0
         if db_src.exists():
+            live_db = home / _DB_NAME
+            if live_db.is_symlink() or _is_link_or_junction(str(live_db)):
+                raise ValueError("restore destination database is a disallowed link")
             sidecar_backup = staging / ".live-sidecars"
             sidecar_backup.mkdir(exist_ok=True)
             moved_sidecars: list[tuple[Path, Path]] = []
@@ -974,7 +982,7 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 raise
             moved += 1
         for p in sorted(src_home.rglob("*")):
-            if p.is_symlink():
+            if p.is_symlink() or _is_link_or_junction(str(p)):
                 raise ValueError(f"backup contains disallowed symlink: {p.name}")
             if not p.is_file():
                 continue
@@ -984,9 +992,16 @@ def restore_backup_live(home: Path, archive: Path) -> int:
             cur = home
             for part in rel.parts:
                 cur = cur / part
-                if cur.is_symlink():
+                if cur.is_symlink() or _is_link_or_junction(str(cur)):
                     raise ValueError(f"restore destination traverses a symlink: {rel}")
             target = home / rel
+            # Verify destination containment BEFORE creating any directories so
+            # a pre-existing symlink or Windows NTFS junction inside home can
+            # never cause mkdir to create folders outside home (C10-C9).
+            try:
+                target.parent.resolve().relative_to(home_resolved)
+            except ValueError as exc:
+                raise ValueError(f"restore destination escapes home: {rel}") from exc
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 target.parent.resolve().relative_to(home_resolved)

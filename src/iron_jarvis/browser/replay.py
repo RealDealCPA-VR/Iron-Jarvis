@@ -786,13 +786,21 @@ def allow_schedule(platform: Any, schedule: str, sites: Iterable[str]) -> dict[s
     from .jarvis_sites import clean_host
     from .recording import load_recording
 
-    named = sorted({clean_host(s) for s in (sites or ()) if clean_host(s)})
+    named = sorted({clean_host(s) or str(s) for s in (sites or ()) if str(s or "").strip()})
     with _CONSENT_LOCK:
         _task, payload = _schedule_skill(platform, schedule)
         rec = load_recording(platform, str(payload.get("replay")))
         if rec.values:
             raise ReplayRefused(VALUES_REFUSAL.format(name=rec.name))
-        wanted = sorted({clean_host(h) for h in rec.hosts if clean_host(h)})
+        wanted_set: set[str] = set()
+        for raw_host in rec.hosts:
+            cleaned = clean_host(raw_host)
+            if not cleaned:
+                raise ReplayRefused(
+                    f"This recording contains an invalid site name ({_flat(str(raw_host), 80)}). Nothing was changed."
+                )
+            wanted_set.add(cleaned)
+        wanted = sorted(wanted_set)
         if named != wanted:
             raise ReplayRefused(
                 "The sites named are not the ones this task uses ("

@@ -402,12 +402,19 @@ test("C10-C14: desktop/main.js protects .iron-proxy, IRON_PROXY_DATA_DIR, termin
     assert.equal(okRead.error, undefined);
     assert.equal(okRead.data.toString("utf8"), "ordinary user report");
 
-    // Windows 8.3 short-path parity (RUNNER~1 vs runneradmin).
+    // Windows 8.3 short-path parity (RUNNER~1 vs runneradmin, plus 8.3 filenames
+    // like IRONJA~1.DB / SECRET~1.KEY / VAULT~1.KEY resolved via realpathSync.native).
     const shortHome = path.join(root, "RUNNER~1", ".ironjarvis");
     const longHome = path.join(root, "runneradmin", ".ironjarvis");
     const shortProxy = path.join(root, "RUNNER~1", "custom-proxy");
     const longProxy = path.join(root, "runneradmin", "custom-proxy");
-    const expand83 = (v) => String(v).replace(/RUNNER~1/gi, "runneradmin");
+    const expand83 = (v) =>
+      String(v)
+        .replace(/RUNNER~1/gi, "runneradmin")
+        .replace(/IRONJA~1\.DB/gi, "ironjarvis.db")
+        .replace(/IRONJA~2\.DB-/gi, "ironjarvis.db-wal")
+        .replace(/SECRET~1\.KEY/gi, ".secrets.key")
+        .replace(/VAULT~1\.KEY/gi, ".vault.key");
     const fakeRealSync = (v) => String(v);
     fakeRealSync.native = (v) => expand83(v);
     const ctx83 = evalInContext(code, {
@@ -420,6 +427,31 @@ test("C10-C14: desktop/main.js protects .iron-proxy, IRON_PROXY_DATA_DIR, termin
     assert.equal(ctx83.isProtectedStatePath(path.join(shortHome, "logs", "iron-proxy.log"), longHome), true);
     assert.equal(ctx83.isProtectedStatePath(path.join(longProxy, "vault.key"), shortHome), true);
     assert.equal(ctx83.isProtectedStatePath(path.join(shortProxy, "proxy.json"), longHome), true);
+    assert.equal(ctx83.isProtectedStatePath(path.join(shortHome, "IRONJA~1.DB"), shortHome), true);
+    assert.equal(ctx83.isProtectedStatePath(path.join(shortHome, "IRONJA~2.DB-"), shortHome), true);
+    assert.equal(ctx83.isProtectedStatePath(path.join(root, "RUNNER~1", "SomeDir", "SECRET~1.KEY"), shortHome), true);
+    assert.equal(ctx83.isProtectedStatePath(path.join(root, "RUNNER~1", "SomeDir", "VAULT~1.KEY"), shortHome), true);
+
+    // Standalone quickReadFile fallback (without isProtectedStatePath in scope)
+    // must also block Windows 8.3 short filenames resolved via realpathSync.native.
+    const shortDbFile = path.join(userDir, "IRONJA~1.DB");
+    const shortKeyFile = path.join(userDir, "SECRET~1.KEY");
+    fs.writeFileSync(shortDbFile, "sqlite-placeholder");
+    fs.writeFileSync(shortKeyFile, "key-placeholder");
+    const quickOnlyCode = [
+      liftConst("QUICK_ATTACH_MAX_BYTES"),
+      liftFunction("async function quickReadFile("),
+    ].join("\n");
+    const ctxQuickFallback = evalInContext(quickOnlyCode, {
+      codeHostHome: () => stateHome,
+      fs: { ...fs, realpathSync: fakeRealSync },
+    });
+    const resShortDb = await ctxQuickFallback.quickReadFile(shortDbFile);
+    assert.ok(resShortDb.error, "Expected standalone quickReadFile to refuse IRONJA~1.DB");
+    assert.equal(resShortDb.data, undefined);
+    const resShortKey = await ctxQuickFallback.quickReadFile(shortKeyFile);
+    assert.ok(resShortKey.error, "Expected standalone quickReadFile to refuse SECRET~1.KEY");
+    assert.equal(resShortKey.data, undefined);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

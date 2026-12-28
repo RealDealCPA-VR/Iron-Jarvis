@@ -140,6 +140,7 @@ export interface ElementSnapshotMeta {
   tag: string;
   role: string;
   name: string;
+  href: string;
   type: string;
   autocomplete: string;
   formaction: string;
@@ -237,6 +238,7 @@ function captureElementMeta(el: Element, reader: MetadataReader | null): Element
     tag: el.tagName.toUpperCase(),
     role: fromReader ? fromReader.role : explicitRole(el),
     name: fromReader ? fromReader.name : fallbackNameOf(el),
+    href: el.getAttribute("href") ?? "",
     type: fieldType(el),
     autocomplete: (el.getAttribute("autocomplete") ?? "").trim().toLowerCase(),
     formaction: formActionAttr,
@@ -250,6 +252,7 @@ function metaChanged(a: ElementSnapshotMeta, b: ElementSnapshotMeta): boolean {
     a.tag !== b.tag ||
     a.role !== b.role ||
     a.name !== b.name ||
+    a.href !== b.href ||
     a.type !== b.type ||
     a.autocomplete !== b.autocomplete ||
     a.formaction !== b.formaction ||

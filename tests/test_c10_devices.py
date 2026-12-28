@@ -504,6 +504,8 @@ def test_c10_c7_chrome_element_registry_guards_mutations_and_toctou():
 
     # 3. Synchronous metadata verification wired from actions.ts into registry.resolve().
     assert "hasMetadataChanged" in elements_src
+    assert 'href: el.getAttribute("href") ?? ""' in elements_src
+    assert "a.href !== b.href" in elements_src
     assert "registry.setMetadataReader" in actions_src
 
 
@@ -658,6 +660,31 @@ def test_c10_c9_create_backup_skips_symlinks_and_uppercase_keys_and_restores(tmp
     moved = maintenance.restore_backup_live(restored_home, out)
     assert moved >= 1
     assert (restored_home / "config.toml").read_text(encoding="utf-8") == "theme = 'calm'\n"
+
+
+def test_c10_c9_restore_backup_live_blocks_junction_without_outside_mkdir(tmp_path):
+    from iron_jarvis import maintenance
+
+    outside_dir = tmp_path / "outside_target"
+    outside_dir.mkdir()
+    home = tmp_path / "home_with_junction"
+    home.mkdir()
+    link = home / "skills"
+    if not _make_dir_link(link, outside_dir):
+        pytest.skip("platform could not create directory link or junction")
+
+    archive = tmp_path / "junction_escape.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo(name=".ironjarvis/skills/created_outside_dir/evil.txt")
+        data = b"pwned"
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+    with pytest.raises(ValueError, match="symlink|escapes"):
+        maintenance.restore_backup_live(home, archive)
+
+    assert not (outside_dir / "created_outside_dir").exists()
+    assert list(outside_dir.iterdir()) == []
 
 
 # =========================================================================== #
@@ -915,6 +942,34 @@ def test_c10_c12_recording_hosts_normalization_and_allow_schedule(tmp_path):
         assert replay.consent_state(platform_legacy, "sched_legacy")["allowed"] is True
     finally:
         recording.load_recording = orig_load
+
+    # Corrupted/unnormalizable hosts in rec.hosts must fail closed (never silently
+    # dropped so sites=[] or a partial subset could be approved).
+    for bad_hosts, passed_sites in (
+        (["not a valid host!!"], []),
+        (["example.com", "not a valid host!!"], ["example.com"]),
+    ):
+        corrupt_rec = SimpleNamespace(
+            name="corrupt_hosts",
+            steps=[],
+            proof=[{"kind": "url_contains", "value": "/"}],
+            values=[],
+            hosts=bad_hosts,
+            sha="sha_corrupt",
+        )
+        platform_corrupt = SimpleNamespace(
+            scheduler=_FakeScheduler({"sched_corrupt": _FakeTask("corrupt_hosts")}),
+            grants=grants,
+            jarvis_browser=SimpleNamespace(sites=sites),
+            config=SimpleNamespace(home=tmp_path),
+        )
+        orig_load = recording.load_recording
+        recording.load_recording = lambda _p, _n, _r=corrupt_rec: _r  # type: ignore[assignment]
+        try:
+            with pytest.raises(replay.ReplayRefused):
+                replay.allow_schedule(platform_corrupt, "sched_corrupt", passed_sites)
+        finally:
+            recording.load_recording = orig_load
 
 
 @pytest.mark.parametrize(

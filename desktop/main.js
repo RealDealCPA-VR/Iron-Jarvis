@@ -1800,15 +1800,17 @@ function isProtectedStatePath(realPath, stateHome) {
     }
     return false;
   };
-  const base = path.basename(realPath).toLowerCase();
-  if (
-    base === "token.txt" ||
-    base.startsWith(".secrets.key") ||
-    base.startsWith(".vault.key") ||
-    base.startsWith("ironjarvis.db") ||
-    base.startsWith("iron_jarvis.db")
-  ) {
-    return true;
+  for (const normTarget of targets) {
+    const base = path.basename(normTarget).toLowerCase();
+    if (
+      base === "token.txt" ||
+      base.startsWith(".secrets.key") ||
+      base.startsWith(".vault.key") ||
+      base.startsWith("ironjarvis.db") ||
+      base.startsWith("iron_jarvis.db")
+    ) {
+      return true;
+    }
   }
   // C10-C14: block any path inside an `.iron-proxy` directory segment or
   // the active Iron-Proxy data directory (`IRON_PROXY_DATA_DIR` / `~/.iron-proxy`).
@@ -8028,27 +8030,40 @@ async function quickReadFile(p, stateHomeOverride) {
   if (typeof isProtectedStatePath === "function") {
     blocked = isProtectedStatePath(real, home);
   } else {
-    const base = path.basename(real).toLowerCase();
-    if (
-      base === "token.txt" ||
-      base.startsWith(".secrets.key") ||
-      base.startsWith(".vault.key") ||
-      base.startsWith("ironjarvis.db") ||
-      base.startsWith("iron_jarvis.db")
-    ) {
-      blocked = true;
-    } else if (home) {
-      const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
-      const realNative = (v) => {
-        try {
-          return typeof fs.realpathSync.native === "function"
-            ? fs.realpathSync.native(v)
-            : fs.realpathSync(v);
-        } catch {
-          return path.resolve(v);
+    const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+    const realNative = (v) => {
+      try {
+        return typeof fs.realpathSync.native === "function"
+          ? fs.realpathSync.native(v)
+          : fs.realpathSync(v);
+      } catch {
+        return path.resolve(v);
+      }
+    };
+    const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real))]);
+    for (const cmpTarget of targets) {
+      const base = path.basename(cmpTarget).toLowerCase();
+      if (
+        base === "token.txt" ||
+        base.startsWith(".secrets.key") ||
+        base.startsWith(".vault.key") ||
+        base.startsWith("ironjarvis.db") ||
+        base.startsWith("iron_jarvis.db")
+      ) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      for (const cmpTarget of targets) {
+        const segs = cmpTarget.split(/[\\/]+/).filter(Boolean);
+        if (segs.includes(".iron-proxy")) {
+          blocked = true;
+          break;
         }
-      };
-      const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real))]);
+      }
+    }
+    if (!blocked && home) {
       const homes = new Set([path.resolve(home), realNative(home)]);
       for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
