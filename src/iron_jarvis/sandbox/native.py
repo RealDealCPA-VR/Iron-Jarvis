@@ -433,7 +433,7 @@ def secret_name(name: str) -> bool:
 #: install from the PUBLIC index instead (dependency confusion), a dropped
 #: ``DATABASE_URL`` could fall back to another database; without the sign-in
 #: the tool fails to sign in, which is the honest failure.
-_URL_USERINFO_RX = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]*:[^/\s@?#]*@")
+_URL_USERINFO_RX = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
 #: Credential shapes ``detections.redact.mask`` does not know, read in an
 #: environment VALUE: an Azure storage key / SAS signature, a webhook address
 #: (anyone holding it can post), a PEM private key, a JWT, and the npm /

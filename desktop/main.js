@@ -1771,9 +1771,52 @@ function openCustomToolsFolder() {
   );
 }
 
+const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups"];
+
+// Shared protected-state guard (C9-C8): mirrors platform.py protected roots
+// and key/token/database filenames so neither `shell:openFolder` nor Quick Ask
+// file attachments can open or read secret, browser-profile, undo, backup,
+// token, or database files.
+function isProtectedStatePath(realPath, stateHome) {
+  if (typeof realPath !== "string" || !realPath) return true;
+  const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+  const normTarget = cmp(path.resolve(realPath));
+  const base = path.basename(realPath).toLowerCase();
+  if (
+    base === "token.txt" ||
+    base.startsWith(".secrets.key") ||
+    base.startsWith(".vault.key") ||
+    base.startsWith("ironjarvis.db") ||
+    base.startsWith("iron_jarvis.db")
+  ) {
+    return true;
+  }
+  if (stateHome) {
+    let realHome;
+    try {
+      realHome = fs.realpathSync(stateHome);
+    } catch {
+      realHome = path.resolve(stateHome);
+    }
+    for (const dirName of PROTECTED_STATE_DIRS) {
+      let dirPath;
+      try {
+        dirPath = fs.realpathSync(path.join(stateHome, dirName));
+      } catch {
+        dirPath = path.join(realHome, dirName);
+      }
+      const cmpDir = cmp(dirPath);
+      if (normTarget === cmpDir || normTarget.startsWith(cmpDir + path.sep)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Strictly constrained local-folder opener for trusted dashboard IPC
 // (`shell:openFolder`): rejects relative paths, UNC/network shares, NUL bytes,
-// symlinks/reparse points, the secrets vault folder, and any non-directory so
+// symlinks/reparse points, protected state folders, and any non-directory so
 // it can NEVER launch an executable or file.
 function validateOpenFolderPath(rawPath, stateHome) {
   if (typeof rawPath !== "string") return { ok: false, error: "Folder path must be a string." };
@@ -1809,22 +1852,31 @@ function validateOpenFolderPath(rawPath, stateHome) {
   } catch {
     return { ok: false, error: "That folder could not be verified." };
   }
-  if (stateHome) {
+  if (typeof isProtectedStatePath === "function") {
+    if (isProtectedStatePath(real, stateHome)) {
+      return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+    }
+  } else if (stateHome) {
     try {
-      let secretsDir;
+      let realHome;
       try {
-        secretsDir = fs.realpathSync(path.join(stateHome, "secrets"));
+        realHome = fs.realpathSync(stateHome);
       } catch {
-        try {
-          secretsDir = path.join(fs.realpathSync(stateHome), "secrets");
-        } catch {
-          secretsDir = path.resolve(stateHome, "secrets");
-        }
+        realHome = path.resolve(stateHome);
       }
-      const cmpA = process.platform === "win32" ? real.toLowerCase() : real;
-      const cmpS = process.platform === "win32" ? secretsDir.toLowerCase() : secretsDir;
-      if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
-        return { ok: false, error: "The secrets folder cannot be opened from here." };
+      const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+      const cmpA = cmp(real);
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
+        let protectedDir;
+        try {
+          protectedDir = fs.realpathSync(path.join(stateHome, dirName));
+        } catch {
+          protectedDir = path.join(realHome, dirName);
+        }
+        const cmpS = cmp(protectedDir);
+        if (cmpA === cmpS || cmpA.startsWith(cmpS + path.sep)) {
+          return { ok: false, error: "Protected Iron Jarvis folders cannot be opened from here." };
+        }
       }
     } catch {
       /* continue */
@@ -7867,22 +7919,89 @@ async function quickUpload(filename, data) {
   };
 }
 
-// A file on this PC, by its full path: only a file, at most the chat's size.
-async function quickReadFile(p) {
-  if (typeof p !== "string" || !p || p.length > 4096 || !path.isAbsolute(p)) {
+// A file on this PC, by its full path: only a regular local file, never a
+// symlink, network share, or protected Iron Jarvis state file, at most the
+// chat's size.
+async function quickReadFile(p, stateHomeOverride) {
+  if (typeof p !== "string" || !p || p.length > 4096 || p.includes("\0")) {
     return { error: "That can't be added. Drop a file from a folder." };
   }
+  const slashNorm = p.replace(/\\/g, "/");
+  if (slashNorm.startsWith("//") || p.startsWith("\\\\")) {
+    return { error: "Network share files cannot be added here." };
+  }
+  if (!path.isAbsolute(p)) {
+    return { error: "That can't be added. Drop a file from a folder." };
+  }
+  let lst;
+  try {
+    lst = await fs.promises.lstat(p);
+  } catch {
+    return { error: "That file could not be read." };
+  }
+  if (lst.isSymbolicLink()) {
+    return { error: "Symbolic links cannot be added here." };
+  }
+  if (!lst.isFile()) return { error: "Only a file can be added, not a folder." };
+  let real;
   let st;
   try {
-    st = await fs.promises.stat(p);
+    real = await fs.promises.realpath(p);
+    st = await fs.promises.stat(real);
   } catch {
     return { error: "That file could not be read." };
   }
   if (!st.isFile()) return { error: "Only a file can be added, not a folder." };
-  const name = path.basename(p);
+  const home =
+    stateHomeOverride !== undefined
+      ? stateHomeOverride
+      : typeof codeHostHome === "function"
+        ? codeHostHome()
+        : "";
+  let blocked = false;
+  if (typeof isProtectedStatePath === "function") {
+    blocked = isProtectedStatePath(real, home);
+  } else {
+    const base = path.basename(real).toLowerCase();
+    if (
+      base === "token.txt" ||
+      base.startsWith(".secrets.key") ||
+      base.startsWith(".vault.key") ||
+      base.startsWith("ironjarvis.db") ||
+      base.startsWith("iron_jarvis.db")
+    ) {
+      blocked = true;
+    } else if (home) {
+      const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
+      const cmpTarget = cmp(path.resolve(real));
+      let realHome;
+      try {
+        realHome = fs.realpathSync(home);
+      } catch {
+        realHome = path.resolve(home);
+      }
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
+        let dirPath;
+        try {
+          dirPath = fs.realpathSync(path.join(home, dirName));
+        } catch {
+          dirPath = path.join(realHome, dirName);
+        }
+        const cmpDir = cmp(dirPath);
+        if (cmpTarget === cmpDir || cmpTarget.startsWith(cmpDir + path.sep)) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+  }
+  if (blocked) {
+    return { error: "Protected Iron Jarvis files cannot be added here." };
+  }
+  const name = path.basename(real);
   if (st.size > QUICK_ATTACH_MAX_BYTES) return { error: `${name} is too large (max 20 MB).` };
   try {
-    return { filename: name, data: await fs.promises.readFile(p), label: name };
+    return { filename: name, data: await fs.promises.readFile(real), label: name };
   } catch {
     return { error: "That file could not be read." };
   }
@@ -8196,7 +8315,8 @@ function installSpotlightIpc() {
       return { ok: false, error: spotlightErrorWords(raw) };
     }
   });
-  ipcMain.on("spotlight:close", () => {
+  ipcMain.on("spotlight:close", (event) => {
+    if (!isFromSpotlight(event)) return;
     if (spotlightWin && !spotlightWin.isDestroyed()) spotlightWin.hide();
   });
   // 36-b: the box's presses ("What I copied", "My screen", "Add a file", a
@@ -8403,7 +8523,8 @@ function installSpotlightIpc() {
   // a white bar. The renderer resolves its theme's actual colors and pushes
   // them here on boot and on every theme flip. Hex-validated because this
   // crosses the IPC trust boundary; height stays pinned to the bar's 40px.
-  ipcMain.handle("titlebar:set-overlay", (_e, opts) => {
+  ipcMain.handle("titlebar:set-overlay", (event, opts) => {
+    if (!isTrustedDashboardSender(event)) return false;
     try {
       const color = String(opts?.color ?? "");
       const symbolColor = String(opts?.symbolColor ?? "");
@@ -8415,7 +8536,7 @@ function installSpotlightIpc() {
       // (they stayed dark on a light theme, because only mainWin was set).
       let target = null;
       try {
-        target = _e && _e.sender ? BrowserWindow.fromWebContents(_e.sender) : null;
+        target = event && event.sender ? BrowserWindow.fromWebContents(event.sender) : null;
       } catch {
         target = null;
       }
@@ -8435,12 +8556,15 @@ function installSpotlightIpc() {
   });
   // Update control for the dashboard Updates page (the packaged-app updater —
   // distinct from the git self-update the page previously only knew about).
-  ipcMain.handle("update:getState", () => ({
-    ..._updateState,
-    current: _updateState.current || safeAppVersion(),
-    // v1.405.0: the channel the NEXT check reads (config.toml, read now).
-    channel: readUpdateChannel(updateChannelHome()),
-  }));
+  ipcMain.handle("update:getState", (event) => {
+    if (!isTrustedDashboardSender(event)) return null;
+    return {
+      ..._updateState,
+      current: _updateState.current || safeAppVersion(),
+      // v1.405.0: the channel the NEXT check reads (config.toml, read now).
+      channel: readUpdateChannel(updateChannelHome()),
+    };
+  });
   // v1.405.0: which version each channel offers right now, for the Updates
   // page's Stable / Fresh choice. Sender-checked like every privileged
   // handler (it makes network requests on the user's PC). Never throws: a

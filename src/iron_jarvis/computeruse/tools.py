@@ -251,6 +251,53 @@ class _GatedTool(Tool):
             return ToolResult(ok=False, error=_DISABLED_MSG, output=_DISABLED_MSG)
         return None
 
+    async def _require_approval(
+        self,
+        action: Action,
+        reason: str,
+        args: dict[str, Any],
+        ctx: ToolContext,
+    ) -> ToolResult | None:
+        """Enforce the human-approval gate for a sensitive/transactional action.
+
+        Returns ``None`` when approved and consumed, or a refusal ``ToolResult``.
+        """
+        run_id = getattr(ctx, "agent_run_id", "ad-hoc")
+        queue = self.cu.approvals
+        prior = await asyncio.to_thread(queue.approved_unconsumed, run_id, action)
+        if prior is not None:
+            await asyncio.to_thread(queue.consume, prior.id)
+            return None
+        shot = await self.cu.snap()
+        req = await asyncio.to_thread(
+            lambda: queue.create_request(
+                run_id, action, reason, screenshot_b64=shot or ""
+            )
+        )
+        resolver = _risk_door.resolver_for(ctx, self.cu.approval_resolver)
+        try:
+            granted, tail = await _risk_door.consult(
+                resolver,
+                req,
+                ctx,
+                name=self.name,
+                args=self.redact_args(dict(args or {})),
+            )
+        except BaseException:
+            if resolver is not None:
+                _deny_detached(queue, req.id)
+            raise
+        if not granted:
+            await asyncio.to_thread(queue.deny, req.id)
+            return ToolResult(
+                ok=False,
+                error=_risk_door.refusal_words(reason, resolver=resolver, tail=tail),
+                data={"approval_id": req.id, "status": "denied"},
+            )
+        await asyncio.to_thread(queue.approve, req.id)
+        await asyncio.to_thread(queue.consume, req.id)
+        return None
+
 
 class BrowseTool(_GatedTool):
     name = "browse"
@@ -275,7 +322,14 @@ class BrowseTool(_GatedTool):
         decision = self.cu.policy.check(action, None)
         if not decision.allowed:
             return ToolResult(ok=False, error=f"policy denied: {decision.reason}")
-        page = await self.cu.browser.navigate(url)
+        if decision.requires_approval:
+            blocked = await self._require_approval(action, decision.reason, args, ctx)
+            if blocked is not None:
+                return blocked
+        try:
+            page = await self.cu.browser.navigate(url)
+        except Exception as exc:  # noqa: BLE001
+            return ToolResult(ok=False, error=_plain("That page could not be opened.", exc))
         # v1.515.0 (B7): judged where it LANDED (a redirect), not only where
         # it was sent; an off-list page's content is never returned.
         off = await _refuse_where_it_is(self.cu, page.url, _SENT_ON)
@@ -402,79 +456,9 @@ class WebActionTool(_GatedTool):
             return ToolResult(ok=False, error=f"policy denied: {decision.reason}")
 
         if decision.requires_approval:
-            run_id = getattr(ctx, "agent_run_id", "ad-hoc")
-            # Consume-on-use: if a human already approved this EXACT action in the
-            # dashboard (the prior, pending call), spend that approval now and
-            # proceed. This is what makes the resolver-less production path work —
-            # without it a dashboard approval would never be matched/consumed.
-            # v1.516.0 (second review B13): every queue call below is SQLite
-            # work, so it runs on a worker thread, never on the event loop;
-            # the database's own busy timeout bounds each one (the browser
-            # add-on's door, ``browser/tools._ActingTool._require_approval``,
-            # does the same).
-            queue = self.cu.approvals
-            prior = await asyncio.to_thread(queue.approved_unconsumed, run_id, action)
-            if prior is not None:
-                await asyncio.to_thread(queue.consume, prior.id)
-            else:
-                # No standing approval: create the human-approval gate. Only proceed
-                # if an injected resolver approves synchronously (tests); otherwise
-                # return pending for a human to approve in the dashboard, and the
-                # agent's NEXT identical call will consume it via the branch above.
-                # Capture WHAT THE PAGE LOOKS LIKE right now so the human approves
-                # with eyes on the actual screen, not just an action description.
-                shot = await self.cu.snap()
-                req = await asyncio.to_thread(
-                    lambda: queue.create_request(
-                        run_id, action, decision.reason, screenshot_b64=shot or ""
-                    )
-                )
-                # v1.449.0 (G54): the chat stream lane's or the agent run's
-                # own resolver first (core/risk_door), else the injected one;
-                # none = a refusal in plain words with no queue id (the
-                # "Pending approval id" words were a dead end from chat).
-                resolver = _risk_door.resolver_for(ctx, self.cu.approval_resolver)
-                try:
-                    # v1.515.0 (second review B5): the card gets the redacted
-                    # arguments (the browser door's rule); the typing below
-                    # still uses the live value from this call's own args.
-                    granted, tail = await _risk_door.consult(
-                        resolver, req, ctx, name=self.name,
-                        args=self.redact_args(dict(args or {})),
-                    )
-                except BaseException:
-                    # v1.449.0 review: a cancel while the card waits must not
-                    # leave the row PENDING for a later approval the next
-                    # identical call would spend with no card. v1.516.0 (B13):
-                    # denied from a task of its own, off the loop, since a
-                    # cancelled task's next await may be cancelled again.
-                    if resolver is not None:
-                        _deny_detached(queue, req.id)
-                    raise
-                if not granted:
-                    # Readiness 0j.5 item 18: the row is DENIED whether or not
-                    # anything could ask. A lane that cannot ask (the POST
-                    # lane, an unattended run) used to leave it PENDING on the
-                    # Browser page, where an Approve there authorised the next
-                    # identical call with no card in front of the person who
-                    # asked — a stale approval nothing in this turn could see.
-                    # The refusal's own words (no queue id) say what to do.
-                    await asyncio.to_thread(queue.deny, req.id)
-                    return ToolResult(
-                        ok=False,
-                        error=_risk_door.refusal_words(decision.reason, resolver=resolver, tail=tail),
-                        data={"approval_id": req.id, "status": "denied"},
-                    )
-                await asyncio.to_thread(queue.approve, req.id)
-                # v1.449.0 review: AND SPEND IT, in the same breath (the browser
-                # door's rule, ``browser/tools._ActingTool._require_approval``).
-                # Approving without consuming left an approved-unconsumed row
-                # that the NEXT identical call found through
-                # ``approved_unconsumed`` above and ran with NO card — one
-                # human Allow authorising two clicks on "Delete account". No
-                # production resolver ever reached this line before the chat
-                # lane's and the runtime's (v1.449.0), so it had no victim.
-                await asyncio.to_thread(queue.consume, req.id)
+            blocked = await self._require_approval(action, decision.reason, args, ctx)
+            if blocked is not None:
+                return blocked
 
         if kind == "screenshot_click" and not action.fallback:
             return ToolResult(

@@ -42,7 +42,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from ...browser.errors import BrowserError
-from ...browser.jarvis_sites import ACCESS_ACT, SITE_ACCESS, clean_host
+from ...browser.jarvis_sites import SITE_ACCESS, clean_host
 from ...browser.jarvis_tools import jarvis_status
 
 logger = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ class AllowBody(BaseModel):
 class JarvisSiteBody(BaseModel):
     """``PATCH /browser/jarvis/sites/{host}``."""
 
-    access: str = ACCESS_ACT
+    access: str | None = None
     unattended: bool | None = None
 
 
@@ -144,16 +144,24 @@ def register(app: FastAPI, d: Any) -> None:
             raise HTTPException(status_code=404, detail=NO_BROWSER)
         if body.unattended:
             raise HTTPException(status_code=400, detail=NEVER_UNATTENDED)
+        if body.access is None and body.unattended is None:
+            raise HTTPException(status_code=400, detail="Say what to change on this site.")
         name = clean_host(host)
         if not name:
             raise HTTPException(status_code=400, detail="A site needs a name, like example.com.")
-        if body.access not in SITE_ACCESS:
-            raise HTTPException(status_code=400, detail="A site is switched on or off.")
-        row = await asyncio.to_thread(sites.set_access, name, body.access)
-        if body.unattended is False:
-            # 07-b: the card turns running with nobody there OFF, never on.
-            row = await asyncio.to_thread(sites.set_unattended, name, False)
-        return row
+        if body.access is not None:
+            if body.access not in SITE_ACCESS:
+                raise HTTPException(status_code=400, detail="A site is switched on or off.")
+            row = await asyncio.to_thread(sites.set_access, name, body.access)
+            if body.unattended is False:
+                # 07-b: the card turns running with nobody there OFF, never on.
+                row = await asyncio.to_thread(sites.set_unattended, name, False)
+            return row
+        # Only `unattended=False` was sent: never create a row or elevate access.
+        existing = await asyncio.to_thread(sites.get, name)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="That site is not on the list.")
+        return await asyncio.to_thread(sites.set_unattended, name, False)
 
     @app.post("/browser/jarvis/precheck")
     async def jarvis_browser_precheck(body: PrecheckBody) -> dict[str, Any]:

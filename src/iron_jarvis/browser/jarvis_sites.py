@@ -22,6 +22,7 @@ Every method here is BLOCKING (SQLite): call it through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 from datetime import datetime
 from typing import Any
@@ -114,16 +115,44 @@ def host_of(url: str) -> str:
 def clean_host(raw: str) -> str:
     """A host typed or sent by a route: an address is read for its host,
     a bare name is lower-cased (H-23: and written in plain letters,
-    :func:`ascii_host`). "" when nothing usable is left."""
+    :func:`ascii_host`). IPv6 literals (``[::1]``, ``[::1]:8787``, ``::1``)
+    are normalised via ``ipaddress.IPv6Address``. "" when nothing usable is left."""
     text = str(raw or "").strip().lower()
     if not text:
         return ""
     if "://" in url_host.clean(text):
         return host_of(text)
-    text = text.split("/", 1)[0].split(":", 1)[0].rstrip(".")
-    if not text or any(ch.isspace() for ch in text):
+    authority = text.split("/", 1)[0]
+    if not authority or any(ch.isspace() for ch in authority):
         return ""
-    return ascii_host(text)
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end <= 1:
+            return ""
+        inner = authority[1:end]
+        after = authority[end + 1 :]
+        if "%" in inner:
+            return ""
+        if after:
+            if not after.startswith(":") or not after[1:].isascii() or not after[1:].isdigit():
+                return ""
+            if int(after[1:]) > 65535:
+                return ""
+        try:
+            return str(ipaddress.IPv6Address(inner))
+        except ValueError:
+            return ""
+    if authority.count(":") >= 2:
+        if "%" in authority:
+            return ""
+        try:
+            return str(ipaddress.IPv6Address(authority))
+        except ValueError:
+            return ""
+    host = authority.split(":", 1)[0].rstrip(".")
+    if not host or any(ch.isspace() for ch in host):
+        return ""
+    return ascii_host(host)
 
 
 #: H-23 review 4: what is said of an address or a name with a site's name

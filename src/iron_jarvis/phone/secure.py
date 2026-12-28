@@ -549,6 +549,8 @@ def turn_on(platform: Any, *, confirmed: bool, run_check: Callable[[], str] | No
         home = _home(platform)
         had = _load(home)
         before = read_serving(program)
+        if not before.get("read"):
+            raise SecureError(FAILED.format(why=UNREAD))
         if _serves_door(before, st["name"], port):
             existing_target = str(before["proxies"].get(f"{st['name']}:{HTTPS_PORT}") or "")
             if not _target_ip_matches_live(existing_target, ips):

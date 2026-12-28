@@ -63,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import threading
 import time
 from pathlib import Path
@@ -627,6 +628,38 @@ def _end_window(proc: Any) -> None:
             if not os.path.exists(taskkill):
                 taskkill = "taskkill"
             procs.run([taskkill, "/PID", str(proc.pid)], timeout=WINDOW_CLOSE_WAIT_S)
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=WINDOW_CLOSE_WAIT_S)
+        elif proc.poll() is None:
+            sigterm = getattr(signal, "SIGTERM", None)
+            killpg = getattr(os, "killpg", None)
+            getpgid = getattr(os, "getpgid", None)
+            getpgrp = getattr(os, "getpgrp", None)
+            sent = False
+            if sigterm is not None and callable(killpg):
+                try:
+                    stamped = getattr(proc, "_ij_pgid", 0)
+                    pgid = (
+                        stamped
+                        if isinstance(stamped, int) and not isinstance(stamped, bool) and stamped > 0
+                        else (getpgid(proc.pid) if callable(getpgid) else 0)
+                    )
+                    own_pgid = getpgrp() if callable(getpgrp) else (getpgid(0) if callable(getpgid) else None)
+                    proc_pid = getattr(proc, "pid", None)
+                    if (
+                        isinstance(pgid, int)
+                        and not isinstance(pgid, bool)
+                        and pgid > 0
+                        and pgid != os.getpid()
+                        and (own_pgid is None or pgid != own_pgid)
+                        and (stamped or pgid == proc_pid)
+                    ):
+                        killpg(pgid, sigterm)
+                        sent = True
+                except OSError:
+                    pass
+            if not sent and hasattr(proc, "terminate"):
+                proc.terminate()
             with contextlib.suppress(Exception):
                 proc.wait(timeout=WINDOW_CLOSE_WAIT_S)
     except Exception:  # noqa: BLE001

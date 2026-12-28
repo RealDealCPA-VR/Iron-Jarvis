@@ -238,7 +238,7 @@ async def test_password_type_requires_approval_proceeds_when_approved(approvals,
 
     assert run.status == "completed"
     rows = _all_approvals(engine)
-    assert len(rows) == 1 and rows[0].status == "approved"
+    assert len(rows) == 1 and rows[0].status == "consumed"
     assert len(harness.browser.typed) == 1
     assert harness.browser.typed[0]["type"] == "password"
 

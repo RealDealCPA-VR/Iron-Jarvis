@@ -1123,13 +1123,40 @@ export function applyPanelEvent(event: string, payload: Record<string, unknown>)
 }
 
 chrome.runtime.onMessage.addListener((message: unknown, sender?: chrome.runtime.MessageSender) => {
+  // C9-C9: reject messages from web-page content scripts (`sender.tab`) or
+  // foreign/non-extension contexts before handling any panel event, status,
+  // mic permission, pick, or recording update.
+  if (sender?.tab) return;
+  const ownId = chrome.runtime?.id;
+  if (sender && "id" in sender && ownId && sender.id !== ownId) return;
+  const ownPrefix =
+    typeof chrome.runtime?.getURL === "function"
+      ? chrome.runtime.getURL("")
+      : ownId
+        ? `chrome-extension://${ownId}/`
+        : "";
+  if (
+    sender &&
+    typeof sender.url === "string" &&
+    sender.url !== "" &&
+    ownPrefix &&
+    !sender.url.startsWith(ownPrefix)
+  ) {
+    return;
+  }
+  const ownOrigin = ownId ? `chrome-extension://${ownId}` : "";
+  if (
+    sender &&
+    typeof sender.origin === "string" &&
+    sender.origin !== "" &&
+    ownOrigin &&
+    sender.origin !== ownOrigin
+  ) {
+    return;
+  }
   // Read the discriminant as a plain string first: this arrives from another
   // context, so it is untrusted input rather than a value TypeScript has narrowed.
   const body = (message ?? {}) as { kind?: string; event?: string; payload?: unknown };
-  // v1.400.9: a pointed element comes from the WORKER, which took it only from
-  // the tab it started the pick in. A message a content script sent (it carries
-  // `sender.tab`) is never one.
-  const fromATab = Boolean(sender?.tab);
   if (body.kind === "panel_event") {
     const payload = (body.payload ?? {}) as Record<string, unknown>;
     applyPanelEvent(String(body.event ?? ""), payload);
@@ -1139,7 +1166,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender?: chrome.runtime.
     void refresh();
     return;
   }
-  if (body.kind === "pointed" && !fromATab) {
+  if (body.kind === "pointed") {
     // v1.400.9: the user clicked the element they mean. It rides the next Send.
     const tab = (body as { tab_id?: unknown }).tab_id;
     const element = (body as { element?: unknown }).element;
@@ -1152,10 +1179,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender?: chrome.runtime.
     return;
   }
   // v1.458.0: the recording's progress and end come from the WORKER only.
-  if (!fromATab && body.kind && recording?.onWorkerMessage(String(body.kind), body as Record<string, unknown>)) {
+  if (body.kind && recording?.onWorkerMessage(String(body.kind), body as Record<string, unknown>)) {
     return;
   }
-  if (body.kind === "pick_ended" && !fromATab) {
+  if (body.kind === "pick_ended") {
     setPicking(false);
     return;
   }
