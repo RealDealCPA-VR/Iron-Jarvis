@@ -12,7 +12,7 @@ C9-C1..C12), Track 9D (`feat/c9-ux`, C9-D1..D14), and Stage 2 integration
    - `RenameFileTool` blocks cross-client move (`Smith -> Hartleys`) under a
      Hartleys `TurnWall`, and `GitReadTool` blocks `git show HEAD:Clients/Smith/...`
      while permitting Hartleys paths inside a spanning git repo.
-   - `MultiEditTool` / `GlobTool` (harness tools) enforce BOTH Client Wall and
+   - `GlobTool` (harness tool) enforces BOTH Client Wall and
      `fs_policy.confine_reads()` intersection (`C9-A2` + `C9-C6`).
    - `.xlsx` `customXml` + visible-cell PII redaction (`C9-B1`), PDF AcroForm
      `/TU` + annotation `/T` redaction (`C9-B4`), PDF embedded-file fail-closed
@@ -81,6 +81,7 @@ C9-C1..C12), Track 9D (`feat/c9-ux`, C9-D1..D14), and Stage 2 integration
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -271,15 +272,18 @@ async def test_c9_wire_client_wall_redaction_notebook_and_promptguard(
     ws = tmp_path / "Work"
     hartleys = ws / "Clients" / "Hartleys"
     smith = ws / "Clients" / "Smith"
+    general = ws / "General"
     hartleys.mkdir(parents=True)
     smith.mkdir(parents=True)
+    general.mkdir(parents=True)
 
-    # Initialize a spanning git repository holding both clients' folders.
+    # Initialize a spanning git repository holding both clients' folders and a neutral folder.
     _git("init", "-q", "-b", "main", cwd=ws)
     _git("config", "user.email", "wire@example.test", cwd=ws)
     _git("config", "user.name", "Wire Test", cwd=ws)
     (hartleys / "notes.txt").write_text("Hartleys engagement brief\n", encoding="utf-8")
     (smith / "secret.txt").write_text("Smith confidential balance sheet\n", encoding="utf-8")
+    (general / "handbook.txt").write_text("General office handbook\n", encoding="utf-8")
     _git("add", "-A", cwd=ws)
     _git("commit", "-q", "-m", "initial client folders", cwd=ws)
 
@@ -334,8 +338,28 @@ async def test_c9_wire_client_wall_redaction_notebook_and_promptguard(
             assert "Smith confidential balance sheet" not in (bad_git.output or "")
 
             # C9-A2 + C9-C6: harness GlobTool enforces BOTH Client Wall and confine_reads().
+            # Before confine_reads, neutral non-client folder is readable while Smith is walled.
+            glob_general_open = await glob_tool.execute(
+                {"pattern": "*.txt", "path": str(general)},
+                ctx,
+            )
+            assert glob_general_open.ok is True
+            assert "handbook.txt" in (glob_general_open.output or "")
+
+            glob_smith_wall = await glob_tool.execute(
+                {"pattern": "*.txt", "path": str(smith)},
+                ctx,
+            )
+            assert glob_smith_wall.ok is False
+
+            # Once confine_reads([hartleys]) is active, BOTH general and smith are refused.
             tok_confine = fs_policy.confine_reads([hartleys])
             try:
+                glob_general_confined = await glob_tool.execute(
+                    {"pattern": "*.txt", "path": str(general)},
+                    ctx,
+                )
+                assert glob_general_confined.ok is False
                 glob_smith = await glob_tool.execute(
                     {"pattern": "*.txt", "path": str(smith)},
                     ctx,
@@ -436,14 +460,24 @@ async def test_c9_wire_client_wall_redaction_notebook_and_promptguard(
             redact_pdf(pdf_emb, pdf_emb_out, values=["123-45-6789"])
         assert not pdf_emb_out.exists()
 
-        # C9-A11: pdf_forms.fill_form never destroys an existing dst when verification fails.
+        # C9-A11: pdf_forms.fill_form verifies tmp BEFORE os.replace so a pre-existing
+        # dst is never destroyed when read-back verification fails, and no tmp lingers.
         existing_dst = hartleys / "existing_return.pdf"
         existing_dst.write_bytes(b"%PDF-1.4\n%keep-existing-bytes\n%%EOF\n")
         with monkeypatch.context() as m:
-            m.setattr(pdf_forms, "list_fields", lambda _p: [{"name": "f1", "kind": "text", "value": ""}])
-            with pytest.raises(Exception):
-                pdf_forms.fill_form(pdf_meta, existing_dst, {"f1": "value"})
+            m.setattr(
+                pdf_forms,
+                "list_fields",
+                lambda _p: [{"name": "taxpayer_email", "type": "text", "value": ""}],
+            )
+            with pytest.raises(pdf_forms.FormError, match="did not take"):
+                pdf_forms.fill_form(
+                    pdf_meta,
+                    existing_dst,
+                    {"taxpayer_email": "new@taxfirm.example"},
+                )
         assert existing_dst.read_bytes() == b"%PDF-1.4\n%keep-existing-bytes\n%%EOF\n"
+        assert list(hartleys.glob(f".{existing_dst.name}.tmp-*")) == []
 
         # --- Part C (C9-A4 + C9-C7): Custom Agent Notebook + promptguard.safe_source ---
         agent_slug = "wire_auditor"
@@ -795,13 +829,13 @@ def test_c9_wire_repl_confinement_url_ipv6_sites_patch_phone_and_sandbox(
         d.mkdir()
 
     out_db = outside / "outside.db"
-    with sqlite3.connect(out_db) as con:
+    with contextlib.closing(sqlite3.connect(out_db)) as con:
         con.execute("CREATE TABLE t (x TEXT)")
         con.execute("INSERT INTO t VALUES ('secret_outside')")
         con.commit()
 
     # Regular REPL under ENV_READ_ROOTS can import stdlib, cannot open outside DB,
-    # cannot ATTACH after set_authorizer(None), and cannot spawn raw subprocesses.
+    # cannot ATTACH or VACUUM INTO after set_authorizer(None), and cannot spawn raw subprocesses.
     res_stdlib = _run_repl_cell(
         "import json, math\nprint(json.dumps({'v': int(math.sqrt(81))}))",
         cwd=ws,
@@ -822,6 +856,7 @@ def test_c9_wire_repl_confinement_url_ipv6_sites_patch_phone_and_sandbox(
         isolated=False,
     )
     assert res_sql_out["ok"] is False
+    assert "BLOCKED" in (res_sql_out.get("error") or "")
 
     res_attach = _run_repl_cell(
         "import sqlite3\n"
@@ -835,6 +870,26 @@ def test_c9_wire_repl_confinement_url_ipv6_sites_patch_phone_and_sandbox(
         isolated=False,
     )
     assert res_attach["ok"] is False
+    assert "not authorized" in (res_attach.get("error") or "").lower()
+
+    vacuum_out = outside / "vacuum_out.db"
+    res_vacuum = _run_repl_cell(
+        "import sqlite3\n"
+        "con = sqlite3.connect(':memory:')\n"
+        "con.execute('CREATE TABLE t(x INT)')\n"
+        "con.execute('INSERT INTO t VALUES (1)')\n"
+        "con.commit()\n"
+        "con.set_authorizer(None)\n"
+        f"con.execute('VACUUM INTO ?', ({str(vacuum_out)!r},))\n",
+        cwd=ws,
+        write_roots=[ws],
+        read_roots=[ws],
+        deny_roots=[protected],
+        isolated=False,
+    )
+    assert res_vacuum["ok"] is False
+    assert "authorization denied" in (res_vacuum.get("error") or "").lower()
+    assert not vacuum_out.exists()
 
     res_spawn = _run_repl_cell(
         "import subprocess\nsubprocess.run(['echo', 'hi'])",
@@ -845,6 +900,7 @@ def test_c9_wire_repl_confinement_url_ipv6_sites_patch_phone_and_sandbox(
         isolated=False,
     )
     assert res_spawn["ok"] is False
+    assert "BLOCKED" in (res_spawn.get("error") or "")
 
     # C9-C6: fs_policy.allowlist_roots intersects confine_reads() and fails closed when disjoint.
     cfg_allow = Config(home=tmp_path / "home_fs", project_root=tmp_path, readable_folders=[str(ws)])
@@ -1023,11 +1079,12 @@ def test_c9_wire_rehearsal_peer_gone_names_computer_instead_of_cloud(
     from iron_jarvis.tools import rehearsal_runs as RR
 
     gone_prov = "peer-desk-deadbeef-ollama"
-    cfg = Config(home=tmp_path / "home_peer", project_root=tmp_path)
+    cfg = Config(home=tmp_path / "home_peer", project_root=tmp_path, default_provider=gone_prov)
     plat = SimpleNamespace(config=cfg, providers=None, engine=None, agents_registry=None)
 
     monkeypatch.setattr(egress, "peer_gone_name", lambda prov, mgr=None: "desk" if prov == gone_prov else "")
 
+    # 1. workflow (_workflow_stays_local._walk)
     wf_def = SimpleNamespace(
         steps=[SimpleNamespace(kind="agent", agent="", provider=gone_prov, model="llama3", steps=None, else_steps=None)]
     )
@@ -1037,6 +1094,14 @@ def test_c9_wire_rehearsal_peer_gone_names_computer_instead_of_cloud(
     assert "outside this network" not in why_wf
     assert "cloud model" not in why_wf
 
+    # 2. rule (_subject_stays_local rule branch)
+    rule = SimpleNamespace(action="agent", agent_name="", local_only=False)
+    ok_rl, why_rl = RR._subject_stays_local(plat, "rule", rule)
+    assert ok_rl is False
+    assert "desk no longer shares its models" in why_rl
+    assert "cloud model" not in why_rl
+
+    # 3. schedule (_subject_stays_local schedule branch)
     sched = SimpleNamespace(
         kind="task",
         payload_json=json.dumps({"provider": gone_prov, "model": "llama3"}),
@@ -1046,6 +1111,14 @@ def test_c9_wire_rehearsal_peer_gone_names_computer_instead_of_cloud(
     assert "desk no longer shares its models" in why_sc
     assert "cloud model" not in why_sc
 
+    # 4. goal (_subject_stays_local goal branch)
+    goal = SimpleNamespace(agent_name="", local_only=False)
+    ok_gl, why_gl = RR._subject_stays_local(plat, "goal", goal)
+    assert ok_gl is False
+    assert "desk no longer shares its models" in why_gl
+    assert "cloud model" not in why_gl
+
+    # 5. offer (_subject_stays_local offer branch)
     offer = SimpleNamespace(kind="prompt", provider=gone_prov, model="llama3")
     ok_of, why_of = RR._subject_stays_local(plat, "offer", offer)
     assert ok_of is False
