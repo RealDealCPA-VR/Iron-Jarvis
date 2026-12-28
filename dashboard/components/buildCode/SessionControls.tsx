@@ -131,12 +131,12 @@ export function BackgroundWorkList({
   onChanged: () => void;
 }) {
   const busyRef = useRef(false);
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  const genRef = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(null);
     setProblem(null);
@@ -145,16 +145,17 @@ export function BackgroundWorkList({
   async function stop(w: BackgroundWork) {
     if (busyRef.current) return;
     const startSessionId = sessionId;
+    const gen = ++genRef.current;
     busyRef.current = true;
     setBusy(w.id);
     setProblem(null);
     try {
       await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/background/${encodeURIComponent(w.id)}/stop`, {});
-      if (sessionIdRef.current === startSessionId) onChanged();
+      if (gen === genRef.current) onChanged();
     } catch (e) {
-      if (sessionIdRef.current === startSessionId) setProblem(errText(e));
+      if (gen === genRef.current) setProblem(errText(e));
     } finally {
-      if (sessionIdRef.current === startSessionId) {
+      if (gen === genRef.current) {
         busyRef.current = false;
         setBusy(null);
       }
@@ -213,12 +214,12 @@ export function McpRowMenu({
   onChanged: () => void;
 }) {
   const busyRef = useRef(false);
-  const keyRef = useRef(`${sessionId}\0${server.name}`);
-  keyRef.current = `${sessionId}\0${server.name}`;
+  const genRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger"; link?: string } | null>(null);
 
   useEffect(() => {
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setSaid(null);
@@ -226,9 +227,9 @@ export function McpRowMenu({
 
   async function act(action: string) {
     if (busyRef.current) return;
-    const startKey = `${sessionId}\0${server.name}`;
     const startSessionId = sessionId;
     const startServerName = server.name;
+    const gen = ++genRef.current;
     busyRef.current = true;
     setBusy(true);
     setSaid(null);
@@ -236,7 +237,7 @@ export function McpRowMenu({
       const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp/${encodeURIComponent(startServerName)}`, {
         action,
       })) as { words?: unknown; url?: unknown } | null;
-      if (keyRef.current !== startKey) return;
+      if (gen !== genRef.current) return;
       const words = typeof res?.words === "string" ? res.words : "";
       const url = openableSignIn(res?.url);
       if (action === "sign_in" && url) {
@@ -251,9 +252,9 @@ export function McpRowMenu({
       }
       onChanged();
     } catch (e) {
-      if (keyRef.current === startKey) setSaid({ text: errText(e), tone: "danger" });
+      if (gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
     } finally {
-      if (keyRef.current === startKey) {
+      if (gen === genRef.current) {
         busyRef.current = false;
         setBusy(false);
       }
@@ -305,12 +306,12 @@ export function McpReloadButton({
   onChanged: () => void;
 }) {
   const busyRef = useRef(false);
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  const genRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ text: string; tone: "quiet" | "danger" } | null>(null);
 
   useEffect(() => {
+    genRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setSaid(null);
@@ -319,6 +320,7 @@ export function McpReloadButton({
   async function reload() {
     if (busyRef.current) return;
     const startSessionId = sessionId;
+    const gen = ++genRef.current;
     busyRef.current = true;
     setBusy(true);
     setSaid(null);
@@ -326,14 +328,14 @@ export function McpReloadButton({
       const res = (await post(`/build/app/sessions/${encodeURIComponent(startSessionId)}/mcp-reload`, {})) as {
         words?: unknown;
       } | null;
-      if (sessionIdRef.current !== startSessionId) return;
+      if (gen !== genRef.current) return;
       const words = typeof res?.words === "string" ? res.words : "";
       if (words) setSaid({ text: words, tone: "quiet" });
       onChanged();
     } catch (e) {
-      if (sessionIdRef.current === startSessionId) setSaid({ text: errText(e), tone: "danger" });
+      if (gen === genRef.current) setSaid({ text: errText(e), tone: "danger" });
     } finally {
-      if (sessionIdRef.current === startSessionId) {
+      if (gen === genRef.current) {
         busyRef.current = false;
         setBusy(false);
       }

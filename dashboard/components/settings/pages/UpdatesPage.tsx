@@ -272,9 +272,11 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
               if (checkBusyRef.current || busy) return;
               checkBusyRef.current = true;
               setChecking(true);
-              Promise.resolve(bridge.check())
-                .then(setState)
-                .catch((err: unknown) => {
+              void (async () => {
+                try {
+                  const next = await bridge.check();
+                  setState(next);
+                } catch (err: unknown) {
                   const msg =
                     err instanceof Error ? err.message : String(err || "Couldn't check for updates.");
                   setState((prev) => ({
@@ -282,11 +284,11 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                     current: prev?.current ?? state?.current ?? "",
                     error: msg || "Couldn't check for updates.",
                   }));
-                })
-                .finally(() => {
+                } finally {
                   checkBusyRef.current = false;
                   setChecking(false);
-                });
+                }
+              })();
             }}
             disabled={busy || applying}
             className="btn-ghost text-sm disabled:opacity-50"
@@ -301,8 +303,10 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                 if (applyBusyRef.current) return;
                 applyBusyRef.current = true;
                 setApplying(true);
-                Promise.resolve(bridge.apply())
-                  .catch((err: unknown) => {
+                void (async () => {
+                  try {
+                    await bridge.apply();
+                  } catch (err: unknown) {
                     const msg =
                       err instanceof Error ? err.message : String(err || "Couldn't apply the update.");
                     setState((prev) => ({
@@ -310,11 +314,11 @@ function DesktopUpdateCard({ bridge }: { bridge: UpdateBridge }) {
                       current: prev?.current ?? state?.current ?? "",
                       error: msg || "Couldn't apply the update.",
                     }));
-                  })
-                  .finally(() => {
+                  } finally {
                     applyBusyRef.current = false;
                     setApplying(false);
-                  });
+                  }
+                })();
               }}
               className="btn-accent text-sm disabled:opacity-50"
             >

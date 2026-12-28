@@ -22,7 +22,8 @@ export function BrainUnsaved() {
   const [rows, setRows] = useState<BrainPendingRow[] | null>(null);
   const busyRef = useRef(new Set<string>());
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
-  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const retryingRef = useRef(new Set<string>());
+  const [retryingIds, setRetryingIds] = useState<Set<string>>(() => new Set());
   const [rowError, setRowError] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
 
@@ -43,7 +44,8 @@ export function BrainUnsaved() {
     if (busyRef.current.has(row.id)) return;
     busyRef.current.add(row.id);
     setBusyIds(new Set(busyRef.current));
-    setRetryingId(row.id);
+    retryingRef.current.add(row.id);
+    setRetryingIds(new Set(retryingRef.current));
     setNote("");
     setRowError((m) => ({ ...m, [row.id]: "" }));
     try {
@@ -63,7 +65,8 @@ export function BrainUnsaved() {
     } finally {
       busyRef.current.delete(row.id);
       setBusyIds(new Set(busyRef.current));
-      setRetryingId((cur) => (cur === row.id ? null : cur));
+      retryingRef.current.delete(row.id);
+      setRetryingIds(new Set(retryingRef.current));
     }
   }
 
@@ -115,7 +118,7 @@ export function BrainUnsaved() {
                     disabled={busyIds.has(r.id)}
                     className="btn-ghost btn-sm"
                   >
-                    {retryingId === r.id ? "Trying…" : "Try again"}
+                    {retryingIds.has(r.id) ? "Trying…" : "Try again"}
                   </button>
                   <ConfirmButton
                     variant="calm"

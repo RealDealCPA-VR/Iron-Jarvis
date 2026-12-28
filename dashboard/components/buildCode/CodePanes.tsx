@@ -141,8 +141,7 @@ function CodeSessionTerminal({
   const [error, setError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
   const openingRef = useRef(false);
-  const sessionIdRef = useRef(session.id);
-  sessionIdRef.current = session.id;
+  const openGenRef = useRef(0);
   const mountedRef = useRef(true);
   const info = termId && api ? api.find(termId) : null;
 
@@ -150,10 +149,12 @@ function CodeSessionTerminal({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      openGenRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
+    openGenRef.current += 1;
     openingRef.current = false;
     setTermId(readCodeTerminal(session.id));
     setBusy(false);
@@ -164,6 +165,7 @@ function CodeSessionTerminal({
   async function open() {
     if (!api || !session.folder || openingRef.current) return;
     const startSessionId = session.id;
+    const gen = ++openGenRef.current;
     openingRef.current = true;
     setBusy(true);
     setError(null);
@@ -171,16 +173,16 @@ function CodeSessionTerminal({
       const made = await api.open(session.folder);
       if (made) {
         writeCodeTerminal(startSessionId, made.id);
-        if (mountedRef.current && sessionIdRef.current === startSessionId) {
+        if (mountedRef.current && gen === openGenRef.current) {
           setTermId(made.id);
         }
       }
     } catch (e) {
-      if (mountedRef.current && sessionIdRef.current === startSessionId) {
+      if (mountedRef.current && gen === openGenRef.current) {
         setError(errText(e));
       }
     } finally {
-      if (sessionIdRef.current === startSessionId) {
+      if (gen === openGenRef.current) {
         openingRef.current = false;
         if (mountedRef.current) setBusy(false);
       }
@@ -587,31 +589,32 @@ function ChangesPane({
   }, [data]);
   const [revertNote, setRevertNote] = useState<{ ok: boolean; text: string } | null>(null);
   const revertBusyRef = useRef(false);
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  const revertGenRef = useRef(0);
   useEffect(() => {
+    revertGenRef.current += 1;
     revertBusyRef.current = false;
     setRevertNote(null);
   }, [scope, sessionId]);
   async function revert(c: CodeChange) {
     if (!data || revertBusyRef.current) return;
     const startSessionId = sessionId;
+    const gen = ++revertGenRef.current;
     revertBusyRef.current = true;
     try {
       const res = (await post(
         `/build/app/sessions/${encodeURIComponent(startSessionId)}/changes/revert`,
         revertBody(c, data),
       )) as { words?: unknown } | null;
-      if (sessionIdRef.current !== startSessionId) return;
+      if (gen !== revertGenRef.current) return;
       const words = res && typeof res.words === "string" ? res.words : "";
       setRevertNote({ ok: true, text: words || `${c.name || c.rel || c.path} was put back.` });
       again();
     } catch (e) {
-      if (sessionIdRef.current !== startSessionId) return;
+      if (gen !== revertGenRef.current) return;
       setRevertNote({ ok: false, text: errText(e) });
       again();
     } finally {
-      if (sessionIdRef.current === startSessionId) revertBusyRef.current = false;
+      if (gen === revertGenRef.current) revertBusyRef.current = false;
     }
   }
   return (
@@ -936,9 +939,9 @@ function SessionPaneTab({
   const [opening, setOpening] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const openPathBusyRef = useRef(false);
-  const sessionIdRef = useRef(session.id);
-  sessionIdRef.current = session.id;
+  const openPathGenRef = useRef(0);
   useEffect(() => {
+    openPathGenRef.current += 1;
     openPathBusyRef.current = false;
     setOpening(null);
     setOpenError(null);
@@ -948,16 +951,16 @@ function SessionPaneTab({
 
   async function openPath(path: string) {
     if (openPathBusyRef.current) return;
-    const startSessionId = session.id;
+    const gen = ++openPathGenRef.current;
     openPathBusyRef.current = true;
     setOpening(path);
     setOpenError(null);
     try {
       await post("/documents/open", { path });
     } catch (e) {
-      if (sessionIdRef.current === startSessionId) setOpenError(errText(e));
+      if (gen === openPathGenRef.current) setOpenError(errText(e));
     } finally {
-      if (sessionIdRef.current === startSessionId) {
+      if (gen === openPathGenRef.current) {
         openPathBusyRef.current = false;
         setOpening(null);
       }

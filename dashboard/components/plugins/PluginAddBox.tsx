@@ -108,6 +108,8 @@ export function PluginAddBox({
 
   async function confirmAdd() {
     if (!report || addingRef.current) return;
+    inspectSeqRef.current += 1;
+    setBusy(false);
     addingRef.current = true;
     setAdding(true);
     setError(null);
@@ -251,6 +253,7 @@ export function PluginAddBox({
               onClick={() => {
                 if (addingRef.current) return;
                 inspectSeqRef.current += 1;
+                setBusy(false);
                 setReport(null);
               }}
               disabled={adding}
@@ -306,6 +309,7 @@ export function PluginAddBox({
                 onClick={() => {
                   if (addingRef.current) return;
                   inspectSeqRef.current += 1;
+                  setBusy(false);
                   setReport(null);
                 }}
                 className="btn-ghost btn-sm"

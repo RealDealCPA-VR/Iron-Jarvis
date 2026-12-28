@@ -942,10 +942,107 @@ describe("C12-D4: BrowserPage approvals, PluginAddBox inspect race & PluginScree
     await act(async () => {
       addDef.resolve(jsonRes({ added: true, name: "Plugin B" }));
     });
+    await screen.findByTestId("plugin-added-msg");
+  });
+
+  it("PluginAddBox clears busy on Dismiss during in-flight inspect and invalidates in-flight inspect on confirmAdd", async () => {
+    const insp1 = deferred<Response>();
+    const insp2 = deferred<Response>();
+    const insp3 = deferred<Response>();
+    const insp4 = deferred<Response>();
+    const addDef = deferred<Response>();
+    let inspCall = 0;
+
+    const mkReport = (id: string, name: string) => ({
+      target: id,
+      detected_kind: "mcp",
+      supported: true,
+      id,
+      name,
+      what_it_is: `Desc ${name}`,
+      gives: [],
+      needs: [],
+      installs_packages: 0,
+      reach: { level: "sealed" },
+      logins: "none",
+      warnings: [],
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const u = reqUrl(input);
+        if (u.includes("/plugins/inspect")) {
+          inspCall += 1;
+          if (inspCall === 1) return insp1.promise;
+          if (inspCall === 2) return insp2.promise;
+          if (inspCall === 3) return insp3.promise;
+          return insp4.promise;
+        }
+        if (u.includes("/plugins/add")) return addDef.promise;
+        return Promise.resolve(jsonRes({}));
+      }),
+    );
+
+    const { rerender } = render(<PluginAddBox onAdded={() => {}} />);
+    const input = screen.getByTestId("plugin-inspect-input");
+    const submit = screen.getByTestId("plugin-inspect-submit");
+
+    // 1) Inspect #1 resolves so report card renders, then Inspect #2 starts (busy=true).
+    fireEvent.change(input, { target: { value: "pkg-1" } });
+    fireEvent.submit(input.closest("form")!);
+    await act(async () => {
+      insp1.resolve(jsonRes(mkReport("pkg-1", "Plugin One")));
+    });
+    await screen.findByText("Plugin One");
+
+    fireEvent.change(input, { target: { value: "pkg-2" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveTextContent("Reading…");
+
+    // Dismissing while Inspect #2 is in-flight MUST clear busy immediately (not stick disabled)
+    // and drop Inspect #2 when it settles later.
+    fireEvent.click(screen.getByLabelText("Dismiss preview"));
+    expect(screen.queryByTestId("plugin-inspect-card")).toBeNull();
+    expect(submit).toBeEnabled();
+    expect(submit).not.toHaveTextContent("Reading…");
+
+    await act(async () => {
+      insp2.resolve(jsonRes(mkReport("pkg-2", "Stale Plugin Two")));
+    });
+    expect(screen.queryByTestId("plugin-inspect-card")).toBeNull();
+
+    // 2) Inspect #3 shows card, then Inspect #4 starts via prefill/submit while card is still visible;
+    // clicking Add plug-in invalidates Inspect #4 so its late settlement never overwrites addedMsg.
+    rerender(<PluginAddBox onAdded={() => {}} prefillTarget="pkg-3" autoInspectSeq={1} />);
+    await act(async () => {
+      insp3.resolve(jsonRes(mkReport("pkg-3", "Plugin Three")));
+    });
+    await screen.findByText("Plugin Three");
+
+    rerender(<PluginAddBox onAdded={() => {}} prefillTarget="pkg-4" autoInspectSeq={2} />);
+    expect(submit).toHaveTextContent("Reading…");
+
+    fireEvent.click(screen.getByTestId("plugin-confirm-add"));
+    expect(submit).not.toHaveTextContent("Reading…");
+
+    // Inspect #4 resolves mid-add -> MUST be discarded!
+    await act(async () => {
+      insp4.resolve(jsonRes(mkReport("pkg-4", "Late Plugin Four")));
+    });
+    expect(screen.queryByText("Late Plugin Four")).toBeNull();
+
+    await act(async () => {
+      addDef.resolve(jsonRes({ added: true, name: "Plugin Three" }));
+    });
+    expect(await screen.findByTestId("plugin-added-msg")).toHaveTextContent("Plugin Three was added.");
+    expect(screen.queryByTestId("plugin-inspect-card")).toBeNull();
   });
 
   it("PluginScreenFrame clears prior error on screen switch, recovers on epoch/Retry, and drops stale screen-ask", async () => {
     let failA = true;
+    let failB = false;
     const askDef = deferred<Response>();
     vi.stubGlobal(
       "fetch",
@@ -957,7 +1054,9 @@ describe("C12-D4: BrowserPage approvals, PluginAddBox inspect race & PluginScree
             : Promise.resolve(jsonRes({ html: "<p>Screen A</p>" }));
         }
         if (u.includes("/plugins/kit-b/screen?")) {
-          return Promise.resolve(jsonRes({ html: "<p>Screen B</p>" }));
+          return failB
+            ? Promise.resolve(jsonRes({ detail: "Kit B offline" }, 503))
+            : Promise.resolve(jsonRes({ html: "<p>Screen B</p>" }));
         }
         if (u.includes("/plugins/kit-a/screen-ask")) {
           return askDef.promise;
@@ -977,18 +1076,59 @@ describe("C12-D4: BrowserPage approvals, PluginAddBox inspect race & PluginScree
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Kit A offline");
 
-    // Epoch bump reloads Screen A cleanly.
+    // Switching Screen A (error) -> Screen B (ok) clears prior error immediately and renders Screen B.
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <PluginScreenFrame screen={screenB} onClose={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId("plugin-screen-iframe").getAttribute("srcdoc")).toContain("Screen B"),
+    );
+
+    // Switching back to failing Screen A shows error, and clicking Retry recovers it cleanly.
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <PluginScreenFrame screen={screenA} onClose={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    await screen.findByRole("alert");
     failA = false;
+    fireEvent.click(screen.getByTestId("plugin-screen-retry"));
+    await waitFor(() =>
+      expect(screen.getByTestId("plugin-screen-iframe").getAttribute("srcdoc")).toContain("Screen A"),
+    );
+
+    // Epoch bump also recovers a failed screen (Screen B fails then epoch bumps).
+    failB = true;
+    rerender(
+      <DaemonEpochContext.Provider value={0}>
+        <PluginScreenFrame screen={screenB} onClose={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Kit B offline");
+    failB = false;
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <PluginScreenFrame screen={screenB} onClose={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("plugin-screen-iframe").getAttribute("srcdoc")).toContain("Screen B"),
+    );
+
+    // Switch to Screen A, trigger screen-ask, then switch to Screen B before it settles.
     rerender(
       <DaemonEpochContext.Provider value={1}>
         <PluginScreenFrame screen={screenA} onClose={() => {}} />
       </DaemonEpochContext.Provider>,
     );
     const iframe = (await screen.findByTestId("plugin-screen-iframe")) as HTMLIFrameElement;
+    await waitFor(() => expect(iframe.getAttribute("srcdoc")).toContain("Screen A"));
     const fakeWinA = { postMessage: vi.fn() } as unknown as Window;
     Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWinA });
 
-    // Trigger screen-ask on Screen A, then switch to Screen B before it settles.
     fireEvent(
       window,
       new MessageEvent("message", {
@@ -1134,14 +1274,96 @@ describe("C12-D5: CodePanes cross-session bleed, active poll gating & SessionCon
     expect(usageGets).toBe(beforePoll);
   });
 
-  it("SessionControls deduplicates McpReloadButton and resets state on sessionId switch", async () => {
-    const d = deferred<Response>();
+  it("ChangesPane scope switch isolates revert lock and McpReloadButton prevents ABA unlock race", async () => {
+    const rev1 = deferred<Response>();
+    const rev2 = deferred<Response>();
+    let revertCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = reqUrl(input);
+        const m = reqMethod(init);
+        if (m === "GET" && u.includes("/changes")) {
+          const isTurn = u.includes("scope=turn");
+          return Promise.resolve(
+            jsonRes({
+              source: "git",
+              can_revert: true,
+              scope: isTurn ? "turn" : "session",
+              turn: isTurn ? "t1" : "",
+              changes: [
+                {
+                  path: isTurn ? "turn.ts" : "sess.ts",
+                  rel: isTurn ? "turn.ts" : "sess.ts",
+                  name: isTurn ? "turn.ts" : "sess.ts",
+                  kind: "modified",
+                  diff: "+x",
+                  blob: isTurn ? "blob-turn" : "blob-sess",
+                },
+              ],
+            }),
+          );
+        }
+        if (m === "POST" && u.includes("/changes/revert")) {
+          revertCount += 1;
+          return revertCount === 1 ? rev1.promise : rev2.promise;
+        }
+        return Promise.resolve(jsonRes({}));
+      }),
+    );
+
+    const cp = render(
+      <CodePanes
+        session={makeCodeSession("sess-a")}
+        tools={[TOOL]}
+        events={[]}
+        running={false}
+        active={true}
+      />,
+    );
+    // Trigger Revert #1 (session scope).
+    const revWrap1 = await screen.findByTestId("code-revert-0");
+    expect(revWrap1.closest("li")).toHaveTextContent("sess.ts");
+    fireEvent.click(within(revWrap1).getByRole("button")); // arm
+    fireEvent.click(within(revWrap1).getByRole("button")); // confirm
+    expect(revertCount).toBe(1);
+
+    // Switch scope to "turn" while Revert #1 is still in-flight, and start Revert #2.
+    fireEvent.click(screen.getByTestId("code-changes-scope-turn"));
+    await waitFor(() => expect(screen.getByTestId("code-changes-revert")).toHaveTextContent("turn.ts"));
+    const revWrap2 = screen.getByTestId("code-revert-0");
+    fireEvent.click(within(revWrap2).getByRole("button")); // arm
+    fireEvent.click(within(revWrap2).getByRole("button")); // confirm
+    expect(revertCount).toBe(2);
+
+    // Revert #1 settles late -> MUST NOT write stale note OR unlock revertBusyRef while Revert #2 is still in-flight!
+    await act(async () => {
+      rev1.resolve(jsonRes({ words: "Stale session revert note" }));
+    });
+    expect(screen.queryByText("Stale session revert note")).toBeNull();
+
+    // Trying to trigger Revert #3 while Revert #2 is still in-flight must be blocked!
+    const revWrap3 = screen.getByTestId("code-revert-0");
+    fireEvent.click(within(revWrap3).getByRole("button")); // arm
+    fireEvent.click(within(revWrap3).getByRole("button")); // confirm
+    expect(revertCount).toBe(2);
+
+    await act(async () => {
+      rev2.resolve(jsonRes({ words: "Turn file restored" }));
+    });
+    expect(await screen.findByText("Turn file restored")).toBeInTheDocument();
+    cp.unmount();
+
+    // ABA race on McpReloadButton: s1 (Call #1) -> s2 -> s1 (Call #2); Call #1 settling must NOT unlock Call #2!
+    const d1 = deferred<Response>();
+    const d2 = deferred<Response>();
     const posts: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         posts.push(reqUrl(input));
-        return d.promise;
+        return posts.length === 1 ? d1.promise : d2.promise;
       }),
     );
 
@@ -1156,15 +1378,28 @@ describe("C12-D5: CodePanes cross-session bleed, active poll gating & SessionCon
     });
     expect(posts).toHaveLength(1);
 
-    // Switch sessionId before reload settles — late response is ignored.
+    // Switch s1 -> s2 -> s1 and start Call #2 on s1 while Call #1 is still in-flight.
     rerender(<McpReloadButton sessionId="s2" toolName="Codex" onChanged={onChanged} />);
+    rerender(<McpReloadButton sessionId="s1" toolName="Codex" onChanged={onChanged} />);
+    fireEvent.click(screen.getByTestId("code-session-mcp-reload"));
+    expect(posts).toHaveLength(2);
+    expect(screen.getByTestId("code-session-mcp-reload")).toBeDisabled();
+
+    // Call #1 settles late -> MUST NOT clear Call #2's disabled/busy state or call onChanged!
     await act(async () => {
-      d.resolve(jsonRes({ words: "Reloaded s1" }));
+      d1.resolve(jsonRes({ words: "Stale Reload #1" }));
     });
     expect(onChanged).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("code-session-mcp-reload-said")).toBeNull();
+    expect(screen.queryByText("Stale Reload #1")).toBeNull();
+    expect(screen.getByTestId("code-session-mcp-reload")).toBeDisabled();
 
-    // BackgroundWorkList & McpRowMenu source pin + double-click lock
+    await act(async () => {
+      d2.resolve(jsonRes({ words: "Fresh Reload #2" }));
+    });
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("code-session-mcp-reload-said")).toHaveTextContent("Fresh Reload #2");
+
+    // BackgroundWorkList & McpRowMenu double-click lock
     const bgDef = deferred<Response>();
     const bgPosts: string[] = [];
     vi.stubGlobal(
@@ -1280,23 +1515,26 @@ describe("C12-D6: Onboarding hooks & ConnectDoors double-submit locks", () => {
     });
   });
 
-  it("ConnectDoors deduplicates same-tick rescan & connectOllama", async () => {
+  it("ConnectDoors deduplicates same-tick rescan, connectOllama, and connectKey behaviorally", async () => {
     const rescanDef = deferred<Response>();
     const ollamaDef = deferred<Response>();
+    const keyDef = deferred<Response>();
     const calls: string[] = [];
 
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const u = reqUrl(input);
-        calls.push(`${reqMethod(init)} ${u}`);
+        const m = reqMethod(init);
+        calls.push(`${m} ${u}`);
         if (u.includes("/health")) {
           return Promise.resolve(
             jsonRes({
               status: "ok",
               version: "1.817.0",
-              default_provider: "mock",
-              default_model: "mock",
+              // Non-demo default so Ollama step 3 renders "Connect to Ollama on this PC" (connectOllama).
+              default_provider: "anthropic",
+              default_model: "claude-sonnet",
               providers: [
                 { name: "claude-cli", available: false, installed: true, signed_in: false },
                 { name: "ollama", available: false, installed: true, running: true, detected: false },
@@ -1305,7 +1543,8 @@ describe("C12-D6: Onboarding hooks & ConnectDoors double-submit locks", () => {
           );
         }
         if (u.includes("/providers/rescan")) return rescanDef.promise;
-        if (u.includes("/settings")) return ollamaDef.promise;
+        if (m === "PUT" && u.includes("/settings")) return ollamaDef.promise;
+        if (m === "POST" && u.includes("/connections/anthropic/key")) return keyDef.promise;
         return Promise.resolve(jsonRes({}));
       }),
     );
@@ -1316,7 +1555,7 @@ describe("C12-D6: Onboarding hooks & ConnectDoors double-submit locks", () => {
       </DaemonProvider>,
     );
 
-    // Open Subscription door and double-click Rescan now.
+    // 1. Subscription door: same-tick double-click Rescan now sends strictly 1 POST /providers/rescan.
     fireEvent.click(screen.getByRole("button", { name: /Claude|ChatGPT|subscription/i }));
     const rescanBtn = await screen.findByRole("button", { name: /Rescan now/i });
     act(() => {
@@ -1327,10 +1566,33 @@ describe("C12-D6: Onboarding hooks & ConnectDoors double-submit locks", () => {
     await act(async () => {
       rescanDef.resolve(jsonRes({ detected: [] }));
     });
-    const connectDoorsSrc = readDash("components/onboarding/ConnectDoors.tsx");
-    expect(connectDoorsSrc).toContain("if (rescanRef.current) return;");
-    expect(connectDoorsSrc).toContain("if (ollamaRef.current) return;");
-    expect(connectDoorsSrc).toContain("if (keyRef.current) return;");
+
+    // 2. Ollama door: same-tick double-click Connect to Ollama on this PC sends strictly 1 PUT /settings.
+    fireEvent.click(screen.getByRole("button", { name: /Free & private on this PC/i }));
+    const ollamaBtn = await screen.findByRole("button", { name: /Connect to Ollama on this PC/i });
+    act(() => {
+      fireEvent.click(ollamaBtn);
+      fireEvent.click(ollamaBtn);
+    });
+    expect(calls.filter((c) => c.startsWith("PUT ") && c.includes("/settings"))).toHaveLength(1);
+    await act(async () => {
+      ollamaDef.resolve(jsonRes({ ok: true }));
+    });
+
+    // 3. API key door: same-tick double-submit connectKey sends strictly 1 POST /connections/anthropic/key.
+    fireEvent.click(screen.getByRole("button", { name: /^I have an API key/i }));
+    const keyInput = document.querySelector('input[type="password"]') as HTMLInputElement;
+    expect(keyInput).toBeTruthy();
+    fireEvent.change(keyInput, { target: { value: "sk-ant-test-key-123456" } });
+    const keyForm = keyInput.closest("form")!;
+    act(() => {
+      fireEvent.submit(keyForm);
+      fireEvent.submit(keyForm);
+    });
+    expect(calls.filter((c) => c.includes("/connections/anthropic/key"))).toHaveLength(1);
+    await act(async () => {
+      keyDef.resolve(jsonRes({ saved: true, test: { ok: true, provider: "anthropic" } }));
+    });
   });
 });
 
@@ -1634,6 +1896,45 @@ describe("C12-D8: Autonomy, EmergencyStopStrip, Schedules & RehearseFirstLine lo
     });
     unmount();
 
+    const schedMutDef = deferred<Response>();
+    const schedMuts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const u = reqUrl(input);
+        const m = reqMethod(init);
+        if (m === "GET" && u.includes("/rehearsals?kind=schedule")) {
+          schedRehearsalGets += 1;
+          return Promise.resolve(jsonRes({ rehearsals: [] }));
+        }
+        if (m === "GET" && u.includes("/schedules")) {
+          return Promise.resolve(
+            jsonRes({
+              schedules: [
+                {
+                  id: "s-1",
+                  name: "nightly",
+                  kind: "task",
+                  cron: "0 9 * * *",
+                  enabled: true,
+                  payload: { task: "Check inbox", agent_type: "builder" },
+                },
+              ],
+            }),
+          );
+        }
+        if ((m === "PATCH" || m === "POST") && (u.includes("/schedules/nightly") || u.includes("/rehearsals"))) {
+          schedMuts.push(`${m} ${u}`);
+          return schedMutDef.promise;
+        }
+        if (m === "GET" && u.includes("/workflows")) return Promise.resolve(jsonRes({ workflows: [] }));
+        if (m === "GET" && u.includes("/agents")) return Promise.resolve(jsonRes({ builtin: ["builder"], dynamic: [] }));
+        if (m === "GET" && u.includes("/projects")) return Promise.resolve(jsonRes({ projects: [] }));
+        if (m === "GET" && u.includes("/comm/channels")) return Promise.resolve(jsonRes({ channels: [] }));
+        return Promise.resolve(jsonRes({}));
+      }),
+    );
+
     const sRender = render(
       <DaemonEpochContext.Provider value={0}>
         <SchedulesPage />
@@ -1647,6 +1948,18 @@ describe("C12-D8: Autonomy, EmergencyStopStrip, Schedules & RehearseFirstLine lo
       </DaemonEpochContext.Provider>,
     );
     await waitFor(() => expect(schedRehearsalGets).toBeGreaterThan(sBefore));
+
+    // Same-tick Pause + Rehearse on a schedule row sends strictly 1 mutation (shared actingRef lock).
+    const pauseBtn = await screen.findByTestId("schedule-pause-nightly");
+    const rehearseBtn = screen.getByTestId("schedule-rehearse-nightly");
+    act(() => {
+      fireEvent.click(pauseBtn);
+      fireEvent.click(rehearseBtn);
+    });
+    expect(schedMuts).toHaveLength(1);
+    await act(async () => {
+      schedMutDef.resolve(jsonRes({ ok: true }));
+    });
   });
 });
 
@@ -1892,6 +2205,52 @@ describe("C12-D10: Settings pages mutation locks & concurrent per-row tests", ()
       expect(await screen.findByRole("alert")).toHaveTextContent("installer locked");
       expect(unhandled).not.toHaveBeenCalled();
       unmount();
+
+      // Synchronous throws from bridge.check() and bridge.apply() MUST be caught,
+      // surface role="alert", and unlock so retry succeeds without permanent deadlock.
+      let checkThrow = true;
+      let applyThrow = true;
+      const syncCheck = vi.fn(() => {
+        if (checkThrow) {
+          checkThrow = false;
+          throw new Error("sync check boom");
+        }
+        return Promise.resolve({ status: "downloaded", current: "1.817.0", version: "1.819.0" });
+      });
+      const syncApply = vi.fn(() => {
+        if (applyThrow) {
+          applyThrow = false;
+          throw new Error("sync apply boom");
+        }
+        return Promise.resolve();
+      });
+      (window as unknown as { ironjarvis?: unknown }).ironjarvis = {
+        update: {
+          getState: () => Promise.resolve({ status: "downloaded", current: "1.817.0", version: "1.819.0" }),
+          check: syncCheck,
+          apply: syncApply,
+          onState: () => () => {},
+        },
+      };
+      const u2 = render(<UpdatesPage />);
+      const restart2 = await screen.findByRole("button", { name: /Restart & install/i });
+      fireEvent.click(restart2);
+      expect(await screen.findByRole("alert")).toHaveTextContent("sync apply boom");
+
+      // Check button is unlocked after sync throw and catches sync check throw too, then unlocks for retry!
+      const checkBtn = screen.getByRole("button", { name: /Check for updates/i });
+      expect(checkBtn).toBeEnabled();
+      fireEvent.click(checkBtn);
+      expect(await screen.findByRole("alert")).toHaveTextContent("sync check boom");
+      expect(checkBtn).toBeEnabled();
+
+      // Retry check succeeds -> Restart & install returns and retry apply succeeds!
+      fireEvent.click(checkBtn);
+      const restart3 = await screen.findByRole("button", { name: /Restart & install/i });
+      fireEvent.click(restart3);
+      await waitFor(() => expect(syncApply).toHaveBeenCalledTimes(2));
+      expect(unhandled).not.toHaveBeenCalled();
+      u2.unmount();
     } finally {
       process.off("unhandledRejection", unhandled);
       delete (window as unknown as { ironjarvis?: unknown }).ironjarvis;
@@ -2319,6 +2678,7 @@ describe("C12-D12: Memory, harness & agent recovery gaps and locks", () => {
   it("BrainUnsaved, NotBroughtUp, ProfileShareRow, and CodeView recover on daemon epoch bump & lock actions", async () => {
     let fail = true;
     const retryDef = deferred<Response>();
+    const retryDef2 = deferred<Response>();
     const brainCalls: string[] = [];
     const shareDef = deferred<Response>();
     const shareCalls: string[] = [];
@@ -2333,13 +2693,20 @@ describe("C12-D12: Memory, harness & agent recovery gaps and locks", () => {
           if (fail) return Promise.resolve(jsonRes({ detail: "offline" }, 503));
           return Promise.resolve(
             jsonRes({
-              pending: [{ id: "p1", title: "Tax note", base: "Vault", profile_name: "Work", error: "disk busy" }],
+              pending: [
+                { id: "p1", title: "Tax note", base: "Vault", profile_name: "Work", error: "disk busy" },
+                { id: "p2", title: "Client note", base: "Vault", profile_name: "Work", error: "" },
+              ],
             }),
           );
         }
         if (u.includes("/brain/pending/p1")) {
           brainCalls.push(`${m} ${u}`);
           return retryDef.promise;
+        }
+        if (u.includes("/brain/pending/p2")) {
+          brainCalls.push(`${m} ${u}`);
+          return retryDef2.promise;
         }
         if (m === "GET" && u.includes("/memory/excluded")) {
           if (fail) return Promise.resolve(jsonRes({ detail: "offline" }, 503));
@@ -2432,8 +2799,19 @@ describe("C12-D12: Memory, harness & agent recovery gaps and locks", () => {
     });
     expect(brainCalls).toHaveLength(1);
     expect(confirmDiscard).toBeDisabled();
+
+    // Concurrent Retry on Row p2 keeps BOTH p1 and p2 displaying "Trying…" (no label clobber!).
+    fireEvent.click(screen.getByTestId("brain-retry-p2"));
+    expect(screen.getByTestId("brain-retry-p1")).toHaveTextContent("Trying…");
+    expect(screen.getByTestId("brain-retry-p2")).toHaveTextContent("Trying…");
+
     await act(async () => {
       retryDef.resolve(jsonRes({ ok: true, saved: { verified: true } }));
+    });
+    // Settling p1 keeps p2 in "Trying…" until p2 settles!
+    expect(screen.getByTestId("brain-retry-p2")).toHaveTextContent("Trying…");
+    await act(async () => {
+      retryDef2.resolve(jsonRes({ ok: true, saved: { verified: true } }));
     });
 
     // ProfileShareRow same-tick Overwrite + Keep yours sends 1 POST.
@@ -2556,20 +2934,32 @@ describe("C12-D13: Modal IME Escape & stacked scroll lock, IME inputs, and role=
     expect(document.body.style.overflow).toBe("");
   });
 
-  it("IME Enter composition does not submit/trigger on ConversationMap, FolderSortCard, EndpointModelPicker, RegenerateMenu, and TryOnModels, and all 11 IME sites are guarded", () => {
-    // 1. ConversationMap
+  it("IME composition does not submit/close/move on ConversationMap, FolderSortCard, EndpointModelPicker, BrowserPage, RegenerateMenu, and TryOnModels, and all 11 IME sites are guarded", async () => {
+    // 1. ConversationMap: IME Enter, Escape, and ArrowDown are all ignored during composition.
     const onJump = vi.fn();
+    const onClose = vi.fn();
     const m = render(
       <ConversationMap
-        messages={[{ role: "user", content: "Question 1" }]}
+        messages={[
+          { role: "user", content: "Question 1" },
+          { role: "user", content: "Question 2" },
+        ]}
         onJump={onJump}
-        onClose={() => {}}
+        onClose={onClose}
       />,
     );
     const mapEl = screen.getByTestId("conversation-map");
     fireEvent.keyDown(mapEl, { key: "Enter", isComposing: true });
     fireEvent.keyDown(mapEl, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(mapEl, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(mapEl, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(mapEl, { key: "ArrowDown", isComposing: true });
+    fireEvent.keyDown(mapEl, { key: "ArrowDown", keyCode: 229 });
     expect(onJump).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // Plain Enter still jumps to index 0 (ArrowDown during composition did NOT advance cursor).
+    fireEvent.keyDown(mapEl, { key: "Enter" });
+    expect(onJump).toHaveBeenCalledWith(0);
     m.unmount();
 
     // 2. FolderSortCard edit input
@@ -2650,11 +3040,45 @@ describe("C12-D13: Modal IME Escape & stacked scroll lock, IME inputs, and role=
     expect(ev.defaultPrevented).toBe(false);
     t.unmount();
 
-    const ep = render(
-      <EndpointModelPicker baseUrl="http://127.0.0.1:1234" apiKey="" value="" onChange={() => {}} />,
+    // EndpointModelPicker: fetch models and assert IME Enter on filter does NOT select or close.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const u = reqUrl(input);
+        if (u.includes("/connections/endpoints/models")) {
+          return Promise.resolve(jsonRes({ models: ["llama3", "mistral"], protocol: "openai" }));
+        }
+        if (u.includes("/computeruse/approvals")) return Promise.resolve(jsonRes({ approvals: [] }));
+        if (u.includes("/computeruse/runs")) return Promise.resolve(jsonRes({ runs: [] }));
+        if (u.includes("/computeruse")) {
+          return Promise.resolve(
+            jsonRes({ enabled: false, domain_allowlist: [], action_allowlist: [], pending_approvals: 0 }),
+          );
+        }
+        return Promise.resolve(jsonRes({}));
+      }),
     );
-    expect(ep.container).toBeTruthy();
+    const onPickModel = vi.fn();
+    const ep = render(
+      <EndpointModelPicker baseUrl="http://127.0.0.1:1234" apiKey="" value="" onChange={onPickModel} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Fetch available models/i }));
+    const epFilter = await screen.findByTestId("endpoint-model-filter");
+    fireEvent.keyDown(epFilter, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(epFilter, { key: "Enter", keyCode: 229 });
+    expect(onPickModel).not.toHaveBeenCalled();
+    expect(screen.getByTestId("endpoint-model-picker")).toBeInTheDocument();
     ep.unmount();
+
+    // BrowserPage domain allowlist input: IME Enter does NOT add domain.
+    const bp = render(<BrowserPage />);
+    const domainInput = await screen.findByPlaceholderText("github.com");
+    fireEvent.change(domainInput, { target: { value: "example.com" } });
+    fireEvent.keyDown(domainInput, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(domainInput, { key: "Enter", keyCode: 229 });
+    expect(screen.queryByLabelText("Remove example.com")).toBeNull();
+    expect(domainInput).toHaveValue("example.com");
+    bp.unmount();
   });
 
   it("FilePickerModal and fleet/page.tsx expose role=alert on error nodes", async () => {
