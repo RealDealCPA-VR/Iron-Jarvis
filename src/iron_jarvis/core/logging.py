@@ -51,6 +51,7 @@ import logging
 import re
 import sys
 from datetime import datetime, timezone
+from typing import Any
 
 _CONFIGURED = False
 
@@ -249,7 +250,7 @@ REDACTED_QUERY_VALUE = "REDACTED"
 #: surface uses (``/events?token=``); the rest are here because a query string
 #: that carries one of these words carries a secret whatever route invented it.
 _SECRET_QUERY_RE = re.compile(
-    r"(?i)([?&][a-z0-9_.\-]*(?:token|secret|password|passwd|apikey|bearer)=)[^&\s\"'<>]*"
+    r"(?i)([?&][a-z0-9_.\-]*(?:token|secret|password|passwd|api[_-]?key|bearer)=)[^&\s\"'<>]*"
 )
 #: Next leaps 45-a: the return from a company's sign-in page
 #: (``/oauth/<name>/callback?code=…&state=…``) carries a one-time code and the
@@ -262,11 +263,26 @@ def _redact_query_credentials(text: str) -> str:
     """``?token=abc123`` -> ``?token=REDACTED``, leaving everything else alone
     (and a sign-in return's ``code`` and ``state``)."""
     text = _SECRET_QUERY_RE.sub(r"\1" + REDACTED_QUERY_VALUE, text)
-    if "/oauth/" in text:
+    if "/oauth/" in text.lower():
         text = _SIGN_IN_RETURN_RE.sub(
             lambda m: _SIGN_IN_RETURN_PARAM_RE.sub(r"\1" + REDACTED_QUERY_VALUE, m.group(0)), text
         )
     return text
+
+
+def _redact_log_value(value: Any) -> Any:
+    """Redact credentials in a string or non-numeric log argument (C8-C10).
+
+    Numeric/bool/None values are left untouched so ``%d``/``%f`` format specs
+    keep working; non-``str`` objects (``httpx.URL``, ``Path``, exceptions) are
+    replaced with the redacted ``str`` whenever redaction changes their text."""
+    if isinstance(value, str):
+        return _redact_query_credentials(value)
+    if value is None or isinstance(value, (int, float, bool)):
+        return value
+    text = str(value)
+    redacted = _redact_query_credentials(text)
+    return redacted if redacted != text else value
 
 
 class QueryCredentialRedactionFilter(logging.Filter):
@@ -304,16 +320,10 @@ class QueryCredentialRedactionFilter(logging.Filter):
         try:
             args = record.args
             if isinstance(args, tuple) and args:
-                record.args = tuple(
-                    _redact_query_credentials(a) if isinstance(a, str) else a for a in args
-                )
+                record.args = tuple(_redact_log_value(a) for a in args)
             elif isinstance(args, dict) and args:
-                record.args = {
-                    k: (_redact_query_credentials(v) if isinstance(v, str) else v)
-                    for k, v in args.items()
-                }
-            if isinstance(record.msg, str):
-                record.msg = _redact_query_credentials(record.msg)
+                record.args = {k: _redact_log_value(v) for k, v in args.items()}
+            record.msg = _redact_log_value(record.msg)
             return True
         except Exception:  # noqa: BLE001 - a filter that raises aborts the log call
             return self._fail_closed(record)

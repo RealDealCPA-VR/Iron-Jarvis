@@ -148,6 +148,52 @@ PHONE_PLACE_WORDS = (
 PHONE_STOP_WORDS = (
     "Emergency stop is turned off on your PC, not from your phone. Open this on your PC: Autonomy."
 )
+#: C8-C1: settings that widen PC-only security posture (filesystem allowlist,
+#: sandbox runtime, self-dev, extra skill paths, MCP auto-approve) — never
+#: mutated from a paired phone.
+PHONE_PC_ONLY_KEYS = frozenset({
+    "readable_folders",
+    "sandbox_runtime",
+    "self_dev_enabled",
+    "self_dev_root",
+    "extra_skill_paths",
+    "mcp_auto_approve",
+})
+PHONE_SECURITY_WORDS = (
+    "“{label}” is changed on your PC, not from your phone. Open this on your PC: Settings."
+)
+
+
+def phone_setting_refusal(key: str, d: schema.SettingDef, value: Any, cfg: Any) -> str | None:
+    """Why a paired phone may not apply ``key=value``, or ``None`` when allowed (C8-C1).
+
+    Refuses:
+    - ``PHONE_REFUSED_KEYS`` (LAN/phone door exposure, MCP passthrough)
+    - ``d.destination`` mutations (where user data goes; unchanged no-ops stay allowed)
+    - turning ``autonomy_kill_switch`` off
+    - every ``ask-floor`` setting, every ``floor_when`` widening value
+      (``d.tier_for(value) == "ask-floor"``), every ``not d.put`` setting,
+      ``PHONE_PC_ONLY_KEYS``, and ``sandbox.*`` / ``permissions.*`` keys.
+    """
+    if not from_phone():
+        return None
+    if key in PHONE_REFUSED_KEYS:
+        return PHONE_REFUSED_WORDS.format(label=_label(key))
+    if d.destination:
+        cur = getattr(cfg, d.field_name, None)
+        if value != cur and not (d.type == "string" and (value or "") == (cur or "")):
+            return PHONE_PLACE_WORDS.format(label=_label(key))
+    if key == "autonomy_kill_switch" and not value:
+        return PHONE_STOP_WORDS
+    if (
+        d.tier == "ask-floor"
+        or d.tier_for(value) == "ask-floor"
+        or not d.put
+        or key in PHONE_PC_ONLY_KEYS
+        or key.startswith(("sandbox.", "permissions."))
+    ):
+        return PHONE_SECURITY_WORDS.format(label=_label(key))
+    return None
 _LOCAL_ENDPOINT_KEYS = ("ollama_base_url", "ollama_model", "custom_base_url", "custom_model")
 #: Keys applied by their own service's setter (they persist themselves).
 #: v1.433.0 (Wave 1, A2): ``mcp_auto_approve`` joined them — turning it OFF
@@ -364,17 +410,12 @@ class ConfigWriter:
                 d = schema.get(key)
             except KeyError:
                 raise SettingError(f"There is no setting called {key!r}.") from None
-            if key in PHONE_REFUSED_KEYS and from_phone():
-                # Next leaps 11-a: who may reach this PC is changed on the PC.
-                # The phone's door marks everything it hands in (PUT /settings,
-                # an Undo, chat's config_set in a turn typed on the phone).
-                raise SettingError(PHONE_REFUSED_WORDS.format(label=_label(key)))
-            if d.destination and from_phone() and value != getattr(cfg, d.field_name, None):
-                raise SettingError(PHONE_PLACE_WORDS.format(label=_label(key)))
-            if key == "autonomy_kill_switch" and not value and from_phone():
-                # Next leaps 11-a: Emergency stop may be turned ON from the
-                # phone, never off (the Autonomy page, chat, an Undo alike).
-                raise SettingError(PHONE_STOP_WORDS)
+            refusal = phone_setting_refusal(key, d, value, cfg)
+            if refusal is not None:
+                # Next leaps 11-a + C8-C1: PC-only security posture settings are
+                # changed on the PC, never from a paired phone (PUT /settings,
+                # PUT /settings/values, Undo, or chat's config_set from phone).
+                raise SettingError(refusal)
             if value is None and (
                 d.store == "device" or d.unset_ok or (d.pattern and key.startswith("permissions."))
             ):
@@ -426,6 +467,9 @@ class ConfigWriter:
                     value = d.normalize(value)
                 except ValueError as exc:
                     raise SettingError(f"{d.label} {exc}.") from None
+            refusal_after = phone_setting_refusal(key, d, value, cfg)
+            if refusal_after is not None:
+                raise SettingError(refusal_after)
             if d.pattern and key.startswith("permissions."):
                 self._check_permission(schema.pattern_arg(d, key), value)
             elif key == _MEANING:

@@ -1033,6 +1033,7 @@ def spawn(
             if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
                 with contextlib.suppress(AttributeError, TypeError):
                     proc._ij_pgid = pid  # type: ignore[attr-defined]
+                    proc._ij_pgid_from_spawn = True  # type: ignore[attr-defined]
         return proc
     flags = int(popen_kw.pop("creationflags", 0) or 0) | priority_flags(bg)
     if no_window:
@@ -1286,20 +1287,59 @@ def _plain_tree_kill(proc: Any) -> None:
                 creationflags=CREATE_NO_WINDOW,
             )
         else:
-            pgid = getattr(proc, "_ij_pgid", None)
-            if isinstance(pgid, bool) or not isinstance(pgid, int):
-                pgid = None
+            def _own_pgid(*, allow_getpgid: bool) -> int | None:
+                if hasattr(os, "getpgrp"):
+                    try:
+                        return os.getpgrp()
+                    except OSError:
+                        pass
+                if allow_getpgid and hasattr(os, "getpgid"):
+                    try:
+                        return os.getpgid(0)
+                    except OSError:
+                        return None
+                return None
+
+            raw_pgid = getattr(proc, "_ij_pgid", None)
+            stamped = isinstance(raw_pgid, int) and not isinstance(raw_pgid, bool)
+            pgid: int | None = raw_pgid if stamped else None
             if pgid == 0:
                 pass  # C7-C1: process group already confirmed empty (ESRCH)
             else:
                 if pgid is None:
                     pgid = os.getpgid(proc.pid)
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    if isinstance(getattr(proc, "_ij_pgid", None), int):
-                        with contextlib.suppress(AttributeError, TypeError):
-                            proc._ij_pgid = 0  # type: ignore[attr-defined]
+                    own_pgid = _own_pgid(allow_getpgid=True)
+                    # C8-C8: never SIGKILL our own process group or a group the
+                    # child does not lead when `_ij_pgid` was not stamped by spawn().
+                    proc_pid = getattr(proc, "pid", None)
+                    safe_to_killpg = (
+                        isinstance(pgid, int)
+                        and not isinstance(pgid, bool)
+                        and pgid > 0
+                        and pgid == proc_pid
+                        and own_pgid is not None
+                        and pgid != own_pgid
+                    )
+                else:
+                    # On real POSIX, os.getpgrp() is always present (and never
+                    # invokes os.getpgid, preserving C7-C1's reaped-PID pin).
+                    # For non-spawn-stamped handles (e.g. manual/synthetic tests
+                    # where only os.getpgid is provided), also fall back to
+                    # os.getpgid(0) so own-pgid self-SIGKILL is still blocked.
+                    from_spawn = getattr(proc, "_ij_pgid_from_spawn", False) is True
+                    own_pgid = _own_pgid(allow_getpgid=not from_spawn)
+                    safe_to_killpg = (
+                        pgid > 0
+                        and pgid != os.getpid()
+                        and (own_pgid is None or pgid != own_pgid)
+                    )
+                if safe_to_killpg:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        if stamped:
+                            with contextlib.suppress(AttributeError, TypeError):
+                                proc._ij_pgid = 0  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 — fall through to the plain kill
         pass
     try:

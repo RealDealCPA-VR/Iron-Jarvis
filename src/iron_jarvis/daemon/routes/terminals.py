@@ -390,24 +390,13 @@ _PLAIN_ARG = _re.compile(r"^[A-Za-z0-9_./:=@+-]+$")
 
 def _shell_args(shell: str, args: list[str]) -> str:
     """``args`` (a launch recipe's options) as words typed after a command in a
-    terminal running ``shell``, each quoted only when it needs it: a comma is
-    an array in PowerShell and a separator for a cmd batch file, so
-    ``WebFetch,WebSearch`` must arrive as ONE argument."""
-    name = (shell or "").lower()
-    out: list[str] = []
-    for raw in args:
-        a = str(raw)
-        if a and _PLAIN_ARG.match(a):
-            out.append(a)
-        elif name in ("pwsh", "powershell") or name.endswith(("pwsh.exe", "powershell.exe")):
-            out.append("'" + a.replace("'", "''") + "'")
-        elif name == "cmd" or name.endswith("cmd.exe"):
-            out.append('"' + a.replace('"', '""') + '"')
-        else:
-            import shlex
+    terminal running ``shell``, each validated against PTY control-character
+    injection and quoted via the shared PTY quoter (C8-C4): a comma is an array
+    in PowerShell and a separator for a cmd batch file, so ``WebFetch,WebSearch``
+    must arrive as ONE argument."""
+    from .iron_proxy import quote_shell_arg
 
-            out.append(shlex.quote(a))
-    return " ".join(out)
+    return " ".join(quote_shell_arg(shell, raw, plain_unquoted=True) for raw in args)
 
 
 #: Third plan TM18: the longest the pane's "ask AI" waits for one read of the

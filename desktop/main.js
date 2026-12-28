@@ -375,6 +375,34 @@ function isTrustedDashboardSender(event) {
 }
 
 /**
+ * C8-C3: Deliver the per-install bearer token to preload.js via sender-checked
+ * synchronous IPC instead of renderer OS process command-line arguments
+ * (which are world-readable in `/proc/<pid>/cmdline` on Linux and captured by
+ * `Win32_Process.CommandLine` on Windows). Only a dashboard-origin MAIN frame
+ * receives the token; subframes and non-dashboard origins get "".
+ */
+function getTokenForSender(event, token) {
+  try {
+    const frame = event && event.senderFrame;
+    const sender = event && event.sender;
+    if (!frame || !sender || !sender.mainFrame) return "";
+    const isMain =
+      frame === sender.mainFrame ||
+      (frame.routingId !== undefined &&
+        sender.mainFrame.routingId !== undefined &&
+        frame.routingId === sender.mainFrame.routingId &&
+        frame.processId === sender.mainFrame.processId);
+    if (!isMain) return "";
+    if (frame.parent != null) return "";
+    const url = String(frame.url || "");
+    if (!url || !isDashboardUrl(url)) return "";
+    return token || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * v1.412.0: Windows' own folder picker (the user: "a popup modal that is the
  * generic windows file selector … navigate all the drives available to me and
  * select the specific drive and folder"). Parented to the window that ASKED
@@ -4321,9 +4349,6 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true, // OS spellchecker on Windows; suggestions via context menu
-      // Hand the per-install token to preload.js so it can seed localStorage
-      // BEFORE the dashboard bundle runs (no 401 race). Empty when token-less.
-      additionalArguments: [`--ij-token=${authToken || ""}`],
     },
   });
   installSpellcheckMenu(mainWin);
@@ -4342,14 +4367,16 @@ function createMainWindow() {
     if (mainWinShowAllowed) revealMainWindow();
   });
 
-  // Safety net for the token: if the preload's localStorage write didn't take
-  // (sandbox/timing), set it from the page's main world and reload ONCE so
-  // steady-state requests carry it. When preload already set it (the normal
-  // path) the value matches and we DON'T reload (no flicker). Guarded so the
-  // reload can happen at most once -> no permanent 401, no reload loop.
+  // Safety net for the token (C8-C11): skip non-dashboard URLs (e.g.
+  // chrome-error://chromewebdata/) and only latch tokenEnsured once
+  // localStorage actually succeeds ("set" or "present"), never on "error"
+  // or a rejected promise.
   let tokenEnsured = false;
+  let tokenEnsureInFlight = false;
   mainWin.webContents.on("did-finish-load", () => {
-    if (tokenEnsured || !authToken) return;
+    if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
+    if (!mainWin || mainWin.isDestroyed()) return;
+    if (!isDashboardUrl(mainWin.webContents.getURL())) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +
@@ -4357,18 +4384,22 @@ function createMainWindow() {
       `    localStorage.setItem('ij_token', ${lit}); return 'set';` +
       "  } return 'present';" +
       "} catch (e) { return 'error'; } })()";
+    tokenEnsureInFlight = true;
     mainWin.webContents
       .executeJavaScript(js)
       .then((result) => {
-        tokenEnsured = true;
-        if (result === "set" && mainWin && !mainWin.isDestroyed()) {
-          // Token was missing when the page first loaded -> reload so the
-          // already-issued (and any future) requests re-run WITH the token.
-          mainWin.webContents.reload();
+        tokenEnsureInFlight = false;
+        if (result === "set" || result === "present") {
+          tokenEnsured = true;
+          if (result === "set" && mainWin && !mainWin.isDestroyed()) {
+            // Token was missing when the page first loaded -> reload so the
+            // already-issued (and any future) requests re-run WITH the token.
+            mainWin.webContents.reload();
+          }
         }
       })
       .catch((err) => {
-        tokenEnsured = true;
+        tokenEnsureInFlight = false;
         desktopLog("error", "[token] localStorage ensure failed:", err && err.message);
       });
   });
@@ -5694,7 +5725,7 @@ function createQuickAnswerWindow(box) {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
-      additionalArguments: [`--ij-token=${authToken || ""}`, `--ij-popout=${QUICK_ANSWER_ROUTE}`, "--ij-quick-answer=1"],
+      additionalArguments: [`--ij-popout=${QUICK_ANSWER_ROUTE}`, "--ij-quick-answer=1"],
     },
   });
   quickAnswerWin = win;
@@ -5702,10 +5733,13 @@ function createQuickAnswerWindow(box) {
   // "floating", not the box's "screen-saver": on top of the program you are
   // reading in, under the system's own overlays.
   win.setAlwaysOnTop(true, "floating");
-  // The token safety net, exactly as the main window and a pop-out have it.
+  // The token safety net (C8-C11), guarded against non-dashboard error pages
+  // and latching only on "set" or "present".
   let tokenEnsured = false;
+  let tokenEnsureInFlight = false;
   win.webContents.on("did-finish-load", () => {
-    if (tokenEnsured || !authToken) return;
+    if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
+    if (win.isDestroyed() || !isDashboardUrl(win.webContents.getURL())) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +
@@ -5713,14 +5747,18 @@ function createQuickAnswerWindow(box) {
       `    localStorage.setItem('ij_token', ${lit}); return 'set';` +
       "  } return 'present';" +
       "} catch (e) { return 'error'; } })()";
+    tokenEnsureInFlight = true;
     win.webContents
       .executeJavaScript(js)
       .then((result) => {
-        tokenEnsured = true;
-        if (result === "set" && !win.isDestroyed()) win.webContents.reload();
+        tokenEnsureInFlight = false;
+        if (result === "set" || result === "present") {
+          tokenEnsured = true;
+          if (result === "set" && !win.isDestroyed()) win.webContents.reload();
+        }
       })
       .catch(() => {
-        tokenEnsured = true;
+        tokenEnsureInFlight = false;
       });
   });
   // Links leave for the system browser; the window stays on the chat page.
@@ -8207,6 +8245,12 @@ function installSpotlightIpc() {
   ipcMain.on("wake:frame", (event, buf) => wakeFrame(event, buf));
   ipcMain.handle("wake:state", (event, raw) => wakeReport(event, raw));
   ipcMain.handle("wake:battery", (event, raw) => wakeBattery(event, raw));
+  // C8-C3: synchronous bearer token handoff to dashboard main-frame preloads
+  // (replaces renderer process argv so the token never appears in /proc/cmdline
+  // or Win32_Process.CommandLine). Synchronous, so it must always set returnValue.
+  ipcMain.on("ij:get-token", (event) => {
+    event.returnValue = getTokenForSender(event, authToken);
+  });
   // 36-a review: the main window's preload takes a door's hand-over before
   // its page runs. Synchronous, so it must always answer.
   ipcMain.on("quick-ask:carry", (event) => {
@@ -12727,7 +12771,7 @@ function openPopout(rawPath) {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
-      additionalArguments: [`--ij-token=${authToken || ""}`, `--ij-popout=${route}`],
+      additionalArguments: [`--ij-popout=${route}`],
     },
   });
   popouts.set(route, win);
@@ -12735,10 +12779,13 @@ function openPopout(rawPath) {
   win.once("ready-to-show", () => {
     if (!win.isDestroyed()) win.show();
   });
-  // The token safety net, exactly as the main window has it (v1.111.0).
+  // The token safety net (C8-C11), guarded against non-dashboard error pages
+  // and latching only on "set" or "present".
   let tokenEnsured = false;
+  let tokenEnsureInFlight = false;
   win.webContents.on("did-finish-load", () => {
-    if (tokenEnsured || !authToken) return;
+    if (tokenEnsured || tokenEnsureInFlight || !authToken) return;
+    if (win.isDestroyed() || !isDashboardUrl(win.webContents.getURL())) return;
     const lit = JSON.stringify(authToken);
     const js =
       "(() => { try {" +
@@ -12746,14 +12793,18 @@ function openPopout(rawPath) {
       `    localStorage.setItem('ij_token', ${lit}); return 'set';` +
       "  } return 'present';" +
       "} catch (e) { return 'error'; } })()";
+    tokenEnsureInFlight = true;
     win.webContents
       .executeJavaScript(js)
       .then((result) => {
-        tokenEnsured = true;
-        if (result === "set" && !win.isDestroyed()) win.webContents.reload();
+        tokenEnsureInFlight = false;
+        if (result === "set" || result === "present") {
+          tokenEnsured = true;
+          if (result === "set" && !win.isDestroyed()) win.webContents.reload();
+        }
       })
       .catch(() => {
-        tokenEnsured = true;
+        tokenEnsureInFlight = false;
       });
   });
   // Links leave for the system browser; the window stays on the dashboard.

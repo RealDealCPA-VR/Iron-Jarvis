@@ -818,7 +818,8 @@ def _install_audit_hook(
         if isolated and _network_spelled(target) and not _spelled_under(target, every_root):
             # BEFORE anything resolves it: resolving is itself the connection.
             refuse(_SHARE_BLOCKED.format(target=target))
-        if os.path.basename(target.replace("\\", "/")).startswith(_PROTECTED_NAMES):
+        raw_name = os.path.basename(target.replace("\\", "/"))
+        if (raw_name.lower() if sys.platform == "win32" else raw_name).startswith(_PROTECTED_NAMES):
             # Checked on the RAW name, before any resolution, so a path that
             # `realpath` mangles (see `_canonical`) cannot slip past on a
             # spelling trick — the key file is refused by what it is called.
@@ -945,6 +946,12 @@ def install_confinement() -> bool:
     """
     write_roots = _roots_from_env(ENV_WRITE_ROOTS)
     read_roots = _roots_from_env(ENV_READ_ROOTS)
+    if not read_roots and os.environ.get(ENV_READ_ROOTS, "").strip():
+        # C8-C6 defense-in-depth: an explicitly configured read allowlist whose
+        # entries all failed to resolve must fail closed, never unrestricted.
+        import tempfile as _tempfile
+
+        read_roots = (_canonical(os.path.join(_tempfile.gettempdir(), "ironjarvis-no-readable-folders")),)
     deny_roots = _roots_from_env(ENV_DENY_ROOTS)
     isolated = os.environ.get(ENV_ISOLATED, "") == "1"
     if not (write_roots or read_roots or deny_roots):

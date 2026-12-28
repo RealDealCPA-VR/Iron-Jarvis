@@ -511,6 +511,9 @@ UNSUPPORTED_SCHEMES: tuple[str, ...] = (
     "devtools:",
     "view-source:",
     "chrome-extension:",
+    "javascript:",
+    "data:",
+    "vbscript:",
 )
 
 #: Hosts that are closed to add-ons even over ``https:``.
@@ -1639,6 +1642,9 @@ def create_tab_params(url: str | None = None, *, active: bool = True) -> CreateT
     params: CreateTabParams = {"active": bool(active)}
     text = sent_address(url)
     if text:
+        scheme = unsupported_page_scheme(text)
+        if scheme:
+            raise BrowserError(BrowserErrorCode.UNSUPPORTED_PAGE, scheme=scheme)
         params["url"] = text
     return params
 
@@ -1897,7 +1903,7 @@ def unsupported_page_scheme(url: str) -> str:
     ``https:`` because that is what the user sees in the address bar; naming a
     scheme the URL does not have would read as a bug in the answer.
     """
-    lowered = (url or "").strip().lower()
+    lowered = url_host.clean(url).lower()
     for scheme in UNSUPPORTED_SCHEMES:
         if lowered.startswith(scheme):
             return scheme

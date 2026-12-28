@@ -171,6 +171,12 @@ def _as_list(value: Any) -> list[Any]:
 
 #: ``<<EOF`` / ``<<-'EOF'`` / ``<< "EOF"`` — a heredoc marker and its word.
 _HEREDOC = re.compile(r"""<<(-?)[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2""")
+#: Quoted heredoc delimiter (``<<'EOF'``, ``<<-"EOF"``, ``<<\EOF``): POSIX shell
+#: suppresses ``$(...)`` / backtick command substitution ONLY when the delimiter
+#: is quoted, so unquoted heredocs are never skipped (C8-C2).
+_QUOTED_HEREDOC = re.compile(
+    r"""<<(-?)[ \t]*(?:(['"])([A-Za-z_][\w.-]*)\2|\\([A-Za-z_][\w.-]*))"""
+)
 #: The command a heredoc feeds is a plain file write (cat / tee).
 _DATA_SINK = re.compile(r"^\s*(sudo\s+)?(cat|tee)\b", re.IGNORECASE)
 
@@ -191,6 +197,203 @@ def command_lines(text: str) -> tuple[str, ...]:
     return _cached_command_lines(text)
 
 
+#: Characters that may immediately precede an unquoted ``#`` shell comment.
+_COMMENT_PREV = frozenset(" \t;&|()<>")
+
+
+def _has_unsafe_heredoc_tail(text: str) -> bool:
+    """True when *text* (after a heredoc marker on the same line) contains an
+    unquoted ``|`` pipe, ``>(`` output process substitution, or trailing ``\\``
+    line continuation before any unquoted ``#`` comment."""
+    state = "normal"
+    pos = 0
+    n = len(text)
+    while pos < n:
+        ch = text[pos]
+        if state == "single":
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "double":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == '"':
+                state = "normal"
+            pos += 1
+        elif state == "backtick":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "`":
+                state = "normal"
+            pos += 1
+        else:
+            if ch == "\\":
+                if pos + 1 < n:
+                    pos += 2
+                    continue
+                return True  # trailing line continuation could join `| bash`
+            if ch == "$" and pos + 1 < n and text[pos + 1] == "'":
+                state = "ansi_single"
+                pos += 2
+                continue
+            if ch == "'":
+                state = "single"
+                pos += 1
+            elif ch == '"':
+                state = "double"
+                pos += 1
+            elif ch == "`":
+                state = "backtick"
+                pos += 1
+            elif ch == "#" and (pos == 0 or text[pos - 1] in _COMMENT_PREV):
+                return False
+            elif ch == "|" or (ch == ">" and pos + 1 < n and text[pos + 1] == "("):
+                return True
+            else:
+                pos += 1
+    return False
+
+
+def _find_data_sink_heredoc(line: str) -> str | None:
+    """Return the delimiter word of a genuine unquoted, uncommented, quoted-delimiter
+    data-sink heredoc (``cat`` / ``tee`` not piped downstream), or ``None`` (C8-C2).
+
+    Ignores ``<<WORD`` inside single/double quotes, ANSI-C ``$'...'`` quotes,
+    parenthesized expressions (``(...)``, ``$(...)``, ``<(...)``, ``>(...)``,
+    ``$((...))``, ``((...))``), backtick substitutions, backslash escapes, ``#``
+    comments, and ``<<<`` here-strings. Also requires a quoted delimiter
+    (``<<'EOF'`` / ``<<"EOF"`` / ``<<\\EOF``) because POSIX shells execute
+    ``$(...)`` and backtick command substitutions inside unquoted heredocs, and
+    fails closed on output process substitution ``>(...)``, double-quoted command
+    substitutions, or an earlier non-data-sink heredoc on the same line."""
+    state = "normal"
+    pos = 0
+    n = len(line)
+    unquoted: list[str] = []
+    paren_depth = 0
+    has_procsub_out = False
+    while pos < n:
+        ch = line[pos]
+        if state == "single":
+            unquoted.append(" ")
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            unquoted.append(" ")
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "double":
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            # Double-quoted command/arithmetic substitution can nest quotes and
+            # heredocs (`cat "$(: '"'; bash -s \' <<'EOF')"` / ``cat "`bash <<'EOF'`"``);
+            # fail closed so an inner heredoc cannot be misattributed to `cat`/`tee`.
+            if (ch == "$" and pos + 1 < n and line[pos + 1] == "(") or ch == "`":
+                return None
+            unquoted.append(" ")
+            if ch == '"':
+                state = "normal"
+            pos += 1
+        elif state == "backtick":
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            if (
+                ch == "<"
+                and pos + 1 < n
+                and line[pos + 1] == "<"
+                and (pos == 0 or line[pos - 1] != "<")
+                and (pos + 2 >= n or line[pos + 2] != "<")
+            ):
+                return None  # nested heredoc inside backtick substitution
+            unquoted.append(" ")
+            if ch == "`":
+                state = "normal"
+            pos += 1
+        else:
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "'":
+                state = "ansi_single"
+                unquoted.append("  ")
+                pos += 2
+                continue
+            if ch == "'":
+                state = "single"
+                unquoted.append(" ")
+                pos += 1
+            elif ch == '"':
+                state = "double"
+                unquoted.append(" ")
+                pos += 1
+            elif ch == "`":
+                state = "backtick"
+                unquoted.append(" ")
+                pos += 1
+            elif ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
+                break  # rest of line is a shell comment
+            elif ch == "(":
+                if paren_depth == 0 and pos > 0 and line[pos - 1] == ">":
+                    has_procsub_out = True
+                paren_depth += 1
+                unquoted.append(" ")
+                pos += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+                unquoted.append(" ")
+                pos += 1
+            elif (
+                ch == "<"
+                and pos + 1 < n
+                and line[pos + 1] == "<"
+                and (pos == 0 or line[pos - 1] != "<")
+                and (pos + 2 >= n or line[pos + 2] != "<")
+            ):
+                if paren_depth > 0:
+                    return None  # nested heredoc/shift inside (...)/$(...)/<(...)/$((...))
+                m = _QUOTED_HEREDOC.match(line, pos)
+                if m is None:
+                    return None  # unquoted heredoc expands $(...) / backticks
+                segment = re.split(r"[;&|]", "".join(unquoted))[-1]
+                after = line[m.end():]
+                if (
+                    not has_procsub_out
+                    and _DATA_SINK.search(segment)
+                    and not _has_unsafe_heredoc_tail(after)
+                ):
+                    return m.group(3) or m.group(4)
+                # POSIX shell consumes heredocs left-to-right: if the first heredoc
+                # on this line is not a safe data-sink heredoc, fail closed so a
+                # later `cat <<'B'` cannot swallow an earlier `bash <<'A'` body.
+                return None
+            else:
+                if paren_depth == 0 and ch in ";|&":
+                    has_procsub_out = False
+                unquoted.append(" " if paren_depth > 0 else ch)
+                pos += 1
+    return None
+
+
 def _split_command_lines(text: str) -> tuple[str, ...]:
     """A command as the rules see it: one entry per line, capped, with the
     BODY of a heredoc that is only written to a file (``cat > f <<'EOF'``,
@@ -205,18 +408,18 @@ def _split_command_lines(text: str) -> tuple[str, ...]:
         line = lines[i]
         out.append(line[:LINE_CAP])
         i += 1
-        m = _HEREDOC.search(line)
-        if m is None:
+        word = _find_data_sink_heredoc(line)
+        if word is None:
             continue
-        segment = re.split(r"[;&|]", line[: m.start()])[-1]
-        after = line[m.end():]
-        if not _DATA_SINK.search(segment) or "|" in after:
-            continue
-        word = m.group(3)
-        while i < len(lines) and lines[i].strip() != word:
-            i += 1  # file content: skipped
-        # the terminator line itself (if present) is skipped too
-        i += 1
+        # C8-C2: scan ahead for the closing terminator BEFORE skipping — if
+        # none exists, fail closed and keep every remaining line for scanning.
+        term_idx = None
+        for j in range(i, len(lines)):
+            if lines[j].strip() == word:
+                term_idx = j
+                break
+        if term_idx is not None:
+            i = term_idx + 1  # skip bounded file-content body + terminator line
     return tuple(out)
 
 

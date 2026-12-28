@@ -4,12 +4,14 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 // --- Per-install auth token injection (primary path, zero 401 race) ---------
 // main.js generates a per-install token, passes it to the daemon as
-// IRONJARVIS_TOKEN, and hands it to this preload via webPreferences
-// additionalArguments (`--ij-token=<hex>`). Because the preload runs BEFORE the
-// dashboard's own bundle executes, writing it into localStorage here means the
-// very first HTTP fetch AND the first WebSocket connection already carry the
-// token — the dashboard's lib/api.ts reads localStorage['ij_token'] for both
-// the `Authorization: Bearer` header and the ws `?token=` query param.
+// IRONJARVIS_TOKEN, and hands it to dashboard main-frame preloads via
+// sender-checked synchronous IPC (`ij:get-token`) — never via renderer process
+// argv (C8-C3), so the bearer token never appears in /proc/<pid>/cmdline or
+// Win32_Process.CommandLine. Because the preload runs BEFORE the dashboard's
+// own bundle executes, writing it into localStorage here means the very first
+// HTTP fetch AND the first WebSocket connection already carry the token — the
+// dashboard's lib/api.ts reads localStorage['ij_token'] for both the
+// `Authorization: Bearer` header and the ws `?token=` query param.
 //
 // Belt-and-suspenders: even if this write is blocked (sandbox/timing), main.js
 // (a) injects the Authorization header for daemon-origin HTTP via webRequest and
@@ -23,8 +25,13 @@ function readArg(prefix) {
   return arg ? arg.slice(prefix.length) : "";
 }
 
-function readTokenArg() {
-  return readArg("--ij-token=");
+function readTokenFromMain() {
+  try {
+    const token = ipcRenderer.sendSync("ij:get-token");
+    return typeof token === "string" ? token : "";
+  } catch {
+    return "";
+  }
 }
 
 // Pop-out windows (v1.283.0): main.js hands a pop-out its dashboard path here,
@@ -123,8 +130,8 @@ ipcRenderer.on("excel:beside", (_event, beside, app) => {
 });
 
 (function injectToken() {
-  const token = readTokenArg();
-  if (!token) return; // no token configured => daemon runs auth-disabled
+  const token = readTokenFromMain();
+  if (!token) return; // no token configured or non-dashboard frame
   try {
     if (window.localStorage.getItem(IJ_TOKEN_KEY) !== token) {
       window.localStorage.setItem(IJ_TOKEN_KEY, token);
