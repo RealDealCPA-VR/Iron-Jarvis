@@ -1096,6 +1096,7 @@ export default function TerminalsPage() {
       });
 
     (async () => {
+      if (terminalsRef.current.length === 0) setLoading(true);
       try {
         setLoadFailure(null);
         // THE PANES FIRST (v1.243.0). This used to await five requests together,
@@ -1747,6 +1748,7 @@ export default function TerminalsPage() {
             testId="build-load-failed"
             className="text-[13px] text-zinc-400"
             onRetry={() => {
+              if (terminalsRef.current.length === 0) setLoading(true);
               setLoadFailure(null);
               setLoadKey((k) => k + 1);
             }}

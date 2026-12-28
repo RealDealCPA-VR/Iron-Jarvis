@@ -311,6 +311,38 @@ describe("C8-D1 (P0): ConnectionsPage HTTP 500 LoadFailedLine, Add menu honesty 
     await waitFor(() => expect(document.getElementById("conn-card-openai")).not.toBeNull());
   });
 
+  it("shows 'Loading connections…' inside '+ Add connection' while Try again reload is pending", async () => {
+    const retryGate = deferred<Response>();
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/connections") {
+          calls += 1;
+          if (calls === 1) return jsonRes({ detail: "db locked" }, 500);
+          return retryGate.promise;
+        }
+        if (p === "/routing/quality") return jsonRes({ bar: 0.7, min_samples: 3, rows: [] });
+        if (p === "/fleet") return jsonRes({ nodes: [] });
+        return jsonRes({});
+      }),
+    );
+
+    render(<ConnectionsPage />);
+    await screen.findByTestId("connections-load-failed");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add connection/i }));
+    const errBox = screen.getByTestId("add-connection-error");
+    fireEvent.click(within(errBox).getByRole("button", { name: /Try again/i }));
+
+    await waitFor(() => expect(screen.getByText(/Loading connections…/i)).toBeInTheDocument());
+    expect(screen.queryByTestId("add-connection-error")).toBeNull();
+
+    retryGate.resolve(jsonRes({ connections: [] }));
+    await waitFor(() => expect(screen.getByText(/Everything is connected/i)).toBeInTheDocument());
+  });
+
   it("stops OAuth completion polling immediately when ironjarvis-oauth postMessage arrives", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
     let connReads = 0;
@@ -475,6 +507,46 @@ describe("C8-D2 (P0): TerminalsPage epoch/token auto-recovery and restoring loop
     });
     expect(termReads).toBe(countBeforeUnmount);
   });
+
+  it("never flashes 'No terminals yet' while manual Try again or epoch retry is pending", async () => {
+    const retryGate = deferred<Response>();
+    let termCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/terminals") {
+          termCalls += 1;
+          if (termCalls === 1) return jsonRes({ detail: "booting" }, 503);
+          return retryGate.promise;
+        }
+        if (p === "/terminals/shells") return jsonRes({ shells: [{ name: "pwsh", path: "pwsh.exe" }] });
+        if (p === "/terminals/ai-clis") return jsonRes({ clis: [] });
+        if (p === "/terminals/activity") return jsonRes({ panes: [] });
+        if (p === "/skills") return jsonRes({ skills: [] });
+        if (p === "/models") return jsonRes({ models: [] });
+        if (p === "/fs/drives") return jsonRes({ drives: [] });
+        if (p.startsWith("/fs/list")) return jsonRes({ path: "C:\\Work", parent: null, entries: [] });
+        if (p.startsWith("/fs/files")) return jsonRes({ root: "C:\\Work", files: [] });
+        return jsonRes({});
+      }),
+    );
+
+    render(<TerminalsPage />);
+    const failLine = await screen.findByTestId("build-load-failed");
+    fireEvent.click(within(failLine).getByRole("button", { name: /Try again/i }));
+
+    // While retry GET /terminals is pending: spinner shows and "No terminals yet" is NOT flashed!
+    await waitFor(() => expect(screen.getByText(/Opening your terminals…/i)).toBeInTheDocument());
+    expect(screen.queryByText("No terminals yet")).toBeNull();
+
+    retryGate.resolve(
+      jsonRes({
+        terminals: [{ id: "t_rec", alive: true, shell: "pwsh", cwd: "C:\\Work", name: "Recovered" }],
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("terminal-pane-stub-t_rec")).toBeInTheDocument());
+  });
 });
 
 /* ========================================================================== */
@@ -571,6 +643,85 @@ describe("C8-D3 (P0): MaintenanceTools refreshKey on Restore, StorageReportCard 
     await waitFor(() => expect(screen.getByLabelText("Backup to restore")).toBeInTheDocument());
     expect(screen.getByTestId("backup-mirror-status").textContent).toContain("No copy yet");
   });
+
+  it("never flashes 'No backups yet' during pending backups-retry, preserves loaded backups on later failure, and ignores stale slow GETs", async () => {
+    const retryGate = deferred<Response>();
+    const slowStaleStorage = deferred<Response>();
+    let backupMode: "fail" | "pending" | "later_fail" = "fail";
+    let storageCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/maintenance/storage") {
+          storageCalls += 1;
+          if (storageCalls === 1) return slowStaleStorage.promise;
+          return jsonRes({
+            home: "C:\\ij",
+            total_bytes: 4096,
+            categories: [],
+            older_than_days: 30,
+            candidates: { files: 0, bytes: 0, largest: [] },
+          });
+        }
+        if (p === "/maintenance/backups") {
+          if (backupMode === "fail") return jsonRes({ detail: "disk busy" }, 500);
+          if (backupMode === "pending") return retryGate.promise;
+          return jsonRes({ detail: "transient miss" }, 500);
+        }
+        if (p === "/settings") return jsonRes({ settings: { backup_mirror_dir: "", backup_mirror_media: true } });
+        return jsonRes({});
+      }),
+    );
+
+    const { rerender } = render(
+      <DaemonEpochContext.Provider value={0}>
+        <MaintenanceTools onRestartRequested={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    const retryBtn = await screen.findByTestId("backups-retry");
+    backupMode = "pending";
+    fireEvent.click(retryBtn);
+
+    // While retry is pending: "No backups yet" MUST NOT flash!
+    expect(screen.queryByText(/No backups yet/)).toBeNull();
+
+    // Resolve retry with a real backup -> dropdown populates.
+    retryGate.resolve(
+      jsonRes({
+        backups: [{ name: "keep-me.zip", bytes: 512, modified_at: "2026-12-28T00:00:00Z" }],
+        mirror: { dir: "", media: true, configured: false, missing: false, last: null },
+      }),
+    );
+    const sel = (await screen.findByLabelText("Backup to restore")) as HTMLSelectElement;
+    expect(sel.value).toBe("keep-me.zip");
+
+    // Epoch bump past api.ts's coalesce window: storage #2 starts a fresh GET and succeeds,
+    // backups fails -> loaded list must NOT be wiped, and stale slow storage #1 is dropped by seqRef!
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 60_000);
+    backupMode = "later_fail";
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <MaintenanceTools onRestartRequested={() => {}} />
+      </DaemonEpochContext.Provider>,
+    );
+    await screen.findByTestId("storage-total");
+    await screen.findByTestId("backups-retry");
+    nowSpy.mockRestore();
+    // Prior loaded backup list is preserved (NOT wiped to [] / "No backups yet")!
+    expect(screen.getByLabelText("Backup to restore")).toBeInTheDocument();
+    expect(screen.queryByText(/No backups yet/)).toBeNull();
+
+    // Stale slow storage #1 finally fails -> ignored by seqRef (no stale error overwrites good total!).
+    slowStaleStorage.resolve(jsonRes({ detail: "very old error" }, 500));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("storage-retry")).toBeNull();
+    expect(screen.getByTestId("storage-total")).toBeInTheDocument();
+  });
 });
 
 /* ========================================================================== */
@@ -621,6 +772,140 @@ describe("C8-D4 (P0): NaturalVoiceLine & SpeechModelCard action errors, Blob URL
     postGate.resolve(jsonRes({ detail: "Disk is full for voice download." }, 400));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Disk is full for voice download.");
+  });
+
+  it("NaturalVoiceLine stays locked across post-action load() (no duplicate POST) and interval polls preserve failed Cancel error", async () => {
+    const statusAfterDownload = deferred<Response>();
+    let statusCalls = 0;
+    let downloadPosts = 0;
+    let downloading = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = urlPath(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (p === "/voice/speak/status") {
+          statusCalls += 1;
+          if (statusCalls === 2) return statusAfterDownload.promise;
+          return jsonRes(
+            downloading
+              ? {
+                  ...noneStatus,
+                  download: { state: "downloading", percent: 40, size: "80 MB", words: "Downloading… 40%" },
+                }
+              : noneStatus,
+          );
+        }
+        if (p === "/voice/speak/download" && method === "POST") {
+          downloadPosts += 1;
+          downloading = true;
+          return jsonRes({ ok: true });
+        }
+        if (p === "/voice/speak/download/cancel" && method === "POST") {
+          return jsonRes({ detail: "Cancel could not reach worker." }, 400);
+        }
+        return jsonRes({});
+      }),
+    );
+
+    render(<NaturalVoiceLine />);
+    const downloadBtn = await screen.findByTestId("natural-voice-download");
+    fireEvent.click(downloadBtn);
+    await waitFor(() => expect(statusCalls).toBe(2));
+
+    // POST finished, but follow-up GET /voice/speak/status is STILL pending:
+    // downloadBtn MUST remain disabled and clicking it MUST NOT send a second POST!
+    expect(downloadBtn).toBeDisabled();
+    fireEvent.click(downloadBtn);
+    expect(downloadPosts).toBe(1);
+
+    // Resolve follow-up status under fake timers so useVisibleInterval binds cleanly.
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    await act(async () => {
+      statusAfterDownload.resolve(
+        jsonRes({
+          ...noneStatus,
+          download: { state: "downloading", percent: 40, size: "80 MB", words: "Downloading… 40%" },
+        }),
+      );
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    const cancelBtn = screen.getByTestId("natural-voice-cancel");
+    await act(async () => {
+      fireEvent.click(cancelBtn);
+      for (let i = 0; i < 16; i += 1) await Promise.resolve();
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Cancel could not reach worker.");
+
+    // Advance past 1 s poll interval while still downloading -> poll MUST NOT erase Cancel error!
+    const callsBeforePoll = statusCalls;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    expect(statusCalls).toBeGreaterThan(callsBeforePoll);
+    expect(screen.getByRole("alert").textContent).toContain("Cancel could not reach worker.");
+  });
+
+  it("NaturalVoiceLine revokes Blob URL at most once when unmount races audio.play() rejection and onended", async () => {
+    let urlSeq = 0;
+    const revoked: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:race-${++urlSeq}`);
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revoked.push(u);
+    });
+
+    const play1Gate = deferred<void>();
+    const audios: RaceAudio[] = [];
+    let playCall = 0;
+    class RaceAudio {
+      onended: (() => void) | null = null;
+      constructor() {
+        audios.push(this);
+      }
+      pause() {}
+      play() {
+        playCall += 1;
+        return play1Gate.promise;
+      }
+    }
+    vi.stubGlobal("Audio", RaceAudio);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const p = urlPath(input);
+        if (p === "/voice/speak/status") return jsonRes(readyStatus);
+        if (p === "/voice/speak") return new Response("wav", { status: 200, headers: { "Content-Type": "audio/wav" } });
+        return jsonRes({});
+      }),
+    );
+
+    try {
+      const { unmount } = render(<NaturalVoiceLine />);
+      const sampleBtn = await screen.findByTestId("natural-voice-sample");
+
+      // Start sample #1 -> audio.play() is pending.
+      fireEvent.click(sampleBtn);
+      await waitFor(() => expect(playCall).toBe(1));
+      expect(sampleBtn).toBeDisabled();
+
+      // Unmount while audio.play() is pending -> stopSample() revokes blob:race-1 ONCE.
+      unmount();
+      // Subsequent play() rejection and late onended MUST NOT double-revoke!
+      play1Gate.reject(new Error("aborted"));
+      audios[0]?.onended?.();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(revoked.filter((u) => u === "blob:race-1")).toHaveLength(1);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 
   it("NaturalVoiceLine revokes every Audio Blob URL on replay, play rejection, and unmount mid-fetch without playing post-unmount", async () => {
@@ -1105,6 +1390,52 @@ describe("C8-D8 (P1): PaneRail, CommandPalette preview & useTTS Escape and race 
       await Promise.resolve();
     });
     expect(screen.queryByTestId("rail-caps-panel-p1")).toBeNull();
+  });
+
+  it("PaneRail drops a slow initial openCaps GET /terminals that resolves after user clicks toggleCap", async () => {
+    const slowTerms = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = urlPath(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (p === "/browser/status") return jsonRes({ access: "read_only", connected: true });
+        if (p === "/terminals" && method === "GET") return slowTerms.promise;
+        if (p === "/terminals/p1" && method === "PATCH") {
+          return jsonRes({ capabilities: { browser: true, memory: false } });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    const panes: RailPane[] = [
+      { id: "p1", label: "Alpha", state: "idle", capabilities: { browser: false, memory: false } },
+    ];
+    render(
+      <PaneRail
+        panes={panes}
+        focusedId="p1"
+        onFocus={() => {}}
+        onClose={() => {}}
+        onRename={() => {}}
+        onNew={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("rail-caps-p1"));
+    const browserBox = await screen.findByTestId("rail-cap-p1-browser");
+    await waitFor(() => expect(browserBox).not.toBeDisabled());
+
+    // User toggles browser -> true while initial openCaps GET /terminals is STILL pending.
+    fireEvent.click(browserBox);
+    await waitFor(() => expect(browserBox).toHaveAttribute("aria-checked", "true"));
+
+    // Earlier pre-click GET /terminals resolves with stale { browser: false } -> MUST be ignored!
+    slowTerms.resolve(jsonRes({ terminals: [{ id: "p1", capabilities: { browser: false, memory: false } }] }));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(browserBox).toHaveAttribute("aria-checked", "true");
   });
 
   it("CommandPalette closes palette-preview drawer on Escape only when no Modal is open", async () => {
@@ -1782,6 +2113,99 @@ describe("C8-D12 (P1): Autonomy, Schedules, BrainProfiles & SkillBundles double-
     fireEvent.change(urlInput, { target: { value: "https://github.com/org/repo-b" } });
     expect(screen.queryByTestId("skill-bundle-github-list")).toBeNull();
     expect(screen.queryByTestId("skill-bundle-github-load")).toBeNull();
+  });
+
+  it("SkillBundles drops an in-flight Repo A preview if the user edits the URL to Repo B before it resolves", async () => {
+    const repoAGate = deferred<Response>();
+    let previewCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const p = urlPath(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (p === "/templates/skill-bundles") {
+          return jsonRes({
+            github_warning: "Read before loading.",
+            bundles: [
+              {
+                id: "coding",
+                name: "Coding",
+                blurb: "Coding skills.",
+                order: 1,
+                loaded: 0,
+                skills: [{ name: "code-review", description: "Review code.", state: "not_loaded" }],
+              },
+            ],
+          });
+        }
+        if (p === "/templates/skill-bundles/github/preview" && method === "POST") {
+          previewCalls += 1;
+          if (previewCalls === 1) return repoAGate.promise;
+          return jsonRes({
+            repo: "org/repo-b",
+            commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            more: 0,
+            warning: "Read before loading.",
+            skills: [
+              {
+                path: "skills/b/SKILL.md",
+                name: "skill-b",
+                description: "From Repo B.",
+                can_load: true,
+                why: "",
+                other_files: 0,
+                state: "new",
+              },
+            ],
+          });
+        }
+        return jsonRes({});
+      }),
+    );
+
+    render(<SkillBundles />);
+    const ghToggle = await screen.findByRole("button", { name: /GitHub/i });
+    fireEvent.click(ghToggle);
+    const urlInput = screen.getByLabelText("GitHub repository address");
+    fireEvent.change(urlInput, { target: { value: "https://github.com/org/repo-a" } });
+    fireEvent.click(screen.getByTestId("skill-bundle-github-look"));
+    await waitFor(() => expect(previewCalls).toBe(1));
+
+    // While Repo A preview is still pending, user edits URL to Repo B.
+    fireEvent.change(urlInput, { target: { value: "https://github.com/org/repo-b" } });
+
+    // Stale Repo A preview resolves -> MUST be dropped (never shown under Repo B URL!).
+    repoAGate.resolve(
+      jsonRes({
+        repo: "org/repo-a",
+        commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        more: 0,
+        warning: "Read before loading.",
+        skills: [
+          {
+            path: "skills/a/SKILL.md",
+            name: "skill-a",
+            description: "From Repo A.",
+            can_load: true,
+            why: "",
+            other_files: 0,
+            state: "new",
+          },
+        ],
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("skill-bundle-github-list")).toBeNull();
+    expect(screen.queryByText(/org\/repo-a/)).toBeNull();
+
+    // User can immediately click Look for Repo B and see Repo B's commit!
+    fireEvent.click(screen.getByTestId("skill-bundle-github-look"));
+    const list = await screen.findByTestId("skill-bundle-github-list");
+    expect(list.textContent).toContain("org/repo-b");
+    expect(list.textContent).toContain("bbbbbbb");
   });
 });
 

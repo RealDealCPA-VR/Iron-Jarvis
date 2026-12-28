@@ -94,6 +94,7 @@ export function NaturalVoiceLine() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeUrlRef = useRef<string | null>(null);
   const sampleAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   const stopSample = useCallback(() => {
     if (sampleAbortRef.current) {
@@ -111,13 +112,14 @@ export function NaturalVoiceLine() {
   }, []);
 
   const load = useCallback(async (opts?: { preserveError?: boolean }) => {
+    const seq = ++loadSeqRef.current;
     try {
       const next = await get<SpeakStatus>("/voice/speak/status");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setSt(next);
       if (!opts?.preserveError) setError("");
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (!opts?.preserveError) setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
@@ -136,7 +138,7 @@ export function NaturalVoiceLine() {
     }
     wasDownloading.current = true;
   }, [downloading]);
-  useVisibleInterval(() => void load(), DOWNLOAD_POLL_MS, downloading);
+  useVisibleInterval(() => void load({ preserveError: true }), DOWNLOAD_POLL_MS, downloading);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -154,18 +156,20 @@ export function NaturalVoiceLine() {
       setError("");
       let failed = false;
       try {
-        await fn();
-      } catch (e) {
-        failed = true;
-        if (mountedRef.current) {
-          setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+        try {
+          await fn();
+        } catch (e) {
+          failed = true;
+          if (mountedRef.current) {
+            setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+          }
         }
+        await load({ preserveError: failed });
+        if (mountedRef.current) changed();
       } finally {
         actionBusyRef.current = false;
         if (mountedRef.current) setActionBusy(false);
       }
-      await load({ preserveError: failed });
-      if (mountedRef.current) changed();
     },
     [load],
   );
@@ -208,23 +212,29 @@ export function NaturalVoiceLine() {
       const audio = new Audio(url);
       audioRef.current = audio;
       audio.onended = () => {
-        if (activeUrlRef.current === url) activeUrlRef.current = null;
-        URL.revokeObjectURL(url);
+        if (activeUrlRef.current === url) {
+          activeUrlRef.current = null;
+          URL.revokeObjectURL(url);
+        }
       };
       try {
         await audio.play();
       } catch (playErr) {
-        if (activeUrlRef.current === url) activeUrlRef.current = null;
+        if (activeUrlRef.current === url) {
+          activeUrlRef.current = null;
+          URL.revokeObjectURL(url);
+        }
         if (audioRef.current === audio) audioRef.current = null;
-        URL.revokeObjectURL(url);
         throw playErr;
       }
     } catch (e) {
       if (!mountedRef.current || ctrl.signal.aborted) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (sampleAbortRef.current === ctrl) sampleAbortRef.current = null;
-      if (mountedRef.current) setSampling(false);
+      if (sampleAbortRef.current === ctrl) {
+        sampleAbortRef.current = null;
+        if (mountedRef.current) setSampling(false);
+      }
     }
   }, [stopSample]);
 

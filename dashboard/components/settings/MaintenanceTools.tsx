@@ -222,6 +222,7 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -231,13 +232,14 @@ function StorageReportCard({ disabled, refreshKey }: { disabled: boolean; refres
   }, []);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const next = await get<StorageReport>("/maintenance/storage");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setReport(next);
       setErr(null);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setErr(errorText(e));
     }
   }, []);
@@ -488,6 +490,8 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const settingsSeqRef = useRef(0);
+  const statusSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -503,9 +507,10 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   const touched = useRef(false);
 
   const loadSettings = useCallback(async () => {
+    const seq = ++settingsSeqRef.current;
     try {
       const r = await get<{ settings?: Record<string, unknown> }>("/settings");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== settingsSeqRef.current) return;
       const s = r?.settings ?? {};
       const d = typeof s.backup_mirror_dir === "string" ? s.backup_mirror_dir : "";
       const m = s.backup_mirror_media !== false;
@@ -520,13 +525,14 @@ function BackupMirror({ disabled, refreshKey }: { disabled: boolean; refreshKey?
   }, []);
 
   const loadStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     try {
       const r = await get<{ mirror?: MirrorStatus }>("/maintenance/backups");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
       setStatus(r?.mirror ?? null);
       setStatusErr(null);
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== statusSeqRef.current) return;
       setStatusErr(errorText(e));
     }
   }, []);
@@ -739,7 +745,9 @@ export function MaintenanceTools({
 
   // --- Restore from backup ---------------------------------------------------
   const [backups, setBackups] = useState<BackupRow[] | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
   const [backupsErr, setBackupsErr] = useState<string | null>(null);
+  const backupsSeqRef = useRef(0);
   const [picked, setPicked] = useState<string>("");
   const [confirming, setConfirming] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
@@ -759,17 +767,20 @@ export function MaintenanceTools({
   }, [confirming, restoreBusy]);
 
   const loadBackups = useCallback(async () => {
-    setBackupsErr(null);
+    const seq = ++backupsSeqRef.current;
+    setBackupsLoading(true);
     try {
       const r = await get<{ backups: BackupRow[] }>("/maintenance/backups");
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== backupsSeqRef.current) return;
       const rows = Array.isArray(r?.backups) ? r.backups : [];
       setBackups(rows);
+      setBackupsErr(null);
       setPicked((cur) => (cur && rows.some((b) => b.name === cur) ? cur : (rows[0]?.name ?? "")));
     } catch (err) {
-      if (!mountedRef.current) return;
-      setBackups([]);
+      if (!mountedRef.current || seq !== backupsSeqRef.current) return;
       setBackupsErr(errorText(err));
+    } finally {
+      if (mountedRef.current && seq === backupsSeqRef.current) setBackupsLoading(false);
     }
   }, []);
 
@@ -889,7 +900,7 @@ export function MaintenanceTools({
             </button>
           </p>
         )}
-        {backups && backups.length === 0 && !backupsErr && (
+        {!backupsLoading && backups && backups.length === 0 && !backupsErr && (
           <p className="mt-2 text-[11px] text-zinc-500">No backups yet — “Back up now” writes the first one.</p>
         )}
         {backups && backups.length > 0 && (

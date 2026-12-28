@@ -324,6 +324,7 @@ export function PaneRail({
   const capsTriggerRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const capBusyRef = useRef<Set<string>>(new Set());
   const [capBusy, setCapBusy] = useState<Set<string>>(() => new Set());
+  const termsSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -334,6 +335,7 @@ export function PaneRail({
 
   const openCaps = useCallback((id: string) => {
     const seq = ++capsSeqRef.current;
+    const termsSeq = ++termsSeqRef.current;
     capsOpenRef.current = id;
     setCapsOpen(id);
     setCapsError(null);
@@ -360,7 +362,7 @@ export function PaneRail({
       "/terminals",
     )
       .then((r) => {
-        if (!mountedRef.current || capsSeqRef.current !== seq || capsOpenRef.current !== id) return;
+        if (!mountedRef.current || termsSeqRef.current !== termsSeq || capsOpenRef.current !== id) return;
         const row = (r?.terminals || []).find((t) => t?.id === id);
         if (!row) return;
         setOverlay((o) => {
@@ -377,6 +379,7 @@ export function PaneRail({
 
   const closeCaps = useCallback(() => {
     capsSeqRef.current += 1;
+    termsSeqRef.current += 1;
     capsOpenRef.current = null;
     setCapsOpen(null);
     setCapsError(null);
@@ -405,6 +408,7 @@ export function PaneRail({
   const toggleCap = useCallback(async (p: RailPane, key: RailCapabilityKey) => {
     const busyKey = `${p.id}:${key}`;
     if (capBusyRef.current.has(busyKey)) return;
+    termsSeqRef.current += 1;
     const before = fullCapabilities(p.capabilities, overlayRef.current[p.id]);
     const prevVal = before[key];
     const nextVal = !prevVal;

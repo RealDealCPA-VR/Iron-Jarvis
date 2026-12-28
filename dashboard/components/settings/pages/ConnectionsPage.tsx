@@ -1922,7 +1922,11 @@ export default function ConnectionsPage() {
                     role="menu"
                     className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-white/10 bg-zinc-900/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur"
                   >
-                    {!data && error ? (
+                    {!data && loading ? (
+                      <div className="px-3 py-2 text-xs text-zinc-400">
+                        Loading connections…
+                      </div>
+                    ) : !data && error ? (
                       <div className="px-3 py-2 text-xs text-zinc-400" data-testid="add-connection-error">
                         Connections couldn&apos;t load.{" "}
                         <button
@@ -1932,10 +1936,6 @@ export default function ConnectionsPage() {
                         >
                           Try again
                         </button>
-                      </div>
-                    ) : !data && loading ? (
-                      <div className="px-3 py-2 text-xs text-zinc-400">
-                        Loading connections…
                       </div>
                     ) : data && notConnected.length === 0 ? (
                       <div className="px-3 py-2 text-xs text-zinc-400">
