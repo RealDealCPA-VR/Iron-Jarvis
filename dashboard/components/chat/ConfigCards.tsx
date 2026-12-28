@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import { ArrowRight, Check, Download as DownloadIcon, Eye, EyeOff, KeyRound, RotateCcw, Settings2 } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Button } from "@/components/ui";
 import { RehearsalReport } from "@/components/RehearsalReport";
 import { StackPlanCard } from "@/components/chat/StackPlanCard";
@@ -112,6 +113,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
   // No read again before the first one has answered (one read at a time).
   const [readOnce, setReadOnce] = useState(false);
   const misses = useRef(0);
+  const daemonEpoch = useDaemonEpoch();
   const pairing = card.pairing ?? "";
   const take = useCallback(
     (list: Download[], read: Record<string, DownloadsRead>, paired: DownloadsPaired) => {
@@ -159,7 +161,7 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
     return () => {
       live = false;
     };
-  }, [take]);
+  }, [take, daemonEpoch]);
   const { events } = useEvents(20, { types: DOWNLOAD_EVENT_TYPES });
   useEffect(() => {
     const mine = events.filter((e) => e.payload?.id === card.id);
@@ -232,6 +234,14 @@ function ModelDownloadCardView({ card }: { card: ModelDownloadCard }) {
 function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (next: ConfigCard) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // Next leaps 38-a: the page that lists this record reads it again (Chat
   // beside on Schedules: the row reads "Paused until" at once). Said once
   // per change in this window (lib/recordChanged), never for an undone one.
@@ -241,6 +251,8 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
   }, [card.change_id]);
 
   async function undo() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -250,13 +262,15 @@ function ChangeCard({ card, onSettle }: { card: ConfigChangeCard; onSettle: (nex
       const res = found.undone
         ? null
         : await post<{ output?: string }>(`/undo/${encodeURIComponent(found.action_id)}`, {});
+      if (!mountedRef.current) return;
       const note = card.title ? undoAnswerNote(res?.output) : "";
       onSettle({ ...card, undone: true, ...(note ? { undone_note: note } : {}) });
       emitRecordChanged(card.key, "undone");
     } catch (err) {
-      setError(undoRefusalWords(err) || "Couldn't undo that — try again, or use Activity.");
+      if (mountedRef.current) setError(undoRefusalWords(err) || "Couldn't undo that — try again, or use Activity.");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -370,32 +384,52 @@ function ReadyToRehearseSection({
   const [error, setError] = useState("");
   const [rehearsal, setRehearsal] = useState("");
   const [live, setLive] = useState(card.kept_live ? "Runs for real" : "");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function rehearse() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const res = await post<{ id: string }>("/rehearsals", { kind: ready.kind, id: ready.id });
+      if (!mountedRef.current) return;
       setRehearsal(res.id);
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "It could not be rehearsed. Try again.");
+      if (mountedRef.current) {
+        setError(err instanceof Error && err.message ? err.message : "It could not be rehearsed. Try again.");
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function keepLive() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
       const res = await post<{ words?: string }>("/rehearsals/live", { kind: ready.kind, id: ready.id });
+      if (!mountedRef.current) return;
       setLive(typeof res.words === "string" && res.words ? res.words : "Runs for real.");
       onSettle({ ...card, kept_live: true });
       emitRecordChanged(card.key, "landed", card.change_id);
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "That did not change. Try again.");
+      if (mountedRef.current) {
+        setError(err instanceof Error && err.message ? err.message : "That did not change. Try again.");
+      }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -466,10 +500,19 @@ export function CredentialCard({
    *  storing it and it failed — its words (never the key). The value stays
    *  in the box so a typo can be fixed; nothing was saved. */
   const [notSaved, setNotSaved] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (!value.trim()) return;
+    if (busyRef.current || !value.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     setNotSaved("");
@@ -484,6 +527,7 @@ export function CredentialCard({
         // 40-b: names only — the key is the change of the reply it is under.
         ...replyStamp(reply),
       });
+      if (!mountedRef.current) return;
       if (res.status === "not_saved") {
         setNotSaved(
           typeof res.words === "string" && res.words && !res.words.includes(value)
@@ -503,23 +547,29 @@ export function CredentialCard({
         ...(connected ? { connected } : {}),
       } as ConfigCard);
     } catch (err) {
+      if (!mountedRef.current) return;
       const detail = (err as { message?: string })?.message;
       setError(detail && !detail.includes(value) ? detail : "Couldn't save it — try again.");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function undo() {
-    if (!card.action_id) return;
+    if (busyRef.current || !card.action_id) return;
+    busyRef.current = true;
     setBusy(true);
+    setError("");
     try {
       await post(`/undo/${encodeURIComponent(card.action_id)}`, {});
+      if (!mountedRef.current) return;
       onSettle({ ...card, undone: true });
     } catch {
-      setError("Couldn't undo that — try again, or use Activity.");
+      if (mountedRef.current) setError("Couldn't undo that. Try again, or use Activity.");
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -566,6 +616,11 @@ export function CredentialCard({
           >
             Undo
           </button>
+        )}
+        {error && (
+          <p role="alert" className="basis-full text-[12px] text-tone-danger">
+            {error}
+          </p>
         )}
       </div>
     );

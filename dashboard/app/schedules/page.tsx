@@ -615,7 +615,7 @@ export default function SchedulesPage() {
           (isOnce
             ? "Pick the date and time it runs first."
             : isAdvanced
-              ? "Type a cron expression first."
+              ? "Type a custom repeat rule first."
               : "Choose how often it repeats first."),
       );
 
@@ -1091,7 +1091,7 @@ export default function SchedulesPage() {
                       </option>
                     ))}
                     <option value={ONCE}>Once at a specific time…</option>
-                    <option value={ADVANCED}>Advanced cron…</option>
+                    <option value={ADVANCED}>Custom repeat rule…</option>
                   </select>
                   {repeat === EVERY_MINUTE_CRON && (
                     <div data-testid="schedule-every-minute-warning" className="mt-1.5">

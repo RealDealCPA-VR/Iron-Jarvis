@@ -39,6 +39,7 @@ import { BranchMerge, BranchMergeRecord } from "@/components/harness/BranchMerge
 import { sessionCard } from "@/lib/mergeAny";
 import type { MergeRecord } from "@/lib/nightLand";
 import { ConfirmButton } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 import {
   PR_POLL_MS,
@@ -122,6 +123,7 @@ export function BranchView({
   /** The worktree was removed and the session archived. */
   onArchived?: () => void;
 }) {
+  const daemonEpoch = useDaemonEpoch();
   const [status, setStatus] = useState<BranchStatus | null>(null);
   const [changes, setChanges] = useState<FileChange[] | null>(null);
   const [more, setMore] = useState(false);
@@ -149,6 +151,11 @@ export function BranchView({
   // read again. A merge made another way (Keep these changes) is not a record.
   const mergedRef = useRef(merged);
   mergedRef.current = merged;
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const prevSessionIdRef = useRef(sessionId);
   const mergeUndone = useCallback((m: MergeRecord) => {
     const cur = mergedRef.current;
     if (!m.undone || !cur?.record || cur.record !== m.id) return;
@@ -161,42 +168,48 @@ export function BranchView({
   // before an action and answers after the next one must not put the old
   // branch back on the line.
   const readSeq = useRef(0);
+  const prSeq = useRef(0);
 
   const load = useCallback(async () => {
     if (removed) return;
     const seq = ++readSeq.current;
     try {
       const [st, raw] = await Promise.all([getBranchStatus(sessionId, root), getBranchChangesRaw(sessionId, root)]);
-      if (seq !== readSeq.current) return;
+      if (!mountedRef.current || seq !== readSeq.current) return;
       setStatus(st);
       setChanges(decodeChanges(raw));
       setMore(moreFiles(raw));
       setReadError(null);
     } catch (e) {
-      if (seq !== readSeq.current) return;
+      if (!mountedRef.current || seq !== readSeq.current) return;
       setReadError(gitRefusal(e, "The branch could not be read.").detail);
     }
   }, [sessionId, removed, root]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   useEffect(() => {
     void load();
-  }, [load, refreshKey, round]);
+  }, [load, refreshKey, round, daemonEpoch]);
 
   const readPr = useCallback(async () => {
+    const seq = ++prSeq.current;
     try {
       const info = await getPr(sessionId, root);
+      if (!mountedRef.current || seq !== prSeq.current) return;
       if (info) {
         setPr(info);
         if (info.url) setPrUrl(info.url);
       }
     } catch (e) {
+      if (!mountedRef.current || seq !== prSeq.current) return;
       setRefusal(gitRefusal(e, "The pull request could not be read."));
     }
   }, [sessionId, root]);
 
   useEffect(() => {
     if (prUrl && !removed) void readPr();
-  }, [prUrl, removed, readPr]);
+  }, [prUrl, removed, readPr, daemonEpoch]);
   // A pull request's checks change on GitHub's own time: read slowly, only
   // while the window is on screen.
   useVisibleInterval(() => void readPr(), PR_POLL_MS, !!prUrl && !removed);
@@ -212,7 +225,7 @@ export function BranchView({
     const seq = ++ciSeq.current;
     try {
       const view = await getCiView(sessionId);
-      if (seq === ciSeq.current) setCi(view);
+      if (mountedRef.current && seq === ciSeq.current) setCi(view);
     } catch {
       /* keep what was shown */
     }
@@ -242,7 +255,7 @@ export function BranchView({
     const seq = ++ghSeq.current;
     try {
       const view = await getPrComments(sessionId);
-      if (seq === ghSeq.current) setGithub(view.comments);
+      if (mountedRef.current && seq === ghSeq.current) setGithub(view.comments);
     } catch {
       /* keep what was shown */
     }
@@ -255,33 +268,90 @@ export function BranchView({
   }, [ghLive, readGithub, refreshKey]);
   useVisibleInterval(() => void readGithub(), PR_POLL_MS, ghLive);
 
-  async function act(name: string, fn: () => Promise<string | null>) {
+  const actSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      readSeq.current += 1;
+      prSeq.current += 1;
+      ciSeq.current += 1;
+      ghSeq.current += 1;
+      actSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === sessionId) return;
+    prevSessionIdRef.current = sessionId;
+    readSeq.current += 1;
+    prSeq.current += 1;
+    ciSeq.current += 1;
+    ghSeq.current += 1;
+    actSeqRef.current += 1;
+    busyRef.current = false;
+    setBusy(null);
+    setStatus(null);
+    setChanges(null);
+    setMore(false);
+    setReadError(null);
+    setRefusal(null);
+    setNote(null);
+    setMode("idle");
+    setMessage("");
+    setDraftNote("");
+    setTitle("");
+    setBody("");
+    setPrFallback(false);
+    setPr(null);
+    setPrUrl(git.prUrl);
+    setMerged(null);
+    setMerging(false);
+    setCi(null);
+    setGithub([]);
+  }, [sessionId, git.prUrl]);
+
+  async function act(name: string, fn: (stillLive: () => boolean) => Promise<string | null>) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
+    const stillLive = () =>
+      mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct;
     setBusy(name);
     setRefusal(null);
     setNote(null);
     let said: string | null = null;
     try {
-      said = await fn();
+      said = await fn(stillLive);
     } catch (e) {
-      setRefusal(gitRefusal(e));
+      if (stillLive()) setRefusal(gitRefusal(e));
     }
     // Review (v1.378.0, the walkthrough): the branch is read again BEFORE the
     // note says what happened, so "Committed …" never sits beside the line
     // from before the commit (and a grey Push).
     try {
-      await load();
+      if (stillLive()) await loadRef.current();
     } finally {
-      if (said) setNote(said);
-      setBusy(null);
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) {
+          if (said) setNote(said);
+          setBusy(null);
+        }
+      }
     }
   }
 
   async function startCommit() {
+    if (busyRef.current) return;
     setMode("commit");
     setMessage("");
     setDraftNote("");
-    await act("draft", async () => {
+    await act("draft", async (stillLive) => {
       const d = await draftCommit(sessionId, root);
+      if (!stillLive()) return null;
       setMessage(d.message);
       setDraftNote(d.drafted ? "" : d.note);
       return null;
@@ -289,8 +359,9 @@ export function BranchView({
   }
 
   async function doCommit() {
-    await act("commit", async () => {
+    await act("commit", async (stillLive) => {
       const done = await commitBranch(sessionId, message, root);
+      if (!stillLive()) return null;
       setMode("idle");
       onChanged?.();
       return `Committed ${done.sha}: ${done.subject}${done.note ? ` ${done.note}` : ""}`;
@@ -313,8 +384,9 @@ export function BranchView({
   }
 
   async function doPr() {
-    await act("pr", async () => {
+    await act("pr", async (stillLive) => {
       const made = await createPr(sessionId, title, body, root);
+      if (!stillLive()) return null;
       setMode("idle");
       setPrUrl(made.url);
       onChanged?.();
@@ -329,14 +401,16 @@ export function BranchView({
   // merge that cannot go through cleanly changes nothing. A commit that
   // landed before a refused merge is said beside the refusal.
   async function keep() {
-    await act("keep", async () => {
+    await act("keep", async (stillLive) => {
       let committed = "";
       if ((status?.uncommitted ?? 0) > 0) {
         const c = await commitBranch(sessionId, keepCommitMessage(status?.prDraft.title ?? ""), root);
+        if (!stillLive()) return null;
         committed = `Committed ${c.sha}.`;
       }
       try {
         const done = await mergeBranch(sessionId, root);
+        if (!stillLive()) return null;
         setMerged({ into: done.into, where: done.where });
         onChanged?.();
         const kept = done.where
@@ -344,6 +418,7 @@ export function BranchView({
           : `Kept: the changes are in ${done.into}. It is not checked out anywhere, so no folder changed.`;
         return committed ? `${committed} ${kept}` : kept;
       } catch (e) {
+        if (!stillLive()) return null;
         if (!committed) throw e;
         const r = gitRefusal(e);
         setRefusal({ ...r, detail: `${committed} ${r.detail}` });
@@ -481,8 +556,9 @@ export function BranchView({
                 : `Push ${git.branch}`
           }
           onClick={() =>
-            void act("push", async () => {
+            void act("push", async (stillLive) => {
               const done = await pushBranch(sessionId, root);
+              if (!stillLive()) return null;
               onChanged?.();
               return `Pushed ${done.branch || git.branch} to ${done.remote}.`;
             })
@@ -515,9 +591,11 @@ export function BranchView({
           </button>
         ) : null}
         <ConfirmButton
+          disabled={!!busy}
           onConfirm={() =>
-            act("discard", async () => {
+            act("discard", async (stillLive) => {
               const done = await discardBranch(sessionId, false, root);
+              if (!stillLive()) return null;
               onArchived?.();
               return done.note || "Its copy of the folder is in the trash.";
             })
@@ -713,9 +791,11 @@ export function BranchView({
         <div data-testid="branch-merged" className="flex flex-wrap items-center gap-2 text-[12px] text-zinc-400">
           <span>The work is in {merged.into}. This session&apos;s own copy of the folder is no longer needed.</span>
           <ConfirmButton
+            disabled={!!busy}
             onConfirm={() =>
-              act("remove", async () => {
+              act("remove", async (stillLive) => {
                 const done = await discardBranch(sessionId, true, root);
+                if (!stillLive()) return null;
                 onArchived?.();
                 return done.note || "Its copy of the folder is in the trash.";
               })

@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2, Mail, Paperclip, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { splitAddresses } from "@/components/chat/emailDraft";
 
 export type ComposeMode = "draft" | "send";
@@ -85,6 +86,16 @@ export function EmailComposeDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const firstField = useRef<HTMLInputElement | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const daemonEpoch = useDaemonEpoch();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -104,7 +115,7 @@ export function EmailComposeDialog({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   useEffect(() => {
     if (account !== undefined && account !== null) firstField.current?.focus();
@@ -117,7 +128,8 @@ export function EmailComposeDialog({
   const canSubmit = !busy && (mode === "draft" || toList.length > 0);
 
   async function submit() {
-    if (!canSubmit) return;
+    if (busyRef.current || !canSubmit) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     const { html, text } = getBody();
@@ -131,11 +143,13 @@ export function EmailComposeDialog({
         text,
         attachments: files.filter((f) => picked.has(f)),
       });
+      if (!mountedRef.current) return;
       onDone(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (mountedRef.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -224,8 +238,9 @@ export function EmailComposeDialog({
                   role="radio"
                   aria-checked={mode === m}
                   data-testid={`compose-mode-${m}`}
+                  disabled={busy}
                   onClick={() => setMode(m)}
-                  className={`rounded-md px-2.5 py-1 text-[12px] transition-colors ${
+                  className={`rounded-md px-2.5 py-1 text-[12px] transition-colors disabled:opacity-50 ${
                     mode === m
                       ? "bg-accent/[0.14] text-accent-soft"
                       : "text-zinc-400 hover:text-zinc-200"
@@ -242,6 +257,7 @@ export function EmailComposeDialog({
                 ref={firstField}
                 id="compose-to"
                 value={to}
+                disabled={busy}
                 onChange={(e) => setTo(e.target.value)}
                 placeholder={mode === "draft" ? "optional for a draft" : "name@example.com"}
                 className={input}
@@ -252,6 +268,7 @@ export function EmailComposeDialog({
               <input
                 id="compose-cc"
                 value={cc}
+                disabled={busy}
                 onChange={(e) => setCc(e.target.value)}
                 className={input}
               />
@@ -261,6 +278,7 @@ export function EmailComposeDialog({
               <input
                 id="compose-subject"
                 value={subject}
+                disabled={busy}
                 onChange={(e) => setSubject(e.target.value)}
                 className={input}
               />
@@ -280,6 +298,7 @@ export function EmailComposeDialog({
                       <input
                         id={`compose-file-${i}`}
                         type="checkbox"
+                        disabled={busy}
                         checked={picked.has(f)}
                         onChange={(e) =>
                           setPicked((prev) => {

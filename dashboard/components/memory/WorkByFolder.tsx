@@ -27,6 +27,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronRight, FolderClosed } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { timeAgo } from "@/lib/format";
 import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import {
@@ -95,6 +97,8 @@ type FolderWork = { state: "loading" } | { state: "failed"; error: FailureLike }
 /** `aboveSettled` (MemorySurface): the cards above this section have filled
  *  in, so a piece brought into view before that is brought into view again. */
 export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean } = {}) {
+  const epoch = useDaemonEpoch();
+  const visible = useDocumentVisible();
   const [folders, setFolders] = useState<WorkFolder[] | null>(null);
   const [building, setBuilding] = useState(false);
   const [foldersTotal, setFoldersTotal] = useState(0);
@@ -105,15 +109,24 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
   const [forgotten, setForgotten] = useState<ForgottenFolder[]>([]);
   // What the last Forget / Remember press did, in words (or why it could not).
   const [note, setNote] = useState<{ words: string; failed: boolean } | null>(null);
+  const [mutating, setMutating] = useState(false);
   const workRef = useRef<Record<string, FolderWork>>({});
   const rereads = useRef(0);
   const alive = useRef(true);
+  const readSeqRef = useRef(0);
+  const folderSeqRef = useRef<Record<string, number>>({});
+  const busyRef = useRef(false);
+  const failedRef = useRef<FailureLike | null>(failed);
+  failedRef.current = failed;
+  const foldersRef = useRef<WorkFolder[] | null>(folders);
+  foldersRef.current = folders;
 
   const read = useCallback(() => {
+    const seq = ++readSeqRef.current;
     Promise.resolve()
       .then(() => get<unknown>(WORK_FOLDERS_PATH))
       .then((raw) => {
-        if (!alive.current) return;
+        if (!alive.current || seq !== readSeqRef.current) return;
         const got = decodeFolders(raw);
         setFolders(got.folders);
         setBuilding(got.building);
@@ -122,7 +135,7 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
         setFailed(null);
       })
       .catch((e: unknown) => {
-        if (!alive.current) return;
+        if (!alive.current || seq !== readSeqRef.current) return;
         // An older Iron Jarvis has no work record: show nothing at all.
         // (Read off the failure's own status, never `instanceof`: many tests
         // mock lib/api whole.)
@@ -137,26 +150,53 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
     read();
     return () => {
       alive.current = false;
+      readSeqRef.current += 1;
     };
   }, [read]);
 
+  const seenEpochRef = useRef(epoch);
   useEffect(() => {
-    if (!building || rereads.current >= WORK_BUILD_REREADS) return;
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (failedRef.current || foldersRef.current === null) {
+      setHidden(false);
+      read();
+    }
+  }, [epoch, read]);
+
+  const wasHiddenBuildRef = useRef(false);
+  useEffect(() => {
+    if (!building || rereads.current >= WORK_BUILD_REREADS) {
+      wasHiddenBuildRef.current = false;
+      return;
+    }
+    if (!visible) {
+      wasHiddenBuildRef.current = true;
+      return;
+    }
+    if (wasHiddenBuildRef.current) {
+      wasHiddenBuildRef.current = false;
+      rereads.current += 1;
+      read();
+    }
     const t = setTimeout(() => {
+      if (rereads.current >= WORK_BUILD_REREADS) return;
       rereads.current += 1;
       read();
     }, WORK_BUILD_REREAD_MS);
     return () => clearTimeout(t);
-  }, [building, folders, read]);
+  }, [building, visible, folders, read]);
 
   const readFolder = useCallback((folder: string) => {
+    const seq = (folderSeqRef.current[folder] ?? 0) + 1;
+    folderSeqRef.current[folder] = seq;
     // What is already shown stays on screen while it is read again.
     if (workRef.current[folder]?.state !== "ready") {
       workRef.current = { ...workRef.current, [folder]: { state: "loading" } };
       setWork(workRef.current);
     }
     const settle = (next: FolderWork) => {
-      if (!alive.current) return;
+      if (!alive.current || folderSeqRef.current[folder] !== seq) return;
       workRef.current = { ...workRef.current, [folder]: next };
       setWork(workRef.current);
     };
@@ -181,6 +221,11 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
 
   const forget = useCallback(
     async (f: WorkFolder) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setMutating(true);
+      // Invalidate any in-flight list poll so a stale 4s building read cannot resurrect this folder.
+      readSeqRef.current += 1;
       try {
         const res = await post<{ removed?: number }>(WORK_FORGET_PATH, { folder: f.folder });
         // The pick-up card's cross note for this folder goes too (next
@@ -193,6 +238,9 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
       } catch (e) {
         if (!alive.current) return;
         setNote({ words: failureOf(e).message || "That folder could not be forgotten. Try again.", failed: true });
+      } finally {
+        busyRef.current = false;
+        if (alive.current) setMutating(false);
       }
     },
     [read],
@@ -204,7 +252,9 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
   const [making, setMaking] = useState<string | null>(null);
   const makeClient = useCallback(
     async (f: WorkFolder) => {
-      if (making) return;
+      if (busyRef.current || making) return;
+      busyRef.current = true;
+      setMutating(true);
       setMaking(f.folder);
       try {
         const res = await post<unknown>(CLIENTS_PATH, { folder: f.folder });
@@ -219,7 +269,11 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
         if (!alive.current) return;
         setNote({ words: pressFailed(failureOf(e), "make this folder a client"), failed: true });
       } finally {
-        if (alive.current) setMaking(null);
+        busyRef.current = false;
+        if (alive.current) {
+          setMaking(null);
+          setMutating(false);
+        }
       }
     },
     [making, read],
@@ -261,6 +315,9 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
 
   const remember = useCallback(
     async (f: ForgottenFolder) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setMutating(true);
       try {
         await post<unknown>(WORK_REMEMBER_PATH, { folder: f.folder });
         if (!alive.current) return;
@@ -269,6 +326,9 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
       } catch (e) {
         if (!alive.current) return;
         setNote({ words: failureOf(e).message || "That could not be changed. Try again.", failed: true });
+      } finally {
+        busyRef.current = false;
+        if (alive.current) setMutating(false);
       }
     },
     [read],
@@ -359,7 +419,7 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
                     <button
                       type="button"
                       data-testid="work-folder-make-client"
-                      disabled={making !== null}
+                      disabled={mutating || making !== null}
                       onClick={() => void makeClient(f)}
                       className="shrink-0 rounded px-1 py-0.5 text-[12px] text-zinc-500 underline-offset-2 hover:text-accent-soft hover:underline disabled:opacity-40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
                     >
@@ -393,6 +453,7 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
                           confirmLabel={FORGET_CONFIRM}
                           title={FORGET_TITLE}
                           testId="work-forget"
+                          disabled={mutating}
                           onConfirm={() => forget(f)}
                         />
                       </div>
@@ -425,6 +486,7 @@ export function WorkByFolder({ aboveSettled = false }: { aboveSettled?: boolean 
                   type="button"
                   className="shrink-0 text-accent underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
                   data-testid="work-remember"
+                  disabled={mutating}
                   onClick={() => void remember(f)}
                 >
                   {REMEMBER_LABEL}

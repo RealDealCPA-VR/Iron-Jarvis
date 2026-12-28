@@ -26,7 +26,7 @@
  *    the line and every row wrap (G11).
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { History, Undo2 } from "lucide-react";
 import { Button, LoaderInline, SuccessNote, WarnNote } from "@/components/ui";
@@ -66,8 +66,38 @@ export function ReplyChangeLine({
   const [confirming, setConfirming] = useState<DayChange[] | null>(null);
   const [result, setResult] = useState<UndoManyResult | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const undoingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const changes = set.changes;
+  const setIdsKey = useMemo(() => changes.map((c) => c.id).join(","), [changes]);
+  const setIdsKeyRef = useRef(setIdsKey);
+  setIdsKeyRef.current = setIdsKey;
+  const prevSetIdsKeyRef = useRef(setIdsKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSetIdsKeyRef.current === setIdsKey) return;
+    prevSetIdsKeyRef.current = setIdsKey;
+    setArmed(null);
+    setConfirming(null);
+    setResult(null);
+    setFailed(null);
+    setOpened(new Set());
+  }, [setIdsKey]);
+
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(null), 3500);
+    return () => clearTimeout(t);
+  }, [armed]);
+
   const can = useMemo(() => changes.filter((c) => c.state === "can"), [changes]);
   const stuck = useMemo(() => changes.filter((c) => c.state === "cannot"), [changes]);
   const undone = changes.filter((c) => c.state === "undone").length;
@@ -78,40 +108,52 @@ export function ReplyChangeLine({
   const offerAll = can.length > 0 && !set.more && can.length <= UNDO_MANY_MAX;
 
   async function putBack(ids: string[]) {
+    const startKey = setIdsKeyRef.current;
     setFailed(null);
     setResult(null);
     try {
-      setResult(await undoMany(ids));
+      const out = await undoMany(ids);
+      if (!mountedRef.current || setIdsKeyRef.current !== startKey) return;
+      setResult(out);
     } catch (e: unknown) {
+      if (!mountedRef.current || setIdsKeyRef.current !== startKey) return;
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
-      onChanged?.();
+      if (mountedRef.current) onChanged?.();
     }
   }
 
   async function undoOne(id: string) {
+    if (undoingRef.current) return;
     if (armed !== id) {
       setArmed(id);
       return;
     }
+    undoingRef.current = true;
     setArmed(null);
     setUndoing(id);
     try {
       await putBack([id]);
     } finally {
-      setUndoing(null);
+      undoingRef.current = false;
+      if (mountedRef.current) setUndoing(null);
     }
   }
 
   async function undoListed(rows: DayChange[]) {
+    if (undoingRef.current) return;
+    undoingRef.current = true;
     setUndoing("all");
     try {
       // Exactly the changes the confirmation listed (D-40.1); the daemon
       // puts them back newest first whatever the order.
       await putBack(rows.map((c) => c.id));
     } finally {
-      setUndoing(null);
-      setConfirming(null);
+      undoingRef.current = false;
+      if (mountedRef.current) {
+        setUndoing(null);
+        setConfirming(null);
+      }
     }
   }
 

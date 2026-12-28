@@ -34,6 +34,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Code2, Square, Users } from "lucide-react";
 
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { buildSessionHref } from "@/lib/buildLinks";
 import {
   LIVE_RUN_REFRESH_MS,
@@ -76,15 +77,22 @@ export function useOnScreen(ref: React.RefObject<Element | null>): boolean {
   return onScreen;
 }
 
-/** Read `load` once on mount, then every LIVE_RUN_REFRESH_MS while `going`,
- *  the card is on screen and the window is visible. */
-function useLiveRefresh(ref: React.RefObject<Element | null>, load: () => void, going: boolean): void {
+/** Read `load` once on mount (and whenever `runKey` or daemon epoch changes),
+ *  then every LIVE_RUN_REFRESH_MS while `going`, the card is on screen and
+ *  the window is visible. */
+function useLiveRefresh(
+  ref: React.RefObject<Element | null>,
+  load: () => void,
+  going: boolean,
+  runKey: string,
+): void {
   const onScreen = useOnScreen(ref);
+  const epoch = useDaemonEpoch();
   const loadRef = useRef(load);
   loadRef.current = load;
   useEffect(() => {
     loadRef.current();
-  }, []);
+  }, [runKey, epoch]);
   useVisibleInterval(() => loadRef.current(), LIVE_RUN_REFRESH_MS, going && onScreen);
 }
 
@@ -97,20 +105,31 @@ function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; di
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const note = text.trim();
-    if (!note || busy) return;
+    if (!note || busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setSaid(null);
     try {
       await send(note);
+      if (!mountedRef.current) return;
       setText("");
       setSaid({ ok: true, text: W.noteSent });
     } catch (err) {
-      setSaid({ ok: false, text: words(err, "The note could not be sent.") });
+      if (mountedRef.current) setSaid({ ok: false, text: words(err, "The note could not be sent.") });
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
   return (
@@ -151,6 +170,14 @@ function NoteBox({ send, disabled }: { send: (text: string) => Promise<void>; di
 function StopButton({ stop }: { stop: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   return (
     <span className="inline-flex items-center gap-1.5">
       <button
@@ -158,14 +185,17 @@ function StopButton({ stop }: { stop: () => Promise<void> }) {
         data-testid="live-run-stop"
         disabled={busy}
         onClick={async () => {
+          if (busyRef.current || busy) return;
+          busyRef.current = true;
           setBusy(true);
           setError("");
           try {
             await stop();
           } catch (e) {
-            setError(words(e, "It could not be stopped."));
+            if (mountedRef.current) setError(words(e, "It could not be stopped."));
           } finally {
-            setBusy(false);
+            busyRef.current = false;
+            if (mountedRef.current) setBusy(false);
           }
         }}
         className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-zinc-400 transition-colors hover:bg-white/[0.04] hover:text-zinc-200 disabled:opacity-40"
@@ -190,9 +220,34 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
   const [view, setView] = useState<MissionView | null>(null);
   const [gone, setGone] = useState(false);
   const [error, setError] = useState("");
+  const [unreadWords, setUnreadWords] = useState("");
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const prevIdRef = useRef(run.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevIdRef.current === run.id) return;
+    prevIdRef.current = run.id;
+    seqRef.current += 1;
+    setView(null);
+    setGone(false);
+    setError("");
+    setUnreadWords("");
+  }, [run.id]);
+
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const raw = await get<unknown>(`/sessions/${encodeURIComponent(run.id)}/mission`);
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (raw && typeof raw === "object" && (raw as { found?: unknown }).found === false) {
         setGone(true);
         return;
@@ -201,15 +256,14 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       if (v) setView(v);
       setError("");
     } catch {
-      setError(W.cantRead);
+      if (mountedRef.current && seq === seqRef.current) setError(W.cantRead);
     }
   }, [run.id]);
   const ended = !!view && MISSION_TERMINAL.has(view.session.status);
-  useLiveRefresh(ref, () => void load(), !ended && !gone);
+  useLiveRefresh(ref, () => void load(), !ended && !gone, run.id);
   // 39-b review: a note is read only at the top of a step, so one sent
   // during the last step never is. Once the run has ended, its notes are
   // read ONCE and the daemon's words say so (never "Note sent" as the end).
-  const [unreadWords, setUnreadWords] = useState("");
   useEffect(() => {
     if (!ended) return;
     let live = true;
@@ -269,6 +323,7 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       ) : null}
       {!readOnly && !ended && !gone ? (
         <NoteBox
+          key={run.id}
           send={async (text) => {
             await post(`/sessions/${encodeURIComponent(run.id)}/note`, { text });
           }}
@@ -277,6 +332,7 @@ function ObjectiveCard({ run, readOnly }: { run: LiveRun; readOnly: boolean }) {
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {!readOnly && !ended && !gone ? (
           <StopButton
+            key={run.id}
             stop={async () => {
               await post(`/sessions/${encodeURIComponent(run.id)}/cancel`);
               await load();
@@ -307,19 +363,44 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
   const [view, setView] = useState<CodingCardView | null>(null);
   const [gone, setGone] = useState(false);
   const [error, setError] = useState("");
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const runKey = `${run.id}:${run.turn ?? ""}`;
+  const prevKeyRef = useRef(runKey);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevKeyRef.current === runKey) return;
+    prevKeyRef.current = runKey;
+    seqRef.current += 1;
+    setView(null);
+    setGone(false);
+    setError("");
+  }, [runKey]);
+
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const raw = await get<unknown>(`/build/sessions/${encodeURIComponent(run.id)}`);
+      if (!mountedRef.current || seq !== seqRef.current) return;
       const v = decodeCodingView(raw, run.turn);
       if (v) setView(v);
       setError("");
     } catch (e) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setError(W.cantRead);
     }
   }, [run.id, run.turn]);
   const ended = !!view && view.state !== "working";
-  useLiveRefresh(ref, () => void load(), !ended && !gone);
+  useLiveRefresh(ref, () => void load(), !ended && !gone, runKey);
   // Stop and the note go to the turn that is running the card's work (a
   // restart's pass carries it on under a new turn), else the card's turn.
   const turn = view?.liveTurn || run.turn || "";
@@ -345,6 +426,7 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
       ) : null}
       {!readOnly && !ended && !gone && turn ? (
         <NoteBox
+          key={runKey}
           send={async (text) => {
             try {
               await post(`/chat/turns/${encodeURIComponent(turn)}/steer`, { text });
@@ -362,6 +444,7 @@ function CodingCard({ run, readOnly, resultBelow }: { run: LiveRun; readOnly: bo
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         {!readOnly && !ended && !gone && turn ? (
           <StopButton
+            key={runKey}
             stop={async () => {
               await post(`/chat/turns/${encodeURIComponent(turn)}/stop`);
               await load();

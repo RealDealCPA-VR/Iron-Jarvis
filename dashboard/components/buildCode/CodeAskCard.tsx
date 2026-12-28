@@ -185,6 +185,7 @@ function ApprovalBody({
     if (redirect !== null) redirectRef.current?.focus({ preventScroll: true });
   }, [redirect !== null]); // eslint-disable-line react-hooks/exhaustive-deps
   const sendRedirect = () => {
+    if (busy) return;
     const words = (redirect ?? "").trim();
     if (words) onAnswer({ decision: "deny", message: words });
   };
@@ -316,6 +317,7 @@ function ApprovalBody({
               placeholder={`Tell ${toolName} what to do instead…`}
               value={redirect}
               maxLength={2000}
+              disabled={busy}
               onChange={(e) => setRedirect(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -504,6 +506,9 @@ export function CodeAskCard({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const shownAtRef = useRef(0);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const answerSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [enterBlocked, setEnterBlocked] = useState(false);
   const blockedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enterOkRef = useRef(true);
@@ -520,17 +525,22 @@ export function CodeAskCard({
     }, ENTER_BLOCKED_MS);
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      answerSeqRef.current += 1;
+      busyRef.current = false;
       if (blockedTimerRef.current) clearTimeout(blockedTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
+    answerSeqRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
     if (!headId) return;
     shownAtRef.current = Date.now();
-    setBusy(false);
     setEnterBlocked(false);
     if (blockedTimerRef.current) {
       clearTimeout(blockedTimerRef.current);
@@ -543,9 +553,27 @@ export function CodeAskCard({
 
   const answer = useCallback(
     (a: CodeAnswer) => {
-      if (!head || busy) return;
+      if (!head || busyRef.current || busy) return;
+      busyRef.current = true;
+      const seq = ++answerSeqRef.current;
       setBusy(true);
-      onAnswer(head, a).finally(() => setBusy(false));
+      let pending: Promise<void>;
+      try {
+        pending = Promise.resolve(onAnswer(head, a));
+      } catch {
+        if (mountedRef.current && seq === answerSeqRef.current) {
+          busyRef.current = false;
+          setBusy(false);
+        }
+        return;
+      }
+      pending
+        .catch(() => undefined)
+        .finally(() => {
+          if (!mountedRef.current || seq !== answerSeqRef.current) return;
+          busyRef.current = false;
+          setBusy(false);
+        });
     },
     [head, busy, onAnswer],
   );
@@ -660,6 +688,7 @@ export function CodeAskCard({
   useEffect(() => {
     if (!headId) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.defaultPrevented || !bodyHasFocus()) return;
       if (document.querySelector('[aria-modal="true"], [role="menu"], [role="listbox"], [role="dialog"]')) return;
       if (wrapRef.current?.closest("[inert]")) return;

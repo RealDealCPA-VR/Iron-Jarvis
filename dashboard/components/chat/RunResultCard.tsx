@@ -28,7 +28,7 @@
  * status table's (lib/statusWords): "Done", never "Task complete".
  */
 
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   CheckCircle2,
   CircleStop,
@@ -423,6 +423,28 @@ export function RunResultCard({
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const errorsId = useId();
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const sessionIdRef = useRef(result.session_id);
+  sessionIdRef.current = result.session_id;
+  const prevSessionIdRef = useRef(result.session_id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSessionIdRef.current === result.session_id) return;
+    prevSessionIdRef.current = result.session_id;
+    busyRef.current = false;
+    setBusy(null);
+    setNote(null);
+    setErr(null);
+    setOpen(false);
+  }, [result.session_id]);
 
   const end = runEnd(result);
   const failed = end === "failed";
@@ -463,6 +485,9 @@ export function RunResultCard({
     ) : null;
 
   async function revert() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
     setBusy("revert");
     setErr(null);
     try {
@@ -470,7 +495,8 @@ export function RunResultCard({
         reverted: { action_id: string }[];
         skipped: { reason: string }[];
         considered: number;
-      }>(`/sessions/${result.session_id}/revert`, {});
+      }>(`/sessions/${startedSession}/revert`, {});
+      if (!mountedRef.current || sessionIdRef.current !== startedSession) return;
       // Honest either way: a partial revert says how many, and WHY the rest
       // stayed (usually "the file changed since", which is a refusal to
       // clobber newer work, not a failure).
@@ -481,22 +507,35 @@ export function RunResultCard({
       setNote(msg);
       onReverted?.(msg);
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current && sessionIdRef.current === startedSession) {
+        setErr(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      setBusy(null);
+      if (sessionIdRef.current === startedSession) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 
   async function cancel() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
     setBusy("cancel");
     setErr(null);
     try {
-      await post(`/sessions/${result.session_id}/cancel`, {});
-      setNote("Stopped.");
+      await post(`/sessions/${startedSession}/cancel`, {});
+      if (mountedRef.current && sessionIdRef.current === startedSession) setNote("Stopped.");
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : String(e));
+      if (mountedRef.current && sessionIdRef.current === startedSession) {
+        setErr(e instanceof ApiError ? e.message : String(e));
+      }
     } finally {
-      setBusy(null);
+      if (sessionIdRef.current === startedSession) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(null);
+      }
     }
   }
 

@@ -16,7 +16,7 @@
  *    with nothing done) offers **Review it**.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Circle, Loader2, Square } from "lucide-react";
 
 import { ApiError, post } from "@/lib/api";
@@ -126,21 +126,32 @@ export function JarvisRecorder({
   const [dropped, setDropped] = useState(0);
   const [name, setName] = useState("");
   const [proof, setProof] = useState<ProofRow[]>([]);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // The step count, read again only while recording and visible.
   useVisibleInterval(onChanged, RECORDING_EVERY_MS, recording);
 
   async function run(what: string, fn: () => Promise<void>, fallback: string) {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(what);
     setProblem("");
     setNote("");
     try {
       await fn();
     } catch (err) {
-      setProblem(problemOf(err, fallback));
+      if (mountedRef.current) setProblem(problemOf(err, fallback));
     } finally {
-      setBusy("");
+      busyRef.current = false;
+      if (mountedRef.current) setBusy("");
     }
   }
 
@@ -149,6 +160,7 @@ export function JarvisRecorder({
       "start",
       async () => {
         await post("/browser/jarvis/record/start");
+        if (!mountedRef.current) return;
         setReview(null);
         onChanged();
       },
@@ -160,6 +172,7 @@ export function JarvisRecorder({
       "stop",
       async () => {
         const got = await post<StopReply>("/browser/jarvis/record/stop");
+        if (!mountedRef.current) return;
         onChanged();
         if (got?.none) return;
         setReview(Array.isArray(got?.steps) ? got.steps : []);
@@ -180,6 +193,7 @@ export function JarvisRecorder({
           steps: review ?? [],
           proof: proofOf(proof),
         });
+        if (!mountedRef.current) return;
         setReview(null);
         setNote(String(got?.words || got?.message || `Saved “${name.trim()}”.`));
       },

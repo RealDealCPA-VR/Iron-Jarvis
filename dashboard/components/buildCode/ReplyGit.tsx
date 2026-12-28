@@ -30,6 +30,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { GitBranch, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   COMMIT_LABEL,
   MESSAGE_FROM_RECORD,
@@ -126,6 +127,7 @@ export const ReplyGit = memo(function ReplyGit({
   /** Something changed on the row (a commit, a pull request). */
   onChanged?: () => void;
 }) {
+  const daemonEpoch = useDaemonEpoch();
   const [git, setGit] = useState<AppGit | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [message, setMessage] = useState("");
@@ -138,12 +140,28 @@ export const ReplyGit = memo(function ReplyGit({
   const titleEdited = useRef(false);
   const seq = useRef(0);
   const draftSeq = useRef(0);
+  const actSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const prevSessionIdRef = useRef(sessionId);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seq.current += 1;
+      draftSeq.current += 1;
+      actSeqRef.current += 1;
+    };
+  }, []);
 
   const read = useCallback(async () => {
     const n = ++seq.current;
     try {
       const g = await api.getGit(sessionId);
-      if (n !== seq.current) return;
+      if (!mountedRef.current || n !== seq.current) return;
       setGit(g);
       if (g) {
         setTicked(new Set(g.files.filter((f) => f.ticked).map((f) => f.rel)));
@@ -152,11 +170,15 @@ export const ReplyGit = memo(function ReplyGit({
       }
     } catch {
       // A folder that cannot be read draws nothing (the Changes tab says why).
-      if (n === seq.current) setGit(null);
+      if (mountedRef.current && n === seq.current) setGit(null);
     }
   }, [sessionId, api]);
+  const readRef = useRef(read);
+  readRef.current = read;
 
   useEffect(() => {
+    const switched = prevSessionIdRef.current !== sessionId;
+    prevSessionIdRef.current = sessionId;
     edited.current = false;
     titleEdited.current = false;
     setNote("");
@@ -164,13 +186,32 @@ export const ReplyGit = memo(function ReplyGit({
     // The link of a pull request opened here comes back with the read (the
     // folder's branch may have changed since).
     setOpenedUrl("");
+    if (switched) {
+      seq.current += 1;
+      draftSeq.current += 1;
+      actSeqRef.current += 1;
+      busyRef.current = false;
+      setBusy("");
+      setGit(null);
+      setTicked(new Set());
+      setMessage("");
+      setTitle("");
+    }
     // Read once the reply's end has settled (its last rows land in a burst;
     // opened on a scratch daemon, each one asked again, one after another).
     const t = window.setTimeout(() => void read(), READ_AFTER_MS);
     return () => window.clearTimeout(t);
-  }, [read, readKey]);
+  }, [sessionId, read, readKey]);
+
+  const seenEpochRef = useRef(daemonEpoch);
+  useEffect(() => {
+    if (daemonEpoch === seenEpochRef.current) return;
+    seenEpochRef.current = daemonEpoch;
+    if (!busyRef.current) void read();
+  }, [daemonEpoch, read]);
 
   async function toggle(rel: string) {
+    if (busyRef.current) return;
     const next = new Set(ticked);
     if (next.has(rel)) next.delete(rel);
     else next.add(rel);
@@ -178,66 +219,96 @@ export const ReplyGit = memo(function ReplyGit({
     if (edited.current || !api.draftFor) return;
     // The message lists the ticked files: written again for them (the
     // record's draft, no model), unless the user has edited it.
+    const startedSession = sessionIdRef.current;
     const n = ++draftSeq.current;
     try {
-      const m = await api.draftFor(sessionId, Array.from(next));
-      if (n === draftSeq.current && !edited.current) setMessage(m);
+      const m = await api.draftFor(startedSession, Array.from(next));
+      if (mountedRef.current && sessionIdRef.current === startedSession && n === draftSeq.current && !edited.current) {
+        setMessage(m);
+      }
     } catch {
       /* the message stays as it is */
     }
   }
 
   async function commit() {
-    if (!git || busy) return;
+    if (busyRef.current || !git || busy) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     setBusy("commit");
     setRefusal(null);
     setNote("");
     try {
-      const done = await api.commit(sessionId, message, git.kind === "folder" ? Array.from(ticked) : null);
+      const done = await api.commit(startedSession, message, git.kind === "folder" ? Array.from(ticked) : null);
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       edited.current = false;
       setNote(`Committed ${done.sha}: ${done.subject}${done.note ? ` ${done.note}` : ""}`);
       onChanged?.();
-      await read();
+      await readRef.current();
     } catch (e) {
-      setRefusal(gitRefusal(e, "The commit did not go through."));
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        setRefusal(gitRefusal(e, "The commit did not go through."));
+      }
     } finally {
-      setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 
   async function openPr() {
-    if (!git || busy) return;
+    if (busyRef.current || !git || busy) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     setBusy("pr");
     setRefusal(null);
     setNote("");
     try {
-      const made = await api.openPr(sessionId, title, git.prDraft.body);
+      const made = await api.openPr(startedSession, title, git.prDraft.body);
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       setOpenedUrl(made.url);
       setNote(made.number ? `Pull request #${made.number} is open.` : "The pull request is open.");
       onChanged?.();
-      await read();
+      await readRef.current();
     } catch (e) {
-      setRefusal(gitRefusal(e, "The pull request was not opened."));
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        setRefusal(gitRefusal(e, "The pull request was not opened."));
+      }
     } finally {
-      setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 
   async function push() {
-    if (!git || busy) return;
+    if (busyRef.current || !git || busy) return;
+    busyRef.current = true;
+    const startedSession = sessionIdRef.current;
+    const myAct = ++actSeqRef.current;
     const n = git.unpushed;
     setBusy("push");
     setRefusal(null);
     setNote("");
     try {
-      const done = await api.push(sessionId);
+      const done = await api.push(startedSession);
+      if (!mountedRef.current || sessionIdRef.current !== startedSession || actSeqRef.current !== myAct) return;
       setNote(pushedWords(done.branch || git.branch, done.remote || git.remote, n));
       onChanged?.();
-      await read();
+      await readRef.current();
     } catch (e) {
-      setRefusal(gitRefusal(e, "The push did not go through."));
+      if (mountedRef.current && sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        setRefusal(gitRefusal(e, "The push did not go through."));
+      }
     } finally {
-      setBusy("");
+      if (sessionIdRef.current === startedSession && actSeqRef.current === myAct) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy("");
+      }
     }
   }
 

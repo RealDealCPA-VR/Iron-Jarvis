@@ -124,6 +124,7 @@ function LiveAttemptRow({ attempt: a }: { attempt: AttemptView }) {
       {a.state === "waiting" && a.ask ? (
         <div data-testid="attempt-ask" className="mt-1 pl-[22px]">
           <ApprovalCard
+            key={a.ask.id}
             scope="run"
             approval={{
               id: a.ask.id,

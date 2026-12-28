@@ -47,7 +47,7 @@ export const BASE_CATALOG: BaseOption[] = [
     kind: "markdown",
     label: "A folder on this PC",
     blurb:
-      "Any folder of notes — including an Obsidian vault. Searched and added to in place.",
+      "Any folder of notes, including an Obsidian vault. Searched and added to in place.",
     needs: "the folder",
     icon: "FolderOpen",
     effort: "quickest",
@@ -94,7 +94,7 @@ export const BASE_CATALOG: BaseOption[] = [
   },
   {
     kind: "mcp",
-    label: "An MCP memory server",
+    label: "A memory extension",
     blurb: "Paste a Claude-Desktop-style config and its memory becomes a base.",
     needs: "the server's config JSON",
     icon: "Boxes",
@@ -102,7 +102,7 @@ export const BASE_CATALOG: BaseOption[] = [
   },
   {
     kind: "http_rag",
-    label: "Your own search endpoint",
+    label: "Your own search address",
     blurb: "An HTTP API you host that answers search queries.",
     needs: "the endpoint URL (and a token, if it needs one)",
     icon: "Globe",

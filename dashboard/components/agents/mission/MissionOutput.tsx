@@ -182,6 +182,7 @@ function MissionApproval({
   return (
     <div data-testid="mission-approval" className="mt-3">
       <ApprovalCard
+        key={approval.id}
         approval={approval}
         scope="run"
         who={who}

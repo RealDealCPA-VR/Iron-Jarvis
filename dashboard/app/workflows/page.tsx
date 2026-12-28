@@ -439,6 +439,7 @@ function WorkflowBuilderChat({ builder }: { builder: WorkflowBuilder }) {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               send(input);
@@ -763,9 +764,12 @@ function RunHistory() {
     }
   }
 
+  const answeringRef = useRef(false);
+
   async function submitAnswer(runId: string) {
     const text = (answerDraft[runId] ?? "").trim();
-    if (!text || answeringId) return;
+    if (!text || answeringRef.current || answeringId) return;
+    answeringRef.current = true;
     setAnsweringId(runId);
     setAnswerErr(null);
     try {
@@ -777,6 +781,7 @@ function RunHistory() {
     } catch (e) {
       setAnswerErr(e instanceof ApiError ? e.message : String(e));
     } finally {
+      answeringRef.current = false;
       setAnsweringId(null);
     }
   }
@@ -1051,6 +1056,7 @@ function RunHistory() {
                               <div className="mt-1.5 flex items-center gap-1.5">
                                 <input
                                   value={answerDraft[String(r.id)] ?? ""}
+                                  disabled={answeringId === String(r.id)}
                                   onChange={(e) =>
                                     setAnswerDraft((d) => ({
                                       ...d,
@@ -1058,6 +1064,7 @@ function RunHistory() {
                                     }))
                                   }
                                   onKeyDown={(e) => {
+                                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                     if (e.key === "Enter")
                                       void submitAnswer(String(r.id));
                                   }}

@@ -313,38 +313,55 @@ function IronProxyBody({
   const [addProvider, setAddProvider] = useState<string>(ADDABLE_PROVIDERS[0]);
   const [addTitle, setAddTitle] = useState("");
   const [added, setAdded] = useState<{ id: string; title: string } | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   /** One request at a time; the daemon's `detail` sentence on failure. */
   async function run(key: string, fn: () => Promise<void>): Promise<boolean> {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(key);
     setActionError(null);
     setNote(null);
     onClearSignedIn?.();
     try {
       await fn();
-      return true;
+      return mountedRef.current;
     } catch (err) {
-      setActionError(errText(err));
+      if (mountedRef.current) setActionError(errText(err));
       return false;
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function toggle() {
+    if (busyRef.current) return;
     if (status.enabled || waiting) {
       setStopping(true);
-      await run("toggle", async () => {
+      const ok = await run("toggle", async () => {
         await post("/iron-proxy/disable");
       });
-      onEnableFailed(); // stop waiting either way
-      setStopping(false);
-      reload();
+      if (!mountedRef.current) return;
+      if (ok || !busyRef.current) {
+        onEnableFailed(); // stop waiting either way
+        setStopping(false);
+        reload();
+      }
       return;
     }
     const ok = await run("toggle", async () => {
       await post("/iron-proxy/enable");
     });
+    if (!mountedRef.current) return;
     if (ok) onEnablePosted();
     else onEnableFailed();
     reload();
@@ -356,6 +373,7 @@ function IronProxyBody({
         `/iron-proxy/accounts/${enc(id)}/signin`,
       );
       if (!res?.terminal_id) throw new Error("Iron Jarvis did not open a sign-in terminal.");
+      if (!mountedRef.current) return;
       // v1.303.3: watch a signed-out account so its chip flips to Ready on
       // its own (an account that is already usable has nothing to wait for).
       const acc = accounts.find((a) => a.id === id);
@@ -385,6 +403,7 @@ function IronProxyBody({
       const res = await post<unknown>(`/iron-proxy/accounts/${enc(id)}/open`);
       const paneId = openedPaneId(res);
       if (!paneId) throw new Error("Iron Jarvis did not open a Build terminal.");
+      if (!mountedRef.current) return;
       router.push(terminalsHref(paneId));
     });
   }
@@ -422,6 +441,7 @@ function IronProxyBody({
       `${a.id}:group`,
       async () => {
         await put("/settings/values", { values: { account_groups: next } });
+        if (!mountedRef.current) return;
         setSavedGroups({ groups: next, over });
       },
       into ? `${a.title} is in the “${into}” group.` : `${a.title} is in no group.`,
@@ -458,7 +478,7 @@ function IronProxyBody({
         role="switch"
         aria-checked={checked}
         aria-label="Use several accounts"
-        disabled={busy === "toggle"}
+        disabled={anyBusy}
         onClick={toggle}
         className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
           checked ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"

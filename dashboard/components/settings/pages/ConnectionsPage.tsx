@@ -613,13 +613,16 @@ function ConnectionCard({
   // Redirect-based flows in the DESKTOP app open the provider in the external
   // browser — no window.opener, so no postMessage back. Poll until connected.
   const mountedRef = useRef(true);
+  const busyRef = useRef(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollInFlightRef = useRef(false);
 
   function clearCompletionPoll() {
     if (pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
     }
+    pollInFlightRef.current = false;
   }
 
   useEffect(() => {
@@ -634,6 +637,9 @@ function ConnectionCard({
     clearCompletionPoll();
     const startedAt = Date.now();
     const myPoll = setInterval(async () => {
+      if (typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden")) return;
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       try {
         const d = await get<{ connections: Connection[] }>("/connections");
         if (!mountedRef.current || pollRef.current !== myPoll) return;
@@ -647,6 +653,8 @@ function ConnectionCard({
         }
       } catch {
         /* daemon hiccup — keep polling until the cap */
+      } finally {
+        if (pollRef.current === myPoll) pollInFlightRef.current = false;
       }
     }, 2000);
     pollRef.current = myPoll;
@@ -690,7 +698,8 @@ function ConnectionCard({
   /* --- API key connect ----------------------------------------------------- */
   async function connectKey(e: React.FormEvent) {
     e.preventDefault();
-    if (!key.trim()) return;
+    if (busyRef.current || !key.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setTest(null);
@@ -704,6 +713,7 @@ function ConnectionCard({
       const answer = await post<KeySaveAnswer>(`/connections/${conn.provider}/key?check=1`, {
         key: key.trim(),
       });
+      if (!mountedRef.current) return;
       if (answer?.saved === false) {
         if (answer.test && typeof answer.test.ok === "boolean") setTest(answer.test as ConnectionTestResult);
         setSaveWarn(KEY_NOT_SAVED_NOTE);
@@ -713,6 +723,7 @@ function ConnectionCard({
         answer?.test && typeof answer.test.ok === "boolean"
           ? (answer.test as ConnectionTestResult)
           : await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
+      if (!mountedRef.current) return;
       setTest(result);
       // The checked route makes nothing the default; while replies are
       // still the demo, a key that passed is chosen for answers with the
@@ -725,38 +736,46 @@ function ConnectionCard({
           /* the key is saved either way; the Connections card offers Make default */
         }
       }
+      if (!mountedRef.current) return;
       setKey("");
       setOpen(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /* --- Test ---------------------------------------------------------------- */
   async function runTest() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const result = await post<ConnectionTestResult>(`/connections/${conn.provider}/test`);
-      setTest(result);
+      if (mountedRef.current) setTest(result);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /* --- Disconnect ---------------------------------------------------------- */
   async function disconnect() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setTest(null);
     setAfterNote(null);
     try {
       const res = await del<unknown>(`/connections/${conn.provider}`);
+      if (!mountedRef.current) return;
       // v1.449.0 (item 24): the daemon moved the default BEFORE the account
       // went; say where it landed, in its own words.
       const moved = defaultReplacedWords(res);
@@ -766,35 +785,43 @@ function ConnectionCard({
       }
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /* --- Make default -------------------------------------------------------- */
   async function makeDefault() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await post(`/connections/${conn.provider}/default`);
+      if (!mountedRef.current) return;
       onChanged(); // reload the connections list (this card's badge)
       refreshDaemon(); // re-poll /health so the topbar model switcher updates too
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /* --- OAuth --------------------------------------------------------------- */
   async function connectOAuth() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setNeedsSecrets(false);
     setTest(null);
     try {
       const { authorization_url } = await get<OAuthStart>(`/oauth/${conn.provider}/start`);
+      if (!mountedRef.current) return;
       window.open(
         authorization_url,
         "ironjarvis-oauth",
@@ -805,32 +832,37 @@ function ConnectionCard({
       if (manualCodeFlow) setManualOpen(true);
       else startCompletionPoll();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 400) {
         setNeedsSecrets(true);
       } else {
         setError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   /* --- Manual-code OAuth completion (paste the code the provider showed) --- */
   async function submitManualCode(e: React.FormEvent) {
     e.preventDefault();
-    if (!manualCode.trim()) return;
+    if (busyRef.current || !manualCode.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       await post(`/oauth/${conn.provider}/complete`, { code: manualCode.trim() });
+      if (!mountedRef.current) return;
       setTest({ ok: true, detail: `${conn.display_name} connected via OAuth.` });
       setManualCode("");
       setManualOpen(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -876,7 +908,7 @@ function ConnectionCard({
           <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-[11px] leading-relaxed text-zinc-400">
             <li>
               {conn.oauth_help ||
-                `${conn.display_name} needs an OAuth app that you register yourself.`}
+                `${conn.display_name} needs a sign-in app that you register yourself.`}
             </li>
             <li>
               Allow this redirect address:{" "}
@@ -900,7 +932,7 @@ function ConnectionCard({
               rel="noreferrer"
               className="mt-2 flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
             >
-              Manage OAuth app in {meta.docsLabel} <ExternalLink size={11} />
+              Manage sign-in app in {meta.docsLabel} <ExternalLink size={11} />
             </a>
           )}
         </details>
@@ -970,7 +1002,7 @@ function ConnectionCard({
           rel="noreferrer"
           className="flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-accent-soft"
         >
-          Manage OAuth app in {meta.docsLabel} <ExternalLink size={11} />
+          Manage sign-in app in {meta.docsLabel} <ExternalLink size={11} />
         </a>
       )}
       {needsSecrets && (

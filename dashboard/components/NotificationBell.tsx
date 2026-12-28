@@ -1652,10 +1652,19 @@ function WaitingRunRow({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function submit(answer: string) {
     const trimmed = answer.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -1666,6 +1675,8 @@ function WaitingRunRow({
         answer: trimmed,
       });
     } catch (e) {
+      busyRef.current = false;
+      if (!mountedRef.current) return;
       const msg = e instanceof ApiError ? e.message : String(e);
       if (e instanceof ApiError && e.status === 409) {
         onConflict(ask, msg); // answered elsewhere — the row leaves, the note stays
@@ -1675,6 +1686,8 @@ function WaitingRunRow({
       }
       return;
     }
+    busyRef.current = false;
+    if (!mountedRef.current) return;
     onAnswered(ask); // unmounts this row — no state updates past this point
   }
 
@@ -1708,7 +1721,9 @@ function WaitingRunRow({
             <input
               value={text}
               onChange={(e) => setText(e.target.value)}
+              disabled={busy}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") void submit(text);
               }}
               placeholder="Type your answer. The run continues."

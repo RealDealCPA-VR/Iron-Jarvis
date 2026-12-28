@@ -107,7 +107,14 @@ function MemberRow({
   const [roles, setRoles] = useState<string[]>(m.roles);
   const [account, setAccount] = useState(m.account);
   const pending = useRef(0);
+  const mountedRef = useRef(true);
   const serverRoles = m.roles.join(",");
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     if (pending.current === 0) setRoles(serverRoles ? serverRoles.split(",") : []);
   }, [serverRoles]);
@@ -121,25 +128,33 @@ function MemberRow({
     setError(null);
     try {
       await patch(`/agents/${encodeURIComponent(m.name)}`, body);
-      onChanged();
+      if (mountedRef.current) onChanged();
     } catch (err) {
-      undo();
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) {
+        undo();
+        setError(err instanceof ApiError ? err.message : String(err));
+      }
     } finally {
-      pending.current -= 1;
-      setBusy(false);
+      pending.current = Math.max(0, pending.current - 1);
+      if (mountedRef.current && pending.current === 0) setBusy(false);
     }
   }
 
   // v1.423.0 (Team notes): take an accepted habit back (the daemon writes
   // its TEAM-NOTES.md again — never over a hand edit) and read the team again.
   async function removeNote(id: string) {
+    if (pending.current > 0) return;
+    pending.current += 1;
+    setBusy(true);
     setError(null);
     try {
       await post(`/team/notes/${encodeURIComponent(id)}/remove`);
-      onChanged();
+      if (mountedRef.current) onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      pending.current = Math.max(0, pending.current - 1);
+      if (mountedRef.current && pending.current === 0) setBusy(false);
     }
   }
 
@@ -255,6 +270,7 @@ function MemberRow({
                     variant="calm"
                     label="Remove"
                     confirmLabel="Remove?"
+                    disabled={busy}
                     title="Stop showing this habit to the member"
                     onConfirm={() => removeNote(n.id)}
                   />
@@ -328,6 +344,7 @@ function StarterPanel({
   preview,
   models,
   busy,
+  loading = false,
   onPaid,
   onCreate,
   onCancel,
@@ -335,6 +352,7 @@ function StarterPanel({
   preview: StarterPreview;
   models: readonly ModelOption[];
   busy: boolean;
+  loading?: boolean;
   onPaid: (on: boolean) => void;
   onCreate: (rows: { key: string; name: string; roles: string[] }[]) => void;
   onCancel: () => void;
@@ -436,10 +454,10 @@ function StarterPanel({
           variant="primary"
           size="sm"
           data-testid="team-starter-create"
-          disabled={busy || ticked.length === 0}
+          disabled={busy || loading || ticked.length === 0}
           onClick={() => onCreate(ticked.map((r) => ({ key: r.key, name: pickOf(r).name, roles: pickOf(r).roles })))}
         >
-          {busy ? "Creating…" : ticked.length ? `Create (${ticked.length})` : "Create"}
+          {busy ? "Creating…" : loading ? "Updating…" : ticked.length ? `Create (${ticked.length})` : "Create"}
         </Button>
         <Button size="sm" onClick={onCancel} disabled={busy}>
           Cancel
@@ -459,25 +477,41 @@ export function ModelTeam() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const reloadTeam = team.reload;
+  const previewSeqRef = useRef(0);
+  const creatingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewSeqRef.current += 1;
+    };
+  }, []);
 
   const view = useMemo(() => decodeTeam(team.data), [team.data]);
   const accounts = useMemo(() => decodeAccounts(accountsApi.data), [accountsApi.data]);
 
   const openPreview = useCallback(async (paid: boolean) => {
+    const seq = ++previewSeqRef.current;
     setLoadingPreview(true);
     setError(null);
     setDone(null);
     try {
-      setPreview(decodeStarter(await get(`/team/starter${paid ? "?paid=1" : ""}`)));
+      const next = decodeStarter(await get(`/team/starter${paid ? "?paid=1" : ""}`));
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
+      setPreview(next);
     } catch (err) {
+      if (!mountedRef.current || seq !== previewSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setLoadingPreview(false);
+      if (mountedRef.current && seq === previewSeqRef.current) setLoadingPreview(false);
     }
   }, []);
 
   async function create(rows: { key: string; name: string; roles: string[] }[]) {
-    if (!preview) return;
+    if (creatingRef.current || !preview) return;
+    creatingRef.current = true;
     setCreating(true);
     setError(null);
     try {
@@ -485,6 +519,7 @@ export function ModelTeam() {
         created?: unknown;
         skipped?: unknown;
       };
+      if (!mountedRef.current) return;
       const created = Array.isArray(out?.created) ? out.created.filter((n) => typeof n === "string") : [];
       const skipped = Array.isArray(out?.skipped) ? out.skipped.length : 0;
       setDone(
@@ -494,9 +529,10 @@ export function ModelTeam() {
       setPreview(null);
       reloadTeam();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setCreating(false);
+      creatingRef.current = false;
+      if (mountedRef.current) setCreating(false);
     }
   }
 
@@ -543,10 +579,15 @@ export function ModelTeam() {
             // already ticked, named and given roles (new rows start as offered).
             preview={preview}
             models={models}
-            busy={creating || loadingPreview}
+            busy={creating}
+            loading={loadingPreview}
             onPaid={(on) => void openPreview(on)}
             onCreate={(rows) => void create(rows)}
-            onCancel={() => setPreview(null)}
+            onCancel={() => {
+              previewSeqRef.current += 1;
+              setLoadingPreview(false);
+              setPreview(null);
+            }}
           />
         ) : (
           <Button

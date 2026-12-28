@@ -307,6 +307,25 @@ export function ApprovalCard({
   const redirectable = compact && !!onRedirect;
   const [redirect, setRedirect] = useState<string | null>(null);
   const redirectRef = useRef<HTMLInputElement | null>(null);
+  const sentRef = useRef<"" | "once" | "conversation" | "deny" | "tab" | "always">("");
+  const reqIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    reqIdRef.current += 1;
+    sentRef.current = "";
+    setSent("");
+    setError(null);
+    setRedirect(null);
+  }, [approval.id]);
+
   useEffect(() => {
     if (redirect !== null) redirectRef.current?.focus({ preventScroll: true });
     // The caret goes to the field the moment it opens — not on every letter.
@@ -314,13 +333,16 @@ export function ApprovalCard({
   }, [redirect === null]);
 
   async function decide(decision: "once" | "conversation" | "deny" | "tab" | "always") {
-    if (sent) return;
+    if (sentRef.current || sent) return;
+    sentRef.current = decision;
+    const reqId = ++reqIdRef.current;
     setSent(decision);
     setError(null);
     try {
       await post(`/chat/approvals/${encodeURIComponent(approval.id)}`, {
         decision,
       });
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
       if (decision === "conversation") {
         // 20-b: the extension only on the card that asks to use one; every
         // other card hands the tool alone, exactly as before.
@@ -329,9 +351,11 @@ export function ApprovalCard({
       }
       onAnswered?.(decision);
     } catch (err) {
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
       // A 404 means the wait already ended (timeout, or the turn moved on) —
       // the card is about to unmount; anything else re-enables the buttons so
       // the user is never stranded mid-pause with a dead card.
+      sentRef.current = "";
       setSent("");
       setError(err instanceof Error ? err.message : String(err));
       // v1.449.0 review: a surface that re-reads on an answer (the mission
@@ -350,21 +374,30 @@ export function ApprovalCard({
    *  user declined); a Deny that failed keeps the words in the field. */
   async function sendRedirect() {
     const text = (redirect ?? "").trim();
-    if (!text || sent || !onRedirect) return;
+    if (!text || sentRef.current || sent || !onRedirect) return;
+    sentRef.current = "deny";
+    const reqId = ++reqIdRef.current;
     setSent("deny");
     setError(null);
     try {
       await post(`/chat/approvals/${encodeURIComponent(approval.id)}`, { decision: "deny" });
     } catch (err) {
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      sentRef.current = "";
       setSent("");
       setError(err instanceof Error ? err.message : String(err));
+      if (err && typeof err === "object" && (err as { status?: unknown }).status === 404) onAnswered?.("deny");
       return;
     }
+    if (reqId !== reqIdRef.current) return;
     onAnswered?.("deny");
     try {
       await onRedirect(text);
-    } catch {
-      // The page says what became of the words (the box keeps them).
+    } catch (err) {
+      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      sentRef.current = "";
+      setSent("");
+      setError(err instanceof Error && err.message ? err.message : "Could not send those instructions.");
     }
   }
 
@@ -735,7 +768,7 @@ export function ApprovalCard({
       </>
       )}
 
-      {error && <p className="text-[11px] text-tone-danger">{error}</p>}
+      {error && <p role="alert" className="text-[11px] text-tone-danger">{error}</p>}
 
       <div className="flex flex-wrap items-center gap-2">
         {browserAction && (

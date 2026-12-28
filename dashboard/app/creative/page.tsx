@@ -3029,6 +3029,7 @@ function StudioView({
                                   setIntakeAnswers((prev) => ({ ...prev, [q.key]: e.target.value }))
                                 }
                                 onKeyDown={(e) => {
+                                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                   if (e.key === "Enter") {
                                     e.preventDefault();
                                     submitIntake();
@@ -3078,6 +3079,7 @@ function StudioView({
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") {
                       e.preventDefault();
                       void send();
@@ -3521,6 +3523,7 @@ function StudioView({
                     value={newFolder}
                     onChange={(e) => setNewFolder(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         void createSubfolder();

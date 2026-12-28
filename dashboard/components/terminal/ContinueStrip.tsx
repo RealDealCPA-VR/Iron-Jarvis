@@ -28,7 +28,7 @@
  * Exported apart from TerminalPane so a test can mount it (xterm cannot).
  */
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRightLeft, LogIn, Loader2, RotateCcw, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
 import { usePolledApi } from "@/lib/useApi";
@@ -156,6 +156,14 @@ function ContinueStrip({
   const next = nextAccount(snap, account.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // Third plan TM4 (G15): the account the daemon said it would use instead,
   // after it refused the one this strip named — offered for the next press.
   const [offer, setOffer] = useState<ContinueTarget | null>(null);
@@ -167,6 +175,8 @@ function ContinueStrip({
   const canPress = target !== null || next.kind === "unknown";
 
   async function go() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     const asked = target;
@@ -179,16 +189,18 @@ function ContinueStrip({
       rememberContinued(res.pane.id, res.from?.title || account.title, continuedNote(res, asked));
       // This pane is still at its limit: it has been answered, so it stops asking.
       dismissedLine.set(paneId, limitKey(limit));
-      setOffer(null);
+      if (mountedRef.current) setOffer(null);
       changed();
       onOpened(res.pane);
     } catch (err) {
+      if (!mountedRef.current) return;
       // The daemon's one plain sentence (409: no free account, this PC's login…).
       setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
       // A refused name comes back with the account it would use instead.
       setOffer(continueInstead(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -322,6 +334,14 @@ export function ResumeFailedStrip({
   useStoreVersion();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   if (signIn && dismissedFailure.get(paneId) !== signInNeededKey(signIn)) {
     return <SignInNeededStrip paneId={paneId} need={signIn} onOpened={onOpened} />;
   }
@@ -331,6 +351,8 @@ export function ResumeFailedStrip({
   const hereShort = accounts?.anthropic?.title ? `“${accounts.anthropic.title}”` : "this account";
 
   async function go() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -344,9 +366,10 @@ export function ResumeFailedStrip({
       changed();
       if (target !== paneId && res?.pane) onOpened(res.pane as ContinuedPane);
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -418,8 +441,18 @@ function SignInNeededStrip({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   async function signIn() {
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -434,12 +467,14 @@ function SignInNeededStrip({
       } catch {
         row = undefined;
       }
+      if (!mountedRef.current) return;
       if (row) onOpened(row);
       else window.location.assign(terminalsHref(id));
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof ApiError || err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

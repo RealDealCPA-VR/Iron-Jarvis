@@ -27,9 +27,10 @@
 // endpoint simply has no card. Not an error, not an empty box advertising a
 // feature that isn't there.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Inbox, Plug, RotateCw, ShieldAlert, Link2, Wrench, X } from "lucide-react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card, ErrorNote, LoaderInline, SuccessNote } from "@/components/ui";
 import { Reveal } from "@/components/motion";
 
@@ -121,6 +122,7 @@ function ArgvChips({ argv }: { argv: string[] }) {
  * error — "no agent has hit a wall" is the good outcome, not a fault.
  */
 export function ProposalsCard() {
+  const daemonEpoch = useDaemonEpoch();
   const [payload, setPayload] = useState<ProposalsPayload | null>(null);
   // true = this daemon has no /capability/proposals -> render nothing at all.
   const [absent, setAbsent] = useState(false);
@@ -130,10 +132,24 @@ export function ProposalsCard() {
     null,
   );
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const refreshSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeqRef.current += 1;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     try {
-      setPayload(await get<ProposalsPayload>("/capability/proposals"));
+      const next = await get<ProposalsPayload>("/capability/proposals");
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
+      setPayload(next);
       setAbsent(false);
       // CLEARED ON SUCCESS, like lib/useApi does (review fix). This card has no
       // polling and no Retry button, so an error left set outlived the failure
@@ -142,6 +158,7 @@ export function ProposalsCard() {
       // user stayed on /tools.
       setError(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return;
       if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
         setAbsent(true);
         return;
@@ -155,7 +172,7 @@ export function ProposalsCard() {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, daemonEpoch]);
 
   /** POST approve|reject for one row, then re-read the queue.
    *
@@ -164,7 +181,8 @@ export function ProposalsCard() {
    *  local "remove the row" would show a request as handled that is still in
    *  the queue on the daemon. */
   async function decide(p: CapabilityProposal, action: "approve" | "reject") {
-    if (busy) return;
+    if (busyRef.current || busy) return;
+    busyRef.current = true;
     setBusy({ id: p.id, action });
     setNote(null);
     setRowErrors((e) => {
@@ -176,6 +194,7 @@ export function ProposalsCard() {
       const res = await post<{
         applied?: { created?: string; permission_key?: string; permission_mode?: string };
       }>(`/capability/proposals/${encodeURIComponent(p.id)}/${action}`);
+      if (!mountedRef.current) return;
       if (action === "approve") {
         // Report what the server said it CREATED and the mode it read back off
         // the live engine — not what this card forecast before the click. A
@@ -187,7 +206,7 @@ export function ProposalsCard() {
         const mode = applied?.permission_mode || "";
         setNote(
           key && mode
-            ? `Created “${created}”. It runs as ${key} at “${mode}” — it still needs your say-so each time.`
+            ? `Created “${created}”. It runs as ${key} at “${mode}”, so it still needs your say-so each time.`
             : `Created “${created}”.`,
         );
       } else {
@@ -195,6 +214,7 @@ export function ProposalsCard() {
       }
       void refresh();
     } catch (err) {
+      if (!mountedRef.current) return;
       setRowErrors((e) => ({
         ...e,
         [p.id]: err instanceof ApiError ? err.message : String(err),
@@ -203,7 +223,8 @@ export function ProposalsCard() {
       // card keeps showing it rather than quietly dropping a live request.
       void refresh();
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -242,7 +263,7 @@ export function ProposalsCard() {
           When a task would have gone better with a tool Iron Jarvis doesn&apos;t have,
           the agent asks for it here instead of working around it.{" "}
           <span className="text-zinc-300">
-            Asking creates nothing — approving is what creates it.
+            Asking creates nothing; approving is what creates it.
           </span>{" "}
           Whatever you approve is still permission-gated: it asks you before every
           single use, and the tools on the deny floor can never be raised.
@@ -274,7 +295,7 @@ export function ProposalsCard() {
         {unknown ? null : pending.length === 0 ? (
           <p className="text-[13px] leading-relaxed text-zinc-600">
             Nothing to review. When an agent runs into something it has no tool for,
-            the request lands here with its reason — you approve or turn it down.
+            the request lands here with its reason, and you approve or turn it down.
           </p>
         ) : (
           <ul className="space-y-3">
@@ -358,7 +379,7 @@ export function ProposalsCard() {
                   {wanted && wanted !== "ask" && (
                     <p className="mt-1 text-[11.5px] leading-relaxed text-amber-300/80">
                       The agent asked to run this at “{wanted}”. Approving does not
-                      grant that — approval never writes a permission, so it still
+                      grant that: approval never writes a permission, so it still
                       asks.
                     </p>
                   )}
@@ -388,10 +409,10 @@ export function ProposalsCard() {
                       aria-label={`Approve “${p.name}”`}
                       title={
                         blocked
-                          ? "This can never be granted — see the reason above"
+                          ? "This can never be granted. See the reason above."
                           : canApply
                             ? `Create “${p.name}” now. It will still ask before every use.`
-                            : "Iron Jarvis can't create this one for you — see the note above"
+                            : "Iron Jarvis can't create this one for you. See the note above."
                       }
                       className="btn-accent py-1.5 text-xs disabled:opacity-50"
                     >

@@ -22,8 +22,9 @@
  *    window and the control its first step needs, and changes nothing.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { pictureHref } from "@/lib/replayPicture";
 import { ConfirmButton } from "@/components/ui";
 import { replayProofOf } from "@/components/schedules/RecordedTaskRow";
@@ -59,59 +60,89 @@ export function DesktopTaskRow({
   proof: unknown;
   onChanged?: () => void;
 }) {
+  const epoch = useDaemonEpoch();
   const [consent, setConsent] = useState<DesktopConsent | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<"allow" | "check" | null>(null);
   const recorded = typeof task === "string" && task.trim() !== "";
   const last = replayProofOf(proof);
+  const seqRef = useRef(0);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
-      setConsent(await get<DesktopConsent>(`/desktop/replays/${encodeURIComponent(name)}`));
+      const next = await get<DesktopConsent>(`/desktop/replays/${encodeURIComponent(name)}`);
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      setConsent(next);
+      setLoadFailed(false);
+      setNote(null);
     } catch (err) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setConsent(null);
+      setLoadFailed(true);
       setNote(err instanceof ApiError ? err.message : String(err));
     }
   }, [name]);
 
   useEffect(() => {
     if (recorded) void load();
-  }, [recorded, load, last?.words]);
+  }, [recorded, load, last?.words, epoch]);
 
   if (!recorded) return null;
   const programs = consent?.programs ?? [];
   const href = pictureHref(last?.picture_url);
 
   async function allow() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("allow");
     setNote(null);
+    setLoadFailed(false);
     try {
       await post(`/desktop/replays/${encodeURIComponent(name)}/allow`, {
         programs: programs.map((p) => p.path),
         steps_hash: consent?.steps_hash ?? "",
       });
+      if (!mountedRef.current) return;
       await load();
-      onChanged?.();
+      if (mountedRef.current) onChanged?.();
     } catch (err) {
       // Refused (the task changed since the row showed it, say): the row
       // reads the task again, so what it shows is what the next Allow is for.
+      if (!mountedRef.current) return;
       await load();
-      setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
   async function check() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy("check");
     setNote(null);
+    setLoadFailed(false);
     try {
       const out = await post<{ ok?: boolean; words?: string }>("/desktop/precheck", { task });
-      setNote(out?.words || null);
+      if (mountedRef.current) setNote(out?.words || null);
     } catch (err) {
-      setNote(err instanceof ApiError ? err.message : String(err));
+      if (mountedRef.current) setNote(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(null);
     }
   }
 
@@ -172,8 +203,18 @@ export function DesktopTaskRow({
         </button>
       </span>
       {note ? (
-        <span className="block break-words text-zinc-400" data-testid={`desktop-task-note-${name}`}>
-          {note}
+        <span className="flex flex-wrap items-center gap-2 break-words text-zinc-400" data-testid={`desktop-task-note-${name}`}>
+          <span>{note}</span>
+          {loadFailed ? (
+            <button
+              type="button"
+              data-testid={`desktop-task-retry-${name}`}
+              onClick={() => void load()}
+              className="rounded text-accent-soft underline-offset-2 hover:underline"
+            >
+              Try again
+            </button>
+          ) : null}
         </span>
       ) : null}
     </div>
