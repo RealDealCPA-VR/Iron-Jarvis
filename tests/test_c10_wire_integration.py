@@ -53,6 +53,7 @@ from iron_jarvis.core.models import (
     ChatThreadRecord,
     Project,
     ProjectKnowledge,
+    Session,
     ToolInvocation,
     UndoJournal,
 )
@@ -76,6 +77,7 @@ from iron_jarvis.harness.swarm_tools import (
 from iron_jarvis.iron_proxy import service as iron_proxy_service
 from iron_jarvis.iron_proxy.service import IronProxyService, _StartProblem
 from iron_jarvis.kits.bundle import export_bundle, scrub_text
+from iron_jarvis.learning.engine import LearningEngine
 from iron_jarvis.learning.models import LessonRecord
 from iron_jarvis.ltm.base import MarkdownDirConnector
 from iron_jarvis.ltm.manager import LongTermMemory
@@ -401,6 +403,40 @@ def test_c10_wire_client_wall_profile_memory_workflows_kits_and_proposals(
             engine, folder="", turn=TurnWall(ok=True, outside=False)
         ) == ["Prefer short numbered checklists."]
 
+        # Ordinary in-app apply_to_prompt keeps a distilled lesson whose evidence
+        # points to synthetic/pruned session IDs, while still withholding lessons
+        # linked to an existing Local-only Session row.
+        with session_scope(engine) as db:
+            db.add(
+                Session(
+                    id="sess_lo_existing",
+                    task="Private local task",
+                    workspace_path=str(general),
+                    options_json=json.dumps({"local_only": True}),
+                )
+            )
+            db.add_all([
+                LessonRecord(
+                    scope="user",
+                    source="distilled",
+                    status="confirmed",
+                    text="Keep distilled steps small and verified.",
+                    evidence_json=json.dumps([{"link": "/sessions/sess_synth_0", "where": "run"}]),
+                ),
+                LessonRecord(
+                    scope="user",
+                    source="distilled",
+                    status="confirmed",
+                    text="Never leak private local session distilled note.",
+                    evidence_json=json.dumps([{"link": "/sessions/sess_lo_existing", "where": "run"}]),
+                ),
+            ])
+            db.commit()
+        with wm_wall.turn_scope(TurnWall()), egress.local_only_scope(False):
+            in_app_prompt = LearningEngine(engine).apply_to_prompt("BASE")
+        assert "Keep distilled steps small and verified." in in_app_prompt
+        assert "Never leak private local session distilled note." not in in_app_prompt
+
         # --- C10-A2 + C10-A8: MemoryFabric & Agent Notebook chunked client wall ---
         fab = MemoryFabric(engine=engine)
         outside_turn = TurnWall(ok=True, outside=True)
@@ -440,6 +476,12 @@ def test_c10_wire_client_wall_profile_memory_workflows_kits_and_proposals(
             notify_steps,
             "Hartleys quarterly tax close",
             project_id="p-hartleys",
+            local_only=True,
+        )
+        wstore.save(
+            "plain-local-only",
+            notify_steps,
+            "Owner private local workflow",
             local_only=True,
         )
         wstore.save(
@@ -485,19 +527,30 @@ def test_c10_wire_client_wall_profile_memory_workflows_kits_and_proposals(
                 assert listed.ok is True
                 names = [w["name"] for w in listed.data["workflows"]]
                 assert "hartleys-tax-close" not in names
+                assert "plain-local-only" not in names
                 assert "general-unc-template" in names
 
                 miss = await run_tool.execute({"name": "no-such-wf"}, wf_ctx)
                 assert miss.ok is False
                 assert "hartleys-tax-close" not in (miss.error or "")
+                assert "plain-local-only" not in (miss.error or "")
 
                 blocked = await run_tool.execute({"name": "hartleys-tax-close"}, wf_ctx)
                 assert blocked.ok is False
+
+                if active_turn.outside:
+                    blocked_lo = await run_tool.execute({"name": "plain-local-only"}, wf_ctx)
+                    assert blocked_lo.ok is False
 
                 overwrite = await create_tool.execute(
                     {"name": "hartleys-tax-close", "steps": notify_steps}, wf_ctx
                 )
                 assert overwrite.ok is False
+
+                overwrite_lo = await create_tool.execute(
+                    {"name": "plain-local-only", "steps": notify_steps}, wf_ctx
+                )
+                assert overwrite_lo.ok is False
 
                 pin_hijack = await create_tool.execute(
                     {"name": "hijack-h", "steps": notify_steps, "project": "p-hartleys"}, wf_ctx
@@ -509,6 +562,21 @@ def test_c10_wire_client_wall_profile_memory_workflows_kits_and_proposals(
         asyncio.run(_check_wf_wall(outside_turn))
         with session_scope(engine) as db:
             assert list(db.exec(select(WorkflowRunRecord))) == []
+
+        # H-1 contract: in an ordinary owner chat (not outside, Client Wall OK),
+        # explicitly running a non-walled Local-only workflow by exact name is allowed.
+        launched_lo: list[Any] = []
+        with monkeypatch.context() as m:
+            m.setattr(WorkflowRunTool, "_launch", lambda self, coro, run_id: launched_lo.append(coro) or object())
+
+            async def _run_owner_local_wf() -> ToolResult:
+                with wm_wall.turn_scope(TurnWall()), egress.local_only_scope(False):
+                    return await run_tool.execute({"name": "plain-local-only"}, wf_ctx)
+
+            owner_lo_res = asyncio.run(_run_owner_local_wf())
+            assert owner_lo_res.ok is True, owner_lo_res.error
+            for coro in launched_lo:
+                coro.close()
 
         # C10-A5: export_bundle refuses Hartleys workflow, scrubs UNC on shareable workflow.
         bad_kit_dir = tmp_path / "kit-hartleys"

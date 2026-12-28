@@ -162,13 +162,26 @@ class _WorkflowWall:
                 return False
         return True
 
-    def workflow_ok(self, rec: Any, proj: Any = None, *, has_pin: bool = False) -> bool:
+    def workflow_ok(
+        self,
+        rec: Any,
+        proj: Any = None,
+        *,
+        has_pin: bool = False,
+        allow_local_only_run: bool = False,
+    ) -> bool:
         if not self.ok:
             return False
         if self.unrestricted:
             return True
         if self.enforce_local_only and bool(getattr(rec, "local_only", False)):
-            return False
+            # H-1: An owner in an ordinary non-outside chat may explicitly run
+            # their own non-walled Local-only workflow by exact name (it runs
+            # under local_only_scope(True) and reports fixed non-leaking words).
+            # Outside turns, list enumeration, unknown-name hints, and overwrites
+            # always withhold Local-only workflows.
+            if not (allow_local_only_run and not getattr(self.turn, "outside", False)):
+                return False
         folder = str(getattr(rec, "folder", "") or "").strip()
         if folder and not self.wall.may_tell(self.turn, self.cmap, folder=folder):
             return False
@@ -579,7 +592,12 @@ class WorkflowRunTool(Tool):
             if rec is not None:
                 pid = pins.get(rec.name)
                 projs = _load_projects_map(self.platform.engine, {pid} if pid else set())
-                if wf_wall.workflow_ok(rec, projs.get(pid) if pid else None, has_pin=bool(pid)):
+                if wf_wall.workflow_ok(
+                    rec,
+                    projs.get(pid) if pid else None,
+                    has_pin=bool(pid),
+                    allow_local_only_run=True,
+                ):
                     wf_obj = store.load_def(name)
                     if wf_obj is not None:
                         return wf_obj, []

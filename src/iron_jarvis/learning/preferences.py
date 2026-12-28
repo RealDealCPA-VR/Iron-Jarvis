@@ -1524,6 +1524,14 @@ def told_lessons(
             if enforce_lo:
                 if _lesson_marked_local_only(r):
                     continue
+                # C10-A1: Fail closed on missing/deleted Session rows when
+                # explicitly forced (e.g. cloud CLI profile share,
+                # enforce_local_only=True) or on outside turns, while letting
+                # ordinary in-app prompt assembly keep distilled lessons whose
+                # evidence references synthetic or pruned session IDs.
+                missing_run_is_local = bool(
+                    enforce_local_only is True or getattr(turn, "outside", False)
+                )
                 lo_blocked = False
                 for kind, ref in refs:
                     if kind == wall.PASSAGE_CHAT:
@@ -1531,7 +1539,7 @@ def told_lessons(
                             lo_blocked = True
                             break
                     elif kind == wall.PASSAGE_RUN:
-                        if run_local is None or run_local.get(ref, True):
+                        if run_local is None or run_local.get(ref, missing_run_is_local):
                             lo_blocked = True
                             break
                 if lo_blocked:
