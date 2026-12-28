@@ -176,21 +176,29 @@ class LearningEngine:
 
     def _feedback_evidence(self, session_id: Any, text: str) -> dict[str, Any]:
         """C11-A3 (P0): Build walled, Local-only-aware evidence for feedback
-        lessons so feedback from a Client A or Local-only session never leaks
-        across the Client Wall or to cloud providers while preserving synthetic
-        session tests."""
+        lessons so feedback from a Client A or Local-only session/chat never
+        leaks across the Client Wall or to cloud providers while preserving
+        synthetic session tests."""
         from ..memory.fabric import _session_is_local_only
         from ..providers import egress as _egress
+        from ..workmap.clients import store as _cstore
         from ..workmap.clients import wall as _wall
-        from .preferences import QUOTE_CHARS, RUN_LINK, WHERE_RUN
+        from .preferences import CHAT_LINK, QUOTE_CHARS, RUN_LINK, WHERE_RUN
 
         sid = str(session_id or "").strip()
+        low_sid = sid.lower()
+        is_chat = low_sid == "chat" or low_sid.startswith("chat:")
+        chat_tid = sid[5:].strip() if low_sid.startswith("chat:") else ""
+
         entry: dict[str, Any] = {
             "quote": _clip(without_secrets(text), QUOTE_CHARS),
             "at": utcnow().isoformat(),
-            "where": WHERE_RUN if sid else "chat",
+            "where": "chat" if (is_chat or not sid) else WHERE_RUN,
         }
-        if sid:
+        if is_chat:
+            if chat_tid:
+                entry["link"] = f"{CHAT_LINK}{chat_tid}"
+        elif sid:
             entry["link"] = f"{RUN_LINK}{sid}"
 
         is_local = False
@@ -209,32 +217,51 @@ class LearningEngine:
         except Exception:  # noqa: BLE001
             pass
 
-        if sid and self.engine is not None:
-            try:
-                from ..core.models import Project, Session
-
-                with session_scope(self.engine) as db:
-                    sess = db.get(Session, sid)
-                    if sess is not None:
-                        if _session_is_local_only(sess):
-                            is_local = True
-                        if not folder:
-                            ws = str(getattr(sess, "workspace_path", "") or "").strip()
-                            if ws:
-                                folder = ws
-                            elif getattr(sess, "project_id", None):
-                                proj = db.get(Project, sess.project_id)
-                                if proj is not None and str(getattr(proj, "root", "") or "").strip():
-                                    folder = str(proj.root).strip()
-            except Exception:  # noqa: BLE001 — fail closed on DB read failure
-                is_local = True
-            if not is_local:
+        if self.engine is not None:
+            if chat_tid:
                 try:
                     kept_home = _egress.local_only_thread_ids(self.engine)
-                    if kept_home is not None and sid in kept_home:
+                    if kept_home is None or chat_tid in kept_home:
                         is_local = True
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception:  # noqa: BLE001 — fail closed when Local-only state unreadable
+                    is_local = True
+                if not folder:
+                    try:
+                        owners = _wall.thread_owners(
+                            self.engine, _cstore.EMPTY_MAP, [chat_tid]
+                        )
+                        if owners is None:
+                            is_local = True
+                        elif owners.get(chat_tid):
+                            folder = str(owners[chat_tid])
+                    except Exception:  # noqa: BLE001 — fail closed on unreadable chat owners
+                        is_local = True
+            elif sid and not is_chat:
+                try:
+                    from ..core.models import Project, Session
+
+                    with session_scope(self.engine) as db:
+                        sess = db.get(Session, sid)
+                        if sess is not None:
+                            if _session_is_local_only(sess):
+                                is_local = True
+                            if not folder:
+                                ws = str(getattr(sess, "workspace_path", "") or "").strip()
+                                if ws:
+                                    folder = ws
+                                elif getattr(sess, "project_id", None):
+                                    proj = db.get(Project, sess.project_id)
+                                    if proj is not None and str(getattr(proj, "root", "") or "").strip():
+                                        folder = str(proj.root).strip()
+                except Exception:  # noqa: BLE001 — fail closed on DB read failure
+                    is_local = True
+                if not is_local:
+                    try:
+                        kept_home = _egress.local_only_thread_ids(self.engine)
+                        if kept_home is None or sid in kept_home:
+                            is_local = True
+                    except Exception:  # noqa: BLE001 — fail closed when Local-only state unreadable
+                        is_local = True
 
         if folder:
             entry["folder"] = folder
@@ -654,13 +681,12 @@ class LearningEngine:
 
         def _read():  # off the loop (v1.501.0: it reads the condensed rows too)
             kept_home: "frozenset[str] | None" = None
-            if not is_local_provider:
-                try:
-                    from ..providers import egress as _egress
+            try:
+                from ..providers import egress as _egress
 
-                    kept_home = _egress.local_only_thread_ids(self.engine)
-                except Exception:  # noqa: BLE001 — fail closed
-                    kept_home = None
+                kept_home = _egress.local_only_thread_ids(self.engine)
+            except Exception:  # noqa: BLE001 — fail closed
+                kept_home = None
             with session_scope(self.engine) as db:
                 waiting = db.exec(
                     select(LessonRecord.id)
@@ -678,15 +704,18 @@ class LearningEngine:
                     )
                     if r.id not in named
                 ]
+                local_flags: dict[str, bool] = {}
+                for r in candidates:
+                    local_flags[r.id] = _is_local_reflection(db, r, kept_home)
                 if not is_local_provider:
                     candidates = [
                         r for r in candidates
-                        if not _is_local_reflection(db, r, kept_home)
+                        if not local_flags.get(r.id, True)
                     ]
                 raws = candidates[:batch]
-                return waiting, raws
+                return waiting, raws, {r.id: local_flags.get(r.id, False) for r in raws}
 
-        waiting, raws = await asyncio.to_thread(_read)
+        waiting, raws, row_local = await asyncio.to_thread(_read)
         if waiting is not None:
             return {"reviewed": 0, "distilled": 0, "removed": 0, "suggested": [],
                     "note": "the lessons condensed last time still wait for your answer in Improvements"}
@@ -708,7 +737,9 @@ class LearningEngine:
         if not distilled:
             raise ValueError("distillation reply contained no usable lessons")
 
-        evidence = json.dumps([_note_evidence(r) for r in raws])
+        evidence = json.dumps(
+            [_note_evidence(r, force_local_only=bool(row_local.get(r.id, False))) for r in raws]
+        )
 
         def _commit() -> list[dict]:  # v1.226.0: SQLite write off the loop
             from .corrections import signature
@@ -791,23 +822,43 @@ def _run_evidence(session_id: Any, text: str) -> dict[str, Any]:
     return {"evidence_json": json.dumps([entry])}
 
 
-def _note_evidence(row: LessonRecord) -> dict[str, Any]:
+def _note_evidence(row: LessonRecord, *, force_local_only: bool = False) -> dict[str, Any]:
     """One evidence entry of a condensed lesson: the task note itself (its
     words, its run's link when the note recorded one) and its id — the id is
-    what ``preferences.settle_condensed`` removes once the owner keeps it."""
+    what ``preferences.settle_condensed`` removes once the owner keeps it.
+
+    C11-A3: scans ALL evidence entries (not just index 0) and inherits
+    ``local_only`` whenever any entry or the linked session/chat is local-only."""
+    from ..memory.fabric import _lesson_marked_local_only
     from .preferences import QUOTE_CHARS, WHERE_RUN
 
     link = ""
-    folder = ""
-    local_only = False
+    folders: list[str] = []
+    local_only = bool(force_local_only) or _lesson_marked_local_only(row)
     try:
-        first = (json.loads(row.evidence_json or "[]") or [{}])[0]
-        if isinstance(first, dict):
-            link = str(first.get("link") or "")
-            folder = str(first.get("folder") or "")
-            local_only = first.get("local_only") is True
-    except (TypeError, ValueError, IndexError):
-        link = ""
+        parsed = json.loads(row.evidence_json or "[]")
+        entries = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            if not link:
+                cand_link = str(item.get("link") or item.get("url") or "").strip()
+                if cand_link:
+                    link = cand_link
+            if item.get("local_only") is True:
+                local_only = True
+            for key in ("folder", "workspace", "workspace_path"):
+                fv = str(item.get(key) or "").strip()
+                if fv and fv not in folders:
+                    folders.append(fv)
+            extra_f = item.get("folders")
+            if isinstance(extra_f, (list, tuple)):
+                for fv in extra_f:
+                    fs = str(fv or "").strip()
+                    if fs and fs not in folders:
+                        folders.append(fs)
+    except (TypeError, ValueError):
+        local_only = True
     created = getattr(row, "created_at", None)
     out: dict[str, Any] = {
         "quote": _clip(row.text, QUOTE_CHARS),
@@ -817,8 +868,10 @@ def _note_evidence(row: LessonRecord) -> dict[str, Any]:
     }
     if link:
         out["link"] = link
-    if folder:
-        out["folder"] = folder
+    if len(folders) == 1:
+        out["folder"] = folders[0]
+    elif len(folders) > 1:
+        out["folders"] = folders
     if local_only:
         out["local_only"] = True
     return out

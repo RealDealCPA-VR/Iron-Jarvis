@@ -60,6 +60,40 @@ _METADATA_HOSTS: frozenset[str] = frozenset({
     "metadata",
     "instance-data",
 })
+#: Special IPv4 ranges always/conditionally gated.
+_THIS_NET_V4 = ipaddress.ip_network("0.0.0.0/8")
+_CGNAT_NET_V4 = ipaddress.ip_network("100.64.0.0/10")
+#: Auth-bearing header names checked in extra_headers and resolved request headers.
+_AUTH_HEADER_NAMES: frozenset[str] = frozenset({
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "api-key",
+})
+
+
+def has_auth_headers(
+    extra_headers: dict[str, Any] | None = None,
+    *,
+    auth_scheme: str = "bearer",
+    auth_header: str = "Authorization",
+    has_token: bool = False,
+) -> bool:
+    """Return True if request configuration carries any auth credential header
+    (vaulted token OR auth-bearing keys inside ``extra_headers``)."""
+    scheme = str(auth_scheme or "none").strip().lower()
+    if has_token and scheme != "none":
+        return True
+    auth_names = set(_AUTH_HEADER_NAMES)
+    custom = str(auth_header or "").strip().lower()
+    if custom:
+        auth_names.add(custom)
+    if isinstance(extra_headers, dict):
+        for k, v in extra_headers.items():
+            if str(k or "").strip().lower() in auth_names and str(v or "").strip():
+                return True
+    return False
 
 
 def _daemon_ports() -> frozenset[int]:
@@ -81,22 +115,30 @@ def _check_rag_ip(
     port: int | None,
     allow_local: bool,
     has_auth: bool,
+    require_private: bool = False,
 ) -> str | None:
     """Return a refusal reason if *ip* is disallowed for HTTP RAG, else None."""
     if isinstance(ip, ipaddress.IPv6Address):
         inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
         if inner is not None:
-            why = _check_rag_ip(inner, port=port, allow_local=allow_local, has_auth=has_auth)
+            why = _check_rag_ip(
+                inner,
+                port=port,
+                allow_local=allow_local,
+                has_auth=has_auth,
+                require_private=require_private,
+            )
             if why:
                 return f"{why} (via {ip})"
     if ip.is_link_local:
         return "link-local/cloud metadata address is blocked"
-    if ip.is_unspecified:
-        return "unspecified address is blocked"
+    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
+        return "unspecified/this-network address is blocked"
     if ip.is_multicast:
         return "multicast address is blocked"
     if ip.is_reserved:
         return "reserved address is blocked"
+    is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
     if ip.is_loopback:
         if port in _daemon_ports():
             return "daemon loopback port is blocked"
@@ -104,6 +146,14 @@ def _check_rag_ip(
             return "loopback address requires explicit allow_local=True"
         if has_auth:
             return "loopback address is blocked when authentication credentials are attached"
+        return None
+    is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
+    if is_private_or_local:
+        if not allow_local:
+            return "private/LAN/CGNAT address requires explicit allow_local=True"
+        return None
+    if require_private:
+        return "public IP is blocked while Local only is active"
     return None
 
 
@@ -112,6 +162,7 @@ def validate_rag_url(
     *,
     allow_local: bool = False,
     has_auth: bool = False,
+    require_private: bool = False,
     resolve_dns: bool = True,
     resolver: Callable[[str], list[str]] | None = None,
 ) -> str:
@@ -121,11 +172,13 @@ def validate_rag_url(
     * Rejects backslashes in the authority, control characters, and
       non-canonical IPv4 literals (hex/octal/shorthand/integer).
     * Always blocks cloud metadata / link-local (``169.254.0.0/16``,
-      ``fe80::/10``, ``metadata.google.internal``), unspecified
-      (``0.0.0.0``, ``::``), multicast, reserved, and daemon loopback ports
-      (``8787``, ``8788``).
-    * Blocks loopback (``127.0.0.0/8``, ``::1``, ``localhost``) unless
-      ``allow_local=True`` AND no auth credentials are attached.
+      ``fe80::/10``, ``metadata.google.internal``), ``0.0.0.0/8``, ``::``,
+      multicast, reserved, and daemon loopback ports (``8787``, ``8788``).
+    * Blocks loopback, RFC1918, ULA, and CGNAT (``100.64.0.0/10``) unless
+      ``allow_local=True`` (and blocks loopback whenever auth credentials are
+      attached).
+    * When ``require_private=True`` (Local only), rejects any resolved public
+      IP to prevent ``.local``/LAN DNS-rebinding egress.
     * When ``resolve_dns=True``, resolves hostnames and enforces the same IP
       checks on every returned address to prevent DNS-rebinding SSRF.
     """
@@ -166,6 +219,7 @@ def validate_rag_url(
             port=eff_port,
             allow_local=allow_local,
             has_auth=has_auth,
+            require_private=require_private,
         )
         if why:
             raise ValueError(f"HTTP RAG URL host {host!r} refused: {why}")
@@ -178,7 +232,11 @@ def validate_rag_url(
         literal = None
     if literal is not None:
         why = _check_rag_ip(
-            literal, port=eff_port, allow_local=allow_local, has_auth=has_auth
+            literal,
+            port=eff_port,
+            allow_local=allow_local,
+            has_auth=has_auth,
+            require_private=require_private,
         )
         if why:
             raise ValueError(f"HTTP RAG URL IP {host!r} refused: {why}")
@@ -205,7 +263,11 @@ def validate_rag_url(
                 f"HTTP RAG host {host!r} resolved to invalid IP {raw_addr!r}"
             ) from exc
         why = _check_rag_ip(
-            ip, port=eff_port, allow_local=allow_local, has_auth=has_auth
+            ip,
+            port=eff_port,
+            allow_local=allow_local,
+            has_auth=has_auth,
+            require_private=require_private,
         )
         if why:
             raise ValueError(f"HTTP RAG host {host!r} resolves to refused IP {ip}: {why}")
@@ -426,19 +488,51 @@ class HttpRagConnector(LTMConnector):
                 f"HTTP RAG endpoint '{self.name}' is outside this network and blocked by Local only"
             )
 
-        headers = self._headers()
-        scheme = (self.config.auth_scheme or "none").lower()
-        auth_hdr = (self.config.auth_header or "Authorization").lower()
-        has_auth = scheme != "none" and any(k.lower() == auth_hdr for k in headers)
+        # Pre-validate syntactically BEFORE creating a client or calling
+        # self._headers() so blocked SSRF URLs never read vaulted secrets.
+        allow_local = bool(self.config.allow_local)
+        prelim_has_auth = has_auth_headers(
+            self.config.extra_headers,
+            auth_scheme=self.config.auth_scheme,
+            auth_header=self.config.auth_header,
+            has_token=False,
+        )
+        validate_rag_url(
+            url,
+            allow_local=allow_local,
+            has_auth=prelim_has_auth,
+            require_private=local_only_on,
+            resolve_dns=False,
+        )
+
         client, created = self._client()
         try:
             resolve_dns = not _uses_mock_or_double_client(client)
-            validate_rag_url(
-                url,
-                allow_local=bool(self.config.allow_local),
-                has_auth=has_auth,
-                resolve_dns=resolve_dns,
+            if resolve_dns:
+                # Resolve DNS BEFORE reading vaulted tokens so DNS-rebound URLs
+                # (or .local -> public IP under Local only) never read secrets.
+                validate_rag_url(
+                    url,
+                    allow_local=allow_local,
+                    has_auth=prelim_has_auth,
+                    require_private=local_only_on,
+                    resolve_dns=True,
+                )
+            headers = self._headers()
+            has_auth = has_auth_headers(
+                headers,
+                auth_scheme=self.config.auth_scheme,
+                auth_header=self.config.auth_header,
+                has_token=False,
             )
+            if allow_local and has_auth and not prelim_has_auth:
+                validate_rag_url(
+                    url,
+                    allow_local=allow_local,
+                    has_auth=True,
+                    require_private=local_only_on,
+                    resolve_dns=resolve_dns,
+                )
             return self._call_bounded(
                 client, method.upper(), url, json=json, params=params, headers=headers
             )

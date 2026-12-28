@@ -846,6 +846,7 @@ class MemorySteward:
                     "title": _one_line(row[3]),
                     "project_id": str(row[6] or ""),
                     "parts": [],
+                    "texts": [],
                     "at": None,
                     "seq": 0,
                     "count": 0,
@@ -860,7 +861,10 @@ class MemorySteward:
                 group["seq"] = int(row[7] or 0)
             except (TypeError, ValueError):
                 pass
-            part = (str(row[4] or ""), str(row[8] or ""))
+            msg_text = str(row[8] or "")
+            if msg_text:
+                group["texts"].append(msg_text)
+            part = (str(row[4] or ""), msg_text)
             # Preview = the FIRST message and the LATEST one, nothing between:
             # deterministic, bounded, and enough for the session to decide
             # whether this conversation deserves a deeper history_search.
@@ -943,7 +947,7 @@ class MemorySteward:
             pid = str(g.get("project_id") or "").strip()
             if pid:
                 project_ids.add(pid)
-            if kind == "chat":
+            if kind in ("chat", "comm"):
                 cid = tid or ref
                 if cid:
                     chat_ids.append(cid)
@@ -984,13 +988,15 @@ class MemorySteward:
                 return None
 
         owned: set[tuple] = set()
+        chunk_chars = 3500
+        chunk_step = 3300
         for key in order:
             g = groups[key]
             kind = str(g.get("kind") or "")
             ref = str(g.get("ref") or "")
             tid = str(g.get("thread_id") or "")
             pid = str(g.get("project_id") or "").strip()
-            if kind == "chat":
+            if kind in ("chat", "comm"):
                 cid = tid or ref
                 folder = chat_folders.get(cid, "") or proj_roots.get(pid, "")
                 files = chat_files.get(cid, ())
@@ -1000,17 +1006,34 @@ class MemorySteward:
             else:
                 folder = proj_roots.get(pid, "")
                 files = ()
-            snippet = _preview(g.get("parts") or [])
+            all_texts = [t for t in (g.get("texts") or ()) if t]
+            full_text = "\n".join(all_texts) if all_texts else _preview(g.get("parts") or [])
             owners = wall.owners_of(
                 cmap,
                 folder=folder,
                 title=str(g.get("title") or ""),
                 files=files,
-                snippet=snippet,
+                snippet=full_text[:chunk_chars],
                 waiting=False,
             )
             if owners is None or bool(owners):
                 owned.add(key)
+                continue
+            if len(full_text) > chunk_chars:
+                pos = chunk_step
+                while pos < len(full_text):
+                    chunk_owners = wall.owners_of(
+                        cmap,
+                        folder="",
+                        title="",
+                        files=(),
+                        snippet=full_text[pos : pos + chunk_chars],
+                        waiting=False,
+                    )
+                    if chunk_owners is None or bool(chunk_owners):
+                        owned.add(key)
+                        break
+                    pos += chunk_step
         return owned
 
     @staticmethod

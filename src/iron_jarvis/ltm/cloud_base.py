@@ -380,6 +380,14 @@ class CloudDriveConnector(LTMConnector):
         verb = (method or "GET").upper()
         client = self._client()
         resolve_dns = not _uses_mock_transport(client)
+        is_real_httpx = False
+        try:
+            import httpx as _httpx
+
+            real_cls = getattr(getattr(_httpx, "_client", None), "Client", None)
+            is_real_httpx = real_cls is not None and isinstance(client, real_cls)
+        except Exception:  # noqa: BLE001
+            is_real_httpx = False
         cur_url = str(url or "").strip()
         if validate_initial:
             validate_public_https_url(cur_url, resolve_dns=resolve_dns)
@@ -390,12 +398,22 @@ class CloudDriveConnector(LTMConnector):
             hop_content = content if hop == 0 else None
             stream_fn = getattr(client, "stream", None)
             if callable(stream_fn):
-                s_kw: dict[str, Any] = {"headers": cur_headers or None}
+                s_kw: dict[str, Any] = {
+                    "headers": cur_headers or None,
+                    "follow_redirects": False,
+                }
                 if hop_params is not None:
                     s_kw["params"] = hop_params
                 if hop_content is not None:
                     s_kw["content"] = hop_content
-                with stream_fn(verb, cur_url, **s_kw) as resp:
+                try:
+                    stream_cm = stream_fn(verb, cur_url, **s_kw)
+                except TypeError:
+                    if is_real_httpx:
+                        raise
+                    s_kw.pop("follow_redirects", None)
+                    stream_cm = stream_fn(verb, cur_url, **s_kw)
+                with stream_cm as resp:
                     status = int(getattr(resp, "status_code", 200))
                     if 300 <= status < 400:
                         resp_headers = getattr(resp, "headers", None) or {}
@@ -433,17 +451,35 @@ class CloudDriveConnector(LTMConnector):
                     return bytes(buf)
             else:
                 if verb == "POST":
-                    p_kw: dict[str, Any] = {"headers": cur_headers or None}
+                    p_kw: dict[str, Any] = {
+                        "headers": cur_headers or None,
+                        "follow_redirects": False,
+                    }
                     if hop_content is not None:
                         p_kw["content"] = hop_content
                     if hop_params is not None:
                         p_kw["params"] = hop_params
-                    resp = client.post(cur_url, **p_kw)
+                    try:
+                        resp = client.post(cur_url, **p_kw)
+                    except TypeError:
+                        if is_real_httpx:
+                            raise
+                        p_kw.pop("follow_redirects", None)
+                        resp = client.post(cur_url, **p_kw)
                 else:
-                    g_kw: dict[str, Any] = {"headers": cur_headers or None}
+                    g_kw: dict[str, Any] = {
+                        "headers": cur_headers or None,
+                        "follow_redirects": False,
+                    }
                     if hop_params is not None:
                         g_kw["params"] = hop_params
-                    resp = client.get(cur_url, **g_kw)
+                    try:
+                        resp = client.get(cur_url, **g_kw)
+                    except TypeError:
+                        if is_real_httpx:
+                            raise
+                        g_kw.pop("follow_redirects", None)
+                        resp = client.get(cur_url, **g_kw)
                 status = int(getattr(resp, "status_code", 200))
                 if 300 <= status < 400:
                     resp_headers = getattr(resp, "headers", None) or {}

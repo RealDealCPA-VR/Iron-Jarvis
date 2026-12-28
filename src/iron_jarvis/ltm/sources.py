@@ -31,7 +31,7 @@ from .base import LTMConnector
 from .brain import MarkdownBrainConnector
 from .dropbox import DropboxConnector
 from .gdrive import GoogleDriveConnector
-from .http_rag import HttpRagConfig, HttpRagConnector, validate_rag_url
+from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
 from .notion import NotionConnector
 from .onedrive import OneDriveConnector
 from .ssh import SSHBrainConnector
@@ -141,8 +141,11 @@ class CustomSourceStore:
                 except (ValueError, TypeError) as exc:
                     raise ValueError(f"invalid http_rag config_json: {exc}") from exc
             allow_local = bool(cfg_data.get("allow_local", False))
-            has_auth = bool(str(token_secret or "").strip()) and (
-                str(cfg_data.get("auth_scheme", "bearer") or "bearer").lower() != "none"
+            has_auth = has_auth_headers(
+                cfg_data.get("extra_headers") if isinstance(cfg_data.get("extra_headers"), dict) else None,
+                auth_scheme=str(cfg_data.get("auth_scheme", "bearer") or "bearer"),
+                auth_header=str(cfg_data.get("auth_header", "Authorization") or "Authorization"),
+                has_token=bool(str(token_secret or "").strip()),
             )
             validate_rag_url(
                 endpoint_url,

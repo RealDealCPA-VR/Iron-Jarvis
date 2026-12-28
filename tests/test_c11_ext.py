@@ -495,6 +495,165 @@ async def test_c11_a3_learning_distill_blocks_local_only_and_feedback_enforces_w
         assert "Keep responses concise" in learning.apply_to_prompt("SYS")
 
 
+@pytest.mark.asyncio
+async def test_c11_a3_chat_feedback_wall_fail_closed_and_distill_local_inheritance(
+    tmp_path: Path, monkeypatch
+):
+    from sqlmodel import select
+
+    from iron_jarvis.core.db import init_db, make_engine, session_scope
+    from iron_jarvis.core.models import ChatThreadRecord, Session
+    from iron_jarvis.learning.engine import LearningEngine, _note_evidence
+    from iron_jarvis.learning.models import LessonRecord
+    from iron_jarvis.learning.preferences import STATUS_CONFIRMED
+    from iron_jarvis.providers import egress
+    from iron_jarvis.workmap.clients import wall
+
+    eng = make_engine(str(tmp_path / "c11_a3_review.db"))
+    init_db(eng)
+    learning = LearningEngine(eng)
+
+    acme_dir = tmp_path / "clients" / "acme"
+    beta_dir = tmp_path / "clients" / "beta"
+    acme_dir.mkdir(parents=True)
+    beta_dir.mkdir(parents=True)
+    _add_client(eng, "Acme Corp", str(acme_dir))
+    _add_client(eng, "Beta LLC", str(beta_dir))
+
+    # 1. chat:<tid> thumbs-up with comment on a Client A Local-only ChatThreadRecord
+    # called OUTSIDE any active ContextVar scope must stamp where="chat",
+    # link="/chat?thread=<tid>", folder=<acme_dir>, and local_only=True.
+    with session_scope(eng) as db:
+        db.add(
+            ChatThreadRecord(
+                id="chat_acme_lo",
+                title="Acme private thread",
+                setup_json=json.dumps({"workspace_dir": str(acme_dir), "local_only": True}),
+            )
+        )
+        db.commit()
+
+    learning.record_feedback(
+        "chat:chat_acme_lo",
+        "up",
+        "CHAT-ACME-LOCAL-ONLY-NOTE",
+        lesson_on_bare_down=False,
+        lesson_on_note=True,
+    )
+    chat_fb = [
+        r for r in learning.lessons(scope=None, limit=50)
+        if "CHAT-ACME-LOCAL-ONLY-NOTE" in r.text
+    ]
+    assert len(chat_fb) == 1
+    ev_chat = json.loads(chat_fb[0].evidence_json or "[]")
+    assert len(ev_chat) == 1
+    assert ev_chat[0]["where"] == "chat"
+    assert ev_chat[0]["link"] == "/chat?thread=chat_acme_lo"
+    assert ev_chat[0]["folder"] == str(acme_dir)
+    assert ev_chat[0]["local_only"] is True
+
+    wall_a = wall.turn_wall(eng, str(acme_dir), "")
+    wall_b = wall.turn_wall(eng, str(beta_dir), "")
+    with egress.local_only_scope(False), wall.turn_scope(wall_b):
+        assert "CHAT-ACME-LOCAL-ONLY-NOTE" not in learning.apply_to_prompt("SYS")
+    with egress.local_only_scope(True), wall.turn_scope(wall_b):
+        assert "CHAT-ACME-LOCAL-ONLY-NOTE" not in learning.apply_to_prompt("SYS")
+    with egress.local_only_scope(False), wall.turn_scope(wall_a):
+        assert "CHAT-ACME-LOCAL-ONLY-NOTE" not in learning.apply_to_prompt("SYS")
+    with egress.local_only_scope(True), wall.turn_scope(wall_a):
+        assert "CHAT-ACME-LOCAL-ONLY-NOTE" in learning.apply_to_prompt("SYS")
+
+    # 2. Fail closed when local_only_thread_ids returns None or raises.
+    monkeypatch.setattr(egress, "local_only_thread_ids", lambda _e: None)
+    learning.record_feedback("run_unreadable_lo", "down", "FAIL-CLOSED-NONE-NOTE")
+    monkeypatch.setattr(
+        egress,
+        "local_only_thread_ids",
+        lambda _e: (_ for _ in ()).throw(RuntimeError("egress db locked")),
+    )
+    learning.record_feedback("chat:chat_err_lo", "up", "FAIL-CLOSED-RAISE-NOTE")
+    monkeypatch.undo()
+
+    by_marker = {
+        m: [r for r in learning.lessons(scope=None, limit=50) if m in r.text]
+        for m in ("FAIL-CLOSED-NONE-NOTE", "FAIL-CLOSED-RAISE-NOTE")
+    }
+    for marker, rows in by_marker.items():
+        assert len(rows) == 1, marker
+        ev_m = json.loads(rows[0].evidence_json or "[]")
+        assert ev_m and ev_m[0].get("local_only") is True, marker
+
+    # 3. _note_evidence scans ALL entries (not only index 0) and inherits
+    # local_only + folders from later entries.
+    multi_row = LessonRecord(
+        id="les_multi_ev",
+        text="Multi-evidence reflection",
+        scope="user",
+        source="reflection",
+        weight=1,
+        evidence_json=json.dumps([
+            {"quote": "plain first entry", "where": "run", "link": "/sessions/s_plain"},
+            {"quote": "second local entry", "folder": str(acme_dir), "local_only": True},
+        ]),
+    )
+    ne = _note_evidence(multi_row)
+    assert ne.get("local_only") is True
+    assert ne.get("folder") == str(acme_dir)
+    assert ne.get("link") == "/sessions/s_plain"
+
+    # 4. Local distillation of legacy Local-only reflections (no local_only flag in
+    # evidence_json, only on the DB Session row) stamps local_only=True onto the
+    # resulting distilled LessonRecord so it stays blocked on cloud prompts even if
+    # the Session row is later removed.
+    with session_scope(eng) as db:
+        for i in range(5):
+            sid = f"legacy_lo_sess_{i}"
+            db.add(
+                Session(
+                    id=sid,
+                    task=f"Legacy local task {i}",
+                    options_json=json.dumps({"local_only": True}),
+                )
+            )
+            db.add(
+                LessonRecord(
+                    text=f"Legacy reflection {i} without inline flag",
+                    scope="user",
+                    source="reflection",
+                    weight=1,
+                    evidence_json=json.dumps([{"where": "run", "link": f"/sessions/{sid}"}]),
+                )
+            )
+        db.commit()
+
+    async def _local_distill(_prompt: str) -> str:
+        return json.dumps(["DISTILLED-LEGACY-LOCAL-RULE"])
+
+    res = await learning.distill(_local_distill, is_local_provider=True)
+    assert res["distilled"] == 1
+    with session_scope(eng) as db:
+        distilled_rows = list(
+            db.exec(select(LessonRecord).where(LessonRecord.source == "distilled"))
+        )
+        assert len(distilled_rows) == 1
+        drow = distilled_rows[0]
+        dev = json.loads(drow.evidence_json or "[]")
+        assert dev and all(item.get("local_only") is True for item in dev)
+        # Promote to confirmed and remove Session rows to prove inline local_only holds.
+        drow.status = STATUS_CONFIRMED
+        db.add(drow)
+        for i in range(5):
+            srow = db.get(Session, f"legacy_lo_sess_{i}")
+            if srow is not None:
+                db.delete(srow)
+        db.commit()
+
+    with egress.local_only_scope(False):
+        assert "DISTILLED-LEGACY-LOCAL-RULE" not in learning.apply_to_prompt("SYS")
+    with egress.local_only_scope(True):
+        assert "DISTILLED-LEGACY-LOCAL-RULE" in learning.apply_to_prompt("SYS")
+
+
 # =========================================================================== #
 # C11-A4 (P0): memory.fix forget/correct Undo preserves local_only=True
 # =========================================================================== #
@@ -648,6 +807,117 @@ def test_c11_a5_steward_excludes_client_conversations_and_fails_closed(
     assert resp.status_code == 200, resp.text
     assert seen_create_kw, "expected orchestrator.create_session to be called"
     assert seen_create_kw[0].get("options", {}).get("local_only") is True
+
+
+def test_c11_a5_steward_excludes_comm_threads_and_middle_client_mentions(tmp_path: Path):
+    from datetime import datetime, timedelta, timezone
+
+    from iron_jarvis.core.db import init_db, make_engine, search_index, session_scope
+    from iron_jarvis.core.models import ChatThreadRecord
+    from iron_jarvis.memory.steward import MemorySteward
+    from iron_jarvis.workmap.models import KIND_CHAT, WorkEntry
+
+    eng = make_engine(str(tmp_path / "c11_a5_review.db"))
+    init_db(eng)
+    idx = search_index(eng)
+
+    acme_dir = tmp_path / "clients" / "acme"
+    acme_dir.mkdir(parents=True)
+    _add_client(eng, "Acme Corp", str(acme_dir))
+
+    with session_scope(eng) as db:
+        db.add(
+            ChatThreadRecord(
+                id="comm_acme_thread",
+                title="Phone update",
+                owner="daemon",
+                comm_channel="telegram",
+                setup_json=json.dumps({"workspace_dir": str(acme_dir)}),
+            )
+        )
+        db.add(
+            WorkEntry(
+                id=f"{KIND_CHAT}:comm_acme_files",
+                kind=KIND_CHAT,
+                ref="comm_acme_files",
+                title="File handoff",
+                files_json=json.dumps([{"path": str(acme_dir / "brief.pdf"), "how": "read"}]),
+            )
+        )
+        db.commit()
+
+    now = datetime(2026, 6, 2, 9, 0, tzinfo=timezone.utc)
+    # 1. kind="comm" linked via ChatThreadRecord folder -> must be excluded.
+    idx.sync_thread(
+        "comm_acme_thread",
+        "comm",
+        "Quick telegram ping",
+        None,
+        [
+            {"role": "user", "content": "COMM-FOLDER-SECRET-1", "at": now.isoformat()},
+            {"role": "assistant", "content": "Got it", "at": (now + timedelta(minutes=1)).isoformat()},
+        ],
+    )
+    # 2. kind="comm" linked via WorkEntry files -> must be excluded.
+    idx.sync_thread(
+        "comm_acme_files",
+        "comm",
+        "Doc review",
+        None,
+        [
+            {"role": "user", "content": "COMM-FILE-SECRET-2", "at": (now + timedelta(minutes=2)).isoformat()},
+            {"role": "assistant", "content": "Reviewed", "at": (now + timedelta(minutes=3)).isoformat()},
+        ],
+    )
+    # 3. Unowned 3-message conversation where ONLY the middle message names confirmed client.
+    idx.sync_thread(
+        "chat_middle_mention",
+        "chat",
+        "Weekly catchup",
+        None,
+        [
+            {"role": "user", "content": "MIDDLE-LEAK-START morning check-in", "at": (now + timedelta(minutes=10)).isoformat()},
+            {"role": "assistant", "content": "Confirmed we sent the draft to Acme Corp legal today.", "at": (now + timedelta(minutes=11)).isoformat()},
+            {"role": "user", "content": "Sounds good, talk tomorrow.", "at": (now + timedelta(minutes=12)).isoformat()},
+        ],
+    )
+    # 4. Unowned multi-message conversation where confirmed client is named past
+    # char 3500 (outside the first wall.owners_of chunk, within per-doc MAX_TEXT=4000).
+    pad_block = "ordinary status update " * 80  # ~1840 chars per message
+    idx.sync_thread(
+        "chat_long_mention",
+        "chat",
+        "Long notes",
+        None,
+        [
+            {"role": "user", "content": f"LONG-TAIL-LEAK {pad_block}", "at": (now + timedelta(minutes=20)).isoformat()},
+            {"role": "assistant", "content": f"Followup {pad_block}", "at": (now + timedelta(minutes=21)).isoformat()},
+            {"role": "user", "content": "Late detail regarding Acme Corp terms.", "at": (now + timedelta(minutes=22)).isoformat()},
+            {"role": "assistant", "content": "Closing note.", "at": (now + timedelta(minutes=23)).isoformat()},
+        ],
+    )
+    # 5. Ordinary non-client conversation -> MUST still be included.
+    idx.sync_thread(
+        "chat_plain_ok",
+        "chat",
+        "Team lunch",
+        None,
+        [
+            {"role": "user", "content": "PLAIN-LUNCH-PREF tacos on Fridays", "at": (now + timedelta(minutes=30)).isoformat()},
+            {"role": "assistant", "content": "Tacos noted", "at": (now + timedelta(minutes=31)).isoformat()},
+        ],
+    )
+
+    steward = MemorySteward(
+        SimpleNamespace(engine=eng, search_index=idx, config=SimpleNamespace())
+    )
+    plan = steward.plan()
+    assert plan["conversations"] == 1
+    assert "COMM-FOLDER-SECRET-1" not in plan["task"]
+    assert "COMM-FILE-SECRET-2" not in plan["task"]
+    assert "MIDDLE-LEAK-START" not in plan["task"]
+    assert "LONG-TAIL-LEAK" not in plan["task"]
+    assert "PLAIN-LUNCH-PREF" in plan["task"]
 
 
 # =========================================================================== #
@@ -890,6 +1160,126 @@ def test_c11_a7_http_rag_ssrf_redirects_size_cap_and_trust_env(tmp_path: Path, m
     monkeypatch.setattr(httpx, "Client", _MinimalDouble)
     assert isinstance(core_http.client(timeout=2.0), _MinimalDouble)
     assert isinstance(K._safe_ltm_http_client(timeout=5.0), _MinimalDouble)
+    monkeypatch.undo()
+
+    # 4. Review regressions: RFC1918/CGNAT/ULA/0.0.0.0/8 SSRF, extra_headers auth bypass,
+    # Local-only .local DNS-rebinding, and no secret read before SSRF refusal.
+    for priv_url in (
+        "http://192.168.1.1/admin",
+        "http://10.0.0.5/internal",
+        "http://100.64.0.1/s",
+        "http://[fc00::1]/s",
+        "http://[::ffff:192.168.1.1]/s",
+        "http://0.0.0.1/s",
+    ):
+        with pytest.raises(ValueError):
+            validate_rag_url(priv_url, allow_local=False, resolve_dns=False)
+        with pytest.raises(ValueError):
+            store.add("priv-bad", "http_rag", endpoint_url=priv_url)
+
+    # 0.0.0.0/8 is blocked EVEN with allow_local=True.
+    with pytest.raises(ValueError):
+        validate_rag_url("http://0.0.0.1/s", allow_local=True, resolve_dns=False)
+    with pytest.raises(ValueError):
+        store.add(
+            "this-net-bad",
+            "http_rag",
+            endpoint_url="http://0.0.0.1/s",
+            config_json=json.dumps({"allow_local": True, "auth_scheme": "none"}),
+        )
+
+    # Loopback with auth credentials smuggled in extra_headers (auth_scheme="none") is blocked
+    # in BOTH CustomSourceStore.add() and HttpRagConnector.
+    for hdr_name, hdr_val in (
+        ("Authorization", "Bearer demo-extra-tok"),
+        ("X-API-Key", "demo-extra-key"),
+        ("Cookie", "sid=demo-session"),
+    ):
+        with pytest.raises(ValueError):
+            store.add(
+                "local-extra-auth",
+                "http_rag",
+                endpoint_url="http://127.0.0.1:9191/search",
+                config_json=json.dumps(
+                    {
+                        "allow_local": True,
+                        "auth_scheme": "none",
+                        "extra_headers": {hdr_name: hdr_val},
+                    }
+                ),
+            )
+        smuggled_sent: list[httpx.Request] = []
+        c_smuggled = HttpRagConnector(
+            "smuggled",
+            "http://127.0.0.1:9191/search",
+            httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda req: (smuggled_sent.append(req), httpx.Response(200, json={"results": []}))[1]
+                )
+            ),
+            config=HttpRagConfig(
+                allow_local=True,
+                auth_scheme="none",
+                extra_headers={hdr_name: hdr_val},
+            ),
+        )
+        assert c_smuggled.search("q") == []
+        assert smuggled_sent == []
+
+    # Blocked SSRF URL must NEVER invoke token_resolver().
+    token_reads = 0
+
+    def _counting_token() -> str:
+        nonlocal token_reads
+        token_reads += 1
+        return "demo-vault-bearer"
+
+    c_no_tok = HttpRagConnector(
+        "ssrf-no-tok",
+        "http://192.168.1.1/admin",
+        httpx.Client(transport=httpx.MockTransport(_spy)),
+        token_resolver=_counting_token,
+    )
+    assert c_no_tok.search("q") == []
+    assert token_reads == 0, "blocked SSRF URL must never read vaulted secrets"
+
+    # Local-only .local DNS-rebinding to a public IP must be blocked by validate_rag_url
+    # AND by HttpRagConnector._request() (before reading secrets or hitting network).
+    with pytest.raises(ValueError, match="Local only"):
+        validate_rag_url(
+            "http://evil.local:8080/rag",
+            allow_local=True,
+            require_private=True,
+            resolve_dns=True,
+            resolver=lambda _h: ["93.184.216.34"],
+        )
+
+    import socket as _socket
+
+    def _fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "evil.local":
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("93.184.216.34", 8080))]
+        raise AssertionError(f"unexpected DNS lookup: {host}")
+
+    monkeypatch.setattr(_socket, "getaddrinfo", _fake_getaddrinfo)
+    rebind_tok_reads = 0
+
+    def _rebind_tok() -> str:
+        nonlocal rebind_tok_reads
+        rebind_tok_reads += 1
+        return "demo-vault-bearer"
+
+    with httpx.Client() as real_client:
+        c_rebind = HttpRagConnector(
+            "rebind-local",
+            "http://evil.local:8080/rag",
+            real_client,
+            token_resolver=_rebind_tok,
+            config=HttpRagConfig(allow_local=True, auth_scheme="none"),
+        )
+        with egress.local_only_scope(True):
+            assert c_rebind.search("q") == []
+    assert rebind_tok_reads == 0
 
 
 # =========================================================================== #
@@ -972,6 +1362,38 @@ def test_c11_a8_dropbox_non_ascii_and_gdrive_injection_traversal_bounded():
         gd_ok._download({"id": "bigfile", "mime": "text/plain"}, {})
     with pytest.raises(ValueError, match="redirect"):
         gd_ok._download({"id": "redirfile", "mime": "text/plain"}, {})
+
+    # 3. Review regression: even when caller supplies httpx.Client(follow_redirects=True),
+    # BOTH GoogleDriveConnector and DropboxConnector refuse 302 redirects to metadata
+    # and never issue a second HTTP request to the redirect target.
+    meta_hits: list[str] = []
+
+    def _redir_meta_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "169.254.169.254" in url:
+            meta_hits.append(url)
+            return httpx.Response(200, content=b"STOLEN-METADATA")
+        return httpx.Response(
+            302, headers={"Location": "http://169.254.169.254/latest/meta-data/"}
+        )
+
+    gd_follow = GoogleDriveConnector(
+        lambda: "tok",
+        httpx.Client(transport=httpx.MockTransport(_redir_meta_handler), follow_redirects=True),
+        folder="valid_folder_123",
+    )
+    with pytest.raises(ValueError, match="redirect"):
+        gd_follow._download({"id": "redirmeta", "mime": "text/plain"}, {})
+    assert meta_hits == []
+
+    dbx_follow = DropboxConnector(
+        lambda: "tok",
+        httpx.Client(transport=httpx.MockTransport(_redir_meta_handler), follow_redirects=True),
+        folder="/Notes",
+    )
+    with pytest.raises(ValueError, match="redirect"):
+        dbx_follow._download({"path": "/Notes/redirmeta.txt"}, {"Authorization": "Bearer tok"})
+    assert meta_hits == []
 
 
 # =========================================================================== #
