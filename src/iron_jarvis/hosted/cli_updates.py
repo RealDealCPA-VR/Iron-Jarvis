@@ -33,9 +33,7 @@ import os
 import re
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -380,18 +378,61 @@ def _default_latest_fetcher(tool_id: str, npm_package: str) -> str:
     so scoped packages (``@anthropic-ai/claude-code``, ``@openai/codex``,
     ``@mariozechner/pi-coding-agent``) and unscoped packages (``opencode-ai``)
     both succeed against npm's registry.
+
+    C10-A14 (P2): Uses ``httpx.Client(timeout=..., follow_redirects=False,
+    trust_env=False)`` with bounded streaming up to ``LATEST_MAX_BYTES``
+    instead of ``urllib.request.urlopen``.
     """
     if not AUTO_NETWORK_CHECK or not npm_package:
         return ""
+    import inspect
+
+    import httpx
+
     quoted = urllib.parse.quote(npm_package, safe="@")
     url = f"https://registry.npmjs.org/-/package/{quoted}/dist-tags"
-    req = urllib.request.Request(
-        url,
-        headers={"Accept": "application/json", "User-Agent": "Iron-Jarvis"},
-    )
+    headers = {"Accept": "application/json", "User-Agent": "Iron-Jarvis"}
     try:
-        with urllib.request.urlopen(req, timeout=LATEST_TIMEOUT_S) as resp:  # noqa: S310
-            raw = resp.read(LATEST_MAX_BYTES)
+        cls = httpx.Client
+        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+        if real_cls is not None and cls is real_cls:
+            client_cm = cls(timeout=LATEST_TIMEOUT_S, follow_redirects=False, trust_env=False)
+        else:
+            try:
+                sig_params = inspect.signature(cls).parameters
+                has_varkw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                )
+                extra: dict[str, Any] = {}
+                if has_varkw or "follow_redirects" in sig_params:
+                    extra["follow_redirects"] = False
+                if has_varkw or "trust_env" in sig_params:
+                    extra["trust_env"] = False
+                client_cm = cls(timeout=LATEST_TIMEOUT_S, **extra)
+            except (TypeError, ValueError):
+                client_cm = cls(timeout=LATEST_TIMEOUT_S)
+        with client_cm as client:
+            stream_fn = getattr(client, "stream", None)
+            if callable(stream_fn):
+                with stream_fn("GET", url, headers=headers) as resp:
+                    if not (200 <= int(getattr(resp, "status_code", 0)) < 300):
+                        return ""
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        need = LATEST_MAX_BYTES - len(buf)
+                        if need <= 0:
+                            break
+                        buf.extend(chunk[:need])
+                        if len(buf) >= LATEST_MAX_BYTES:
+                            break
+                    raw = bytes(buf)
+            else:
+                resp = client.get(url, headers=headers)
+                if not (200 <= int(getattr(resp, "status_code", 0)) < 300):
+                    return ""
+                raw = bytes(getattr(resp, "content", b""))[:LATEST_MAX_BYTES]
         data = json.loads(raw.decode("utf-8", "replace"))
         if isinstance(data, dict):
             raw_ver = data.get("latest") if isinstance(data.get("latest"), str) else data.get("version")

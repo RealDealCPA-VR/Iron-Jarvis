@@ -381,13 +381,36 @@ def read_resources(agent: Path) -> dict[str, Any]:
 def _probe_local_models(base_url: str, headers: dict[str, str] | None = None) -> tuple[list[dict[str, str]], dict[str, int]]:
     """Best-effort short bounded ``GET <base_url>/models`` for a configured local
     OpenAI-compatible engine when no cached sampler snapshot exists yet."""
+    import inspect
+
     import httpx
 
     models: list[dict[str, str]] = []
     ctx_map: dict[str, int] = {}
     url = base_url.rstrip("/") + "/models"
     try:
-        with httpx.Client(timeout=LOCAL_PROBE_TIMEOUT_S, follow_redirects=False) as client:
+        # C10-A14 (P2): Disable ambient proxies (trust_env=False) and redirects
+        # so local fleet Authorization headers never leak to HTTP_PROXY and LAN
+        # probes do not break under corporate proxy env vars.
+        cls = httpx.Client
+        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+        if real_cls is not None and cls is real_cls:
+            client_cm = cls(timeout=LOCAL_PROBE_TIMEOUT_S, follow_redirects=False, trust_env=False)
+        else:
+            try:
+                sig_params = inspect.signature(cls).parameters
+                has_varkw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                )
+                extra: dict[str, Any] = {}
+                if has_varkw or "follow_redirects" in sig_params:
+                    extra["follow_redirects"] = False
+                if has_varkw or "trust_env" in sig_params:
+                    extra["trust_env"] = False
+                client_cm = cls(timeout=LOCAL_PROBE_TIMEOUT_S, **extra)
+            except (TypeError, ValueError):
+                client_cm = cls(timeout=LOCAL_PROBE_TIMEOUT_S, follow_redirects=False)
+        with client_cm as client:
             resp = client.get(url, headers=headers or {})
         if not (200 <= resp.status_code < 300):
             return models, ctx_map

@@ -243,8 +243,11 @@ def plan_problem(changes: Any, allowed: Any, registry: Any) -> str:
 class ApplyChangesTool(Tool):
     name = NAME
     permission_key = NAME
-    # Every change it makes writes its own Undo entry.
+    # Every child change it invokes writes its own UndoJournal entry; this
+    # outer wrapper itself does not write a separate journal row, so coding-
+    # session rewind skips this composite wrapper (C10-A9).
     reversibility = Reversibility.REVERSIBLE
+    composite_undo = True
     risk_class = RiskClass.PAGE_ACTION
     # ITS RESULT IS DATA (v1.473.0 review). It repeats each change's paths,
     # and a script may have taken those from a document ("rename each file

@@ -593,16 +593,20 @@ def _apply_cell_format(ws: Any, cell: str, edit: dict[str, Any]) -> None:
             c.number_format = str(edit["number_format"])
         if "bold" in edit or "italic" in edit or edit.get("font_color"):
             f = c.font
-            color = str(edit["font_color"]).lstrip("#").upper() if edit.get("font_color") else None
+            raw_color = str(edit["font_color"]).strip().lstrip("#").upper() if edit.get("font_color") else ""
+            # C10-A13 (P2): Validate 6-digit hex just like `fill` so 6-letter
+            # CSS color names ("yellow", "orange", "purple", "silver") never
+            # crash openpyxl.styles.Font with invalid aRGB values.
+            font_rgb = ("FF" + raw_color) if re.fullmatch(r"[0-9A-F]{6}", raw_color) else f.color
             c.font = Font(
                 name=f.name, size=f.size,
                 bold=bool(edit["bold"]) if "bold" in edit else f.bold,
                 italic=bool(edit["italic"]) if "italic" in edit else f.italic,
                 underline=f.underline, strike=f.strike,
-                color=("FF" + color if color and len(color) == 6 else f.color),
+                color=font_rgb,
             )
         if edit.get("fill"):
-            color = str(edit["fill"]).lstrip("#").upper()
+            color = str(edit["fill"]).strip().lstrip("#").upper()
             if re.fullmatch(r"[0-9A-F]{6}", color):
                 c.fill = PatternFill("solid", fgColor="FF" + color)
         if edit.get("align") or "wrap" in edit:

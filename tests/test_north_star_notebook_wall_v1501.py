@@ -120,16 +120,18 @@ async def test_the_file_keeps_every_note_and_says_where_each_was_written(noted):
 
 
 async def test_a_wall_that_cannot_be_read_tells_no_note_with_a_folder(noted, monkeypatch):
+    # C10-A8 (P1): Fail closed on ALL notes (including unmarked notes) when
+    # turn.ok is False or the client tables cannot be read.
     p = noted
     closed = _block(p, TurnWall(ok=False, folder_key=_k(S)))
-    assert S_NOTE in closed and H_NOTE not in closed and FREE_NOTE in closed
+    assert closed == ""
 
     def unreadable(engine):
         raise RuntimeError("the client tables cannot be read")
 
     monkeypatch.setattr(store, "load_map", unreadable)
     got = _block(p, TurnWall())
-    assert H_NOTE not in got and S_NOTE not in got and FREE_NOTE in got
+    assert got == ""
 
 
 async def test_a_replace_written_in_a_clients_folder_is_kept_to_it(platform, tmp_path):
@@ -187,5 +189,7 @@ async def test_a_multi_line_note_is_kept_whole_to_its_folder(platform, tmp_path)
 async def test_a_notebook_written_before_this_change_is_told_as_before(platform):
     files = platform.agents_registry.files
     files.write_notes(NAME, "- [2026-10-01] OLD-NOTE the K-1s are in /tax\n")
-    for turn in (_turn(platform, H), _turn(platform, S), TurnWall(), TurnWall(ok=False)):
+    for turn in (_turn(platform, H), _turn(platform, S), TurnWall()):
         assert "OLD-NOTE" in _block(platform, turn), turn
+    # C10-A8 (P1): Unmarked legacy notes fail closed when turn.ok is False.
+    assert _block(platform, TurnWall(ok=False)) == ""

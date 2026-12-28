@@ -62,6 +62,159 @@ def each_cost_note(steps: Any) -> str:
     return ""
 
 
+def _iter_strings(obj: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, str):
+        if obj.strip():
+            out.append(obj)
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            out.extend(_iter_strings(v))
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out.extend(_iter_strings(v))
+    return out
+
+
+class _WorkflowWall:
+    """C10-A4 (P0): Shared Client Wall + Local-only gate for workflow tools.
+
+    BLOCKING (loads the client wall map); always construct inside
+    ``asyncio.to_thread``. Fails closed when ``not turn.ok`` or the client map
+    cannot be read.
+    """
+
+    def __init__(self, engine: Any) -> None:
+        self.engine = engine
+        self.ok = False
+        self.unrestricted = False
+        self.turn: Any = None
+        self.cmap: Any = None
+        self.wall: Any = None
+        self.enforce_local_only = True
+        try:
+            from ..providers import egress as _egress
+            from ..workmap.clients import store as _cstore
+            from ..workmap.clients import wall as _wall
+
+            self.wall = _wall
+            if _wall.on_owner_screen():
+                self.unrestricted = True
+                self.ok = True
+                self.enforce_local_only = False
+                return
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return
+            if getattr(turn, "outside", False):
+                turn, cmap = _wall.outside_and_map(engine)
+            else:
+                loaded = _cstore.load_wall_map(engine)
+                cmap = _wall.map_for(turn, loaded)
+            if not getattr(turn, "ok", True) or not isinstance(cmap, _cstore.ClientMap):
+                return
+            self.turn = turn
+            self.cmap = cmap
+            try:
+                self.enforce_local_only = bool(getattr(turn, "outside", False)) or (
+                    not bool(_egress.may_recall_local_only_chats())
+                )
+            except Exception:  # noqa: BLE001 — fail closed
+                self.enforce_local_only = True
+            self.ok = True
+        except Exception:  # noqa: BLE001 — fail closed
+            self.ok = False
+
+    def text_ok(self, text: str) -> bool:
+        if not self.ok:
+            return False
+        if self.unrestricted:
+            return True
+        full = str(text or "")
+        if not full.strip():
+            return True
+        if not self.wall.may_tell(self.turn, self.cmap, folder="", title="", snippet=full[:3500]):
+            return False
+        if len(full) > 3500:
+            pos = 3300
+            while pos < len(full):
+                if not self.wall.may_tell(
+                    self.turn, self.cmap, folder="", title="", snippet=full[pos : pos + 3500]
+                ):
+                    return False
+                pos += 3300
+        return True
+
+    def project_ok(self, proj: Any) -> bool:
+        if not self.ok:
+            return False
+        if self.unrestricted or proj is None:
+            return True
+        root = str(getattr(proj, "root", "") or "").strip()
+        if root and not self.wall.may_tell(self.turn, self.cmap, folder=root):
+            return False
+        name = str(getattr(proj, "name", "") or "").strip()
+        if name and not self.wall.may_tell(self.turn, self.cmap, folder="", title=name):
+            return False
+        for attr in ("brief", "instructions"):
+            val = str(getattr(proj, attr, "") or "")
+            if val and not self.text_ok(val):
+                return False
+        return True
+
+    def workflow_ok(self, rec: Any, proj: Any = None, *, has_pin: bool = False) -> bool:
+        if not self.ok:
+            return False
+        if self.unrestricted:
+            return True
+        if self.enforce_local_only and bool(getattr(rec, "local_only", False)):
+            return False
+        folder = str(getattr(rec, "folder", "") or "").strip()
+        if folder and not self.wall.may_tell(self.turn, self.cmap, folder=folder):
+            return False
+        if proj is not None:
+            if not self.project_ok(proj):
+                return False
+        elif has_pin and (
+            getattr(self.turn, "outside", False)
+            or getattr(self.turn, "owner", None) is not None
+            or getattr(self.turn, "spans", False)
+        ):
+            return False
+        wf_name = str(getattr(rec, "name", "") or "")
+        wf_desc = str(getattr(rec, "description", "") or "")
+        if wf_name and not self.wall.may_tell(self.turn, self.cmap, folder="", title=wf_name):
+            return False
+        if wf_desc and not self.text_ok(wf_desc):
+            return False
+        try:
+            steps = _json.loads(getattr(rec, "steps_json", "") or "[]")
+        except (TypeError, ValueError):
+            return False
+        for s in _iter_strings(steps):
+            if not self.text_ok(s):
+                return False
+            if ("/" in s or "\\" in s) and not self.wall.may_tell(self.turn, self.cmap, folder=s):
+                return False
+        return True
+
+
+def _load_projects_map(engine: Any, pin_ids: set[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if not pin_ids or engine is None:
+        return out
+    from ..core.db import session_scope
+    from ..core.models import Project
+
+    with session_scope(engine) as db:
+        for pid in pin_ids:
+            proj = db.get(Project, pid)
+            if proj is not None:
+                db.expunge(proj)
+                out[pid] = proj
+    return out
+
+
 class WorkflowCreateTool(Tool):
     """Save a named, ordered workflow so it persists and shows in the dashboard."""
 
@@ -161,21 +314,31 @@ class WorkflowCreateTool(Tool):
                 return parent.project_id
         return None
 
-    def _resolve_project(self, requested: str) -> tuple[str | None, str | None]:
+    def _resolve_project(
+        self, requested: str, *, wf_wall: "_WorkflowWall | None" = None
+    ) -> tuple[str | None, str | None]:
         """Resolve an explicit ``project`` arg (id or exact name, name
-        case-insensitive) to ``(project_id, error)``. A typo must be an HONEST
-        error naming what exists — a silently-saved dangling pin would ground
-        every future run in a project that isn't there."""
+        case-insensitive) to ``(project_id, error)``. Only projects allowed by
+        the active Client Wall are matchable or named in mismatch hints."""
+        from sqlmodel import select as _select
+
         from ..core.db import session_scope
         from ..core.models import Project
+
+        gate = wf_wall if wf_wall is not None else _WorkflowWall(self.platform.engine)
+        if not gate.ok:
+            return None, "Iron Jarvis could not check project access for this turn."
 
         with session_scope(self.platform.engine) as db:
             row = db.get(Project, requested)
             if row is not None:
-                return row.id, None
-            from sqlmodel import select as _select
-
-            rows = list(db.exec(_select(Project)))
+                db.expunge(row)
+                if gate.project_ok(row):
+                    return row.id, None
+            all_rows = list(db.exec(_select(Project)))
+            for r in all_rows:
+                db.expunge(r)
+        rows = [p for p in all_rows if gate.project_ok(p)]
         matches = [
             p for p in rows if (p.name or "").strip().lower() == requested.lower()
         ]
@@ -185,7 +348,7 @@ class WorkflowCreateTool(Tool):
             ids = ", ".join(p.id for p in matches[:5])
             return None, (
                 f"project name '{requested}' is ambiguous ({len(matches)} "
-                f"projects share it) — pass the project id instead: {ids}"
+                f"projects share it): pass the project id instead: {ids}"
             )
         known = [p.name for p in rows if (p.name or "").strip()]
         hint = f"; known projects: {', '.join(known[:10])}" if known else ""
@@ -214,17 +377,31 @@ class WorkflowCreateTool(Tool):
         is_local = local_only_now()
 
         def _persist_workflow():
+            wf_wall = _WorkflowWall(self.platform.engine)
+            if not wf_wall.ok:
+                return None, None, None, "Iron Jarvis could not check client access for this turn."
             if requested:
-                pid, err = self._resolve_project(requested)
+                pid, err = self._resolve_project(requested, wf_wall=wf_wall)
                 if err:
                     return None, None, None, err
             else:
                 pid = self._own_project(ctx)
+                if pid:
+                    proj_map = _load_projects_map(self.platform.engine, {pid})
+                    if pid in proj_map and not wf_wall.project_ok(proj_map[pid]):
+                        return None, None, None, f"no project matching '{pid}'"
             # pid=None flows through as KEEP (v1.200.0 store semantics): a fresh
             # def simply stays unpinned, and a re-save of an already-pinned def by
             # a project-less caller no longer silently unpins it.
             _store = WorkflowStore(self.platform.engine)
-            existed = _store.get(name) is not None
+            existing = _store.get(name)
+            existed = existing is not None
+            if existing is not None:
+                pins = _store.pins()
+                ex_pid = pins.get(existing.name)
+                ex_projs = _load_projects_map(self.platform.engine, {ex_pid} if ex_pid else set())
+                if not wf_wall.workflow_ok(existing, ex_projs.get(ex_pid) if ex_pid else None, has_pin=bool(ex_pid)):
+                    return None, None, None, f"cannot update workflow '{name}' from this turn"
             # H-1: saved inside Local only work, every run of it is Local only,
             # whoever starts it later (a schedule, a rule, the Run button).
             rec = _store.save(
@@ -285,21 +462,28 @@ class WorkflowListTool(Tool):
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         def _load():
+            wf_wall = _WorkflowWall(self.platform.engine)
+            if not wf_wall.ok:
+                return [], {}, {}
             store = WorkflowStore(self.platform.engine)
-            rows = store.list()
+            all_rows = store.list()
             pins = store.pins()
-            # Resolve pinned project ids to their NAMES (what the user calls them).
-            names: dict[str, str] = {}
             pin_ids = {pid for pid in pins.values() if pid}
-            if pin_ids:
-                from ..core.db import session_scope
-                from ..core.models import Project
-
-                with session_scope(self.platform.engine) as db:
-                    for pid in pin_ids:
-                        proj = db.get(Project, pid)
-                        if proj is not None and (proj.name or "").strip():
-                            names[pid] = proj.name
+            projs = _load_projects_map(self.platform.engine, pin_ids)
+            rows = [
+                r
+                for r in all_rows
+                if wf_wall.workflow_ok(
+                    r,
+                    projs.get(pins[r.name]) if pins.get(r.name) else None,
+                    has_pin=bool(pins.get(r.name)),
+                )
+            ]
+            names = {
+                pid: proj.name
+                for pid, proj in projs.items()
+                if (proj.name or "").strip()
+            }
             return rows, pins, names
 
         rows, pins, names = await asyncio.to_thread(_load)
@@ -386,10 +570,32 @@ class WorkflowRunTool(Tool):
         if not name:
             return ToolResult(ok=False, error="name is required")
         def _load_wf():
+            wf_wall = _WorkflowWall(self.platform.engine)
+            if not wf_wall.ok:
+                return None, []
             store = WorkflowStore(self.platform.engine)
-            wf_obj = store.load_def(name)
-            known_names = [r.name for r in store.list()] if wf_obj is None else []
-            return wf_obj, known_names
+            pins = store.pins()
+            rec = store.get(name)
+            if rec is not None:
+                pid = pins.get(rec.name)
+                projs = _load_projects_map(self.platform.engine, {pid} if pid else set())
+                if wf_wall.workflow_ok(rec, projs.get(pid) if pid else None, has_pin=bool(pid)):
+                    wf_obj = store.load_def(name)
+                    if wf_obj is not None:
+                        return wf_obj, []
+            all_rows = store.list()
+            pin_ids = {p for p in pins.values() if p}
+            projs = _load_projects_map(self.platform.engine, pin_ids)
+            known_names = [
+                r.name
+                for r in all_rows
+                if wf_wall.workflow_ok(
+                    r,
+                    projs.get(pins[r.name]) if pins.get(r.name) else None,
+                    has_pin=bool(pins.get(r.name)),
+                )
+            ]
+            return None, known_names
 
         # load_def is the ONE stored-record -> def seam — the project pin
         # rides along for free (the same fix the reflex router got).

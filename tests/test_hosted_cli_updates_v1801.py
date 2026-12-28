@@ -495,26 +495,44 @@ def test_semver_comparison_edge_cases():
 
 
 def test_default_latest_fetcher_encodes_scoped_and_unscoped_npm_dist_tags(monkeypatch):
-    import io
     import json
-    import urllib.request
+
+    import httpx
 
     seen_urls: list[str] = []
+    seen_kwargs: list[dict[str, Any]] = []
 
-    class _Resp(io.BytesIO):
+    class _FakeResp:
+        def __init__(self, body: bytes) -> None:
+            self.status_code = 200
+            self._body = body
+
         def __enter__(self):
             return self
 
         def __exit__(self, *args):
             return False
 
-    def _fake_urlopen(req, timeout=None):
-        seen_urls.append(req.full_url)
-        if "%2F" in req.full_url:
-            return _Resp(json.dumps({"latest": "2.2.0", "next": "2.3.0-beta.1"}).encode("utf-8"))
-        return _Resp(json.dumps({"latest": "1.19.2"}).encode("utf-8"))
+        def iter_bytes(self):
+            yield self._body
 
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    class _FakeClient:
+        def __init__(self, **kwargs):
+            seen_kwargs.append(dict(kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str, headers=None):
+            seen_urls.append(url)
+            if "%2F" in url:
+                return _FakeResp(json.dumps({"latest": "2.2.0", "next": "2.3.0-beta.1"}).encode("utf-8"))
+            return _FakeResp(json.dumps({"latest": "1.19.2"}).encode("utf-8"))
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
 
     got_scoped = CU._default_latest_fetcher("claude-code", "@anthropic-ai/claude-code")
     got_unscoped = CU._default_latest_fetcher("opencode", "opencode-ai")
@@ -525,6 +543,7 @@ def test_default_latest_fetcher_encodes_scoped_and_unscoped_npm_dist_tags(monkey
         "https://registry.npmjs.org/-/package/@anthropic-ai%2Fclaude-code/dist-tags",
         "https://registry.npmjs.org/-/package/opencode-ai/dist-tags",
     ]
+    assert all(kw.get("trust_env") is False and kw.get("follow_redirects") is False for kw in seen_kwargs)
 
 
 async def test_restart_for_cli_update_holds_claim_and_reports_stopped_programs(tmp_path, monkeypatch):

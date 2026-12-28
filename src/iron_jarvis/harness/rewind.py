@@ -618,6 +618,13 @@ def plan(engine: Any, home: Any, registry: Any, thread_id: str, to: str,
             if rev == Reversibility.REVERSIBLE.value:
                 if NO_CHANGE_NOTE in led["output"]:
                     continue  # apply_patch said it changed nothing: nothing to put back
+                if led["tool"] == "apply_changes":
+                    # C10-A9 (P1): apply_changes is a composite wrapper whose
+                    # child ToolInvocations each carry their own UndoJournal
+                    # rows (and surface their own problems if a child capture
+                    # failed). Skipping the wrapper avoids falsely blocking
+                    # coding-session Rewind.
+                    continue
                 # A file tool whose copy was never taken (the capture failed):
                 # its change can only be lost by a rewind.
                 out.problems.append({

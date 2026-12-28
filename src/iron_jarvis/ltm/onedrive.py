@@ -16,6 +16,7 @@ Required OAuth scope: ``Files.ReadWrite`` (delegated). Read-only deployments can
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from .cloud_base import CloudDriveConnector
 
@@ -31,9 +32,10 @@ class OneDriveConnector(CloudDriveConnector):
     def _search_files(
         self, query: str, headers: dict[str, str], limit: int
     ) -> list[dict[str, Any]]:
-        q = (query or "").replace("'", "''")  # OData single-quote escaping
+        q = quote((query or "").replace("'", "''"), safe="")  # OData + URL escaping
         if self.folder:
-            url = f"{GRAPH}/me/drive/items/{self.folder}/search(q='{q}')"
+            folder_enc = quote(str(self.folder), safe="")
+            url = f"{GRAPH}/me/drive/items/{folder_enc}/search(q='{q}')"
         else:
             url = f"{GRAPH}/me/drive/root/search(q='{q}')"
         # NB: no $select — @microsoft.graph.downloadUrl is only returned by default.
@@ -59,20 +61,26 @@ class OneDriveConnector(CloudDriveConnector):
     def _download(self, meta: dict[str, Any], headers: dict[str, str]) -> bytes:
         download_url = meta.get("download")
         if download_url:
-            # Pre-authenticated URL: sending the bearer header can actually 401,
-            # so fetch it bare.
-            resp = self._client().get(download_url)
-        else:
-            resp = self._client().get(
-                f"{GRAPH}/me/drive/items/{meta.get('id')}/content", headers=headers
+            # Pre-authenticated URL: validate HTTPS/public host before fetching
+            # bare (sending the bearer header can 401), with bounded stream.
+            return self._download_url_bounded(
+                str(download_url), headers=None, validate_initial=True
             )
-        self._raise(resp)
-        return resp.content
+        # Graph /content returns a 302 Found to a pre-authenticated CDN URL;
+        # follow up to MAX_CLOUD_REDIRECTS validated HTTPS hops and strip auth
+        # on cross-origin redirect.
+        item_id = quote(str(meta.get("id") or ""), safe="")
+        return self._download_url_bounded(
+            f"{GRAPH}/me/drive/items/{item_id}/content",
+            headers=headers,
+            validate_initial=False,
+        )
 
     def _upload(self, title: str, content: str, headers: dict[str, str]) -> str:
         name = self._note_name(title)
         if self.folder:
-            url = f"{GRAPH}/me/drive/items/{self.folder}:/{name}:/content"
+            folder_enc = quote(str(self.folder), safe="")
+            url = f"{GRAPH}/me/drive/items/{folder_enc}:/{name}:/content"
         else:
             url = f"{GRAPH}/me/drive/root:/{name}:/content"
         up_headers = dict(headers)
