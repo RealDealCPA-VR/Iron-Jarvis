@@ -34,10 +34,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from typing import Any
 from urllib.parse import quote
+
+#: Strict generation/job id syntax preventing path traversal or query/fragment
+#: injection into ``/api/v1/generations/{id}`` (C10-B14).
+_GEN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _valid_generation_id(raw: Any) -> str | None:
+    gid = str(raw or "").strip()
+    if not gid or gid in (".", "..") or ".." in gid or not _GEN_ID_RE.fullmatch(gid):
+        return None
+    return gid
 
 from ..media.base import fetch_public
 from ..media.deliver import ArtifactSink, deliver
@@ -366,9 +378,9 @@ class PixioGenerateTool(_PixioTool):
             return ToolResult(ok=False, error=err, data={"status_code": status})
         body = payload if isinstance(payload, dict) else {}
         # The response id field varies — save contentId OR id, whichever is present.
-        generation_id = str(body.get("contentId") or body.get("id") or "")
+        generation_id = _valid_generation_id(body.get("contentId") or body.get("id"))
         if not generation_id:
-            return ToolResult(ok=False, error="Pixio generate returned no generation id")
+            return ToolResult(ok=False, error="Pixio generate returned no valid generation id")
 
         if not wait:
             return ToolResult(
@@ -381,10 +393,9 @@ class PixioGenerateTool(_PixioTool):
             )
 
         deadline = time.monotonic() + timeout_seconds
+        gen_path = f"/api/v1/generations/{quote(generation_id, safe='')}"
         while True:
-            status, payload = await self._api(
-                "GET", f"/api/v1/generations/{generation_id}", key
-            )
+            status, payload = await self._api("GET", gen_path, key)
             err = _http_error(status, payload)
             if err:
                 return ToolResult(
@@ -433,11 +444,14 @@ class PixioStatusTool(_PixioTool):
     }
 
     async def _run(self, key: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        generation_id = str(args.get("generation_id") or "").strip()
-        if not generation_id:
+        raw_id = str(args.get("generation_id") or "").strip()
+        if not raw_id:
             return ToolResult(ok=False, error="generation_id is required")
+        generation_id = _valid_generation_id(raw_id)
+        if not generation_id:
+            return ToolResult(ok=False, error="invalid generation_id")
         status, payload = await self._api(
-            "GET", f"/api/v1/generations/{generation_id}", key
+            "GET", f"/api/v1/generations/{quote(generation_id, safe='')}", key
         )
         err = _http_error(status, payload)
         if err:

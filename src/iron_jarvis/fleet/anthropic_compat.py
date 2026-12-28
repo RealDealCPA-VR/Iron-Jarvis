@@ -874,30 +874,38 @@ class AnthropicFleetAdapter(LLMAdapter):
             # MIRROR NOTE (lock-step): _parse above.
             raise _refusal(self.provider, stop_details, partial=bool("".join(text).strip()))
         calls: list[ToolCall] = []
-        # v1.387.0: a reply cut at the output limit may end inside a tool
-        # call's streamed input — never run, reported by name (the OpenAI
-        # adapter's rule; `LLMResponse.cut_calls`).
+        # v1.387.0 / C10-B11: never execute a tool call whose streamed input
+        # JSON is incomplete/truncated — whether stop_reason was max_tokens,
+        # omitted before message_stop (None), or anything else. Report it by
+        # name in `cut_calls` instead.
         length_cut = _finish(stop_reason) == "max_tokens"
+        missing_stop = stop_reason is None
         cut_calls: list[str] = []
         for idx in sorted(blocks):
             slot = blocks[idx]
             if slot.get("type") != "tool_use" or not slot.get("name"):
                 continue
-            if length_cut and (
-                complete_arguments(slot["json"]) is None
-                if slot["json"].strip()
-                # No input arrived at all: cut right after the call began —
-                # only the LAST block can be (another block followed the rest).
-                else idx == max(blocks)
+            raw_json = slot["json"]
+            has_json = bool(raw_json.strip())
+            if has_json and complete_arguments(raw_json) is None:
+                cut_calls.append(str(slot["name"]))
+                continue
+            if (
+                not has_json
+                and (length_cut or missing_stop)
+                and idx == max(blocks)
+                and not slot.get("input")
             ):
                 cut_calls.append(str(slot["name"]))
                 continue
-            args = _tool_input(slot["json"]) if slot["json"].strip() else _tool_input(slot["input"])
+            args = _tool_input(raw_json) if has_json else _tool_input(slot["input"])
             calls.append(
                 ToolCall(id=str(slot.get("id") or f"toolu_{idx}"), name=str(slot["name"]), arguments=args)
             )
         finish = _finish(stop_reason)
-        if calls and finish == "stop":
+        if cut_calls:
+            finish = "max_tokens"
+        elif calls and finish == "stop":
             finish = "tool_use"
         yield {
             "type": "final",

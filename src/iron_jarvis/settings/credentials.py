@@ -282,6 +282,8 @@ class CredentialStore:
                 out.update(on_web_service_key_saved(self.platform, arg))
             except Exception:  # noqa: BLE001 — the key is stored either way
                 log.warning("web service %s: could not be checked after its key was saved", arg, exc_info=True)
+        if name == "calendar_ics_url" or vault == "calendar_ics_url":
+            self._rearm_calendar()
         if name.startswith("app."):
             # A pack saved by app_connect waits for this token: load it now.
             # v1.351.0 (G15): and SAY what happened — the card reads "GitHub
@@ -290,6 +292,18 @@ class CredentialStore:
             # and plain words only; never a value.
             out.update(self._app_outcome(arg))
         return out
+
+    def _rearm_calendar(self) -> None:
+        """Schedule the daemon's live calendar loop re-arm when ``calendar_ics_url``
+        is stored, removed, or restored (C10-B7)."""
+        rearm = getattr(self.d, "_live_rearm", None) or {}
+        loop = rearm.get("loop")
+        fn = rearm.get("calendar")
+        if loop is not None and fn is not None:
+            try:
+                loop.call_soon_threadsafe(fn)
+            except Exception:  # noqa: BLE001 — closed loop (shutdown)
+                pass
 
     def remove(
         self, name: str, *, actor: str = "chat", stamp: tuple[str | None, str | None] = NO_STAMP,
@@ -320,6 +334,8 @@ class CredentialStore:
             action_id = self._journal(
                 name, vault, backup, True, "removed", actor, change_id, extra={"removed": True}, stamp=stamp
             )
+        if name == "calendar_ics_url" or vault == "calendar_ics_url":
+            self._rearm_calendar()
         return {"secret": name, "label": sdef.label, "status": "removed", "action_id": action_id, "change_id": change_id}
 
     def store_raw(
@@ -686,17 +702,23 @@ class CredentialStore:
                 else:
                     secrets.set(vault, prior, kind="api_key" if "key" in vault else "password")
                 secrets.delete(backup)
-                return f"undo: restored the earlier {name}"
-            if name.startswith("connection."):
-                provider = name.split(".", 1)[1]
-                try:
-                    self.platform.connections.disconnect(provider)
-                except Exception:  # noqa: BLE001
-                    secrets.delete(vault)
-                self._invalidate_catalog(provider)
+                msg = f"undo: restored the earlier {name}"
+                rearm_cal = name == "calendar_ics_url" or vault == "calendar_ics_url"
             else:
-                secrets.delete(vault)
-            return f"undo: removed {name}"
+                if name.startswith("connection."):
+                    provider = name.split(".", 1)[1]
+                    try:
+                        self.platform.connections.disconnect(provider)
+                    except Exception:  # noqa: BLE001
+                        secrets.delete(vault)
+                    self._invalidate_catalog(provider)
+                else:
+                    secrets.delete(vault)
+                msg = f"undo: removed {name}"
+                rearm_cal = name == "calendar_ics_url" or vault == "calendar_ics_url"
+        if rearm_cal:
+            self._rearm_calendar()
+        return msg
 
     def _journal(
         self,

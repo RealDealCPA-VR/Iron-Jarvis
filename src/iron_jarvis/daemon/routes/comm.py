@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import json
+import math
 import re
+import time as _time_mod
 
 from fastapi import FastAPI, HTTPException, Request
 from typing import Any
@@ -32,6 +34,13 @@ from .comm_integrations import (  # noqa: F401 - re-exported for callers & tests
     merged_integration_config,
     shown_integration_config,
 )
+
+
+#: C10-B5: Hard body and rate limits for auth-exempt ``POST /comm/slack/events/{name}``.
+SLACK_EVENTS_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MB
+SLACK_EVENTS_RATE_WINDOW_S = 60.0
+SLACK_EVENTS_RATE_LIMIT_PER_IP = 120
+SLACK_EVENTS_RATE_LIMIT_GLOBAL = 600
 
 
 def _channel_config_problem(ctype: str, config: dict) -> str | None:
@@ -871,6 +880,37 @@ def register(app: FastAPI, d) -> None:
             _slack_seen.discard(_slack_seen_order.popleft())
         return True
 
+    # C10-B5: per-app sliding-window rate limiter for auth-exempt Slack events.
+    _slack_rate_global: _deque = _deque()
+    _slack_rate_by_ip: dict[str, _deque] = {}
+
+    def _take_slack_event_slot(client_ip: str) -> bool:
+        now = _time_mod.monotonic()
+        cutoff = now - SLACK_EVENTS_RATE_WINDOW_S
+        while _slack_rate_global and _slack_rate_global[0] <= cutoff:
+            _slack_rate_global.popleft()
+        if len(_slack_rate_global) >= SLACK_EVENTS_RATE_LIMIT_GLOBAL:
+            return False
+        bucket = _slack_rate_by_ip.get(client_ip)
+        if bucket is None:
+            if len(_slack_rate_by_ip) >= 1024:
+                stale_ips = [
+                    ip
+                    for ip, dq in _slack_rate_by_ip.items()
+                    if not dq or dq[-1] <= cutoff
+                ]
+                for ip in stale_ips:
+                    del _slack_rate_by_ip[ip]
+            bucket = _deque()
+            _slack_rate_by_ip[client_ip] = bucket
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= SLACK_EVENTS_RATE_LIMIT_PER_IP:
+            return False
+        _slack_rate_global.append(now)
+        bucket.append(now)
+        return True
+
     @app.post("/comm/slack/events/{name}")
     async def slack_events(name: str, request: Request) -> dict[str, Any]:
         """Slack Events API receiver for channel ``name``.
@@ -885,7 +925,22 @@ def register(app: FastAPI, d) -> None:
         import hmac as _hmac
         import time as _time
 
-        raw = await request.body()
+        client_obj = getattr(request, "client", None)
+        client_ip = str(getattr(client_obj, "host", "") or "unknown")
+        if not _take_slack_event_slot(client_ip):
+            raise HTTPException(
+                status_code=429, detail="Too many Slack event requests. Try again shortly."
+            )
+
+        # C10-B5: check Content-Length, channel existence, signing secret, and
+        # timestamp freshness BEFORE reading any request body bytes.
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared > SLACK_EVENTS_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Slack event payload is too large.")
+
         cfg = (((d.platform.config.comm or {}).get("channels")) or {}).get(name) or {}
         if cfg.get("type") != "slack":
             raise HTTPException(status_code=404, detail="no such slack channel")
@@ -904,29 +959,48 @@ def register(app: FastAPI, d) -> None:
         ts = request.headers.get("X-Slack-Request-Timestamp") or ""
         sig = request.headers.get("X-Slack-Signature") or ""
         try:
-            if abs(_time.time() - float(ts)) > 300:
-                raise HTTPException(status_code=403, detail="stale slack timestamp")
+            ts_val = float(ts)
         except ValueError:
+            raise HTTPException(status_code=403, detail="bad slack timestamp") from None
+        if not math.isfinite(ts_val):
             raise HTTPException(status_code=403, detail="bad slack timestamp")
-        base = f"v0:{ts}:".encode() + raw
-        expected = "v0=" + _hmac.new(signing.encode(), base, hashlib.sha256).hexdigest()
-        # Compare BYTES, never str. ``hmac.compare_digest`` refuses non-ASCII
-        # ``str`` arguments with TypeError, and ``sig`` is a header straight off
-        # the wire on a route that is deliberately TOKEN-EXEMPT — so
-        # "X-Slack-Signature: v0=caf\xc3\xa9" turned this fail-closed 403 into an
-        # unhandled 500 that any unauthenticated caller could trigger at will
-        # (and per this repo's history a 500 is what the dashboard renders as
-        # "daemon offline"). Same defect, same fix as daemon/auth.py:
-        # token_matches — read its docstring: encode BOTH sides UTF-8 rather than
-        # stripping or ASCII-filtering the candidate, so every candidate is
-        # comparable and the compare stays constant-time over the encoded forms.
-        if not _hmac.compare_digest(expected.encode("utf-8"), sig.encode("utf-8")):
-            raise HTTPException(status_code=403, detail="invalid slack signature")
+        if abs(_time.time() - ts_val) > 300:
+            raise HTTPException(status_code=403, detail="stale slack timestamp")
 
-        body = json.loads(raw or b"{}")
+        # Stream incrementally up to SLACK_EVENTS_MAX_BODY_BYTES so chunked or
+        # misreported bodies can never buffer up to the global 256 MB ceiling.
+        buf = bytearray()
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if len(buf) > SLACK_EVENTS_MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Slack event payload is too large.")
+        raw = bytes(buf)
+
+        def _verify_and_decode() -> tuple[bool, Any, bool]:
+            base = f"v0:{ts}:".encode() + raw
+            expected = "v0=" + _hmac.new(signing.encode(), base, hashlib.sha256).hexdigest()
+            # Compare BYTES, never str (see daemon/auth.py:token_matches).
+            if not _hmac.compare_digest(expected.encode("utf-8"), sig.encode("utf-8")):
+                return False, None, False
+            try:
+                parsed = json.loads(raw or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                return True, None, False
+            if not isinstance(parsed, dict):
+                return True, None, False
+            return True, parsed, True
+
+        sig_ok, body, json_ok = await _asyncio.to_thread(_verify_and_decode)
+        if not sig_ok:
+            raise HTTPException(status_code=403, detail="invalid slack signature")
+        if not json_ok:
+            raise HTTPException(status_code=400, detail="invalid JSON body")
         if body.get("type") == "url_verification":
             return {"challenge": body.get("challenge", "")}
-        event = body.get("event") or {}
+        raw_event = body.get("event")
+        event = raw_event if isinstance(raw_event, dict) else {}
         # Observability: keep emitting the raw event for anything watching the
         # bus (dashboard feed / debugging). The real trigger wiring is below.
         await d.platform.event_bus.publish(

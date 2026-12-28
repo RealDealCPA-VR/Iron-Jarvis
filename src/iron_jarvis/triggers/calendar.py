@@ -687,6 +687,8 @@ def _parse_vevents(text: str) -> list[dict[str, Any]]:
             cur.setdefault("_exdates", []).append((name, value.strip()))
         elif key == "RECURRENCE-ID":
             cur["recurrence_id"] = _parse_dt(name, value)
+        elif key == "STATUS":
+            cur["status"] = value.strip().upper()
         elif key in ("RDATE", "EXRULE"):
             cur["_unsupported"] = key
     return events
@@ -926,6 +928,8 @@ def _due_occurrences(
 
     due: list[tuple[str, dict[str, Any], datetime]] = []
     for ev in events:
+        if (ev.get("status") or "").strip().upper() == "CANCELLED":
+            continue
         uid = ev.get("uid")
         start = ev.get("start")
         if not uid or start is None:

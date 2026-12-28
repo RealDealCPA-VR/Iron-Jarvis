@@ -129,6 +129,149 @@ atexit.register(_close_probe_http_client)
 MAX_PROBE_BYTES = 4 * 1024 * 1024
 
 
+def _read_bounded_probe_response(resp: Any, deadline: float) -> Any:
+    """Read a streaming fleet probe response while enforcing both
+    :data:`MAX_PROBE_BYTES` (on compressed wire bytes AND decompressed payload
+    bytes, blocking gzip/deflate decompression bombs, C10-B12) and *deadline*."""
+    import httpx
+    import zlib
+
+    headers_raw = getattr(resp, "headers", None) or {}
+    req = getattr(resp, "request", None)
+
+    def _hdr(name: str) -> str:
+        low = name.lower()
+        if hasattr(headers_raw, "get"):
+            val = headers_raw.get(name)
+            if val is None:
+                val = headers_raw.get(low)
+            if val is not None:
+                return str(val)
+        try:
+            for k, v in dict(headers_raw).items():
+                if str(k).lower() == low:
+                    return str(v)
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
+    def _too_large() -> Any:
+        return httpx.ReadError(
+            f"probe response exceeded {MAX_PROBE_BYTES} bytes",
+            request=req,
+        )
+
+    def _check_deadline() -> None:
+        if time.monotonic() > deadline:
+            raise httpx.ReadTimeout(
+                f"the answer took longer than {GET_TOTAL_S:g} seconds",
+                request=req,
+            )
+
+    declared = _hdr("content-length").strip()
+    if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
+        raise _too_large()
+
+    ce_raw = _hdr("content-encoding").strip().lower()
+    encodings = [
+        p.strip() for p in ce_raw.split(",") if p.strip() and p.strip() != "identity"
+    ]
+    decoded_here = False
+    body = bytearray()
+
+    if not encodings:
+        # Plain identity body (and iter_raw-only test doubles).
+        for chunk in resp.iter_raw():
+            if len(body) + len(chunk) > MAX_PROBE_BYTES:
+                raise _too_large()
+            body.extend(chunk)
+            _check_deadline()
+    elif len(encodings) == 1 and encodings[0] in ("gzip", "x-gzip", "deflate"):
+        # Bounded incremental zlib decompression with max_length so even a tiny
+        # compressed bomb cannot expand in RAM past MAX_PROBE_BYTES.
+        enc = encodings[0]
+        is_gzip = enc in ("gzip", "x-gzip")
+        wbits = (16 + zlib.MAX_WBITS) if is_gzip else zlib.MAX_WBITS
+        decomp = zlib.decompressobj(wbits)
+        raw_fallback_tried = False
+        raw_total = 0
+
+        def _feed_zlib(data_chunk: bytes) -> None:
+            nonlocal decomp, raw_fallback_tried
+            pending = data_chunk
+            while pending:
+                remaining = MAX_PROBE_BYTES - len(body)
+                try:
+                    out = decomp.decompress(pending, remaining + 1)
+                except zlib.error as exc:
+                    if not is_gzip and not raw_fallback_tried and not body:
+                        raw_fallback_tried = True
+                        decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+                        try:
+                            out = decomp.decompress(pending, remaining + 1)
+                        except zlib.error as exc2:
+                            raise httpx.DecodingError(str(exc2), request=req) from exc2
+                    else:
+                        raise httpx.DecodingError(str(exc), request=req) from exc
+                if len(body) + len(out) > MAX_PROBE_BYTES or decomp.unconsumed_tail:
+                    raise _too_large()
+                body.extend(out)
+                if is_gzip and decomp.eof and decomp.unused_data:
+                    pending = decomp.unused_data
+                    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                else:
+                    pending = b""
+
+        for chunk in resp.iter_raw():
+            raw_total += len(chunk)
+            if raw_total > MAX_PROBE_BYTES:
+                raise _too_large()
+            if chunk:
+                _feed_zlib(chunk)
+            _check_deadline()
+        try:
+            tail = decomp.flush(max(1, MAX_PROBE_BYTES - len(body) + 1))
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc), request=req) from exc
+        if len(body) + len(tail) > MAX_PROBE_BYTES:
+            raise _too_large()
+        body.extend(tail)
+        decoded_here = True
+    else:
+        # Non-zlib or stacked Content-Encoding (br, zstd, gzip+gzip): stream
+        # decoded bytes via iter_bytes() and enforce MAX_PROBE_BYTES.
+        iter_bytes_fn = getattr(resp, "iter_bytes", None)
+        if not callable(iter_bytes_fn):
+            raise _too_large()
+        for chunk in iter_bytes_fn():
+            if len(body) + len(chunk) > MAX_PROBE_BYTES:
+                raise _too_large()
+            body.extend(chunk)
+            _check_deadline()
+        decoded_here = True
+
+    if decoded_here:
+        raw_items = (
+            headers_raw.multi_items()
+            if hasattr(headers_raw, "multi_items")
+            else dict(headers_raw).items()
+        )
+        out_headers: Any = [
+            (k, v)
+            for k, v in raw_items
+            if str(k).lower() not in ("content-encoding", "content-length")
+        ]
+    else:
+        out_headers = resp.headers
+
+    return httpx.Response(
+        resp.status_code,
+        headers=out_headers,
+        content=bytes(body),
+        request=req,
+    )
+
+
 def _get(url: str, headers: dict[str, str] | None = None) -> Any:
     """Default transport. Short timeouts — probing runs on a loop and a hung
     node must never stall the sampler: each step within :data:`GET_STEP_S`,
@@ -144,33 +287,7 @@ def _get(url: str, headers: dict[str, str] | None = None) -> Any:
         else _probe_http_client().stream
     )
     with stream_fn("GET", url, headers=headers or {}, timeout=GET_STEP_S) as resp:
-        declared = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
-        if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
-            raise httpx.ReadError(
-                f"probe response exceeded {MAX_PROBE_BYTES} bytes",
-                request=getattr(resp, "request", None),
-            )
-        body = bytearray()
-        for chunk in resp.iter_raw():
-            if len(body) + len(chunk) > MAX_PROBE_BYTES:
-                raise httpx.ReadError(
-                    f"probe response exceeded {MAX_PROBE_BYTES} bytes",
-                    request=getattr(resp, "request", None),
-                )
-            body.extend(chunk)
-            if time.monotonic() > deadline:
-                raise httpx.ReadTimeout(
-                    f"the answer took longer than {GET_TOTAL_S:g} seconds",
-                    request=getattr(resp, "request", None),
-                )
-        # The raw bytes and the server's own headers: the new response
-        # decodes them (gzip and the like) exactly as httpx.get would.
-        return httpx.Response(
-            resp.status_code,
-            headers=resp.headers,
-            content=bytes(body),
-            request=getattr(resp, "request", None),
-        )
+        return _read_bounded_probe_response(resp, deadline)
 
 
 Getter = Callable[..., Any]
@@ -197,31 +314,7 @@ def _post(url: str, json_body: dict[str, Any], headers: dict[str, str] | None = 
     with stream_fn(
         "POST", url, json=json_body, headers=headers or {}, timeout=GET_STEP_S
     ) as resp:
-        declared = str((getattr(resp, "headers", None) or {}).get("content-length") or "").strip()
-        if declared.isdigit() and int(declared) > MAX_PROBE_BYTES:
-            raise httpx.ReadError(
-                f"probe response exceeded {MAX_PROBE_BYTES} bytes",
-                request=getattr(resp, "request", None),
-            )
-        body = bytearray()
-        for chunk in resp.iter_raw():
-            if len(body) + len(chunk) > MAX_PROBE_BYTES:
-                raise httpx.ReadError(
-                    f"probe response exceeded {MAX_PROBE_BYTES} bytes",
-                    request=getattr(resp, "request", None),
-                )
-            body.extend(chunk)
-            if time.monotonic() > deadline:
-                raise httpx.ReadTimeout(
-                    f"the answer took longer than {GET_TOTAL_S:g} seconds",
-                    request=getattr(resp, "request", None),
-                )
-        return httpx.Response(
-            resp.status_code,
-            headers=resp.headers,
-            content=bytes(body),
-            request=getattr(resp, "request", None),
-        )
+        return _read_bounded_probe_response(resp, deadline)
 
 
 def _within_post(post: Poster, deadline: float) -> Poster:

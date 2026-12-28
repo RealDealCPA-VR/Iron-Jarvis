@@ -39,6 +39,7 @@ from .base import (
     ProviderError,
     StreamRepetitionDetector,
     ToolCall,
+    complete_arguments,
     provider_error_from_response,
     scrub_sent_credentials,
 )
@@ -123,6 +124,28 @@ def _native_chat_url(base_url: str | None) -> str:
 
     root = normalize_root(str(base_url or ""))
     return f"{root}/api/chat" if root else ""
+
+
+def _is_missing_model_404(resp: Any, detail: str) -> bool:
+    """True when an Ollama HTTP 404 means the requested model is not pulled,
+    rather than the server lacking ``/api/chat`` (C10-B9)."""
+    pieces: list[str] = [str(detail or "")]
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, str):
+                pieces.append(err)
+            elif isinstance(err, dict):
+                pieces.append(str(err.get("message") or ""))
+    except Exception:  # noqa: BLE001
+        pass
+    combined = " ".join(pieces).lower()
+    return "model" in combined and (
+        "not found" in combined
+        or "does not exist" in combined
+        or "try pulling" in combined
+    )
 
 
 def _rejects_think(detail: str) -> bool:
@@ -371,13 +394,20 @@ def _ollama_telemetry(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, A
     return usage, extra
 
 
-def _parse_ollama_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], bool]:
-    """Parse native Ollama ``message.tool_calls`` into ``(calls, form_repaired)``."""
+def _parse_ollama_tool_calls_checked(
+    raw_calls: Any, *, length_cut: bool = False
+) -> tuple[list[ToolCall], bool, list[str]]:
+    """Parse native Ollama ``message.tool_calls`` into
+    ``(calls, form_repaired, cut_calls)`` (C10-B9). When *length_cut* is True
+    (``done_reason == "length"``), any tool call whose arguments are missing or
+    fail strict :func:`complete_arguments` is recorded in ``cut_calls`` rather
+    than executed with truncated/empty arguments."""
     if not isinstance(raw_calls, list) or not raw_calls:
-        return [], False
+        return [], False, []
     from ...core.jsonish import loads_object, unwrap_arguments
 
     calls: list[ToolCall] = []
+    cut_calls: list[str] = []
     repaired = False
     for idx, tc in enumerate(raw_calls):
         if not isinstance(tc, dict):
@@ -387,6 +417,11 @@ def _parse_ollama_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], bool]:
         if not name:
             continue
         raw_args = fn.get("arguments")
+        if length_cut and not isinstance(raw_args, dict):
+            strict = complete_arguments(raw_args)
+            if strict is None:
+                cut_calls.append(name)
+                continue
         args: dict[str, Any]
         if isinstance(raw_args, dict):
             args = unwrap_arguments(raw_args)
@@ -409,6 +444,12 @@ def _parse_ollama_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], bool]:
             args = {}
         call_id = str(tc.get("id") or f"ollama_call_{idx}")
         calls.append(ToolCall(id=call_id, name=name, arguments=args))
+    return calls, repaired, cut_calls
+
+
+def _parse_ollama_tool_calls(raw_calls: Any) -> tuple[list[ToolCall], bool]:
+    """Parse native Ollama ``message.tool_calls`` into ``(calls, form_repaired)``."""
+    calls, repaired, _cut = _parse_ollama_tool_calls_checked(raw_calls, length_cut=False)
     return calls, repaired
 
 
@@ -666,7 +707,10 @@ class OllamaAdapter(OpenAIAdapter):
                 timeout=PREWARM_TIMEOUT_S,
             )
             status = getattr(resp, "status_code", 200)
-            if status in (404, 405):
+            if status == 404 and _is_missing_model_404(resp, _error_detail(resp)):
+                # Model-not-found on native /api/chat: never poison endpoint compat.
+                succeeded = False
+            elif status in (404, 405):
                 if self._should_memo_compat():
                     _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
                 fallback_compat = True
@@ -698,12 +742,15 @@ class OllamaAdapter(OpenAIAdapter):
         msg = data.get("message") if isinstance(data.get("message"), dict) else {}
         text = str(msg.get("content") or "")
         thinking = str(msg.get("thinking") or "")
-        calls, repaired = _parse_ollama_tool_calls(msg.get("tool_calls"))
         done_reason = str(data.get("done_reason") or "").strip().lower()
-        if calls:
-            finish = "tool_use"
-        elif done_reason == "length":
+        length_cut = done_reason == "length"
+        calls, repaired, cut_calls = _parse_ollama_tool_calls_checked(
+            msg.get("tool_calls"), length_cut=length_cut
+        )
+        if cut_calls or length_cut:
             finish = "max_tokens"
+        elif calls:
+            finish = "tool_use"
         else:
             finish = "stop"
         usage, telemetry = _ollama_telemetry(data)
@@ -716,6 +763,7 @@ class OllamaAdapter(OpenAIAdapter):
             finish_reason=finish,
             usage=usage,
             thinking=thinking,
+            cut_calls=cut_calls,
             extra=extra,
             form_repaired=repaired,
         )
@@ -814,6 +862,9 @@ class OllamaAdapter(OpenAIAdapter):
             )
             status = getattr(resp, "status_code", 200)
             if status in (404, 405):
+                detail_404 = _error_detail(resp)
+                if status == 404 and _is_missing_model_404(resp, detail_404):
+                    raise provider_error_from_response(self.provider, resp, detail_404)
                 if self._should_memo_compat():
                     _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
                 compat_rf = (
@@ -966,6 +1017,9 @@ class OllamaAdapter(OpenAIAdapter):
                 status = getattr(resp, "status_code", 200)
                 if status in (404, 405):
                     await resp.aread()
+                    detail_404 = _error_detail(resp)
+                    if status == 404 and _is_missing_model_404(resp, detail_404):
+                        raise provider_error_from_response(self.provider, resp, detail_404)
                     if self._should_memo_compat():
                         _NO_NATIVE_CHAT_ENDPOINTS.add(self._native_endpoint)
                     fallback_compat = True

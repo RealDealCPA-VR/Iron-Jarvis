@@ -500,6 +500,62 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(status_code=415, detail="not a media artifact")
         return FileResponse(path, media_type=mime_for(path.name))
 
+    def _resolve_local_media_path(raw_path: str, *, require_kind: str | None = None) -> Path:
+        """Validate a local media path without probing UNC/device paths before
+        policy checks, and resolve symlinks before checking media extension
+        (C10-B3)."""
+        from ...tools.base import _network_spelling
+
+        raw = (raw_path or "").strip()
+        p = Path(raw)
+        if _network_spelling(raw):
+            kind_raw = media_kind(p.name)
+            if require_kind is None and kind_raw is None:
+                raise HTTPException(status_code=415, detail="not a media file")
+            ok, reason = fs_read_ok(raw)
+            if not ok:
+                raise HTTPException(status_code=403, detail=f"blocked: {reason}")
+            raise HTTPException(status_code=403, detail="blocked: network or device path is not allowed")
+        if not p.is_absolute():
+            raise HTTPException(status_code=400, detail="absolute path required")
+        if require_kind is None and media_kind(p.name) is None:
+            raise HTTPException(status_code=415, detail="not a media file")
+        ok, reason = fs_read_ok(str(p))
+        if not ok:
+            raise HTTPException(status_code=403, detail=f"blocked: {reason}")
+        try:
+            resolved = p.resolve(strict=True)
+        except OSError:
+            raise HTTPException(status_code=404, detail="no such file") from None
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail="no such file")
+        ok2, reason2 = fs_read_ok(str(resolved))
+        if not ok2:
+            raise HTTPException(status_code=403, detail=f"blocked: {reason2}")
+        actual_kind = media_kind(resolved.name)
+        if require_kind is not None:
+            if actual_kind != require_kind:
+                raise HTTPException(status_code=415, detail=f"not a {require_kind} file")
+        elif actual_kind is None:
+            raise HTTPException(status_code=415, detail="not a media file")
+        return resolved
+
+    def _read_bounded_media(target: Path, max_bytes: int) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        with open(target, "rb") as fh:
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(
+                        status_code=413, detail="file too large to publish (200MB max)"
+                    )
+                chunks.append(chunk)
+        return b"".join(chunks)
+
     @app.get("/creative/thumb")
     def creative_thumb(path: str = "", name: str = "", version: int | None = None):
         """A small cached JPEG preview for any media item — gallery artifact
@@ -514,16 +570,7 @@ def register(app: FastAPI, d) -> None:
             if p is None or not p.is_file():
                 raise HTTPException(status_code=404, detail="no such media")
         else:
-            p = Path(path.strip())
-            if not p.is_absolute():
-                raise HTTPException(status_code=400, detail="absolute path required")
-            if media_kind(p.name) is None:
-                raise HTTPException(status_code=415, detail="not a media file")
-            ok, reason = fs_read_ok(str(p))
-            if not ok:
-                raise HTTPException(status_code=403, detail=f"blocked: {reason}")
-            if not p.is_file():
-                raise HTTPException(status_code=404, detail="no such file")
+            p = _resolve_local_media_path(path)
         thumb = thumbnail_for(d.platform, p)
         if thumb is None:
             raise HTTPException(status_code=404, detail="no thumbnail for this file")
@@ -550,17 +597,8 @@ def register(app: FastAPI, d) -> None:
         """Serve a LOCAL media file (chat replies embed generated media by its
         absolute workspace path). Media extensions only + the fs policy guard —
         never a vault key or arbitrary file."""
-        p = Path((path or "").strip())
-        if not p.is_absolute():
-            raise HTTPException(status_code=400, detail="absolute path required")
-        if media_kind(p.name) is None:
-            raise HTTPException(status_code=415, detail="not a media file")
-        ok, reason = fs_read_ok(str(p))
-        if not ok:
-            raise HTTPException(status_code=403, detail=f"blocked: {reason}")
-        if not p.is_file():
-            raise HTTPException(status_code=404, detail="no such file")
-        return FileResponse(p, media_type=mime_for(p.name))
+        resolved = _resolve_local_media_path(path)
+        return FileResponse(resolved, media_type=mime_for(resolved.name))
 
     def _resolve_media_source(name: str, path: str, version: int | None) -> Path:
         """Resolve exactly one of (gallery name, local path) to a readable video
@@ -572,18 +610,10 @@ def register(app: FastAPI, d) -> None:
             p = d.platform.artifacts.version_path(name.strip(), version)
             if p is None or not p.is_file():
                 raise HTTPException(status_code=404, detail="no such media")
-        else:
-            p = Path(path.strip())
-            if not p.is_absolute():
-                raise HTTPException(status_code=400, detail="absolute path required")
-            ok, reason = fs_read_ok(str(p))
-            if not ok:
-                raise HTTPException(status_code=403, detail=f"blocked: {reason}")
-            if not p.is_file():
-                raise HTTPException(status_code=404, detail="no such file")
-        if media_kind(p.name) != "video":
-            raise HTTPException(status_code=415, detail="not a video file")
-        return p
+            if media_kind(p.name) != "video":
+                raise HTTPException(status_code=415, detail="not a video file")
+            return p
+        return _resolve_local_media_path(path, require_kind="video")
 
     @app.get("/creative/playable")
     def creative_playable(path: str = "", name: str = "", version: int | None = None):
@@ -734,9 +764,11 @@ def register(app: FastAPI, d) -> None:
         remote url to mirror. Honest 424 when Pixio isn't connected."""
         import asyncio
 
+        from ...media.pixio_http import local_upload_problem
+        from ...tools.base import _network_spelling
         from ...tools.pixio import PixioUploadTool, pixio_publish
 
-        key = _pixio_key()
+        key = await asyncio.to_thread(_pixio_key)
         if not key:
             raise HTTPException(status_code=424, detail=_MISSING_KEY)
         sources = [bool(body.name.strip()), bool(body.path.strip()), bool(body.url.strip())]
@@ -745,46 +777,91 @@ def register(app: FastAPI, d) -> None:
                 status_code=400, detail="give exactly one of name, path, or url"
             )
         endpoint = "images" if body.endpoint == "images" else "media"
+        max_upload = PixioUploadTool._MAX_UPLOAD
         try:
             if body.url.strip():
                 url = await asyncio.to_thread(
                     pixio_publish, key, url=body.url.strip(), endpoint=endpoint
                 )
                 return {"url": url}
-            if body.name.strip():
-                p = d.platform.artifacts.version_path(body.name.strip(), body.version)
-                if p is None or not p.is_file():
-                    raise HTTPException(status_code=404, detail="no such media")
-            else:
-                p = Path(body.path.strip())
-                if not p.is_absolute() or not p.is_file():
-                    raise HTTPException(status_code=404, detail="no such file")
-                ok, reason = fs_read_ok(str(p))
-                if not ok:
-                    raise HTTPException(status_code=403, detail=f"blocked: {reason}")
-            if media_kind(p.name) is None:
-                raise HTTPException(
-                    status_code=415,
-                    detail="only image/video/audio may be published to the public CDN",
-                )
-            # Same cap as the pixio_upload TOOL — read_bytes() below buffers the
-            # whole file in RAM, so refuse before reading. Class attr resolved at
-            # call time so tests can shrink it.
-            if p.stat().st_size > PixioUploadTool._MAX_UPLOAD:
-                raise HTTPException(
-                    status_code=413, detail="file too large to publish (200MB max)"
-                )
-            # read_bytes() (up to 200MB) + the POST both go OFF the loop —
-            # evaluating p.read_bytes() as an inline arg would read on the loop.
-            url = await asyncio.to_thread(
-                lambda: pixio_publish(
+
+            def _validate_and_publish_file() -> str:
+                if body.name.strip():
+                    p = d.platform.artifacts.version_path(body.name.strip(), body.version)
+                    if p is None:
+                        raise HTTPException(status_code=404, detail="no such media")
+                    try:
+                        resolved = p.resolve(strict=True)
+                    except OSError:
+                        raise HTTPException(status_code=404, detail="no such media") from None
+                    if not resolved.is_file():
+                        raise HTTPException(status_code=404, detail="no such media")
+                    if media_kind(resolved.name) is None:
+                        raise HTTPException(
+                            status_code=415,
+                            detail="only image/video/audio may be published to the public CDN",
+                        )
+                    if resolved.stat().st_size > max_upload:
+                        raise HTTPException(
+                            status_code=413, detail="file too large to publish (200MB max)"
+                        )
+                else:
+                    raw = body.path.strip()
+                    p = Path(raw)
+                    if _network_spelling(raw):
+                        if media_kind(p.name) is None:
+                            raise HTTPException(
+                                status_code=415,
+                                detail="only image/video/audio may be published to the public CDN",
+                            )
+                        ok_net, reason_net = fs_read_ok(raw)
+                        if not ok_net:
+                            raise HTTPException(status_code=403, detail=f"blocked: {reason_net}")
+                        raise HTTPException(
+                            status_code=403,
+                            detail="blocked: network or device path is not allowed",
+                        )
+                    if not p.is_absolute():
+                        raise HTTPException(status_code=404, detail="no such file")
+                    # Route through shared local_upload_problem() so symlinks
+                    # are resolved BEFORE checking media_kind (C10-B3).
+                    problem = local_upload_problem(raw, state=True, max_bytes=max_upload)
+                    if problem:
+                        if "file too large" in problem:
+                            raise HTTPException(
+                                status_code=413,
+                                detail="file too large to publish (200MB max)",
+                            )
+                        if "not a media file" in problem:
+                            raise HTTPException(
+                                status_code=415,
+                                detail="only image/video/audio may be published to the public CDN",
+                            )
+                        if problem.startswith("blocked:"):
+                            raise HTTPException(status_code=403, detail=problem)
+                        raise HTTPException(status_code=404, detail="no such file")
+                    try:
+                        resolved = p.resolve(strict=True)
+                    except OSError:
+                        raise HTTPException(status_code=404, detail="no such file") from None
+                    if media_kind(resolved.name) is None:
+                        raise HTTPException(
+                            status_code=415,
+                            detail="only image/video/audio may be published to the public CDN",
+                        )
+                    ok_res, reason_res = fs_read_ok(str(resolved))
+                    if not ok_res:
+                        raise HTTPException(status_code=403, detail=f"blocked: {reason_res}")
+                blob = _read_bounded_media(resolved, max_upload)
+                return pixio_publish(
                     key,
-                    blob=p.read_bytes(),
-                    filename=p.name,
-                    mime=mime_for(p.name),
+                    blob=blob,
+                    filename=resolved.name,
+                    mime=mime_for(resolved.name),
                     endpoint=endpoint,
                 )
-            )
+
+            url = await asyncio.to_thread(_validate_and_publish_file)
             return {"url": url}
         except RuntimeError as exc:  # honest Pixio-side failure
             raise HTTPException(status_code=424, detail=plain_failure("Publishing did not finish. Try again.", exc))

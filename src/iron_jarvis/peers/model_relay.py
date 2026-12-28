@@ -449,6 +449,53 @@ class BodyRefused(Exception):
         self.words = words
 
 
+#: URL-bearing keys that must carry only inline ``data:`` URIs in relayed
+#: multimodal parts (C10-B13).
+_RELAY_URL_KEYS = frozenset({
+    "url",
+    "uri",
+    "file_url",
+    "image_url",
+    "video_url",
+    "audio_url",
+    "input_image",
+    "source",
+    "href",
+    "path",
+    "file",
+})
+_RELAY_REMOTE_SCHEME_RE = re.compile(r"^\s*(?:https?|file|ftp|gopher):", re.IGNORECASE)
+_RELAY_MAX_PART_DEPTH = 16
+_RELAY_REMOTE_REF_MSG = (
+    "A picture or file must be sent inside the message, never as a web address."
+)
+
+
+def _check_part_for_remote_refs(obj: Any, *, is_text_part: bool, depth: int = 0) -> None:
+    """Recursively reject remote URL/file references inside multimodal parts
+    (allowing only inline ``data:`` URIs and plain prose inside a top-level
+    ``{"type": "text", "text": "..."}`` field, C10-B13)."""
+    if depth > _RELAY_MAX_PART_DEPTH:
+        raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key_low = str(k).strip().lower()
+            if depth == 0 and is_text_part and key_low == "text" and isinstance(v, str):
+                continue
+            if key_low in _RELAY_URL_KEYS and isinstance(v, str):
+                stripped = v.lstrip()
+                if stripped and not stripped.lower().startswith("data:"):
+                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+                continue
+            _check_part_for_remote_refs(v, is_text_part=False, depth=depth + 1)
+    elif isinstance(obj, list):
+        for item in obj:
+            _check_part_for_remote_refs(item, is_text_part=False, depth=depth + 1)
+    elif isinstance(obj, str):
+        if _RELAY_REMOTE_SCHEME_RE.match(obj):
+            raise BodyRefused(_RELAY_REMOTE_REF_MSG)
+
+
 def clean_body(body: dict[str, Any]) -> dict[str, Any]:
     """The request rebuilt from :data:`BODY_KEYS` only. A picture must be in
     the request itself (``data:``), never an address the desk's server would
@@ -465,13 +512,15 @@ def clean_body(body: dict[str, Any]) -> dict[str, Any]:
             for part in content:
                 if not isinstance(part, dict):
                     continue
-                for key in ("image_url", "input_image", "file", "video_url", "audio_url"):
-                    ref = part.get(key)
-                    url = ref.get("url") if isinstance(ref, dict) else ref
-                    if isinstance(url, str) and url and not url.startswith("data:"):
-                        raise BodyRefused(
-                            "A picture or file must be sent inside the message, never as a web address."
-                        )
+                part_type = str(part.get("type") or "").strip().lower()
+                _check_part_for_remote_refs(
+                    part, is_text_part=(part_type == "text"), depth=0
+                )
+        images = msg.get("images")
+        if isinstance(images, list):
+            for img in images:
+                if isinstance(img, str) and _RELAY_REMOTE_SCHEME_RE.match(img):
+                    raise BodyRefused(_RELAY_REMOTE_REF_MSG)
     return out
 
 

@@ -987,6 +987,46 @@ def _iter_embedded_file_streams(pdf: Any):
             continue
 
 
+def _pdf_bytes_texts(
+    raw: bytes, *, for_scan: bool = False, _depth: int = 0
+) -> list[str]:
+    """Extract text and every PDF string from raw PDF bytes (bounded depth/size).
+
+    Shared by PDF embedded-file verification (C9-B2) and Office embedded-PDF
+    scanning/read-back verification (C10-B1).
+    """
+    import io
+
+    if not raw:
+        return []
+    cap = _MAX_EMBEDDED_SCAN_BYTES if for_scan else _MAX_EMBEDDED_VERIFY_BYTES
+    if _depth >= 1 or len(raw) > cap or raw.lstrip()[:5] != b"%PDF-":
+        return []
+    out: list[str] = []
+    chunk = raw[:cap]
+    try:
+        from pikepdf import Pdf
+
+        with Pdf.open(io.BytesIO(raw)) as sub_pdf:
+            out.extend(_form_and_note_text(sub_pdf))
+            out.extend(_every_string_in(sub_pdf, _embed_depth=_depth + 1))
+    except Exception:  # noqa: BLE001
+        if not for_scan:
+            out.append(chunk.decode("utf-8", errors="ignore"))
+            out.append(chunk.decode("utf-16-le", errors="ignore"))
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(io.BytesIO(raw)) as pl_pdf:
+            for page in pl_pdf.pages[:50]:
+                pt = page.extract_text() or ""
+                if pt:
+                    out.append(pt)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _embedded_stream_texts(
     stream: Any, *, for_scan: bool = False, _depth: int = 0
 ) -> list[str]:
@@ -1036,28 +1076,8 @@ def _embedded_stream_texts(
                 out.append(chunk.decode("utf-8", errors="ignore"))
                 out.append(chunk.decode("utf-16-le", errors="ignore"))
         return out
-    if chunk[:5] == b"%PDF-" and _depth < 1 and len(raw) <= cap:
-        try:
-            from pikepdf import Pdf
-
-            with Pdf.open(io.BytesIO(raw)) as sub_pdf:
-                out.extend(_form_and_note_text(sub_pdf))
-                out.extend(_every_string_in(sub_pdf, _embed_depth=_depth + 1))
-        except Exception:  # noqa: BLE001
-            if not for_scan:
-                out.append(chunk.decode("utf-8", errors="ignore"))
-                out.append(chunk.decode("utf-16-le", errors="ignore"))
-        try:
-            import pdfplumber
-
-            with pdfplumber.open(io.BytesIO(raw)) as pl_pdf:
-                for page in pl_pdf.pages[:50]:
-                    pt = page.extract_text() or ""
-                    if pt:
-                        out.append(pt)
-        except Exception:  # noqa: BLE001
-            pass
-        return out
+    if chunk.lstrip()[:5] == b"%PDF-" and _depth < 1 and len(raw) <= cap:
+        return _pdf_bytes_texts(raw, for_scan=for_scan, _depth=_depth)
     if b"\x00" not in chunk:
         text = chunk.decode("utf-8", errors="replace")
         if text:
@@ -1162,16 +1182,20 @@ def _iter_outline_items(pdf: Any):
                 pass
 
 
-def _xmp_text_pieces(raw_bytes: bytes) -> list[str]:
-    """Extract XML-entity-unescaped text and attributes from an XMP/XML stream
-    (C8-B4) so entities like ``Smith &amp; Sons`` or ``O&apos;Brien`` cannot
-    bypass matching or read-back verification. Also includes the raw decoded
-    text so literal XML substrings remain covered."""
+def _xmp_text_pieces(raw_bytes: bytes, *, include_raw: bool = True) -> list[str]:
+    """Extract XML-entity-unescaped text, comments, and attributes from an
+    XMP/XFA/XML stream (C8-B4, C10-B2) so entities like ``Smith &amp; Sons`` or
+    ``&#49;23-45-6789`` and XML attributes cannot bypass matching or read-back
+    verification. When *include_raw* is True, also includes the raw decoded text
+    so literal XML substrings remain covered."""
     import html as _html
 
     out: list[str] = []
-    raw_xml = raw_bytes.decode("utf-8", errors="replace")
-    if raw_xml:
+    if raw_bytes[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        raw_xml = raw_bytes.decode("utf-16", errors="replace")
+    else:
+        raw_xml = raw_bytes.decode("utf-8", errors="replace")
+    if include_raw and raw_xml:
         out.append(raw_xml)
         unescaped_raw = _html.unescape(raw_xml)
         if unescaped_raw != raw_xml:
@@ -1186,7 +1210,20 @@ def _xmp_text_pieces(raw_bytes: bytes) -> list[str]:
         )
         root = etree.fromstring(raw_bytes, parser=parser)
         if root is not None:
-            for el in root.iter():
+            # Also collect XML comments sitting before/after the root element.
+            nodes: list[Any] = []
+            prev_nodes: list[Any] = []
+            cur = root.getprevious()
+            while cur is not None:
+                prev_nodes.append(cur)
+                cur = cur.getprevious()
+            nodes.extend(reversed(prev_nodes))
+            nodes.extend(root.iter())
+            cur = root.getnext()
+            while cur is not None:
+                nodes.append(cur)
+                cur = cur.getnext()
+            for el in nodes:
                 if el.text and el.text.strip():
                     txt = el.text.strip()
                     out.append(txt)
@@ -1199,24 +1236,213 @@ def _xmp_text_pieces(raw_bytes: bytes) -> list[str]:
                     u = _html.unescape(tail)
                     if u != tail:
                         out.append(u)
-                for ak, av in el.attrib.items():
-                    if isinstance(ak, str) and ak.startswith("xmlns"):
-                        continue
-                    if av and av.strip():
-                        val = av.strip()
-                        out.append(val)
-                        u = _html.unescape(val)
-                        if u != val:
-                            out.append(u)
+                if isinstance(el.tag, str):
+                    for ak, av in el.attrib.items():
+                        if isinstance(ak, str) and (
+                            ak.startswith("xmlns")
+                            or ak.startswith("{http://www.w3.org/2000/xmlns/}")
+                            or ak.startswith("{http://www.w3.org/2001/XMLSchema-instance}")
+                        ):
+                            continue
+                        if av and av.strip():
+                            val = av.strip()
+                            out.append(val)
+                            u = _html.unescape(val)
+                            if u != val:
+                                out.append(u)
     except Exception:  # noqa: BLE001 — regex/html fallback below
         for piece in re.split(r"<[^>]*>", raw_xml):
             cleaned = _html.unescape(piece).strip()
             if cleaned:
                 out.append(cleaned)
-        for m_attr in re.finditer(r'="([^"]+)"', raw_xml):
-            cleaned = _html.unescape(m_attr.group(1)).strip()
+        for m_attr in re.finditer(r'=(?:"([^"]+)"|\'([^\']+)\')', raw_xml):
+            val = m_attr.group(1) if m_attr.group(1) is not None else m_attr.group(2)
+            cleaned = _html.unescape(val).strip()
             if cleaned:
                 out.append(cleaned)
+        for m_com in re.finditer(r"<!--(.*?)-->", raw_xml, re.DOTALL):
+            cleaned = _html.unescape(m_com.group(1)).strip()
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
+def _decode_js_stream(stream: Any, *, max_bytes: int = _MAX_EMBEDDED_VERIFY_BYTES) -> str:
+    """Decode a PDF ``/JavaScript`` ``/JS`` stream (UTF-16 BOM, UTF-8, or latin-1)."""
+    try:
+        raw = stream.read_bytes()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not raw:
+        return ""
+    chunk = raw[:max_bytes]
+    if chunk[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        return chunk.decode("utf-16", errors="replace")
+    if chunk[:3] == b"\xef\xbb\xbf":
+        return chunk[3:].decode("utf-8", errors="replace")
+    try:
+        return chunk.decode("utf-8")
+    except UnicodeDecodeError:
+        return chunk.decode("latin-1", errors="replace")
+
+
+def _js_action_texts(
+    pdf: Any, *, for_scan: bool = False, _seen_streams: set[tuple[int, int]] | None = None
+) -> list[str]:
+    """Extract text from every ``/JavaScript`` action (``/OpenAction``,
+    ``/Names/JavaScript``, ``/AA``, ``/A``, chained ``/Next``, and any dict
+    carrying ``/JS``) for both ``String`` and ``Stream`` ``/JS`` entries
+    (PDF 1.7 §12.6.4.16, C10-B2)."""
+    from pikepdf import Array, Dictionary, Stream, String
+
+    max_bytes = _MAX_EMBEDDED_SCAN_BYTES if for_scan else _MAX_EMBEDDED_VERIFY_BYTES
+    out: list[str] = []
+    seen_action_og: set[tuple[int, int]] = set()
+    seen_action_ids: set[int] = set()
+    seen_stream_og: set[tuple[int, int]] = set()
+    seen_stream_ids: set[int] = set()
+    visited = 0
+
+    def _fresh_stream(obj: Any) -> bool:
+        if not isinstance(obj, Stream):
+            return False
+        og = getattr(obj, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_stream_og:
+                return False
+            seen_stream_og.add(og)
+            return True
+        nid = id(obj)
+        if nid in seen_stream_ids:
+            return False
+        seen_stream_ids.add(nid)
+        return True
+
+    stack: list[tuple[Any, int]] = []
+
+    def _push(obj: Any, depth: int = 0) -> None:
+        if obj is not None and depth <= _MAX_OUTLINE_DEPTH:
+            stack.append((obj, depth))
+
+    def _push_aa(holder: Any) -> None:
+        if not isinstance(holder, Dictionary):
+            return
+        try:
+            aa = holder.get("/AA")
+        except Exception:  # noqa: BLE001
+            aa = None
+        if isinstance(aa, Dictionary):
+            for k in list(aa.keys()):
+                try:
+                    _push(aa.get(k), 0)
+                except Exception:  # noqa: BLE001
+                    continue
+
+    # 1. /Root /OpenAction, /Root /AA, and /Root /Names /JavaScript name tree.
+    try:
+        _push(pdf.Root.get("/OpenAction"), 0)
+        _push_aa(pdf.Root)
+        names_dict = pdf.Root.get("/Names")
+        if isinstance(names_dict, Dictionary):
+            js_tree = names_dict.get("/JavaScript")
+            if isinstance(js_tree, Dictionary):
+                tree_seen_og: set[tuple[int, int]] = set()
+                tree_seen_ids: set[int] = set()
+                tree_stack: list[tuple[Any, int]] = [(js_tree, 0)]
+                tree_visited = 0
+                while tree_stack and tree_visited < _MAX_OUTLINE_NODES:
+                    node, tdepth = tree_stack.pop()
+                    if not isinstance(node, Dictionary) or tdepth > _MAX_OUTLINE_DEPTH:
+                        continue
+                    og = getattr(node, "objgen", (0, 0))
+                    if og != (0, 0):
+                        if og in tree_seen_og:
+                            continue
+                        tree_seen_og.add(og)
+                    else:
+                        nid = id(node)
+                        if nid in tree_seen_ids:
+                            continue
+                        tree_seen_ids.add(nid)
+                    tree_visited += 1
+                    names_arr = node.get("/Names")
+                    if isinstance(names_arr, Array):
+                        for idx in range(0, len(names_arr) - 1, 2):
+                            _push(names_arr[idx + 1], 0)
+                    kids = node.get("/Kids")
+                    if isinstance(kids, Array):
+                        for kid in reversed(list(kids)):
+                            if isinstance(kid, Dictionary):
+                                tree_stack.append((kid, tdepth + 1))
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Pages, annotations, fields, and outline items.
+    try:
+        for page in pdf.pages:
+            _push_aa(page)
+        for annot in _iter_annots(pdf):
+            _push(annot.get("/A"), 0)
+            _push_aa(annot)
+        for field in _iter_fields(pdf):
+            _push(field.get("/A"), 0)
+            _push_aa(field)
+        for item in _iter_outline_items(pdf):
+            _push(item.get("/A"), 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 3. Any dictionary anywhere in pdf.objects carrying /JS or /S == /JavaScript.
+    try:
+        for obj in pdf.objects:
+            if not isinstance(obj, Dictionary):
+                continue
+            if "/JS" in obj or str(obj.get("/S", "")) == "/JavaScript":
+                _push(obj, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    while stack and visited < _MAX_OUTLINE_NODES:
+        node, depth = stack.pop()
+        if not isinstance(node, Dictionary) or depth > _MAX_OUTLINE_DEPTH:
+            continue
+        og = getattr(node, "objgen", (0, 0))
+        if og != (0, 0):
+            if og in seen_action_og:
+                continue
+            seen_action_og.add(og)
+        else:
+            nid = id(node)
+            if nid in seen_action_ids:
+                continue
+            seen_action_ids.add(nid)
+        visited += 1
+        try:
+            js = node.get("/JS")
+        except Exception:  # noqa: BLE001
+            js = None
+        if isinstance(js, Stream):
+            if _fresh_stream(js):
+                if _seen_streams is not None:
+                    og_s = getattr(js, "objgen", (0, 0))
+                    if og_s != (0, 0):
+                        _seen_streams.add(og_s)
+                decoded = _decode_js_stream(js, max_bytes=max_bytes)
+                if decoded:
+                    out.append(decoded)
+        elif isinstance(js, String):
+            val = str(js)
+            if val:
+                out.append(val)
+        try:
+            nxt = node.get("/Next")
+        except Exception:  # noqa: BLE001
+            nxt = None
+        if isinstance(nxt, Dictionary):
+            _push(nxt, depth + 1)
+        elif isinstance(nxt, Array):
+            for item in nxt:
+                _push(item, depth + 1)
     return out
 
 
@@ -1332,7 +1558,8 @@ def _iter_annots(pdf: Any):
 
 
 def _xfa_text(pdf: Any) -> str:
-    """The XML of an XFA form (where such a form keeps its typed values)."""
+    """The XML of an XFA form (where such a form keeps its typed values),
+    including XML attributes, comments, and entity-unescaped values (C10-B2)."""
     from pikepdf import Array, Dictionary, Stream
 
     acro = pdf.Root.get("/AcroForm")
@@ -1346,11 +1573,19 @@ def _xfa_text(pdf: Any) -> str:
         for item in xfa:
             if isinstance(item, Stream):
                 parts.append(item.read_bytes())
-    import re
-
-    text = b"\n".join(parts).decode("utf-8", errors="replace")
-    # Values sit between tags; one per line keeps the per-line detection honest.
-    return "\n".join(t.strip() for t in re.split(r"<[^>]*>", text) if t.strip())
+    if not parts:
+        return ""
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        for piece in _xmp_text_pieces(part, include_raw=False):
+            for line in str(piece).splitlines():
+                line = line.strip()
+                if line and line not in seen:
+                    seen.add(line)
+                    out.append(line)
+    # One value per line keeps per-line detection honest.
+    return "\n".join(out)
 
 
 def _form_and_note_text(pdf: Any) -> list[str]:
@@ -1369,6 +1604,9 @@ def _form_and_note_text(pdf: Any) -> list[str]:
     xfa = _xfa_text(pdf)
     if xfa:
         lines.extend(xfa.splitlines())
+    js_texts = _js_action_texts(pdf, for_scan=True)
+    for js_piece in js_texts:
+        lines.extend(js_piece.splitlines())
     return lines
 
 
@@ -1461,6 +1699,14 @@ def _redact_forms_and_notes(pdf: Any, replace: Callable[[str], "tuple[str, int]"
             raise UnsupportedPdf(
                 "this is an XFA form, and its form data holds a value to remove; "
                 "that copy cannot be edited in place"
+            )
+    js_texts = _js_action_texts(pdf, for_scan=False)
+    if js_texts:
+        _masked, n = replace("\n".join(js_texts))
+        if n:
+            raise UnsupportedPdf(
+                "this PDF has a JavaScript action holding a value to remove; "
+                "that script cannot be edited in place"
             )
 
     for field in _iter_fields(pdf):
@@ -1693,9 +1939,19 @@ def _every_string_in(pdf: Any, *, _embed_depth: int = 0) -> list[str]:
                 if not getattr(x, "is_indirect", False):
                     walk(x, depth + 1)
 
+    js_stream_objgens: set[tuple[int, int]] = set()
+    # C10-B2: /JavaScript actions (/OpenAction, /AA, /Names/JavaScript, /JS streams).
+    try:
+        out.extend(_js_action_texts(pdf, for_scan=False, _seen_streams=js_stream_objgens))
+    except Exception:  # noqa: BLE001
+        pass
+
     for obj in pdf.objects:
         if isinstance(obj, Stream):
             walk(obj.stream_dict, 0)
+            og = getattr(obj, "objgen", (0, 0))
+            if og != (0, 0) and og in js_stream_objgens:
+                continue
             kind = str(obj.get("/Type", ""))
             sub = str(obj.get("/Subtype", ""))
             if kind in _SKIP_STREAM_TYPES or sub in _SKIP_STREAM_SUBTYPES:

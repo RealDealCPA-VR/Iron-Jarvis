@@ -273,7 +273,7 @@ async def transcribe_clip(
     (``timed_refused``: the recording asks it no more). Segments a server
     sends unasked are kept too.
     """
-    backend = d._voice_backend()
+    backend = await asyncio.to_thread(d._voice_backend)
     if backend is None:
         raise HTTPException(
             status_code=424,
@@ -294,8 +294,13 @@ async def transcribe_clip(
     import base64
 
     if data is None:
+        # C10-B15: enforce size ceiling BEFORE base64 decoding and decode off
+        # the event loop so oversized payloads cannot stall or spike RAM.
+        max_b64_len = (d._VOICE_MAX_BYTES * 4 // 3) + 16
+        if len(audio_b64) > max_b64_len:
+            raise HTTPException(status_code=413, detail="audio too large (25MB max)")
         try:
-            data = base64.b64decode(audio_b64, validate=False)
+            data = await asyncio.to_thread(base64.b64decode, audio_b64, validate=False)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=plain_failure("That recording could not be read.", exc))
     if not data:

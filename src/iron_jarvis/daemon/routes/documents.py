@@ -1341,30 +1341,22 @@ def register(app: FastAPI, d) -> None:
         import asyncio as _asyncio
 
         from ...documents import extract_text
-        from ...documents.ocr import looks_scanned_pdf, ocr_pdf
+        from ...documents.ocr import ocr_if_unreadable
 
-        ok, reason = fs_read_ok(path)
+        ok, reason = await _asyncio.to_thread(fs_read_ok, path)
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
         try:
             text = await _asyncio.to_thread(extract_text, path)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=400, detail=plain_failure("That file could not be read.", exc))
-        # SCANNED-PDF fallback: an image-only PDF (death certificate, signed
-        # form) has no text layer — recover it via vision OCR instead of
-        # returning empty silence. The note always says how the text came to
-        # be (or exactly why it couldn't).
-        note = ""
+        # SCANNED-PDF fallback (C10-B6): route through ocr_if_unreadable so
+        # config.ocr_enabled, config.ocr_max_pages, the content-hash cache,
+        # mixed-PDF merge, and off-loop classification are all honored.
         p = Path(path)
-        if looks_scanned_pdf(p, text):
-            try:
-                ocr_text, note = await ocr_pdf(p, d.platform.router)
-                if ocr_text:
-                    text = ocr_text
-            except Exception as exc:  # noqa: BLE001 — OCR failure ≠ read failure
-                note = plain_failure(
-                    "This looks like a scanned PDF, and its text could not be read from the page images.", exc
-                )
+        text, note = await ocr_if_unreadable(
+            p, text, d.platform.router, config=d.platform.config
+        )
         return {"path": path, "text": text[:20000], "note": note}
 
     #: Suffixes "Compare with…" can put side by side (C-07) — what the
@@ -1458,18 +1450,28 @@ def register(app: FastAPI, d) -> None:
     def documents_save_copy(body: SaveCopyBody) -> dict[str, Any]:
         import shutil
 
-        from ...core.fs_policy import is_protected_path
+        from ...core.fs_policy import fs_path_allowed, is_protected_path
+        from ...tools.base import _network_spelling
 
         # Resolve BEFORE gating — see _gated_source. The old order checked the
         # raw string and copied the expanduser()'d file.
         src = _gated_source(body.source)
         if not src.is_file():
             raise HTTPException(status_code=404, detail=f"not a file: {body.source}")
-        dest_dir = Path(body.dest_dir).expanduser()
+        raw_dest = (body.dest_dir or "").strip()
+        if _network_spelling(raw_dest):
+            raise HTTPException(status_code=403, detail="network or device destinations are not allowed")
+        dest_dir = Path(raw_dest).expanduser()
         if not dest_dir.is_absolute():
             raise HTTPException(status_code=400, detail="dest_dir must be absolute")
         if is_protected_path(dest_dir):
             raise HTTPException(status_code=403, detail="destination is a protected path")
+        if not fs_path_allowed(dest_dir):
+            ok_dir, reason_dir = fs_read_ok(str(dest_dir))
+            raise HTTPException(
+                status_code=403,
+                detail=reason_dir if not ok_dir else "destination is outside allowed folders",
+            )
         if not dest_dir.is_dir():
             raise HTTPException(status_code=404, detail=f"no such folder: {body.dest_dir}")
         # The NAME is a file name, never a path (v1.499.3): "..\\..\\x" was
@@ -1494,6 +1496,13 @@ def register(app: FastAPI, d) -> None:
             raise HTTPException(
                 status_code=400, detail="the copy must go in the folder that was picked"
             )
+        # C10-B4: gate the joined target itself (blocks .secrets.key/.vault.key
+        # and enforces IRONJARVIS_FS_ALLOWLIST / readable_folders on target).
+        if is_protected_path(target):
+            raise HTTPException(status_code=403, detail="destination is a protected path")
+        ok_target, reason_target = fs_read_ok(str(target))
+        if not ok_target:
+            raise HTTPException(status_code=403, detail=reason_target)
         if target.resolve() == src.resolve():
             raise HTTPException(status_code=400, detail="that is where the file already is")
         if target.exists() and not body.overwrite:
@@ -1536,7 +1545,7 @@ def register(app: FastAPI, d) -> None:
 
         from ...documents.redact import ALL_CATEGORIES, scan_document
 
-        src = _redact_source(body.path)
+        src = await _asyncio.to_thread(_redact_source, body.path)
         cats = [str(c).strip().lower() for c in body.categories if str(c).strip()]
         unknown = [c for c in cats if c not in ALL_CATEGORIES]
         if unknown:
@@ -1569,10 +1578,10 @@ def register(app: FastAPI, d) -> None:
     async def documents_redact_apply(body: RedactApplyBody) -> dict[str, Any]:
         import asyncio as _asyncio
 
-        from ...core.fs_policy import is_protected_path
+        from ...core.fs_policy import fs_path_allowed, is_protected_path
         from ...documents.redact import STYLES, redact_file
+        from ...tools.base import _network_spelling
 
-        src = _redact_source(body.path)
         style = (body.style or "black").strip().lower()
         if style not in STYLES:
             raise HTTPException(
@@ -1586,26 +1595,50 @@ def register(app: FastAPI, d) -> None:
                 status_code=400,
                 detail="no items confirmed — tick at least one finding to redact",
             )
-        target = (
-            Path(body.output_path).expanduser()
-            if body.output_path.strip()
-            else src.with_name(f"{src.stem}.redacted{src.suffix}")
-        )
-        if not target.is_absolute():
-            raise HTTPException(status_code=400, detail="output_path must be absolute")
-        if is_protected_path(target):
-            raise HTTPException(status_code=403, detail="destination is a protected path")
-        if target.resolve() == src.resolve():
-            raise HTTPException(
-                status_code=400,
-                detail="destination must differ from the source — the original is never overwritten",
+
+        def _prepare_apply() -> tuple[Path, Path]:
+            src_p = _redact_source(body.path)
+            raw_out = (body.output_path or "").strip()
+            if raw_out and _network_spelling(raw_out):
+                raise HTTPException(
+                    status_code=403, detail="network or device destinations are not allowed"
+                )
+            target_p = (
+                Path(raw_out).expanduser()
+                if raw_out
+                else src_p.with_name(f"{src_p.stem}.redacted{src_p.suffix}")
             )
-        if target.exists() and not body.overwrite:
-            raise HTTPException(
-                status_code=409, detail=f"{target.name} already exists at that location"
-            )
+            if not target_p.is_absolute():
+                raise HTTPException(status_code=400, detail="output_path must be absolute")
+            if is_protected_path(target_p):
+                raise HTTPException(status_code=403, detail="destination is a protected path")
+            if not fs_path_allowed(target_p):
+                ok_t, reason_t = fs_read_ok(str(target_p))
+                raise HTTPException(
+                    status_code=403,
+                    detail=reason_t if not ok_t else "destination is outside allowed folders",
+                )
+            if target_p.resolve() == src_p.resolve():
+                raise HTTPException(
+                    status_code=400,
+                    detail="destination must differ from the source — the original is never overwritten",
+                )
+            if target_p.exists() and not body.overwrite:
+                raise HTTPException(
+                    status_code=409, detail=f"{target_p.name} already exists at that location"
+                )
+            target_p.parent.mkdir(parents=True, exist_ok=True)
+            resolved_target = target_p.resolve()
+            if is_protected_path(resolved_target) or not fs_path_allowed(resolved_target):
+                ok_rt, reason_rt = fs_read_ok(str(resolved_target))
+                raise HTTPException(
+                    status_code=403,
+                    detail=reason_rt if not ok_rt else "destination is outside allowed folders",
+                )
+            return src_p, target_p
+
+        src, target = await _asyncio.to_thread(_prepare_apply)
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
             counts, note = await _asyncio.to_thread(
                 redact_file, src, target, style=style, only_terms=terms
             )

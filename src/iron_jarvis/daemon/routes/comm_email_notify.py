@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
 
 from ...core.failures import plain_failure
 from ..schemas import NotifyBody
+
+#: Strict Telegram bot token shape (``<bot_id>:<secret>``) so ``/``, ``?``,
+#: ``#``, ``.``, or whitespace can never hijack the Bot API method or query
+#: string in ``POST /comm/telegram/detect-chat`` (C10-B14).
+_TELEGRAM_TOKEN_RE = re.compile(r"^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$")
 
 
 def register(app: FastAPI, d) -> None:
@@ -20,6 +26,11 @@ def register(app: FastAPI, d) -> None:
         token = str((body or {}).get("token") or "").strip()
         if not token:
             raise HTTPException(status_code=400, detail="bot token required")
+        if not _TELEGRAM_TOKEN_RE.fullmatch(token):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Telegram bot token format. Copy the token directly from @BotFather.",
+            )
         try:
             resp = httpx_get(
                 f"https://api.telegram.org/bot{token}/getUpdates",
