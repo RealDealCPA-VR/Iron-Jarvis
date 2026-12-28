@@ -1340,11 +1340,18 @@ async def publish_scan(platform: Any, minted: list[Any]) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
+def told_lessons(
+    engine: Any,
+    rows: list[Any],
+    *,
+    enforce_local_only: bool | None = None,
+    ignore_owner_screen: bool = False,
+) -> list[Any]:
     """``rows`` filtered by the active Client Wall (``workmap.clients.wall``),
     aligned with post-C5-A6 ``MemoryFabric._walled_lessons`` (C6-A5):
 
-    * The owner's own screens (``wall.on_owner_screen()``) are not walled.
+    * The owner's own screens (``wall.on_owner_screen()``) are not walled unless
+      ``ignore_owner_screen=True`` (used by cloud CLI profile-share exports).
     * When ``not turn.ok`` or the client map is unreadable, fails closed and
       returns ``[]``.
     * ALL rows whose evidence links a chat or run (``distilled``, ``preference``,
@@ -1368,7 +1375,7 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
         from ..workmap.clients import store as client_store
         from ..workmap.clients import wall
 
-        if wall.on_owner_screen():
+        if not ignore_owner_screen and wall.on_owner_screen():
             return rows
         turn = wall.current()
     except Exception:  # noqa: BLE001 — fail closed
@@ -1399,17 +1406,20 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
     if not getattr(turn, "ok", True) or cmap_unreadable:
         return []
 
-    # C8-A5 (P0): Enforce Local-only filtering whenever the active turn is
-    # cloud-bound or outside (aligned with MemoryFabric._without_local_only_lessons).
-    enforce_local_only = True
-    try:
-        from ..providers import egress as _egress
+    # C8-A5 (P0) / C10-A1 (P0): Enforce Local-only filtering whenever the active
+    # turn is cloud-bound or outside, or when explicitly forced (cloud CLI share).
+    if enforce_local_only is not None:
+        enforce_lo = bool(enforce_local_only)
+    else:
+        enforce_lo = True
+        try:
+            from ..providers import egress as _egress
 
-        enforce_local_only = bool(getattr(turn, "outside", False)) or (
-            not bool(_egress.may_recall_local_only_chats())
-        )
-    except Exception:  # noqa: BLE001 — fail closed
-        enforce_local_only = True
+            enforce_lo = bool(getattr(turn, "outside", False)) or (
+                not bool(_egress.may_recall_local_only_chats())
+            )
+        except Exception:  # noqa: BLE001 — fail closed
+            enforce_lo = True
 
     has_clients = bool(
         cmap is not None
@@ -1439,7 +1449,7 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
         sources = [_lesson_sources(r) for r in rows]
         kept_home: "frozenset[str] | None" = None
         run_local: "dict[str, bool] | None" = None
-        if enforce_local_only:
+        if enforce_lo:
             from ..providers import egress as _egress_lo
 
             kept_home = (
@@ -1479,7 +1489,7 @@ def told_lessons(engine: Any, rows: list[Any]) -> list[Any]:
             mine = verdicts[at : at + len(refs)] if (refs and verdicts is not None) else None
             if refs:
                 at += len(refs)
-            if enforce_local_only:
+            if enforce_lo:
                 if _lesson_marked_local_only(r):
                     continue
                 lo_blocked = False

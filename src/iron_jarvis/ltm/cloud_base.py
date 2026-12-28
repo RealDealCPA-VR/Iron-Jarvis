@@ -54,6 +54,134 @@ DEFAULT_CHUNK_CHARS = 1500
 #: How many candidate files to pull + download per search by default.
 DEFAULT_MAX_FILES = 8
 _SNIPPET_HEAD = 400
+#: C10-A7 (P1): Hard cap on single cloud LTM file downloads (10 MiB).
+MAX_CLOUD_FILE_BYTES = 10 * 1024 * 1024
+#: C10-A7 (P1): Maximum manually-validated HTTPS redirect hops for downloads.
+MAX_CLOUD_REDIRECTS = 2
+
+_CGNAT_NET: Any = None
+
+
+def _ip_refusal_cloud(ip: Any) -> str | None:
+    """Return why ``ip`` is not globally routable, or ``None`` if public."""
+    import ipaddress
+
+    global _CGNAT_NET
+    if _CGNAT_NET is None:
+        _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            why = _ip_refusal_cloud(inner)
+            if why:
+                return f"{why} (via {ip})"
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
+        return "CGNAT/shared address space"
+    if ip.is_loopback:
+        return "loopback address"
+    if ip.is_link_local:
+        return "link-local/metadata address"
+    if ip.is_unspecified:
+        return "unspecified address"
+    if ip.is_multicast:
+        return "multicast address"
+    if ip.is_private or ip.is_reserved or not ip.is_global:
+        return "non-public address"
+    return None
+
+
+def validate_public_https_url(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> str:
+    """C10-A7 (P1): Strictly validate that ``url`` is a public ``https://`` URL.
+
+    Rejects non-HTTPS schemes, localhost/``.local``/``.localhost``/``.internal``
+    hosts, loopback/private/link-local/CGNAT/metadata IP literals (including
+    IPv4 decimal forms and IPv4-mapped IPv6), and (when ``resolve_dns=True``)
+    any hostname resolving to a non-public IP. Raises :class:`ValueError` on
+    any refusal.
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("empty download URL")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise ValueError(
+            f"download URL scheme {parsed.scheme or '(none)'!r} is not allowed (https only)"
+        )
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("download URL has no host")
+    if host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
+        raise ValueError(f"download URL host {host!r} is local/private")
+    try:
+        literal = ipaddress.ip_address(int(host)) if host.isdigit() else ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        why = _ip_refusal_cloud(literal)
+        if why:
+            raise ValueError(f"download URL IP {host!r} is refused ({why})")
+        return raw
+    if not resolve_dns:
+        return raw
+    try:
+        if resolver is not None:
+            addrs = list(resolver(host))
+        else:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
+    except OSError as exc:
+        raise ValueError(f"could not resolve download URL host {host!r}: {exc}") from exc
+    if not addrs:
+        raise ValueError(f"download URL host {host!r} resolved to no addresses")
+    for raw_addr in addrs:
+        try:
+            ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
+        except ValueError as exc:
+            raise ValueError(
+                f"download URL host {host!r} resolved to invalid IP {raw_addr!r}"
+            ) from exc
+        why = _ip_refusal_cloud(ip)
+        if why:
+            raise ValueError(
+                f"download URL host {host!r} resolves to refused IP {ip} ({why})"
+            )
+    return raw
+
+
+def _uses_mock_transport(client: Any) -> bool:
+    """True only for offline ``httpx.MockTransport`` or non-httpx test doubles,
+    NEVER for a real network ``httpx.Client``."""
+    try:
+        import httpx
+
+        transport = getattr(client, "_transport", None)
+        if isinstance(transport, httpx.MockTransport):
+            return True
+        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+        if real_cls is not None and not isinstance(client, real_cls):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _origin_of(url: str) -> tuple[str, str, int]:
+    from urllib.parse import urlparse
+
+    p = urlparse(url)
+    scheme = (p.scheme or "").lower()
+    host = (p.hostname or "").lower()
+    port = p.port or (443 if scheme == "https" else 80)
+    return scheme, host, port
 
 
 def chunk_text(
@@ -191,6 +319,91 @@ class CloudDriveConnector(LTMConnector):
         if callable(rfs):
             rfs()
 
+    def _download_url_bounded(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        max_bytes: int = MAX_CLOUD_FILE_BYTES,
+        max_redirects: int = MAX_CLOUD_REDIRECTS,
+        validate_initial: bool = True,
+    ) -> bytes:
+        """C10-A7 (P1): Download *url* with bounded manual HTTPS redirect
+        validation, cross-origin ``Authorization`` stripping, and a hard
+        streaming byte cap (``max_bytes``).
+        """
+        from urllib.parse import urljoin
+
+        client = self._client()
+        resolve_dns = not _uses_mock_transport(client)
+        cur_url = str(url or "").strip()
+        if validate_initial:
+            validate_public_https_url(cur_url, resolve_dns=resolve_dns)
+        cur_headers: dict[str, str] = dict(headers) if headers else {}
+
+        for hop in range(max_redirects + 1):
+            stream_fn = getattr(client, "stream", None)
+            if callable(stream_fn):
+                with stream_fn("GET", cur_url, headers=cur_headers or None) as resp:
+                    status = int(getattr(resp, "status_code", 200))
+                    if 300 <= status < 400:
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        loc = resp_headers.get("location") or resp_headers.get("Location")
+                        if not loc or hop >= max_redirects:
+                            raise ValueError(
+                                f"download redirect rejected (status {status}, hop {hop})"
+                            )
+                        next_url = urljoin(cur_url, str(loc))
+                        validate_public_https_url(next_url, resolve_dns=resolve_dns)
+                        if _origin_of(next_url) != _origin_of(cur_url):
+                            cur_headers = {
+                                k: v for k, v in cur_headers.items() if k.lower() != "authorization"
+                            }
+                        cur_url = next_url
+                        continue
+                    self._raise(resp)
+                    resp_headers = getattr(resp, "headers", None) or {}
+                    cl_raw = resp_headers.get("content-length") or resp_headers.get("Content-Length")
+                    if cl_raw is not None:
+                        try:
+                            cl_val = int(str(cl_raw).strip())
+                        except ValueError:
+                            cl_val = -1
+                        if cl_val > max_bytes:
+                            raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        if len(buf) + len(chunk) > max_bytes:
+                            raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                        buf.extend(chunk)
+                    return bytes(buf)
+            else:
+                resp = client.get(cur_url, headers=cur_headers or None)
+                status = int(getattr(resp, "status_code", 200))
+                if 300 <= status < 400:
+                    resp_headers = getattr(resp, "headers", None) or {}
+                    loc = resp_headers.get("location") or resp_headers.get("Location")
+                    if not loc or hop >= max_redirects:
+                        raise ValueError(
+                            f"download redirect rejected (status {status}, hop {hop})"
+                        )
+                    next_url = urljoin(cur_url, str(loc))
+                    validate_public_https_url(next_url, resolve_dns=resolve_dns)
+                    if _origin_of(next_url) != _origin_of(cur_url):
+                        cur_headers = {
+                            k: v for k, v in cur_headers.items() if k.lower() != "authorization"
+                        }
+                    cur_url = next_url
+                    continue
+                self._raise(resp)
+                raw = bytes(getattr(resp, "content", b""))
+                if len(raw) > max_bytes:
+                    raise ValueError(f"cloud file exceeds {max_bytes} byte cap")
+                return raw
+        raise ValueError("too many download redirects")
+
     # -- provider hooks (override these) ----------------------------------
     def _search_files(
         self, query: str, headers: dict[str, str], limit: int
@@ -252,6 +465,8 @@ class CloudDriveConnector(LTMConnector):
             data = self._download(meta, headers)
             if not data:
                 return ""
+            if len(data) > MAX_CLOUD_FILE_BYTES:
+                raise ValueError(f"cloud file exceeds {MAX_CLOUD_FILE_BYTES} byte cap")
             text = text_from_bytes(data, filename)
             with self._file_cache_lock:
                 self._file_cache[key] = (now, text)

@@ -311,14 +311,35 @@ class WebSearchTool(Tool):
 
     def _default_http_get(self, url: str, params: dict[str, Any]) -> Any:
         """Production fetch — httpx imported lazily so import stays dependency-light."""
+        import inspect
+
         import httpx
 
         headers = {"User-Agent": _UA}
         timeout = httpx.Timeout(15.0, connect=5.0)
-        # C8-A13 (P2): Use an explicit Client(follow_redirects=False, timeout=...)
-        # matching webfetch.py so Brave X-Subscription-Token is never forwarded
-        # across redirects or unpooled module-level calls.
-        with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+        # C8-A13 & C10-A14 (P2): Explicitly disable redirects and ambient proxy
+        # env vars (trust_env=False) so Brave X-Subscription-Token is never
+        # siphoned to HTTP_PROXY/HTTPS_PROXY or forwarded across redirects.
+        # Guard kwargs against minimal test doubles without weakening real Client.
+        cls = httpx.Client
+        real_cls = getattr(getattr(httpx, "_client", None), "Client", None)
+        if real_cls is not None and cls is real_cls:
+            client_cm = cls(follow_redirects=False, trust_env=False, timeout=timeout)
+        else:
+            try:
+                sig_params = inspect.signature(cls).parameters
+                has_varkw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                )
+                extra: dict[str, Any] = {}
+                if has_varkw or "follow_redirects" in sig_params:
+                    extra["follow_redirects"] = False
+                if has_varkw or "trust_env" in sig_params:
+                    extra["trust_env"] = False
+                client_cm = cls(timeout=timeout, **extra)
+            except (TypeError, ValueError):
+                client_cm = cls(follow_redirects=False, timeout=timeout)
+        with client_cm as client:
             if "api.search.brave.com" in url:
                 headers["Accept"] = "application/json"
                 headers["X-Subscription-Token"] = self._brave_key() or ""

@@ -690,20 +690,32 @@ class MemoryProposalStore:
 
         if text:
             target = _resolve_target(directory, survivor_ref)
-            prior = _read_note(target)
+            existed, prior, is_raw = _read_note_state(target)
+            if existed and prior is None:
+                return ApplyResult(
+                    ok=False,
+                    error=(
+                        f"could not read existing note “{target.stem}” to record Undo, "
+                        "so nothing was changed"
+                    ),
+                )
             # ONE body for both the write and the hash — journaling anything
             # other than the exact bytes on disk would read as drift on undo.
             body = _note_body(text)
             new_bytes = body.encode("utf-8")
-            # C7-A11 (P1): The Undo exists BEFORE the disk write does.
+            # C7-A11 (P1) / C10-A6 (P1): The Undo exists BEFORE the disk write
+            # does, keyed on target existence (never UTF-8 decode success) and
+            # preserving exact raw bytes for legacy non-UTF-8 notes.
             action_id = self._journal(
-                kind="memory_restore" if prior is not None else "memory_delete_file",
+                kind="memory_restore" if existed else "memory_delete_file",
                 path=target,
                 prior_bytes=prior,
                 post_sha256=sha256_bytes(new_bytes),
+                mode="raw" if is_raw else "text",
+                exact=is_raw,
                 output=(
                     f"memory review ({kind}): "
-                    f"{'rewrote' if prior is not None else 'created'} note "
+                    f"{'rewrote' if existed else 'created'} note "
                     f"“{target.stem}” in memory base {base}"
                 ),
             )
@@ -722,7 +734,7 @@ class MemoryProposalStore:
                     self._un_journal(action_id)
                 raise
             changed.append(
-                f"{'Rewrote' if prior is not None else 'Created'} “{target.stem}”"
+                f"{'Rewrote' if existed else 'Created'} “{target.stem}”"
             )
             if action_id:
                 undo_ids.append(action_id)
@@ -739,8 +751,29 @@ class MemoryProposalStore:
             if text and victim == _resolve_target(directory, survivor_ref):
                 # Never remove the note we just wrote the survivor text into.
                 continue
-            prior = _read_note(victim)
-            # C7-A11 (P1): Journal pre-image BEFORE unlinking the note.
+            existed, prior, is_raw = _read_note_state(victim)
+            if existed and prior is None:
+                detail = f"could not read existing note “{victim.stem}” to record Undo"
+                if changed:
+                    from ..ltm.manager import bump_append_epoch
+
+                    bump_append_epoch()
+                    detail += (
+                        ". Part of this was already done: "
+                        + "; ".join(changed)
+                        + "; undo those from Time travel if you don't want them."
+                    )
+                return ApplyResult(
+                    ok=False,
+                    error=detail,
+                    detail="; ".join(changed),
+                    changed=changed,
+                    skipped=skipped,
+                    undo_ids=undo_ids,
+                    undoable=bool(undo_ids),
+                    partial=bool(changed),
+                )
+            # C7-A11 (P1) / C10-A6 (P1): Journal exact pre-image BEFORE unlinking.
             action_id = self._journal(
                 kind="memory_restore",
                 path=victim,
@@ -749,6 +782,8 @@ class MemoryProposalStore:
                 # revert's drift guard skips when post_sha256 is None and
                 # simply writes the note back.
                 post_sha256=None,
+                mode="raw" if is_raw else "text",
+                exact=is_raw,
                 output=(
                     f"memory review ({kind}): removed note “{victim.stem}” "
                     f"from memory base {base}"
@@ -837,6 +872,8 @@ class MemoryProposalStore:
         prior_bytes: bytes | None,
         post_sha256: str | None,
         output: str,
+        mode: str = "text",
+        exact: bool = False,
     ) -> str:
         """Write the TX-01 inverse for one note mutation; return its action id.
 
@@ -855,10 +892,11 @@ class MemoryProposalStore:
                 self.home,
                 kind=kind,
                 path=str(path),
-                mode="text",
+                mode=mode,
                 prior_bytes=prior_bytes,
                 pre_sha256=sha256_bytes(prior_bytes) if prior_bytes is not None else None,
                 post_sha256=post_sha256,
+                exact=exact,
             )
             with session_scope(self.engine) as db:
                 db.add(
@@ -935,28 +973,58 @@ def _clean_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def _reject_unsafe_note_spelling(raw: str) -> None:
+    """Reject UNC/network/device paths, NUL bytes, and Windows ADS colons
+    BEFORE any filesystem ``resolve()`` call (C10-A6)."""
+    from ..tools.base import _network_spelling
+
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("empty note reference")
+    if "\x00" in text:
+        raise ValueError("invalid note path")
+    if _network_spelling(text):
+        raise ValueError(f"“{text[:120]}” is a network or device path and is not allowed")
+    if os.name == "nt" and ":" in os.path.splitdrive(text)[1]:
+        raise ValueError(f"“{text[:120]}” contains an alternate data stream colon")
+
+
 def _contained(directory: Path, candidate: Path) -> Path:
-    """Refuse any path outside the base's folder.
+    """Refuse any path outside the base's folder, any network/device spelling,
+    any non-``.md`` file, or any hidden dot-directory/dotfile (C10-A6).
 
     Proposal payloads are model output steered by text the user did not write.
-    Without this, ``remove_refs: ["../../.ssh/id_rsa"]`` would be a delete
-    primitive. Every resolved note path goes through here.
+    Without this, ``remove_refs: ["../../.ssh/id_rsa"]`` or an absolute path to
+    ``.obsidian/app.json`` would be a delete/overwrite primitive. Every
+    resolved note path goes through here.
     """
+    from ..core import pathcase
+
+    _reject_unsafe_note_spelling(os.fspath(candidate))
+    root = directory.resolve()
     resolved = candidate.resolve()
     try:
-        resolved.relative_to(directory)
+        rel = resolved.relative_to(root)
     except ValueError:
         raise ValueError(f"“{candidate}” is outside this memory base")
+    if not pathcase.within(resolved, root):
+        raise ValueError(f"“{candidate}” is outside this memory base")
+    if resolved.suffix.lower() != ".md":
+        raise ValueError(f"“{candidate}” is not a markdown (.md) note")
+    if any(part.startswith(".") for part in rel.parts):
+        raise ValueError(f"“{candidate}” points inside a hidden folder or dotfile")
     return resolved
 
 
 def _candidate_path(directory: Path, ref: str) -> Path:
     """Interpret a ref (absolute path, relative filename, or bare title)."""
     raw = (ref or "").strip()
-    if not raw:
-        raise ValueError("empty note reference")
+    _reject_unsafe_note_spelling(raw)
     p = Path(raw)
-    if not p.is_absolute():
+    if p.is_absolute():
+        if p.suffix.lower() != ".md":
+            raise ValueError(f"“{raw}” is not a markdown (.md) note")
+    else:
         name = raw if raw.lower().endswith(".md") else f"{slugify(raw)}.md"
         p = directory / name
     return _contained(directory, p)
@@ -975,7 +1043,10 @@ def _resolve_existing(directory: Path, ref: str) -> Path | None:
     try:
         for candidate in sorted(directory.glob("**/*.md")):
             if candidate.is_file() and candidate.stem.lower() == stem:
-                return _contained(directory, candidate)
+                try:
+                    return _contained(directory, candidate)
+                except ValueError:
+                    continue
     except OSError:
         return None
     return None
@@ -986,18 +1057,32 @@ def _resolve_target(directory: Path, ref: str) -> Path:
     return _resolve_existing(directory, ref) or _candidate_path(directory, ref)
 
 
-def _read_note(path: Path) -> bytes | None:
-    """Logical UTF-8 bytes of an existing note, or None when it doesn't exist.
+def _read_note_state(path: Path) -> tuple[bool, bytes | None, bool]:
+    """``(existed, prior_bytes, is_raw)`` for Undo pre-image capture (C10-A6).
 
-    Identical to ``LTMAppendTool.capture_undo``'s pre-image: decoded text
-    re-encoded, so the hash is newline-representation invariant.
+    UTF-8 notes return newline-normalized UTF-8 bytes with ``is_raw=False``
+    (matching ``LTMAppendTool.capture_undo``). Non-UTF-8 (e.g. Latin-1) notes
+    return exact raw bytes with ``is_raw=True`` so Undo restores exact bytes
+    via ``exact=True`` without data loss or ``UnicodeDecodeError``.
     """
     if not path.is_file():
-        return None
+        return False, None, False
     try:
-        return path.read_text(encoding="utf-8").encode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
+        raw = path.read_bytes()
+    except OSError:
+        return True, None, True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True, raw, True
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    return True, normalized, False
+
+
+def _read_note(path: Path) -> bytes | None:
+    """Logical bytes of an existing note, or None when it doesn't exist."""
+    _existed, prior, _is_raw = _read_note_state(path)
+    return prior
 
 
 def _note_body(text: str) -> str:

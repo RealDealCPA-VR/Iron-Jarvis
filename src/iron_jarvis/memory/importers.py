@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 #: Bounds: a pasted dump or distilled list can't flood the store in one click.
@@ -32,6 +33,15 @@ MAX_FACTS = 200
 MAX_FACT_CHARS = 500
 #: Distillation input budget (mirrors the /remember clip).
 MAX_EXPORT_INPUT = 24_000
+#: C10-A12 (P2): Hard bounds for provider data-export files and ZIP archives.
+MAX_NONZIP_BYTES = 50 * 1024 * 1024
+MAX_ZIP_TOTAL_ENTRIES = 5_000
+MAX_ZIP_MEMBERS = 500
+MAX_ZIP_MEMBER_BYTES = 200 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 250 * 1024 * 1024
+MAX_ZIP_RATIO = 100.0
+MAX_ZIP_RATIO_MIN_BYTES = 10 * 1024 * 1024
+_ZIP_STREAM_CHUNK = 65_536
 
 _BULLET_RX = re.compile(
     r"""^\s*(?:
@@ -306,6 +316,42 @@ def _classify_and_extract(name: str, payload: bytes) -> str | None:
     return None
 
 
+class _MemberTooBig(Exception):
+    """Single ZIP member exceeded ``MAX_ZIP_MEMBER_BYTES`` while streaming."""
+
+
+def _read_zip_member_bounded(
+    z: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    member_cap: int,
+    remaining_total: int,
+    archive_size: int,
+) -> bytes:
+    """Stream-read a ZIP member with per-member, cumulative, and ratio caps
+    (never trusting untrusted ZIP header ``file_size`` / ``compress_size``)."""
+    chunks: list[bytes] = []
+    read_so_far = 0
+    comp = info.compress_size if info.compress_size > 0 else archive_size
+    effective_comp = max(1, min(comp, archive_size) if archive_size > 0 else comp)
+    with z.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(_ZIP_STREAM_CHUNK)
+            if not chunk:
+                break
+            read_so_far += len(chunk)
+            if read_so_far > member_cap:
+                raise _MemberTooBig()
+            if read_so_far > remaining_total:
+                raise ValueError(
+                    f"zip export exceeds maximum total uncompressed size ({MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB)"
+                )
+            if read_so_far > MAX_ZIP_RATIO_MIN_BYTES and (read_so_far / effective_comp) > MAX_ZIP_RATIO:
+                raise ValueError("zip export exceeds safe decompression ratio")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def extract_export_text(path: str | Path) -> tuple[str, str]:
     """Pull user-side text out of a provider export file.
 
@@ -316,35 +362,79 @@ def extract_export_text(path: str | Path) -> tuple[str, str]:
     p = Path(path)
     if not p.is_file():
         raise ValueError(f"no such file: {p}")
+    archive_size = p.stat().st_size
     skipped_big = False
     if zipfile.is_zipfile(p):
         with zipfile.ZipFile(p) as z:
+            all_infos = z.infolist()
+            if len(all_infos) > MAX_ZIP_TOTAL_ENTRIES:
+                raise ValueError(
+                    f"zip export contains too many entries ({len(all_infos)}; max {MAX_ZIP_TOTAL_ENTRIES})"
+                )
             infos = [
-                i for i in z.infolist()
+                i for i in all_infos
                 if i.filename.lower().endswith((".json", ".txt", ".md"))
             ]
+            if len(infos) > MAX_ZIP_MEMBERS:
+                raise ValueError(
+                    f"zip export contains too many text/JSON files ({len(infos)}; max {MAX_ZIP_MEMBERS})"
+                )
             # Prefer the known transcript files over stray text — and read
-            # members LAZILY, one at a time: a heavy export must not buffer
-            # every member into RAM before any classification happens.
+            # members LAZILY, one at a time, with strict streaming & cumulative
+            # decompression bounds (C10-A12).
             infos.sort(
                 key=lambda i: (
                     0 if "conversations.json" in i.filename.lower() else
                     1 if "myactivity" in i.filename.lower() else 2
                 )
             )
+            total_decompressed = 0
             for info in infos:
-                if info.file_size > 200 * 1024 * 1024:
+                if info.file_size > MAX_ZIP_MEMBER_BYTES:
                     skipped_big = True
                     continue
+                remaining = MAX_ZIP_TOTAL_BYTES - total_decompressed
+                if remaining <= 0:
+                    raise ValueError(
+                        f"zip export exceeds maximum total uncompressed size ({MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB)"
+                    )
                 try:
-                    payload = z.read(info)
-                except Exception:  # noqa: BLE001 — truncated/corrupt member
+                    payload = _read_zip_member_bounded(
+                        z,
+                        info,
+                        member_cap=MAX_ZIP_MEMBER_BYTES,
+                        remaining_total=remaining,
+                        archive_size=archive_size,
+                    )
+                except _MemberTooBig:
+                    skipped_big = True
                     continue
+                except ValueError:
+                    raise
+                except (zipfile.BadZipFile, OSError, EOFError, zlib.error, RuntimeError):
+                    continue
+                total_decompressed += len(payload)
+                if (
+                    total_decompressed > MAX_ZIP_RATIO_MIN_BYTES
+                    and (total_decompressed / max(archive_size, 1)) > MAX_ZIP_RATIO
+                ):
+                    raise ValueError("zip export exceeds safe decompression ratio")
                 got = _try_member(info.filename, payload)
                 if got is not None:
                     return got
     else:
-        got = _try_member(p.name, p.read_bytes())
+        if archive_size > MAX_NONZIP_BYTES:
+            raise ValueError(
+                f"export file is too large ({archive_size // (1024 * 1024)} MB; "
+                f"max {MAX_NONZIP_BYTES // (1024 * 1024)} MB)"
+            )
+        with p.open("rb") as fh:
+            raw = fh.read(MAX_NONZIP_BYTES + 1)
+        if len(raw) > MAX_NONZIP_BYTES:
+            raise ValueError(
+                f"export file is too large (max {MAX_NONZIP_BYTES // (1024 * 1024)} MB)"
+            )
+        got = _try_member(p.name, raw)
         if got is not None:
             return got
     raise ValueError(

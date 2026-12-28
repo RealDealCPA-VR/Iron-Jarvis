@@ -262,6 +262,31 @@ def _notes_entries(text: str) -> list[tuple[str, bool, list[str], list[str]]]:
     return out
 
 
+def _may_tell_chunked(
+    wall: Any,
+    turn: Any,
+    cmap: Any,
+    *,
+    folder: str,
+    text: str,
+) -> bool:
+    """C10-A8 (P1): Check both folder ownership and full note text in 3500-char
+    overlapping windows (200-char overlap) so client names past ``TEXT_MAX``
+    never bypass the Client Wall."""
+    if folder and not wall.may_tell(turn, cmap, folder=folder):
+        return False
+    full = str(text or "")
+    if not wall.may_tell(turn, cmap, folder="", snippet=full[:3500]):
+        return False
+    if len(full) > 3500:
+        pos = 3300
+        while pos < len(full):
+            if not wall.may_tell(turn, cmap, folder="", snippet=full[pos : pos + 3500]):
+                return False
+            pos += 3300
+    return True
+
+
 def _told_verdicts(
     entries: list[tuple[str, bool, list[str], list[str]]], *, engine=None
 ) -> list[bool]:
@@ -269,12 +294,15 @@ def _told_verdicts(
 
     * Local-only notes are withheld whenever the turn may not recall Local-only
       chats (cloud turns, outside turns, or failed-closed turns).
-    * Folder-marked notes pass ``wall.may_tell`` against their folder and text.
-    * Unmarked notes still pass named-attribution ``wall.may_tell`` when a
-      readable client map is available (so notes mentioning another client are
-      withheld), while preserving legacy unmarked non-client notes when the
-      wall cannot be read.
-    Never raises (fail closed on marked and Local-only notes)."""
+    * When ``not turn.ok``, the client map is unreadable, or an exception
+      occurs, fails closed and returns ``[False] * len(entries)`` (C10-A8).
+    * Folder-marked and unmarked notes pass chunked ``wall.may_tell`` across
+      the full note text (3500-char windows, 200-char overlap).
+    * Preserves backwards compatibility for both 4-tuple and legacy 3-tuple
+      entries.
+    Never raises (fail closed)."""
+    if not entries:
+        return []
     try:
         from ..providers import egress
         from ..workmap.clients import store as client_store
@@ -282,7 +310,10 @@ def _told_verdicts(
 
         if wall.on_owner_screen():
             return [True] * len(entries)
+        inherited_wall = wall.inherited()
         turn = wall.current()
+        if not getattr(turn, "ok", True):
+            return [False] * len(entries)
         try:
             may_recall_local = (
                 bool(egress.may_recall_local_only_chats())
@@ -291,14 +322,27 @@ def _told_verdicts(
             )
         except Exception:  # noqa: BLE001 — fail closed on egress error
             may_recall_local = False
-        try:
-            # H-37 review rounds 3-4: EVERY turn reads the client list where
-            # it really is (``store.load_wall_map``).
-            cmap = client_store.load_wall_map(engine) if engine is not None else None
-            if not isinstance(cmap, client_store.ClientMap):
-                cmap = None
-        except Exception:  # noqa: BLE001 — unreadable: no marked note (fail closed)
-            cmap = None
+
+        strict = bool(
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+            or bool(getattr(turn, "folder_key", ""))
+        )
+        cmap: Any = None
+        if engine is not None:
+            try:
+                loaded = client_store.load_wall_map(engine)
+                if not isinstance(loaded, client_store.ClientMap):
+                    return [False] * len(entries)
+                cmap = loaded
+            except Exception:  # noqa: BLE001 — unreadable DB: fail closed on ALL notes
+                return [False] * len(entries)
+        elif strict or inherited_wall is not None:
+            # Missing engine inside any active or strict wall scope cannot
+            # verify unmarked notes against client names: fail closed.
+            return [False] * len(entries)
+
         def _unpack(entry: Any) -> tuple[str, bool, list[str]]:
             if len(entry) == 3:
                 k, lns, _r = entry
@@ -314,35 +358,25 @@ def _told_verdicts(
             elif is_local and not may_recall_local:
                 out.append(False)
             elif key:
-                if (cmap is None and turn.ok) or not wall.may_tell(
-                    turn,
-                    cmap or client_store.EMPTY_MAP,
-                    folder=key,
-                    snippet="\n".join(lines),
+                if cmap is None or not _may_tell_chunked(
+                    wall, turn, cmap, folder=key, text="\n".join(lines)
                 ):
                     out.append(False)
                 else:
                     out.append(True)
-            elif cmap is not None and turn.ok:
+            elif cmap is not None:
                 out.append(
-                    bool(
-                        wall.may_tell(
-                            turn,
-                            cmap,
-                            folder="",
-                            snippet="\n".join(lines),
-                        )
+                    _may_tell_chunked(
+                        wall, turn, cmap, folder="", text="\n".join(lines)
                     )
                 )
             else:
+                # Bare offline call without engine AND without any turn_scope.
                 out.append(True)
         return out
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 — fail closed on any error
         log.debug("notebook: the client wall could not be read", exc_info=True)
-        return [
-            (not entry[0] and not (bool(entry[1]) if len(entry) >= 4 else False))
-            for entry in entries
-        ]
+        return [False] * len(entries)
 
 
 def told_notes_text(text: str, *, engine=None) -> str:

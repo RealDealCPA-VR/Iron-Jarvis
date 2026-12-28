@@ -1118,8 +1118,89 @@ class DelegateRemoteTool(Tool):
         task = args.get("task") or ""
         if not agent:
             return ToolResult(ok=False, error="`agent` is required")
+
+        # C10-A11 (P2): Enforce coding-session helper PC-only restriction,
+        # project mission team fence, and delegation depth limit, and keep all
+        # SQLite lookups off the asyncio event loop.
+        from ..harness import helpers as _helpers
+        from . import team as _team
+        from .delegate_tool import _MAX_DELEGATION_DEPTH
+
+        remote_target = agent if agent.lower().startswith("remote:") else f"remote:{agent}"
+        _hp = _helpers.parent_for(ctx)
+        _remote_refusal = _helpers.target_refusal(_hp, entry=None, raw=remote_target)
+        if _remote_refusal:
+            return ToolResult(ok=False, error=_remote_refusal)
+        _session_team = getattr(_hp, "team", None) if _hp is not None else None
+        if _session_team is not None:
+            _off = _session_team.off_team(remote_target)
+            if _off:
+                return ToolResult(ok=False, error=_off)
+
         registry = RemoteAgentRegistry(self.platform.engine)
-        record = registry.get(agent)
+
+        def _preflight() -> tuple[Any, str]:
+            # 0. Coding-session helper child session check (origin == job:build-helper
+            #    or build_session option): a coding session's helpers stay on this PC.
+            caller_sid = str(getattr(ctx, "session_id", "") or "")
+            if caller_sid:
+                from ..core.models import Session as _Session
+                from ..scheduling.knobs import session_options
+
+                with session_scope(self.platform.engine) as db:
+                    caller_row = db.get(_Session, caller_sid)
+                    if caller_row is not None and (
+                        str(getattr(caller_row, "origin", "") or "") == _helpers.HELPER_ORIGIN
+                        or bool(session_options(caller_row).get(_helpers.BUILD_SESSION_OPTION))
+                    ):
+                        return (
+                            None,
+                            f"'{remote_target}' runs on another computer. A coding session's helpers "
+                            "work on this PC, on the session's own account and model.",
+                        )
+
+            # 1. Project mission team fence (mirrors DelegateTool & ConsultTool).
+            project_team = _team.team_for_session(
+                self.platform.engine,
+                getattr(ctx, "session_id", None),
+                getattr(ctx, "agent_run_id", None),
+            )
+            if project_team and not (
+                _team.on_team(project_team, remote_target)
+                or _team.on_team(project_team, agent)
+            ):
+                return None, _team.off_team_refusal(project_team, remote_target)
+
+            # 2. Delegation depth limit (walk AgentRun.parent_id).
+            depth = 0
+            current = getattr(ctx, "agent_run_id", None)
+            if current:
+                from ..core.models import AgentRun
+
+                seen: set[str] = set()
+                with session_scope(self.platform.engine) as db:
+                    while current and current not in seen and depth < 100:
+                        seen.add(current)
+                        row = db.get(AgentRun, current)
+                        parent = getattr(row, "parent_id", None) if row is not None else None
+                        if not parent:
+                            break
+                        current = parent
+                        depth += 1
+            if depth >= _MAX_DELEGATION_DEPTH:
+                return (
+                    None,
+                    f"delegation depth limit ({_MAX_DELEGATION_DEPTH}) reached: "
+                    "do this subtask directly instead of delegating further",
+                )
+
+            # 3. Off-loop RemoteAgentRegistry lookup.
+            rec = registry.get(agent)
+            return rec, ""
+
+        record, refusal = await asyncio.to_thread(_preflight)
+        if refusal:
+            return ToolResult(ok=False, error=refusal)
         if record is None:
             return ToolResult(ok=False, error=f"unknown remote agent '{agent}'")
         if not record.enabled:

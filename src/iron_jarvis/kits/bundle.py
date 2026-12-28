@@ -42,6 +42,7 @@ from .script_tools import (
 
 _REDACT_SENTINEL = "***IJ_REDACTED_PLACEHOLDER***"
 
+_UNC_PATH_RX = re.compile(r"(?<!\\)\\{2,4}[A-Za-z0-9._-]+\\{1,2}[^\s'\"`,;)}\]<>|]+")
 _WIN_PATH_RX = re.compile(r"[A-Za-z]:[\\/][^\s'\"`,;)}\]>]+")
 _POSIX_HOME_RX = re.compile(r"(?:/Users/|/home/)[^\s'\"`,;)}\]>]+")
 _SECRET_TOKEN_RX = re.compile(
@@ -167,10 +168,11 @@ def scrub_text(
         out, nc = rx.subn("<CLIENT>", out)
         counts["clients"] += nc
 
-    # 4. Local PC absolute paths (Windows & POSIX home folders).
+    # 4. Local PC & UNC network absolute paths (UNC, Windows & POSIX home folders).
+    out, np0 = _UNC_PATH_RX.subn("<LOCAL_PATH>", out)
     out, np1 = _WIN_PATH_RX.subn("<LOCAL_PATH>", out)
     out, np2 = _POSIX_HOME_RX.subn("<LOCAL_PATH>", out)
-    counts["paths"] += np1 + np2
+    counts["paths"] += np0 + np1 + np2
 
     return out, counts
 
@@ -323,12 +325,15 @@ def export_bundle(
 
         # 2. Workflows (SQLite WorkflowStore first, mock platform.workflows fallback)
         all_workflows: list[dict[str, Any]] = []
+        wf_meta: dict[str, dict[str, Any]] = {}
         engine = getattr(platform, "engine", None)
         if engine is not None:
             try:
                 from ..workflows.store import WorkflowStore
 
-                for rec in WorkflowStore(engine).list():
+                wstore = WorkflowStore(engine)
+                pins = wstore.pins()
+                for rec in wstore.list():
                     try:
                         steps = json.loads(rec.steps_json or "[]")
                     except ValueError:
@@ -338,17 +343,58 @@ def export_bundle(
                         "description": rec.description or "",
                         "steps": steps,
                     })
+                    wf_meta[str(rec.name or "").lower()] = {
+                        "local_only": bool(getattr(rec, "local_only", False)),
+                        "folder": str(getattr(rec, "folder", "") or "").strip(),
+                        "project_id": str(pins.get(rec.name) or "").strip(),
+                        "client_restricted": False,
+                    }
             except Exception:  # noqa: BLE001
                 pass
         wf_store = getattr(platform, "workflows", None)
         if not all_workflows and wf_store is not None and hasattr(wf_store, "list_workflows"):
             for item in wf_store.list_workflows():
                 if isinstance(item, dict):
-                    all_workflows.append(dict(item))
+                    d_item = dict(item)
                 elif hasattr(item, "model_dump"):
-                    all_workflows.append(item.model_dump())
+                    d_item = item.model_dump()
                 else:
-                    all_workflows.append({"name": str(getattr(item, "name", "") or "")})
+                    d_item = {"name": str(getattr(item, "name", "") or "")}
+                item_name = str(d_item.get("name") or "")
+                wf_meta[item_name.lower()] = {
+                    "local_only": bool(d_item.get("local_only", False)),
+                    "folder": str(d_item.get("folder") or "").strip(),
+                    "project_id": str(d_item.get("project_id") or "").strip(),
+                    "client_restricted": bool(d_item.get("client") or d_item.get("client_only")),
+                }
+                all_workflows.append({
+                    k: v
+                    for k, v in d_item.items()
+                    if k not in ("local_only", "folder", "project_id", "client", "client_only")
+                })
+
+        wf_wall_loaded = False
+        wf_out_turn: Any = None
+        wf_cmap: Any = None
+        wf_wall_mod: Any = None
+
+        def _ensure_wf_wall(wname: str) -> None:
+            nonlocal wf_wall_loaded, wf_out_turn, wf_cmap, wf_wall_mod
+            if wf_wall_loaded:
+                return
+            wf_wall_loaded = True
+            if engine is None:
+                return
+            try:
+                from ..workmap.clients import wall as _cwall
+
+                wf_wall_mod = _cwall
+                wf_out_turn, wf_cmap = _cwall.outside_and_map(engine)
+            except Exception as exc:  # noqa: BLE001 — fail closed on unreadable wall
+                raise ValueError(
+                    f"Workflow '{wname}' could not be checked for client restrictions and was not exported."
+                ) from exc
+
         for wname in workflows:
             wf_obj: dict[str, Any] | None = None
             for item in all_workflows:
@@ -357,6 +403,56 @@ def export_bundle(
                     break
             if wf_obj is None:
                 continue
+            # C10-A5 (P1): Refuse exporting local_only or client-folder /
+            # client-project-pinned workflows (fail closed, matching C8-A12).
+            meta = wf_meta.get(str(wname).lower(), {})
+            if meta.get("local_only"):
+                raise ValueError(
+                    f"Workflow '{wname}' is marked local only and cannot be exported into a kit bundle."
+                )
+            if meta.get("client_restricted"):
+                raise ValueError(
+                    f"Workflow '{wname}' is restricted to a client and cannot be exported into a kit bundle."
+                )
+            wf_folder = str(meta.get("folder") or "").strip()
+            wf_pid = str(meta.get("project_id") or "").strip()
+            if engine is not None and (wf_folder or wf_pid):
+                _ensure_wf_wall(str(wname))
+                if not getattr(wf_out_turn, "ok", False) or wf_wall_mod is None:
+                    raise ValueError(
+                        f"Workflow '{wname}' could not be checked for client restrictions and was not exported."
+                    )
+                if wf_folder and not wf_wall_mod.may_tell(wf_out_turn, wf_cmap, folder=wf_folder):
+                    raise ValueError(
+                        f"Workflow '{wname}' belongs to a client folder and cannot be exported into a kit bundle."
+                    )
+                if wf_pid:
+                    try:
+                        from ..core.db import session_scope
+                        from ..core.models import Project
+
+                        with session_scope(engine) as db:
+                            proj = db.get(Project, wf_pid)
+                            p_root = str(getattr(proj, "root", "") or "").strip() if proj is not None else ""
+                            p_name = str(getattr(proj, "name", "") or "").strip() if proj is not None else ""
+                            p_brief = str(getattr(proj, "brief", "") or "").strip() if proj is not None else ""
+                    except Exception as exc:  # noqa: BLE001 — fail closed
+                        raise ValueError(
+                            f"Workflow '{wname}' could not be checked for pinned project restrictions and was not exported."
+                        ) from exc
+                    if proj is None:
+                        raise ValueError(
+                            f"Workflow '{wname}' is pinned to an unavailable project and cannot be checked for client restrictions."
+                        )
+                    if (p_root and not wf_wall_mod.may_tell(wf_out_turn, wf_cmap, folder=p_root)) or (
+                        p_name
+                        and not wf_wall_mod.may_tell(
+                            wf_out_turn, wf_cmap, folder="", title=p_name, snippet=p_brief[:3500]
+                        )
+                    ):
+                        raise ValueError(
+                            f"Workflow '{wname}' is pinned to a client project and cannot be exported into a kit bundle."
+                        )
             slug = _safe_id(wname)
             rel = f"workflows/{slug}.json"
             target = stage_dir / rel
@@ -487,7 +583,7 @@ def _audit_exported_files(
             if rx.search(content):
                 leaks.append(f"client name in {rel}")
                 break
-        if _WIN_PATH_RX.search(content) or _POSIX_HOME_RX.search(content):
+        if _UNC_PATH_RX.search(content) or _WIN_PATH_RX.search(content) or _POSIX_HOME_RX.search(content):
             leaks.append(f"local path in {rel}")
     return leaks
 

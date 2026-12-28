@@ -174,7 +174,10 @@ class SwarmSpawnTool(Tool):
         "required": ["name", "role", "brief"],
     }
     permission_key = SWARM_SPAWN
-    reversibility = Reversibility.REVERSIBLE
+    # C10-A9 (P1): Spawns persistent workers and git worktrees with no Undo
+    # journal inverse; marked IRREVERSIBLE so coding-session Rewind lists it
+    # honestly in commands instead of refusing rewind.
+    reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -413,7 +416,9 @@ class SwarmMergeTool(Tool):
         "required": ["worker"],
     }
     permission_key = SWARM_MERGE
-    reversibility = Reversibility.REVERSIBLE
+    # C10-A9 (P1): Commits and merges worktree branches into git history with
+    # no Undo journal inverse; marked IRREVERSIBLE so Rewind stays truthful.
+    reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -456,7 +461,10 @@ class SwarmRetireTool(Tool):
         "required": ["worker"],
     }
     permission_key = SWARM_RETIRE
-    reversibility = Reversibility.REVERSIBLE
+    # C10-A9 (P1): Permanently removes a worker's worktree and ij/swarm/*
+    # branch with no Undo journal inverse; marked IRREVERSIBLE so Rewind lists
+    # it in commands instead of bricking Rewind.
+    reversibility = Reversibility.IRREVERSIBLE
     risk_class = RiskClass.PAGE_ACTION
 
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:

@@ -115,6 +115,226 @@ def _whys(made: list[dict[str, Any]]) -> list[str]:
     return [f"- {str(m.get('why') or '').strip()}" for m in made if str(m.get("why") or "").strip()]
 
 
+def _filter_made(engine: Any, made: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """C10-A10 (P1): Filter ``NightReviewRecord.made_json`` entries through the
+    active Client Wall and Local-only egress rules so cross-client or Local-only
+    task summaries never leak via ``night_review_run``.
+
+    Returns ``(allowed_items, withheld_count)``. BLOCKING; fails closed when
+    ``not turn.ok`` or the client map / source records cannot be checked.
+    """
+    items = list(made or [])
+    if not items:
+        return [], 0
+    try:
+        from ..providers import egress as _egress
+        from ..workmap.clients import store as _cstore
+        from ..workmap.clients import wall as _wall
+
+        if _wall.on_owner_screen():
+            return items, 0
+        turn = _wall.current()
+        if not getattr(turn, "ok", True):
+            return [], len(items)
+        if getattr(turn, "outside", False):
+            turn, cmap = _wall.outside_and_map(engine)
+        else:
+            cmap = _wall.map_for(turn, _cstore.load_wall_map(engine))
+        if not getattr(turn, "ok", True) or not isinstance(cmap, _cstore.ClientMap):
+            return [], len(items)
+        try:
+            enforce_lo = bool(getattr(turn, "outside", False)) or (
+                not bool(_egress.may_recall_local_only_chats())
+            )
+        except Exception:  # noqa: BLE001 — fail closed
+            enforce_lo = True
+        kept_home: "frozenset[str] | None" = None
+        if enforce_lo and engine is not None:
+            try:
+                kept_home = _egress.local_only_thread_ids(engine)
+            except Exception:  # noqa: BLE001 — fail closed
+                kept_home = None
+    except Exception:  # noqa: BLE001 — fail closed on unreadable wall
+        return [], len(items)
+
+    def _text_ok(text: str) -> bool:
+        full = str(text or "")
+        if not full.strip():
+            return True
+        if not _wall.may_tell(turn, cmap, folder="", title="", snippet=full[:3500]):
+            return False
+        if len(full) > 3500:
+            pos = 3300
+            while pos < len(full):
+                if not _wall.may_tell(
+                    turn, cmap, folder="", title="", snippet=full[pos : pos + 3500]
+                ):
+                    return False
+                pos += 3300
+        return True
+
+    def _check_evidence_dict(ev: Any) -> bool:
+        if not isinstance(ev, dict):
+            return True
+        if enforce_lo and bool(ev.get("local_only")):
+            return False
+        for fkey in ("folder", "workspace", "workspace_path"):
+            fval = str(ev.get(fkey) or "").strip()
+            if fval and not _wall.may_tell(turn, cmap, folder=fval):
+                return False
+        for fval in ev.get("folders") or []:
+            fs = str(fval or "").strip()
+            if fs and not _wall.may_tell(turn, cmap, folder=fs):
+                return False
+        tids = [str(x).strip() for x in (ev.get("thread_ids") or ev.get("threads") or []) if str(x).strip()]
+        if tids:
+            if enforce_lo and (kept_home is None or any(t in kept_home for t in tids)):
+                return False
+            if engine is not None:
+                verdicts = _wall.tell_passages(
+                    engine, turn, [(_wall.PASSAGE_CHAT, t, "", "") for t in tids]
+                )
+                if verdicts is None or len(verdicts) != len(tids) or not all(verdicts):
+                    return False
+        sids = [str(x).strip() for x in (ev.get("session_ids") or ev.get("sessions") or []) if str(x).strip()]
+        if sids and engine is not None:
+            verdicts = _wall.tell_passages(
+                engine, turn, [(_wall.PASSAGE_RUN, s, "", "") for s in sids]
+            )
+            if verdicts is None or len(verdicts) != len(sids) or not all(verdicts):
+                return False
+            if enforce_lo:
+                from ..agents.orchestrator import session_local_only
+                from ..core.db import session_scope
+                from ..core.models import Session as _Session
+
+                with session_scope(engine) as db:
+                    for sid in sids:
+                        sess = db.get(_Session, sid)
+                        if sess is None or session_local_only(sess):
+                            return False
+        return True
+
+    def _item_ok(item: dict[str, Any]) -> bool:
+        try:
+            why = str(item.get("why") or "").strip()
+            if why and not _text_ok(why):
+                return False
+            kind = str(item.get("kind") or "").strip().lower()
+            ref = str(item.get("ref") or "").strip()
+            if engine is None or not ref:
+                return True
+            from ..core.db import session_scope
+
+            if kind in ("skill", "skill_refine", "repeat", "taught"):
+                from ..agents.orchestrator import session_local_only
+                from ..core.models import Session as _Session
+                from ..goals.goal_list import shown_task, shown_task_of
+                from ..skills.learning_models import SkillCandidateRecord
+
+                with session_scope(engine) as db:
+                    cand = db.get(SkillCandidateRecord, ref)
+                    if cand is None:
+                        return True
+                    cand_task = shown_task(cand.task or "", "")
+                    cand_skill = str(getattr(cand, "skill_name", "") or "")
+                    cand_sid = str(getattr(cand, "session_id", "") or "").strip()
+                    ev_raw = str(getattr(cand, "evidence_json", "") or "")
+                    sess = db.get(_Session, cand_sid) if cand_sid else None
+                    sess_ws = str(getattr(sess, "workspace_path", "") or "").strip() if sess is not None else ""
+                    sess_task = shown_task_of(sess) if sess is not None else ""
+                    sess_lo = bool(session_local_only(sess)) if sess is not None else False
+                if cand_task and not _text_ok(cand_task):
+                    return False
+                if cand_skill and not _text_ok(cand_skill):
+                    return False
+                if enforce_lo and sess_lo:
+                    return False
+                if sess_ws and not _wall.may_tell(turn, cmap, folder=sess_ws):
+                    return False
+                if sess_task and not _text_ok(sess_task):
+                    return False
+                if ev_raw:
+                    try:
+                        ev = json.loads(ev_raw)
+                    except (TypeError, ValueError):
+                        ev = None
+                    if not _check_evidence_dict(ev):
+                        return False
+            elif kind == "coach":
+                from ..coach.models import CoachProposalRecord
+
+                with session_scope(engine) as db:
+                    rec = db.get(CoachProposalRecord, ref)
+                    if rec is None:
+                        return True
+                    rat = str(getattr(rec, "rationale", "") or "")
+                    ag = str(getattr(rec, "agent_name", "") or "")
+                    ev_raw = str(getattr(rec, "evidence_json", "") or "")
+                if rat and not _text_ok(rat):
+                    return False
+                if ag and not _text_ok(ag):
+                    return False
+                if ev_raw:
+                    try:
+                        ev = json.loads(ev_raw)
+                    except (TypeError, ValueError):
+                        ev = None
+                    if not _check_evidence_dict(ev):
+                        return False
+            elif kind == "memory":
+                from ..memory.proposals import MemoryProposalRecord
+
+                with session_scope(engine) as db:
+                    rec = db.get(MemoryProposalRecord, ref)
+                    if rec is None:
+                        return True
+                    base_name = str(getattr(rec, "base", "") or "")
+                    rat = str(getattr(rec, "rationale", "") or "")
+                    act = str(getattr(rec, "suggested_action", "") or "")
+                    refs_raw = str(getattr(rec, "refs_json", "") or "")
+                if base_name and not _text_ok(base_name):
+                    return False
+                if rat and not _text_ok(rat):
+                    return False
+                if act and not _text_ok(act):
+                    return False
+                if refs_raw and not _text_ok(refs_raw):
+                    return False
+            elif kind in ("lesson", "session_edit"):
+                from ..harness.library import HarnessLibraryRecord
+
+                with session_scope(engine) as db:
+                    rec = db.get(HarnessLibraryRecord, ref)
+                    if rec is None:
+                        return True
+                    l_folder = str(getattr(rec, "folder", "") or "").strip()
+                    l_text = str(getattr(rec, "text", "") or "")
+                if l_folder and not _wall.may_tell(turn, cmap, folder=l_folder):
+                    return False
+                if l_text and not _text_ok(l_text):
+                    return False
+            return True
+        except Exception:  # noqa: BLE001 — fail closed on error
+            return False
+
+    shown: list[dict[str, Any]] = []
+    withheld = 0
+    for item in items:
+        if _item_ok(item):
+            shown.append(item)
+        else:
+            withheld += 1
+    return shown, withheld
+
+
+def _withheld_line(withheld: int) -> str:
+    return (
+        f"({withheld} other suggestion{'' if withheld == 1 else 's'} stay in Iron Jarvis "
+        "for other folders or Local only work.)"
+    )
+
+
 def _again_words(platform: Any) -> str:
     """What happens to a night an asked pass stopped, said truly: inside the
     window, with the review on, the loop carries it on by itself; otherwise
@@ -218,7 +438,8 @@ class NightReviewRunTool(Tool):
             return await self._already(night, state, why)
         if out.get("skipped"):
             return ToolResult(ok=False, error=f"{NOT_RUN}: {out['skipped']}.", data={"door": HREF})
-        made = await asyncio.to_thread(_made_of, self.platform.engine, night) if night else []
+        raw_made = await asyncio.to_thread(_made_of, self.platform.engine, night) if night else []
+        made, withheld = await asyncio.to_thread(_filter_made, self.platform.engine, raw_made)
         requests = int(out.get("requests") or 0)
         if out.get("stopped"):
             lines = [f"The night review ({night}) started and stopped before it finished: {out['stopped']}. "
@@ -228,11 +449,17 @@ class NightReviewRunTool(Tool):
             lines = [f"The night review ({night}) ran now: {_count(len(made))}, "
                      f"{requests} model request{'' if requests == 1 else 's'}."]
         lines += _whys(made)
-        if made:
+        if withheld:
+            lines.append(_withheld_line(withheld))
+        if made or withheld:
             lines.append("They wait on the Improvements page for you to accept or decline.")
-        return ToolResult(ok=True, output="\n".join(lines),
-                          data={"night": night, "made": len(made), "requests": requests, "ran": True,
-                                "stopped": str(out.get("stopped") or ""), "door": HREF})
+        data: dict[str, Any] = {
+            "night": night, "made": len(made), "requests": requests, "ran": True,
+            "stopped": str(out.get("stopped") or ""), "door": HREF,
+        }
+        if withheld:
+            data["withheld"] = withheld
+        return ToolResult(ok=True, output="\n".join(lines), data=data)
 
     async def _already(self, night: str, state: str, why: str) -> ToolResult:
         """That night's review already ran (or was skipped): what it found,
@@ -240,13 +467,16 @@ class NightReviewRunTool(Tool):
         from . import night_review as NR
         from .models import SKIPPED
 
-        made = await asyncio.to_thread(_made_of, self.platform.engine, night) if night else []
+        raw_made = await asyncio.to_thread(_made_of, self.platform.engine, night) if night else []
+        made, withheld = await asyncio.to_thread(_filter_made, self.platform.engine, raw_made)
         if state == SKIPPED and why:
             head = f"{SKIPPED_ALREADY} ({night}): {why}."
         else:
             head = f"{ALREADY} ({night}): {_count(len(made))}." if night else f"{ALREADY}."
         lines = [head, *_whys(made)]
-        if made:
+        if withheld:
+            lines.append(_withheld_line(withheld))
+        if made or withheld:
             lines.append("Those still waiting are on the Improvements page.")
         try:
             from ..harness import night as N
@@ -256,8 +486,10 @@ class NightReviewRunTool(Tool):
                 lines.append("Today's work is reviewed tonight.")
         except Exception:  # noqa: BLE001 — a line that only adds
             pass
-        return ToolResult(ok=True, output="\n".join(lines),
-                          data={"night": night, "made": len(made), "ran": False, "door": HREF})
+        data: dict[str, Any] = {"night": night, "made": len(made), "ran": False, "door": HREF}
+        if withheld:
+            data["withheld"] = withheld
+        return ToolResult(ok=True, output="\n".join(lines), data=data)
 
 
 NR_UNREADABLE = "The night review's record could not be read just now, so it did not run."

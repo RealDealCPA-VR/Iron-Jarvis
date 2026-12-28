@@ -258,28 +258,69 @@ def _clean(text: str, source: str) -> tuple[str, bool]:
     return scrub_paths(mask(result.text) or ""), bool(result.blocked)
 
 
-def confirmed_preferences(engine) -> list[str]:
+def confirmed_preferences(
+    engine: Any,
+    *,
+    folder: str = "",
+    turn: Any = None,
+) -> list[str]:
     """The sentences of CONFIRMED preferences (said, or a suggestion the user
     kept): ``source == "preference"``, user scope, status confirmed or NULL.
-    Feedback notes, distilled and reflection lessons are NOT preferences."""
-    from sqlmodel import select
+    Feedback notes, distilled and reflection lessons are NOT preferences.
 
-    from ..core.db import session_scope
-    from ..learning.engine import confirmed_clause
-    from ..learning.models import LessonRecord
+    C10-A1 (P0): Gated through ``learning.preferences.told_lessons`` under the
+    Client Wall (defaulting global cloud-CLI exports to ``wall.outside_and_map``)
+    with ``enforce_local_only=True`` and ``ignore_owner_screen=True`` so
+    client-walled or ``Local only`` preferences never enter cloud CLI files.
+    Fails closed on DB/wall errors."""
+    if engine is None:
+        return []
+    try:
+        from sqlmodel import select
 
-    with session_scope(engine) as db:
-        rows = list(
-            db.exec(
-                select(LessonRecord.text)
-                .where(LessonRecord.scope == "user")
-                .where(LessonRecord.source == "preference")
-                .where(confirmed_clause())
-                .order_by(LessonRecord.weight.desc(), LessonRecord.created_at.desc())
-                .limit(200)
+        from ..core.db import session_scope
+        from ..learning.engine import confirmed_clause
+        from ..learning.models import LessonRecord
+        from ..learning.preferences import told_lessons
+        from ..workmap.clients import wall
+
+        with session_scope(engine) as db:
+            rows = list(
+                db.exec(
+                    select(LessonRecord)
+                    .where(LessonRecord.scope == "user")
+                    .where(LessonRecord.source == "preference")
+                    .where(confirmed_clause())
+                    .order_by(LessonRecord.weight.desc(), LessonRecord.created_at.desc())
+                    .limit(200)
+                )
             )
-        )
-    return [str(t or "") for t in rows]
+            for row in rows:
+                db.expunge(row)
+        if not rows:
+            return []
+
+        target = str(folder or "").strip()
+        if turn is not None:
+            turn_wall = turn
+        elif target:
+            turn_wall, _cmap = wall.turn_and_map(engine, target, "")
+        else:
+            turn_wall, _cmap = wall.outside_and_map(engine)
+        if not getattr(turn_wall, "ok", False):
+            return []
+
+        with wall.turn_scope(turn_wall):
+            allowed = told_lessons(
+                engine,
+                rows,
+                enforce_local_only=True,
+                ignore_owner_screen=True,
+            )
+        return [str(getattr(r, "text", "") or "") for r in allowed]
+    except Exception:  # noqa: BLE001 — fail closed: never leak across the wall
+        log.debug("profile share: confirmed preferences could not be walled", exc_info=True)
+        return []
 
 
 def accepted_library_lessons(
@@ -384,7 +425,7 @@ def render_content(engine, *, folder: str = "", turn: Any = None) -> dict[str, A
         profile, hit = _clean(profile, "profile-share")
         blocked += int(hit)
     lines: list[str] = []
-    for raw in confirmed_preferences(engine):
+    for raw in confirmed_preferences(engine, folder=folder, turn=turn):
         one = " ".join(raw.split())
         if not one:
             continue

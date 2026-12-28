@@ -1046,6 +1046,7 @@ class MemoryFabric:
                 vec_q = []
         qtokens = _tokens(query)
         scored: list[FabricHit] = []
+        full_texts: dict[str, str] = {}
         for r in rows:
             try:
                 vec = json.loads(r.embedding_json or "[]")
@@ -1061,6 +1062,7 @@ class MemoryFabric:
                 score = max(0.0, lex * 0.85)
             else:
                 score = 0.3
+            full_texts[str(r.id or "")] = str(r.text or "")
             scored.append(
                 FabricHit(
                     source="knowledge",
@@ -1072,23 +1074,31 @@ class MemoryFabric:
                 )
             )
         scored.sort(key=lambda h: h.score, reverse=True)
-        return self._walled_knowledge(scored[: max(k * 4, 20)], project_id=project_id)[:k]
+        return self._walled_knowledge(
+            scored[: max(k * 4, 20)],
+            project_id=project_id,
+            full_texts=full_texts,
+        )[:k]
 
     def _walled_knowledge(
-        self, hits: list[FabricHit], *, project_id: "str | None" = None
+        self,
+        hits: list[FabricHit],
+        *,
+        project_id: "str | None" = None,
+        full_texts: "dict[str, str] | None" = None,
     ) -> list[FabricHit]:
         """THE CLIENT WALL over project knowledge:
 
         * Behind ANOTHER APP's wall (``wall.current().outside``, next leaps
-          44-b D-44.1): judged through ``mcpserver/app_work.AppTold.text``
-          over the item's name and snippet; a wall that cannot be read recalls
-          none.
+          44-b D-44.1): checks each hit's project root & name AND chunk-scans
+          the full unclipped note text through ``mcpserver/app_work.AppTold``;
+          a wall that cannot be read recalls none (C10-A2).
         * Behind a CLIENT-SCOPED or SPANNING turn (``turn.owner is not None``
           or ``turn.spans``) or a fail-closed turn (``not turn.ok``): judged
           through ``workmap.clients.wall.may_tell`` against both the project's
-          root folder and each item's title/snippet so Client A's project
-          knowledge never leaks into Client B's grounding. Fails closed when
-          the client record cannot be read.
+          root folder/name and each item's full unclipped text in 3500-char
+          windows so Client A's project knowledge never leaks into Client B's
+          grounding. Fails closed when the client record cannot be read.
         * The owner's own screens and un-walled non-client turns: as before.
         Runs in the store's job thread, which carries the caller's context.
         Never raises."""
@@ -1102,11 +1112,60 @@ class MemoryFabric:
                 return hits
             inherited_wall = wall.inherited()
             turn = wall.current()
+
+            def _full_text(h: FabricHit) -> str:
+                if full_texts is not None and h.ref in full_texts:
+                    return str(full_texts[h.ref] or "")
+                return str(h.snippet or "")
+
+            def _load_projects() -> dict[str, tuple[str, str]]:
+                pids: set[str] = set()
+                if project_id:
+                    pids.add(str(project_id))
+                for h in hits:
+                    hpid = str((h.extra or {}).get("project_id") or "").strip()
+                    if hpid:
+                        pids.add(hpid)
+                meta: dict[str, tuple[str, str]] = {}
+                if pids and self.engine is not None:
+                    from ..core.models import Project
+
+                    with session_scope(self.engine) as db:
+                        for pid in pids:
+                            proj = db.get(Project, pid)
+                            if proj is not None:
+                                meta[pid] = (
+                                    str(getattr(proj, "root", "") or "").strip(),
+                                    str(getattr(proj, "name", "") or "").strip(),
+                                )
+                return meta
+
             if turn.outside:
                 from ..mcpserver.app_work import AppTold
 
                 gate = AppTold(self.engine)
-                return [h for h in hits if gate.text(h.title, h.snippet)]
+                if not gate.ok:
+                    return []
+                proj_meta = _load_projects()
+                if project_id and project_id in proj_meta:
+                    p_root, p_name = proj_meta[project_id]
+                    if p_root and not gate.folder(p_root):
+                        return []
+                    if p_name and not gate.text(p_name):
+                        return []
+
+                def _outside_ok(h: FabricHit) -> bool:
+                    hpid = str((h.extra or {}).get("project_id") or project_id or "").strip()
+                    if hpid and hpid in proj_meta:
+                        p_root, p_name = proj_meta[hpid]
+                        if p_root and not gate.folder(p_root):
+                            return False
+                        if p_name and not gate.text(p_name):
+                            return False
+                    return bool(gate.text(h.title, _full_text(h)))
+
+                return [h for h in hits if _outside_ok(h)]
+
             if not turn.ok:
                 return []
             strict = bool(
@@ -1130,29 +1189,42 @@ class MemoryFabric:
             )
             if not (strict or has_clients or bool(getattr(turn, "folder_key", ""))):
                 return hits
-            pid = project_id or str((hits[0].extra or {}).get("project_id") or "")
-            project_root = ""
-            project_name = ""
-            if pid and self.engine is not None:
-                from ..core.models import Project
 
-                with session_scope(self.engine) as db:
-                    proj = db.get(Project, pid)
-                    project_root = str(getattr(proj, "root", "") or "").strip()
-                    project_name = str(getattr(proj, "name", "") or "").strip()
-            if (project_root or project_name) and not wall.may_tell(
-                turn, cmap, folder=project_root, title=project_name
-            ):
+            proj_meta = _load_projects()
+
+            def _proj_ok(pid: str) -> bool:
+                if not pid or pid not in proj_meta:
+                    return True
+                p_root, p_name = proj_meta[pid]
+                if p_root and not wall.may_tell(turn, cmap, folder=p_root):
+                    return False
+                if p_name and not wall.may_tell(turn, cmap, folder="", title=p_name):
+                    return False
+                return True
+
+            if project_id and not _proj_ok(str(project_id)):
                 return []
+            if not project_id:
+                first_pid = str((hits[0].extra or {}).get("project_id") or "").strip()
+                if first_pid and not _proj_ok(first_pid):
+                    return []
+
             # C7-A2 (P0): Bare owner-side calls (wall.inherited() is None) on
             # a plain non-client project preserve 44-b owner recall while
             # client-owned/client-named projects are already refused above;
-            # any turn with an active wall scope filters every hit's text too.
+            # any turn with an active wall scope filters every hit's full text.
             if inherited_wall is None:
-                return hits
+                return [
+                    h
+                    for h in hits
+                    if _proj_ok(str((h.extra or {}).get("project_id") or project_id or "").strip())
+                ]
 
             def _hit_ok(h: FabricHit) -> bool:
-                full = str(h.snippet or "")
+                hpid = str((h.extra or {}).get("project_id") or project_id or "").strip()
+                if hpid and not _proj_ok(hpid):
+                    return False
+                full = _full_text(h)
                 title = str(h.title or "")
                 # Pass folder="" because project_root/project_name were already
                 # gated above; keeping folder=project_root would cause

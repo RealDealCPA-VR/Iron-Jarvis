@@ -178,6 +178,55 @@ class MemoryProposeTool(Tool):
             return []
         return [n for n in names if n]
 
+    def _allowed_bases_check(self, requested_base: str) -> tuple[bool, list[str], bool]:
+        """C10-A6 (P1): Gate memory bases through ``workmap.clients.wall``.
+
+        Returns ``(wall_ok, allowed_bases, requested_allowed)``. Fails closed
+        when ``not turn.ok`` or the client map cannot be read. BLOCKING.
+        """
+        known = self._known_bases()
+        ltm = getattr(self.store, "ltm", None)
+        engine = getattr(self.store, "engine", None)
+        try:
+            from ..workmap.clients import store as _cstore
+            from ..workmap.clients import wall as _wall
+
+            if _wall.on_owner_screen():
+                return True, known, (not known or requested_base in known)
+            turn = _wall.current()
+            if not getattr(turn, "ok", True):
+                return False, [], False
+            if getattr(turn, "outside", False):
+                turn, cmap = _wall.outside_and_map(engine)
+            else:
+                cmap = _wall.map_for(turn, _cstore.load_wall_map(engine))
+            if not getattr(turn, "ok", True) or not isinstance(cmap, _cstore.ClientMap):
+                return False, [], False
+
+            def _base_ok(bname: str) -> bool:
+                conn = None
+                if ltm is not None and bname:
+                    try:
+                        conn = ltm.get(bname)
+                    except Exception:  # noqa: BLE001
+                        conn = None
+                folder = str(getattr(conn, "dir", "") or "").strip() if conn is not None else ""
+                if folder and not _wall.may_tell(turn, cmap, folder=folder):
+                    return False
+                if bname and not _wall.may_tell(turn, cmap, folder="", title=bname):
+                    return False
+                return True
+
+            allowed = [b for b in known if _base_ok(b)]
+            if known:
+                req_ok = requested_base in allowed
+            else:
+                req_ok = _base_ok(requested_base)
+            return True, allowed, req_ok
+        except Exception:  # noqa: BLE001 — fail closed on unreadable wall
+            log.debug("memory_propose: client wall check failed", exc_info=True)
+            return False, [], False
+
     async def execute(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         kind = str(args.get("kind") or "").strip().lower()
         base = str(args.get("base") or "").strip()
@@ -233,15 +282,34 @@ class MemoryProposeTool(Tool):
                 "'text' (the note to rewrite)",
             )
 
-        # An unknown base can never be applied and would sit in the queue as
-        # junk the user can only dismiss, so it is refused WITH the real names.
-        known = self._known_bases()
-        if known and base not in known:
+        # C10-A6 (P1): Gate target base and unknown-base hints through the
+        # active Client Wall so cross-client vault names never leak and a
+        # Client B turn cannot file proposals against Client A's vault.
+        wall_ok, allowed_bases, base_allowed = await asyncio.to_thread(
+            self._allowed_bases_check, base
+        )
+        if not wall_ok:
             return ToolResult(
                 ok=False,
                 error=(
-                    f"memory_propose: there is no memory base called “{base}”. "
-                    f"The bases on this computer are: {', '.join(known)}."
+                    "memory_propose: could not check memory base access for this turn, "
+                    "so the suggestion could not be saved."
+                ),
+            )
+        if not base_allowed:
+            if allowed_bases:
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        f"memory_propose: there is no memory base called “{base}”. "
+                        f"The bases on this computer are: {', '.join(allowed_bases)}."
+                    ),
+                )
+            return ToolResult(
+                ok=False,
+                error=(
+                    f"memory_propose: there is no memory base called “{base}” "
+                    "available in this turn."
                 ),
             )
 
