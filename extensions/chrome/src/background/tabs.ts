@@ -68,18 +68,28 @@ export function unsupportedScheme(url: string): string {
   // Strip leading/trailing ASCII control chars & whitespace plus embedded tabs/CR/LF
   // (WHATWG URL spec & Python url_host.clean) so leading whitespace/tabs or
   // mixed-case executable schemes (`javascript:`, `data:`, `vbscript:`) never slip past.
-  const lowered = (url || "")
+  const cleaned = (url || "")
     .replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "")
-    .replace(/[\t\r\n]+/g, "")
-    .toLowerCase();
+    .replace(/[\t\r\n]+/g, "");
+  const lowered = cleaned.toLowerCase();
   for (const scheme of UNSUPPORTED_SCHEMES) {
     if (lowered.startsWith(scheme)) {
       return scheme;
     }
   }
-  for (const host of UNSUPPORTED_HOSTS) {
-    if (lowered.startsWith(`https://${host}/`) || lowered === `https://${host}`) {
-      return "https:";
+  if (lowered.startsWith("http:") || lowered.startsWith("https:")) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        const normHost = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+        for (const host of UNSUPPORTED_HOSTS) {
+          if (normHost === host) {
+            return parsed.protocol;
+          }
+        }
+      }
+    } catch {
+      // Malformed URL: let caller validation handle it.
     }
   }
   return "";

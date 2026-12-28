@@ -50,6 +50,7 @@ import copy
 import logging
 import re
 import sys
+import traceback
 from datetime import datetime, timezone
 from typing import Any
 
@@ -94,6 +95,13 @@ class RecentErrorsHandler(logging.Handler):
                 except Exception:  # noqa: BLE001 — an exception whose __str__ raises
                     text = "<exception str() failed>"
                 msg = f"{msg} — {type(exc).__name__}: {text}"
+            try:
+                safe_msg = _redact_text(msg)
+            except Exception:  # noqa: BLE001 — fail closed: never store unredacted secrets
+                safe_msg = (
+                    "a diagnostic error record was omitted because it could not be redacted "
+                    "(iron_jarvis.core.logging.RecentErrorsHandler)"
+                )
             self.store.append(
                 {
                     "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(
@@ -101,7 +109,7 @@ class RecentErrorsHandler(logging.Handler):
                     ),
                     "level": record.levelname,
                     "logger": record.name,
-                    "message": msg[:2000],
+                    "message": safe_msg[:2000],
                 }
             )
         except Exception:  # noqa: BLE001
@@ -113,10 +121,25 @@ _RECENT_ERRORS: collections.deque = collections.deque(maxlen=RECENT_ERRORS_CAPAC
 
 
 def recent_errors(limit: int = RECENT_ERRORS_CAPACITY) -> list[dict]:
-    """The newest ``limit`` WARNING+ records, oldest first (a snapshot copy)."""
+    """The newest ``limit`` WARNING+ records, oldest first (a snapshot copy).
+    Every returned message is guaranteed redacted (C11-C6)."""
     items = list(_RECENT_ERRORS)
     limit = max(0, min(int(limit), RECENT_ERRORS_CAPACITY))
-    return items[-limit:] if limit else []
+    selected = items[-limit:] if limit else []
+    out: list[dict] = []
+    for entry in selected:
+        copy_entry = dict(entry)
+        raw_msg = copy_entry.get("message")
+        if isinstance(raw_msg, str):
+            try:
+                copy_entry["message"] = _redact_text(raw_msg)
+            except Exception:  # noqa: BLE001
+                copy_entry["message"] = (
+                    "a diagnostic error record was omitted because it could not be redacted "
+                    "(iron_jarvis.core.logging.recent_errors)"
+                )
+        out.append(copy_entry)
+    return out
 
 
 class _NotAppTree(logging.Filter):
@@ -136,8 +159,10 @@ def configure_logging(level: int = logging.INFO) -> None:
     if _CONFIGURED:
         return
     formatter = logging.Formatter(_FORMAT)
+    redactor = QueryCredentialRedactionFilter()
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(formatter)
+    handler.addFilter(redactor)
     ring = RecentErrorsHandler(_RECENT_ERRORS)
     for name in APP_LOGGER_NAMES:
         tree = logging.getLogger(name)
@@ -151,6 +176,7 @@ def configure_logging(level: int = logging.INFO) -> None:
     lib_handler.setFormatter(formatter)
     lib_handler.setLevel(logging.WARNING)
     lib_handler.addFilter(_NotAppTree())
+    lib_handler.addFilter(redactor)
     logging.getLogger().addHandler(lib_handler)
     # The libraries' WARNING+ land in the same ring (OBS5); the app trees are
     # skipped here for the same reason as above — they already have theirs.
@@ -250,7 +276,8 @@ REDACTED_QUERY_VALUE = "REDACTED"
 #: surface uses (``/events?token=``); the rest are here because a query string
 #: that carries one of these words carries a secret whatever route invented it.
 _SECRET_QUERY_RE = re.compile(
-    r"(?i)([?&][a-z0-9_.\-]*(?:token|secret|password|passwd|api[_-]?key|bearer)=)[^&\s\"'<>]*"
+    r"(?i)([?&](?:[a-z0-9_.\-]*(?:token|secret|password|passwd|api[_-]?key|bearer)"
+    r"|(?:[a-z0-9_.\-]*[_\-.])?(?:key|auth))=)[^&\s\"'<>]*"
 )
 #: Next leaps 45-a: the return from a company's sign-in page
 #: (``/oauth/<name>/callback?code=…&state=…``) carries a one-time code and the
@@ -270,18 +297,30 @@ def _redact_query_credentials(text: str) -> str:
     return text
 
 
+def _redact_text(text: str) -> str:
+    """Scrub shared secret shapes (URL userinfo, Bearer tokens, API keys,
+    passwords, PEM/JWT) AND query credentials from a log or diagnostic string
+    (C11-C6). Runs ``mask`` before ``_redact_query_credentials`` so query
+    credentials consistently keep the ``REDACTED`` marker (idempotent).
+    Lazy-imports ``detections.redact.mask`` so ``core`` keeps zero load-time
+    imports outside stdlib."""
+    from ..detections.redact import mask
+
+    return _redact_query_credentials(mask(text))
+
+
 def _redact_log_value(value: Any) -> Any:
-    """Redact credentials in a string or non-numeric log argument (C8-C10).
+    """Redact credentials in a string or non-numeric log argument (C8-C10, C11-C6).
 
     Numeric/bool/None values are left untouched so ``%d``/``%f`` format specs
     keep working; non-``str`` objects (``httpx.URL``, ``Path``, exceptions) are
     replaced with the redacted ``str`` whenever redaction changes their text."""
     if isinstance(value, str):
-        return _redact_query_credentials(value)
+        return _redact_text(value)
     if value is None or isinstance(value, (int, float, bool)):
         return value
     text = str(value)
-    redacted = _redact_query_credentials(text)
+    redacted = _redact_text(text)
     return redacted if redacted != text else value
 
 
@@ -319,11 +358,67 @@ class QueryCredentialRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             args = record.args
-            if isinstance(args, tuple) and args:
-                record.args = tuple(_redact_log_value(a) for a in args)
-            elif isinstance(args, dict) and args:
-                record.args = {k: _redact_log_value(v) for k, v in args.items()}
-            record.msg = _redact_log_value(record.msg)
+            if args:
+                # Render first so split-arg secrets (`("%s=%s", ("token", secret))`)
+                # and placeholder-adjacent labels (`("key=%s", (secret,))`) are
+                # caught without corrupting format placeholders or crashing
+                # `record.getMessage()` (C11-C6).
+                rendered = record.getMessage()
+                red_rendered = _redact_text(rendered)
+                if isinstance(args, tuple):
+                    red_args: Any = tuple(_redact_log_value(a) for a in args)
+                elif isinstance(args, dict):
+                    red_args = {k: _redact_log_value(v) for k, v in args.items()}
+                else:
+                    red_args = _redact_log_value(args)
+                red_msg = _redact_log_value(record.msg)
+                preserve = False
+                try:
+                    if (str(red_msg) % red_args) == red_rendered:
+                        preserve = True
+                except Exception:  # noqa: BLE001
+                    preserve = False
+                if preserve:
+                    record.msg = red_msg
+                    record.args = red_args
+                else:
+                    record.msg = red_rendered
+                    record.args = ()
+            else:
+                record.msg = _redact_log_value(record.msg)
+            # C11-C6: Scrub secrets from exception text and exc_info so
+            # upstream HTTP errors or tracebacks carrying query credentials,
+            # URL passwords, or Bearer headers never leak to logs.
+            exc_info = record.exc_info
+            if (
+                isinstance(exc_info, tuple)
+                and len(exc_info) == 3
+                and exc_info[1] is not None
+            ):
+                exc_type, exc_val, exc_tb = exc_info
+                try:
+                    raw_exc = str(exc_val)
+                except Exception:  # noqa: BLE001
+                    raw_exc = "<exception str() failed>"
+                red_exc = _redact_text(raw_exc)
+                try:
+                    raw_tb = "".join(
+                        traceback.format_exception(exc_type, exc_val, exc_tb)
+                    ).rstrip("\n")
+                except Exception:  # noqa: BLE001
+                    raw_tb = f"{getattr(exc_type, '__name__', 'Exception')}: {raw_exc}"
+                red_tb = _redact_text(raw_tb)
+                if red_tb != raw_tb or red_exc != raw_exc:
+                    record.exc_text = red_tb
+                    safe_exc: BaseException = Exception(red_exc)
+                    try:
+                        if isinstance(exc_type, type) and issubclass(exc_type, BaseException):
+                            safe_exc = exc_type(red_exc)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    record.exc_info = (exc_type, safe_exc, None)
+            if isinstance(record.exc_text, str) and record.exc_text:
+                record.exc_text = _redact_text(record.exc_text)
             return True
         except Exception:  # noqa: BLE001 - a filter that raises aborts the log call
             return self._fail_closed(record)
@@ -336,6 +431,8 @@ class QueryCredentialRedactionFilter(logging.Filter):
                 "(iron_jarvis.core.logging.QueryCredentialRedactionFilter)"
             )
             record.args = ()
+            record.exc_info = None
+            record.exc_text = None
             return True
         except Exception:  # noqa: BLE001 - then the record cannot be made safe
             return False

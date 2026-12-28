@@ -6050,8 +6050,15 @@ function createProxyServer(opts) {
     }
     throw new HttpError(404, `No control route ${method} ${path}.`, "INVALID_REQUEST");
   }
+  const baseHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", `http://${host}`);
+    let url;
+    try {
+      url = new URL(req.url ?? "/", `http://${baseHost}`);
+    } catch {
+      sendError(res, req, "json", new HttpError(400, "Invalid request URL.", "INVALID_REQUEST"));
+      return;
+    }
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const dialect = path.startsWith("/v1/messages") ? "anthropic" : path.startsWith("/v1/") ? "openai" : "json";
     const method = req.method ?? "GET";

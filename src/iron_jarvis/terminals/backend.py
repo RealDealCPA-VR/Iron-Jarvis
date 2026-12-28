@@ -627,6 +627,7 @@ class PosixPtyBackend:
             self._release_fd()
 
     def resize(self, cols: int, rows: int) -> None:
+        cols, rows = clamp_terminal_size(cols, rows)
         fd, _ = self._acquire_fd()
         if fd is None:
             return
@@ -996,11 +997,17 @@ def _tree_kill(proc, job: int | None, alive: bool = True) -> bool:
 # --------------------------------------------------------------------------- #
 # Pipe backend (subprocess; no real TTY) — universal fallback                 #
 # --------------------------------------------------------------------------- #
+#: Maximum queued chunks held in :class:`PipeBackend` when no consumer is
+#: draining output (C11-C9: 512 x 4 KiB <= ~2 MiB per unread pipe terminal).
+_PIPE_QUEUE_MAX_CHUNKS = 512
+
+
 class PipeBackend:
     """Universal fallback: a ``subprocess.Popen`` with merged stdout/stderr.
 
     There is no real PTY, so ``resize`` is a no-op. A reader thread drains the
-    child's output into a queue so ``read_nonblocking`` never blocks.
+    child's output into a bounded queue so ``read_nonblocking`` never blocks
+    and unread output never balloons daemon RSS.
     """
 
     #: v1.333.0: start the shell below normal priority (see ConPtyBackend).
@@ -1012,10 +1019,14 @@ class PipeBackend:
 
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
-        self._queue: "queue.Queue[bytes]" = queue.Queue()
+        self._queue: "queue.Queue[bytes]" = queue.Queue(maxsize=_PIPE_QUEUE_MAX_CHUNKS)
         self._thread: threading.Thread | None = None
         #: Windows Job handle owning the shell + every process it spawns.
         self._job: int | None = None
+        #: POSIX process-group leader PID stamped when spawned with
+        #: ``start_new_session=True`` (C11-C9); cleared on first kill so a
+        #: recycled PID is never signalled twice.
+        self._pgid: int | None = None
 
     def start(
         self,
@@ -1026,11 +1037,16 @@ class PipeBackend:
         rows: int,
     ) -> None:
         check_start_folder(cwd)  # third plan TM7: before any process exists
-        extra = {}
-        if self.below_normal and _WINDOWS:  # v1.333.0: a pane an agent opened
-            from ..core.procs import priority_flags
+        extra: dict = {}
+        if _WINDOWS:
+            if self.below_normal:  # v1.333.0: a pane an agent opened
+                from ..core.procs import priority_flags
 
-            extra["creationflags"] = priority_flags(background=True)
+                extra["creationflags"] = priority_flags(background=True)
+        else:
+            # C11-C9: isolate POSIX pipe terminals in their own session/process
+            # group so closing a pane tears down all grandchildren too.
+            extra["start_new_session"] = True
         from .app_alias import direct_argv  # v1.407.1: never a Store alias
 
         self._proc = subprocess.Popen(
@@ -1050,8 +1066,27 @@ class PipeBackend:
             handle = getattr(self._proc, "_handle", None)
             if handle is not None:
                 self._job = _win_job_for(int(handle))
+        else:
+            pid = getattr(self._proc, "pid", None)
+            self._pgid = pid if isinstance(pid, int) and pid > 0 else None
         self._thread = threading.Thread(target=self._reader, daemon=True)
         self._thread.start()
+
+    def _enqueue_chunk(self, chunk: bytes) -> None:
+        """Append ``chunk`` to the bounded queue, dropping the oldest chunk on
+        overflow so the reader thread never deadlocks the child's stdout pipe
+        while keeping daemon RAM strictly bounded (C11-C9)."""
+        try:
+            self._queue.put_nowait(chunk)
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait(chunk)
+            except queue.Full:
+                pass
 
     def _reader(self) -> None:
         out = self._proc.stdout if self._proc else None
@@ -1062,7 +1097,7 @@ class PipeBackend:
                 chunk = out.read(4096)
                 if not chunk:
                     break
-                self._queue.put(chunk)
+                self._enqueue_chunk(chunk)
         except Exception:  # pragma: no cover - pipe torn down
             pass
 
@@ -1093,6 +1128,52 @@ class PipeBackend:
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
+    def _kill_posix_group(self, pgid: int, alive: bool) -> None:
+        """Tear down the POSIX process group created by ``start_new_session=True``
+        without ever signalling the daemon's own process or group (C11-C9)."""
+        import signal as _signal
+
+        killpg = getattr(os, "killpg", None)
+        if not callable(killpg):
+            return
+        try:
+            own_pid = os.getpid()
+        except OSError:
+            own_pid = None
+        own_pgrp: int | None = None
+        getpgrp = getattr(os, "getpgrp", None)
+        getpgid = getattr(os, "getpgid", None)
+        try:
+            if callable(getpgrp):
+                own_pgrp = getpgrp()
+            elif callable(getpgid):
+                own_pgrp = getpgid(0)
+        except OSError:
+            own_pgrp = None
+        # Fail closed: never signal our own PID or process group, and refuse
+        # killpg when our own process group cannot be determined.
+        if own_pgrp is None or pgid == own_pgrp or (own_pid is not None and pgid == own_pid):
+            return
+        if alive and callable(getpgid):
+            try:
+                if getpgid(pgid) != pgid:
+                    return
+            except OSError:
+                # Direct child may already have exited while grandchildren live.
+                pass
+        sigterm = getattr(_signal, "SIGTERM", 15)
+        sigkill = getattr(_signal, "SIGKILL", 9)
+        try:
+            killpg(pgid, sigterm)
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+        try:
+            killpg(pgid, sigkill)
+        except OSError:
+            pass
+
     def kill(self) -> None:
         if self._proc is None:
             return
@@ -1105,11 +1186,19 @@ class PipeBackend:
             alive = self._proc.poll() is None
         except Exception:  # pragma: no cover - defensive
             alive = False
-        try:
-            _tree_kill(self._proc, self._job, alive)
-        except Exception:  # pragma: no cover - defensive
-            pass
-        self._job = None  # handle closed by _win_terminate_job
+        if _WINDOWS:
+            try:
+                _tree_kill(self._proc, self._job, alive)
+            except Exception:  # pragma: no cover - defensive
+                pass
+            self._job = None  # handle closed by _win_terminate_job
+        else:
+            pgid, self._pgid = self._pgid, None
+            if isinstance(pgid, int) and pgid > 0:
+                try:
+                    self._kill_posix_group(pgid, alive)
+                except Exception:  # pragma: no cover - defensive
+                    pass
         try:
             self._proc.kill()
         except Exception:  # pragma: no cover - defensive
@@ -1822,6 +1911,7 @@ class ConPtyBackend:
         return bytes(buf)
 
     def resize(self, cols: int, rows: int) -> None:
+        cols, rows = clamp_terminal_size(cols, rows)
         with self._lock:
             if self._pty_closed or self._hpc is None:
                 return
@@ -1894,6 +1984,27 @@ class ConPtyBackend:
     @property
     def exit_code(self) -> int | None:
         return self._exit_code
+
+
+MIN_TERMINAL_COLS = 1
+MAX_TERMINAL_COLS = 1000
+MIN_TERMINAL_ROWS = 1
+MAX_TERMINAL_ROWS = 500
+
+
+def clamp_terminal_size(cols: Any, rows: Any) -> tuple[int, int]:
+    """Clamp terminal dimensions to safe bounds (C11-C10: ``1..1000`` cols by
+    ``1..500`` rows) so POSIX ``struct.pack('HHHH')`` never raises, ConPTY
+    signed ``c_short`` COORD never wraps, and ``terminals.json`` never persists
+    corrupted geometry. Rejects booleans and non-numeric values."""
+    if isinstance(cols, bool) or isinstance(rows, bool):
+        raise ValueError("terminal dimensions must be integers")
+    c = int(cols)
+    r = int(rows)
+    return (
+        max(MIN_TERMINAL_COLS, min(c, MAX_TERMINAL_COLS)),
+        max(MIN_TERMINAL_ROWS, min(r, MAX_TERMINAL_ROWS)),
+    )
 
 
 def _clamp_dim(n) -> int:

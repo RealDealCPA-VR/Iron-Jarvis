@@ -52,8 +52,10 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
 import logging
 import os
+import re
 import socket
 from http.cookies import SimpleCookie
 from typing import Any, Awaitable, Callable
@@ -230,35 +232,101 @@ def _scheme(scope: dict[str, Any], secure: bool = False) -> str:
     return "https" if secure or scope.get("scheme") in ("https", "wss") else "http"
 
 
+#: RFC 1123 hostname label (used to reject `@`, `/`, spaces, and control chars
+#: in Tailscale short names and `*.ts.net` Host headers, C11-C7).
+_DNS_LABEL_RX = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _parse_host_header(raw_host: str) -> tuple[str, int | None, bool] | None:
+    """Strictly parse an HTTP ``Host`` header into ``(host, port, is_ipv6)``.
+
+    Returns ``None`` on malformed IPv6 brackets/trailing garbage, invalid or
+    out-of-range ports (must be 1..65535), embedded ``@``/``/``/whitespace/
+    control characters, or non-RFC-1123 hostname labels (C11-C7).
+    """
+    if not isinstance(raw_host, str):
+        return None
+    host = raw_host.strip().lower()
+    if not host:
+        return None
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in "@/\\?#" for ch in host):
+        return None
+
+    if host.startswith("["):
+        end = host.find("]")
+        if end <= 1:
+            return None
+        inner = host[1:end]
+        rest = host[end + 1 :]
+        port: int | None = None
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            port_str = rest[1:]
+            if not (port_str.isascii() and port_str.isdigit()):
+                return None
+            port = int(port_str)
+            if not 1 <= port <= 65535:
+                return None
+        if "%" in inner:
+            return None
+        try:
+            ipaddress.IPv6Address(inner)
+        except ValueError:
+            return None
+        return inner, port, True
+
+    if "[" in host or "]" in host:
+        return None
+
+    port = None
+    if ":" in host:
+        if host.count(":") != 1:
+            return None
+        name, port_str = host.rsplit(":", 1)
+        if not (port_str.isascii() and port_str.isdigit()):
+            return None
+        port = int(port_str)
+        if not 1 <= port <= 65535:
+            return None
+    else:
+        name = host
+
+    if not name:
+        return None
+
+    # Literal IPv4 address (no trailing dot).
+    if N.plain_ip(name) is not None:
+        return name, port, False
+
+    # Hostname: allow at most one optional trailing DNS root dot.
+    if name.endswith("."):
+        name = name[:-1]
+    if not name or len(name) > 253:
+        return None
+    labels = name.split(".")
+    if not all(_DNS_LABEL_RX.match(lbl) for lbl in labels):
+        return None
+    return name, port, False
+
+
 def own_origin(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> str:
     """The door's own origin as the phone reached it: scheme and Host
     (https when the request came through the secure address, ``secure``).
     C3-C9: strips trailing DNS dot and default port (``:443`` for https,
-    ``:80`` for http) so ``origin_ok`` matches what browsers send in ``Origin``."""
-    scheme = _scheme(scope, secure)
-    host = headers.get("host", "").strip().lower()
-    if not host:
+    ``:80`` for http) so ``origin_ok`` matches what browsers send in ``Origin``.
+    C11-C7: returns ``""`` for syntactically invalid Host headers instead of
+    reflecting malformed authorities."""
+    parsed = _parse_host_header(headers.get("host", ""))
+    if parsed is None:
         return ""
-    default_port = "443" if scheme == "https" else "80"
-    if host.startswith("["):
-        end = host.find("]")
-        if end != -1:
-            addr = host[: end + 1]
-            rest = host[end + 1 :]
-            if rest == f":{default_port}":
-                host = addr
-    else:
-        if host.count(":") == 1:
-            name, port = host.rsplit(":", 1)
-            name = name.rstrip(".")
-            if not name:
-                return ""
-            host = name if port == default_port else f"{name}:{port}"
-        else:
-            host = host.rstrip(".")
-            if not host:
-                return ""
-    return f"{scheme}://{host}"
+    name, port, is_ipv6 = parsed
+    scheme = _scheme(scope, secure)
+    default_port = 443 if scheme == "https" else 80
+    authority = f"[{name}]" if is_ipv6 else name
+    if port is not None and port != default_port:
+        authority = f"{authority}:{port}"
+    return f"{scheme}://{authority}"
 
 
 def origin_ok(scope: dict[str, Any], headers: dict[str, str], *, secure: bool = False) -> bool:
@@ -275,19 +343,15 @@ def host_ok(headers: dict[str, str]) -> bool:
     Tailscale name (``*.ts.net``) or a one-word name (Tailscale's short
     names). Anything else, such as another site's name pointed at this PC's
     address, is refused."""
-    host = headers.get("host", "").strip().lower()
-    if not host:
+    parsed = _parse_host_header(headers.get("host", ""))
+    if parsed is None:
         return False
-    if host.startswith("["):
-        name = host[1:host.find("]")] if "]" in host else ""
-    else:
-        name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-    if N.plain_ip(name) is not None:
+    name, _port, is_ipv6 = parsed
+    if is_ipv6 or N.plain_ip(name) is not None:
         return N.allowed(name)
-    name = name.rstrip(".")
-    if not name:
-        return False
-    return name.endswith(".ts.net") or "." not in name
+    if name.endswith(".ts.net"):
+        return len(name) > len(".ts.net")
+    return "." not in name
 
 
 def set_cookie_header(scope: dict[str, Any], value: str, *, secure: bool = False) -> tuple[bytes, bytes]:

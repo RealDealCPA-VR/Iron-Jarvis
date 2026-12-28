@@ -459,6 +459,32 @@ class WebActionTool(_GatedTool):
             blocked = await self._require_approval(action, decision.reason, args, ctx)
             if blocked is not None:
                 return blocked
+            # C11-C5: Re-read the live page and re-verify origin/allowlist/policy
+            # after awaiting approval so a redirect during the approval wait
+            # cannot hijack the click or typed input onto another page.
+            try:
+                live_page = await self.cu.browser.read()
+            except Exception as exc:  # noqa: BLE001
+                return ToolResult(
+                    ok=False,
+                    error=_plain("Could not verify the current page after approval.", exc),
+                )
+            off = await _refuse_where_it_is(self.cu, live_page.url, _IS_ON_ACT)
+            if off is not None:
+                return off
+            if str(live_page.url or "") != str(page.url or ""):
+                return ToolResult(
+                    ok=False,
+                    error=(
+                        "The page changed while waiting for approval, so nothing was done. "
+                        "Read the current page and try again if you still want to act there."
+                    ),
+                    data={"expected_url": page.url, "current_url": live_page.url},
+                )
+            recheck = self.cu.policy.check(action, live_page)
+            if not recheck.allowed:
+                return ToolResult(ok=False, error=f"policy denied: {recheck.reason}")
+            page = live_page
 
         if kind == "screenshot_click" and not action.fallback:
             return ToolResult(
