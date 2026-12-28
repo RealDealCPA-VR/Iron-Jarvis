@@ -201,7 +201,7 @@ import {
 import ReflexPage from "@/app/reflex/page";
 import { WatchersPanel } from "@/components/reflex/WatchersPanel";
 import { WebhooksPanel } from "@/components/reflex/WebhooksPanel";
-import { RehearsalReport } from "@/components/RehearsalReport";
+import { RehearsalReport, REHEARSAL_POLL_MS } from "@/components/RehearsalReport";
 import { GoalListLine } from "@/components/GoalListLine";
 import { GoalBudgetAdd } from "@/components/GoalBudgetAdd";
 import { GoalMarkDone } from "@/components/GoalMarkDone";
@@ -723,12 +723,21 @@ describe("C11-D2 (P0): ReviewPanel, KanbanBoard, SessionCard & RewindControl", (
       </KanbanActionsContext.Provider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    // Arm the 2-step ConfirmButton ("Dismiss" -> "Confirm?") first, then fire
+    // Retry + armed Confirm? in the same tick to test the real DELETE/rerun race.
     fireEvent.click(screen.getByRole("button", { name: /Dismiss/i }));
+    const confirmDismissBtn = screen.getByRole("button", { name: /Confirm\?/i }) as HTMLButtonElement;
+    const retryBtn = screen.getByTestId("failed-retry") as HTMLButtonElement;
+
+    fireEvent.click(retryBtn);
+    fireEvent.click(confirmDismissBtn);
 
     expect(mutations).toHaveLength(1);
     expect(mutations[0].method).toBe("POST");
     expect(mutations[0].url).toContain("/sessions/sess%2Ffail/rerun");
+    expect(mutations.some((m) => m.method === "DELETE")).toBe(false);
+    expect(retryBtn.disabled).toBe(true);
+    expect(confirmDismissBtn.disabled).toBe(true);
 
     await act(async () => {
       pending.resolve(jsonRes({ id: "sess-new" }));
@@ -1002,6 +1011,45 @@ describe("C11-D4 (P0): Extension enable/setup modals & pack editors", () => {
     expect((screen.getByTestId("enable-allow") as HTMLInputElement).checked).toBe(false);
   });
 
+  it("EnableDialog handles rejecting async onEnable with zero unhandledRejection and unlocks for retry", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const first = deferred<void>();
+      let calls = 0;
+      const onEnable = vi.fn(() => {
+        calls += 1;
+        return calls === 1 ? first.promise : Promise.resolve();
+      });
+      const plan: EnablePlan = {
+        kind: "extension",
+        title: "Gamma Pack",
+        id: "gamma",
+        summary: "Gamma summary",
+        caps: [],
+      };
+      render(<EnableDialog plan={plan} busy={false} onCancel={vi.fn()} onEnable={onEnable} />);
+
+      const enableBtn = screen.getByTestId("enable-confirm");
+      fireEvent.click(enableBtn);
+      fireEvent.click(enableBtn);
+      expect(onEnable).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        first.reject(new Error("Enable failed"));
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(unhandled).toHaveLength(0);
+
+      // Lock must have cleared on rejection so retry invokes onEnable again.
+      fireEvent.click(enableBtn);
+      expect(onEnable).toHaveBeenCalledTimes(2);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("ConnectorSetupModal deduplicates double-submit and disables header X while submitting", async () => {
     const pending = deferred<Response>();
     const posts: string[] = [];
@@ -1232,8 +1280,9 @@ describe("C11-D5 (P0): CliUpdatesModal deadlock guard, PTY dedupe & epoch recove
 /* ========================================================================== */
 
 describe("C11-D6 (P1): RoomTranscript, MissionOutput, MissionComposer, TeamScreen, TeamEditor & useFaces", () => {
-  it("RoomTranscript clears Thread A error when switching to healthy Thread B and retries on epoch", async () => {
+  it("RoomTranscript clears Thread A error when switching to healthy Thread B, retries 500 on epoch, and never blanks a healthy room on epoch bump", async () => {
     let t1Calls = 0;
+    let t2Calls = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
@@ -1243,6 +1292,7 @@ describe("C11-D6 (P1): RoomTranscript, MissionOutput, MissionComposer, TeamScree
           return Promise.resolve(jsonRes({ detail: "Boom" }, 500));
         }
         if (url.includes("/agents/threads/t2")) {
+          t2Calls += 1;
           return Promise.resolve(
             jsonRes({
               id: "t2",
@@ -1278,6 +1328,19 @@ describe("C11-D6 (P1): RoomTranscript, MissionOutput, MissionComposer, TeamScree
     );
     await screen.findByText("Hello healthy room");
     expect(screen.queryByTestId("room-load-error")).toBeNull();
+    expect(t2Calls).toBe(1);
+
+    // Bumping daemon epoch on a loaded healthy room must NOT blank or refetch it.
+    rerender(
+      <DaemonEpochContext.Provider value={2}>
+        <RoomTranscript thread="t2" onRail={vi.fn()} />
+      </DaemonEpochContext.Provider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Hello healthy room")).toBeTruthy();
+    expect(t2Calls).toBe(1);
   });
 
   it("MissionOutput resets followup draft on sid change & locks actions; MissionComposer locks double-start with alert", async () => {
@@ -1419,6 +1482,65 @@ describe("C11-D6 (P1): RoomTranscript, MissionOutput, MissionComposer, TeamScree
     );
     await screen.findByText("reviewer");
     expect(screen.queryByText("coder")).toBeNull();
+    cleanup();
+
+    // TeamEditor edge cases:
+    // (1) Switching loaded p1 -> failing p2 (500) must show ErrorNote + Try again and ZERO p1 suggestions.
+    // (2) Switching loaded p1 -> pending p3 -> back to p1 (identical JSON) must restore p1's team.
+    const pendingP3 = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = reqUrl(input);
+        if (url.includes("/projects/p1/team")) {
+          return Promise.resolve(
+            jsonRes({
+              team: [{ name: "alice", kind: "builtin" }],
+              suggestions: [{ name: "bob", kind: "builtin", why: "worked on p1" }],
+            }),
+          );
+        }
+        if (url.includes("/projects/p2/team")) {
+          return Promise.resolve(jsonRes({ detail: "p2 boom" }, 500));
+        }
+        if (url.includes("/projects/p3/team")) {
+          return pendingP3.promise;
+        }
+        if (url.includes("/agents/faces")) {
+          faceCalls += 1;
+          if (faceCalls === 1) return Promise.resolve(jsonRes({ detail: "offline" }, 500));
+          return Promise.resolve(jsonRes({ faces: { coder: { style: "glyph" } } }));
+        }
+        return Promise.resolve(jsonRes({}));
+      }),
+    );
+
+    const { rerender: rerenderEdge } = render(
+      <TeamEditor projectId="p1" roster={[]} mode="edit" onSaved={vi.fn()} />,
+    );
+    await screen.findByText("alice");
+    expect(screen.getByText("bob")).toBeTruthy();
+
+    // Switch p1 -> p2 (500): must render Try again, never p1's suggestion "bob" or "Nobody yet".
+    rerenderEdge(<TeamEditor projectId="p2" roster={[]} mode="edit" onSaved={vi.fn()} />);
+    await screen.findByRole("button", { name: /Try again/i });
+    expect(screen.queryByText("bob")).toBeNull();
+    expect(screen.queryByTestId("team-empty")).toBeNull();
+
+    // Switch back to p1 -> then p3 (pending) -> back to p1 (identical JSON): alice MUST restore!
+    rerenderEdge(<TeamEditor projectId="p1" roster={[]} mode="edit" onSaved={vi.fn()} />);
+    await screen.findByText("alice");
+
+    rerenderEdge(<TeamEditor projectId="p3" roster={[]} mode="edit" onSaved={vi.fn()} />);
+    expect(screen.queryByText("alice")).toBeNull();
+    expect(screen.queryByText("bob")).toBeNull();
+
+    rerenderEdge(<TeamEditor projectId="p1" roster={[]} mode="edit" onSaved={vi.fn()} />);
+    await screen.findByText("alice");
+    await act(async () => {
+      pendingP3.resolve(jsonRes({ team: [], suggestions: [] }));
+      await Promise.resolve();
+    });
     cleanup();
 
     // useFaces: recovers on epoch bump.
@@ -1879,7 +2001,8 @@ describe("C11-D8 (P1): ReflexPage, WatchersPanel & WebhooksPanel", () => {
 /* ========================================================================== */
 
 describe("C11-D9 (P1): RehearsalReport, GoalListLine, GoalBudgetAdd, GoalMarkDone, ReportsTo & GoalContractCard", () => {
-  it("RehearsalReport recovers from initial 500 via Retry/epoch, clears transient poll error on 200, and guards Keep+Stop", async () => {
+  it("RehearsalReport recovers from initial 500 on epoch bump, clears transient running-poll 500 on next 200, guards Keep, and resets on id", async () => {
+    vi.useFakeTimers();
     let getCalls = 0;
     const actionDeferred = deferred<Response>();
     const actionPosts: string[] = [];
@@ -1896,6 +2019,21 @@ describe("C11-D9 (P1): RehearsalReport, GoalListLine, GoalBudgetAdd, GoalMarkDon
         if (url.includes("/rehearsals/reh-1")) {
           getCalls += 1;
           if (getCalls === 1) return Promise.resolve(jsonRes({ detail: "Temporary down" }, 500));
+          if (getCalls === 2) {
+            return Promise.resolve(
+              jsonRes({
+                id: "reh-1",
+                status: "running",
+                kind: "rule",
+                name: "Watch invoices",
+                summary: "Running rehearsal",
+                entries: [],
+              }),
+            );
+          }
+          if (getCalls === 3) {
+            return Promise.resolve(jsonRes({ detail: "Transient poll hiccup" }, 500));
+          }
           return Promise.resolve(
             jsonRes({
               id: "reh-1",
@@ -1917,11 +2055,37 @@ describe("C11-D9 (P1): RehearsalReport, GoalListLine, GoalBudgetAdd, GoalMarkDon
         <RehearsalReport id="reh-1" />
       </DaemonEpochContext.Provider>,
     );
-    const retryBtn = await screen.findByRole("button", { name: /Try again/i });
-    fireEvent.click(retryBtn);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(screen.getByRole("button", { name: /Try again/i })).toBeTruthy();
 
-    const keepBtn = await screen.findByTestId("rehearsal-keep-reh-1");
+    // Daemon epoch bump 0 -> 1 auto-recovers into running state!
+    rerender(
+      <DaemonEpochContext.Provider value={1}>
+        <RehearsalReport id="reh-1" />
+      </DaemonEpochContext.Provider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(getCalls).toBe(2);
     expect(screen.queryByText(/Temporary down/)).toBeNull();
+
+    // Poll #1 while running fails with 500 -> transient poll error renders.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REHEARSAL_POLL_MS);
+    });
+    expect(getCalls).toBe(3);
+    expect(screen.getByText(/Transient poll hiccup/)).toBeTruthy();
+
+    // Poll #2 succeeds with 200 (status: "ready") -> transient poll error CLEARS and Keep it appears!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REHEARSAL_POLL_MS);
+    });
+    expect(getCalls).toBe(4);
+    expect(screen.queryByText(/Transient poll hiccup/)).toBeNull();
+    const keepBtn = screen.getByTestId("rehearsal-keep-reh-1");
 
     // Same-tick double-click Keep it fires only 1 POST.
     fireEvent.click(keepBtn);
@@ -1935,7 +2099,7 @@ describe("C11-D9 (P1): RehearsalReport, GoalListLine, GoalBudgetAdd, GoalMarkDon
 
     // Switching id resets stale view.
     rerender(
-      <DaemonEpochContext.Provider value={0}>
+      <DaemonEpochContext.Provider value={1}>
         <RehearsalReport id="reh-2" />
       </DaemonEpochContext.Provider>,
     );
@@ -2928,8 +3092,8 @@ describe("C11-D13 (P2): IME composition guards on Enter inputs & SessionFeedback
 /* C11-D14 (P2): Verified Zero-Collision Plain-English Copy Sweep             */
 /* ========================================================================== */
 
-describe("C11-D14 (P2): Zero spaced em/en dashes across the 22 cleaned copy strings", () => {
-  it("replaces all 22 listed spaced em-dash strings cleanly while preserving pinned strings", () => {
+describe("C11-D14 (P2): Zero spaced em/en dashes across the 21 collision-free cleaned copy strings", () => {
+  it("replaces all 21 collision-free spaced em-dash strings cleanly while preserving pinned strings", () => {
     const expectedClean: Array<[string, RegExp[]]> = [
       [
         "app/reflex/page.tsx",
@@ -2941,7 +3105,8 @@ describe("C11-D14 (P2): Zero spaced em/en dashes across the 22 cleaned copy stri
           /Grounds the run in that project's context\./,
           /Every fired rule still runs through the normal permission engine\.\s+Nothing acts\s+unreviewed\./,
           /workflow: runs a saved\s+multi-step process/,
-          /agent: Jarvis takes the task\s+on this PC/,
+          // L1857 (`agent — Jarvis takes the task\n on this PC`) is pinned by one-word-wave-e-review-v1455.test.ts:18.
+          /agent — Jarvis takes the task\s+on this PC/,
           /Calendar polling on\. Upcoming events will fire matching rules\./,
           /Let the world start the work\. These sources fire the same rules above; each still runs/,
           /•••••• saved\. Paste a new URL to replace/,

@@ -1854,7 +1854,7 @@ export default function ReflexPage() {
                 an agent on another machine
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <TerminalSquare size={13} className="text-emerald-300" /> agent: Jarvis takes the task
+                <TerminalSquare size={13} className="text-emerald-300" /> agent — Jarvis takes the task
                 on this PC
               </span>
             </div>

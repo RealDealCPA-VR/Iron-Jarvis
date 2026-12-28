@@ -64,39 +64,54 @@ export function TeamEditor({
 }) {
   const path = `/projects/${encodeURIComponent(projectId)}/team`;
   const { data, error, loading, reload } = useApi<TeamResponse>(path);
+  const [trackedProject, setTrackedProject] = useState(projectId);
+  const [staleData, setStaleData] = useState<TeamResponse | null>(null);
   const [draft, setDraft] = useState<WorldMember[] | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const activeProjectRef = useRef(projectId);
-  const prevProjectRef = useRef(projectId);
-  const staleDataRef = useRef<TeamResponse | null>(null);
+  const prevLoadingRef = useRef(loading);
   activeProjectRef.current = projectId;
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (prevProjectRef.current !== projectId) {
-      prevProjectRef.current = projectId;
-      staleDataRef.current = data;
-    }
-    savingRef.current = false;
+  // Synchronously quarantine the prior project's `useApi` snapshot on projectId
+  // switch so its team/suggestions never flash or mask a 500 on the new project.
+  if (trackedProject !== projectId) {
+    setTrackedProject(projectId);
+    setStaleData(data);
     setDraft(null);
     setSaving(false);
     setSaveError(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }
+
+  useEffect(() => {
+    savingRef.current = false;
   }, [projectId]);
+
+  // Clear `staleData` once a fresh payload reference arrives OR when a foreground
+  // fetch completes without error (handles p1 -> p2 (pending) -> p1 where useApi
+  // keeps p1's identical-JSON object reference).
+  useEffect(() => {
+    const finishedOk = prevLoadingRef.current && !loading && !error && Boolean(data);
+    prevLoadingRef.current = loading;
+    if (staleData !== null && ((data && data !== staleData) || finishedOk)) {
+      setStaleData(null);
+    }
+  }, [loading, data, error, staleData]);
+
+  const currentData = data && data !== staleData ? data : null;
 
   // Seed the draft ONCE from the daemon's team; later polls of nothing (this
   // is a single GET) never clobber what the user is arranging.
   useEffect(() => {
-    if (draft === null && data && data !== staleDataRef.current) {
-      staleDataRef.current = null;
-      setDraft(Array.isArray(data.team) ? data.team : []);
+    if (draft === null && currentData) {
+      setDraft(Array.isArray(currentData.team) ? currentData.team : []);
     }
-  }, [data, draft]);
+  }, [currentData, draft]);
 
   const team = draft ?? [];
   const onTeam = useMemo(() => new Set(team.map((m) => m.name)), [team]);
-  const suggestions = (Array.isArray(data?.suggestions) ? data!.suggestions : []).filter(
+  const suggestions = (Array.isArray(currentData?.suggestions) ? currentData!.suggestions : []).filter(
     (s) => s && typeof s.name === "string" && !onTeam.has(s.name),
   );
   const suggested = new Set(suggestions.map((s) => s.name));
@@ -146,7 +161,7 @@ export function TeamEditor({
   const changed =
     draft !== null &&
     JSON.stringify(teamWireNames(draft)) !==
-      JSON.stringify(teamWireNames(Array.isArray(data?.team) ? data!.team : []));
+      JSON.stringify(teamWireNames(Array.isArray(currentData?.team) ? currentData!.team : []));
 
   return (
     <section
@@ -167,9 +182,9 @@ export function TeamEditor({
         </p>
       </header>
 
-      {!data && (loading || !error) ? (
+      {!currentData && (loading || !error) ? (
         <SkeletonRows rows={3} />
-      ) : !data && error ? (
+      ) : !currentData && error ? (
         <ErrorNote>
           {/* v1.354.0 (G59): the panels' one "couldn't load" sentence; the
               code and the server's words ride the hover title. */}

@@ -148,6 +148,22 @@ export function RoomTranscript({
   const [room, setRoom] = useState<Room | null>(null);
   const [error, setError] = useState<{ failure: FailureLike; notFound: boolean } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const roomRef = useRef(room);
+  roomRef.current = room;
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const prevEpochRef = useRef(epoch);
+
+  // Only retry on daemon reconnect if the room has not loaded yet or failed
+  // with a non-404 error; never blank a healthy loaded transcript or retry 404.
+  useEffect(() => {
+    if (epoch === prevEpochRef.current) return;
+    prevEpochRef.current = epoch;
+    const isNotFound = Boolean(errorRef.current?.notFound);
+    if (!isNotFound && (!roomRef.current || Boolean(errorRef.current))) {
+      setRetryKey((k) => k + 1);
+    }
+  }, [epoch]);
   // 48-c: the message a history hit landed on, and whether it is gone.
   const [mark, setMark] = useState<number | null>(null);
   const [gone, setGone] = useState<string | null>(null);
@@ -212,7 +228,7 @@ export function RoomTranscript({
     return () => {
       alive = false;
     };
-  }, [thread, at, setOlder, epoch, retryKey]);
+  }, [thread, at, setOlder, retryKey]);
 
   // 48-c: once the landed row is drawn, bring it to the middle of the view.
   useLayoutEffect(() => {

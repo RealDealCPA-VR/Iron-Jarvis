@@ -116,9 +116,10 @@ export function EnableDialog({
     try {
       const maybe = onEnable(values, auto) as unknown;
       if (maybe && typeof (maybe as PromiseLike<unknown>).then === "function") {
-        Promise.resolve(maybe).finally(() => {
+        const unlock = () => {
           if (activePlanIdRef.current === startedPlanId) submittingRef.current = false;
-        });
+        };
+        Promise.resolve(maybe).then(unlock, unlock);
       } else {
         if (unlockTimerRef.current !== null) clearTimeout(unlockTimerRef.current);
         unlockTimerRef.current = setTimeout(() => {
