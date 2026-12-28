@@ -45,7 +45,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..core.fs_policy import fs_read_ok
 from .lint import lint_docx, lint_xlsx
@@ -307,6 +307,10 @@ def _repair_prompt(error: Exception, raw: str) -> str:
     )
 
 
+class BatchWallBlocked(Exception):
+    """Raised when post-OCR document text fails the active Client Wall gate (C11-B3)."""
+
+
 async def extract_one(
     path: str | Path,
     router: Any,
@@ -314,6 +318,7 @@ async def extract_one(
     *,
     llm: Any = None,
     config: Any = None,
+    text_gate: Callable[[Path, str], tuple[bool, str]] | None = None,
 ) -> dict[str, Any]:
     """Extract ONE document into the structured-facts contract.
 
@@ -354,6 +359,12 @@ async def extract_one(
             # Mixed PDF where OCR failed/was off: preserve native pages without
             # mislabeling native text as OCR.
             text = merged_text
+    if text_gate is not None:
+        # C11-B3: re-verify the post-OCR text against the active Client Wall
+        # BEFORE any extraction LLM call or cache persistence.
+        gate_ok, gate_err = await asyncio.to_thread(text_gate, path, text)
+        if not gate_ok:
+            raise BatchWallBlocked(gate_err or "blocked by Client Wall")
     if not _text_body(text):
         # An empty prompt is a fabrication invitation — fail this doc honestly.
         raise ValueError("document extracted to no text — nothing to base facts on")

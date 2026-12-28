@@ -521,8 +521,11 @@ class CredentialStore:
         self, name: str, channel: str, value: str, sdef: Any, actor: str,
         stamp: tuple[str | None, str | None] = NO_STAMP,
     ) -> dict[str, Any]:
-        if not value.lower().startswith("https://"):
-            raise CredentialError("A Discord webhook URL starts with https://.")
+        from ..comm.base import validate_channel_webhook_url
+
+        err = validate_channel_webhook_url("discord", value, resolve_dns=False)
+        if err:
+            raise CredentialError(err)
         from .records import apply_channel
 
         secrets = self.platform.secrets

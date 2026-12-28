@@ -214,16 +214,11 @@ class ReflexStore:
         """Re-ground (or un-ground) a rule. ``None``/empty clears the project.
 
         The CALLER decides whether an omitted field means "unchanged" — this
-        method always assigns (same shape as :meth:`set_enabled`)."""
-        with session_scope(self.engine) as db:
-            row = db.get(ReflexRule, rule_id)
-            if row is None:
-                return None
-            row.project_id = (project_id or "").strip() or None
-            db.add(row)
-            db.commit()
-            db.refresh(row)
-        return row
+        method always assigns (same shape as :meth:`set_enabled`). Delegates
+        to :meth:`update` so changing ``project_id`` enforces ``LIMITS_FIELDS``
+        invalidation, resets ``rehearsed_at``, and revokes standing grants
+        (C11-B7)."""
+        return self.update(rule_id, project_id=project_id)
 
     #: The fields :meth:`update` may change (v1.449.0, Wave D item 34). The
     #: id, the counters and the last fire's record are never a caller's.

@@ -87,7 +87,14 @@ OUTGOING_DIR = ".outgoing"
 #: copy sits deeper than the sender's folder did, under
 #: ``<home>/handed-over/<computer>/``; other systems ignore it). git's own
 #: bound on a git FOLDER's path is another matter: :data:`GIT_DIR_MAX`.
-_CLONE_CONFIG = ("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.longpaths=true")
+_CLONE_CONFIG = (
+    "-c", "core.autocrlf=false",
+    "-c", "core.eol=lf",
+    "-c", "core.longpaths=true",
+    "-c", "core.symlinks=false",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=.git/ij-no-hooks",
+)
 
 _SHA_RX = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _TOOL_RX = re.compile(r"^[a-z0-9][a-z0-9\-]{0,39}$")
@@ -672,6 +679,106 @@ def filtered_count(folder: str) -> int:
     return filter_counts(folder)[0]
 
 
+def _neutralize_attr_drivers(
+    target: Path,
+    filters: set[str],
+    diffs: set[str] | None = None,
+    merges: set[str] | None = None,
+) -> None:
+    """Turn off every ``filter.*``, ``diff.*``, and ``merge.*`` driver named
+    in repository attributes inside *target*'s own local ``.git/config``
+    (C11-B12). BLOCKING; raises :class:`_GitFailed`."""
+    for name in sorted(filters):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        for key, value in (("process", ""), ("clean", ""), ("smudge", ""), ("required", "false")):
+            _git_ok(["config", f"filter.{name}.{key}", value], target)
+    for name in sorted(diffs or ()):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        for key in ("command", "textconv"):
+            _git_ok(["config", f"diff.{name}.{key}", ""], target)
+    for name in sorted(merges or ()):
+        if not _FILTER_NAME_RX.match(name):
+            continue
+        _git_ok(["config", f"merge.{name}.driver", ""], target)
+
+
+def _parse_gitattributes_drivers(text: str) -> tuple[set[str], set[str], set[str]]:
+    """Extract ``(filters, diffs, merges)`` driver names referenced by a
+    ``.gitattributes`` / ``.git/info/attributes`` file. Pure."""
+    filters: set[str] = set()
+    diffs: set[str] = set()
+    merges: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        # First token is the pattern (or [attr]<macro>); remaining tokens are attributes.
+        for tok in tokens[1:]:
+            if "=" not in tok:
+                continue
+            attr, _, val = tok.partition("=")
+            attr = attr.strip().lower()
+            val = val.strip()
+            if not val or not _FILTER_NAME_RX.match(val):
+                continue
+            if attr == "filter":
+                filters.add(val)
+            elif attr == "diff":
+                diffs.add(val)
+            elif attr == "merge":
+                merges.add(val)
+    return filters, diffs, merges
+
+
+def _stand_ins_working_tree(top: Path) -> None:
+    """C11-B12: after checkout or ``apply_changes()``, scan every working-tree
+    ``.gitattributes`` (plus ``.git/info/attributes``) and neutralize every
+    referenced ``filter=*``, ``diff=*``, and ``merge=*`` driver in the copy's
+    local ``.git/config`` so an uncommitted patch cannot activate global
+    ``git-lfs`` or custom drivers. BLOCKING; raises :class:`_GitFailed`."""
+    filters: set[str] = set()
+    diffs: set[str] = set()
+    merges: set[str] = set()
+    isj = getattr(os.path, "isjunction", lambda _p: False)
+
+    def _read_attr_file(path: Path) -> None:
+        try:
+            sp = str(path)
+            if os.path.islink(sp) or isj(sp):
+                return
+            if not path.is_file():
+                return
+            data = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        f, d, m = _parse_gitattributes_drivers(data)
+        filters.update(f)
+        diffs.update(d)
+        merges.update(m)
+
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d.lower() != ".git"
+            and not os.path.islink(os.path.join(dirpath, d))
+            and not isj(os.path.join(dirpath, d))
+        ]
+        for fname in filenames:
+            if fname.lower() == ".gitattributes":
+                _read_attr_file(Path(dirpath) / fname)
+
+    info_attrs = top / ".git" / "info" / "attributes"
+    if info_attrs.is_file():
+        _read_attr_file(info_attrs)
+
+    if filters or diffs or merges:
+        _neutralize_attr_drivers(top, filters, diffs, merges)
+
+
 def _stand_ins_here(target: Path, head: str) -> None:
     """Before the copy is checked out: every filter its files name is turned
     OFF in the COPY's own config (its worktrees share it), so its files stay
@@ -691,11 +798,7 @@ def _stand_ins_here(target: Path, head: str) -> None:
         names = set(_filters(target, ".", env_extra={"GIT_INDEX_FILE": str(index_file)}, cached=True))
     finally:
         index_file.unlink(missing_ok=True)
-    for name in sorted(names):
-        if not _FILTER_NAME_RX.match(name):
-            continue
-        for key, value in (("process", ""), ("required", "false")):
-            _git_ok(["config", f"filter.{name}.{key}", value], target)
+    _neutralize_attr_drivers(target, names)
 
 
 class _GitFailed(Exception):
@@ -1854,6 +1957,7 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
         _stand_ins_here(target, str(code["head"]))
         branch = _branch_here(target, str(code.get("branch") or ""))
         _git_ok(["checkout", "-q", "-B", branch, str(code["head"])], target)
+        _stand_ins_working_tree(target)
     except BaseException:
         remove_tree(target)
         raise
@@ -1864,15 +1968,249 @@ def unpack(home: Any, caller: str, title: str, staged: Path, code: dict[str, Any
     return Unpacked(repo=target.resolve(), folder=folder)
 
 
+_HUNK_HDR_RX = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _unescape_git_path(raw: str) -> str:
+    """Decode git C-quoted patch paths (octal ``\\NNN``, ``\\xHH``, ``\\\\``,
+    ``\\"``) so escaped ``.git`` or ``..`` segments cannot bypass checks."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1]
+    if "\\" not in s:
+        return s
+    out = bytearray()
+    i = 0
+    n = len(s)
+    simple = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+    while i < n:
+        ch = s[i]
+        if ch != "\\" or i + 1 >= n:
+            out.extend(ch.encode("utf-8"))
+            i += 1
+            continue
+        nxt = s[i + 1]
+        if nxt in simple:
+            out.append(simple[nxt])
+            i += 2
+        elif i + 3 < n and all(c in "01234567" for c in s[i + 1 : i + 4]):
+            out.append(int(s[i + 1 : i + 4], 8) & 0xFF)
+            i += 4
+        elif nxt == "x" and i + 3 < n and all(c in "0123456789abcdefABCDEF" for c in s[i + 2 : i + 4]):
+            out.append(int(s[i + 2 : i + 4], 16))
+            i += 4
+        else:
+            out.extend(nxt.encode("utf-8"))
+            i += 2
+    return out.decode("utf-8", errors="replace")
+
+
+def _split_diff_git_paths(rest: str) -> list[str]:
+    """Tokenize the paths after ``diff --git ``, keeping quoted strings intact."""
+    tokens: list[str] = []
+    i = 0
+    n = len(rest)
+    while i < n:
+        while i < n and rest[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        if rest[i] == '"':
+            j = i + 1
+            while j < n:
+                if rest[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if rest[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            tokens.append(rest[i:j])
+            i = j
+        else:
+            j = i
+            while j < n and rest[j] != " ":
+                j += 1
+            tokens.append(rest[i:j])
+            i = j
+    return tokens
+
+
+def _patch_path_unsafe(raw_path: str) -> bool:
+    """True when a patch path targets ``.git/`` (including Windows trailing
+    dot/space spellings like ``.git.`` and git C-quoted escapes), is absolute,
+    or escapes via ``..``."""
+    p = _unescape_git_path(raw_path)
+    if not p or p == "/dev/null":
+        return False
+    if p.startswith(("a/", "b/")):
+        p = p[2:]
+    if "\x00" in p or p.startswith(("/", "\\")) or ":" in p:
+        return True
+    segs = [s for s in p.replace("\\", "/").split("/") if s]
+    return any(s == ".." or s.rstrip(". ").lower() == ".git" for s in segs)
+
+
+def _reject_unsafe_patch(top: Path, patch: Path) -> None:
+    """C11-B12: refuse any patch touching ``.git/``, escaping *top*, or
+    creating/modifying a ``120000`` symlink without an inspected in-root target
+    (including binary symlink patches and mode-only ``100644`` -> ``120000``
+    changes). Tracks header vs hunk state so hunk body lines (e.g. deleted SQL
+    comments ``--- note: ...``) never false-trigger header checks. Raises
+    :class:`_GitFailed`."""
+    try:
+        raw = patch.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise _GitFailed("patch could not be read", type("_R", (), {"err": str(exc)})()) from exc
+    root = top.resolve()
+    cur_path = ""
+    is_symlink_section = False
+    is_symlink_delete = False
+    symlink_target_lines = 0
+    in_hunk = False
+    hunk_old_rem = 0
+    hunk_new_rem = 0
+    in_binary = False
+
+    def _finish_section() -> None:
+        if is_symlink_section and not is_symlink_delete and symlink_target_lines != 1:
+            raise _GitFailed(
+                "unsafe symlink change in patch",
+                type("_R", (), {"err": cur_path or "120000"})(),
+            )
+
+    for line in raw.splitlines():
+        if in_hunk:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+") and hunk_new_rem > 0:
+                hunk_new_rem -= 1
+                if is_symlink_section and not is_symlink_delete:
+                    target_str = line[1:]
+                    if not target_str or "\x00" in target_str or target_str.startswith(("/", "\\")) or ":" in target_str:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    link_parent = (root / Path(cur_path).parent) if cur_path else root
+                    try:
+                        resolved = (link_parent / target_str).resolve()
+                    except OSError:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    if not resolved.is_relative_to(root) or any(
+                        seg.rstrip(". ").lower() == ".git"
+                        for seg in resolved.relative_to(root).parts
+                    ):
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": target_str})(),
+                        )
+                    symlink_target_lines += 1
+                    if symlink_target_lines > 1:
+                        raise _GitFailed(
+                            "unsafe symlink target in patch",
+                            type("_R", (), {"err": cur_path or "120000"})(),
+                        )
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            if line.startswith("-") and hunk_old_rem > 0:
+                hunk_old_rem -= 1
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            if (line == "" or line.startswith(" ")) and hunk_old_rem > 0 and hunk_new_rem > 0:
+                hunk_old_rem -= 1
+                hunk_new_rem -= 1
+                if hunk_old_rem == 0 and hunk_new_rem == 0:
+                    in_hunk = False
+                continue
+            # Line cannot belong to the active hunk (e.g. corrupt/inflated
+            # hunk count before the next diff header): exit hunk and inspect.
+            in_hunk = False
+
+        if line.startswith("diff --git "):
+            _finish_section()
+            is_symlink_section = False
+            is_symlink_delete = False
+            symlink_target_lines = 0
+            in_binary = False
+            cur_path = ""
+            parts = _split_diff_git_paths(line[len("diff --git "):])
+            for tok in parts:
+                if _patch_path_unsafe(tok):
+                    raise _GitFailed("unsafe patch path", type("_R", (), {"err": tok})())
+            if len(parts) >= 2:
+                cand = _unescape_git_path(parts[-1])
+                cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
+            continue
+
+        if in_binary:
+            continue
+
+        m_hunk = _HUNK_HDR_RX.match(line)
+        if m_hunk is not None:
+            hunk_old_rem = int(m_hunk.group(2)) if m_hunk.group(2) is not None else 1
+            hunk_new_rem = int(m_hunk.group(4)) if m_hunk.group(4) is not None else 1
+            in_hunk = hunk_old_rem > 0 or hunk_new_rem > 0
+            continue
+
+        header_path: str | None = None
+        for pfx in ("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to "):
+            if line.startswith(pfx):
+                header_path = line[len(pfx):].strip()
+                if pfx in ("--- ", "+++ "):
+                    header_path = header_path.split("\t", 1)[0].strip()
+                break
+        if header_path is not None:
+            if _patch_path_unsafe(header_path):
+                raise _GitFailed("unsafe patch path", type("_R", (), {"err": header_path})())
+            if line.startswith("+++ "):
+                cand = _unescape_git_path(header_path)
+                if cand != "/dev/null":
+                    cur_path = cand[2:] if cand.startswith(("a/", "b/")) else cand
+            continue
+
+        if line.strip() == "deleted file mode 120000":
+            is_symlink_delete = True
+            continue
+        if line.strip() in ("new file mode 120000", "new mode 120000"):
+            is_symlink_section = True
+            continue
+        if line.startswith("index "):
+            idx_parts = line.split()
+            if len(idx_parts) >= 3 and idx_parts[2] == "120000":
+                is_symlink_section = True
+            continue
+        if line.strip() == "GIT binary patch":
+            if is_symlink_section and not is_symlink_delete:
+                raise _GitFailed(
+                    "unsafe binary symlink patch",
+                    type("_R", (), {"err": cur_path or "120000"})(),
+                )
+            in_binary = True
+            continue
+
+    _finish_section()
+
+
 def apply_changes(work: str, patch: Path) -> None:
     """Apply the patch at the top of the session's own copy, checked first:
     the changes stay uncommitted. BLOCKING; raises :class:`_GitFailed`."""
     if not patch.is_file() or patch.stat().st_size == 0:
         return
     top = _git_ok(["rev-parse", "--show-toplevel"], work).out.strip()
+    top_path = Path(top)
+    _reject_unsafe_patch(top_path, patch)
     _git_ok(["apply", "--check", "--binary", "--whitespace=nowarn", str(patch)], top)
     _git_ok(["apply", "--binary", "--whitespace=nowarn", str(patch)], top)
-    _record_marks(Path(top), patch)
+    # C11-B12: neutralize any filter/diff/merge drivers introduced by the patch
+    # BEFORE _record_marks() invokes `git add`.
+    _stand_ins_working_tree(top_path)
+    _record_marks(top_path, patch)
 
 
 def _record_marks(top: Path, patch: Path) -> None:

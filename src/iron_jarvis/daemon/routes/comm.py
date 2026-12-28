@@ -50,9 +50,16 @@ def _channel_config_problem(ctype: str, config: dict) -> str | None:
     test time. ``config`` is the post-processing dict (secret fields already
     resolved to ``<key>_secret``)."""
     if ctype == "slack":
+        raw_hook = config.get("webhook_url")
+        if raw_hook:
+            from ...comm.base import validate_channel_webhook_url
+
+            hook_err = validate_channel_webhook_url("slack", str(raw_hook), resolve_dns=False)
+            if hook_err:
+                return hook_err
         if (
             config.get("webhook_url_secret")
-            or config.get("webhook_url")
+            or raw_hook
             or (config.get("token_secret") and config.get("channel"))
         ):
             return None
@@ -63,7 +70,14 @@ def _channel_config_problem(ctype: str, config: dict) -> str | None:
             "the one-paste app manifest above to create the app in seconds."
         )
     if ctype == "discord":
-        if config.get("webhook_url_secret") or config.get("webhook_url"):
+        raw_hook = config.get("webhook_url")
+        if raw_hook:
+            from ...comm.base import validate_channel_webhook_url
+
+            hook_err = validate_channel_webhook_url("discord", str(raw_hook), resolve_dns=False)
+            if hook_err:
+                return hook_err
+        if config.get("webhook_url_secret") or raw_hook:
             return None
         return (
             "Discord needs an Incoming Webhook URL — in Discord: the channel → "
@@ -527,6 +541,20 @@ def register(app: FastAPI, d) -> None:
         # BE the setting" bug class).
         if config.get("chat_enabled") is True:
             config["inbound_enabled"] = True
+
+        # C11-B5: validate any supplied or migrated Slack/Discord webhook URL
+        # BEFORE writing to the vault or config.
+        if ctype in ("slack", "discord"):
+            hook_ref = config.get("webhook_url_secret")
+            raw_hook_val = pending_secrets.get(hook_ref) if isinstance(hook_ref, str) else None
+            if raw_hook_val is None and config.get("webhook_url"):
+                raw_hook_val = str(config["webhook_url"])
+            if raw_hook_val is not None:
+                from ...comm.base import validate_channel_webhook_url
+
+                hook_err = validate_channel_webhook_url(ctype, raw_hook_val, resolve_dns=False)
+                if hook_err:
+                    raise HTTPException(status_code=400, detail=hook_err)
 
         # Reject a channel with no working delivery method up front, with a tip —
         # far better than silently saving one that only fails at test time. (Edit

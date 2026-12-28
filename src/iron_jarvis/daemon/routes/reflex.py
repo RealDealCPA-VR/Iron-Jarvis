@@ -280,6 +280,12 @@ def register(app: FastAPI, d) -> None:
             edits["agent_name"] = agent
         if body.max_fires_per_hour is not None:
             edits["max_fires_per_hour"] = body.max_fires_per_hour
+        # Three intents (see ReflexToggleBody): omitted/None = unchanged,
+        # "" = clear the grounding, non-empty = re-ground in that project.
+        # C11-B7: route through ReflexStore.update() so LIMITS_FIELDS
+        # invalidation, rehearsed_at reset, and grant revocation run atomically.
+        if body.project_id is not None:
+            edits["project_id"] = body.project_id
         try:
             if edits:
                 if merged["action"] == "remote_agent" and body.project_id is None and rule.project_id:
@@ -304,10 +310,6 @@ def register(app: FastAPI, d) -> None:
             rule = d.platform.reflex.resume(rule_id) or rule
         elif body.enabled is False:
             rule = d.platform.reflex.set_enabled(rule_id, False) or rule
-        # Three intents (see ReflexToggleBody): omitted/None = unchanged,
-        # "" = clear the grounding, non-empty = re-ground in that project.
-        if body.project_id is not None:
-            rule = d.platform.reflex.set_project(rule_id, body.project_id) or rule
         if rule.source == "file" or "start_json" in edits:
             _records.rearm_folder_watching(d.platform)
         return _one(rule_id)

@@ -16,10 +16,11 @@ from __future__ import annotations
 import fnmatch
 import glob as _glob
 import os
+import stat
 from pathlib import Path
 from typing import Callable
 
-from ..core.fs_policy import fs_path_allowed, is_protected_path
+from ..core.fs_policy import fs_path_allowed, fs_read_ok, is_protected_path
 
 #: A scanner maps a (path, glob) watch spec to ``{filepath: mtime}``. The default
 #: stats the real filesystem; tests inject their own for determinism.
@@ -52,8 +53,14 @@ def _pruned_dir_names() -> frozenset[str]:
     return frozenset(os.path.normcase(d) for d in _PRUNED_DIRS)
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+_IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+
+
 def _is_link_or_junction(path: str) -> bool:
-    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions."""
+    """True for POSIX symlinks and Windows symlinks / NTFS directory junctions,
+    without false-flagging Windows cloud placeholder reparse points (OneDrive
+    Files-On-Demand)."""
     if os.path.islink(path):
         return True
     isj = getattr(os.path, "isjunction", None)
@@ -65,7 +72,10 @@ def _is_link_or_junction(path: str) -> bool:
             pass
     try:
         st = os.lstat(path)
-        if getattr(st, "st_file_attributes", 0) & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+        tag = getattr(st, "st_reparse_tag", 0) or 0
+        if tag:
+            return tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
+        if isj is None and (getattr(st, "st_file_attributes", 0) & 0x400):
             return True
     except OSError:
         pass
@@ -116,12 +126,46 @@ def _split_glob_path(path: str) -> tuple[Path, str] | None:
     return base, rel_pat
 
 
+def _validate_relative_pattern(pattern: str) -> None:
+    """C11-B11: reject absolute patterns, ``..`` traversal segments, drive
+    prefixes (``:``), leading slashes, and NUL bytes in sentinel globs."""
+    if not pattern:
+        return
+    if "\x00" in pattern:
+        raise ValueError(f"Non-relative pattern {pattern!r}")
+    if os.path.isabs(pattern) or Path(pattern).is_absolute():
+        raise ValueError(f"Non-relative pattern {pattern!r}")
+    if ":" in pattern or pattern.startswith(("/", "\\")):
+        raise ValueError(f"Non-relative pattern {pattern!r}")
+    segs = pattern.replace("\\", "/").split("/")
+    if any(seg == ".." for seg in segs):
+        raise ValueError(f"Non-relative pattern {pattern!r}")
+
+
+def _has_link_or_junction_between(path: Path, root: Path) -> bool:
+    """True if *path* or any ancestor strictly below *root* is a symlink or
+    NTFS directory junction (C11-B11)."""
+    if _is_link_or_junction(str(path)):
+        return True
+    try:
+        rel_parts = path.relative_to(root).parts
+    except ValueError:
+        return True
+    cur = root
+    for seg in rel_parts:
+        cur = cur / seg
+        if _is_link_or_junction(str(cur)):
+            return True
+    return False
+
+
 def _walk_pruned_glob(base: Path, pattern: str):
     """Yield files under ``base`` matching recursive ``pattern`` while pruning
     heavy directories (``.git``, ``node_modules``, etc.) and symlinks/junctions
     in place, preserving ``Path.glob`` segment-matching semantics."""
-    if not pattern or os.path.isabs(pattern) or Path(pattern).is_absolute():
+    if not pattern:
         raise ValueError(f"Unacceptable pattern: {pattern!r}")
+    _validate_relative_pattern(pattern)
     norm_pat = pattern.replace("\\", "/")
     if norm_pat.endswith("/"):
         return  # directory-only pattern matches no regular files
@@ -139,23 +183,33 @@ def _walk_pruned_glob(base: Path, pattern: str):
         rel_dir = os.path.relpath(dirpath, base).replace("\\", "/")
         dir_parts = () if rel_dir == "." else tuple(rel_dir.split("/"))
         for fname in filenames:
+            full = os.path.join(dirpath, fname)
+            if _is_link_or_junction(full):
+                continue
             if _match_segments((*dir_parts, fname), pat_parts):
-                yield Path(dirpath) / fname
+                yield Path(full)
 
 
 def validate_watch_spec(path: str, pattern: str | None = None) -> None:
-    """DC-P2-1: validate a file-sentinel watch spec in pure O(1) without
-    enumerating ``base`` or descending into subdirectories. Mirrors
+    """DC-P2-1 / C11-B11: validate a file-sentinel watch spec in pure O(1)
+    without enumerating ``base`` or descending into subdirectories. Mirrors
     ``default_scanner``'s error conditions (``FileNotFoundError`` for missing
-    root, ``ValueError`` for non-relative pattern)."""
+    root, ``ValueError`` for non-relative or traversal pattern)."""
     if not path:
         return
+    if "\x00" in path:
+        raise ValueError(f"Invalid watch path {path!r}")
     base = Path(path).expanduser()
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
+    if any(ch in path for ch in _GLOB_CHARS):
+        if any(seg == ".." for seg in path.replace("\\", "/").split("/")):
+            raise ValueError(f"Non-relative pattern {path!r}")
+        split = _split_glob_path(path)
+        if split is not None:
+            _validate_relative_pattern(split[1])
     if pattern:
-        if os.path.isabs(pattern) or Path(pattern).is_absolute():
-            raise ValueError(f"Non-relative pattern {pattern!r}")
+        _validate_relative_pattern(pattern)
 
 
 def stat_scanner(path: str, pattern: str | None = None) -> dict[str, list[float]]:
@@ -206,19 +260,37 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
     every untouched file. A path that is itself a glob keeps the old
     behaviour (it can legitimately match nothing).
     """
-    if not path:
+    if not path or "\x00" in path:
         return {}
     base = Path(path).expanduser()
     if not any(ch in path for ch in _GLOB_CHARS) and not base.exists():
         raise FileNotFoundError(f"watch root not found: {path}")
+    walk_root: Path | None = None
     if pattern:
+        if (
+            "\x00" in pattern
+            or os.path.isabs(pattern)
+            or Path(pattern).is_absolute()
+            or ":" in pattern
+            or pattern.startswith(("/", "\\"))
+        ):
+            raise ValueError(f"Non-relative pattern {pattern!r}")
+        if any(seg == ".." for seg in pattern.replace("\\", "/").split("/")):
+            return {}
+        walk_root = base
         if "**" in pattern and base.is_dir():
             matches = _walk_pruned_glob(base, pattern)
         else:
             matches = base.glob(pattern)
     elif any(ch in path for ch in _GLOB_CHARS):
+        if any(seg == ".." for seg in path.replace("\\", "/").split("/")):
+            return {}
+        split = _split_glob_path(path)
+        if split is not None:
+            if any(seg == ".." for seg in split[1].replace("\\", "/").split("/")):
+                return {}
+            walk_root = split[0]
         if "**" in path:
-            split = _split_glob_path(path)
             if split is not None and split[0].is_dir():
                 matches = _walk_pruned_glob(split[0], split[1])
             else:
@@ -226,21 +298,38 @@ def default_scanner(path: str, pattern: str | None = None) -> dict[str, float]:
         else:
             matches = (Path(p) for p in _glob.glob(os.path.expanduser(path), recursive=True))
     elif base.is_dir():
+        walk_root = base
         matches = base.iterdir()
     elif base.is_file():
         matches = [base]
     else:
         matches = []
 
+    root_resolved: Path | None = None
+    if walk_root is not None:
+        try:
+            root_resolved = walk_root.resolve()
+        except OSError:
+            return {}
+
     out: dict[str, float] = {}
     for p in matches:
         try:
+            sp = str(p)
+            if _is_link_or_junction(sp):
+                continue
+            if walk_root is not None and _has_link_or_junction_between(p, walk_root):
+                continue
+            if root_resolved is not None and not p.resolve().is_relative_to(root_resolved):
+                continue
             if not p.is_file():
                 continue
-            sp = str(p)
             # Same fs_policy every other reader honors: never watch protected
             # (secret/key) paths or anything outside IRONJARVIS_FS_ALLOWLIST.
             if is_protected_path(sp) or not fs_path_allowed(sp):
+                continue
+            ok_read, _why = fs_read_ok(sp)
+            if not ok_read:
                 continue
             out[sp] = p.stat().st_mtime
         except OSError:
