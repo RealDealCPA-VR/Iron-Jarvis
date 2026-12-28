@@ -60,7 +60,7 @@ function realNative(p) {
       ? fs.realpathSync.native(p)
       : fs.realpathSync(p);
   } catch {
-    return path.resolve(p);
+    return null;
   }
 }
 
@@ -68,7 +68,7 @@ async function realNativeAsync(p) {
   try {
     return await fs.promises.realpath(p);
   } catch {
-    return realNative(p);
+    return null;
   }
 }
 
@@ -139,7 +139,7 @@ function verifyManifest(resourcesDir, manifest) {
       continue;
     }
     const targetReal = realNative(target);
-    if (!isInsideDir(targetReal, rootReal)) {
+    if (!rootReal || !targetReal || !isInsideDir(targetReal, rootReal)) {
       missing.push(key);
       continue;
     }
@@ -177,7 +177,9 @@ async function verifyManifestAsync(resourcesDir, manifest, concurrency = 64) {
         }
         if (!st.isFile()) return { key, status: "missing" };
         const targetReal = await realNativeAsync(target);
-        if (!isInsideDir(targetReal, rootReal)) return { key, status: "missing" };
+        if (!rootReal || !targetReal || !isInsideDir(targetReal, rootReal)) {
+          return { key, status: "missing" };
+        }
         if (typeof size !== "number" || !Number.isFinite(size) || size < 0 || st.size !== size) {
           return { key, status: "mismatched" };
         }

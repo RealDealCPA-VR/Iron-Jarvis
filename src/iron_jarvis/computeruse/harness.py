@@ -150,7 +150,11 @@ class ComputerUseHarness:
                     return stop  # awaiting_approval / blocked
 
             # --- execute with retry + recovery ---------------------------
-            result = await self._execute_with_retry(action)
+            try:
+                result = await self._execute_with_retry(action)
+            except PolicyDenied:
+                self._persist(run)
+                raise
             self.trace.record_result(result)
             if not result.ok:
                 self.trace.record_error(

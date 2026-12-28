@@ -21,8 +21,8 @@ code is actually loaded.
 from __future__ import annotations
 
 import os
+import re
 import shutil
-import subprocess
 from collections import namedtuple
 from pathlib import Path
 from typing import Callable
@@ -38,6 +38,25 @@ RunResult = namedtuple("RunResult", ["returncode", "stdout", "stderr"])
 Runner = Callable[[list[str], Path], RunResult]
 
 
+#: cmd.exe metacharacters escaped when launching Windows ``.cmd``/``.bat`` shims
+#: through ``cmd.exe /d /s /c`` (mirrors cross-spawn / iron-proxy ``buildLaunch``).
+_CMD_META_RX = re.compile(r'([()\[\]%!^"`<>&|;, *?])')
+
+
+def _escape_cmd_command(command: str) -> str:
+    return _CMD_META_RX.sub(r"^\1", command)
+
+
+def _escape_cmd_argument(arg: str, *, double_escape: bool = True) -> str:
+    escaped = re.sub(r'(\\*)"', r'\1\1\\"', arg)
+    escaped = re.sub(r"(\\*)$", r"\1\1", escaped)
+    escaped = f'"{escaped}"'
+    escaped = _CMD_META_RX.sub(r"^\1", escaped)
+    if double_escape:
+        escaped = _CMD_META_RX.sub(r"^\1", escaped)
+    return escaped
+
+
 def _subprocess_runner(cmd: list[str], cwd: Path) -> RunResult:
     """Default runner: shell out, capturing stdout/stderr as text (never raises)."""
     try:
@@ -45,9 +64,13 @@ def _subprocess_runner(cmd: list[str], cwd: Path) -> RunResult:
         if os.name == "nt" and argv:
             resolved = shutil.which(argv[0])
             if resolved and resolved.lower().endswith((".cmd", ".bat")):
+                if any(ch in part for part in (resolved, *argv[1:]) for ch in ("\r", "\n", "\x00")):
+                    return RunResult(1, "", "command arguments cannot contain line breaks or NUL bytes")
                 comspec = os.environ.get("COMSPEC") or "cmd.exe"
-                inner = subprocess.list2cmdline([resolved, *argv[1:]])
-                argv = f'"{comspec}" /d /s /c "{inner}"'
+                line = " ".join(
+                    [_escape_cmd_command(resolved), *(_escape_cmd_argument(a) for a in argv[1:])]
+                )
+                argv = f'"{comspec}" /d /s /c "{line}"'
         # `procs.run` (v1.333.0): a timeout kills the whole tree (pnpm and uv
         # start children) and the drain after it is bounded.
         res = procs.run(argv, cwd=cwd, timeout=900).check_timeout()

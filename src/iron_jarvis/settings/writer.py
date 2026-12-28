@@ -819,7 +819,7 @@ class ConfigWriter:
         skipped: dict[str, str] = {}
         for k, v in prior.items():
             try:
-                ok.update(self._validate({k: v}, restoring=True))
+                ok.update(self._validate({k: v}, restoring=True, device_id=device_id))
             except SettingError as exc:
                 skipped[k] = str(exc)
         for k, partners in self._PAIRED_RESTORE.items():

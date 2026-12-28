@@ -344,6 +344,36 @@ test("C12-C12: verifyInstallIntegrity and integrity.js fail closed on corrupt JS
     assert.equal(intMod.exports.verifyManifest(shortRes, m83).ok, true);
     assert.equal((await intMod.exports.verifyManifestAsync(shortRes, m83, 2)).ok, true);
 
+    // 4b. integrity.js: realpath failure MUST fail closed (never fall open to lexical path.resolve).
+    const throwingRealSync = () => {
+      throw new Error("EACCES: realpath failed");
+    };
+    throwingRealSync.native = () => {
+      throw new Error("EACCES: realpath.native failed");
+    };
+    const throwingFs = {
+      ...fs,
+      realpathSync: throwingRealSync,
+      promises: {
+        ...fs.promises,
+        realpath: async () => {
+          throw new Error("EACCES: async realpath failed");
+        },
+      },
+    };
+    const intFailMod = { exports: {} };
+    evalInContext(intSrc, {
+      module: intFailMod,
+      exports: intFailMod.exports,
+      require: (name) => (name === "fs" ? throwingFs : require(name)),
+    });
+    const failSync = intFailMod.exports.verifyManifest(resDir, validManifest);
+    const failAsync = await intFailMod.exports.verifyManifestAsync(resDir, validManifest, 2);
+    assert.equal(failSync.ok, false);
+    assert.equal(failAsync.ok, false);
+    assert.deepEqual(Array.from(failSync.missing), ["daemon/ok.bin"]);
+    assert.deepEqual(Array.from(failAsync.missing), ["daemon/ok.bin"]);
+
     // 5. desktop/main.js: verifyInstallIntegrity + verifyInstallIntegrityInBackground
     const logs = [];
     const corruptCalls = [];
