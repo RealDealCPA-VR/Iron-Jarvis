@@ -21,6 +21,7 @@ wrapped in a :class:`CachingEmbedder` so vectors persist across restarts.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -57,6 +58,25 @@ class Embedder(Protocol):
 
 class EmbedderError(RuntimeError):
     """Raised by a real embedder when it cannot produce a vector (catchable)."""
+
+
+def _validate_vector(vec: Any, label: str) -> list[float]:
+    """Validate that *vec* is a non-empty list of finite numeric (non-bool)
+    floats, raising :class:`EmbedderError` otherwise (C14-B11)."""
+    if not isinstance(vec, list) or not vec:
+        raise EmbedderError(f"{label}: missing/empty embedding vector")
+    out: list[float] = []
+    for x in vec:
+        if isinstance(x, bool):
+            raise EmbedderError(f"{label}: boolean value in embedding vector")
+        try:
+            val = float(x)
+        except (TypeError, ValueError) as exc:
+            raise EmbedderError(f"{label}: non-numeric vector: {exc}") from exc
+        if not math.isfinite(val):
+            raise EmbedderError(f"{label}: non-finite value in embedding vector")
+        out.append(val)
+    return out
 
 
 class MockEmbedder:
@@ -221,6 +241,8 @@ class OllamaEmbedder:
             data = resp.json()
         except Exception as exc:
             raise EmbedderError(f"ollama embeddings: bad JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise EmbedderError("ollama embeddings: expected JSON object")
         # /api/embeddings -> {"embedding": [...]}; /api/embed -> {"embeddings": [[...]]}.
         vec = data.get("embedding")
         if vec is None:
@@ -229,10 +251,7 @@ class OllamaEmbedder:
                 vec = embeddings[0]
         if not isinstance(vec, list) or not vec:
             raise EmbedderError("ollama embeddings: missing/empty 'embedding'")
-        try:
-            return [float(x) for x in vec]
-        except (TypeError, ValueError) as exc:
-            raise EmbedderError(f"ollama embeddings: non-numeric vector: {exc}") from exc
+        return _validate_vector(vec, "ollama embeddings")
 
     def embed_many(self, texts: list[str], *, batch_size: int = 32) -> list[list[float]]:
         """Batch embed texts via Ollama's ``/api/embed`` (array ``input``) in
@@ -272,16 +291,15 @@ class OllamaEmbedder:
                 data = resp.json()
             except Exception as exc:
                 raise EmbedderError(f"ollama embeddings: bad JSON: {exc}") from exc
+            if not isinstance(data, dict):
+                raise EmbedderError("ollama embeddings: expected JSON object")
             vecs = data.get("embeddings")
             if not isinstance(vecs, list) or len(vecs) != len(chunk):
                 raise EmbedderError("ollama embeddings: unexpected batch response")
             for vec in vecs:
                 if not isinstance(vec, list) or not vec:
                     raise EmbedderError("ollama embeddings: empty vector in batch")
-                try:
-                    out.append([float(x) for x in vec])
-                except (TypeError, ValueError) as exc:
-                    raise EmbedderError(f"ollama embeddings: non-numeric vector: {exc}") from exc
+                out.append(_validate_vector(vec, "ollama embeddings"))
         return out
 
 
@@ -345,15 +363,18 @@ class OpenAICompatEmbedder:
             raise EmbedderError(f"the search model's server answered HTTP {status}")
         try:
             data = resp.json()
-            vec = (data.get("data") or [{}])[0].get("embedding")
+            if not isinstance(data, dict):
+                raise TypeError("expected JSON object")
+            rows = data.get("data")
+            first = rows[0] if isinstance(rows, list) and rows else {}
+            if not isinstance(first, dict):
+                raise TypeError("expected row object")
+            vec = first.get("embedding")
         except Exception as exc:  # noqa: BLE001
             raise EmbedderError("the search model's server sent an answer it could not read") from exc
         if not isinstance(vec, list) or not vec:
             raise EmbedderError("the search model's server sent no vector")
-        try:
-            return [float(x) for x in vec]
-        except (TypeError, ValueError) as exc:
-            raise EmbedderError("the search model's server sent a vector that is not numbers") from exc
+        return _validate_vector(vec, "the search model's server")
 
     def embed_many(self, texts: list[str], *, batch_size: int = 32) -> list[list[float]]:
         if not texts:
@@ -378,7 +399,10 @@ class OpenAICompatEmbedder:
             if status != 200:
                 raise EmbedderError(f"the search model's server answered HTTP {status}")
             try:
-                rows = resp.json().get("data") or []
+                payload = resp.json()
+                if not isinstance(payload, dict):
+                    raise TypeError("expected JSON object")
+                rows = payload.get("data") or []
             except Exception as exc:  # noqa: BLE001
                 raise EmbedderError("the search model's server sent an answer it could not read") from exc
             if not isinstance(rows, list) or len(rows) != len(chunk):
@@ -405,12 +429,7 @@ class OpenAICompatEmbedder:
                 vec = row.get("embedding")
                 if not isinstance(vec, list) or not vec:
                     raise EmbedderError("the search model's server sent no vector")
-                try:
-                    out.append([float(x) for x in vec])
-                except (TypeError, ValueError) as exc:
-                    raise EmbedderError(
-                        "the search model's server sent a vector that is not numbers"
-                    ) from exc
+                out.append(_validate_vector(vec, "the search model's server"))
         return out
 
 
@@ -665,7 +684,22 @@ class CachingEmbedder:
     def embed_tagged(self, text: str) -> tuple[list[float], str]:
         base = self._base_now()
         model = self._model or str(getattr(base, "model", "mock") or "mock")
-        return self.store.get_or_compute(base.embed, text, model=model), model
+        try:
+            cached = self.store.get(text, model=model)
+        except Exception:
+            cached = None
+        if cached is not None:
+            try:
+                return _validate_vector(list(cached), "embedding cache"), model
+            except EmbedderError:
+                pass
+        raw = base.embed(text)
+        vec = _validate_vector(list(raw) if isinstance(raw, (list, tuple)) else raw, "embedder")
+        try:
+            self.store.put(text, vec, model=model)
+        except Exception:
+            pass
+        return vec, model
 
     def embed(self, text: str) -> list[float]:
         return self.embed_tagged(text)[0]
@@ -676,9 +710,18 @@ class CachingEmbedder:
         if not texts:
             return [], model
         try:
-            hits = self.store.get_many(texts, model=model)
+            raw_hits = self.store.get_many(texts, model=model)
         except Exception:
-            hits = [None] * len(texts)
+            raw_hits = [None] * len(texts)
+        hits: list[list[float] | None] = []
+        for hv in raw_hits:
+            if hv is None:
+                hits.append(None)
+            else:
+                try:
+                    hits.append(_validate_vector(list(hv), "embedding cache"))
+                except EmbedderError:
+                    hits.append(None)
         miss_indices = [i for i, v in enumerate(hits) if v is None]
         if miss_indices:
             # Deduplicate identical missing texts before calling the embedder.
@@ -690,11 +733,15 @@ class CachingEmbedder:
                     text_to_pos[t] = len(unique_texts)
                     unique_texts.append(t)
             em = getattr(base, "embed_many", None)
-            computed = (
+            raw_computed = (
                 list(em(unique_texts))
                 if callable(em)
                 else [base.embed(t) for t in unique_texts]
             )
+            computed = [
+                _validate_vector(list(v) if isinstance(v, (list, tuple)) else v, "embedder")
+                for v in raw_computed
+            ]
             try:
                 self.store.put_many(unique_texts, computed, model=model)
             except Exception:
@@ -719,9 +766,10 @@ class CachingEmbedder:
         from ..providers import egress as _egress
 
         try:
-            local_only_on = bool(_egress.current_scope().on)
-        except Exception:  # noqa: BLE001
-            local_only_on = False
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed (C14-B11)
+            local_only_on = True
         key = (model, text, backend_token)
         inflight_key = (model, text, backend_token, local_only_on)
         waiter: _InFlightQuery | None = None
@@ -742,7 +790,11 @@ class CachingEmbedder:
             return list(waiter.vec or ()), model
         assert leader is not None
         try:
-            vec = [float(x) for x in base.embed(text)]
+            raw_vec = base.embed(text)
+            vec = _validate_vector(
+                list(raw_vec) if isinstance(raw_vec, (list, tuple)) else raw_vec,
+                "embedder",
+            )
             frozen = tuple(vec)
             leader.vec = frozen
             with self._q_lock:

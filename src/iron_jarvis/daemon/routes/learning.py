@@ -307,16 +307,31 @@ def register(app: FastAPI, d) -> None:
             # upload flow always passes, but a hand-crafted request must not
             # read secrets/ or protected files through the extractor.
             from ...core.fs_policy import fs_read_ok, is_protected_path
+            from ...tools.base import _network_spelling
 
-            ok, reason = fs_read_ok(body.path)
-            if not ok or is_protected_path(body.path):
+            if _network_spelling(body.path):
                 raise HTTPException(
-                    status_code=403, detail=reason or "path not allowed"
+                    status_code=403, detail="path not allowed"
                 )
+
+            def _check_and_extract(raw_path: str) -> tuple[bool, str, str, str]:
+                ok_read, why = fs_read_ok(raw_path)
+                if not ok_read or is_protected_path(raw_path):
+                    return False, why or "path not allowed", "", ""
+                extracted_text, det = extract_export_text(raw_path)
+                return True, "", extracted_text, det
+
             try:
-                text, detected = extract_export_text(body.path)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=plain_failure("That import could not be read.", exc))
+                allowed, deny_reason, text, detected = await asyncio.to_thread(
+                    _check_and_extract, body.path
+                )
+            except (ValueError, OSError) as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=plain_failure("That import could not be read.", exc),
+                )
+            if not allowed:
+                raise HTTPException(status_code=403, detail=deny_reason)
             if provider == "other" and detected in _IMPORT_PROVIDERS:
                 provider = detected
         if not text:

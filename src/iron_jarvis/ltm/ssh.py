@@ -13,10 +13,175 @@ imports cleanly even where it isn't installed.
 
 from __future__ import annotations
 
+import ipaddress
 import posixpath
+import re
+import socket
+import types
 from typing import Any, Callable
 
-from .base import LTMConnector, MarkdownDirConnector, _snippet, slugify
+from .base import LTMConnector, LTMWriteRefused, MarkdownDirConnector, _snippet, slugify
+from .cloud_base import _is_noncanonical_ipv4_host
+from .http_rag import _METADATA_HOSTS, _THIS_NET_V4
+
+#: C14-B7 (P1): Hard bounds on SFTP directory listing and single note reads.
+_MAX_SSH_FILES = 500
+_MAX_SSH_READ_BYTES = 2 * 1024 * 1024
+_SSH_HOST_RE = re.compile(
+    r"^[a-z0-9_](?:[a-z0-9_-]{0,62})(?:\.[a-z0-9_](?:[a-z0-9_-]{0,62}))*$"
+)
+
+
+def _check_ssh_ip(ip: Any) -> str | None:
+    """Return a refusal reason if *ip* is a disallowed SSH SSRF target, else None."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            why = _check_ssh_ip(inner)
+            if why:
+                return f"{why} (via {ip})"
+    if ip.is_link_local:
+        return "link-local or cloud metadata address is blocked"
+    if ip.is_unspecified or (isinstance(ip, ipaddress.IPv4Address) and ip in _THIS_NET_V4):
+        return "unspecified or this-network address is blocked"
+    if ip.is_loopback:
+        return "loopback address is blocked"
+    if ip.is_multicast:
+        return "multicast address is blocked"
+    if ip.is_reserved:
+        return "reserved address is blocked"
+    return None
+
+
+def _validate_ssh_local_file(raw_path: str, label: str) -> str:
+    """Validate a local SSH credential/config path (``key_path`` or
+    ``known_hosts_path``) BEFORE Paramiko touches the filesystem (C14-B7)."""
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ValueError(f"SSH {label} contains control characters")
+    from ..core.fs_policy import fs_read_ok, is_protected_path
+    from ..tools.base import _network_spelling
+
+    if _network_spelling(text):
+        raise ValueError(
+            f"SSH {label} cannot use a network share or device path"
+        )
+    if is_protected_path(text):
+        raise ValueError(
+            f"SSH {label} cannot point to a protected Iron Jarvis path"
+        )
+    ok, reason = fs_read_ok(text)
+    if not ok:
+        raise ValueError(f"SSH {label} is not allowed: {reason}")
+    return text
+
+
+def validate_ssh_source(
+    host: str,
+    port: Any = 22,
+    remote_path: str = "",
+    key_path: str = "",
+    known_hosts_path: str = "",
+    *,
+    resolve_dns: bool = False,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> tuple[str, int, str, str, str]:
+    """C14-B7 (P1): Validate SSH memory base host, port, remote path, and local
+    key/known_hosts paths before persistence or Paramiko connection.
+
+    Returns ``(clean_host, clean_port, clean_remote_path, clean_key_path, clean_known_hosts_path)``.
+    """
+    raw_host = str(host or "").strip()
+    if not raw_host:
+        raise ValueError("an ssh source needs a host and a remote path")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in raw_host):
+        raise ValueError("SSH host contains whitespace or control characters")
+    if any(ch in raw_host for ch in ("/", "\\", "@", "?", "#")):
+        raise ValueError("SSH host contains disallowed characters")
+
+    clean_remote = str(remote_path or "").strip()
+    if not clean_remote:
+        raise ValueError("an ssh source needs a host and a remote path")
+    if any(ch in clean_remote for ch in ("\x00", "\r", "\n")):
+        raise ValueError("SSH remote path contains disallowed control characters")
+
+    if port is None:
+        port_val = 22
+    elif isinstance(port, bool):
+        raise ValueError("SSH port must be an integer between 1 and 65535")
+    else:
+        try:
+            port_val = int(port)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("SSH port must be an integer between 1 and 65535") from exc
+    if not (1 <= port_val <= 65535):
+        raise ValueError("SSH port must be between 1 and 65535")
+
+    unbracketed = raw_host[1:-1] if (raw_host.startswith("[") and raw_host.endswith("]")) else raw_host
+    low_host = unbracketed.lower().rstrip(".")
+    if not low_host:
+        raise ValueError("SSH host is invalid")
+    if low_host in _METADATA_HOSTS or low_host.endswith(".metadata.google.internal"):
+        raise ValueError(f"SSH host {raw_host!r} is a blocked metadata host")
+    if low_host == "localhost" or low_host.endswith(".localhost"):
+        raise ValueError(f"SSH host {raw_host!r} is a blocked loopback host")
+    if _is_noncanonical_ipv4_host(low_host):
+        raise ValueError(f"SSH host {raw_host!r} uses a non-canonical IPv4 address")
+
+    bare_ip_host = low_host.split("%", 1)[0] if ":" in low_host else low_host
+    try:
+        literal_ip = ipaddress.ip_address(bare_ip_host)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        why = _check_ssh_ip(literal_ip)
+        if why:
+            raise ValueError(f"SSH host {raw_host!r} refused: {why}")
+    else:
+        if "%" in low_host or ":" in low_host or not _SSH_HOST_RE.match(low_host):
+            raise ValueError(f"SSH host {raw_host!r} is not a valid hostname or IP")
+        if resolve_dns:
+            addrs: list[str] = []
+            try:
+                if resolver is not None:
+                    addrs = list(resolver(low_host))
+                else:
+                    infos = socket.getaddrinfo(low_host, port_val, type=socket.SOCK_STREAM)
+                    addrs = list(dict.fromkeys(str(info[4][0]).split("%")[0] for info in infos))
+            except OSError:
+                addrs = []
+            for raw_addr in addrs:
+                try:
+                    ip = ipaddress.ip_address(str(raw_addr).split("%")[0])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"SSH host {raw_host!r} resolved to invalid IP {raw_addr!r}"
+                    ) from exc
+                why = _check_ssh_ip(ip)
+                if why:
+                    raise ValueError(
+                        f"SSH host {raw_host!r} resolves to refused IP {ip}: {why}"
+                    )
+
+    clean_key = _validate_ssh_local_file(key_path, "key_path")
+    clean_kh = _validate_ssh_local_file(known_hosts_path, "known_hosts_path")
+    return unbracketed, port_val, clean_remote, clean_key, clean_kh
+
+
+def _is_safe_sftp_filename(name: Any) -> bool:
+    """True when an SFTP ``listdir`` entry is a single basename with no path
+    separators, traversal segments, or NUL bytes (C14-B7)."""
+    s = str(name or "")
+    if not s or not s.endswith(".md"):
+        return False
+    if "\x00" in s or "/" in s or "\\" in s:
+        return False
+    if s in (".", "..") or posixpath.basename(s) != s:
+        return False
+    return True
 
 
 class SSHBrainConnector(LTMConnector):
@@ -39,7 +204,7 @@ class SSHBrainConnector(LTMConnector):
     ) -> None:
         self.host = host
         self.remote_path = remote_path or "."
-        self.port = int(port or 22)
+        self.port = 22 if port is None else (port if isinstance(port, bool) else int(port))
         self.username = username
         self._password_resolver = password_resolver or (lambda: None)
         self.key_path = key_path
@@ -48,6 +213,22 @@ class SSHBrainConnector(LTMConnector):
         self._timeout = timeout
 
     # -- connection -------------------------------------------------------
+    def _check_local_only(self) -> None:
+        """C14-B4 (P0): Refuse outbound SSH memory base access while Local only is active."""
+        try:
+            from ..providers import egress as _egress
+
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+        except Exception as exc:  # noqa: BLE001 — fail closed
+            raise LTMWriteRefused(
+                "Local only status could not be checked, so that SSH memory base was not contacted."
+            ) from exc
+        if local_only_on:
+            raise LTMWriteRefused(
+                f"Local only is on, so {self.name} (an SSH memory base) cannot be accessed."
+            )
+
     def _connect(self) -> tuple[Callable[[], None], Any]:
         """Return ``(closer, sftp)``; ``closer()`` tears the connection down.
 
@@ -57,31 +238,57 @@ class SSHBrainConnector(LTMConnector):
         ``RejectPolicy``), a private key (``key_path``) or the vault-resolved
         password, and opens an SFTP channel.
         """
+        self._check_local_only()
+        clean_host, clean_port, _clean_rpath, clean_key, clean_kh = validate_ssh_source(
+            self.host,
+            self.port,
+            self.remote_path,
+            key_path=self.key_path,
+            known_hosts_path=self.known_hosts_path,
+            resolve_dns=False,
+        )
         if self._sftp_factory is not None:
             sftp = self._sftp_factory()
             return (getattr(sftp, "close", lambda: None), sftp)
 
         import paramiko  # lazy: only when a real remote source is used
 
+        # Only perform live DNS SSRF rebinding check when using the real
+        # paramiko library (matching http_rag._uses_mock_or_double_client so
+        # offline tests injecting a fake paramiko module never touch DNS).
+        ssh_cls = getattr(paramiko, "SSHClient", None)
+        is_real_paramiko = isinstance(paramiko, types.ModuleType) and str(
+            getattr(ssh_cls, "__module__", "")
+        ).startswith("paramiko")
+        if is_real_paramiko:
+            validate_ssh_source(
+                clean_host,
+                clean_port,
+                self.remote_path,
+                key_path=clean_key,
+                known_hosts_path=clean_kh,
+                resolve_dns=True,
+            )
+
         client = paramiko.SSHClient()
         load_system = getattr(client, "load_system_host_keys", None)
         if callable(load_system):
             load_system()
-        if self.known_hosts_path:
+        if clean_kh:
             load_custom = getattr(client, "load_host_keys", None)
             if callable(load_custom):
-                load_custom(self.known_hosts_path)
+                load_custom(clean_kh)
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
         kwargs: dict[str, Any] = {
-            "hostname": self.host,
-            "port": self.port,
+            "hostname": clean_host,
+            "port": clean_port,
             "username": self.username or None,
             "timeout": self._timeout,
             "allow_agent": False,
             "look_for_keys": False,
         }
-        if self.key_path:
-            kwargs["key_filename"] = self.key_path
+        if clean_key:
+            kwargs["key_filename"] = clean_key
         else:
             kwargs["password"] = self._password_resolver()
         try:
@@ -122,15 +329,18 @@ class SSHBrainConnector(LTMConnector):
             names = sftp.listdir(self.remote_path)
         except Exception:  # noqa: BLE001 — a missing/denied dir yields no notes
             return []
-        return [n for n in sorted(names) if str(n).endswith(".md")]
+        safe = [str(n) for n in sorted(names) if _is_safe_sftp_filename(n)]
+        return safe[:_MAX_SSH_FILES]
 
     @staticmethod
     def _read(sftp: Any, path: str) -> str:
         try:
             with sftp.open(path, "r") as fh:
-                data = fh.read()
+                data = fh.read(_MAX_SSH_READ_BYTES + 1)
         except Exception:  # noqa: BLE001
             return ""
+        if len(data) > _MAX_SSH_READ_BYTES:
+            data = data[:_MAX_SSH_READ_BYTES]
         return data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
 
     # -- LTMConnector -----------------------------------------------------
@@ -139,6 +349,8 @@ class SSHBrainConnector(LTMConnector):
         try:
             scored: list[tuple[float, dict[str, Any]]] = []
             for name in self._md_files(sftp):
+                if not _is_safe_sftp_filename(name):
+                    continue
                 path = posixpath.join(self.remote_path, name)
                 text = self._read(sftp, path)
                 title = name[:-3] if name.endswith(".md") else name

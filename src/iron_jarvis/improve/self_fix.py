@@ -390,7 +390,7 @@ def _client_names(engine: Any) -> list[Any]:
 def _names_a_client(line: str, tables: list[Any]) -> bool:
     from ..workmap.clients import names
 
-    return any(names.named_in(line, t) for t in tables)
+    return any(names.named_in(line, t, any_case=True) for t in tables)
 
 
 def _walled(text: str, tables: list[Any]) -> str:

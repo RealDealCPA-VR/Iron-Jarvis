@@ -874,24 +874,33 @@ def _criterion(crit: Any) -> Callable[[Any], bool]:
         m = re.match(r"^(<>|<=|>=|=|<|>)(.*)$", crit, re.S)
         if m:
             op, want = m.group(1), m.group(2)
-        try:
-            want = float(str(want).replace(",", "")) if str(want).strip() != "" else want
-        except ValueError:
-            pass
+        if str(want).strip() != "":
+            try:
+                parsed_want = float(str(want).replace(",", ""))
+            except ValueError:
+                pass
+            else:
+                if math.isfinite(parsed_want):
+                    want = parsed_want
     if isinstance(want, bool):
         return lambda v: (v is want) if op == "=" else (v is not want)
-    if isinstance(want, (int, float)):
+    if isinstance(want, (int, float)) and math.isfinite(float(want)):
         target = float(want)
 
         def num_test(v: Any) -> bool:
             if isinstance(v, bool) or v is None or isinstance(v, str):
                 if isinstance(v, str):
                     try:
-                        v = float(v.replace(",", ""))
+                        parsed_v = float(v.replace(",", ""))
                     except ValueError:
                         return op == "<>"
+                    if not math.isfinite(parsed_v):
+                        return op == "<>"
+                    v = parsed_v
                 else:
                     return op == "<>"
+            elif not math.isfinite(float(v)):
+                return op == "<>"
             return {"=": v == target, "<>": v != target, "<": v < target,
                     ">": v > target, "<=": v <= target, ">=": v >= target}[op]
 
@@ -1433,13 +1442,33 @@ def _call(name: str, thunks: list[Thunk], grid: Grid) -> Any:  # noqa: C901 - on
         need(4, 5)
         cost, salvage, life, period = (_as_num(a) for a in args[:4])
         factor = _as_num(args[4]) if n == 5 else 2.0
-        if life <= 0 or period < 1 or period > life:
-            raise ExcelError("#NUM!", "DDB needs a period between 1 and the life")
-        book, dep = cost, 0.0
-        for _ in range(int(math.ceil(period))):
-            dep = min(book * factor / life, max(0.0, book - salvage))
-            book -= dep
-        return dep
+        if (
+            not all(math.isfinite(x) for x in (cost, salvage, life, period, factor))
+            or life <= 0
+            or period < 1
+            or period > life
+            or factor <= 0
+        ):
+            raise ExcelError("#NUM!", "DDB needs a finite positive factor and period between 1 and the life")
+        steps = int(math.ceil(period))
+        if steps <= 10_000:
+            book, dep = cost, 0.0
+            for _ in range(steps):
+                dep = min(book * factor / life, max(0.0, book - salvage))
+                book -= dep
+            return dep
+        # C14-B9: O(1) exact closed-form declining-balance depreciation for huge periods.
+        rate = factor / life
+        if cost <= salvage:
+            return 0.0
+        if rate >= 1.0:
+            # Step 1 writes book down to salvage (or reduces by cost*rate if salvage < 0);
+            # by step >= 3 (here steps > 10_000) remaining book is <= salvage so dep == 0.0.
+            return 0.0
+        prev_book = cost * math.exp((steps - 1) * math.log1p(-rate))
+        if prev_book <= salvage:
+            return 0.0
+        return min(prev_book * rate, max(0.0, prev_book - salvage))
     raise _not_supported(name)
 
 

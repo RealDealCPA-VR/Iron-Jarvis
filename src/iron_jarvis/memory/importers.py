@@ -235,15 +235,27 @@ def _chatgpt_conversations(data: list) -> str:
     for conv in data:
         if total >= MAX_EXPORT_INPUT:
             break
+        if not isinstance(conv, dict):
+            continue
         title = str(conv.get("title") or "").strip()
         user_texts: list[str] = []
-        mapping = conv.get("mapping") or {}
+        mapping = conv.get("mapping")
+        if not isinstance(mapping, dict):
+            continue
         for node in mapping.values():
-            msg = (node or {}).get("message") or {}
-            role = ((msg.get("author") or {}).get("role") or "").lower()
+            if not isinstance(node, dict):
+                continue
+            msg = node.get("message")
+            if not isinstance(msg, dict):
+                continue
+            author = msg.get("author")
+            role = (str(author.get("role") or "") if isinstance(author, dict) else "").lower()
             if role != "user":
                 continue
-            parts = (msg.get("content") or {}).get("parts") or []
+            content = msg.get("content")
+            parts = content.get("parts") if isinstance(content, dict) else None
+            if not isinstance(parts, list):
+                continue
             for p in parts:
                 if isinstance(p, str) and p.strip():
                     user_texts.append(p.strip()[:800])
@@ -263,11 +275,17 @@ def _claude_conversations(data: list) -> str:
     for conv in data:
         if total >= MAX_EXPORT_INPUT:
             break
+        if not isinstance(conv, dict):
+            continue
         name = str(conv.get("name") or "").strip()
+        raw_msgs = conv.get("chat_messages")
+        if not isinstance(raw_msgs, list):
+            continue
         texts = [
             str(m.get("text") or "").strip()[:800]
-            for m in conv.get("chat_messages") or []
-            if str(m.get("sender") or "").lower() in ("human", "user")
+            for m in raw_msgs
+            if isinstance(m, dict)
+            and str(m.get("sender") or "").lower() in ("human", "user")
             and str(m.get("text") or "").strip()
         ]
         if not texts:
@@ -283,7 +301,9 @@ def _takeout_activity(data: list) -> str:
     …}] — the prompts are the user-side text."""
     prompts: list[str] = []
     for item in data:
-        title = str((item or {}).get("title") or "")
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "")
         if title.lower().startswith("prompted"):
             prompts.append(title[len("Prompted") :].strip(" :")[:800])
     return "\n".join(prompts)[:MAX_EXPORT_INPUT]

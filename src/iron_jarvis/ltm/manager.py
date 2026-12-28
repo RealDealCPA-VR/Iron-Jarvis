@@ -83,7 +83,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .base import LTMConnector, _mask_ltm_text
+from .base import LTMConnector, LTMWriteRefused, _mask_ltm_text
 
 log = logging.getLogger(__name__)
 
@@ -364,16 +364,25 @@ class LongTermMemory:
         """
         # C12-A7 (P0): Enforce active Local-only scope on every LTM search so
         # direct callers never send queries to remote cloud LTM connectors.
-        from ..providers import egress as _egress
+        try:
+            from ..providers import egress as _egress
 
-        if _egress.current_scope().on:
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+        except Exception:  # noqa: BLE001 — fail closed if Local-only scope cannot be read
+            local_only_on = True
+            _egress = None  # type: ignore[assignment]
+
+        if local_only_on:
             if source is not None:
                 conn = self._connectors.get(source)
                 if conn is None:
                     raise ValueError(f"unknown LTM source '{source}'")
-                if not _egress.ltm_connector_is_local(conn):
+                if _egress is None or not _egress.ltm_connector_is_local(conn):
                     return []
             else:
+                if _egress is None:
+                    return []
                 local = _egress.local_ltm(self)
                 if local is not self:
                     return local.search(
@@ -398,6 +407,21 @@ class LongTermMemory:
         conn = self._connectors.get(source)
         if conn is None:
             raise ValueError(f"unknown LTM source '{source}'")
+        # C14-B4 (P0): Enforce active Local-only scope on LTM appends (fail closed).
+        try:
+            from ..providers import egress as _egress
+
+            sc = _egress.current_scope()
+            local_only_on = bool(sc.on or sc.unread)
+            conn_is_local = _egress.ltm_connector_is_local(conn) if local_only_on else True
+        except Exception as exc:  # noqa: BLE001 — fail closed if scope is unreadable
+            raise LTMWriteRefused(
+                "Local only status could not be checked, so nothing was written to that memory base."
+            ) from exc
+        if local_only_on and not conn_is_local:
+            raise LTMWriteRefused(
+                f"Local only is on, so nothing can be written to {source} (a remote memory base)."
+            )
         # C8-A9 defense-in-depth: mask secret-shaped values before any connector
         # (Markdown, Notion, Cloud, MCP, or custom) persists an LTM note.
         ref = conn.append(

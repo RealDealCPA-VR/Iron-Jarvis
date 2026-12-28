@@ -198,6 +198,23 @@ def register_secrets_and_integrations(app: FastAPI, d) -> None:
         )
         if problem:
             raise HTTPException(status_code=400, detail=problem)
+        # C14-B8 (P1): Enforce the same plaintext-key guard as POST /integrations
+        # so API keys cannot be stored in plaintext auth_user/auth_header or
+        # other string config fields via /configure.
+        kind = str(merged.get("auth_kind") or "bearer").strip().lower()
+        plain = (
+            str(merged.get("auth_user") or "")
+            if kind == "basic"
+            else str(merged.get("auth_header") or "")
+            if kind == "header"
+            else ""
+        )
+        if plain.strip() and _comm_mod()._plain_box_holds_a_key(plain, ""):
+            raise HTTPException(status_code=400, detail=PLAIN_BOX_HOLDS_KEY)
+        for cfg_val in merged.values():
+            if isinstance(cfg_val, str) and cfg_val.strip():
+                if _comm_mod()._plain_box_holds_a_key(cfg_val, ""):
+                    raise HTTPException(status_code=400, detail=PLAIN_BOX_HOLDS_KEY)
         d.platform.integrations.configure(iid, merged)
         return {"id": iid, "configured": True}
 

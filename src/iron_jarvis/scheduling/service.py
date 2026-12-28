@@ -260,6 +260,28 @@ class Scheduler:
 
     # --- validation -------------------------------------------------------
 
+    #: C14-B10 (P1): Maximum allowed interval_seconds (10 years) to prevent
+    #: datetime OverflowError from bricking Scheduler.start().
+    MAX_INTERVAL_SECONDS = 10 * 365 * 86400
+
+    @classmethod
+    def _validate_interval_seconds(cls, value: Any) -> int:
+        if isinstance(value, bool):
+            raise ValueError(
+                f"interval_seconds must be an integer between 1 and {cls.MAX_INTERVAL_SECONDS}"
+            )
+        try:
+            interval = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"interval_seconds must be an integer between 1 and {cls.MAX_INTERVAL_SECONDS}"
+            ) from exc
+        if interval <= 0 or interval > cls.MAX_INTERVAL_SECONDS:
+            raise ValueError(
+                f"interval_seconds must be between 1 and {cls.MAX_INTERVAL_SECONDS}"
+            )
+        return interval
+
     @staticmethod
     def validate_cron(expr: str) -> bool:
         """Return True iff ``expr`` is a valid 5-field crontab expression."""
@@ -309,13 +331,17 @@ class Scheduler:
             # The FIRST fire is one interval after the anchor (as APScheduler's
             # own default is one interval after "now"): a start_date equal to
             # "now" would make the trigger due at once.
+            interval = self._validate_interval_seconds(rec.interval_seconds)
             anchor = rec.last_run or rec.created_at
             first = None
             if anchor is not None:
-                first = _aware(anchor, timezone.utc) + timedelta(
-                    seconds=int(rec.interval_seconds)
-                )
-            return _interval_trigger(rec.interval_seconds, tz, first)
+                try:
+                    first = _aware(anchor, timezone.utc) + timedelta(seconds=interval)
+                except OverflowError as exc:
+                    raise ValueError(
+                        f"interval_seconds {interval} overflows calendar range"
+                    ) from exc
+            return _interval_trigger(interval, tz, first)
         return _cron_trigger(rec.cron, tz)
 
     def _next_run_for_record(self, rec: ScheduledTaskRecord) -> datetime | None:
@@ -370,9 +396,7 @@ class Scheduler:
             run_at_dt = _naive_in_zone(_parse_datetime(run_at), self.scheduler.timezone)
             trigger_type = "date"
         else:
-            interval = int(interval_seconds)
-            if interval <= 0:
-                raise ValueError("interval_seconds must be a positive integer")
+            interval = self._validate_interval_seconds(interval_seconds)
             trigger_type = "interval"
 
         record = ScheduledTaskRecord(
@@ -451,9 +475,7 @@ class Scheduler:
                 None,
             )
         elif interval_seconds is not None:
-            interval = int(interval_seconds)
-            if interval <= 0:
-                raise ValueError("interval_seconds must be a positive integer")
+            interval = self._validate_interval_seconds(interval_seconds)
             new_trigger = ("interval", "", None, interval)
         # The "until" (38-a), validated BEFORE touching the row too.
         until: Any = _KEEP
@@ -737,7 +759,14 @@ class Scheduler:
         self._reconcile_recurring()
         for task in self.list():
             if task.enabled:
-                self._schedule_job(task)
+                try:
+                    self._schedule_job(task)
+                except (ValueError, OverflowError, OSError):
+                    log.warning(
+                        "scheduler: skipping task %r with invalid or out-of-range trigger",
+                        task.name,
+                        exc_info=True,
+                    )
         if not self.scheduler.running:
             self.scheduler.start()
         # …and one still ahead is armed again (a job does not outlive a run).

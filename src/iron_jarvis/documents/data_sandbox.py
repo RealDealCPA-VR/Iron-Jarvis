@@ -534,7 +534,7 @@ _NO_IMPORT_OS_LOW = frozenset({
     "sqlite3", "_sqlite3", "pwd", "grp", "spwd",
     "fcntl", "termios", "pty", "resource", "syslog", "_socket",
     "ssl", "_ssl", "dbm", "_dbm", "_gdbm", "_ndbm",
-    "_posixshmem", "_scproxy", "ossaudiodev", "nis",
+    "_posixshmem", "mmap", "_scproxy", "ossaudiodev", "nis",
 })
 
 _S_IFDIR = 0o040000
@@ -2178,6 +2178,7 @@ def _make_audit_hook(
             ev.startswith("winreg.")
             or ev.startswith("sqlite3.")
             or ev.startswith("ssl.")
+            or ev.startswith("mmap.")
             or ev in ("_wmi.exec_query", "os.listvolumes", "os.listmounts", "os.listdrives")
         ):
             raise _PermissionError(f"Operation {ev} is disabled inside run_data_script")

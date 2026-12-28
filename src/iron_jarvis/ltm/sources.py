@@ -34,7 +34,7 @@ from .gdrive import GoogleDriveConnector
 from .http_rag import HttpRagConfig, HttpRagConnector, has_auth_headers, validate_rag_url
 from .notion import NotionConnector, validate_database_id
 from .onedrive import OneDriveConnector
-from .ssh import SSHBrainConnector
+from .ssh import SSHBrainConnector, validate_ssh_source
 
 if TYPE_CHECKING:  # avoid heavy imports at module load
     from sqlalchemy import Engine
@@ -125,8 +125,15 @@ class CustomSourceStore:
             raise ValueError(
                 f"unknown LTM source kind {kind!r}; expected one of {SOURCE_KINDS}"
             )
-        if kind == "ssh" and not (host.strip() and path.strip()):
-            raise ValueError("an ssh source needs a host and a remote path")
+        validated_port = 22 if port is None else int(port or 22)
+        if kind == "ssh":
+            host, validated_port, path, key_path, _kh = validate_ssh_source(
+                host,
+                port,
+                path,
+                key_path=key_path,
+                resolve_dns=False,
+            )
         if kind == "notion":
             database_id = validate_database_id(database_id)
         if kind == "mcp":
@@ -202,7 +209,7 @@ class CustomSourceStore:
             record.database_id = database_id
             record.token_secret = token_secret
             record.host = host
-            record.port = int(port or 22)
+            record.port = validated_port
             record.username = username
             record.key_path = key_path
             record.endpoint_url = endpoint_url

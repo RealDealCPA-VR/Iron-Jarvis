@@ -710,18 +710,24 @@ class GoogleAdapter(LLMAdapter):
                     chunk = json.loads(payload)
                 except json.JSONDecodeError:
                     continue
-                candidates = chunk.get("candidates") or []
+                if not isinstance(chunk, dict):
+                    continue
+                raw_candidates = chunk.get("candidates")
+                candidates = raw_candidates if isinstance(raw_candidates, list) else []
                 if candidates:
                     last_candidates = candidates
                 fb = chunk.get("promptFeedback")
                 if isinstance(fb, dict) and fb.get("blockReason"):
                     prompt_feedback = fb
-                candidate = candidates[0] if candidates else {}
+                candidate = candidates[0] if (candidates and isinstance(candidates[0], dict)) else {}
                 if candidate.get("finishReason"):
                     last_finish = candidate.get("finishReason")
-                for part in ((candidate.get("content") or {}).get("parts")) or []:
-                    if isinstance(part, dict):
-                        _fold_stream_part(raw_parts, part)
+                content_obj = candidate.get("content")
+                parts_obj = content_obj.get("parts") if isinstance(content_obj, dict) else None
+                for part in (parts_obj if isinstance(parts_obj, list) else []):
+                    if not isinstance(part, dict):
+                        continue
+                    _fold_stream_part(raw_parts, part)
                     text = part.get("text")
                     if _is_thought(part):
                         # v1.323.0: a thought streams as `thinking` — never
@@ -730,17 +736,18 @@ class GoogleAdapter(LLMAdapter):
                             thinking_parts.append(text)
                             yield {"type": "thinking", "text": text}
                         continue
-                    if text:
+                    if isinstance(text, str) and text:
                         text_parts.append(text)
                         yield {"type": "text", "text": text}
                     fc = part.get("functionCall")
-                    if fc:
-                        name = fc.get("name", "")
+                    if isinstance(fc, dict):
+                        name = str(fc.get("name") or "")
+                        fc_args = fc.get("args")
                         tool_calls.append(
                             ToolCall(
                                 id=f"{name}_{len(tool_calls)}",
                                 name=name,
-                                arguments=dict(fc.get("args") or {}),
+                                arguments=dict(fc_args) if isinstance(fc_args, dict) else {},
                             )
                         )
                 meta = chunk.get("usageMetadata")
