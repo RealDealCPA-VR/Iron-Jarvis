@@ -315,6 +315,7 @@ export function EndpointModelPicker({
   }
 
   function onFilterKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     // Every key handled here stays here: Enter must not save the form and
     // Escape must not close whatever holds it.
     if (e.key === "ArrowDown") {

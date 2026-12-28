@@ -41,6 +41,7 @@ export function AskStopLine({
   /** The question goes (after Stop, too). */
   onKeep: () => void;
 }) {
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -48,6 +49,8 @@ export function AskStopLine({
     box.current?.focus();
   }, []);
   async function stop() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -56,6 +59,7 @@ export function AskStopLine({
       onDone(answerNote(answer) || ask.stop.note || TAKEN_OFF);
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : DID_NOT_WORK);
+      busyRef.current = false;
       setBusy(false);
     }
   }

@@ -10,7 +10,7 @@
  * a row that runs for real and was not changed.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { post } from "@/lib/api";
 import { decodeRehearseView, READY_WORDS, CHANGED_WORDS, KEEP_WITHOUT_WORDS } from "@/lib/rehearseFirst";
 
@@ -28,6 +28,7 @@ export function RehearseFirstLine({
   onChanged?: () => void;
 }) {
   const view = decodeRehearseView(raw);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   if (!view || !id) return null;
@@ -35,6 +36,8 @@ export function RehearseFirstLine({
   if (!waits && !view.changed) return null;
 
   async function keep() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -43,6 +46,7 @@ export function RehearseFirstLine({
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "That did not change. Try again.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import SessionBoard from "@/components/sessions/SessionBoard";
 import Link from "next/link";
 import {
@@ -124,13 +124,15 @@ function SessionsList() {
   const sessions = useMemo(() => data?.sessions ?? [], [data]);
 
   // Row + maintenance action state.
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const stoppingRef = useRef(new Set<string>());
+  const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Per-row delete: first click arms ("Confirm?"), second click deletes.
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const deletingRef = useRef(new Set<string>());
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
 
   // Auto-dismiss the maintenance "toast".
   useEffect(() => {
@@ -239,29 +241,35 @@ function SessionsList() {
   );
 
   async function stopSession(id: string) {
-    setStoppingId(id);
+    if (stoppingRef.current.has(id)) return;
+    stoppingRef.current.add(id);
+    setStoppingIds(new Set(stoppingRef.current));
     setActionError(null);
     try {
-      await post(`/sessions/${id}/cancel`);
+      await post(`/sessions/${encodeURIComponent(id)}/cancel`);
       reload();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setStoppingId(null);
+      stoppingRef.current.delete(id);
+      setStoppingIds(new Set(stoppingRef.current));
     }
   }
 
   async function deleteSession(id: string) {
+    if (deletingRef.current.has(id)) return;
+    deletingRef.current.add(id);
+    setDeletingIds(new Set(deletingRef.current));
     setActionError(null);
-    setDeletingId(id);
     try {
-      await del(`/sessions/${id}`);
+      await del(`/sessions/${encodeURIComponent(id)}`);
       reload();
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setDeletingId(null);
-      setConfirmDeleteId(null);
+      deletingRef.current.delete(id);
+      setDeletingIds(new Set(deletingRef.current));
+      setConfirmDeleteId((cur) => (cur === id ? null : cur));
     }
   }
 
@@ -475,6 +483,11 @@ function SessionsList() {
                   <ErrorNote>{actionError}</ErrorNote>
                 </div>
               )}
+              {error && data && error.status !== 0 && (
+                <div className="mb-3">
+                  <LoadFailedLine thing="Agent runs" error={error} onRetry={reload} />
+                </div>
+              )}
 
               {loading && !data ? (
                 <SkeletonRows rows={6} />
@@ -624,12 +637,12 @@ function SessionsList() {
                                 {active && (
                                   <button
                                     type="button"
-                                    onClick={() => stopSession(s.id)}
-                                    disabled={stoppingId === s.id}
+                                    onClick={() => void stopSession(s.id)}
+                                    disabled={stoppingIds.has(s.id)}
                                     title="Stop this run"
                                     className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1 text-xs font-medium text-zinc-400 transition-colors hover:border-amber-500/40 hover:text-amber-300 disabled:opacity-50"
                                   >
-                                    {stoppingId === s.id ? (
+                                    {stoppingIds.has(s.id) ? (
                                       <LoaderInline label="Stopping…" />
                                     ) : (
                                       <>
@@ -646,13 +659,14 @@ function SessionsList() {
                                     onClick={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
+                                      if (deletingRef.current.has(s.id)) return;
                                       if (confirmDeleteId !== s.id) {
                                         setConfirmDeleteId(s.id);
                                         return;
                                       }
                                       void deleteSession(s.id);
                                     }}
-                                    disabled={deletingId === s.id}
+                                    disabled={deletingIds.has(s.id)}
                                     title={
                                       confirmDeleteId === s.id
                                         ? "Click again to move this run to the app's trash"
@@ -665,7 +679,7 @@ function SessionsList() {
                                         : "px-1.5 text-zinc-500 hover:bg-rose-500/10 hover:text-rose-300"
                                     }`}
                                   >
-                                    {deletingId === s.id ? (
+                                    {deletingIds.has(s.id) ? (
                                       <LoaderInline />
                                     ) : confirmDeleteId === s.id ? (
                                       <>

@@ -33,7 +33,7 @@
  * question is asked once, and a reopened chat shows only the answer.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Lightbulb, Loader2 } from "lucide-react";
 import { post } from "@/lib/api";
@@ -71,66 +71,95 @@ export function WorkNotice({ notice, chatThreadId, onSettle }: WorkNoticeProps) 
   // 03-d: the question the third No in a row carried (until answered).
   const [ask, setAsk] = useState<AskStop | null>(null);
   const [asking, setAsking] = useState(false);
-  const n = local ?? notice;
+  const pendingRef = useRef(false);
+  const askingRef = useRef(false);
+  const idRef = useRef(notice.id);
+  idRef.current = notice.id;
+  const n = local && local.id === notice.id ? local : notice;
   const id = notice.id;
   // "A suggestion shown in chat marks its bell row read" (lib/workNotice).
   useEffect(() => {
+    pendingRef.current = false;
+    askingRef.current = false;
+    setLocal(null);
+    setPending(null);
+    setError(null);
+    setAsk(null);
+    setAsking(false);
     noteNoticeSeen(id);
   }, [id]);
 
-  function settle(state: WorkNoticeState, note: string) {
-    const next: ChatWorkNotice = { ...n, state, ...(note ? { note } : {}) };
+  function settle(base: ChatWorkNotice, state: WorkNoticeState, note: string) {
+    const next: ChatWorkNotice = { ...base, state, ...(note ? { note } : {}) };
     setLocal(next);
     onSettle?.(next);
   }
 
   async function answer(kind: "yes" | "no" | "stop") {
-    if (pending) return;
+    if (pendingRef.current) return;
+    const base = n;
+    const startId = base.id;
+    pendingRef.current = true;
     setPending(kind);
     setError(null);
     try {
       if (kind === "yes") {
-        const chat = n.how === "run" ? (chatThreadId?.() ?? "").trim() : "";
-        const res = await post<unknown>(workNoticeApprovePath(n.id), chat ? { chat_thread_id: chat } : {});
+        const chat = base.how === "run" ? (chatThreadId?.() ?? "").trim() : "";
+        const res = await post<unknown>(workNoticeApprovePath(startId), chat ? { chat_thread_id: chat } : {});
+        if (idRef.current !== startId) return;
         const door = noticeDoor(res);
-        settle("yes", answerNote(res) || (n.how === "run" ? WORK_NOTICE_AFTER_RUN : WORK_NOTICE_AFTER_CHAT));
+        settle(base, "yes", answerNote(res) || (base.how === "run" ? WORK_NOTICE_AFTER_RUN : WORK_NOTICE_AFTER_CHAT));
         if (door) doorNav.go(door);
       } else if (kind === "no") {
-        const res = await post<unknown>(workNoticeRejectPath(n.id), {});
-        settle("no", WORK_NOTICE_AFTER_NO);
+        const res = await post<unknown>(workNoticeRejectPath(startId), {});
+        if (idRef.current !== startId) return;
+        settle(base, "no", WORK_NOTICE_AFTER_NO);
         setAsk(askStopOf(res));
       } else {
-        const res = await post<unknown>(workNoticeRejectPath(n.id), { stop_kind: true });
-        settle("stop", answerNote(res) || WORK_NOTICE_AFTER_NO);
+        const res = await post<unknown>(workNoticeRejectPath(startId), { stop_kind: true });
+        if (idRef.current !== startId) return;
+        settle(base, "stop", answerNote(res) || WORK_NOTICE_AFTER_NO);
       }
     } catch (e) {
+      if (idRef.current !== startId) return;
       const f = failureOf(e);
       if (f.status === 404 || f.status === 409) {
         // Answered somewhere else, or no longer true: the line's own words
         // (the route's say "proposal is already …").
-        settle("gone", WORK_NOTICE_GONE);
+        settle(base, "gone", WORK_NOTICE_GONE);
         return;
       }
       // Refused (Emergency stop, a run that could not start): the route's
       // own sentence ("Emergency stop is on, so nothing starts. …").
       setError((f.message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      setPending(null);
+      if (idRef.current === startId) {
+        pendingRef.current = false;
+        setPending(null);
+      }
     }
   }
 
   async function stopKind(q: AskStop) {
-    if (asking) return;
+    if (askingRef.current) return;
+    const base = n;
+    const startId = base.id;
+    askingRef.current = true;
     setAsking(true);
     setError(null);
     try {
       const res = await post<unknown>(q.stop.path, q.stop.body);
+      if (idRef.current !== startId) return;
       setAsk(null);
-      settle("stop", answerNote(res) || q.stop.note || WORK_NOTICE_AFTER_NO);
+      settle(base, "stop", answerNote(res) || q.stop.note || WORK_NOTICE_AFTER_NO);
     } catch (e) {
+      if (idRef.current !== startId) return;
       setError((failureOf(e).message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      setAsking(false);
+      if (idRef.current === startId) {
+        askingRef.current = false;
+        setAsking(false);
+      }
     }
   }
 

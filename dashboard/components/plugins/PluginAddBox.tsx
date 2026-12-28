@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Lock, Plus, Search, Shield, X } from "lucide-react";
 import { ApiError, post } from "@/lib/api";
@@ -56,21 +56,37 @@ export function PluginAddBox({
   const [addedMsg, setAddedMsg] = useState<string | null>(null);
   const [signInServerId, setSignInServerId] = useState<string | null>(null);
 
+  const inspectSeqRef = useRef(0);
+  const addingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const runInspect = useCallback(async (raw: string) => {
     const trimmed = raw.trim();
-    if (!trimmed) return;
+    if (!trimmed || addingRef.current) return;
+    const seq = ++inspectSeqRef.current;
     setBusy(true);
     setError(null);
     setAddedMsg(null);
     setSignInServerId(null);
     try {
       const res = await post<InspectionReport>("/plugins/inspect", { target: trimmed });
+      if (!mountedRef.current || seq !== inspectSeqRef.current) return;
       setReport(res);
     } catch (caught) {
+      if (!mountedRef.current || seq !== inspectSeqRef.current) return;
       setError(caught instanceof ApiError ? caught.message : "Could not inspect that right now.");
       setReport(null);
     } finally {
-      setBusy(false);
+      if (seq === inspectSeqRef.current && mountedRef.current) {
+        setBusy(false);
+      }
     }
   }, []);
 
@@ -86,12 +102,15 @@ export function PluginAddBox({
 
   async function inspect(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (addingRef.current) return;
     await runInspect(target);
   }
 
   async function confirmAdd() {
-    if (!report || adding) return;
+    if (!report || addingRef.current) return;
+    inspectSeqRef.current += 1;
+    setBusy(false);
+    addingRef.current = true;
     setAdding(true);
     setError(null);
     setSignInServerId(null);
@@ -105,6 +124,7 @@ export function PluginAddBox({
         needs_sign_in?: boolean;
         catalog_id?: string;
       }>("/plugins/add", { target: report.target, approved: true });
+      if (!mountedRef.current) return;
       if (res?.needs_connect_card) {
         if (res.catalog_id && onOpenCatalogApp) {
           onOpenCatalogApp(res.catalog_id);
@@ -123,9 +143,11 @@ export function PluginAddBox({
       setTarget("");
       await onAdded();
     } catch (caught) {
+      if (!mountedRef.current) return;
       setError(caught instanceof ApiError ? caught.message : "Could not add this plug-in.");
     } finally {
-      setAdding(false);
+      addingRef.current = false;
+      if (mountedRef.current) setAdding(false);
     }
   }
 
@@ -151,6 +173,7 @@ export function PluginAddBox({
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
+          disabled={adding}
           data-testid="plugin-inspect-choose"
           className="btn-ghost btn-sm shrink-0"
         >
@@ -158,7 +181,7 @@ export function PluginAddBox({
         </button>
         <button
           type="submit"
-          disabled={busy || !target.trim()}
+          disabled={busy || adding || !target.trim()}
           data-testid="plugin-inspect-submit"
           className="btn-ghost btn-sm shrink-0"
         >
@@ -227,9 +250,15 @@ export function PluginAddBox({
             </div>
             <button
               type="button"
-              onClick={() => setReport(null)}
+              onClick={() => {
+                if (addingRef.current) return;
+                inspectSeqRef.current += 1;
+                setBusy(false);
+                setReport(null);
+              }}
+              disabled={adding}
               aria-label="Dismiss preview"
-              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100"
+              className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-100 disabled:opacity-40"
             >
               <X size={14} aria-hidden />
             </button>
@@ -277,7 +306,12 @@ export function PluginAddBox({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setReport(null)}
+                onClick={() => {
+                  if (addingRef.current) return;
+                  inspectSeqRef.current += 1;
+                  setBusy(false);
+                  setReport(null);
+                }}
                 className="btn-ghost btn-sm"
                 disabled={adding}
               >

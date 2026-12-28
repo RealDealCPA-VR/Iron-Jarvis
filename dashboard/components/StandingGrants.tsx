@@ -83,7 +83,8 @@ export function GrantRow({
         onConfirm={() => onRevoke(g)}
         label={busy ? "Revoking…" : "Revoke"}
         confirmLabel="Revoke?"
-        title={`Revoke this grant for ${g.tool} — it asks again from the next call`}
+        disabled={busy}
+        title={`Revoke this grant for ${g.tool}: it asks again from the next call`}
       />
     </li>
   );
@@ -111,7 +112,8 @@ export function StandingGrants() {
     if (stale) reload();
   }, [events, reload]);
 
-  const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(new Set<string>());
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
 
   // No route (older daemon) or no daemon: nothing. The page's OfflineHint
@@ -122,7 +124,9 @@ export function StandingGrants() {
   const rows = (grants.data?.grants ?? []).filter((g) => g && typeof g.id === "string");
 
   async function revoke(g: StandingGrant) {
-    setBusy(g.id);
+    if (busyRef.current.has(g.id)) return;
+    busyRef.current.add(g.id);
+    setBusyIds(new Set(busyRef.current));
     setError(null);
     try {
       await post(`/grants/${encodeURIComponent(g.id)}/revoke`);
@@ -130,7 +134,8 @@ export function StandingGrants() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(null);
+      busyRef.current.delete(g.id);
+      setBusyIds(new Set(busyRef.current));
     }
   }
 
@@ -162,7 +167,7 @@ export function StandingGrants() {
         ) : (
           <ul className="space-y-1.5">
             {rows.map((g) => (
-              <GrantRow key={g.id} grant={g} busy={busy === g.id} onRevoke={revoke} />
+              <GrantRow key={g.id} grant={g} busy={busyIds.has(g.id)} onRevoke={revoke} />
             ))}
           </ul>
         )}

@@ -367,12 +367,15 @@ export function ConnectDoors({
   const { busy: pressBusy, note: pressNote, press } = useAnswerPress(after);
 
   // --- subscription door ---------------------------------------------------
+  const rescanRef = useRef(false);
   const [rescanBusy, setRescanBusy] = useState(false);
   /** v1.445.0: per CLI, the check-now press's answer when it still reads
    *  signed out. */
   const [checkNote, setCheckNote] = useState<Record<string, string>>({});
 
   async function rescan(c?: SubscriptionCli, lookFor: "signed-in" | "installed" = "signed-in") {
+    if (rescanRef.current) return;
+    rescanRef.current = true;
     setRescanBusy(true);
     if (c) setCheckNote((n) => ({ ...n, [c.cli]: "" }));
     try {
@@ -396,6 +399,7 @@ export function ConnectDoors({
     } catch (e) {
       if (c) setCheckNote((n) => ({ ...n, [c.cli]: errText(e) }));
     } finally {
+      rescanRef.current = false;
       after();
       setRescanBusy(false);
     }
@@ -449,6 +453,7 @@ export function ConnectDoors({
      reports available once `ollama_base_url` is CONFIGURED. Saving the default
      local URL is the real mechanism; availability still requires the server
      to actually be REACHABLE, so this cannot fake a green. */
+  const ollamaRef = useRef(false);
   const [ollamaBusy, setOllamaBusy] = useState(false);
   const [ollamaSaved, setOllamaSaved] = useState(false);
   const [ollamaError, setOllamaError] = useState<string | null>(null);
@@ -470,6 +475,8 @@ export function ConnectDoors({
   };
 
   async function connectOllama() {
+    if (ollamaRef.current) return;
+    ollamaRef.current = true;
     setOllamaBusy(true);
     setOllamaError(null);
     try {
@@ -480,6 +487,7 @@ export function ConnectDoors({
     } catch (e) {
       setOllamaError(errText(e));
     } finally {
+      ollamaRef.current = false;
       setOllamaBusy(false);
     }
   }
@@ -531,6 +539,7 @@ export function ConnectDoors({
   const [keyValue, setKeyValue] = useState("");
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [customModel, setCustomModel] = useState("");
+  const keyRef = useRef(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [keyResult, setKeyResult] = useState<ConnectionTestResult | null>(null);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -577,8 +586,10 @@ export function ConnectDoors({
      one press as "Use … for answers", whose "Done — … answers you now" the
      chat keeps saying after the doors are gone (onChosen). */
   async function connectKey() {
+    if (keyRef.current) return;
     const isCustom = keyProvider === "custom";
     if (isCustom ? !customBaseUrl.trim() : !keyValue.trim()) return;
+    keyRef.current = true;
     setKeyBusy(true);
     setKeyError(null);
     setKeyResult(null);
@@ -636,6 +647,7 @@ export function ConnectDoors({
     } catch (e) {
       setKeyError(errText(e));
     } finally {
+      keyRef.current = false;
       setKeyBusy(false);
     }
   }

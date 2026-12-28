@@ -488,12 +488,15 @@ function TileShare({
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
   const dlRef = useRef<HTMLAnchorElement | null>(null);
+  const publishBusyRef = useRef(false);
 
   const publish = useCallback(async () => {
-    if (!(await confirmPublish())) return;
-    setBusy(true);
-    setErr(null);
+    if (publishBusyRef.current) return;
+    publishBusyRef.current = true;
     try {
+      if (!(await confirmPublish())) return;
+      setBusy(true);
+      setErr(null);
       const res = await post<{ url: string }>("/creative/publish", publishBody);
       setUrl(res.url);
     } catch (e) {
@@ -503,6 +506,7 @@ function TileShare({
         notConnected: ae.status === 424,
       });
     } finally {
+      publishBusyRef.current = false;
       setBusy(false);
     }
     // publishBody is a fresh object each render; the tile identity is stable, so
@@ -520,7 +524,7 @@ function TileShare({
     const r = btnRef.current?.getBoundingClientRect();
     if (r) setPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
     setOpen(true);
-    if (!url && !busy) void publish();
+    if (!url && !busy && !publishBusyRef.current) void publish();
   };
 
   // Close the popover on outside click / Esc / scroll / resize (fixed anchor).
@@ -577,7 +581,7 @@ function TileShare({
         >
           {busy && <LoaderInline label="Preparing share link…" />}
           {err && (
-            <p className="text-[11px] text-rose-300">
+            <p role="alert" className="text-[11px] text-rose-300">
               {err.detail}
               {err.notConnected && (
                 <>
@@ -849,7 +853,7 @@ function MakePlayable({
             convert anyway
           </button>
         )}
-        {err && <span className="text-rose-300">{err}</span>}
+        {err && <span role="alert" className="text-rose-300">{err}</span>}
       </span>
     );
   }
@@ -874,7 +878,7 @@ function MakePlayable({
         <Wand2 size={13} /> Make playable
       </button>
       <span className="text-[10px] text-zinc-500">{info.reason}</span>
-      {err && <span className="text-[11px] text-rose-300">{err}</span>}
+      {err && <span role="alert" className="text-[11px] text-rose-300">{err}</span>}
     </span>
   );
 }
@@ -1174,8 +1178,12 @@ function MediaLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [onPrev, onNext]);
 
+  const pubBusyRef = useRef(false);
+  const delBusyRef = useRef(false);
+
   const doDelete = async () => {
-    if (!deleteName || delBusy) return;
+    if (!deleteName || delBusy || delBusyRef.current) return;
+    delBusyRef.current = true;
     setDelBusy(true);
     setDelErr(null);
     try {
@@ -1184,6 +1192,7 @@ function MediaLightbox({
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(String(e), 0);
       setDelErr(err.status === 0 ? couldntWhileNoAnswer("delete it") : err.message);
+      delBusyRef.current = false;
       setDelBusy(false);
     }
   };
@@ -1193,10 +1202,12 @@ function MediaLightbox({
    *  a public CDN on a single click, which is the one action on this dialog
    *  that cannot be taken back. */
   const publish = async (): Promise<boolean> => {
-    if (!(await confirmPublish())) return false;
-    setPubBusy(true);
-    setPubErr(null);
+    if (pubBusyRef.current) return false;
+    pubBusyRef.current = true;
     try {
+      if (!(await confirmPublish())) return false;
+      setPubBusy(true);
+      setPubErr(null);
       const res = await post<{ url: string }>("/creative/publish", publishBody);
       setPubUrl(res.url);
       return true;
@@ -1205,6 +1216,7 @@ function MediaLightbox({
       setPubErr({ detail: err.message, notConnected: err.status === 424 });
       return false;
     } finally {
+      pubBusyRef.current = false;
       setPubBusy(false);
     }
   };
@@ -1218,7 +1230,7 @@ function MediaLightbox({
       setShareOpen(true);
       return;
     }
-    if (pubBusy) return;
+    if (pubBusy || pubBusyRef.current) return;
     setShareBusy(true);
     try {
       if (await publish()) setShareOpen(true);
@@ -2376,13 +2388,19 @@ function StudioView({
    *  session ran with). Every failure lands in `startErr`, which both phases
    *  render — a launch triggered from the live phase used to set an error only
    *  the hidden setup UI could show. */
+  const startBusyRef = useRef(false);
+  const sendBusyRef = useRef(false);
+  const intakeBusyRef = useRef(false);
+  const endingRef = useRef(false);
+
   const launch = async (opts: {
     cliId: string;
     dir: string;
     skillValue: string;
     autopilot: boolean;
   }) => {
-    if (startBusy) return;
+    if (startBusy || startBusyRef.current) return;
+    startBusyRef.current = true;
     setStartBusy(true);
     setStartErr(null);
     // Snapshot the destination BEFORE launching — anything after this counts
@@ -2452,6 +2470,7 @@ function StudioView({
         installUrl: err.status === 424 ? (engine?.url ?? null) : null,
       });
     } finally {
+      startBusyRef.current = false;
       setStartBusy(false);
     }
   };
@@ -2531,12 +2550,13 @@ function StudioView({
    *  the composer's send and the boot-queue auto-fire. Returns false on error
    *  (sayErr is set and the text is put back in the draft so nothing is lost). */
   const postBrief = async (text: string): Promise<boolean> => {
-    if (!session) return false;
+    if (!session || sendBusyRef.current) return false;
+    sendBusyRef.current = true;
     setSending(true);
     setSayErr(null);
     try {
       await post<{ typed: boolean }>(
-        `/creative/studio/${session.terminalId}/say`,
+        `/creative/studio/${encodeURIComponent(session.terminalId)}/say`,
         sentFirst
           ? { text }
           : { text, first: true, ...(skill ? { skill } : {}), save_dir: session.dest },
@@ -2564,6 +2584,7 @@ function StudioView({
       );
       return false;
     } finally {
+      sendBusyRef.current = false;
       setSending(false);
     }
   };
@@ -2590,6 +2611,8 @@ function StudioView({
    *  them inline (compact panel) or — no questions / any error — send the brief
    *  straight through. Intake must NEVER block generation. */
   const beginIntake = async (brief: string) => {
+    if (intakeBusyRef.current) return;
+    intakeBusyRef.current = true;
     setIntakeBrief(brief);
     setIntakeQuestions(null);
     setIntakeAnswers({});
@@ -2613,6 +2636,7 @@ function StudioView({
       setIntakeBrief(null);
       dispatchBrief(brief); // intake failed — never block the user; just generate
     } finally {
+      intakeBusyRef.current = false;
       setIntakeBusy(false);
     }
   };
@@ -2642,9 +2666,9 @@ function StudioView({
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || !session || sending || !alive || gone) return;
+    if (!text || !session || sending || sendBusyRef.current || !alive || gone) return;
     // The intake panel owns the send while it's open/loading.
-    if (intakeBrief !== null || intakeBusy) return;
+    if (intakeBrief !== null || intakeBusy || intakeBusyRef.current) return;
     setDraft("");
     if (!sentFirst) {
       // First brief → optional, fast clarifying-questions step (works while the
@@ -2676,10 +2700,11 @@ function StudioView({
   const endSession = async () => {
     // v1.355.0 integrate: the press is the two-press ConfirmButton below
     // (it was a native confirm() dialog).
-    if (!session || ending) return;
+    if (!session || ending || endingRef.current) return;
+    endingRef.current = true;
     setEnding(true);
     try {
-      await del(`/terminals/${session.terminalId}`);
+      await del(`/terminals/${encodeURIComponent(session.terminalId)}`);
     } catch (e) {
       const ae = e instanceof ApiError ? e : new ApiError(String(e), 0);
       if (ae.status !== 404) {
@@ -2688,11 +2713,13 @@ function StudioView({
         setSayErr(
           serverSentence(ae) ? `Couldn't end the session: ${ae.message}` : couldnt("end the session", ae),
         );
+        endingRef.current = false;
         setEnding(false);
         return;
       }
       // 404 = already gone — fall through and clean up.
     }
+    endingRef.current = false;
     setEnding(false);
     resetLive(true);
   };

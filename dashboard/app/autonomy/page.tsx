@@ -31,6 +31,7 @@ import { OFFER_DISMISS_PREFIX, offerKey as goalOfferKey } from "@/lib/goalOffers
 import { askStopOf, doorNav, noticeDoor, proposalSourceWords, type AskStop } from "@/lib/improvements";
 import { AskStopLine } from "@/components/improvements/AskStopLine";
 import { useApi, usePolledApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   Card,
   Stat,
@@ -260,6 +261,10 @@ export default function AutonomyPage() {
   const [enableBusy, setEnableBusy] = useState(false);
   const [tickBusy, setTickBusy] = useState(false);
   const [briefBusy, setBriefBusy] = useState(false);
+  const killBusyRef = useRef(false);
+  const enableBusyRef = useRef(false);
+  const tickBusyRef = useRef(false);
+  const briefBusyRef = useRef(false);
 
   function flash(ok: string | null, error: string | null = null, detail: string | null = null) {
     setActionOk(ok);
@@ -268,6 +273,8 @@ export default function AutonomyPage() {
   }
 
   async function toggleEnabled(enabled: boolean) {
+    if (enableBusyRef.current) return;
+    enableBusyRef.current = true;
     setEnableBusy(true);
     flash(null);
     try {
@@ -284,11 +291,14 @@ export default function AutonomyPage() {
     } catch (err) {
       flash(null, errText(err));
     } finally {
+      enableBusyRef.current = false;
       setEnableBusy(false);
     }
   }
 
   async function runTick() {
+    if (tickBusyRef.current) return;
+    tickBusyRef.current = true;
     setTickBusy(true);
     flash(null);
     try {
@@ -309,11 +319,14 @@ export default function AutonomyPage() {
     } catch (err) {
       flash(null, errText(err));
     } finally {
+      tickBusyRef.current = false;
       setTickBusy(false);
     }
   }
 
   async function pushBriefing() {
+    if (briefBusyRef.current) return;
+    briefBusyRef.current = true;
     setBriefBusy(true);
     flash(null);
     try {
@@ -363,11 +376,14 @@ export default function AutonomyPage() {
     } catch (err) {
       flash(null, errText(err));
     } finally {
+      briefBusyRef.current = false;
       setBriefBusy(false);
     }
   }
 
   async function toggleKill(enabled: boolean) {
+    if (killBusyRef.current) return;
+    killBusyRef.current = true;
     setKillBusy(true);
     flash(null);
     try {
@@ -386,6 +402,7 @@ export default function AutonomyPage() {
     } catch (err) {
       flash(null, errText(err));
     } finally {
+      killBusyRef.current = false;
       setKillBusy(false);
     }
   }
@@ -1119,7 +1136,9 @@ function GoalsSection({
   simpleBusyIds?: Set<string>;
 }) {
   const goals = useLiveGoals();
+  const daemonEpoch = useDaemonEpoch();
   const [filter, setFilter] = useState<GoalKindFilter>("all");
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   // Leap 06-b: each goal's rehearsal report on screen (one try that spends
   // nothing of its budget and changes nothing), by goal id. A report still
@@ -1143,7 +1162,7 @@ function GoalsSection({
     return () => {
       live = false;
     };
-  }, []);
+  }, [daemonEpoch]);
   const [ok, setOk] = useState<string | null>(null);
   const [warn, setWarn] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1218,6 +1237,8 @@ function GoalsSection({
    *  — the hash the daemon computed, never widened to the tool's name — and
    *  a per-tool offer keeps today's `add: [tool]`. */
   async function allowGrant(g: GoalRecord, offer: Offer) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     const tool = offer.tool;
     setBusy(`${g.id}:grant:${offerKey(g.id, offer)}`);
     setOk(null);
@@ -1244,6 +1265,7 @@ function GoalsSection({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -1251,6 +1273,8 @@ function GoalsSection({
   /** Revoke one of a goal's standing grants — the same POST the Autonomy
    *  card uses; the goal list re-reads (grant.revoked also refreshes it). */
   async function revokeGrant(g: GoalRecord, grant: StandingGrant) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(`${g.id}:revoke:${grant.id}`);
     setOk(null);
     setWarn(null);
@@ -1262,12 +1286,15 @@ function GoalsSection({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   /** Leap 06-b: rehearse one try of the goal; its report shows on its card. */
   async function rehearse(g: GoalRecord) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(`${g.id}:rehearse`);
     setOk(null);
     setWarn(null);
@@ -1278,11 +1305,14 @@ function GoalsSection({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function act(g: GoalRecord, verb: GoalVerb, said: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(`${g.id}:${verb}`);
     setOk(null);
     setWarn(null);
@@ -1303,6 +1333,7 @@ function GoalsSection({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -1311,6 +1342,8 @@ function GoalsSection({
    *  (`goals/engine.delete_goal`). The answer names what was revoked; a
    *  refusal shows the daemon's own words. */
   async function removeGoal(g: GoalRecord) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(`${g.id}:delete`);
     setOk(null);
     setWarn(null);
@@ -1325,6 +1358,7 @@ function GoalsSection({
     } catch (err) {
       setError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -1941,12 +1975,14 @@ function NewGoalCard({
   const [category, setCategory] = useState("general");
   const [priority, setPriority] = useState(3);
   const [level, setLevel] = useState<string>("suggest");
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!text.trim()) return;
+    if (busyRef.current || !text.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setOk(null);
     try {
@@ -1966,6 +2002,7 @@ function NewGoalCard({
     } catch (err) {
       onError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -2101,10 +2138,13 @@ function StarterGoalsCard({
   onCreated: () => void;
   onError: (msg: string) => void;
 }) {
+  const busyRef = useRef(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [added, setAdded] = useState<Record<string, boolean>>({});
 
   async function add(recipe: (typeof STARTER_GOALS)[number]) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyId(recipe.id);
     try {
       await post("/autonomy/goals", {
@@ -2119,6 +2159,7 @@ function StarterGoalsCard({
     } catch (err) {
       onError(errText(err));
     } finally {
+      busyRef.current = false;
       setBusyId(null);
     }
   }

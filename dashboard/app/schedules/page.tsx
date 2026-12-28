@@ -554,7 +554,7 @@ export default function SchedulesPage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [epoch]);
   // v1.446.0 (review item 23): while Emergency stop is on nothing here runs.
   const emergencyStop = useEmergencyStop().on;
 
@@ -754,6 +754,8 @@ export default function SchedulesPage() {
    *  report shows above the list. (Run now, in the row's menu, runs it for
    *  real.) */
   async function rehearse(schedName: string) {
+    if (acting || actingRef.current) return;
+    actingRef.current = true;
     setActing(`rehearse:${schedName}`);
     setOk(null);
     setWarn(null);
@@ -765,6 +767,7 @@ export default function SchedulesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actingRef.current = false;
       setActing(null);
     }
   }
@@ -773,6 +776,8 @@ export default function SchedulesPage() {
    *  PATCH /schedules/{name} {enabled}, which disarms (or re-arms) its job
    *  at once — then read the list again. */
   async function setEnabled(s: Schedule, enabled: boolean) {
+    if (acting || actingRef.current) return;
+    actingRef.current = true;
     setActing(`pause:${s.name}`);
     setOk(null);
     setWarn(null);
@@ -784,11 +789,14 @@ export default function SchedulesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actingRef.current = false;
       setActing(null);
     }
   }
 
   async function remove(schedName: string) {
+    if (acting || actingRef.current) return;
+    actingRef.current = true;
     setActing(`del:${schedName}`);
     setFormError(null);
     try {
@@ -797,6 +805,7 @@ export default function SchedulesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actingRef.current = false;
       setActing(null);
     }
   }
@@ -1825,11 +1834,13 @@ function ScheduleEditor({
   const [sendFiles, setSendFiles] = useState(was.send_files);
   // 10-c review 3: a schedule set to "Don't notify" sends no files either.
   const silent = silenced(schedule);
+  const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    if (savingRef.current) return;
     const body = editBody(schedule, {
       name,
       cron: isOnce || isInterval ? "" : effectiveCron,
@@ -1850,6 +1861,7 @@ function ScheduleEditor({
       onClose();
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -1862,6 +1874,7 @@ function ScheduleEditor({
         setError(err instanceof ApiError ? err.message : String(err));
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

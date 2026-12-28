@@ -630,6 +630,7 @@ export function ProjectTasks({
           value={taskText}
           onChange={(e) => setTaskText(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
               e.preventDefault();
               void onRun();

@@ -333,11 +333,14 @@ const SAVE_TARGETS: SaveTargetDef[] = [
  * pushes the text into one of the three memory systems.
  */
 function SaveToMemoryRow({ filename, text }: { filename: string; text: string }) {
+  const saveBusyRef = useRef(false);
   const [busy, setBusy] = useState<MemoryTarget | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function save(target: SaveTargetDef) {
+    if (saveBusyRef.current) return;
+    saveBusyRef.current = true;
     setBusy(target.key);
     setSaved(null);
     setError(null);
@@ -362,6 +365,7 @@ function SaveToMemoryRow({ filename, text }: { filename: string; text: string })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      saveBusyRef.current = false;
       setBusy(null);
     }
   }
@@ -453,7 +457,9 @@ export default function DocumentsPage() {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveOk, setLiveOk] = useState<string | null>(null);
   const [liveOffline, setLiveOffline] = useState(false);
-  const [regenId, setRegenId] = useState<string | null>(null);
+  const liveActionRef = useRef(new Set<string>());
+  const [regenIds, setRegenIds] = useState<Set<string>>(() => new Set());
+  const [removingIds, setRemovingIds] = useState<Set<string>>(() => new Set());
   const [liveActionError, setLiveActionError] = useState<string | null>(null);
 
   // ---- Redact PII ---------------------------------------------------------
@@ -476,6 +482,11 @@ export default function DocumentsPage() {
   const [redOutBrowse, setRedOutBrowse] = useState(false);
   const [redOverwrite, setRedOverwrite] = useState(false);
 
+  const redScanBusyRef = useRef(false);
+  const redScanSeqRef = useRef(0);
+  const redScanKeyRef = useRef("");
+  const redApplyBusyRef = useRef(false);
+
   const redTerms = () =>
     (redScan?.findings ?? [])
       .filter((f) => redChecked.has(f.id))
@@ -484,7 +495,12 @@ export default function DocumentsPage() {
   async function runRedactScan(e: React.FormEvent) {
     e.preventDefault();
     const path = redPath.trim();
-    if (!path || redScanBusy) return;
+    const key = `${path}\0${redNames.trim()}`;
+    if (!path || redApplyBusyRef.current) return;
+    if (redScanBusyRef.current && redScanKeyRef.current === key) return;
+    const seq = ++redScanSeqRef.current;
+    redScanKeyRef.current = key;
+    redScanBusyRef.current = true;
     setRedScanBusy(true);
     setRedError(null);
     setRedResult(null);
@@ -498,6 +514,7 @@ export default function DocumentsPage() {
         path,
         extra_terms: extra,
       });
+      if (!mountedRef.current || seq !== redScanSeqRef.current) return;
       setRedScan(scan);
       // Everything starts ticked: the common case is "redact all of it", and
       // un-ticking the few you want to keep is less work than ticking twelve.
@@ -505,15 +522,21 @@ export default function DocumentsPage() {
       setRedOut(scan.default_output_path);
       setRedOverwrite(false);
     } catch (err) {
+      if (!mountedRef.current || seq !== redScanSeqRef.current) return;
       setRedError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setRedScanBusy(false);
+      if (seq === redScanSeqRef.current) {
+        redScanBusyRef.current = false;
+        redScanKeyRef.current = "";
+        if (mountedRef.current) setRedScanBusy(false);
+      }
     }
   }
 
   async function runRedactApply() {
     const terms = redTerms();
-    if (!terms.length || redApplyBusy) return;
+    if (!terms.length || redApplyBusyRef.current || redScanBusyRef.current) return;
+    redApplyBusyRef.current = true;
     setRedApplyBusy(true);
     setRedError(null);
     try {
@@ -524,17 +547,20 @@ export default function DocumentsPage() {
         output_path: redOut.trim(),
         overwrite: redOverwrite,
       });
+      if (!mountedRef.current) return;
       setRedResult(res);
       setRedScan(null);
       setRedChecked(new Set());
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof ApiError ? err.message : String(err);
       setRedError(msg);
       // 409 = a file is already there. Offer the override rather than making
       // the user guess why nothing happened.
       if (err instanceof ApiError && err.status === 409) setRedOverwrite(false);
     } finally {
-      setRedApplyBusy(false);
+      redApplyBusyRef.current = false;
+      if (mountedRef.current) setRedApplyBusy(false);
     }
   }
 
@@ -749,31 +775,54 @@ export default function DocumentsPage() {
   }
 
   async function regenerateLive(id: string) {
-    setRegenId(id);
+    if (liveActionRef.current.has(id)) return;
+    liveActionRef.current.add(id);
+    setRegenIds((prev) => new Set(prev).add(id));
     setLiveActionError(null);
     try {
       await post<LivePathResult>(
         `/documents/live/${encodeURIComponent(id)}/regenerate`,
       );
-      live.reload();
+      if (mountedRef.current) live.reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setLiveOffline(true);
       else
         setLiveActionError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setRegenId(null);
+      liveActionRef.current.delete(id);
+      if (mountedRef.current) {
+        setRegenIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
   async function removeLive(id: string) {
+    if (liveActionRef.current.has(id)) return;
+    liveActionRef.current.add(id);
+    setRemovingIds((prev) => new Set(prev).add(id));
     setLiveActionError(null);
     try {
       await del<unknown>(`/documents/live/${encodeURIComponent(id)}`);
-      live.reload();
+      if (mountedRef.current) live.reload();
     } catch (err) {
+      if (!mountedRef.current) return;
       if (err instanceof ApiError && err.status === 0) setLiveOffline(true);
       else
         setLiveActionError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      liveActionRef.current.delete(id);
+      if (mountedRef.current) {
+        setRemovingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   }
 
@@ -1042,7 +1091,7 @@ export default function DocumentsPage() {
                   disabled={
                     enhanceBusy || writeBusy || !name.trim() || !content.trim()
                   }
-                  title="Have the AI polish the filename and contents — you review before anything is applied"
+                  title="Have the AI polish the filename and contents; you review before anything is applied"
                   className="btn-ghost shrink-0"
                 >
                   {enhanceBusy ? (
@@ -1195,7 +1244,7 @@ export default function DocumentsPage() {
 
               <button
                 type="submit"
-                disabled={!redPath.trim() || redScanBusy}
+                disabled={!redPath.trim() || redScanBusy || redApplyBusy}
                 className="btn-accent"
               >
                 {redScanBusy ? <LoaderInline /> : <ShieldCheck size={14} />}
@@ -1317,10 +1366,10 @@ export default function DocumentsPage() {
                           aria-label="Redaction style"
                         >
                           <option value="black">
-                            Black bars — same length, layout preserved
+                            Black bars (same length, layout preserved)
                           </option>
                           <option value="label">
-                            Labels — [SSN], [EMAIL] tags
+                            Labels ([SSN], [EMAIL] tags)
                           </option>
                           <option value="remove">Remove — deleted outright</option>
                         </select>
@@ -1353,7 +1402,7 @@ export default function DocumentsPage() {
                       <button
                         type="button"
                         onClick={runRedactApply}
-                        disabled={redChecked.size === 0 || redApplyBusy}
+                        disabled={redChecked.size === 0 || redApplyBusy || redScanBusy}
                         className="btn-accent"
                       >
                         {redApplyBusy ? <LoaderInline /> : <ShieldCheck size={14} />}
@@ -1540,11 +1589,11 @@ export default function DocumentsPage() {
                           <button
                             type="button"
                             onClick={() => void regenerateLive(d.id)}
-                            disabled={regenId !== null}
+                            disabled={regenIds.has(d.id) || removingIds.has(d.id)}
                             title="Regenerate this document now (5-30s)"
                             className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.14] disabled:opacity-50"
                           >
-                            {regenId === d.id ? (
+                            {regenIds.has(d.id) ? (
                               <LoaderInline label="Regenerating…" />
                             ) : (
                               <>
@@ -1555,6 +1604,7 @@ export default function DocumentsPage() {
                           <ConfirmButton
                             onConfirm={() => removeLive(d.id)}
                             label="Delete"
+                            disabled={regenIds.has(d.id) || removingIds.has(d.id)}
                             title="Removes from Iron Jarvis only — the file stays on disk"
                           />
                         </div>
@@ -1579,6 +1629,10 @@ export default function DocumentsPage() {
         open={redBrowse}
         onClose={() => setRedBrowse(false)}
         onPick={(path) => {
+          redScanSeqRef.current += 1;
+          redScanBusyRef.current = false;
+          redScanKeyRef.current = "";
+          setRedScanBusy(false);
           setRedPath(path);
           setRedScan(null); // a new source invalidates the previous findings
           setRedResult(null);

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Lock, Monitor, X } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 
 export interface PluginScreenInfo {
   kit_id: string;
@@ -30,15 +31,26 @@ interface PluginScreenFrameProps {
  * straight through `POST /plugins/{kit_id}/screen-ask` -> `ToolRegistry.invoke`.
  */
 export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
+  const daemonEpoch = useDaemonEpoch();
   const [askStatus, setAskStatus] = useState<string | null>(null);
   const [htmlDoc, setHtmlDoc] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const screenGenRef = useRef(0);
   const isSaved = screen.kind !== "own_page";
+
+  useEffect(() => {
+    screenGenRef.current += 1;
+    setHtmlDoc(null);
+    setLoadErr(null);
+    setAskStatus(null);
+  }, [screen.kit_id, screen.name, screen.kind]);
 
   useEffect(() => {
     if (!isSaved) return;
     let alive = true;
+    setLoadErr(null);
     void (async () => {
       try {
         const res = await get<{ html?: string; csp?: string }>(
@@ -48,6 +60,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
         const cspMeta = res?.csp
           ? `<meta http-equiv="Content-Security-Policy" content="${res.csp.replace(/"/g, "&quot;")}">`
           : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none';">`;
+        setLoadErr(null);
         setHtmlDoc(`${cspMeta}${res?.html ?? ""}`);
       } catch (err) {
         if (!alive) return;
@@ -57,7 +70,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
     return () => {
       alive = false;
     };
-  }, [isSaved, screen.kit_id, screen.name]);
+  }, [isSaved, screen.kit_id, screen.name, daemonEpoch, retryNonce]);
 
   useEffect(() => {
     function onMessage(ev: MessageEvent) {
@@ -69,14 +82,17 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
       const args = msg.args && typeof msg.args === "object" ? msg.args : {};
       const reqId = typeof msg.id === "string" || typeof msg.id === "number" ? msg.id : undefined;
       if (!tool) return;
+      const gen = screenGenRef.current;
+      const kitId = screen.kit_id;
       void (async () => {
         try {
           const res = await post<{ ok: boolean; output?: string; error?: string; data?: unknown }>(
-            `/plugins/${encodeURIComponent(screen.kit_id)}/screen-ask`,
+            `/plugins/${encodeURIComponent(kitId)}/screen-ask`,
             { tool, args },
           );
+          if (gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
           setAskStatus(res.ok ? `Ran ${tool}` : res.error || `${tool} was refused`);
-          iframeRef.current?.contentWindow?.postMessage(
+          frameWin.postMessage(
             {
               type: "jarvis:answer",
               id: reqId,
@@ -88,9 +104,10 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
             "*",
           );
         } catch (err) {
+          if (gen !== screenGenRef.current || iframeRef.current?.contentWindow !== frameWin) return;
           const errMsg = err instanceof Error ? err.message : "Action could not run";
           setAskStatus(errMsg);
-          iframeRef.current?.contentWindow?.postMessage(
+          frameWin.postMessage(
             {
               type: "jarvis:answer",
               id: reqId,
@@ -106,7 +123,7 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [screen.kit_id]);
+  }, [screen.kit_id, screen.name, screen.kind]);
 
   return (
     <Modal
@@ -142,7 +159,17 @@ export function PluginScreenFrame({ screen, onClose }: PluginScreenFrameProps) {
         </div>
 
         {loadErr ? (
-          <div className="grid flex-1 place-items-center p-6 text-sm text-rose-400">{loadErr}</div>
+          <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-rose-400">
+            <span>{loadErr}</span>
+            <button
+              type="button"
+              data-testid="plugin-screen-retry"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="btn-ghost btn-sm"
+            >
+              Try again
+            </button>
+          </div>
         ) : isSaved ? (
           <iframe
             ref={iframeRef}

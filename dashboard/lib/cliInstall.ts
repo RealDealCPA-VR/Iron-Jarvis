@@ -23,7 +23,7 @@
  * Its own file, not lib/api.ts, because ~70 test files mock that module.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { post } from "@/lib/api";
 
 /** The set-up job per CLI (the Launch-catalog id of the tool it installs →
@@ -72,9 +72,12 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The per-CLI install press, as a hook (the lib/cliSignIn shape). */
 export function useCliInstall(onLaunched?: (cli: string) => void) {
+  const busyRef = useRef(new Set<string>());
   const [install, setInstall] = useState<Record<string, CliInstallState>>({});
 
   async function start(cli: string) {
+    if (busyRef.current.has(cli)) return;
+    busyRef.current.add(cli);
     setInstall((s) => ({ ...s, [cli]: { busy: true } }));
     try {
       const paneId = await launchInstall(cli);
@@ -82,6 +85,8 @@ export function useCliInstall(onLaunched?: (cli: string) => void) {
       onLaunched?.(cli);
     } catch (e) {
       setInstall((s) => ({ ...s, [cli]: { error: errText(e) } }));
+    } finally {
+      busyRef.current.delete(cli);
     }
   }
 

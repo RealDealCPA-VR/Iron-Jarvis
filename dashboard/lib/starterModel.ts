@@ -20,7 +20,7 @@
  * Its own file, not lib/api.ts, because ~70 test files mock that module.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   DOWNLOAD_EVENT_TYPES,
   foldDownload,
@@ -59,6 +59,7 @@ export async function downloadStarterModel(): Promise<Download> {
 /** The press, as a hook: in flight, the download it started (`null` = not
  *  pressed yet) with its live progress, or the refusal sentence. */
 export function useStarterModel(onStarted?: () => void) {
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [download, setDownload] = useState<Download | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +78,8 @@ export function useStarterModel(onStarted?: () => void) {
   }, [events, id]);
 
   async function start() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -85,6 +88,7 @@ export function useStarterModel(onStarted?: () => void) {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

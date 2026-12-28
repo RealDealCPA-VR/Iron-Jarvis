@@ -10,6 +10,7 @@ import {
 } from "@/lib/deviceSettings";
 import { withoutPlaceLinks } from "@/lib/sourceLink";
 import { API_BASE, get, ijToken } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { hasOpenModal } from "@/components/Modal";
 import {
   NaturalVoicePlayer,
@@ -384,21 +385,28 @@ export function useTTS(context?: TTSContext): UseTTS {
   // this computer's own voice is still reading (see there).
   const fellBackRef = useRef(false);
 
+  const statusSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
   // 37-a: ask the daemon which voice reads (on mount, when Settings says it
   // changed, when the window comes back, and before a reply when the answer
   // is old). Never throws: no answer = this computer's own voice.
   const refreshStatus = useCallback(async () => {
+    const seq = ++statusSeqRef.current;
     statusAtRef.current = Date.now();
     let next: ReadingEngine = "system";
     let back: "this_pc" | "system" = "system";
     try {
       const st = await get<NaturalVoiceStatus>("/voice/speak/status");
+      if (seq !== statusSeqRef.current || !mountedRef.current) return;
       if (st && st.available === true && (st.engine === "this_pc" || st.engine === "openai")) next = st.engine;
       if (st?.fallback === "this_pc") back = "this_pc";
       if (st && typeof st.kept_here === "string" && st.kept_here) keptHereRef.current = st.kept_here;
     } catch {
+      if (seq !== statusSeqRef.current || !mountedRef.current) return;
       /* an older daemon, or none: this computer's own voice */
     }
+    if (seq !== statusSeqRef.current || !mountedRef.current) return;
     // A voice no longer chosen stops now (the natural voice also reads for
     // OpenAI's what it does not read, while it is downloaded).
     if (next !== "openai") cloudRef.current?.cancel();
@@ -439,7 +447,16 @@ export function useTTS(context?: TTSContext): UseTTS {
   // Set below, once the other voices' queue exists.
   const cloudBackRef = useRef<(items: Handed[], words: string, status: number) => void>(() => undefined);
 
+  const daemonEpoch = useDaemonEpoch();
+  const seenEpochRef = useRef(daemonEpoch);
   useEffect(() => {
+    if (daemonEpoch === seenEpochRef.current) return;
+    seenEpochRef.current = daemonEpoch;
+    void refreshStatus();
+  }, [daemonEpoch, refreshStatus]);
+
+  useEffect(() => {
+    mountedRef.current = true;
     void refreshStatus();
     const again = () => void refreshStatus();
     const onFocus = () => {
@@ -448,6 +465,8 @@ export function useTTS(context?: TTSContext): UseTTS {
     window.addEventListener(NATURAL_VOICE_CHANGED, again);
     window.addEventListener("focus", onFocus);
     return () => {
+      mountedRef.current = false;
+      statusSeqRef.current += 1;
       window.removeEventListener(NATURAL_VOICE_CHANGED, again);
       window.removeEventListener("focus", onFocus);
       playerRef.current?.cancel();

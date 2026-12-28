@@ -436,7 +436,7 @@ function ChildRow({ snap, onChecked }: { snap: NodeSnapshot; onChecked?: () => v
           <span className="text-zinc-600">no backing server reported</span>
         )}
       </div>
-      {snap.error && <div className="mt-1.5 text-[11px] text-tone-danger/80">{snap.error}</div>}
+      {snap.error && <div role="alert" className="mt-1.5 text-[11px] text-tone-danger/80">{snap.error}</div>}
       {text && <div className="mt-1.5 text-[11px] text-tone-warn/80">{text}</div>}
       <Commands commands={commands} />
     </div>
@@ -561,7 +561,7 @@ function NodeActions({ snap, onChanged }: { snap: NodeSnapshot; onChanged: () =>
 
   return (
     <span className="flex flex-wrap items-center justify-end gap-1.5">
-      {err && <span className="text-[11px] text-tone-danger">{err}</span>}
+      {err && <span role="alert" className="text-[11px] text-tone-danger">{err}</span>}
       {cleared && (
         <span className="text-[11px] text-tone-warn" title={cleared.join(", ")}>
           cleared {cleared.length} setting{cleared.length === 1 ? "" : "s"}
@@ -699,7 +699,7 @@ function NodeCard({
       {/* Why we can't reach it — the actionable part, above everything else. */}
       {(snap.error || hintText) && (
         <div className="mb-4 rounded-xl border border-tone-warn/20 bg-tone-warn/[0.05] px-3 py-2.5">
-          {snap.error && <div className="text-xs text-tone-danger">{snap.error}</div>}
+          {snap.error && <div role="alert" className="text-xs text-tone-danger">{snap.error}</div>}
           {hintText && <div className="mt-1 text-xs text-tone-warn">{hintText}</div>}
           <Commands commands={commands} />
         </div>

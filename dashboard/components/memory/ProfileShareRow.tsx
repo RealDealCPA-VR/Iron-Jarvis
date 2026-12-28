@@ -13,9 +13,10 @@
 // When the user hand-edits (or removes) the block, Jarvis stops writing that
 // file and says so here, with Overwrite / Keep yours. An older daemon (404)
 // or any failed read hides the row; no CLI found hides it too.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { get, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { timeAgo } from "@/lib/format";
 import { decodeShareView, fileLine, SHARE_EXPLAIN, shareWhere, type ShareCli } from "@/lib/profileShare";
 
@@ -26,7 +27,9 @@ const ACTION =
 const LABEL = "text-[10.5px] font-semibold uppercase tracking-[0.12em] text-zinc-500";
 
 export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) {
+  const daemonEpoch = useDaemonEpoch();
   const [clis, setClis] = useState<ShareCli[] | null>(null);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -48,10 +51,11 @@ export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) 
     return () => {
       live = false;
     };
-  }, [load]);
+  }, [load, daemonEpoch]);
 
   async function act(cli: string, run: () => Promise<unknown>) {
-    if (busy) return;
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(cli);
     setErrors((e) => {
       const next = { ...e };
@@ -65,6 +69,7 @@ export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) 
     } catch (e) {
       setErrors((prev) => ({ ...prev, [cli]: errText(e) }));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -160,7 +165,7 @@ export function ProfileShareRow({ onSettled }: { onSettled?: () => void } = {}) 
               </p>
             ))}
             {errors[c.cli] && (
-              <p data-testid={`profile-share-error-${c.cli}`} className="pl-10 text-[11px] text-rose-300/90">
+              <p role="alert" data-testid={`profile-share-error-${c.cli}`} className="pl-10 text-[11px] text-rose-300/90">
                 {errors[c.cli]}
               </p>
             )}

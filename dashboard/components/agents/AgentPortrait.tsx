@@ -25,7 +25,7 @@
  * check is about the pick, not the result.)
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Trash2, Upload, Wand2 } from "lucide-react";
 import { API_BASE, ApiError, del, ijToken, post } from "@/lib/api";
 import { ErrorNote, LoaderInline } from "@/components/ui";
@@ -68,6 +68,9 @@ export function AgentPortrait({
   // `rev` ONLY busts the <img> cache. Whether a portrait EXISTS always comes
   // from the daemon via `avatar`, so a failed write can never leave this row
   // pretending one is stored (the v1.171.0 rule, kept).
+  const busyRef = useRef(false);
+  const nameRef = useRef(name);
+  nameRef.current = name;
   const [rev, setRev] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +78,15 @@ export function AgentPortrait({
   const [pending, setPending] = useState<File | null>(null);
   const avatarUrl = avatar ? avatarSrc(avatar, rev) : undefined;
 
+  useEffect(() => {
+    busyRef.current = false;
+    setBusy(false);
+    setError(null);
+    setPending(null);
+  }, [name]);
+
   function pick(file: File) {
+    if (busyRef.current) return;
     if (file.size > AVATAR_MAX_BYTES) {
       setError("That portrait is too large. The limit is 2 MB.");
       return;
@@ -85,47 +96,71 @@ export function AgentPortrait({
   }
 
   async function store(imageB64: string) {
+    if (busyRef.current) return;
+    const startName = name;
+    busyRef.current = true;
     setPending(null);
     setBusy(true);
     setError(null);
     try {
-      await post(`/agents/${encodeURIComponent(name)}/avatar`, { image_b64: imageB64 });
+      await post(`/agents/${encodeURIComponent(startName)}/avatar`, { image_b64: imageB64 });
+      if (nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
+      if (nameRef.current !== startName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (nameRef.current === startName) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function generate() {
+    if (busyRef.current) return;
+    const startName = name;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await post(`/agents/${encodeURIComponent(name)}/avatar`, { generate: true });
+      await post(`/agents/${encodeURIComponent(startName)}/avatar`, { generate: true });
+      if (nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
+      if (nameRef.current !== startName) return;
       // The daemon's honest 409 ("no image model is connected — …") lands here
       // as plain text — shown as-is, never swapped for a placeholder.
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (nameRef.current === startName) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function remove() {
+    if (busyRef.current) return;
+    const startName = name;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await del(`/agents/${encodeURIComponent(name)}/avatar`);
+      await del(`/agents/${encodeURIComponent(startName)}/avatar`);
+      if (nameRef.current !== startName) return;
       setRev((v) => v + 1);
       onChanged();
     } catch (err) {
+      if (nameRef.current !== startName) return;
       setError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (nameRef.current === startName) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   }
 

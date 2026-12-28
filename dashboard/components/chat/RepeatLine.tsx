@@ -24,7 +24,7 @@
  * reopened chat shows the answer, never the question.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lightbulb, Loader2 } from "lucide-react";
 import { post } from "@/lib/api";
 import { failureOf } from "@/lib/loadFailed";
@@ -54,35 +54,54 @@ export function RepeatLine({ line, onSettle }: RepeatLineProps) {
   const [local, setLocal] = useState<ChatRepeatLine | null>(null);
   const [pending, setPending] = useState<"no" | "stop" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const n = local ?? line;
+  const pendingRef = useRef(false);
+  const idRef = useRef(line.id);
+  idRef.current = line.id;
+  const n = local && local.id === line.id ? local : line;
 
-  function settle(state: RepeatLineState, note: string) {
-    const next: ChatRepeatLine = { ...n, state, ...(note ? { note } : {}) };
+  useEffect(() => {
+    pendingRef.current = false;
+    setLocal(null);
+    setPending(null);
+    setError(null);
+  }, [line.id]);
+
+  function settle(base: ChatRepeatLine, state: RepeatLineState, note: string) {
+    const next: ChatRepeatLine = { ...base, state, ...(note ? { note } : {}) };
     setLocal(next);
     onSettle?.(next);
   }
 
   async function answer(kind: "no" | "stop") {
-    if (pending) return;
+    if (pendingRef.current) return;
+    const base = n;
+    const startId = base.id;
+    pendingRef.current = true;
     setPending(kind);
     setError(null);
     try {
       if (kind === "no") {
-        const res = await post<unknown>(repeatLineNotForThisPath(n.id), {});
-        settle("no", answerNote(res) || REPEAT_LINE_AFTER_NO);
+        const res = await post<unknown>(repeatLineNotForThisPath(startId), {});
+        if (idRef.current !== startId) return;
+        settle(base, "no", answerNote(res) || REPEAT_LINE_AFTER_NO);
       } else {
         const res = await post<unknown>(REPEAT_LINE_STOP_PATH, {});
-        settle("stop", answerNote(res) || REPEAT_LINE_AFTER_STOP);
+        if (idRef.current !== startId) return;
+        settle(base, "stop", answerNote(res) || REPEAT_LINE_AFTER_STOP);
       }
     } catch (e) {
+      if (idRef.current !== startId) return;
       const f = failureOf(e);
       if (f.status === 404 || f.status === 409) {
-        settle("gone", REPEAT_LINE_GONE);
+        settle(base, "gone", REPEAT_LINE_GONE);
         return;
       }
       setError((f.message ?? "").trim() || DID_NOT_WORK);
     } finally {
-      setPending(null);
+      if (idRef.current === startId) {
+        pendingRef.current = false;
+        setPending(null);
+      }
     }
   }
 

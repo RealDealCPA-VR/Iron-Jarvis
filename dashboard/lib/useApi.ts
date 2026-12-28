@@ -322,11 +322,25 @@ function useApiCore<T>(
     }
     // Re-seed immediately from apiCache on path transitions so navigating back
     // to a recently visited detail route paints without waiting on the network.
+    // When switching to a different uncached path, clear the previous path's
+    // data, error, and ETag so a failing 500 on Path B never displays Path A's
+    // rows or masks the failure behind a false empty state (preserving
+    // same-path revalidation retention when fetchedPathRef.current === path).
     if (fetchedPathRef.current !== path) {
+      const switched = fetchedPathRef.current !== null;
       const cached = cachedGet<T>(path);
-      if (cached !== undefined && heldRef.current.path !== path) {
-        heldRef.current = { path, data: cached, json: undefined };
-        setData(cached);
+      if (switched) {
+        putError(null);
+        etagRef.current = null;
+      }
+      if (cached !== undefined) {
+        if (heldRef.current.path !== path) {
+          heldRef.current = { path, data: cached, json: undefined };
+          setData(cached);
+        }
+      } else if (switched) {
+        heldRef.current = { path: null, data: null, json: undefined };
+        setData(null);
       }
     }
     putLoading(true);

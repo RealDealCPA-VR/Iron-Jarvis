@@ -32,6 +32,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { get, post, ApiError, API_BASE, ijToken } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import {
   cellPosition,
   FILE_CHANGED,
@@ -563,6 +564,26 @@ export function DocPreview({
     return out;
   }, [compareCandidates, siblings, path]);
 
+  const daemonEpoch = useDaemonEpoch();
+  const mountedRef = useRef(true);
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const saveBusyRef = useRef(false);
+  const saveGenRef = useRef(0);
+  const openBusyRef = useRef(false);
+  const openTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // The folder's other documents, asked for once per file. A failure here is
   // simply "no candidates" — the panel's own job is unaffected.
   useEffect(() => {
@@ -576,7 +597,7 @@ export function DocPreview({
     return () => {
       alive = false;
     };
-  }, [path]);
+  }, [path, daemonEpoch]);
 
   useEffect(() => {
     let alive = true;
@@ -586,39 +607,54 @@ export function DocPreview({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   /** Copy the previewed file into *folder*, retrying once to overwrite. */
   async function saveTo(folder: string, overwrite = false) {
+    if (!overwrite && saveBusyRef.current) return;
+    const startPath = pathRef.current;
+    const gen = overwrite ? saveGenRef.current : ++saveGenRef.current;
+    saveBusyRef.current = true;
     setSaving(folder);
     setSaveError(null);
     setSavedNote(null);
     setPickFolder(false);
+    let handedOffToOverwrite = false;
     try {
       const r = await post<{ path: string; folder: string }>(
         "/documents/save-copy",
-        { source: path, dest_dir: folder, overwrite },
+        { source: startPath, dest_dir: folder, overwrite },
       );
+      if (!mountedRef.current || gen !== saveGenRef.current || pathRef.current !== startPath) return;
       setSavedNote(`Saved to ${r.path}`);
     } catch (err) {
+      if (!mountedRef.current || gen !== saveGenRef.current || pathRef.current !== startPath) return;
       // 409 = same name already there. Ask rather than silently replacing
       // someone's file — the whole point of this row is no surprises.
       if (err instanceof ApiError && err.status === 409 && !overwrite) {
         setSaving(null);
         // v1.450.0 (Wave D, item 37): the panel's own question line
         // (doc-replace-confirm: Replace it / Keep both as they are).
-        if (
-          await replaceQuestion.ask(`${name} is already in that folder. Replace it?`, {
+        const confirmed = await replaceQuestion.ask(
+          `${name} is already in that folder. Replace it?`,
+          {
             yes: "Replace it",
             no: "Don't replace",
-          })
-        )
+          },
+        );
+        if (!mountedRef.current || gen !== saveGenRef.current || pathRef.current !== startPath) return;
+        if (confirmed) {
+          handedOffToOverwrite = true;
           return saveTo(folder, true);
+        }
         return;
       }
       setSaveError(err instanceof ApiError ? err.message : String(err));
     } finally {
-      setSaving(null);
+      if (!handedOffToOverwrite && gen === saveGenRef.current) {
+        saveBusyRef.current = false;
+        if (mountedRef.current) setSaving(null);
+      }
     }
   }
 
@@ -698,12 +734,26 @@ export function DocPreview({
   // v1.549.0: a figure's place opens on its sheet, at its row (read once per
   // mount; the page remounts the panel for another place).
   const firstAt = useRef(at);
+  const dismissReplace = replaceQuestion.answer;
   useEffect(() => {
     compareGen.current += 1;
+    saveGenRef.current += 1;
+    saveBusyRef.current = false;
+    dismissReplace(false);
+    setSaving(null);
+    setSavedNote(null);
+    setSaveError(null);
+    setPickFolder(false);
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
     setSheet("");
     setOpenNote(null);
     setImgError(false);
     setShowWhole(false);
+  }, [path, dismissReplace]);
+  useEffect(() => {
     const place = firstAt.current;
     void load(place?.sheet ?? "", startFor(place, path));
     return () => {
@@ -711,26 +761,35 @@ export function DocPreview({
       loadAbortRef.current?.abort();
       loadAbortRef.current = null;
     };
-  }, [path, load]);
+  }, [path, load, daemonEpoch]);
   // The lit cell or line, into view once it is drawn.
   useEffect(() => {
     if (!loading && data) litRef.current?.scrollIntoView?.({ block: "center" });
   }, [loading, data]);
 
   async function openNative() {
-    if (opening) return;
+    if (openBusyRef.current || opening) return;
+    const startPath = pathRef.current;
+    openBusyRef.current = true;
     setOpening(true);
     setOpenNote(null);
     try {
       const res = await post<{ ok: boolean; app: string }>("/documents/open", {
-        path,
+        path: startPath,
       });
+      if (!mountedRef.current || pathRef.current !== startPath) return;
       setOpenNote(`Opening in ${res.app}…`);
-      window.setTimeout(() => setOpenNote(null), 3000);
+      if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = window.setTimeout(() => {
+        openTimerRef.current = null;
+        if (mountedRef.current) setOpenNote(null);
+      }, 3000);
     } catch (e) {
+      if (!mountedRef.current || pathRef.current !== startPath) return;
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
-      setOpening(false);
+      openBusyRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }
 

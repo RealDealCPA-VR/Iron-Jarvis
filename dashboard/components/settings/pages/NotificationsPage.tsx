@@ -323,7 +323,7 @@ const TELEGRAM_FIELD_COPY: Record<string, { label?: string; help?: string }> = {
   inbound_enabled: {
     label: "Listen for incoming messages",
     help:
-      "Let Iron Jarvis read messages sent to this bot — required for commands and for chat.",
+      "Let Iron Jarvis read messages sent to this bot (required for commands and for chat).",
   },
   allowed_senders: {
     label: "Allowed senders",
@@ -475,7 +475,10 @@ export default function ChannelsPage() {
   const [listError, setListError] = useState<string | null>(null);
 
   /* --- Per-channel test (real delivery) ------------------------------------ */
-  const [testBusy, setTestBusy] = useState<string | null>(null);
+  const testBusyRef = useRef(new Set<string>());
+  const [testBusyIds, setTestBusyIds] = useState<Set<string>>(() => new Set());
+  const sendBusyRef = useRef(false);
+  const addBusyRef = useRef(false);
   const [testResult, setTestResult] = useState<{
     name: string;
     ok: boolean;
@@ -483,7 +486,9 @@ export default function ChannelsPage() {
   } | null>(null);
 
   async function testChannel(name: string) {
-    setTestBusy(name);
+    if (testBusyRef.current.has(name)) return;
+    testBusyRef.current.add(name);
+    setTestBusyIds(new Set(testBusyRef.current));
     setTestResult(null);
     setListError(null);
     try {
@@ -499,7 +504,8 @@ export default function ChannelsPage() {
         detail: err instanceof ApiError ? err.message : String(err),
       });
     } finally {
-      setTestBusy(null);
+      testBusyRef.current.delete(name);
+      setTestBusyIds(new Set(testBusyRef.current));
     }
   }
 
@@ -519,7 +525,8 @@ export default function ChannelsPage() {
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
-    if (!message.trim()) return;
+    if (sendBusyRef.current || !message.trim()) return;
+    sendBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     setResults(null);
@@ -531,6 +538,7 @@ export default function ChannelsPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      sendBusyRef.current = false;
       setBusy(false);
     }
   }
@@ -538,7 +546,8 @@ export default function ChannelsPage() {
   async function addChannel(e: React.FormEvent) {
     e.preventDefault();
     const name = addName.trim();
-    if (!name || !addType) return;
+    if (addBusyRef.current || !name || !addType) return;
+    addBusyRef.current = true;
     setAddBusy(true);
     setAddError(null);
     setAddSuccess(null);
@@ -621,6 +630,7 @@ export default function ChannelsPage() {
       // daemon's detail carries the actionable tip (e.g. Slack needs a webhook).
       setAddError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      addBusyRef.current = false;
       setAddBusy(false);
     }
   }
@@ -750,7 +760,7 @@ export default function ChannelsPage() {
                   Change what you need in{" "}
                   <span className="font-mono text-accent-soft">{editing}</span> and
                   leave the rest: a blank box keeps what&apos;s saved. Saved tokens
-                  and secrets aren&apos;t shown, for your security — type a new one
+                  and secrets aren&apos;t shown, for your security; type a new one
                   only to replace it.
                 </div>
               )}
@@ -793,7 +803,7 @@ export default function ChannelsPage() {
                     data-testid="notifications-whatsapp-sms-hint"
                     className="mt-2 text-[11px] leading-relaxed text-zinc-500"
                   >
-                    Looking for WhatsApp or SMS? Use Telegram (quickest phone setup) or Email above — direct WhatsApp and SMS destinations aren&apos;t built in yet.
+                    Looking for WhatsApp or SMS? Use Telegram (quickest phone setup) or Email above. Direct WhatsApp and SMS destinations aren&apos;t built in yet.
                   </p>
                 </div>
               )}
@@ -1295,8 +1305,8 @@ export default function ChannelsPage() {
                               : c.last_test_ok
                                 ? `Working — tested ${c.last_test_at ? timeAgo(c.last_test_at) : "earlier"}`
                                 : c.last_test_ok === false
-                                  ? "Failing — open Test for the fix"
-                                  : "Untested — hit Test once"}
+                                  ? "Failing: open Test for the fix"
+                                  : "Untested: hit Test once"}
                           {(c.events?.length ?? 0) > 0 &&
                             ` · ${c.events!.length} alert kind${c.events!.length === 1 ? "" : "s"}`}
                           {c.chat_enabled && " · chat on"}
@@ -1357,12 +1367,12 @@ export default function ChannelsPage() {
                         />
                         <button
                           type="button"
-                          onClick={() => testChannel(c.name)}
-                          disabled={testBusy !== null}
+                          onClick={() => void testChannel(c.name)}
+                          disabled={testBusyIds.has(c.name)}
                           title={`Send a real test message through ${c.name}`}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.14] disabled:opacity-50"
                         >
-                          {testBusy === c.name ? (
+                          {testBusyIds.has(c.name) ? (
                             <LoaderInline label="Testing…" />
                           ) : (
                             <>
@@ -1382,12 +1392,12 @@ export default function ChannelsPage() {
                     {(c.builtin ?? BUILTIN.has(c.name)) && c.name === "this-pc" && (
                       <button
                         type="button"
-                        onClick={() => testChannel(c.name)}
-                        disabled={testBusy !== null}
+                        onClick={() => void testChannel(c.name)}
+                        disabled={testBusyIds.has(c.name)}
                         title="Pop a test notification on this device right now"
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/[0.08] px-2.5 py-1 text-xs font-medium text-accent-soft transition-colors hover:bg-accent/[0.14] disabled:opacity-50"
                       >
-                        {testBusy === c.name ? (
+                        {testBusyIds.has(c.name) ? (
                           <LoaderInline label="Testing…" />
                         ) : (
                           <>

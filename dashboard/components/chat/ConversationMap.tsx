@@ -163,6 +163,7 @@ export function ConversationMap({
   }, [cursor]);
 
   function onKeyDown(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   BookMarked,
@@ -20,6 +20,7 @@ import {
 import { IconButton } from "@/components/IconButton";
 import { get, post, patch, del, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useModels } from "@/lib/useModels";
 import type { AgentsResponse, ModelOption } from "@/lib/types";
 import {
@@ -193,6 +194,10 @@ export default function TemplatesPage() {
   const starters = [...(startersData?.starters ?? [])].sort(
     (a, b) => Number(!!a.already_added) - Number(!!b.already_added),
   );
+  const daemonEpoch = useDaemonEpoch();
+  const starterBusyRef = useRef(false);
+  const sugBusyRef = useRef(false);
+  const submitBusyRef = useRef(false);
   const [starterBusy, setStarterBusy] = useState<string | null>(null);
   // The library is folded under "Browse starters (N)" once the user has
   // templates of their own, and open for a new user with none. The default is
@@ -205,6 +210,8 @@ export default function TemplatesPage() {
   }, [templatesLoaded, startersOpen, templates.length]);
 
   async function addStarter(s: Starter) {
+    if (starterBusyRef.current) return;
+    starterBusyRef.current = true;
     setStarterBusy(s.id);
     setOk(null);
     setFormError(null);
@@ -221,11 +228,12 @@ export default function TemplatesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      starterBusyRef.current = false;
       setStarterBusy(null);
     }
   }
 
-  /* ---- Suggested templates (fetched once; card hidden when empty) -------- */
+  /* ---- Suggested templates (fetched once + daemon epoch; hidden when empty) */
   const [suggestions, setSuggestions] = useState<TemplateSuggestion[]>([]);
   const [sugBusy, setSugBusy] = useState<string | null>(null);
   const [sugOk, setSugOk] = useState<string | null>(null);
@@ -243,9 +251,11 @@ export default function TemplatesPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [daemonEpoch]);
 
   async function saveSuggestion(s: TemplateSuggestion) {
+    if (sugBusyRef.current) return;
+    sugBusyRef.current = true;
     setSugBusy(s.name);
     setSugOk(null);
     setSugError(null);
@@ -253,7 +263,7 @@ export default function TemplatesPage() {
       await post<unknown>("/templates", {
         name: s.name,
         task: s.task,
-        description: `Suggested — you've run this ${s.count} times`,
+        description: `Suggested: you've run this ${s.count} times`,
       });
       setSuggestions((prev) => prev.filter((x) => x.name !== s.name));
       setSugOk(`Template "${s.name}" saved.`);
@@ -261,6 +271,7 @@ export default function TemplatesPage() {
     } catch (err) {
       setSugError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      sugBusyRef.current = false;
       setSugBusy(null);
     }
   }
@@ -270,7 +281,8 @@ export default function TemplatesPage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !task.trim()) return;
+    if (submitBusyRef.current || !name.trim() || !task.trim()) return;
+    submitBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -300,6 +312,7 @@ export default function TemplatesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      submitBusyRef.current = false;
       setBusy(false);
     }
   }

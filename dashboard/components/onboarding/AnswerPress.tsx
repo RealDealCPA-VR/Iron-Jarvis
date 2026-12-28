@@ -9,7 +9,7 @@
  * because cloud vs local is the user's privacy decision (the v1.162.0 rule).
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { chooseForAnswers, type AnswerCandidate } from "@/lib/onboarding";
 
 export type PressNote = { kind: "ok" | "same" | "error"; text: string } | null;
@@ -27,6 +27,7 @@ export function chosenNote(label: string): string {
 }
 
 export function useAnswerPress(after: () => void) {
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<PressNote>(null);
 
@@ -37,6 +38,8 @@ export function useAnswerPress(after: () => void) {
     c: AnswerCandidate,
     onPromoted?: (provider: string, label: string) => void,
   ) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(c.provider);
     setNote(null);
     try {
@@ -50,6 +53,7 @@ export function useAnswerPress(after: () => void) {
     } catch (e) {
       setNote({ kind: "error", text: errText(e) });
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }

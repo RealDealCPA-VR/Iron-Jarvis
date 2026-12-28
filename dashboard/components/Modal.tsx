@@ -80,6 +80,8 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 
 /** Open dialogs, oldest first. Only the last one traps Tab. */
 const openStack: object[] = [];
+let scrollLockCount = 0;
+let savedBodyOverflow = "";
 
 /** True while at least one `<Modal>` is mounted, so non-Modal overlays
  *  (NavDrawer, CommandPalette) ignore Escape when a dialog sits on top. */
@@ -125,6 +127,7 @@ export function Modal({
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== "Escape") return;
       if (openStack[openStack.length - 1] !== tokenRef.current) return;
       e.stopPropagation();
@@ -189,14 +192,20 @@ export function Modal({
     return () => document.removeEventListener("keydown", onTab);
   }, []);
 
-  // Scroll lock. The previous value is restored rather than cleared: two
-  // stacked dialogs (the portrait cropper opens over the agents room) would
-  // otherwise have the inner one's unmount unlock the page under the outer.
+  // Scroll lock. Ref-counted at module scope so out-of-order unmounts of
+  // stacked dialogs (e.g. Modal A unmounting before Modal B) always restore
+  // the original overflow once the last dialog closes.
   useEffect(() => {
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (scrollLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    scrollLockCount += 1;
     return () => {
-      document.body.style.overflow = prev;
+      scrollLockCount = Math.max(0, scrollLockCount - 1);
+      if (scrollLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
     };
   }, []);
 

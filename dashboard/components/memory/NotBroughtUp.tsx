@@ -14,9 +14,10 @@
  */
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EyeOff, Loader2 } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card } from "@/components/ui";
 import { KIND_WORDS, NO_UNDO, whenWords, type MemoryKind } from "@/lib/memoryUsed";
 
@@ -65,7 +66,9 @@ export function decodeExcluded(raw: unknown): { count: number; items: ExcludedRo
 }
 
 export function NotBroughtUp() {
+  const daemonEpoch = useDaemonEpoch();
   const [list, setList] = useState<{ count: number; items: ExcludedRow[] } | null>(null);
+  const busyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [back, setBack] = useState<Record<string, string>>({});
   const [error, setError] = useState<Record<string, string>>({});
@@ -80,10 +83,11 @@ export function NotBroughtUp() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, daemonEpoch]);
 
   async function useAgain(row: ExcludedRow) {
-    if (busy) return;
+    if (busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(row.id);
     setError((m) => ({ ...m, [row.id]: "" }));
     try {
@@ -92,13 +96,15 @@ export function NotBroughtUp() {
     } catch (e) {
       setError((m) => ({ ...m, [row.id]: (e as { message?: string })?.message || "That did not go through." }));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   async function undo(row: ExcludedRow) {
     const actionId = back[row.id];
-    if (!actionId || busy) return;
+    if (!actionId || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(row.id);
     try {
       await post<unknown>(`/undo/${encodeURIComponent(actionId)}`, {});
@@ -111,6 +117,7 @@ export function NotBroughtUp() {
     } catch (e) {
       setError((m) => ({ ...m, [row.id]: (e as { message?: string })?.message || "That did not go through." }));
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -183,7 +190,7 @@ export function NotBroughtUp() {
                 )}
                 {busy === row.id && <Loader2 size={11} aria-hidden="true" className="animate-spin text-zinc-500" />}
               </div>
-              {error[row.id] && <p className="text-[12px] text-tone-warn">{error[row.id]}</p>}
+              {error[row.id] && <p role="alert" className="text-[12px] text-tone-warn">{error[row.id]}</p>}
             </li>
           );
         })}
