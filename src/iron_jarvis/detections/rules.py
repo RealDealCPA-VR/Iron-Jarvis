@@ -171,6 +171,12 @@ def _as_list(value: Any) -> list[Any]:
 
 #: ``<<EOF`` / ``<<-'EOF'`` / ``<< "EOF"`` — a heredoc marker and its word.
 _HEREDOC = re.compile(r"""<<(-?)[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2""")
+#: Quoted heredoc delimiter (``<<'EOF'``, ``<<-"EOF"``, ``<<\EOF``): POSIX shell
+#: suppresses ``$(...)`` / backtick command substitution ONLY when the delimiter
+#: is quoted, so unquoted heredocs are never skipped (C8-C2).
+_QUOTED_HEREDOC = re.compile(
+    r"""<<(-?)[ \t]*(?:(['"])([A-Za-z_][\w.-]*)\2|\\([A-Za-z_][\w.-]*))"""
+)
 #: The command a heredoc feeds is a plain file write (cat / tee).
 _DATA_SINK = re.compile(r"^\s*(sudo\s+)?(cat|tee)\b", re.IGNORECASE)
 
@@ -206,6 +212,13 @@ def _has_unquoted_pipe(text: str) -> bool:
             if ch == "'":
                 state = "normal"
             pos += 1
+        elif state == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "'":
+                state = "normal"
+            pos += 1
         elif state == "double":
             if ch == "\\" and pos + 1 < n:
                 pos += 2
@@ -215,6 +228,10 @@ def _has_unquoted_pipe(text: str) -> bool:
             pos += 1
         else:
             if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and text[pos + 1] == "'":
+                state = "ansi_single"
                 pos += 2
                 continue
             if ch == "'":
@@ -233,19 +250,31 @@ def _has_unquoted_pipe(text: str) -> bool:
 
 
 def _find_data_sink_heredoc(line: str) -> str | None:
-    """Return the delimiter word of a genuine unquoted, uncommented data-sink
-    heredoc (``cat`` / ``tee`` not piped downstream), or ``None`` (C8-C2).
+    """Return the delimiter word of a genuine unquoted, uncommented, quoted-delimiter
+    data-sink heredoc (``cat`` / ``tee`` not piped downstream), or ``None`` (C8-C2).
 
-    Ignores ``<<WORD`` inside single/double quotes, backslash escapes, ``#``
-    comments, and ``<<<`` here-strings so an attacker cannot blind rule
-    evaluation with a commented or quoted ``<<EOF`` prefix."""
+    Ignores ``<<WORD`` inside single/double quotes, ANSI-C ``$'...'`` quotes,
+    arithmetic ``$((...))`` / ``((...))`` expressions, backslash escapes, ``#``
+    comments, and ``<<<`` here-strings. Also requires a quoted delimiter
+    (``<<'EOF'`` / ``<<"EOF"`` / ``<<\\EOF``) because POSIX shells execute
+    ``$(...)`` and backtick command substitutions inside unquoted heredocs."""
     state = "normal"
     pos = 0
     n = len(line)
     unquoted: list[str] = []
+    arith_parens: list[int] = []
     while pos < n:
         ch = line[pos]
         if state == "single":
+            unquoted.append(" ")
+            if ch == "'":
+                state = "normal"
+            pos += 1
+        elif state == "ansi_single":
+            if ch == "\\" and pos + 1 < n:
+                unquoted.append("  ")
+                pos += 2
+                continue
             unquoted.append(" ")
             if ch == "'":
                 state = "normal"
@@ -264,6 +293,11 @@ def _find_data_sink_heredoc(line: str) -> str | None:
                 unquoted.append("  ")
                 pos += 2
                 continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "'":
+                state = "ansi_single"
+                unquoted.append("  ")
+                pos += 2
+                continue
             if ch == "'":
                 state = "single"
                 unquoted.append(" ")
@@ -272,28 +306,53 @@ def _find_data_sink_heredoc(line: str) -> str | None:
                 state = "double"
                 unquoted.append(" ")
                 pos += 1
-            elif ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
+            elif not arith_parens and ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
                 break  # rest of line is a shell comment
+            elif line[pos : pos + 3] == "$((":
+                arith_parens.append(0)
+                unquoted.append("   ")
+                pos += 3
+            elif line[pos : pos + 2] == "((":
+                arith_parens.append(0)
+                unquoted.append("  ")
+                pos += 2
+            elif arith_parens and ch == "(":
+                arith_parens[-1] += 1
+                unquoted.append(" ")
+                pos += 1
+            elif arith_parens and ch == ")":
+                if arith_parens[-1] > 0:
+                    arith_parens[-1] -= 1
+                    unquoted.append(" ")
+                    pos += 1
+                elif line[pos : pos + 2] == "))":
+                    arith_parens.pop()
+                    unquoted.append("  ")
+                    pos += 2
+                else:
+                    unquoted.append(" ")
+                    pos += 1
             elif (
-                ch == "<"
+                not arith_parens
+                and ch == "<"
                 and pos + 1 < n
                 and line[pos + 1] == "<"
                 and (pos == 0 or line[pos - 1] != "<")
                 and (pos + 2 >= n or line[pos + 2] != "<")
             ):
-                m = _HEREDOC.match(line, pos)
+                m = _QUOTED_HEREDOC.match(line, pos)
                 if m is not None:
                     segment = re.split(r"[;&|]", "".join(unquoted))[-1]
                     after = line[m.end():]
                     if _DATA_SINK.search(segment) and not _has_unquoted_pipe(after):
-                        return m.group(3)
+                        return m.group(3) or m.group(4)
                     unquoted.append(" " * (m.end() - pos))
                     pos = m.end()
                     continue
                 unquoted.append(ch)
                 pos += 1
             else:
-                unquoted.append(ch)
+                unquoted.append(" " if arith_parens else ch)
                 pos += 1
     return None
 

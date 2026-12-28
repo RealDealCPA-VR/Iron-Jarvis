@@ -193,32 +193,33 @@ class SecretsManager:
         ``.secrets.key`` *existence* alone cannot — the one signal that reveals a
         key-less restore (vs. a freshly regenerated wrong key reading as present)."""
         key_path = self.root / ".secrets.key"
-        sig = self._key_stat(key_path)
-        if sig is not None:
-            with self._fernet_lock:
-                kv = self._key_valid_cache
-                if kv is not None and kv[:3] == sig and kv[3] is True:
-                    return True
-        else:
-            # Missing key file must bust both caches immediately so a key-less
-            # restore (e.g. unlinked .secrets.key) is detected on the next call.
-            self._invalidate_key_cache()
+        with self._lock:
+            sig = self._key_stat(key_path)
+            if sig is not None:
+                with self._fernet_lock:
+                    kv = self._key_valid_cache
+                    if kv is not None and kv[:3] == sig and kv[3] is True:
+                        return True
+            else:
+                # Missing key file must bust both caches immediately so a key-less
+                # restore (e.g. unlinked .secrets.key) is detected on the next call.
+                self._invalidate_key_cache()
 
-        with session_scope(self.engine) as db:
-            row = db.exec(select(SecretRecord).limit(1)).first()
-            enc = row.enc_value if row is not None else None
-        if enc is None:
-            return True
-        try:
-            self._decrypt(enc)
-            valid = True
-        except Exception:  # noqa: BLE001 — InvalidToken (or any decrypt failure)
-            valid = False
-        new_sig = self._key_stat(key_path)
-        if new_sig is not None:
-            with self._fernet_lock:
-                self._key_valid_cache = (new_sig[0], new_sig[1], new_sig[2], valid)
-        return valid
+            with session_scope(self.engine) as db:
+                row = db.exec(select(SecretRecord).limit(1)).first()
+                enc = row.enc_value if row is not None else None
+            if enc is None:
+                return True
+            try:
+                self._decrypt(enc)
+                valid = True
+            except Exception:  # noqa: BLE001 — InvalidToken (or any decrypt failure)
+                valid = False
+            new_sig = self._key_stat(key_path)
+            if new_sig is not None:
+                with self._fernet_lock:
+                    self._key_valid_cache = (new_sig[0], new_sig[1], new_sig[2], valid)
+            return valid
 
     def _encrypt(self, value: str) -> str:
         return self._fernet().encrypt(value.encode("utf-8")).decode("utf-8")

@@ -239,14 +239,19 @@ def holder_of(
             local = _ip_from_row_addr(family, r.local_addr)
             if not (local == peer or str(local) == raw_host):
                 continue
-            # C8-C5: filter remote_addr when server_host is specific (or when
-            # peer is loopback, whose remote must also be loopback) so unrelated
-            # remote rows on the same port cannot shadow the real connection.
+            # C8-C5: filter remote_addr when server_host is specific, when
+            # server_host is a wildcard listener (0.0.0.0 / :: -> remote must
+            # be a local address on this PC, never an unrelated external host),
+            # or when peer is loopback (whose remote must also be loopback).
             remote = _ip_from_row_addr(family, r.remote_addr)
             if require_remote and remote != target_remote:
                 continue
-            if not require_remote and peer.is_loopback and not remote.is_loopback:
-                continue
+            if not require_remote:
+                if target_remote is not None and target_remote.is_unspecified:
+                    if not (remote.is_loopback or remote == peer or remote in _local_ips()):
+                        continue
+                elif peer.is_loopback and not remote.is_loopback:
+                    continue
             pid = int(r.pid)
             state = int(getattr(r, "state", 0) or 0)
             rank = (
