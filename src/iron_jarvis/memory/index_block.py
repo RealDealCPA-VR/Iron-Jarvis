@@ -196,9 +196,11 @@ def _project_allowed_by_wall(
         return False
     if p_root and not wall_mod.may_tell(turn, cmap, folder=p_root):
         return False
-    if p_name and not wall_mod.may_tell(
+    if (p_name or p_brief) and not wall_mod.may_tell(
         turn, cmap, folder=p_root, title=p_name, snippet=p_brief[:3500]
     ):
+        return False
+    if p_name and not _wall_allows_slug(wall_mod, turn, cmap, p_name):
         return False
     return True
 
@@ -312,9 +314,12 @@ def _bases_line(conns: list[Any], files_by_name: dict[str, list]) -> str:
     parts: list[str] = []
     for conn in conns[:_MAX_BASES_LISTED]:
         try:
-            name = _one_line(getattr(conn, "name", ""))
+            raw_name = str(getattr(conn, "name", ""))
+            name = _safe_label(raw_name)
+            if not name:
+                continue
             kind = _kind_of(conn)
-            files = files_by_name.get(name)
+            files = files_by_name.get(raw_name)
             if files is not None:
                 n = len(files)
                 count = "empty" if n == 0 else f"{n} note" + ("s" if n != 1 else "")

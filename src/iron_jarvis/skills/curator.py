@@ -103,6 +103,23 @@ def _days(delta_s: float) -> float:
     return round(max(0.0, delta_s) / 86400.0, 2)
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """True if *path* is a symbolic link or a Windows NTFS directory junction."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    isj = getattr(os.path, "isjunction", None)
+    if callable(isj):
+        try:
+            if bool(isj(path)):
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def skill_view(skill: Skill) -> dict[str, Any]:
     """The route/dashboard shape of one skill, provenance included."""
     return {
@@ -551,9 +568,9 @@ class SkillCurator:
                         continue
             if match is None:
                 return None
-            if match.is_symlink():
+            if _is_link_or_junction(match):
                 raise ValueError(
-                    f"archived skill '{match.name}' is a symbolic link and cannot be restored"
+                    f"archived skill '{match.name}' is a symbolic link or junction and cannot be restored"
                 )
             archived = load_skill(match, source="user")
             try:
@@ -569,7 +586,7 @@ class SkillCurator:
             else:
                 folder = self._validate_restore_folder(match.name, skills_root_resolved)
             dest = self.skills_root / folder
-            if dest.is_symlink() or dest.exists():
+            if _is_link_or_junction(dest) or dest.exists():
                 raise ValueError(
                     f"a live skill already uses the folder '{folder}' — "
                     f"archive or rename that one first, then restore '{archived.name}'"
@@ -594,9 +611,9 @@ class SkillCurator:
                 f"invalid archived_from folder '{folder}' cannot be restored outside the skills directory"
             )
         candidate = self.skills_root / folder
-        if candidate.is_symlink():
+        if _is_link_or_junction(candidate):
             raise ValueError(
-                f"restore target '{folder}' is a symbolic link and was refused"
+                f"restore target '{folder}' is a symbolic link or junction and was refused"
             )
         resolved = candidate.resolve()
         if resolved == skills_root_resolved or not resolved.is_relative_to(skills_root_resolved):

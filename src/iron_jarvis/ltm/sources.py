@@ -142,13 +142,16 @@ class CustomSourceStore:
                         mcp_cfg = parsed_mcp
                 except (ValueError, TypeError) as exc:
                     raise ValueError(f"invalid mcp config_json: {exc}") from exc
-            mcp_url = str(endpoint_url or mcp_cfg.get("url") or "").strip()
-            if mcp_url:
-                validate_mcp_brain_url(
-                    mcp_url,
-                    allow_local=bool(mcp_cfg.get("allow_local", False)),
-                    resolve_dns=False,
-                )
+            endpoint_url = (endpoint_url or "").strip()
+            cfg_url = str(mcp_cfg.get("url") or "").strip()
+            allow_local_mcp = bool(mcp_cfg.get("allow_local", False))
+            for candidate_url in (endpoint_url, cfg_url):
+                if candidate_url:
+                    validate_mcp_brain_url(
+                        candidate_url,
+                        allow_local=allow_local_mcp,
+                        resolve_dns=False,
+                    )
         if kind == "http_rag":
             if not endpoint_url.strip():
                 raise ValueError("an http_rag source needs an endpoint_url")
@@ -329,7 +332,7 @@ def connector_from_record(
         mcp_secret = rec.token_secret
         conn = McpBrainConnector(
             rec.name,
-            url=rec.endpoint_url or str(cfg.get("url") or ""),
+            url=str(rec.endpoint_url or "").strip() or str(cfg.get("url") or "").strip(),
             headers=dict(cfg.get("headers") or {}),
             token_resolver=(
                 (lambda: secret_resolver(mcp_secret)) if mcp_secret else None

@@ -55,9 +55,51 @@ class IntegrationListTool(Tool):
         )
 
 
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "instance-data.ec2.internal",
+})
+_LOCAL_V4_NETS = None
+_LOCAL_V6_NETS = None
+
+
+def _ip_stays_local(ip: Any) -> bool:
+    import ipaddress
+
+    global _LOCAL_V4_NETS, _LOCAL_V6_NETS
+    if _LOCAL_V4_NETS is None:
+        _LOCAL_V4_NETS = (
+            ipaddress.ip_network("127.0.0.0/8"),
+            ipaddress.ip_network("10.0.0.0/8"),
+            ipaddress.ip_network("172.16.0.0/12"),
+            ipaddress.ip_network("192.168.0.0/16"),
+            ipaddress.ip_network("100.64.0.0/10"),
+        )
+        _LOCAL_V6_NETS = (
+            ipaddress.ip_network("::1/128"),
+            ipaddress.ip_network("fc00::/7"),
+        )
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is not None:
+            return _ip_stays_local(inner)
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        return False
+    if ip.is_loopback:
+        return True
+    if ip.is_reserved:
+        return False
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in net for net in _LOCAL_V4_NETS)
+    return any(ip in net for net in _LOCAL_V6_NETS)
+
+
 def _url_stays_on_local_network(url: str) -> bool:
     """Pure offline check whether *url* targets loopback or a private/LAN host
-    (never link-local metadata, never public internet)."""
+    (never cloud metadata, never link-local, never 6to4/Teredo public tunnels,
+    never public internet)."""
     import ipaddress
     from urllib.parse import urlsplit
 
@@ -73,6 +115,12 @@ def _url_stays_on_local_network(url: str) -> bool:
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         return False
+    if (
+        host in _BLOCKED_METADATA_HOSTS
+        or host.endswith(".metadata.google.internal")
+        or host.endswith(".metadata.goog")
+    ):
+        return False
     if host == "localhost" or host.endswith(
         (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
     ):
@@ -81,14 +129,7 @@ def _url_stays_on_local_network(url: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
-    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-        return False
-    if ip.is_loopback:
-        return True
-    if isinstance(ip, ipaddress.IPv4Address):
-        cgnat = ipaddress.ip_network("100.64.0.0/10")
-        return bool(ip.is_private or ip in cgnat)
-    return bool(ip.is_private)
+    return _ip_stays_local(ip)
 
 
 class IntegrationTestTool(Tool):

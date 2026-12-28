@@ -487,13 +487,49 @@ def client_wall_upload_problem(
     if not getattr(turn, "ok", False):
         return "blocked: Client Wall could not be verified, so public upload was refused"
     if engine is None:
-        if getattr(turn, "outside", False):
+        if (
+            getattr(turn, "outside", False)
+            or getattr(turn, "owner", None) is not None
+            or getattr(turn, "spans", False)
+        ):
             return "blocked: Client Wall could not be verified, so public upload was refused"
         return ""
     try:
         cmap = client_store.load_wall_map(engine)
     except Exception:  # noqa: BLE001 — fail closed
         return "blocked: Client Wall could not be read, so public upload was refused"
+
+    def _slug_allowed(label: str) -> bool:
+        spaced = " ".join(
+            str(label or "")
+            .replace("-", " ")
+            .replace("_", " ")
+            .replace("/", " ")
+            .replace("\\", " ")
+            .split()
+        )
+        if not spaced:
+            return True
+        try:
+            found = wall.names_in(cmap, spaced)
+        except Exception:  # noqa: BLE001 — fail closed
+            return False
+        if found is None:
+            return False
+        if not found:
+            return True
+        if getattr(turn, "outside", False):
+            return False
+        owner = getattr(turn, "owner", None)
+        if owner is not None:
+            return found <= {owner}
+        confirmed = {
+            o[len("client:") :] for o in found if str(o).startswith("client:")
+        }
+        if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+            return False
+        return True
+
     candidates = [path]
     if resolved is not None and str(resolved) != str(path):
         candidates.append(resolved)
@@ -502,10 +538,15 @@ def client_wall_upload_problem(
         parent = wall.parent_folder(cstr)
         stem = getattr(cand, "stem", "") or Path(cstr).stem
         snippet = " ".join(str(stem).replace("-", " ").replace("_", " ").split())
-        if not wall.may_tell(
-            turn, cmap, folder=parent, title=stem, files=[cstr], snippet=snippet
-        ) or not wall.may_tell(
-            turn, cmap, folder=cstr, title=stem, files=[cstr], snippet=snippet
+        if (
+            not wall.may_tell(
+                turn, cmap, folder=parent, title=stem, files=[cstr], snippet=snippet
+            )
+            or not wall.may_tell(
+                turn, cmap, folder=cstr, title=stem, files=[cstr], snippet=snippet
+            )
+            or not _slug_allowed(stem)
+            or not _slug_allowed(cstr)
         ):
             return (
                 "blocked: this file belongs to a client protected by the Client Wall "

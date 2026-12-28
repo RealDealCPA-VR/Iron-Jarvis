@@ -311,14 +311,14 @@ def _check_mcp_ip(
         return "unspecified/this-network address is blocked"
     if ip.is_multicast:
         return "multicast address is blocked"
-    if ip.is_reserved:
-        return "reserved address is blocked"
     if ip.is_loopback:
         blocked_ports = _daemon_ports() | _MCP_BLOCKED_LOOPBACK_PORTS
         if port in blocked_ports:
             return "daemon/proxy loopback port is blocked"
         # Legitimate local non-daemon loopback MCP brain servers are permitted.
         return None
+    if ip.is_reserved:
+        return "reserved address is blocked"
     is_cgnat = isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET_V4
     is_private_or_local = bool(ip.is_private or is_cgnat or not ip.is_global)
     if is_private_or_local:
@@ -495,10 +495,21 @@ class McpBrainConnector(LTMConnector):
         ``self._tools`` is cached for the life of the process, so answering the
         probe from it would report green for a server that has since gone
         dark — the precise lie this health check exists to stop."""
+        from ..providers import egress as _egress
+
+        # Re-check Local-only egress even when self._client is already cached
+        # (e.g. from an earlier health() probe before local_only_scope(True)).
+        if self._url and bool(_egress.current_scope().on):
+            validate_mcp_brain_url(
+                self._url,
+                allow_local=self._allow_local,
+                require_private=True,
+                resolve_dns=True,
+            )
+
         if self._client is None:
-            from ..mcp.client import HttpTransport, MCPClient
+            from ..mcp.client import HTTP_CONNECT_TIMEOUT_S, HttpTransport, MCPClient
             from ..mcp.tools import _build_transport
-            from ..providers import egress as _egress
 
             headers = dict(self._headers)
             if self._token_resolver is not None:
@@ -512,7 +523,21 @@ class McpBrainConnector(LTMConnector):
                     require_private=bool(_egress.current_scope().on),
                     resolve_dns=True,
                 )
-                transport: Any = HttpTransport(self._url, headers=headers)
+
+                def _mcp_http_client_factory() -> Any:
+                    import httpx
+
+                    return httpx.Client(
+                        timeout=httpx.Timeout(30.0, connect=HTTP_CONNECT_TIMEOUT_S),
+                        trust_env=False,
+                        follow_redirects=False,
+                    )
+
+                transport: Any = HttpTransport(
+                    self._url,
+                    headers=headers,
+                    client_factory=_mcp_http_client_factory,
+                )
             elif self._command:
                 # C12-A5 (P0): Build stdio transport through mcp.tools._build_transport
                 # so the child env is scrubbed via sandbox.native.build_env() and

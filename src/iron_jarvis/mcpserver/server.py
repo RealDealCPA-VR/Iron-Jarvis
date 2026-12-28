@@ -1869,32 +1869,39 @@ async def _call_tool(d, grant, name: str, arguments: dict[str, Any], *,
         deny_reason = ""
         deny_label = ""
         perms = getattr(platform_ref, "permissions", None) if platform_ref is not None else None
-        if perms is not None:
-            mode = perms.mode_for(name, args=args_dict)
-            if mode is PermissionMode.DENY:
-                held_msg = perms.held(name, args_dict)
-                deny_reason = held_msg or f"{name} is set to Never run"
-                deny_label = "denied"
-            elif mode is PermissionMode.ASK and name in getattr(perms, "_base", {}):
-                ask_deny, ask_grant = await _ask_the_user(
-                    d, None, name, name, args_dict, grant.pane_id
-                )
-                if ask_deny:
-                    deny_reason = ask_deny
-                    deny_label = "denied"
-                elif ask_grant:
-                    now = await asyncio.to_thread(_grant_now, d, grant)
-                    if now is None:
-                        reason = MCP_GRANT_GONE_REASON
-                    else:
-                        refusal = _door_refusal(d, now, sessions, session_id, name)
-                        reason = refusal[2] if refusal is not None else ""
-                    if reason:
-                        deny_reason = f"{MCP_ASK_NO_LONGER_ALLOWED_MESSAGE}: {reason}"
-                        deny_label = "denied"
+        mode = perms.mode_for(name, args=args_dict) if perms is not None else None
+        if perms is not None and mode is PermissionMode.DENY:
+            held_msg = perms.held(name, args_dict)
+            deny_reason = held_msg or f"{name} is set to Never run"
+            deny_label = "denied"
         if not deny_reason and low_key in _LOW_CONNECTIONS:
             deny_reason = low_trust_refusal(name, True)
             deny_label = "low trust"
+        if (
+            not deny_reason
+            and perms is not None
+            and mode is PermissionMode.ASK
+            and name in getattr(perms, "_base", {})
+        ):
+            ask_deny, ask_grant = await _ask_the_user(
+                d, None, name, name, args_dict, grant.pane_id
+            )
+            if ask_deny:
+                deny_reason = ask_deny
+                deny_label = "denied"
+            elif ask_grant:
+                now = await asyncio.to_thread(_grant_now, d, grant)
+                if now is None:
+                    reason = MCP_GRANT_GONE_REASON
+                else:
+                    refusal = _door_refusal(d, now, sessions, session_id, name)
+                    reason = refusal[2] if refusal is not None else ""
+                if reason:
+                    deny_reason = f"{MCP_ASK_NO_LONGER_ALLOWED_MESSAGE}: {reason}"
+                    deny_label = "denied"
+                elif low_key in _LOW_CONNECTIONS:
+                    deny_reason = low_trust_refusal(name, True)
+                    deny_label = "low trust"
 
         if deny_reason:
             await _record_delegate_invocation(

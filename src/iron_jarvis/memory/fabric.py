@@ -971,9 +971,42 @@ class MemoryFabric:
                     pos += 3000
                 return True
 
+            def _slug_allowed(label: str) -> bool:
+                spaced = " ".join(
+                    str(label or "")
+                    .replace("-", " ")
+                    .replace("_", " ")
+                    .split()
+                )
+                if not spaced:
+                    return True
+                try:
+                    found = wall.names_in(cmap, spaced)
+                except Exception:  # noqa: BLE001 — fail closed
+                    return False
+                if found is None:
+                    return False
+                if not found:
+                    return True
+                if getattr(turn, "outside", False):
+                    return False
+                owner = getattr(turn, "owner", None)
+                if owner is not None:
+                    return found <= {owner}
+                confirmed = {
+                    o[len("client:") :]
+                    for o in found
+                    if str(o).startswith("client:")
+                }
+                if confirmed and not confirmed <= set(getattr(turn, "named", ()) or ()):
+                    return False
+                return True
+
             out: list[FabricHit] = []
             for h in hits:
                 origin = str((h.extra or {}).get("origin") or "").strip()
+                if origin and not _slug_allowed(origin):
+                    continue
                 conn = None
                 if ltm is not None and origin and callable(getattr(ltm, "get", None)):
                     try:
@@ -996,6 +1029,15 @@ class MemoryFabric:
                 folder = "" if is_url else (wall.parent_folder(resolved_ref) or conn_dir)
                 files = [resolved_ref] if (not is_url and resolved_ref) else ()
                 title = h.title or ""
+                if title and not _slug_allowed(title):
+                    continue
+                if not is_url and resolved_ref:
+                    try:
+                        ref_stem = Path(resolved_ref).stem
+                    except (OSError, ValueError):
+                        ref_stem = ""
+                    if ref_stem and not _slug_allowed(ref_stem):
+                        continue
                 if not _may_tell_chunked(
                     folder=folder, title=title, files=files, text=h.snippet or ""
                 ):
