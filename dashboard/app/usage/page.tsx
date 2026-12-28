@@ -381,6 +381,7 @@ export default function UsagePage() {
   // every restart — not just this run of the daemon).
   const {
     data: yearData,
+    error: yearError,
     loading: yearLoading,
     reload: reloadYear,
   } = useApi<UsageResponse>("/usage?days=365");
@@ -610,6 +611,13 @@ export default function UsagePage() {
         >
           {yearLoading && !yearData ? (
             <SkeletonRows rows={4} />
+          ) : yearError && yearError.status !== 0 && !yearData ? (
+            <LoadFailedLine
+              thing="Daily activity"
+              error={yearError}
+              onRetry={reloadYear}
+              testId="usage-year-load-failed"
+            />
           ) : (
             <div className="[container-type:inline-size]">
               <div className="flex gap-2" style={heatVars(heat.weeks.length)}>

@@ -28,12 +28,12 @@ function blockedList(r: VerifyAllRow): string[] {
   if (r.tool_use !== true)
     out.push(
       "tools (web search & page fetch, file/document work, PII redaction, extensions)" +
-        (r.tool_use === null ? " — unverified" : ""),
+        (r.tool_use === null ? ", unverified" : ""),
     );
   if (r.vision !== true)
     out.push(
       "vision (image analysis, scanned-PDF OCR)" +
-        (r.vision === null ? " — unverified" : ""),
+        (r.vision === null ? ", unverified" : ""),
     );
   return out;
 }
@@ -132,7 +132,7 @@ export function LocalCapabilitiesCard() {
                   </p>
                 ) : (
                   <p className="mt-1 text-[11px] leading-relaxed text-emerald-300/80">
-                    Full capability — tools and vision turns can stay on this
+                    Full capability: tools and vision turns can stay on this
                     model.
                   </p>
                 )}

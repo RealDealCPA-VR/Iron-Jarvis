@@ -10,6 +10,7 @@ import {
 } from "@/lib/deviceSettings";
 import { withoutPlaceLinks } from "@/lib/sourceLink";
 import { API_BASE, get, ijToken } from "@/lib/api";
+import { hasOpenModal } from "@/components/Modal";
 import {
   NaturalVoicePlayer,
   SpeakError,
@@ -528,7 +529,7 @@ export function useTTS(context?: TTSContext): UseTTS {
   useEffect(() => {
     if (!speakingNow) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) cancel();
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented && !hasOpenModal()) cancel();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

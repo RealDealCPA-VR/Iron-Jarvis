@@ -306,7 +306,7 @@ export function EmailComposeDialog({
 
             <p data-testid="compose-note" className="text-[12px] leading-relaxed text-zinc-500">
               {mode === "draft"
-                ? "Goes to your mailbox's Drafts folder — nothing is sent. Open it in Outlook to review and send."
+                ? "Goes to your mailbox's Drafts folder; nothing is sent. Open it in Outlook to review and send."
                 : `Sends now from your email account${account ? ` (${account})` : ""}. This can't be undone.`}
             </p>
             {error && (

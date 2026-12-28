@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, ApiError, del, get, ijToken, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { NATURAL_VOICE_CHANGED } from "@/lib/useTTS";
 import { useVisibleInterval } from "@/lib/useVisibleInterval";
 
@@ -83,23 +84,47 @@ function changed() {
 }
 
 export function NaturalVoiceLine() {
+  const epoch = useDaemonEpoch();
   const [st, setSt] = useState<SpeakStatus | null>(null);
   const [error, setError] = useState("");
   const [sampling, setSampling] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionBusyRef = useRef(false);
+  const mountedRef = useRef(true);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeUrlRef = useRef<string | null>(null);
+  const sampleAbortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const stopSample = useCallback(() => {
+    if (sampleAbortRef.current) {
+      sampleAbortRef.current.abort();
+      sampleAbortRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (activeUrlRef.current) {
+      URL.revokeObjectURL(activeUrlRef.current);
+      activeUrlRef.current = null;
+    }
+  }, []);
+
+  const load = useCallback(async (opts?: { preserveError?: boolean }) => {
     try {
-      setSt(await get<SpeakStatus>("/voice/speak/status"));
-      setError("");
+      const next = await get<SpeakStatus>("/voice/speak/status");
+      if (!mountedRef.current) return;
+      setSt(next);
+      if (!opts?.preserveError) setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!mountedRef.current) return;
+      if (!opts?.preserveError) setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, epoch]);
 
   const downloading = st?.download.state === "downloading";
   const wasDownloading = useRef(false);
@@ -113,30 +138,44 @@ export function NaturalVoiceLine() {
   }, [downloading]);
   useVisibleInterval(() => void load(), DOWNLOAD_POLL_MS, downloading);
 
-  useEffect(
-    () => () => {
-      audioRef.current?.pause();
-    },
-    [],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopSample();
+    };
+  }, [stopSample]);
 
   const press = useCallback(
     async (fn: () => Promise<unknown>) => {
+      if (actionBusyRef.current) return;
+      actionBusyRef.current = true;
+      setActionBusy(true);
       setError("");
+      let failed = false;
       try {
         await fn();
       } catch (e) {
-        setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+        failed = true;
+        if (mountedRef.current) {
+          setError(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        actionBusyRef.current = false;
+        if (mountedRef.current) setActionBusy(false);
       }
-      await load();
-      changed();
+      await load({ preserveError: failed });
+      if (mountedRef.current) changed();
     },
     [load],
   );
 
   const hear = useCallback(async () => {
+    stopSample();
     setError("");
     setSampling(true);
+    const ctrl = new AbortController();
+    sampleAbortRef.current = ctrl;
     try {
       const tok = ijToken();
       const res = await fetch(`${API_BASE}/voice/speak`, {
@@ -145,7 +184,9 @@ export function NaturalVoiceLine() {
         // `sample`: read once the files are here, even while this
         // computer's own voice reads replies (hear it before choosing it).
         body: JSON.stringify({ text: SAMPLE_WORDS, sample: true }),
+        signal: ctrl.signal,
       });
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       if (!res.ok) {
         let words = "The sample could not be read.";
         try {
@@ -156,29 +197,58 @@ export function NaturalVoiceLine() {
         }
         throw new Error(words);
       }
-      const url = URL.createObjectURL(await res.blob());
-      audioRef.current?.pause();
+      const blob = await res.blob();
+      if (!mountedRef.current || ctrl.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      if (!mountedRef.current || ctrl.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      activeUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      audio.onended = () => URL.revokeObjectURL(url);
-      await audio.play();
+      audio.onended = () => {
+        if (activeUrlRef.current === url) activeUrlRef.current = null;
+        URL.revokeObjectURL(url);
+      };
+      try {
+        await audio.play();
+      } catch (playErr) {
+        if (activeUrlRef.current === url) activeUrlRef.current = null;
+        if (audioRef.current === audio) audioRef.current = null;
+        URL.revokeObjectURL(url);
+        throw playErr;
+      }
     } catch (e) {
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSampling(false);
+      if (sampleAbortRef.current === ctrl) sampleAbortRef.current = null;
+      if (mountedRef.current) setSampling(false);
     }
-  }, []);
+  }, [stopSample]);
 
   if (!st) {
     return error ? (
-      <p data-testid="natural-voice-line" className="px-3 pt-1 text-[12px] text-zinc-500">
-        The natural voice could not be read: {error}
+      <p
+        data-testid="natural-voice-line"
+        className="flex flex-wrap items-center gap-2 px-3 pt-1 text-[12px] text-zinc-500"
+      >
+        <span>The natural voice could not be read: {error}</span>
+        <button
+          type="button"
+          data-testid="natural-voice-retry"
+          onClick={() => void load()}
+          className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+        >
+          Try again
+        </button>
       </p>
     ) : null;
   }
   const dl = st.download;
   const quiet =
-    "rounded-lg px-1.5 py-0.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60";
+    "rounded-lg px-1.5 py-0.5 text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-zinc-100 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60";
   const main =
     "rounded-lg bg-accent/90 px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60";
   return (
@@ -191,24 +261,44 @@ export function NaturalVoiceLine() {
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {dl.state === "downloading" ? (
-          <button type="button" data-testid="natural-voice-cancel" className={main}
-            onClick={() => void press(() => post("/voice/speak/download/cancel"))}>
+          <button
+            type="button"
+            data-testid="natural-voice-cancel"
+            className={main}
+            disabled={actionBusy}
+            onClick={() => void press(() => post("/voice/speak/download/cancel"))}
+          >
             Cancel
           </button>
         ) : dl.state === "ready" ? (
           <>
-            <button type="button" data-testid="natural-voice-sample" className={main} disabled={sampling}
-              onClick={() => void hear()}>
+            <button
+              type="button"
+              data-testid="natural-voice-sample"
+              className={main}
+              disabled={sampling || actionBusy}
+              onClick={() => void hear()}
+            >
               Hear a sample
             </button>
-            <button type="button" data-testid="natural-voice-remove" className={quiet}
-              onClick={() => void press(() => del("/voice/speak/download"))}>
+            <button
+              type="button"
+              data-testid="natural-voice-remove"
+              className={quiet}
+              disabled={actionBusy}
+              onClick={() => void press(() => del("/voice/speak/download"))}
+            >
               Remove
             </button>
           </>
         ) : (
-          <button type="button" data-testid="natural-voice-download" className={main}
-            onClick={() => void press(() => post("/voice/speak/download"))}>
+          <button
+            type="button"
+            data-testid="natural-voice-download"
+            className={main}
+            disabled={actionBusy}
+            onClick={() => void press(() => post("/voice/speak/download"))}
+          >
             {dl.state === "none" ? downloadWords(dl.size) : "Try again"}
           </button>
         )}

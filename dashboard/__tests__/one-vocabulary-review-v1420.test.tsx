@@ -92,6 +92,8 @@ describe("the daemon's scans never read the on-screen-only words (review 2)", ()
       "phone app",
       // Cycle 6D (C6-D10, moved on purpose): "Auto-approve" retired in favor of "Run without asking".
       "auto-approve",
+      // Cycle 8D (C8-D14, moved on purpose): "browser bridge" retired in favor of "Your browser".
+      "browser bridge",
     ]);
   });
 });

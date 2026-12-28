@@ -41,7 +41,7 @@
  * card. Every button is `type="button"` (a component a form may contain).
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, GitBranch, Loader2 } from "lucide-react";
 import { ApprovalCard } from "@/components/chat/ApprovalCard";
 import { WorkRow } from "@/components/chat/WorkLine";
@@ -188,15 +188,33 @@ export function AttemptsCardView({
   const card = decodeAttemptsCard(raw);
   const [busy, setBusy] = useState<string | null>(null);
   const [said, setSaid] = useState<{ ok: boolean; words: string } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   if (!card) return null;
   async function keep(a: AttemptView) {
     if (busy) return;
     setBusy(a.id);
     setSaid(null);
-    const out = keepPress ? await keepPress(a.id) : await keepAttempt(threadId, turnId, a.id);
-    setBusy(null);
-    setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
-    if (out.ok) onKept();
+    try {
+      const out = keepPress ? await keepPress(a.id) : await keepAttempt(threadId, turnId, a.id);
+      if (!mountedRef.current) return;
+      setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
+      if (out.ok) onKept();
+    } catch (e) {
+      if (mountedRef.current) {
+        setSaid({
+          ok: false,
+          words: e instanceof Error && e.message ? e.message : "The attempt could not be kept.",
+        });
+      }
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
   }
   // Review (v1.397.0): DISCARD ALL — the attempts' folders to the trash,
   // their branches kept (Keep's own trash), two presses like any discard.
@@ -204,10 +222,21 @@ export function AttemptsCardView({
     if (busy) return;
     setBusy("discard");
     setSaid(null);
-    const out = discardPress ? await discardPress() : await discardAttempts(threadId, turnId);
-    setBusy(null);
-    setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
-    if (out.ok) onKept();
+    try {
+      const out = discardPress ? await discardPress() : await discardAttempts(threadId, turnId);
+      if (!mountedRef.current) return;
+      setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
+      if (out.ok) onKept();
+    } catch (e) {
+      if (mountedRef.current) {
+        setSaid({
+          ok: false,
+          words: e instanceof Error && e.message ? e.message : "The attempts could not be discarded.",
+        });
+      }
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
   }
   // Next leaps 23-d: UNDO KEEP of plain copies — every file Keep wrote or
   // removed put back (the daemon refuses, nothing changed, once one of them
@@ -216,10 +245,21 @@ export function AttemptsCardView({
     if (busy) return;
     setBusy("undo");
     setSaid(null);
-    const out = undoPress ? await undoPress() : await undoKeepAttempts(threadId, turnId);
-    setBusy(null);
-    setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
-    if (out.ok) onKept();
+    try {
+      const out = undoPress ? await undoPress() : await undoKeepAttempts(threadId, turnId);
+      if (!mountedRef.current) return;
+      setSaid({ ok: out.ok, words: [out.words, out.note].filter(Boolean).join(" ") });
+      if (out.ok) onKept();
+    } catch (e) {
+      if (mountedRef.current) {
+        setSaid({
+          ok: false,
+          words: e instanceof Error && e.message ? e.message : "Keep could not be undone.",
+        });
+      }
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
   }
   const canUndo = canKeep && undoKeepOffered(card) && (busy === null || busy === "undo");
   const lead = cardLead(card);

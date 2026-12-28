@@ -42,6 +42,7 @@ import {
 import { STORE_SHELL_TITLE, defaultShellName, shellLabel, type ShellOption } from "@/lib/shells";
 import { Card, OfflineHint, Spinner, ConfirmButton, Empty } from "@/components/ui";
 import { usePolledApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useModels } from "@/lib/useModels";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell, Reveal } from "@/components/motion";
@@ -463,6 +464,8 @@ export default function TerminalsPage() {
   // error beside "No terminals yet"). `loadKey` re-runs the load.
   const [loadFailure, setLoadFailure] = useState<FailureLike | null>(null);
   const [loadKey, setLoadKey] = useState(0);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [skills, setSkills] = useState<Skill[]>([]); // per-pane AI skill picker
   const [shell, setShell] = useState<string>("");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -502,6 +505,34 @@ export default function TerminalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const offlineRef = useRef(offline);
+  offlineRef.current = offline;
+  const loadFailureRef = useRef(loadFailure);
+  loadFailureRef.current = loadFailure;
+  const shellsRef = useRef(shells);
+  shellsRef.current = shells;
+
+  // C8-D2: recover automatically when the daemon reconnects (epoch advances)
+  // or when the user updates the daemon token while Build failed or shells
+  // stayed empty.
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (offlineRef.current || loadFailureRef.current !== null || shellsRef.current.length === 0) {
+      setLoadKey((k) => k + 1);
+    }
+  }, [epoch]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTokenChanged = () => {
+      if (offlineRef.current || loadFailureRef.current !== null || shellsRef.current.length === 0) {
+        setLoadKey((k) => k + 1);
+      }
+    };
+    window.addEventListener("ij-token-changed", onTokenChanged);
+    return () => window.removeEventListener("ij-token-changed", onTokenChanged);
+  }, []);
 
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   // Right-column tab: "folders" (the picker) or "files" (live folder contents).
@@ -1001,8 +1032,72 @@ export default function TerminalsPage() {
   // Re-attach to existing sessions + load the shell list on mount.
   useEffect(() => {
     let cancelled = false;
+    let restoreTimer: number | null = null;
+    let onVis: (() => void) | null = null;
+    let restoreResolve: (() => void) | null = null;
+    // Track real hidden state (initial hidden mount or visibilitychange->hidden)
+    // so timers pause cleanly in background tabs without breaking tests that
+    // toggle `document.visibilityState` without firing `visibilitychange`.
+    let pausedByVis =
+      typeof document !== "undefined" && document.visibilityState === "hidden";
+
+    const clearRestoreWait = () => {
+      if (restoreTimer !== null) {
+        window.clearTimeout(restoreTimer);
+        restoreTimer = null;
+      }
+      if (onVis && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVis);
+        onVis = null;
+      }
+    };
+
+    const waitRestoreStep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const finish = () => {
+          clearRestoreWait();
+          restoreResolve = null;
+          resolve();
+        };
+        restoreResolve = finish;
+        const arm = () => {
+          if (cancelled) {
+            finish();
+            return;
+          }
+          if (pausedByVis && typeof document !== "undefined" && document.visibilityState === "hidden") {
+            if (restoreTimer !== null) {
+              window.clearTimeout(restoreTimer);
+              restoreTimer = null;
+            }
+            return;
+          }
+          if (restoreTimer === null) {
+            restoreTimer = window.setTimeout(finish, ms);
+          }
+        };
+        if (typeof document !== "undefined") {
+          onVis = () => {
+            if (document.visibilityState === "hidden") {
+              pausedByVis = true;
+              if (restoreTimer !== null) {
+                window.clearTimeout(restoreTimer);
+                restoreTimer = null;
+              }
+            } else {
+              pausedByVis = false;
+              // Tab returned to foreground: catch up right away.
+              finish();
+            }
+          };
+          document.addEventListener("visibilitychange", onVis);
+        }
+        arm();
+      });
+
     (async () => {
       try {
+        setLoadFailure(null);
         // THE PANES FIRST (v1.243.0). This used to await five requests together,
         // and the page showed nothing but "Attaching to sessions…" until the
         // slowest answered. Measured on the live install: `/terminals` in 5 ms,
@@ -1064,19 +1159,18 @@ export default function TerminalsPage() {
           setFocusedId(alive[0]?.id ?? null);
         }
         setOffline(false);
+        setLoadFailure(null);
         setLoading(false); // the rail is drawn; a late pane below only joins it
         // v1.406.0 (part 6): a pane still being reopened joins the rail when
         // its shell starts. Re-read, adding only panes this page does not
         // hold (local adds and closes are never overwritten): every 3 s for
         // the first minute, then every 15 s for as long as one is still
-        // reopening, skipping the read while the window is hidden.
+        // reopening, pausing timers while the window is hidden.
         // v1.418.1: also while a pane the daemon gave up on could still open
         // (a shell that starts late joins the list, and the note goes away).
         let waitingFor = [...restoring, ...(failed?.ids ?? [])];
         for (let i = 0; waitingFor.length > 0; i += 1) {
-          await new Promise((r) =>
-            window.setTimeout(r, i < RESTORING_REREADS ? RESTORING_REREAD_MS : RESTORING_SLOW_REREAD_MS),
-          );
+          await waitRestoreStep(i < RESTORING_REREADS ? RESTORING_REREAD_MS : RESTORING_SLOW_REREAD_MS);
           if (cancelled) return;
           if (typeof document !== "undefined" && document.visibilityState === "hidden") continue;
           let again: {
@@ -1149,6 +1243,12 @@ export default function TerminalsPage() {
       });
     return () => {
       cancelled = true;
+      clearRestoreWait();
+      if (restoreResolve) {
+        const r = restoreResolve;
+        restoreResolve = null;
+        r();
+      }
     };
   }, [loadKey, readAiClis]);
 

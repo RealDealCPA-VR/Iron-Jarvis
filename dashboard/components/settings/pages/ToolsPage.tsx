@@ -785,9 +785,13 @@ export default function ToolsPage() {
     setRows([]);
   }
 
+  const submitBusyRef = useRef(false);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || submitBusyRef.current) return;
     if (!name.trim() || argv.length === 0) return;
+    submitBusyRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -816,8 +820,10 @@ export default function ToolsPage() {
       reload();
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
+    } finally {
+      submitBusyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   async function remove(toolName: string) {
@@ -867,6 +873,7 @@ export default function ToolsPage() {
   // MCP servers -------------------------------------------------------------
   const {
     data: mcpData,
+    error: mcpLoadError,
     loading: mcpLoading,
     reload: reloadServers,
   } = usePolledApi<{
@@ -953,9 +960,11 @@ export default function ToolsPage() {
     return () => window.clearTimeout(timer);
   }, [highlightedServer]);
 
-  const { data: catData, error: catError } = useApi<{ catalog: McpCatalogEntry[] }>(
-    "/mcp/catalog",
-  );
+  const {
+    data: catData,
+    error: catError,
+    reload: reloadCatalog,
+  } = useApi<{ catalog: McpCatalogEntry[] }>("/mcp/catalog");
   const catalog = catData?.catalog ?? [];
 
   const [mcpBusy, setMcpBusy] = useState<string | null>(null);
@@ -2109,8 +2118,21 @@ export default function ToolsPage() {
 
           {/* Catalog grid ------------------------------------------------- */}
           {catError ? (
-            <p className="text-[13px] text-zinc-600">
-              Extension list unavailable{catError.status !== 0 ? ` — ${catError.message}` : ""}.
+            <p
+              data-testid="tools-catalog-error"
+              className="flex flex-wrap items-center gap-2 text-[13px] text-zinc-600"
+            >
+              <span>
+                Extension list unavailable{catError.status !== 0 ? `: ${catError.message}` : ""}.
+              </span>
+              <button
+                type="button"
+                data-testid="tools-catalog-retry"
+                onClick={reloadCatalog}
+                className="rounded text-accent-soft underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+              >
+                Try again
+              </button>
             </p>
           ) : catalog.length === 0 ? (
             <p className="text-[13px] text-zinc-600">No extensions to show.</p>
@@ -2408,6 +2430,13 @@ export default function ToolsPage() {
           </div>
           {mcpLoading && !mcpData ? (
             <SkeletonRows rows={2} />
+          ) : mcpLoadError && mcpLoadError.status !== 0 && !mcpData ? (
+            <LoadFailedLine
+              thing="Connected extensions"
+              error={mcpLoadError}
+              onRetry={reloadServers}
+              testId="tools-mcp-load-failed"
+            />
           ) : servers.length === 0 ? (
             <p className="text-[13px] text-zinc-600">
               No extensions connected yet — add one from the list above.

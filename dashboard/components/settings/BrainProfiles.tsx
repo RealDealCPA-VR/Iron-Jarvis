@@ -14,10 +14,11 @@
  * wholesale are unaffected).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Trash2, X } from "lucide-react";
 import { IconButton } from "@/components/IconButton";
 import { ApiError, del, get, patch, post, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Card, ConfirmButton, ErrorNote, Field, LoaderInline, SuccessNote } from "@/components/ui";
 import {
   CONFLICT_VALUES,
@@ -42,6 +43,8 @@ import { ProfileCheck } from "./ProfileCheck";
 const msg = (e: unknown, fallback: string) => (e as { message?: string })?.message || fallback;
 
 export function BrainProfiles() {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [state, setState] = useState<BrainState | null>(null);
   const [gone, setGone] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -51,22 +54,39 @@ export function BrainProfiles() {
   const [draft, setDraft] = useState<BrainProfileDraft>(blankDraft());
   const [before, setBefore] = useState<BrainProfileDraft>(blankDraft());
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [globalBusy, setGlobalBusy] = useState(false);
+  const globalBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const stateRef = useRef<BrainState | null>(state);
+  stateRef.current = state;
+  const loadErrorRef = useRef(loadError);
+  loadErrorRef.current = loadError;
   const [formError, setFormError] = useState("");
   const [note, setNote] = useState("");
   const [globalError, setGlobalError] = useState("");
   // v1.408.0: an older Iron Jarvis has no check routes (404): no buttons.
   const [noCheck, setNoCheck] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
     setLoadError("");
     try {
       const s = decodeBrainState(await get<unknown>("/brain"));
+      if (!mountedRef.current) return;
       if (!s) {
         setGone(true);
         return;
       }
       setState(s);
     } catch (e) {
+      if (!mountedRef.current) return;
       if (e instanceof ApiError && e.status === 404) setGone(true);
       else setLoadError(msg(e, "The profiles couldn't load."));
     }
@@ -75,6 +95,14 @@ export function BrainProfiles() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!stateRef.current || loadErrorRef.current) {
+      void load();
+    }
+  }, [epoch, load]);
 
   useEffect(() => {
     if (editing === null || skills.length) return;
@@ -106,14 +134,21 @@ export function BrainProfiles() {
   const { profiles, bases, selected } = state;
 
   async function chooseGlobal(id: string) {
+    if (globalBusy || globalBusyRef.current) return;
+    globalBusyRef.current = true;
+    setGlobalBusy(true);
     setGlobalError("");
     setNote("");
     try {
       await put("/settings/values", { values: { brain_profile: id } });
+      if (!mountedRef.current) return;
       setState((s) => (s ? { ...s, selected: id } : s));
       setNote(id ? "Saved. Every chat and agent run now uses this profile." : "Saved. No profile is used by default.");
     } catch (e) {
-      setGlobalError(msg(e, "Couldn't save the choice."));
+      if (mountedRef.current) setGlobalError(msg(e, "Couldn't save the choice."));
+    } finally {
+      globalBusyRef.current = false;
+      if (mountedRef.current) setGlobalBusy(false);
     }
   }
 
@@ -138,25 +173,30 @@ export function BrainProfiles() {
   }
 
   async function saveForm() {
+    if (saving || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setFormError("");
     try {
       if (editing === "") {
         const made = decodeBrainProfile(await post<unknown>("/brain/profiles", draft));
+        if (!mountedRef.current) return;
         setNote(made ? `Made ${made.name}.` : "Made the profile.");
       } else if (editing) {
         const body = changedFields(before, draft);
         if (Object.keys(body).length) {
           await patch(`/brain/profiles/${encodeURIComponent(editing)}`, body);
         }
+        if (!mountedRef.current) return;
         setNote("Saved.");
       }
       setEditing(null);
       await load();
     } catch (e) {
-      setFormError(msg(e, "Couldn't save the profile."));
+      if (mountedRef.current) setFormError(msg(e, "Couldn't save the profile."));
     } finally {
-      setSaving(false);
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
     }
   }
 
@@ -192,6 +232,7 @@ export function BrainProfiles() {
           <select
             data-testid="brain-global"
             value={profiles.some((p) => p.id === selected) ? selected : ""}
+            disabled={globalBusy}
             onChange={(e) => void chooseGlobal(e.target.value)}
             className="field w-full max-w-sm"
           >

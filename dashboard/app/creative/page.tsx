@@ -2117,12 +2117,26 @@ function StudioView({
     return () => clearTimeout(t);
   }, [session]);
 
-  // Console tail: poll every 2s while alive; stop (and show exit) when it isn't.
+  // Console tail: poll every 2s while alive and visible; pause while hidden,
+  // catch up immediately when the tab returns, and stop when it exits.
   useEffect(() => {
     if (!session || gone) return;
     let cancelled = false;
+    let inFlight = false;
+    let exited = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const isVisible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+    const schedule = () => {
+      if (cancelled || exited || !isVisible() || timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void poll();
+      }, 2000);
+    };
     const poll = async () => {
+      if (cancelled || exited || inFlight || !isVisible()) return;
+      inFlight = true;
+      let shouldContinue = false;
       try {
         const t = await get<StudioTail>(
           `/creative/studio/${session.terminalId}/tail?chars=4000`,
@@ -2154,22 +2168,43 @@ function StudioView({
           setTail(t.tail);
           setLastActivityAt(Date.now());
         }
-        if (t.alive) timer = setTimeout(poll, 2000);
+        if (t.alive) shouldContinue = true;
+        else exited = true;
       } catch (e) {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 404) {
+          exited = true;
           setGone(true);
           setAlive(false);
           writeStudioStore({ session: undefined });
         } else {
-          timer = setTimeout(poll, 2000); // transient — keep watching
+          shouldContinue = true; // transient — keep watching
         }
+      } finally {
+        inFlight = false;
       }
+      if (shouldContinue && !cancelled && !exited && isVisible()) schedule();
     };
-    void poll();
+    const onVisibility = () => {
+      if (!isVisible()) {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      if (!cancelled && !exited && !inFlight && timer === null) void poll();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    if (isVisible()) void poll();
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
+      if (timer !== null) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     };
   }, [session, gone]);
 

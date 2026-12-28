@@ -41,6 +41,7 @@ import {
   type RepeatKind,
 } from "@/lib/scheduleCron";
 import { usePolledApi, useApi } from "@/lib/useApi";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { useRecordChanged, RECORD_KEY_PREFIXES } from "@/lib/recordChanged";
 import type { Schedule, ScheduleScript } from "@/lib/types";
 import { Modal } from "@/components/Modal";
@@ -463,23 +464,44 @@ export default function SchedulesPage() {
   const nameOf = (a: string) => agentLabel(a, { builtin: builtinAgents.includes(a) });
   const dynamicAgents = (agentsData?.dynamic ?? []).map((a) => a.name);
   // Projects a task schedule can run inside; destinations its result can reach.
+  const epoch = useDaemonEpoch();
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [destinations, setDestinations] = useState<string[]>([]);
+  const projectsLoadedRef = useRef(false);
+  const destinationsLoadedRef = useRef(false);
   useEffect(() => {
-    get<{ projects: { id: string; name: string }[] }>("/projects")
-      .then((r) => setProjects(r.projects ?? []))
-      .catch(() => setProjects([]));
-    get<{ channels: { name: string }[] }>("/comm/channels")
-      .then((r) =>
-        setDestinations(
-          (r.channels ?? [])
-            .map((c) => c.name)
-            // Internal test channels aren't a place a person sends results.
-            .filter((n) => n !== "mock" && n !== "console"),
-        ),
-      )
-      .catch(() => setDestinations([]));
-  }, []);
+    let cancelled = false;
+    if (!projectsLoadedRef.current) {
+      get<{ projects: { id: string; name: string }[] }>("/projects")
+        .then((r) => {
+          if (cancelled) return;
+          projectsLoadedRef.current = true;
+          setProjects(r.projects ?? []);
+        })
+        .catch(() => {
+          if (!cancelled && !projectsLoadedRef.current) setProjects([]);
+        });
+    }
+    if (!destinationsLoadedRef.current) {
+      get<{ channels: { name: string }[] }>("/comm/channels")
+        .then((r) => {
+          if (cancelled) return;
+          destinationsLoadedRef.current = true;
+          setDestinations(
+            (r.channels ?? [])
+              .map((c) => c.name)
+              // Internal test channels aren't a place a person sends results.
+              .filter((n) => n !== "mock" && n !== "console"),
+          );
+        })
+        .catch(() => {
+          if (!cancelled && !destinationsLoadedRef.current) setDestinations([]);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [epoch]);
 
   const [name, setName] = useState("");
   const [kind, setKind] = useState("task");
@@ -607,9 +629,14 @@ export default function SchedulesPage() {
     setFormError(null);
   }
 
+  const busyRef = useRef(false);
+  const actingRef = useRef(false);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || busyRef.current) return;
     if (!finalName || !triggerReady || !payloadReady) return;
+    busyRef.current = true;
     setBusy(true);
     setFormError(null);
     setOk(null);
@@ -651,6 +678,7 @@ export default function SchedulesPage() {
       const d = new Date(runAt);
       if (Number.isNaN(d.getTime())) {
         setFormError("Pick a valid date and time.");
+        busyRef.current = false;
         setBusy(false);
         return;
       }
@@ -687,11 +715,14 @@ export default function SchedulesPage() {
       // missing task text, unknown destination) — show it verbatim.
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function runNow(schedName: string) {
+    if (acting || actingRef.current) return;
+    actingRef.current = true;
     setActing(`run:${schedName}`);
     setOk(null);
     setWarn(null);
@@ -714,6 +745,7 @@ export default function SchedulesPage() {
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : String(err));
     } finally {
+      actingRef.current = false;
       setActing(null);
     }
   }

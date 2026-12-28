@@ -13,7 +13,7 @@
  * presses — or shows the command and the workflow's page when it cannot.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ShieldCheck, Zap, PauseCircle, ExternalLink } from "lucide-react";
 import { get, post, put, ApiError } from "@/lib/api";
 import { Code, ErrorNote, SuccessNote, SectionLabel } from "@/components/ui";
@@ -55,25 +55,39 @@ export function UpdateChannelChoice({
 }) {
   const [versions, setVersions] = useState<ChannelVersions | null>(null);
   const [channel, setChannel] = useState<UpdateChannel | null>(null);
+  const [channelsError, setChannelsError] = useState("");
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const alive = useRef(true);
+  const loadSeqRef = useRef(0);
 
-  useEffect(() => {
-    alive.current = true;
-    bridge
-      .channels()
+  const loadChannels = useCallback(() => {
+    const seq = ++loadSeqRef.current;
+    setChannelsError("");
+    Promise.resolve(bridge.channels())
       .then((v) => {
-        if (!alive.current || !v) return;
+        if (!alive.current || seq !== loadSeqRef.current) return;
+        if (!v) {
+          setChannelsError("Could not read the current update channel.");
+          return;
+        }
         setVersions(v);
         setChannel((c) => c ?? asChannel(v.channel));
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!alive.current || seq !== loadSeqRef.current) return;
+        setChannelsError(message(err) || "Could not read the current update channel.");
+      });
+  }, [bridge]);
+
+  useEffect(() => {
+    alive.current = true;
+    loadChannels();
     return () => {
       alive.current = false;
     };
-  }, [bridge]);
+  }, [loadChannels]);
 
   const pc = current ?? versions?.current ?? null;
 
@@ -153,6 +167,21 @@ export function UpdateChannelChoice({
         </p>
       )}
 
+      {channelsError && channel === null && (
+        <ErrorNote>
+          <span className="flex flex-wrap items-center gap-2" data-testid="update-channel-load-error">
+            <span>{channelsError}</span>
+            <button
+              type="button"
+              data-testid="update-channel-retry"
+              onClick={loadChannels}
+              className="underline underline-offset-2 hover:text-zinc-100"
+            >
+              Try again
+            </button>
+          </span>
+        </ErrorNote>
+      )}
       {note && <SuccessNote>{note}</SuccessNote>}
       {error && <ErrorNote>{error}</ErrorNote>}
 

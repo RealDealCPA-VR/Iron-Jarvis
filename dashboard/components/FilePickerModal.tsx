@@ -7,7 +7,7 @@
 // In file mode clicking a file picks it; in folder mode (`pickFolders`) a
 // "Choose this folder" button picks the currently open directory.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { ApiError, get } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Modal } from "@/components/Modal";
 import { useApi } from "@/lib/useApi";
 import type { Drive, FsEntry, FsListing } from "@/lib/types";
@@ -118,15 +119,25 @@ export function FilePickerModal({
   /** v1.564.0: the folder it opens at (the first drive when absent). */
   start?: string;
 }) {
-  const { data: drivesData, loading: drivesLoading } = useApi<{ drives: Drive[] }>(
-    open ? "/fs/drives" : null,
-  );
+  const {
+    data: drivesData,
+    error: drivesError,
+    loading: drivesLoading,
+    reload: reloadDrives,
+  } = useApi<{ drives: Drive[] }>(open ? "/fs/drives" : null);
   const drives = drivesData?.drives ?? [];
 
   const [cur, setCur] = useState<string | null>(null);
+  const [listNonce, setListNonce] = useState(0);
   const [listing, setListing] = useState<FsListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
+  const errorRef = useRef(error);
+  errorRef.current = error;
+  const drivesErrorRef = useRef(drivesError);
+  drivesErrorRef.current = drivesError;
   // "Go to path": typed navigation (the network-share unlock — a UNC path
   // works even when a mapped letter is invisible to this session).
   const [typedPath, setTypedPath] = useState("");
@@ -136,12 +147,25 @@ export function FilePickerModal({
     if (open) setRecents(loadRecentRoots());
   }, [open]);
 
+  function navigateTo(p: string) {
+    if (p === cur) setListNonce((n) => n + 1);
+    else setCur(p);
+  }
+
   function goToTyped() {
     const p = typedPath.trim().replace(/[“”"]/g, "");
     if (!p) return;
     setPendingManual(p);
-    setCur(p);
+    navigateTo(p);
   }
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!open) return;
+    if (drivesErrorRef.current) reloadDrives();
+    if (cur && errorRef.current) setListNonce((n) => n + 1);
+  }, [epoch, open, cur, reloadDrives]);
 
   // Default to the first drive once drives load (remember the last folder
   // browsed across re-opens within the same page).
@@ -181,7 +205,7 @@ export function FilePickerModal({
     return () => {
       cancelled = true;
     };
-  }, [open, cur, pickFolders]);
+  }, [open, cur, pickFolders, listNonce]);
 
   if (!open) return null;
 
@@ -249,7 +273,23 @@ export function FilePickerModal({
           {drivesLoading && drives.length === 0 && (
             <span className="text-[11px] text-zinc-500">loading drives…</span>
           )}
-          {!drivesLoading && drives.length === 0 && (
+          {!drivesLoading && drivesError && drives.length === 0 && (
+            <span
+              data-testid="file-picker-drives-error"
+              className="flex flex-wrap items-center gap-1.5 text-[11px] text-rose-300/80"
+            >
+              <span>Drives couldn&apos;t load.</span>
+              <button
+                type="button"
+                data-testid="file-picker-drives-retry"
+                onClick={reloadDrives}
+                className="text-accent-soft underline-offset-2 hover:underline"
+              >
+                Try again
+              </button>
+            </span>
+          )}
+          {!drivesLoading && !drivesError && drives.length === 0 && (
             <span className="text-[11px] text-zinc-600">no drives</span>
           )}
           {drives.map((d) => {
@@ -259,7 +299,7 @@ export function FilePickerModal({
               <button
                 key={d.path}
                 type="button"
-                onClick={() => setCur(d.path)}
+                onClick={() => navigateTo(d.path)}
                 title={d.kind === "network" ? `${d.path} (network drive)` : d.path}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors ${
                   active
@@ -310,7 +350,7 @@ export function FilePickerModal({
                 <button
                   key={p}
                   type="button"
-                  onClick={() => setCur(p)}
+                  onClick={() => navigateTo(p)}
                   title={p}
                   className="max-w-[13rem] truncate rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-zinc-400 transition-colors hover:border-accent/30 hover:text-accent-soft"
                 >
@@ -335,7 +375,7 @@ export function FilePickerModal({
               {i > 0 && <ChevronRight size={11} className="text-zinc-600" />}
               <button
                 type="button"
-                onClick={() => setCur(c.path)}
+                onClick={() => navigateTo(c.path)}
                 title={c.path}
                 className={`max-w-[9rem] truncate rounded px-1 py-0.5 font-mono text-[11.5px] transition-colors ${
                   i === crumbs.length - 1
@@ -357,8 +397,20 @@ export function FilePickerModal({
             </div>
           )}
           {!loading && error && (
-            <div className="flex items-start gap-2 px-2 py-3 text-[12px] text-rose-300/80">
-              <TriangleAlert size={13} className="mt-0.5 shrink-0" /> {error}
+            <div
+              data-testid="file-picker-list-error"
+              className="flex flex-wrap items-start gap-2 px-2 py-3 text-[12px] text-rose-300/80"
+            >
+              <TriangleAlert size={13} className="mt-0.5 shrink-0" />
+              <span>{error}</span>
+              <button
+                type="button"
+                data-testid="file-picker-list-retry"
+                onClick={() => setListNonce((n) => n + 1)}
+                className="text-accent-soft underline-offset-2 hover:underline"
+              >
+                Try again
+              </button>
             </div>
           )}
           {!loading && !error && listing && (

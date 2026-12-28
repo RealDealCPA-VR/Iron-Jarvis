@@ -390,24 +390,48 @@ export default function AutonomyPage() {
     }
   }
 
+  const [proposalBusy, setProposalBusy] = useState<Set<string>>(() => new Set());
+  const proposalBusyRef = useRef<Set<string>>(new Set());
+  const [simpleGoalBusy, setSimpleGoalBusy] = useState<Set<string>>(() => new Set());
+  const simpleGoalBusyRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   async function patchGoal(id: string, body: Record<string, unknown>) {
+    if (simpleGoalBusyRef.current.has(id)) return;
+    simpleGoalBusyRef.current.add(id);
+    setSimpleGoalBusy(new Set(simpleGoalBusyRef.current));
     flash(null);
     try {
       await api(`/autonomy/goals/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(body),
       });
+      if (!mountedRef.current) return;
       goals.reload();
       status.reload();
     } catch (err) {
-      flash(null, errText(err));
+      if (mountedRef.current) flash(null, errText(err));
+    } finally {
+      simpleGoalBusyRef.current.delete(id);
+      if (mountedRef.current) setSimpleGoalBusy(new Set(simpleGoalBusyRef.current));
     }
   }
 
   async function approve(p: Proposal) {
+    if (proposalBusyRef.current.has(p.id)) return;
+    proposalBusyRef.current.add(p.id);
+    setProposalBusy(new Set(proposalBusyRef.current));
     flash(null);
     try {
       const answer = await post<unknown>(`/proposals/${encodeURIComponent(p.id)}/approve`);
+      if (!mountedRef.current) return;
       flash(`Approved "${p.title}".`);
       proposals.reload();
       status.reload();
@@ -416,14 +440,21 @@ export default function AutonomyPage() {
       const door = noticeDoor(answer);
       if (door) doorNav.go(door);
     } catch (err) {
-      flash(null, errText(err));
+      if (mountedRef.current) flash(null, errText(err));
+    } finally {
+      proposalBusyRef.current.delete(p.id);
+      if (mountedRef.current) setProposalBusy(new Set(proposalBusyRef.current));
     }
   }
 
   async function reject(p: Proposal) {
+    if (proposalBusyRef.current.has(p.id)) return;
+    proposalBusyRef.current.add(p.id);
+    setProposalBusy(new Set(proposalBusyRef.current));
     flash(null);
     try {
       const answer = await post<unknown>(`/proposals/${encodeURIComponent(p.id)}/reject`);
+      if (!mountedRef.current) return;
       flash(`Rejected "${p.title}".`);
       // Asked once per run of Nos: another answer never takes it away unseen.
       const asked = askStopOf(answer);
@@ -431,7 +462,10 @@ export default function AutonomyPage() {
       proposals.reload();
       status.reload();
     } catch (err) {
-      flash(null, errText(err));
+      if (mountedRef.current) flash(null, errText(err));
+    } finally {
+      proposalBusyRef.current.delete(p.id);
+      if (mountedRef.current) setProposalBusy(new Set(proposalBusyRef.current));
     }
   }
 
@@ -724,12 +758,14 @@ export default function AutonomyPage() {
                         <Button
                           variant="soft"
                           size="sm"
+                          disabled={proposalBusy.has(p.id)}
                           onClick={() => approve(p)}
                           title="Approve and run this suggestion"
                         >
                           <CircleCheck size={13} /> Approve
                         </Button>
                         <ConfirmButton
+                          disabled={proposalBusy.has(p.id)}
                           onConfirm={() => reject(p)}
                           label="Reject"
                           title={`Reject "${p.title}"`}
@@ -799,6 +835,7 @@ export default function AutonomyPage() {
           simpleError={goals.error}
           onReloadSimple={goals.reload}
           onPatchSimple={patchGoal}
+          simpleBusyIds={simpleGoalBusy}
         />
       </Reveal>
 
@@ -1072,12 +1109,14 @@ function GoalsSection({
   simpleError,
   onReloadSimple,
   onPatchSimple,
+  simpleBusyIds,
 }: {
   simpleGoals: Goal[];
   simpleLoading: boolean;
   simpleError: ApiError | null;
   onReloadSimple: () => void;
   onPatchSimple: (id: string, patch: { status?: string; autonomy_level?: string }) => Promise<void>;
+  simpleBusyIds?: Set<string>;
 }) {
   const goals = useLiveGoals();
   const [filter, setFilter] = useState<GoalKindFilter>("all");
@@ -1839,11 +1878,12 @@ function GoalsSection({
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <select
                         value={g.autonomy_level}
+                        disabled={simpleBusyIds?.has(g.id)}
                         onChange={(e) =>
                           void onPatchSimple(g.id, { autonomy_level: e.target.value })
                         }
                         title="Per-goal autonomy dial"
-                        className="field !w-auto !py-1 text-xs"
+                        className="field !w-auto !py-1 text-xs disabled:opacity-50"
                       >
                         {AUTONOMY_LEVELS.map((lvl) => (
                           <option key={lvl} value={lvl}>
@@ -1853,9 +1893,10 @@ function GoalsSection({
                       </select>
                       <select
                         value={g.status}
+                        disabled={simpleBusyIds?.has(g.id)}
                         onChange={(e) => void onPatchSimple(g.id, { status: e.target.value })}
                         title="Goal status"
-                        className="field !w-auto !py-1 text-xs"
+                        className="field !w-auto !py-1 text-xs disabled:opacity-50"
                       >
                         {GOAL_STATUSES.map((st) => (
                           <option key={st} value={st}>

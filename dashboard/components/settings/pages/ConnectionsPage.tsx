@@ -34,6 +34,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { get, post, put, del, ApiError } from "@/lib/api";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { hasOpenModal } from "@/components/Modal";
 import { AntigravityRow } from "@/components/connections/AntigravityRow";
 import { LocalServerRows } from "@/components/connections/LocalServerRows";
@@ -611,34 +612,44 @@ function ConnectionCard({
   const [manualCode, setManualCode] = useState("");
   // Redirect-based flows in the DESKTOP app open the provider in the external
   // browser — no window.opener, so no postMessage back. Poll until connected.
+  const mountedRef = useRef(true);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  useEffect(
-    () => () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    },
-    [],
-  );
+
+  function clearCompletionPoll() {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCompletionPoll();
+    };
+  }, []);
 
   function startCompletionPoll() {
-    if (pollRef.current) clearInterval(pollRef.current);
+    clearCompletionPoll();
     const startedAt = Date.now();
-    pollRef.current = setInterval(async () => {
+    const myPoll = setInterval(async () => {
       try {
         const d = await get<{ connections: Connection[] }>("/connections");
+        if (!mountedRef.current || pollRef.current !== myPoll) return;
         const me = d.connections.find((c) => c.provider === conn.provider);
         if (me?.connected) {
-          if (pollRef.current) clearInterval(pollRef.current);
-          pollRef.current = null;
+          clearCompletionPoll();
           setTest({ ok: true, detail: `${conn.display_name} connected via OAuth.` });
           onChanged();
         } else if (Date.now() - startedAt > 120_000) {
-          if (pollRef.current) clearInterval(pollRef.current); // give up quietly
-          pollRef.current = null;
+          clearCompletionPoll(); // give up quietly
         }
       } catch {
         /* daemon hiccup — keep polling until the cap */
       }
     }, 2000);
+    pollRef.current = myPoll;
   }
 
   const isMock = conn.provider === "mock";
@@ -829,6 +840,7 @@ function ConnectionCard({
     function onMessage(ev: MessageEvent) {
       const d = ev.data;
       if (!d || d.type !== "ironjarvis-oauth" || d.provider !== conn.provider) return;
+      clearCompletionPoll();
       if (d.ok) {
         setTest({ ok: true, detail: `${conn.display_name} connected via OAuth.` });
         onChanged();
@@ -1910,7 +1922,22 @@ export default function ConnectionsPage() {
                     role="menu"
                     className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-white/10 bg-zinc-900/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur"
                   >
-                    {notConnected.length === 0 ? (
+                    {!data && error ? (
+                      <div className="px-3 py-2 text-xs text-zinc-400" data-testid="add-connection-error">
+                        Connections couldn&apos;t load.{" "}
+                        <button
+                          type="button"
+                          onClick={reload}
+                          className="text-accent-soft underline-offset-2 hover:underline"
+                        >
+                          Try again
+                        </button>
+                      </div>
+                    ) : !data && loading ? (
+                      <div className="px-3 py-2 text-xs text-zinc-400">
+                        Loading connections…
+                      </div>
+                    ) : data && notConnected.length === 0 ? (
                       <div className="px-3 py-2 text-xs text-zinc-400">
                         Everything is connected 🎉
                       </div>
@@ -2008,6 +2035,17 @@ export default function ConnectionsPage() {
         <Reveal>
           <Card>
             <SkeletonRows rows={4} />
+          </Card>
+        </Reveal>
+      ) : error && !offline && !data ? (
+        <Reveal>
+          <Card>
+            <LoadFailedLine
+              thing="Connections"
+              error={error}
+              onRetry={reload}
+              testId="connections-load-failed"
+            />
           </Card>
         </Reveal>
       ) : (

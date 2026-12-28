@@ -13,9 +13,10 @@
  * press; never polled.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { get, post } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
 import { Button, Card, ConfirmButton, WarnNote } from "@/components/ui";
 import {
   GITHUB_ARMED,
@@ -199,6 +200,7 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
       return;
     }
     setBusy(true);
+    setProblem("");
     try {
       const raw = await post("/templates/skill-bundles/github/load", {
         url: url.trim(),
@@ -257,6 +259,9 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
               onChange={(e) => {
                 setUrl(e.target.value);
                 setArmed(false);
+                setPreview(null);
+                setPicked({});
+                setProblem("");
               }}
             />
             <Button size="sm" type="submit" disabled={busy || !url.trim()} data-testid="skill-bundle-github-look">
@@ -325,17 +330,31 @@ function GithubRow({ warning, onChanged }: { warning: string; onChanged: (words:
 }
 
 export function SkillBundles({ onLoaded }: { onLoaded?: () => void }) {
+  const epoch = useDaemonEpoch();
+  const seenEpochRef = useRef(epoch);
   const [bundles, setBundles] = useState<SkillBundle[] | null>(null);
   const [warning, setWarning] = useState("");
   const [note, setNote] = useState("");
+  const loadedOkRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const read = useCallback(async () => {
     try {
       const raw = await get<unknown>("/templates/skill-bundles");
+      if (!mountedRef.current) return;
+      loadedOkRef.current = true;
       setBundles(decodeBundles(raw));
       const w = (raw as { github_warning?: unknown } | null)?.github_warning;
       setWarning(typeof w === "string" ? w : "");
     } catch {
+      if (!mountedRef.current) return;
       // An older Iron Jarvis, or no answer: the card is simply not drawn.
       setBundles((b) => b ?? []);
     }
@@ -344,6 +363,14 @@ export function SkillBundles({ onLoaded }: { onLoaded?: () => void }) {
   useEffect(() => {
     void read();
   }, [read]);
+
+  useEffect(() => {
+    if (epoch === seenEpochRef.current) return;
+    seenEpochRef.current = epoch;
+    if (!loadedOkRef.current) {
+      void read();
+    }
+  }, [epoch, read]);
 
   const changed = useCallback(
     (words: string) => {

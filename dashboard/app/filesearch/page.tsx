@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileSearch, Search, FileText, HardDrive, FolderOpen, FolderPlus, X } from "lucide-react";
 import { get, put, ApiError } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
@@ -68,6 +68,9 @@ export default function FileSearchPage() {
     : [];
   // What this page saved last (the hook keeps the read it made at load).
   const [addedOverride, setAddedOverride] = useState<string[] | null>(null);
+  useEffect(() => {
+    setAddedOverride(null);
+  }, [valuesData]);
   const added = addedOverride ?? savedAdded;
   const chatFilesRoot = typeof values?.chat_files_root === "string" ? values.chat_files_root : "";
   const documents = drives.find((d) => d.label === "Documents")?.path ?? null;
@@ -97,8 +100,21 @@ export default function FileSearchPage() {
   const [searchedRoot, setSearchedRoot] = useState<string | null>(null);
   const [searchedMode, setSearchedMode] = useState<Mode | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const searchSeqRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+    };
+  }, []);
 
   // The path actually sent as `root` (custom path wins over the dropdown).
   const effectiveRoot = customPath.trim() || rootSel;
@@ -150,10 +166,16 @@ export default function FileSearchPage() {
 
   async function search(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || busyRef.current) return;
     if (!q.trim()) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     setOffline(false);
+    const seq = ++searchSeqRef.current;
+    searchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    searchAbortRef.current = ctrl;
     try {
       const params = new URLSearchParams({
         q: q.trim(),
@@ -163,16 +185,24 @@ export default function FileSearchPage() {
       if (effectiveRoot) params.set("root", effectiveRoot);
       const data = await get<{ results: FileSearchResult[] }>(
         `/filesearch?${params.toString()}`,
+        { signal: ctrl.signal },
       );
+      if (!mountedRef.current || seq !== searchSeqRef.current || ctrl.signal.aborted) return;
       setResults(data.results);
       setSearchedRoot(effectiveRoot || DEFAULT_LABEL);
       setSearchedMode(mode);
     } catch (err) {
+      if (!mountedRef.current || seq !== searchSeqRef.current || ctrl.signal.aborted) return;
+      if (err instanceof ApiError && err.cancelled) return;
       if (err instanceof ApiError && err.status === 0) setOffline(true);
       else setError(err instanceof ApiError ? err.message : String(err));
       setResults(null);
     } finally {
-      setBusy(false);
+      if (searchAbortRef.current === ctrl) searchAbortRef.current = null;
+      if (seq === searchSeqRef.current) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
     }
   }
 

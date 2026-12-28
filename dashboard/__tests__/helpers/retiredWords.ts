@@ -136,6 +136,9 @@ export const RETIRED_ON_SCREEN: readonly Retired[] = [
   // Cycle 6D (C6-D10): VOCABULARY.md retired "Auto-approve" in favor of
   // "Run without asking" (or the approval level names).
   onScreen("auto-approve", /\bauto[- ]approve\b/i, "Run without asking"),
+  // Cycle 8D (C8-D14): VOCABULARY.md retired "browser bridge" in favor of
+  // "Your browser".
+  onScreen("browser bridge", /\bbrowser bridge\b/i, "Your browser"),
 ];
 
 /** A retired word read on SOME dashboard surfaces only (see RETIRED_ON_SURFACES). */

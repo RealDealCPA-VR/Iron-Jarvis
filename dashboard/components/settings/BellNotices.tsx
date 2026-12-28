@@ -27,10 +27,13 @@
  * flash, once per answer. OFF until the owner turns it on (not set reads off).
  * The desktop app reads it at the answer's end.
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, Monitor, Smartphone } from "lucide-react";
 import { get, put } from "@/lib/api";
+import { useDaemonEpoch } from "@/lib/daemonEpoch";
+import { failureOf, type FailureLike } from "@/lib/loadFailed";
 import { useRecordChanged } from "@/lib/recordChanged";
+import { LoadFailedLine } from "@/components/LoadFailedLine";
 import { Card, ErrorNote } from "@/components/ui";
 
 export interface BellSwitch {
@@ -242,38 +245,60 @@ const CARDS: readonly { where: BellSwitch["where"]; title: string; icon: ReactNo
 ];
 
 export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
+  const epoch = useDaemonEpoch();
   // null = not read yet, or unreadable: a switch whose state is unknown is
   // not drawn (it could show the wrong side).
   const [values, setValues] = useState<Record<string, unknown> | null>(null);
+  const [loadError, setLoadError] = useState<FailureLike | null>(null);
   // Best-effort live schema labels/hints/defaults; falls back to BELL_SWITCHES.
   const [schemaMeta, setSchemaMeta] = useState<
     Record<string, { label?: string; help?: string; defaultOn?: boolean }>
   >({});
   // 17-b: where the phone message goes; null = not read (no line drawn).
   const [targets, setTargets] = useState<PhoneTargets | null>(null);
-  const [busy, setBusy] = useState("");
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const busyKeysRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
   // The failed save's line, under the card whose switch it was.
   const [problem, setProblem] = useState<{ where: BellSwitch["where"]; text: string } | null>(null);
   const [qhStart, setQhStart] = useState("22:00");
   const [qhEnd, setQhEnd] = useState("07:00");
   const [qhNote, setQhNote] = useState<string | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++seqRef.current;
     try {
       const r = await get<{ values?: Record<string, unknown> }>("/settings/values");
+      if (!mountedRef.current || seq !== seqRef.current) return;
       const vals = r?.values ?? {};
+      setLoadError(null);
       setValues(vals);
       const qh = readQuietHours(vals);
       setQhStart(qh.start);
       setQhEnd(qh.end);
-    } catch {
-      setValues(null);
+    } catch (e) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      if ((e as { status?: unknown } | null)?.status === 404) {
+        setLoadError(null);
+      } else {
+        setLoadError(failureOf(e));
+      }
+      setValues((cur) => cur);
       return;
     }
     try {
       const s = await get<{
         settings?: { key?: string; label?: string; help?: string; default?: unknown }[];
       }>("/settings/schema");
+      if (!mountedRef.current || seq !== seqRef.current) return;
       const meta: Record<string, { label?: string; help?: string; defaultOn?: boolean }> = {};
       for (const row of s?.settings ?? []) {
         if (!row?.key) continue;
@@ -288,30 +313,36 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
       /* fall back silently to exported BELL_SWITCHES */
     }
     try {
-      setTargets(decodePhoneTargets(await get<unknown>(PHONE_TARGETS_PATH)));
+      const t = decodePhoneTargets(await get<unknown>(PHONE_TARGETS_PATH));
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      setTargets(t);
     } catch {
-      setTargets(null);
+      if (mountedRef.current && seq === seqRef.current) setTargets(null);
     }
   }, []);
 
   useEffect(() => {
     void load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, epoch]);
 
   useRecordChanged("setting", () => {
     void load();
   });
 
   async function press(sw: BellSwitch, on: boolean) {
-    setBusy(sw.key);
+    if (busyKeysRef.current.has(sw.key)) return;
+    busyKeysRef.current.add(sw.key);
+    setBusyKeys(new Set(busyKeysRef.current));
     setProblem(null);
     try {
       await put("/settings/values", { values: { [sw.key]: on } });
+      if (!mountedRef.current) return;
       setValues((v) => ({ ...(v ?? {}), [sw.key]: on }));
     } catch (err) {
-      setProblem({ where: sw.where, text: saveErrorMessage(err) });
+      if (mountedRef.current) setProblem({ where: sw.where, text: saveErrorMessage(err) });
     } finally {
-      setBusy("");
+      busyKeysRef.current.delete(sw.key);
+      if (mountedRef.current) setBusyKeys(new Set(busyKeysRef.current));
     }
   }
 
@@ -321,7 +352,9 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
     nextEnd = qhEnd,
     source: "toggle" | "hours" = "toggle",
   ) {
-    setBusy("quiet_hours");
+    if (busyKeysRef.current.has("quiet_hours")) return;
+    busyKeysRef.current.add("quiet_hours");
+    setBusyKeys(new Set(busyKeysRef.current));
     setProblem(null);
     setQhNote(null);
     try {
@@ -332,6 +365,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
           quiet_hours_end: nextEnd,
         },
       });
+      if (!mountedRef.current) return;
       setValues((v) => ({
         ...(v ?? {}),
         quiet_hours_enabled: nextEnabled,
@@ -348,13 +382,26 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
         setQhNote(nextEnabled ? `Quiet hours saved (${nextStart}–${nextEnd}).` : "Quiet hours turned off.");
       }
     } catch (err) {
-      setProblem({ where: "phone", text: saveErrorMessage(err) });
+      if (mountedRef.current) setProblem({ where: "phone", text: saveErrorMessage(err) });
     } finally {
-      setBusy("");
+      busyKeysRef.current.delete("quiet_hours");
+      if (mountedRef.current) setBusyKeys(new Set(busyKeysRef.current));
     }
   }
 
-  if (values === null) return null;
+  if (values === null) {
+    if (!loadError) return null;
+    return (
+      <Card>
+        <LoadFailedLine
+          thing="Notification settings"
+          error={loadError}
+          onRetry={() => void load()}
+          testId="bell-notices-load-failed"
+        />
+      </Card>
+    );
+  }
   const qh = readQuietHours(values);
   const resolvedWalkaway: BellSwitch = {
     ...WALKAWAY_SWITCH,
@@ -392,7 +439,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
                     aria-checked={on}
                     aria-label={resolved.label}
                     data-testid={`bell-switch-${resolved.key}`}
-                    disabled={busy === resolved.key}
+                    disabled={busyKeys.has(resolved.key)}
                     onClick={() => void press(resolved, !on)}
                     className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                       on ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
@@ -426,7 +473,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
                     aria-checked={walkawayOn}
                     aria-label={resolvedWalkaway.label}
                     data-testid="bell-switch-walkaway_notices"
-                    disabled={busy === resolvedWalkaway.key}
+                    disabled={busyKeys.has(resolvedWalkaway.key)}
                     onClick={() => void press(resolvedWalkaway, !walkawayOn)}
                     className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                       walkawayOn ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
@@ -450,7 +497,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
                     aria-checked={walkawayLocalPingOn}
                     aria-label={resolvedLocalPing.label}
                     data-testid="bell-switch-walkaway_local_ping"
-                    disabled={busy === resolvedLocalPing.key}
+                    disabled={busyKeys.has(resolvedLocalPing.key)}
                     onClick={() => void press(resolvedLocalPing, !walkawayLocalPingOn)}
                     className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                       walkawayLocalPingOn ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
@@ -475,7 +522,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
                       aria-checked={qh.enabled}
                       aria-label="Quiet hours"
                       data-testid="bell-switch-quiet_hours_enabled"
-                      disabled={busy === "quiet_hours"}
+                      disabled={busyKeys.has("quiet_hours")}
                       onClick={() => void saveQuietHours(!qh.enabled, qhStart, qhEnd, "toggle")}
                       className={`relative mt-0.5 h-[18px] w-8 shrink-0 rounded-full border transition-colors disabled:opacity-60 ${
                         qh.enabled ? "border-accent/40 bg-accent/30" : "border-white/10 bg-white/[0.05]"
@@ -519,7 +566,7 @@ export function BellNotices({ refreshKey }: { refreshKey?: number } = {}) {
                         </label>
                         <button
                           type="button"
-                          disabled={busy === "quiet_hours"}
+                          disabled={busyKeys.has("quiet_hours")}
                           onClick={() => void saveQuietHours(qh.enabled, qhStart, qhEnd, "hours")}
                           data-testid="bell-quiet-hours-save"
                           className="btn-ghost btn-sm"
