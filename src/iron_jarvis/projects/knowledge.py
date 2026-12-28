@@ -259,18 +259,25 @@ def ground(
     if not rows:
         return ""
     # C8-A7 (P1): Enforce the active Client Wall even when `keep` is None
-    # (normal chat turns, agent runs, panel rounds). When `keep` is provided
-    # by the caller (e.g. AppTold.text for another app), the caller's own wall
-    # judge filters each item; when `keep` is None and an active turn wall is
-    # in scope (not bare NO_CLIENT and not on an owner screen), filter against
-    # the project root/name and chunked item text, failing closed on `not ok`
-    # or an unreadable client map.
+    # (normal chat turns, agent runs, panel rounds). Mirrors
+    # MemoryFabric._walled_knowledge(): when `keep` is provided by the caller
+    # (e.g. AppTold.text for another app), the caller's own judge filters each
+    # item; otherwise when not on an owner screen:
+    # - Fail closed whenever `not turn.ok`.
+    # - Always check the project root/name against `wall.may_tell()` whenever
+    #   clients exist or a walled turn is active (blocking client-owned/named
+    #   projects even in general no-folder chats), while failing closed on
+    #   unreadable client maps whenever a turn wall scope is entered
+    #   (`wall.inherited() is not None` or `_walled_turn`).
+    # - Enforce per-item chunked `_item_wall_ok()` whenever `_walled_turn` is
+    #   active (outside, client folder, spanning folder, folder_key, or named).
     if keep is None:
         try:
             from ..workmap.clients import store as _client_store
             from ..workmap.clients import wall as _wall
 
             if not _wall.on_owner_screen():
+                _inherited = _wall.inherited()
                 _turn = _wall.current()
                 if not getattr(_turn, "ok", False):
                     return ""
@@ -281,37 +288,53 @@ def ground(
                     or bool(getattr(_turn, "folder_key", ""))
                     or bool(getattr(_turn, "named", ()))
                 )
-                if _walled_turn:
+                _cmap: Any = None
+                if _inherited is not None or _walled_turn:
                     _cmap = _client_store.load_wall_map(platform.engine)
                     if not isinstance(_cmap, _client_store.ClientMap):
                         return ""
-                    _proj_root = str(getattr(proj, "root", "") or "").strip()
-                    _proj_name = str(getattr(proj, "name", "") or "").strip()
-                    if (_proj_root or _proj_name) and not _wall.may_tell(
-                        _turn, _cmap, folder=_proj_root, title=_proj_name
-                    ):
-                        return ""
-
-                    def _item_wall_ok(rec: ProjectKnowledge) -> bool:
-                        full = str(getattr(rec, "text", "") or "")
-                        rname = str(getattr(rec, "name", "") or "")
-                        if not _wall.may_tell(
-                            _turn, _cmap, folder="", title=rname, snippet=full[:3500]
+                else:
+                    try:
+                        _loaded = _client_store.load_wall_map(platform.engine)
+                        if isinstance(_loaded, _client_store.ClientMap):
+                            _cmap = _loaded
+                    except Exception:  # noqa: BLE001 — bare non-scoped owner call
+                        _cmap = None
+                if _cmap is not None:
+                    _has_clients = bool(
+                        _cmap.confirmed
+                        or _cmap.waiting
+                        or _cmap.names
+                        or _cmap.waiting_names
+                    )
+                    if _has_clients or _walled_turn:
+                        _proj_root = str(getattr(proj, "root", "") or "").strip()
+                        _proj_name = str(getattr(proj, "name", "") or "").strip()
+                        if (_proj_root or _proj_name) and not _wall.may_tell(
+                            _turn, _cmap, folder=_proj_root, title=_proj_name
                         ):
-                            return False
-                        if len(full) > 3500:
-                            pos = 3300
-                            while pos < len(full):
-                                if not _wall.may_tell(
-                                    _turn, _cmap, folder="", title="", snippet=full[pos : pos + 3500]
-                                ):
-                                    return False
-                                pos += 3300
-                        return True
+                            return ""
+                    if _walled_turn:
+                        def _item_wall_ok(rec: ProjectKnowledge) -> bool:
+                            full = str(getattr(rec, "text", "") or "")
+                            rname = str(getattr(rec, "name", "") or "")
+                            if not _wall.may_tell(
+                                _turn, _cmap, folder="", title=rname, snippet=full[:3500]
+                            ):
+                                return False
+                            if len(full) > 3500:
+                                pos = 3300
+                                while pos < len(full):
+                                    if not _wall.may_tell(
+                                        _turn, _cmap, folder="", title="", snippet=full[pos : pos + 3500]
+                                    ):
+                                        return False
+                                    pos += 3300
+                            return True
 
-                    rows = [r for r in rows if _item_wall_ok(r)]
-                    if not rows:
-                        return ""
+                        rows = [r for r in rows if _item_wall_ok(r)]
+                        if not rows:
+                            return ""
         except Exception:  # noqa: BLE001 — fail closed when Client Wall cannot be verified
             log.debug("project knowledge: client wall check failed; withholding items", exc_info=True)
             return ""

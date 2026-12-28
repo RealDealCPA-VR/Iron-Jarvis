@@ -330,14 +330,16 @@ class HistorySearchTool(Tool):
                 out: list[Any] = []
                 for h in items:
                     if h.kind == "chat":
-                        if kept_home is None or h.thread_id in kept_home:
+                        tid = str(h.thread_id or h.ref or "").strip()
+                        if kept_home is None or (tid and tid in kept_home):
                             continue
                     elif h.kind == "session":
                         sid = str(h.ref or h.thread_id or "").strip()
                         if not sid or session_local is None or session_local.get(sid, True):
                             continue
-                    elif kept_home is not None and h.thread_id and h.thread_id in kept_home:
-                        continue
+                    elif h.thread_id:
+                        if kept_home is None or h.thread_id in kept_home:
+                            continue
                     out.append(h)
                 return out
 

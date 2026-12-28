@@ -1638,12 +1638,52 @@ class ToolRegistry:
             from ..browser import unattended as _unattended
 
             if name in _unattended.RUN_TOOLS:
-                _verdict = await _unattended.judge(tool, name, run_args, ctx)
-                if _verdict.refusal:
-                    deny_reason, deny_label = _verdict.refusal, _unattended.LABEL
-                    _jarvis_stop = True
-                elif _verdict.lift:
-                    session_allow = {*(session_allow or ()), name, tool.perm_key()}
+                _is_lo_jr = False
+                _eg_jr = None
+                try:
+                    from ..providers import egress as _eg_jr
+
+                    _sc_jr = _eg_jr.current_scope()
+                    _is_lo_jr = bool(
+                        getattr(ctx, "local_only", False) or _sc_jr.on or _sc_jr.unread
+                    )
+                except Exception:  # noqa: BLE001 — fail closed
+                    _is_lo_jr = True
+                if _is_lo_jr and name in _unattended.OPENS:
+                    _jr_url = str(
+                        (run_args or {}).get("url") or ""
+                    ).strip() if isinstance(run_args, dict) else ""
+                    if _jr_url and _jr_url != "about:blank":
+                        _priv_ok = False
+                        try:
+                            _priv_ok = bool(_eg_jr is not None and _eg_jr.private_host(_jr_url))
+                        except Exception:  # noqa: BLE001 — fail closed
+                            _priv_ok = False
+                        if not _priv_ok:
+                            from ..browser import managed_backend as _managed_jr
+
+                            deny_reason, deny_label = _managed_jr.LOCAL_ONLY, "local only"
+                if not deny_reason:
+                    _verdict = await _unattended.judge(tool, name, run_args, ctx)
+                    if _verdict.refusal:
+                        deny_reason, deny_label = _verdict.refusal, _unattended.LABEL
+                        _jarvis_stop = True
+                    elif _verdict.lift:
+                        _jarvis_lo_asks = False
+                        if _is_lo_jr:
+                            try:
+                                if _eg_jr is None or _eg_jr.asks_first(
+                                    self, name, scope=_eg_jr.LocalOnlyScope(on=True)
+                                ):
+                                    _card_ok_jr = bool(
+                                        card_allow is not None
+                                        and (name in card_allow or tool.perm_key() in card_allow)
+                                    )
+                                    _jarvis_lo_asks = not _card_ok_jr
+                            except Exception:  # noqa: BLE001 — fail closed
+                                _jarvis_lo_asks = True
+                        if not _jarvis_lo_asks:
+                            session_allow = {*(session_allow or ()), name, tool.perm_key()}
         if deny_reason:
             decision = PermissionDecision(False, PermissionMode.ASK, deny_reason)
         else:

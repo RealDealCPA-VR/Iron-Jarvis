@@ -5281,11 +5281,26 @@ class AgentRuntime:
             from ..browser import unattended as _unattended
 
             if tc.name in _unattended.RUN_TOOLS:
-                # NEXT LEAPS 07-c: a browser call of a Jarvis browser run
-                # never waits for a card nobody is there to answer: the
-                # registry lifts what the site's consent covers and stops the
-                # run at what it does not (``unattended.judge``).
-                return ""
+                if not self._local_only_asks_first(session, tc.name):
+                    # NEXT LEAPS 07-c: a browser call of a Jarvis browser run
+                    # never waits for a card nobody is there to answer: the
+                    # registry lifts what the site's consent covers and stops the
+                    # run at what it does not (``unattended.judge``).
+                    return ""
+                if tc.name in _unattended.OPENS:
+                    # C8-A1 + Leap 07-c: opening a public URL in a Local-only
+                    # Jarvis browser run is unconditionally refused at invoke
+                    # with ``LOCAL_ONLY`` before Edge starts; never park on a
+                    # card for a call the registry will refuse immediately.
+                    _jr_url = str((tc.arguments or {}).get("url") or "").strip()
+                    if _jr_url and _jr_url != "about:blank":
+                        try:
+                            from ..providers import egress as _eg_jr
+
+                            if not _eg_jr.private_host(_jr_url):
+                                return ""
+                        except Exception:  # noqa: BLE001 — fail closed at invoke
+                            return ""
         if tc.name in SAFE_HEADLESS_TOOLS:
             # The daemon's own resolver grants these with nobody present
             # (``delegate``/``spawn_agent`` never touch the host), so a

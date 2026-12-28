@@ -142,6 +142,7 @@ from ..chat_turn import (
     _taint_chat_turn,  # noqa: F401 — re-exported; the lane taints via _fence_tool_output (v1.311.0)
     _batchable_call,
     _fence_tool_output,
+    _has_reported_injection,
     _run_tool_round,
     _invoke_helper,
     _HELPER_TOOLS,
@@ -9356,7 +9357,9 @@ async def chat_stream(
                         and not _plans[i]["refused"]
                         and failure_is_outside_text(_plans[i]["t"], result)
                     )
-                    if ran or _pack_failure:
+                    if ran or _pack_failure or (
+                        not _plans[i]["refused"] and _has_reported_injection(result)
+                    ):
                         # FENCE + TAINT (v1.298.0) — the shared helper
                         # (lock-step with chat_turn); for a batched reader
                         # this lands before any writer of the round runs.

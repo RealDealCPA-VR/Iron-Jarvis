@@ -3508,6 +3508,31 @@ async def _run_tool_round(batched: list[bool], invoke, settle, side: "asyncio.Qu
             yield ("ready", j)
 
 
+def _reported_injection(res: Any) -> "dict[str, Any] | None":
+    """Return an injection verdict when a tool's own scan flagged an injection
+    (``web_fetch`` ``data["injection"]["flagged"]``) or withheld results
+    (``web_search`` ``data["withheld"] > 0``)."""
+    data = getattr(res, "data", None)
+    if not isinstance(data, dict):
+        return None
+    inj_data = data.get("injection")
+    if isinstance(inj_data, dict) and inj_data.get("flagged"):
+        return inj_data
+    withheld = data.get("withheld")
+    if isinstance(withheld, int) and not isinstance(withheld, bool) and withheld > 0:
+        return {
+            "flagged": True,
+            "category": "web_search_withheld",
+            "reason": f"{withheld} result(s) withheld by the injection scan",
+        }
+    return None
+
+
+def _has_reported_injection(res: Any) -> bool:
+    """True when ``res`` carries a tool-reported injection or withheld results."""
+    return _reported_injection(res) is not None
+
+
 async def _fence_tool_output(
     d, state: dict[str, Any], overrides: dict[str, str], name: str, tool, content,
     result: Any = None,
@@ -3536,22 +3561,6 @@ async def _fence_tool_output(
     too): a remote extension's answer cannot pass its words as ours."""
     from ..tools.base import declares_own_source
     from ..tools.builtins import is_own_source
-
-    def _reported_injection(res: Any) -> "dict[str, Any] | None":
-        data = getattr(res, "data", None)
-        if not isinstance(data, dict):
-            return None
-        inj_data = data.get("injection")
-        if isinstance(inj_data, dict) and inj_data.get("flagged"):
-            return inj_data
-        withheld = data.get("withheld")
-        if isinstance(withheld, int) and not isinstance(withheld, bool) and withheld > 0:
-            return {
-                "flagged": True,
-                "category": "web_search_withheld",
-                "reason": f"{withheld} result(s) withheld by the injection scan",
-            }
-        return None
 
     if not getattr(tool, "returns_untrusted_content", False) or (
             is_own_source(result) and declares_own_source(tool)):
@@ -16647,7 +16656,7 @@ async def run_chat_turn(
                     not ran and not _refused[i]
                     and failure_is_outside_text(d.platform.registry.get(tc.name), result)
                 )
-                if ran or _pack_failure:
+                if ran or _pack_failure or (not _refused[i] and _has_reported_injection(result)):
                     # FENCE + TAINT (v1.298.0) — the shared helper; for a
                     # batched reader this lands before any writer runs.
                     content = await _fence_tool_output(

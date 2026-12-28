@@ -169,12 +169,51 @@ class CodeArtifactStore:
             str(origin_folder).strip() if origin_folder is not None else ctx_folder
         )
         now = utcnow()
+
+        def _norm_folder(f: str) -> str:
+            import os as _os
+
+            s = str(f or "").strip()
+            return _os.path.normcase(_os.path.normpath(s)) if s else ""
+
+        eff_folder_norm = _norm_folder(eff_folder)
         with session_scope(self.engine) as db:
-            row = db.exec(
-                select(CodeArtifactRecord)
-                .where(CodeArtifactRecord.name == name)
-                .where(CodeArtifactRecord.session_id == session_id)
-            ).first()
+            candidates = list(
+                db.exec(
+                    select(CodeArtifactRecord)
+                    .where(CodeArtifactRecord.name == name)
+                    .where(CodeArtifactRecord.session_id == session_id)
+                )
+            )
+            conn = db.connection()
+            row: CodeArtifactRecord | None = None
+            existing_lo = False
+            existing_folder = ""
+            if candidates:
+                cand_ids = [c.id for c in candidates]
+                placeholders = ", ".join(f":cid_{i}" for i in range(len(cand_ids)))
+                params = {f"cid_{i}": cid for i, cid in enumerate(cand_ids)}
+                meta_rows = conn.execute(
+                    _sql_text(
+                        f"SELECT id, local_only, origin_folder FROM codeartifactrecord "
+                        f"WHERE id IN ({placeholders})"
+                    ),
+                    params,
+                ).fetchall()
+                meta_by_id = {str(r[0]): (bool(r[1]), str(r[2] or "")) for r in meta_rows}
+                for cand in candidates:
+                    c_lo, c_folder = meta_by_id.get(cand.id, (False, ""))
+                    c_folder_norm = _norm_folder(c_folder)
+                    # Never merge into an existing row from a DIFFERENT folder
+                    # (e.g. two clients sharing session_id="chat"): match only
+                    # when folders match or the existing row had no folder yet
+                    # (or the caller supplied no folder).
+                    if c_folder_norm and eff_folder_norm and c_folder_norm != eff_folder_norm:
+                        continue
+                    row = cand
+                    existing_lo = c_lo
+                    existing_folder = c_folder
+                    break
             if row is None:
                 row = CodeArtifactRecord(
                     name=name,
@@ -185,6 +224,8 @@ class CodeArtifactStore:
                     session_id=session_id,
                     project_id=project_id,
                 )
+                final_lo = eff_lo
+                final_folder = eff_folder
             else:
                 row.language = language
                 row.source = src
@@ -193,33 +234,36 @@ class CodeArtifactStore:
                 if project_id:
                     row.project_id = project_id
                 row.updated_at = now
+                final_lo = bool(existing_lo or eff_lo)
+                final_folder = existing_folder if existing_folder else eff_folder
             if count_run:
                 row.run_count += 1
                 row.last_run_at = now
                 row.last_exit_code = exit_code
                 row.last_output = out
             db.add(row)
-            db.commit()
-            db.refresh(row)  # un-expire attrs so the detached record stays usable
-            row_id = row.id
-        with self.engine.begin() as conn:
+            db.flush()
+            # Stamp provenance inside the SAME transaction before commit so
+            # no concurrent reader can ever see local_only=0 on a Local-only row.
             conn.execute(
                 _sql_text(
                     "UPDATE codeartifactrecord "
                     "SET local_only = CASE WHEN local_only = 1 THEN 1 ELSE :lo END, "
-                    "    origin_folder = CASE WHEN :folder != '' THEN :folder ELSE origin_folder END "
+                    "    origin_folder = CASE WHEN origin_folder != '' THEN origin_folder ELSE :folder END "
                     "WHERE id = :rid"
                 ),
-                {"lo": 1 if eff_lo else 0, "folder": eff_folder, "rid": row_id},
+                {"lo": 1 if final_lo else 0, "folder": final_folder, "rid": row.id},
             )
             got = conn.execute(
                 _sql_text(
                     "SELECT local_only, origin_folder FROM codeartifactrecord WHERE id = :rid"
                 ),
-                {"rid": row_id},
+                {"rid": row.id},
             ).first()
-        final_lo = bool(got[0]) if got else eff_lo
-        final_folder = str(got[1] or "") if got else eff_folder
+            db.commit()
+            db.refresh(row)  # un-expire attrs so the detached record stays usable
+        final_lo = bool(got[0]) if got else final_lo
+        final_folder = str(got[1] or "") if got else final_folder
         return _attach_meta(row, final_lo, final_folder)
 
     def list(self, project_id: str | None = None) -> list[CodeArtifactRecord]:
