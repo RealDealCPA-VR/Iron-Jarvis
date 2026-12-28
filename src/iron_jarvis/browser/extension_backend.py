@@ -256,6 +256,20 @@ MAX_TRACKED_DOWNLOADS = 16
 DOWNLOAD_SETTLE_S = 5.0
 
 
+def _is_network_or_device_path(text: str) -> bool:
+    """True for UNC network shares (``\\\\host\\share``, ``//host/share``) or
+    Windows device / NT object-manager paths (``\\\\?\\...``, ``\\\\.\\...``,
+    ``\\??\\...``). Checked cross-platform by text alone (C10-C11)."""
+    s = text.strip()
+    if not s:
+        return False
+    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+        return True
+    if len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/"):
+        return True
+    return False
+
+
 def absolute_local_path(claim: Any) -> str:
     """Return ``claim`` when it is an absolute local path, otherwise ``""``.
 
@@ -269,6 +283,11 @@ def absolute_local_path(claim: Any) -> str:
     path against the SESSION WORKSPACE — so the daemon reads, or fails to read, a
     completely different file while every surface reports the download as found.
 
+    UNC network shares (``\\\\host\\share``, ``//host/share``) and Windows device
+    paths (``\\\\?\\...``, ``\\\\.\\...``, ``\\??\\...``) are always refused so a
+    download claim can never trigger outbound SMB/NTLM auth or bypass path policy
+    (C10-C11).
+
     Both path flavours are asked, never only the host's. A POSIX path is not
     absolute to :class:`PureWindowsPath` and a drive path is not absolute to
     :class:`PurePosixPath`, so a single-flavour check would call a genuine path a
@@ -279,6 +298,8 @@ def absolute_local_path(claim: Any) -> str:
         return ""
     text = claim.strip()
     if not text or "\x00" in text:
+        return ""
+    if _is_network_or_device_path(text):
         return ""
     if PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute():
         return text

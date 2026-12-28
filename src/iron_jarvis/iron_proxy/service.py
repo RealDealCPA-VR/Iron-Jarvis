@@ -925,6 +925,8 @@ class IronProxyService:
         for name in _DAEMON_ONLY_ENV:
             env.pop(name, None)
         env.update(extra)
+        work_dir = Path(self._config.home) / "iron-proxy-work"
+        work_dir.mkdir(parents=True, exist_ok=True)
         argv = [*prefix, "serve", "--port", "0", "--data-dir", str(data_dir)]
         from ..core import procs as _procs
 
@@ -945,7 +947,7 @@ class IronProxyService:
                 stdin=subprocess.DEVNULL,
                 stdout=logf,
                 stderr=subprocess.STDOUT,
-                cwd=str(data_dir),
+                cwd=str(work_dir),
                 env=env,
             )
         self._proc = proc

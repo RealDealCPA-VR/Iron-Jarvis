@@ -356,11 +356,15 @@ def values_of(steps: list[dict[str, Any]]) -> list[str]:
 
 
 def hosts_of(steps: list[dict[str, Any]]) -> list[str]:
+    from .jarvis_sites import clean_host, host_of
+
     out: list[str] = []
     for step in steps:
         url = step.get("url")
         if url:
-            host = urlsplit(url).hostname or ""
+            # C10-C12: normalize via jarvis_sites.host_of / clean_host so IDN
+            # punycode and trailing dots match allow_schedule() and sites_store.
+            host = host_of(url) or clean_host(urlsplit(url).hostname or "")
             if host and host not in out:
                 out.append(host)
     return out

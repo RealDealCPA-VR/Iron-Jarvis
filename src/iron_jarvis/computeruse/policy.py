@@ -194,7 +194,7 @@ class ComputerUsePolicy:
         parsed = parse(text)
         if parsed.scheme:
             if parsed.scheme in ("http", "https"):
-                return "" if parsed.bad_port else parsed.host
+                return "" if (parsed.bad_port or parsed.problem) else parsed.host
             # Allow bare `host:port` (e.g. `example.com:8080/x` or `localhost:3000`)
             # to default to http://, while refusing non-HTTP schemes such as
             # `file:`, `javascript:`, `data:`, `ftp:`, `ws:`, and `blob:`.
@@ -205,12 +205,12 @@ class ComputerUsePolicy:
                     and re.match(r"^\d{1,5}(?:[/?#]|$)", rest)
                 ):
                     bare = parse(f"http://{text}")
-                    return "" if bare.bad_port else bare.host
+                    return "" if (bare.bad_port or bare.problem) else bare.host
             return ""
         if text.startswith("//"):
             return ""
         bare = parse(f"http://{text}")
-        return "" if bare.bad_port else bare.host
+        return "" if (bare.bad_port or bare.problem) else bare.host
 
     def domain_allowed(self, url: str | None) -> bool:
         host = self._http_host(url)

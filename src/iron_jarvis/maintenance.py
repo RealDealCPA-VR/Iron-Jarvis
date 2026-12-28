@@ -295,6 +295,8 @@ def create_backup(
         bridge_dir,
         kept_results_dir,
         terminal_output_dir,
+        claude_setup_dir.resolve(),
+        jarvis_browser_dir.resolve(),
     )
     workspaces_norm = os.path.normcase("workspaces")
     git_norm = os.path.normcase(".git")
@@ -340,6 +342,11 @@ def create_backup(
                         continue  # copies of the owner's own files (v1.424.0)
                     if jarvis_browser_dir == p or jarvis_browser_dir in p.parents:
                         continue  # the Jarvis browser's sign-ins: this PC only (07-a)
+                    # C10-C9: never archive symlinks or junctions into backups —
+                    # an absolute/external symlink bricks restore via tarfile's
+                    # filter="data" (AbsoluteLinkError) and could alias excluded dirs.
+                    if p.is_symlink() or _is_link_or_junction(str(p)):
+                        continue
                     if not p.is_file():
                         continue
 
@@ -408,7 +415,8 @@ def create_backup(
                                 n += 1
                             continue
                     if not include_keys and (
-                        p.name.startswith(".secrets.key") or p.name.startswith(".vault.key")
+                        p.name.lower().startswith((".secrets.key", ".vault.key"))
+                        or (rp is not None and rp.name.lower().startswith((".secrets.key", ".vault.key")))
                     ):
                         continue
                     arcname = str(p.relative_to(home.parent))
@@ -898,13 +906,17 @@ def boot_backup_delay_s(home: Path, interval_s: float, *, now: "float | None" = 
 
 def extract_backup(archive: Path, dest: Path) -> None:
     """Extract ``archive`` into ``dest`` (the PARENT of the home — members are
-    stored as ``.ironjarvis/...``). ``filter="data"`` rejects absolute paths,
-    ``..`` traversal and link escapes. The ``ironjarvis restore`` CLI calls
+    stored as ``.ironjarvis/...``). Rejects every symlink and hardlink member
+    before calling ``filter="data"``, which also blocks absolute paths, ``..``
+    traversal and special devices (C10-C9). The ``ironjarvis restore`` CLI calls
     this directly over the live home (it runs with nothing open); the daemon
     goes through :func:`restore_backup_live`."""
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r:gz") as tar:
+        for member in tar.getmembers():
+            if member.issym() or member.islnk():
+                raise ValueError(f"backup archive contains disallowed link member: {member.name}")
         tar.extractall(path=dest, filter="data")
 
 
@@ -922,17 +934,28 @@ def restore_backup_live(home: Path, archive: Path) -> int:
     ``staging`` in ``finally``. Files in the home that the archive does not
     carry are kept. Returns the file count."""
     home = Path(home)
+    home_resolved = home.resolve()
     archive = Path(archive)
     staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=str(home)))
     try:
         extract_backup(archive, staging)
-        tops = [p for p in staging.iterdir() if p.is_dir()]
-        if len(tops) != 1:
-            raise ValueError(f"not an Iron Jarvis backup (top-level entries: {len(tops)})")
-        src_home = tops[0]
+        all_tops = list(staging.iterdir())
+        if (
+            len(all_tops) != 1
+            or not all_tops[0].is_dir()
+            or all_tops[0].is_symlink()
+            or _is_link_or_junction(str(all_tops[0]))
+        ):
+            raise ValueError(f"not an Iron Jarvis backup (top-level entries: {len(all_tops)})")
+        src_home = all_tops[0]
         db_src = src_home / _DB_NAME
+        if db_src.is_symlink() or _is_link_or_junction(str(db_src)):
+            raise ValueError("backup database entry is a disallowed symlink")
         moved = 0
         if db_src.exists():
+            live_db = home / _DB_NAME
+            if live_db.is_symlink() or _is_link_or_junction(str(live_db)):
+                raise ValueError("restore destination database is a disallowed link")
             sidecar_backup = staging / ".live-sidecars"
             sidecar_backup.mkdir(exist_ok=True)
             moved_sidecars: list[tuple[Path, Path]] = []
@@ -959,11 +982,31 @@ def restore_backup_live(home: Path, archive: Path) -> int:
                 raise
             moved += 1
         for p in sorted(src_home.rglob("*")):
+            if p.is_symlink() or _is_link_or_junction(str(p)):
+                raise ValueError(f"backup contains disallowed symlink: {p.name}")
             if not p.is_file():
                 continue
             rel = p.relative_to(src_home)
+            if ".." in rel.parts:
+                raise ValueError(f"backup contains unsafe relative path: {rel}")
+            cur = home
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink() or _is_link_or_junction(str(cur)):
+                    raise ValueError(f"restore destination traverses a symlink: {rel}")
             target = home / rel
+            # Verify destination containment BEFORE creating any directories so
+            # a pre-existing symlink or Windows NTFS junction inside home can
+            # never cause mkdir to create folders outside home (C10-C9).
+            try:
+                target.parent.resolve().relative_to(home_resolved)
+            except ValueError as exc:
+                raise ValueError(f"restore destination escapes home: {rel}") from exc
             target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                target.parent.resolve().relative_to(home_resolved)
+            except ValueError as exc:
+                raise ValueError(f"restore destination escapes home: {rel}") from exc
             os.replace(p, target)
             moved += 1
         return moved

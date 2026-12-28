@@ -401,7 +401,6 @@ async def test_the_add_on_cannot_forge_the_key_the_file_tools_trust():
     [
         "/home/vr/Downloads/a.pdf",
         "C:\\Users\\VR\\Downloads\\a.pdf",
-        "//fileserver/share/a.pdf",
     ],
 )
 def test_a_real_absolute_path_verifies_on_either_operating_system(claim: str):
@@ -413,7 +412,23 @@ def test_a_real_absolute_path_verifies_on_either_operating_system(claim: str):
     assert absolute_local_path(claim) == claim
 
 
-@pytest.mark.parametrize("claim", ["statement.pdf", "  ", "", None, 17, "./a.pdf", "a\x00b"])
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "statement.pdf",
+        "  ",
+        "",
+        None,
+        17,
+        "./a.pdf",
+        "a\x00b",
+        # C10-C11: UNC shares and Windows device paths are refused so a browser
+        # download claim can never trigger outbound SMB/NTLM auth.
+        "//fileserver/share/a.pdf",
+        "\\\\fileserver\\share\\a.pdf",
+        "\\\\?\\C:\\Users\\VR\\Downloads\\a.pdf",
+    ],
+)
 def test_anything_that_is_not_an_absolute_path_verifies_as_nothing(claim: Any):
     assert absolute_local_path(claim) == ""
     payload, problem = download_bus_payload({"download_id": 1, "filename": claim})

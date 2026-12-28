@@ -1,5 +1,5 @@
 repo: https://github.com/RealDealCPA-VR/Iron-Proxy
 commit: 1b1ea7126495782cdf5a905acc503af47ae8b823
 version: 0.1.0
-sha256: e5ef7107776a07acc753814bfbd8d330083a7a1ca06f7f1b95ad08ebe67c4582
+sha256: fd34a6f2958de4286941e4f6e2bff644b6e1344e821655ebd6703d0a539b6a54
 built-by: scripts/vendor_iron_proxy.py

@@ -47,6 +47,11 @@ _C0_OR_SPACE = "".join(chr(c) for c in range(0x21))
 _TAB_OR_NEWLINE = {ord("\t"): None, ord("\n"): None, ord("\r"): None}
 #: Full stops a browser's name mapping reads as ".".
 _DOT_LIKE = {ord("\u3002"): ".", ord("\uff0e"): ".", ord("\uff61"): "."}
+#: WHATWG URL Standard forbidden domain code points (C0 controls, space, DEL,
+#: `%`, `#`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|`). Checked
+#: after nameprep/NFKC so fullwidth delimiters (`／`, `？`, `＃`, `＠`, `＼`)
+#: cannot smuggle host/path splits past allowlists (C10-C5).
+_FORBIDDEN_DOMAIN_CP = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
 
 
 @dataclass(frozen=True)
@@ -176,6 +181,8 @@ def _browser_host(raw: str, special: bool) -> tuple[str, str]:
         except UnicodeDecodeError:
             return "", problem
     text = _map_name(text)
+    if _FORBIDDEN_DOMAIN_CP.search(text) or _FORBIDDEN_DOMAIN_CP.search(unicodedata.normalize("NFKC", text)):
+        return "", problem or "forbidden characters in the site's name"
     if text and text.rstrip(".") and text.rstrip(".").rsplit(".", 1)[-1][:1].isdigit():
         found = _ipv4(text)
         if found is not None:

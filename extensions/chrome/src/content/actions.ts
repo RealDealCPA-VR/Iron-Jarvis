@@ -98,6 +98,11 @@ function nameOf(el: Element): string {
   return name;
 }
 
+// C10-C7: supply snapshot's exact role + accessible name reader to the shared
+// ElementRegistry so resolve() refuses with STALE_ELEMENT if a node's role or
+// accessible name mutated between snapshot and click/typeText.
+registry.setMetadataReader((el) => ({ role: roleFor(el), name: nameOf(el) }));
+
 /**
  * How one resolved element is identified in a result and in a refusal.
  *

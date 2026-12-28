@@ -253,11 +253,48 @@ def reader_path() -> "Path | None":
     return path if path.is_file() else None
 
 
+#: Common second-level registry labels under 2-letter ccTLDs (e.g. ``co.uk``,
+#: ``com.au``, ``gov.uk``, ``or.jp``) plus well-known multi-label platform
+#: suffixes so ``site_domains`` never widens Forget/clear_site to a public
+#: suffix shared by unrelated sites (C10-C6).
+_CC_SECOND_LEVEL_PUBLIC_LABELS: frozenset[str] = frozenset({
+    "ac", "ad", "biz", "co", "com", "ed", "edu", "ernet", "firm", "gen",
+    "go", "gob", "gouv", "gov", "gr", "gv", "id", "ind", "info", "int",
+    "lg", "ltd", "me", "mil", "mod", "ne", "net", "nhs", "nic", "nom",
+    "or", "org", "parliament", "plc", "police", "priv", "pro", "rec",
+    "res", "sch", "store", "web",
+})
+_MULTI_LABEL_PUBLIC_SUFFIXES: frozenset[str] = frozenset({
+    "amazonaws.com", "appspot.com", "azurewebsites.net", "blogspot.com",
+    "cloudfront.net", "eu.com", "eu.org", "firebaseapp.com", "fly.dev",
+    "github.io", "gitlab.io", "herokuapp.com", "netlify.app", "onrender.com",
+    "pages.dev", "r2.dev", "railway.app", "s3.amazonaws.com", "tumblr.com",
+    "uk.com", "us.com", "vercel.app", "web.app", "wordpress.com", "workers.dev",
+})
+
+
+def _strip_host_brackets(host: str) -> str:
+    name = str(host or "").strip().lower()
+    if name.startswith("[") and name.endswith("]"):
+        name = name[1:-1]
+    return name.strip(".")
+
+
+def _is_public_suffix(domain: str) -> bool:
+    if domain in _MULTI_LABEL_PUBLIC_SUFFIXES:
+        return True
+    labels = domain.split(".")
+    if len(labels) == 2 and len(labels[1]) == 2 and labels[1].isalpha():
+        return labels[0] in _CC_SECOND_LEVEL_PUBLIC_LABELS
+    return False
+
+
 def site_domains(host: str) -> list[str]:
-    """``host`` and its parent domains of two labels or more, most specific
-    first (``www.example.com`` -> ``www.example.com``, ``example.com``). An
-    address (127.0.0.1) or a one-label name is only itself."""
-    name = str(host or "").strip().lower().strip(".")
+    """``host`` and its parent registrable domains of two labels or more, most
+    specific first (``www.example.com`` -> ``www.example.com``, ``example.com``),
+    never widening to a multi-label public suffix (``co.uk``, ``com.au``). An
+    address (``127.0.0.1``, ``::1``) or a one-label name is only itself."""
+    name = _strip_host_brackets(host)
     if not name:
         return []
     if re.fullmatch(r"[0-9.]+", name) or ":" in name:
@@ -265,7 +302,13 @@ def site_domains(host: str) -> list[str]:
     labels = name.split(".")
     if len(labels) < 2:
         return [name]
-    return [".".join(labels[i:]) for i in range(len(labels) - 1)]
+    out = [name]
+    for i in range(1, len(labels) - 1):
+        parent = ".".join(labels[i:])
+        if _is_public_suffix(parent):
+            break
+        out.append(parent)
+    return out
 
 
 def cookie_domain_pattern(host: str) -> "re.Pattern[str]":
@@ -278,21 +321,47 @@ def cookie_domain_pattern(host: str) -> "re.Pattern[str]":
 
 
 def site_origins(host: str) -> list[str]:
-    """The http and https addresses of ``host`` and of its parent domains."""
-    return [f"{scheme}://{d}" for d in site_domains(host) for scheme in ("https", "http")]
+    """The http and https addresses of ``host`` and of its parent domains
+    (bracketing IPv6 literals as ``https://[::1]``)."""
+    out: list[str] = []
+    for d in site_domains(host):
+        authority = f"[{d}]" if ":" in d else d
+        for scheme in ("https", "http"):
+            out.append(f"{scheme}://{authority}")
+    return out
 
 
 def host_of_origin(origin: str) -> str:
-    """The host of an origin (``https://a.example:8443`` -> ``a.example``)."""
-    rest = str(origin or "").split("://", 1)[-1]
-    return rest.rsplit(":", 1)[0] if rest.count(":") == 1 else rest
+    """The host of an origin (``https://a.example:8443`` -> ``a.example``,
+    ``http://[::1]:8080`` -> ``::1``)."""
+    from urllib.parse import urlsplit
+
+    raw = str(origin or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw if "://" in raw else f"http://{raw}")
+        if parsed.hostname:
+            return parsed.hostname.lower().rstrip(".")
+    except ValueError:
+        pass
+    rest = raw.split("://", 1)[-1]
+    if rest.startswith("["):
+        end = rest.find("]")
+        return rest[1:end].lower() if end > 0 else rest[1:].lower()
+    return rest.rsplit(":", 1)[0].lower() if rest.count(":") == 1 else rest.lower()
 
 
 def _host_in(name: str, host: str) -> bool:
     """Whether ``name`` is ``host``, one of its sub-domains or one of its
     parent domains."""
-    name = str(name or "").strip().lower()
-    return bool(name) and (name in site_domains(host) or name.endswith("." + str(host).lower()))
+    norm_name = _strip_host_brackets(name)
+    norm_host = _strip_host_brackets(host)
+    if not norm_name or not norm_host:
+        return False
+    if ":" in norm_host or re.fullmatch(r"[0-9.]+", norm_host):
+        return norm_name == norm_host
+    return norm_name in site_domains(norm_host) or norm_name.endswith("." + norm_host)
 
 
 def _refuse(words: str) -> BrowserError:

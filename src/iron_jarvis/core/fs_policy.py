@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextvars
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -164,6 +165,27 @@ SHARE_REFUSAL = (
 )
 
 
+#: Windows NTFS 8.3 short-name segment pattern (e.g. IRONJA~1, SECRET~1.KEY).
+_SHORT_83_SEG = re.compile(r"~\d+(?:\.|$)")
+
+
+def _is_local_drive(letter: str) -> bool:
+    """True when Windows drive *letter* is a non-network local drive.
+
+    Uses ``GetDriveTypeW`` (kernel metadata only, never opens network/SMB).
+    """
+    if os.name != "nt" or len(letter) != 1 or not letter.isalpha():
+        return False
+    try:
+        import ctypes
+
+        # 2=REMOVABLE, 3=FIXED, 5=CDROM, 6=RAMDISK (4=REMOTE excluded)
+        dtype = ctypes.windll.kernel32.GetDriveTypeW(f"{letter.upper()}:\\")
+        return dtype in (2, 3, 5, 6)
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
 def _protected_by_text(target: Path) -> bool:
     r"""Is the network-spelled *target* (already in :func:`_share_form`) one
     of Iron Jarvis's own protected places, judged from its TEXT only? A share
@@ -171,20 +193,42 @@ def _protected_by_text(target: Path) -> bool:
     address on the local network), and the old answer — ``os.stat`` up the
     path — opened a connection to whatever host the text named. So: a device
     path is refused outright; a share, on this PC or another computer, is
-    refused only when an admin share (``\\host\C$\rest``, read as
-    ``C:\rest``) lands in a protected folder, or its path holds a protected
-    folder's last two names in a row (``.ironjarvis\secrets``). Refusing
-    another computer's copy of those folders costs nothing; a share on this
-    PC (the office's file server is often the owner's own PC) is read like
-    any other share."""
+    refused when an admin share (``\\host\C$\rest``, read as ``C:\rest``)
+    lands in a protected folder (resolving local drive paths on local disk to
+    defeat 8.3 short names and symlinks/junctions without touching SMB), or
+    its path holds a protected folder's last two names in a row
+    (``.ironjarvis\secrets``)."""
     kind = _share_kind(str(target))
     if kind == "device":
         return True
     parts = [p.casefold() for p in str(target)[2:].split("\\") if p]
+    if parts:
+        leaf = parts[-1]
+        if any(leaf.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
+            return True
     if len(parts) >= 2 and len(parts[1]) == 2 and parts[1][1] == "$" and parts[1][0].isalpha():
-        as_drive = Path(parts[1][0].upper() + ":\\" + "\\".join(parts[2:]))
+        drive = parts[1][0].upper()
+        as_drive = Path(drive + ":\\" + "\\".join(parts[2:]))
         if any(_within(as_drive, root) for root in _PROTECTED_ROOTS):
             return True
+        resolved: Path | None = None
+        if kind == "this_pc" or _is_local_drive(drive):
+            try:
+                resolved = _canonical(as_drive)
+            except Exception:
+                return True  # fail closed if local admin-share path cannot resolve
+            if _network_text(resolved):
+                return True  # local symlink redirecting to UNC/device path
+            rname = resolved.name.lower() if sys.platform == "win32" else resolved.name
+            if any(rname.startswith(p) for p in _PROTECTED_NAME_PREFIXES):
+                return True
+            if any(_within(resolved, root) for root in _PROTECTED_ROOTS):
+                return True
+        # Fail closed when an admin share carries an unexpanded 8.3 short name
+        # (e.g. IRONJA~1 or SECRET~1.KEY) that cannot be verified without SMB.
+        if any(_SHORT_83_SEG.search(seg) for seg in parts[2:]):
+            if resolved is None or any(_SHORT_83_SEG.search(seg) for seg in resolved.parts):
+                return True
     for root in _PROTECTED_ROOTS:
         tail = [p.casefold() for p in root.parts[-2:]]
         if len(tail) == 2 and any(parts[i : i + 2] == tail for i in range(len(parts) - 1)):
@@ -712,11 +756,15 @@ def root_problem(
     p = Path(root)
     if not p.is_absolute():
         return "folder must be an absolute path"
-    if not p.is_dir() and (_must_exist or not for_reading):
-        return f"folder does not exist on this machine: {root}"
+    kind = _share_kind(str(root))
+    if kind == "device":
+        return f"{SHARE_REFUSAL} ({root})"
+    if kind and not for_reading:
+        return (
+            f"network share folders cannot be used as a working folder here: {root}. "
+            "Use a local folder on this PC."
+        )
     if for_reading:
-        if _share_kind(str(root)) == "device":
-            return f"{SHARE_REFUSAL} ({root})"
         if is_protected_path(str(p)):
             return f"that folder holds Iron Jarvis's own keys or records, which are never read: {root}"
         env = _env_roots()
@@ -727,7 +775,11 @@ def root_problem(
                 inside = False
             if not inside:
                 return f"this installation does not allow reading that folder: {root}"
+        if _must_exist and not p.is_dir():
+            return f"folder does not exist on this machine: {root}"
         return None
+    if not p.is_dir():
+        return f"folder does not exist on this machine: {root}"
     if not is_protected_path(str(p)) and _read_refusal(p) == READ_REFUSAL:
         # v1.356.0 integrate (G81): the USER's "Folders Jarvis may read"
         # refused it — say where that is changed (a project root, a chat's
