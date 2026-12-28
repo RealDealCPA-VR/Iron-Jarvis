@@ -7,7 +7,8 @@ var __export = (target, all) => {
 
 // src/commands.ts
 import { spawn as nodeSpawn } from "child_process";
-import { mkdir as mkdir5, readFile as readFile4, rm as rm3, stat as stat3, writeFile as writeFile3 } from "fs/promises";
+import { mkdir as mkdir5, mkdtemp as mkdtempC10, readFile as readFile4, rm as rm3, stat as stat3, writeFile as writeFile3 } from "fs/promises";
+import { tmpdir as tmpdirC10 } from "os";
 import { join as join7 } from "path";
 import { createInterface } from "readline";
 import { Writable } from "stream";
@@ -2424,95 +2425,101 @@ var CliLane = class {
     });
     const { binary, lead } = this.exe(ctx.profile);
     await this.ensureHome(ctx.profile);
-    const proc = spawnLines({
-      binary,
-      args: [...lead, ...built.args],
-      env: this.env(ctx.profile),
-      ...built.stdin !== void 0 ? { stdin: built.stdin } : {},
-      signal: ctx.signal,
-      cwd: ctx.profile.cli.home
-    });
-    const state = {};
-    let started = false;
-    let streamedText = "";
-    let finalText;
-    let usage2;
-    const errors = [];
-    const stderr = [];
-    const id = newId("cli");
-    const start = () => {
-      started = true;
-      return {
-        type: "start",
-        id,
-        model: model ?? this.spec.displayName,
-        provider: this.spec.provider,
-        profileId: ctx.profile.id
+    const workDir = await mkdtempC10(join7(tmpdirC10(), "iron-proxy-cli-"));
+    try {
+      const proc = spawnLines({
+        binary,
+        args: [...lead, ...built.args],
+        env: this.env(ctx.profile),
+        ...built.stdin !== void 0 ? { stdin: built.stdin } : {},
+        signal: ctx.signal,
+        cwd: workDir
+      });
+      const state = {};
+      let started = false;
+      let streamedText = "";
+      let finalText;
+      let usage2;
+      const errors = [];
+      const stderr = [];
+      const id = newId("cli");
+      const start = () => {
+        started = true;
+        return {
+          type: "start",
+          id,
+          model: model ?? this.spec.displayName,
+          provider: this.spec.provider,
+          profileId: ctx.profile.id
+        };
       };
-    };
-    for await (const { source, line } of proc.lines) {
-      if (source === "stderr") {
-        stderr.push(line);
-        continue;
-      }
-      for (const parsed of this.spec.parseLine(line, state)) {
-        switch (parsed.kind) {
-          case "text":
-            if (!started) {
-              const sig = detectFromCliOutput(this.spec.provider, parsed.delta, ctx.now());
-              if (sig && !streamedText) {
-                proc.kill();
-                throw new LaneQuotaSignal(sig);
+      for await (const { source, line } of proc.lines) {
+        if (source === "stderr") {
+          stderr.push(line);
+          continue;
+        }
+        for (const parsed of this.spec.parseLine(line, state)) {
+          switch (parsed.kind) {
+            case "text":
+              if (!started) {
+                const sig = detectFromCliOutput(this.spec.provider, parsed.delta, ctx.now());
+                if (sig && !streamedText) {
+                  proc.kill();
+                  throw new LaneQuotaSignal(sig);
+                }
+                yield start();
               }
-              yield start();
-            }
-            streamedText += parsed.delta;
-            yield { type: "text", delta: parsed.delta };
-            break;
-          case "final":
-            finalText = parsed.text;
-            break;
-          case "usage":
-            usage2 = parsed.usage;
-            break;
-          case "error":
-            errors.push(parsed.text);
-            break;
-          case "ignore":
-            break;
+              streamedText += parsed.delta;
+              yield { type: "text", delta: parsed.delta };
+              break;
+            case "final":
+              finalText = parsed.text;
+              break;
+            case "usage":
+              usage2 = parsed.usage;
+              break;
+            case "error":
+              errors.push(parsed.text);
+              break;
+            case "ignore":
+              break;
+          }
         }
       }
-    }
-    const exit = await proc.exit;
-    const errorText = [...errors, ...stderr].join("\n");
-    if (errorText) {
-      const sig = detectFromCliOutput(this.spec.provider, errorText, ctx.now());
-      if (sig && !streamedText) throw new LaneQuotaSignal(sig);
-    }
-    if (!streamedText && finalText !== void 0) {
-      const sig = detectFromCliOutput(this.spec.provider, finalText, ctx.now());
-      if (sig && (exit.code ?? 0) !== 0) throw new LaneQuotaSignal(sig);
-    }
-    if (!started) {
-      if ((exit.code ?? 0) !== 0 && finalText === void 0) {
+      const exit = await proc.exit;
+      const errorText = [...errors, ...stderr].join("\n");
+      if (errorText) {
+        const sig = detectFromCliOutput(this.spec.provider, errorText, ctx.now());
+        if (sig && !streamedText) throw new LaneQuotaSignal(sig);
+      }
+      if (!streamedText && finalText !== void 0) {
+        const sig = detectFromCliOutput(this.spec.provider, finalText, ctx.now());
+        if (sig && (exit.code ?? 0) !== 0) throw new LaneQuotaSignal(sig);
+      }
+      if (!started) {
+        if ((exit.code ?? 0) !== 0 && finalText === void 0) {
+          throw new ProviderError(
+            `${this.spec.displayName} exited with code ${exit.code}: ${redactSecrets(errorText || "(no output)").slice(0, 500)}`,
+            { details: { code: exit.code } }
+          );
+        }
+        yield start();
+      }
+      if (!streamedText && finalText) yield { type: "text", delta: finalText };
+      if (streamedText && finalText && finalText.length > streamedText.length && finalText.startsWith(streamedText)) {
+        yield { type: "text", delta: finalText.slice(streamedText.length) };
+      }
+      if (usage2) yield { type: "usage", usage: usage2 };
+      if (started && (exit.code ?? 0) !== 0 && !streamedText && !finalText) {
         throw new ProviderError(
-          `${this.spec.displayName} exited with code ${exit.code}: ${redactSecrets(errorText || "(no output)").slice(0, 500)}`,
-          { details: { code: exit.code } }
+          `${this.spec.displayName} exited with code ${exit.code}: ${redactSecrets(errorText).slice(0, 500)}`
         );
       }
-      yield start();
+      yield { type: "finish", finishReason: "stop" };
+    } finally {
+      await rm3(workDir, { recursive: true, force: true }).catch(() => {
+      });
     }
-    if (!streamedText && finalText) yield { type: "text", delta: finalText };
-    if (streamedText && finalText && finalText.length > streamedText.length && finalText.startsWith(streamedText)) {
-      yield { type: "text", delta: finalText.slice(streamedText.length) };
-    }
-    if (usage2) yield { type: "usage", usage: usage2 };
-    if (started && (exit.code ?? 0) !== 0 && !streamedText && !finalText) {
-      throw new ProviderError(
-        `${this.spec.displayName} exited with code ${exit.code}: ${redactSecrets(errorText).slice(0, 500)}`
-      );
-    }
-    yield { type: "finish", finishReason: "stop" };
   }
   /**
    * Run the CLI's own status command. When `detail` is given and the spec reads a
@@ -5591,9 +5598,93 @@ function createProxyServer(opts) {
       req.on("error", reject);
     });
   }
+  const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "0:0:0:0:0:0:0:1", "[0:0:0:0:0:0:0:1]"]);
+  const boundLoopback = LOOPBACK_HOSTS.has(String(host).toLowerCase());
+  function parseHostOnly(rawHost) {
+    if (typeof rawHost !== "string") return null;
+    const trimmed = rawHost.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("[")) {
+      const end = trimmed.indexOf("]");
+      if (end <= 1) return null;
+      const addr = trimmed.slice(0, end + 1);
+      const rest = trimmed.slice(end + 1);
+      if (rest) {
+        if (!/^:\d{1,5}$/.test(rest) || Number(rest.slice(1)) > 65535) return null;
+      }
+      return addr;
+    }
+    const colon = trimmed.indexOf(":");
+    if (colon !== -1) {
+      if (trimmed.indexOf(":", colon + 1) !== -1) return null;
+      const portStr = trimmed.slice(colon + 1);
+      if (!/^\d{1,5}$/.test(portStr) || Number(portStr) > 65535) return null;
+      return trimmed.slice(0, colon);
+    }
+    return trimmed;
+  }
+  function isAllowedHostHeader(rawHost) {
+    const h = parseHostOnly(rawHost);
+    if (!h) return false;
+    if (LOOPBACK_HOSTS.has(h)) return true;
+    if (!boundLoopback) {
+      const bh = String(host).toLowerCase();
+      if (bh === "0.0.0.0" || bh === "::") return true;
+      return h === bh || h === `[${bh}]`;
+    }
+    return false;
+  }
+  function isOriginExplicitlyAllowed(origin) {
+    if (!opts.cors) return false;
+    if (opts.cors === true) return true;
+    if (typeof opts.cors === "string") return opts.cors === "*" || opts.cors === origin;
+    return false;
+  }
+  function isLoopbackOrigin(origin) {
+    try {
+      const u = new URL(origin);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+      return LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+  function enforceLocalSecurity(req, path, method) {
+    if (!isAllowedHostHeader(req.headers.host)) {
+      throw new HttpError(403, "Forbidden Host header.", "FORBIDDEN");
+    }
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const fetchSite = typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"].trim().toLowerCase() : "";
+    if (fetchSite === "cross-site" && !isOriginExplicitlyAllowed(origin)) {
+      throw new HttpError(403, "Cross-site requests are forbidden.", "FORBIDDEN");
+    }
+    if (origin && !isOriginExplicitlyAllowed(origin) && !isLoopbackOrigin(origin)) {
+      throw new HttpError(403, "Forbidden Origin header.", "FORBIDDEN");
+    }
+    if (method === "POST" || method === "PATCH") {
+      const rawCt = typeof req.headers["content-type"] === "string" ? req.headers["content-type"].split(";")[0].trim().toLowerCase() : "";
+      const isJsonCt = rawCt === "application/json" || rawCt.endsWith("+json");
+      const mustHaveJson = path === "/v1/chat/completions" || path === "/v1/messages";
+      const hasBody = Number(req.headers["content-length"] ?? 0) > 0 || Boolean(req.headers["transfer-encoding"]);
+      if (rawCt && !isJsonCt) {
+        throw new HttpError(415, "Content-Type must be application/json.", "UNSUPPORTED_MEDIA_TYPE");
+      }
+      if (!rawCt && (mustHaveJson || hasBody)) {
+        throw new HttpError(415, "Content-Type must be application/json.", "UNSUPPORTED_MEDIA_TYPE");
+      }
+    }
+  }
   async function readJson(req) {
+    const rawCt = typeof req.headers["content-type"] === "string" ? req.headers["content-type"].split(";")[0].trim().toLowerCase() : "";
+    const isJsonCt = rawCt === "application/json" || rawCt.endsWith("+json");
+    if (rawCt && !isJsonCt) {
+      throw new HttpError(415, "Content-Type must be application/json.", "UNSUPPORTED_MEDIA_TYPE");
+    }
     const text = await readBody(req);
     if (!text.trim()) return {};
+    if (!rawCt) {
+      throw new HttpError(415, "Content-Type must be application/json.", "UNSUPPORTED_MEDIA_TYPE");
+    }
     try {
       return JSON.parse(text);
     } catch {
@@ -5965,11 +6056,16 @@ function createProxyServer(opts) {
     const dialect = path.startsWith("/v1/messages") ? "anthropic" : path.startsWith("/v1/") ? "openai" : "json";
     const method = req.method ?? "GET";
     if (method === "OPTIONS" && opts.cors) {
+      if (!isAllowedHostHeader(req.headers.host)) {
+        sendError(res, req, dialect, new HttpError(403, "Forbidden Host header.", "FORBIDDEN"));
+        return;
+      }
       res.writeHead(204, corsHeaders(req));
       res.end();
       return;
     }
     (async () => {
+      enforceLocalSecurity(req, path, method);
       if (path === "/v1/chat/completions" && method === "POST") return chatCompletions(req, res);
       if (path === "/v1/messages" && method === "POST") return messages(req, res);
       if (path === "/v1/models" && method === "GET") return models(req, res);
@@ -6137,6 +6233,7 @@ async function runCli(argv, io) {
         token: { type: "string" },
         "data-dir": { type: "string" },
         cors: { type: "boolean" },
+        "require-auth-for-models": { type: "boolean" },
         terminal: { type: "boolean" },
         provider: { type: "string" },
         lane: { type: "string" },
@@ -6313,7 +6410,7 @@ async function serve(iron, io, dataDir, v) {
     port,
     ...typeof v.token === "string" ? { token: v.token } : {},
     ...v.cors ? { cors: true } : {},
-    requireAuthForModels: host !== "127.0.0.1" && host !== "localhost" && host !== "::1"
+    requireAuthForModels: Boolean(v["require-auth-for-models"]) || (host !== "127.0.0.1" && host !== "localhost" && host !== "::1")
   });
   const info = await proxy.listen();
   const descriptor = join7(dataDir, "proxy.json");

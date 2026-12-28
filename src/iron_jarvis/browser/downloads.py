@@ -87,6 +87,16 @@ def same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def _is_network_or_device(path: str) -> bool:
+    """True for UNC network shares or Windows device / NT paths (C10-C11)."""
+    s = str(path or "").strip()
+    if not s:
+        return False
+    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+        return True
+    return len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/")
+
+
 class DownloadLedger:
     """The kept list of the browser's verified downloads. Thread-safe;
     every method is BLOCKING (a small JSON file) — call it off the loop."""
@@ -119,8 +129,8 @@ class DownloadLedger:
         the entry, or ``None`` when the payload carries no verified path. A
         repeat of the same download (the click result and the event frame both
         carry it) updates the one entry instead of adding a second."""
-        path = str((payload or {}).get("local_path") or "")
-        if not path or not os.path.isabs(path):
+        path = str((payload or {}).get("local_path") or "").strip()
+        if not path or _is_network_or_device(path) or not os.path.isabs(path):
             return None
         download_id = payload.get("download_id")
         entry = {
@@ -169,10 +179,14 @@ class DownloadLedger:
         out = []
         for row in reversed(rows):
             item = dict(row)
-            try:
-                item["exists"] = os.path.isfile(item["path"])
-            except OSError:
+            raw_path = str(item.get("path") or "")
+            if not raw_path or _is_network_or_device(raw_path):
                 item["exists"] = False
+            else:
+                try:
+                    item["exists"] = os.path.isfile(raw_path)
+                except OSError:
+                    item["exists"] = False
             out.append(item)
         return out
 

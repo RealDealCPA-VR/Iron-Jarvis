@@ -707,12 +707,39 @@ def _canonical(path: str) -> str:
     if os.name == "nt":
         text = path.replace("/", "\\")
         low = text.lower()
-        if low.startswith("\\\\?\\unc\\"):
-            text = "\\\\" + text[len("\\\\?\\UNC\\"):]
-        elif low.startswith("\\\\?\\") or low.startswith("\\\\.\\"):
-            text = text[4:]
+        for unc_prefix in ("\\\\?\\unc\\", "\\\\.\\unc\\", "\\??\\unc\\"):
+            if low.startswith(unc_prefix):
+                text = "\\\\" + text[len(unc_prefix):]
+                break
+        else:
+            if low.startswith("\\\\?\\") or low.startswith("\\\\.\\") or low.startswith("\\??\\"):
+                text = text[4:]
         path = text
     return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _admin_share_drive_path(path: str) -> str | None:
+    """Windows only: if *path* is an admin-share UNC path (``\\\\host\\C$\\rest``),
+    return the canonical local drive-letter form (``c:\\rest``) for protected-root
+    and key-file containment checks (C10-C3)."""
+    if os.name != "nt":
+        return None
+    text = str(path).strip().replace("/", "\\")
+    low = text.lower()
+    for unc_prefix in ("\\\\?\\unc\\", "\\\\.\\unc\\", "\\??\\unc\\"):
+        if low.startswith(unc_prefix):
+            text = "\\\\" + text[len(unc_prefix):]
+            break
+    if not text.startswith("\\\\"):
+        return None
+    parts = [p for p in text[2:].split("\\") if p]
+    if len(parts) >= 2 and len(parts[1]) == 2 and parts[1][1] == "$" and parts[1][0].isalpha():
+        drive_path = parts[1][0].upper() + ":\\" + "\\".join(parts[2:])
+        try:
+            return os.path.normcase(os.path.realpath(os.path.abspath(drive_path)))
+        except Exception:
+            return os.path.normcase(drive_path)
+    return None
 
 
 def _within(target: str, root: str) -> bool:
@@ -722,9 +749,15 @@ def _within(target: str, root: str) -> bool:
 
 def _network_spelled(path: str) -> bool:
     """Is *path* spelled as a network or device location (``\\\\host\\share``,
-    ``//host/share``, ``\\\\?\\UNC\\…``, ``\\\\.\\pipe\\…``)? Text only: nothing is
-    resolved. A local drive behind a long-path prefix (``\\\\?\\C:\\…``) is not."""
+    ``//host/share``, ``\\\\?\\UNC\\…``, ``\\\\.\\pipe\\…``, ``\\??\\UNC\\…``)?
+    Text only: nothing is resolved. A local drive behind a long-path prefix
+    (``\\\\?\\C:\\…``, ``\\\\.\\C:\\…``) is not."""
     text = str(path).strip().replace("/", "\\")
+    if text.startswith("\\??\\"):
+        rest = text[4:]
+        if len(rest) >= 2 and rest[0].isalpha() and rest[1] == ":" and (len(rest) == 2 or rest[2] == "\\"):
+            return False
+        return True
     if not text.startswith("\\\\"):
         return False
     rest = text[2:]
@@ -741,8 +774,10 @@ def _spelled_under(path: str, roots: tuple[str, ...]) -> bool:
     folders this worker was handed, canonical)? True only for a working
     folder that itself lives on a share."""
     text = str(path).strip().replace("/", "\\").lower()
-    if text.startswith("\\\\?\\unc\\"):
-        text = "\\\\" + text[8:]
+    for unc_prefix in ("\\\\?\\unc\\", "\\\\.\\unc\\", "\\??\\unc\\"):
+        if text.startswith(unc_prefix):
+            text = "\\\\" + text[len(unc_prefix):]
+            break
     for root in roots:
         low = root.replace("/", "\\").lower().rstrip("\\")
         if low.startswith("\\\\") and (text == low or text.startswith(low + "\\")):
@@ -1077,8 +1112,10 @@ def _install_audit_hook(
     def check(target: str | None, *, writing: bool) -> None:
         if target is None:
             return
-        if isolated and _network_spelled(target) and not _spelled_under(target, every_root):
-            # BEFORE anything resolves it: resolving is itself the connection.
+        if _network_spelled(target) and not _spelled_under(target, every_root):
+            # BEFORE anything resolves it: resolving is itself the connection,
+            # and in confined mode a UNC/admin-share path like \\localhost\C$\...
+            # would also evade drive-letter deny_roots (C10-C3).
             refuse(_SHARE_BLOCKED.format(target=target))
         raw_name = os.path.basename(target.replace("\\", "/"))
         if (raw_name.lower() if sys.platform == "win32" else raw_name).startswith(_PROTECTED_NAMES):
@@ -1095,8 +1132,20 @@ def _install_audit_hook(
             if writing:
                 refuse(write_blocked.format(target=target, roots=shown))
             return
+        if _network_spelled(canonical) and not _spelled_under(canonical, every_root):
+            refuse(_SHARE_BLOCKED.format(target=target))
+        canon_name = os.path.basename(canonical.replace("\\", "/"))
+        if (canon_name.lower() if sys.platform == "win32" else canon_name).startswith(_PROTECTED_NAMES):
+            # Also check the RESOLVED filename so Windows 8.3 short names
+            # (SECRET~1.KEY -> .secrets.key) and symlinks cannot slip past (C10-C3).
+            refuse(_PROTECTED_BLOCKED.format(target=target))
+        admin_drive = _admin_share_drive_path(canonical) or _admin_share_drive_path(target)
+        if admin_drive is not None:
+            admin_name = os.path.basename(admin_drive.replace("\\", "/"))
+            if (admin_name.lower() if sys.platform == "win32" else admin_name).startswith(_PROTECTED_NAMES):
+                refuse(_PROTECTED_BLOCKED.format(target=target))
         for root in deny_roots:
-            if _within(canonical, root):
+            if _within(canonical, root) or (admin_drive is not None and _within(admin_drive, root)):
                 refuse(_PROTECTED_BLOCKED.format(target=target))
         if writing:
             if write_roots and not any(_within(canonical, r) for r in write_roots):

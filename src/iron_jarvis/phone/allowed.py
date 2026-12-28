@@ -109,6 +109,39 @@ REFUSED: tuple[Refusal, ...] = (
     _r("secrets", {"POST"}, r"^/connections/\{provider\}/key$", _SECRETS, _CONNECTIONS),
     _r("terminals", ANY, r"^/terminals(/|$)", TERMINALS_PC_ONLY, "/terminals"),
     _r("terminals", {"POST"}, r"^/build/app/terminals/\{tid\}/adopt$", TERMINALS_PC_ONLY, "/terminals"),
+    # C10-C8: prevent paired phones from executing unsandboxed host code,
+    # spawning PTY terminals/studios, registering persistent custom host tools,
+    # or reading/opening arbitrary host files directly.
+    _r("terminals", {"POST"}, r"^/build/app/sessions/\{sid\}/open-terminal$", TERMINALS_PC_ONLY, "/terminals"),
+    _r("terminals", ANY, r"^/creative/studio(/|$)", TERMINALS_PC_ONLY, "/terminals"),
+    _r(
+        "terminals",
+        WRITES,
+        r"^/code-artifacts(/.*)?$",
+        "Code artifacts run and change on your PC only. Open this on your PC: Build.",
+        "/terminals",
+    ),
+    _r(
+        "apps",
+        WRITES,
+        r"^/tools/custom(/.*)?$",
+        "Custom tools are created and removed on your PC only. Open this on your PC: Apps.",
+        "/plugins",
+    ),
+    _r(
+        "programs",
+        ANY,
+        r"^/documents/(file|read|open)$",
+        "Local files are opened and read directly on your PC only. Open this on your PC: Documents.",
+        "/documents",
+    ),
+    _r(
+        "programs",
+        WRITES,
+        r"^/editor/open$",
+        "Files are opened in your editor on your PC only. Open this on your PC: Build.",
+        "/terminals",
+    ),
     # v1.798.0: Pi's models.json / settings.json hold provider URLs, API keys
     # and local-engine settings — configured on the PC only.
     _r(

@@ -804,6 +804,14 @@ def build_platform(
     # v1.499.3: the app's own backups hold the whole database (ledger, undo
     # pre-images, every note) — no agent file tool reads them back out.
     register_protected_root(config.home / "backups")
+    # C10-C14: terminals-mcp holds per-pane bearer/control metadata and
+    # Iron-Proxy's data dir holds proxy.json, vault.key, vault.json, and
+    # CLI OAuth credential homes; never agent-readable.
+    register_protected_root(config.home / "terminals-mcp")
+    register_protected_root(Path.home() / ".iron-proxy")
+    _iron_proxy_dir_env = os.environ.get("IRON_PROXY_DATA_DIR", "").strip()
+    if _iron_proxy_dir_env:
+        register_protected_root(Path(_iron_proxy_dir_env).expanduser())
     # v1.499.3: the INSTALL TOKEN. The desktop keeps it in its userData
     # folder, the parent of the packaged state home (desktop/main.js
     # getOrCreateToken); whoever reads it can drive this daemon. By exact
@@ -2109,6 +2117,7 @@ def build_platform(
     from .iron_proxy.service import PICK_PROFILE_FEATURE as _PICK_PROFILE_FEATURE
 
     platform.iron_proxy = _IronProxyService(config)
+    register_protected_root(platform.iron_proxy.data_dir())
     # Next leaps 46-b: where what is learned about each account's windows is
     # kept (``providers.forecast.observe_call``, fed by the reads that already
     # ride every finished call on an account).

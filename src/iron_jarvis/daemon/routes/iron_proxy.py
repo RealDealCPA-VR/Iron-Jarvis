@@ -610,6 +610,14 @@ def _quote_cmd_arg(a: str, *, force_quote: bool = False, escape_percent: bool = 
     return "".join(out)
 
 
+def _shell_basename(shell: str) -> str:
+    """Lowercase executable basename of *shell* across POSIX and Windows paths (C10-C10)."""
+    raw = (shell or "").strip().strip('"').strip("'")
+    if not raw:
+        return ""
+    return raw.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
 def quote_shell_arg(shell: str, arg: Any, *, plain_unquoted: bool = False) -> str:
     """Shared single-token PTY quoter for ``shell_line`` and ``_shell_args`` (C8-C4).
 
@@ -618,10 +626,10 @@ def quote_shell_arg(shell: str, arg: Any, *, plain_unquoted: bool = False) -> st
     a = _validate_pty_token(str(arg))
     if plain_unquoted and a and _PLAIN_ARG.match(a):
         return a
-    name = (shell or "").lower()
-    if name in ("pwsh", "powershell") or name.endswith(("pwsh.exe", "powershell.exe")):
+    base = _shell_basename(shell)
+    if base in ("pwsh", "powershell", "pwsh.exe", "powershell.exe"):
         return _quote_pwsh_arg(a)
-    if name == "cmd" or name.endswith("cmd.exe"):
+    if base in ("cmd", "cmd.exe"):
         return _quote_cmd_arg(a, force_quote=plain_unquoted)
     return shlex.quote(a)
 
@@ -634,10 +642,10 @@ def shell_line(shell: str, argv: list[str]) -> str:
     POSIX (``shlex``). The sign-in pane's quoting, shared (v1.303.2: the Build
     pane's "start fresh with a handoff" types its ``claude`` line with it)."""
     clean = [_validate_pty_token(str(a)) for a in argv]
-    name = (shell or "").lower()
-    if name in ("pwsh", "powershell") or name.endswith(("pwsh.exe", "powershell.exe")):
+    base = _shell_basename(shell)
+    if base in ("pwsh", "powershell", "pwsh.exe", "powershell.exe"):
         return "& " + " ".join(_quote_pwsh_arg(a) for a in clean)
-    if name == "cmd" or name.endswith("cmd.exe"):
+    if base in ("cmd", "cmd.exe"):
         escape_percent = sum(a.count("%") for a in clean) >= 2
         return " ".join(_quote_cmd_arg(a, escape_percent=escape_percent) for a in clean)
     return shlex.join(clean)

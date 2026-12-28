@@ -105,13 +105,19 @@ def _said(words: str) -> str:
 
 
 def _network_or_device(raw: str) -> bool:
+    s = str(raw or "").strip()
+    if not s:
+        return False
+    if s.startswith(("\\\\", "//", "\\??\\", "/??/")):
+        return True
+    if len(s) >= 2 and s[0] in ("\\", "/") and s[1] in ("\\", "/"):
+        return True
     try:
         from ..harness.code_editor import _network_or_device as check
 
-        return bool(check(raw))
+        return bool(check(s))
     except Exception:  # noqa: BLE001 — fall back to the plain spelling rule
-        s = raw.replace("/", "\\")
-        return s.startswith("\\\\")
+        return False
 
 
 def name_problem(name: str) -> str | None:
@@ -387,14 +393,19 @@ class DownloadManageTool(Tool):
                 "on downloads Iron Jarvis saw (see downloads_list); for files in the work "
                 "folder use rename_file."
             )}
-        src = Path(entry["path"])
-        if not src.is_file():
-            return {"error": f"{entry.get('name')} is no longer at {src} (moved or deleted outside Iron Jarvis)"}
+        entry_path = str(entry.get("path") or "")
+        if _network_or_device(entry_path):
+            return {"error": "Iron Jarvis does not work with files on a network share or device path here"}
+        src = Path(entry_path)
         from ..core.fs_policy import fs_read_ok, root_problem
 
         ok, why = fs_read_ok(src)
         if not ok:
             return {"error": why}
+        if src.is_symlink():
+            return {"error": f"{entry.get('name')} is a symbolic link and cannot be managed here"}
+        if not src.is_file():
+            return {"error": f"{entry.get('name')} is no longer at {src} (moved or deleted outside Iron Jarvis)"}
         if action == "rename":
             if not to:
                 return {"error": "give the new file name in `to`"}
@@ -565,10 +576,63 @@ class DownloadManageTool(Tool):
         action, src, dst = meta.get("action"), meta.get("from"), meta.get("to")
         if action not in ("rename", "move", "copy") or not src or not dst:
             return ToolResult(ok=False, error="undo: this change was not recorded fully")
-        src_p, dst_p = Path(src), Path(dst)
+        src_str, dst_str = str(src), str(dst)
+        if _network_or_device(src_str) or _network_or_device(dst_str):
+            return ToolResult(
+                ok=False,
+                error="undo: refused because a network share or device path is not allowed here",
+            )
+        src_p, dst_p = Path(src_str), Path(dst_str)
         print_ = meta.get("print") or {}
 
         def _do() -> ToolResult:
+            from ..core.fs_policy import fs_path_allowed, is_protected_path
+
+            # C10-C11: enforce protected-root, allowlist, symlink, and Client Wall
+            # checks on BOTH endpoints before touching disk or moving any file.
+            if is_protected_path(dst_p) or is_protected_path(dst_p.parent):
+                return ToolResult(ok=False, error="undo: refused because that path is in a protected folder")
+            if not fs_path_allowed(dst_p):
+                return ToolResult(ok=False, error="undo: refused because that folder is outside allowed roots")
+            if dst_p.is_symlink():
+                return ToolResult(ok=False, error="undo: refused because the file is a symbolic link")
+            if action != "copy":
+                if is_protected_path(src_p) or is_protected_path(src_p.parent):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore destination is in a protected folder",
+                    )
+                if not fs_path_allowed(src_p):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore destination is outside allowed roots",
+                    )
+                if src_p.is_symlink() or src_p.parent.is_symlink():
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore destination is a symbolic link",
+                    )
+                try:
+                    resolved_parent = src_p.parent.resolve()
+                except OSError:
+                    return ToolResult(ok=False, error="undo: could not verify the restore folder")
+                if is_protected_path(resolved_parent) or not fs_path_allowed(resolved_parent):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore folder is protected or outside allowed roots",
+                    )
+            wall_active, turn, cmap, wall_err = _download_wall_context(ctx)
+            if wall_active:
+                if wall_err or not _download_path_allowed(dst_p, turn, cmap, name=dst_p.name):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because that file belongs to a client outside this turn",
+                    )
+                if action != "copy" and not _download_path_allowed(src_p, turn, cmap, name=src_p.name):
+                    return ToolResult(
+                        ok=False,
+                        error="undo: refused because the restore destination belongs to a client outside this turn",
+                    )
             if not _same_file_as(dst_p, print_):
                 return ToolResult(ok=False, error=(
                     f"undo: {dst_p.name} was changed or moved since, so Iron Jarvis "

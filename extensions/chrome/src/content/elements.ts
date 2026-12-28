@@ -33,7 +33,14 @@
 
 import { SNAPSHOT_ID_PREFIX } from "../protocol";
 import { BridgeError } from "../bridge/errors";
-import { SKIPPED_INPUT_TYPES, fieldType, isEditableHost } from "./scrub";
+import {
+  SKIPPED_INPUT_TYPES,
+  buttonLabel,
+  fieldType,
+  isEditableField,
+  isEditableHost,
+  stopsTheWalk,
+} from "./scrub";
 
 /**
  * ARIA roles that make an element part of the interactive registry.
@@ -120,7 +127,136 @@ export const WATCHED_ATTRIBUTES = [
   "alt",
   "placeholder",
   "value",
+  // C10-C7: risk-gate / form-target / editability / label-binding signals.
+  "autocomplete",
+  "formaction",
+  "action",
+  "contenteditable",
+  "for",
 ];
+
+/** Captured identity of an element at snapshot time for TOCTOU verification (C10-C7). */
+export interface ElementSnapshotMeta {
+  tag: string;
+  role: string;
+  name: string;
+  type: string;
+  autocomplete: string;
+  formaction: string;
+  action: string;
+  contenteditable: boolean;
+}
+
+export type MetadataReader = (el: Element) => { role: string; name: string };
+
+function safeTextOutsideFields(root: Element): string {
+  if (stopsTheWalk(root)) {
+    return "";
+  }
+  const pieces: string[] = [];
+  const walk = (node: Node): void => {
+    for (let i = 0; i < node.childNodes.length; i++) {
+      const child = node.childNodes[i];
+      if (!child) continue;
+      if (child.nodeType === Node.TEXT_NODE) {
+        const piece = (child.nodeValue ?? "").replace(/\s+/g, " ").trim();
+        if (piece) pieces.push(piece);
+        continue;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE && !stopsTheWalk(child as Element)) {
+        walk(child);
+      }
+    }
+  };
+  walk(root);
+  return pieces.join(" ").trim();
+}
+
+function fallbackNameOf(el: Element): string {
+  const ariaLabel = (el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+  if (ariaLabel) {
+    return ariaLabel;
+  }
+  const labelledBy = (el.getAttribute("aria-labelledby") ?? "").trim();
+  if (labelledBy) {
+    const root = el.getRootNode();
+    const doc = root instanceof ShadowRoot || root instanceof Document ? root : document;
+    const parts: string[] = [];
+    for (const id of labelledBy.split(/\s+/)) {
+      if (!id) continue;
+      const ref = "getElementById" in doc ? doc.getElementById(id) : null;
+      if (ref && !isEditableField(ref)) {
+        const text = safeTextOutsideFields(ref);
+        if (text) parts.push(text);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join(" ");
+    }
+  }
+  const title = (el.getAttribute("title") ?? "").replace(/\s+/g, " ").trim();
+  if (title) {
+    return title;
+  }
+  if (isEditableField(el)) {
+    const placeholder = (el.getAttribute("placeholder") ?? "").replace(/\s+/g, " ").trim();
+    const id = el.getAttribute("id");
+    if (id) {
+      const root = el.getRootNode();
+      const scope = root instanceof ShadowRoot || root instanceof Document ? root : document;
+      try {
+        const label = scope.querySelector(`label[for="${CSS.escape(id)}"]`);
+        const ltxt = label ? safeTextOutsideFields(label) : "";
+        if (ltxt) return ltxt;
+      } catch {
+        // Fallback if CSS.escape is unavailable in a minimal DOM harness.
+      }
+    }
+    const enclosing = typeof el.closest === "function" ? el.closest("label") : null;
+    if (enclosing) {
+      const ltxt = safeTextOutsideFields(enclosing);
+      if (ltxt) return ltxt;
+    }
+    return placeholder;
+  }
+  const btn = buttonLabel(el);
+  if (btn) {
+    return btn;
+  }
+  return safeTextOutsideFields(el);
+}
+
+function captureElementMeta(el: Element, reader: MetadataReader | null): ElementSnapshotMeta {
+  const fromReader = reader ? reader(el) : null;
+  const formActionAttr = el.getAttribute("formaction") ?? "";
+  let formAction = el.getAttribute("action") ?? "";
+  if (!formAction && typeof el.closest === "function") {
+    formAction = el.closest("form")?.getAttribute("action") ?? "";
+  }
+  return {
+    tag: el.tagName.toUpperCase(),
+    role: fromReader ? fromReader.role : explicitRole(el),
+    name: fromReader ? fromReader.name : fallbackNameOf(el),
+    type: fieldType(el),
+    autocomplete: (el.getAttribute("autocomplete") ?? "").trim().toLowerCase(),
+    formaction: formActionAttr,
+    action: formAction,
+    contenteditable: isEditableHost(el),
+  };
+}
+
+function metaChanged(a: ElementSnapshotMeta, b: ElementSnapshotMeta): boolean {
+  return (
+    a.tag !== b.tag ||
+    a.role !== b.role ||
+    a.name !== b.name ||
+    a.type !== b.type ||
+    a.autocomplete !== b.autocomplete ||
+    a.formaction !== b.formaction ||
+    a.action !== b.action ||
+    a.contenteditable !== b.contenteditable
+  );
+}
 
 /** The explicit `role` attribute's first token, lowercased, or `""`. */
 export function explicitRole(el: Element): string {
@@ -228,12 +364,77 @@ export interface CaptureHandle {
  */
 export class ElementRegistry {
   private readonly nodes = new Map<string, Element>();
+  private readonly registered = new Set<Element>();
+  private readonly metas = new Map<string, ElementSnapshotMeta>();
+  private metadataReader: MetadataReader | null = null;
+  private observer: MutationObserver | null = null;
+  private observeOptions: MutationObserverInit | null = null;
+  private readonly observedRoots = new WeakSet<Node>();
   private snapshot = "";
   private versionAtCapture = 0;
   private version = 1;
   private seq = 0;
   private seenUrl = location.href;
   private observing = false;
+
+  /** Plug in snapshot's exact role/name reader without a circular module import. */
+  setMetadataReader(reader: MetadataReader): void {
+    this.metadataReader = reader;
+  }
+
+  /** Attach the active observer to `root` and any open shadow roots beneath it. */
+  private observeRoot(root: Node | null): void {
+    if (!this.observer || !this.observeOptions || !root) {
+      return;
+    }
+    if (!this.observedRoots.has(root)) {
+      this.observedRoots.add(root);
+      this.observer.observe(root, this.observeOptions);
+    }
+    this.observeShadowDescendants(root);
+  }
+
+  /** Walk `root` for any open shadow roots and observe them too (C10-C7). */
+  private observeShadowDescendants(root: Node): void {
+    if (!this.observer) {
+      return;
+    }
+    const checkHost = (el: Element): void => {
+      const sr = (el as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot ?? null;
+      if (sr) {
+        this.observeRoot(sr);
+      }
+    };
+    if (root instanceof Element) {
+      checkHost(root);
+    }
+    if ("querySelectorAll" in root && typeof (root as ParentNode).querySelectorAll === "function") {
+      const all = (root as ParentNode).querySelectorAll("*");
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if (el) {
+          checkHost(el);
+        }
+      }
+    }
+  }
+
+  /** Observe any enclosing open shadow root chain for a registered node. */
+  private observeEnclosingShadows(node: Element): void {
+    if (!this.observer) {
+      return;
+    }
+    let cur: Node = node;
+    while (cur) {
+      const root = cur.getRootNode();
+      if (root instanceof ShadowRoot) {
+        this.observeRoot(root);
+        cur = root.host;
+      } else {
+        break;
+      }
+    }
+  }
 
   /** The current version. Bumped by navigation and by interactive mutations. */
   get pageVersion(): number {
@@ -248,6 +449,11 @@ export class ElementRegistry {
   /** How many nodes the current snapshot registered. */
   get size(): number {
     return this.nodes.size;
+  }
+
+  /** Whether `node` belongs to the current snapshot's registered elements. */
+  has(node: Element): boolean {
+    return this.registered.has(node);
   }
 
   /** Whether the page moved since the current snapshot was taken. */
@@ -280,6 +486,8 @@ export class ElementRegistry {
   /** Start a fresh snapshot: ids restart at `e1` and the previous map is dropped. */
   begin(): string {
     this.nodes.clear();
+    this.registered.clear();
+    this.metas.clear();
     this.seq = 0;
     this.snapshot = newSnapshotId();
     return this.snapshot;
@@ -290,6 +498,9 @@ export class ElementRegistry {
     this.seq += 1;
     const id = `e${this.seq}`;
     this.nodes.set(id, node);
+    this.registered.add(node);
+    this.metas.set(id, captureElementMeta(node, this.metadataReader));
+    this.observeEnclosingShadows(node);
     return id;
   }
 
@@ -297,6 +508,19 @@ export class ElementRegistry {
   finish(): CaptureHandle {
     this.versionAtCapture = this.version;
     return { snapshotId: this.snapshot, pageVersion: this.version };
+  }
+
+  private hasMetadataChanged(wanted: string, node: Element): boolean {
+    const captured = this.metas.get(wanted);
+    if (!captured) {
+      return false;
+    }
+    const live = captureElementMeta(node, this.metadataReader);
+    if (metaChanged(captured, live)) {
+      this.bump("element metadata changed");
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -338,11 +562,11 @@ export class ElementRegistry {
         snapshot_id: this.snapshot,
       });
     }
-    if (!node.isConnected) {
+    if (!node.isConnected || this.hasMetadataChanged(wanted, node)) {
       // The id is ours and the version says nothing changed, but the node left the
-      // document — a mutation the observer classified as uninteresting, or a batch
-      // that has not been delivered yet. STALE_ELEMENT, not ELEMENT_NOT_FOUND: the
-      // page moved, and the remedy is a re-read rather than a different id.
+      // document OR its snapshotted role/name/type/autocomplete/formaction changed
+      // synchronously before MutationObserver callbacks ran (C10-C7). STALE_ELEMENT,
+      // not ELEMENT_NOT_FOUND: the page moved, and the remedy is a re-read.
       throw new BridgeError("STALE_ELEMENT");
     }
     return node;
@@ -371,18 +595,31 @@ export class ElementRegistry {
         return;
       }
       for (const record of records) {
+        if (record.type === "childList") {
+          for (let i = 0; i < record.addedNodes.length; i++) {
+            const added = record.addedNodes[i];
+            if (added instanceof Element) {
+              this.observeShadowDescendants(added);
+            }
+          }
+        }
+      }
+      for (const record of records) {
         if (touchesInteractive(record)) {
           this.bump("interactive mutation");
           return;
         }
       }
     });
-    observer.observe(document.documentElement, {
+    this.observer = observer;
+    this.observeOptions = {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
       attributeFilter: WATCHED_ATTRIBUTES,
-    });
+    };
+    this.observeRoot(document.documentElement);
     // `popstate` and `hashchange` are DOM events on the shared window, so they DO
     // reach an isolated world — unlike a patched `pushState` (see the header).
     addEventListener("popstate", () => {
@@ -394,14 +631,71 @@ export class ElementRegistry {
   }
 }
 
-/** Whether one mutation record added or removed something interactive. */
-export function touchesInteractive(record: MutationRecord): boolean {
+function ancestorElement(node: Node | null): Element | null {
+  let cur: Node | null = node;
+  while (cur) {
+    if (cur instanceof Element) {
+      return cur;
+    }
+    if (cur.parentNode) {
+      cur = cur.parentNode;
+    } else if ("host" in cur && (cur as ShadowRoot).host instanceof Element) {
+      cur = (cur as ShadowRoot).host;
+    } else {
+      return null;
+    }
+  }
+  return null;
+}
+
+function insideInteractiveOrLabel(
+  node: Node | null,
+  registered?: ReadonlySet<Element>,
+): boolean {
+  let el = ancestorElement(node);
+  while (el) {
+    if (
+      isInteractive(el) ||
+      el.tagName.toUpperCase() === "LABEL" ||
+      (registered !== undefined ? registered.has(el) : registry.has(el))
+    ) {
+      return true;
+    }
+    const parent: Node | null = el.parentElement ?? el.parentNode;
+    if (parent instanceof Element) {
+      el = parent;
+    } else if (parent && "host" in parent && (parent as ShadowRoot).host instanceof Element) {
+      el = (parent as ShadowRoot).host;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
+/** Whether one mutation record added, removed, or renamed something interactive. */
+export function touchesInteractive(
+  record: MutationRecord,
+  registered?: ReadonlySet<Element>,
+): boolean {
   if (record.type === "attributes") {
     // The observer only delivers the attributes in `WATCHED_ATTRIBUTES`, and every
     // one of them can turn a control on or off, so the arrival of the record is the
     // evidence. Re-testing `isInteractive` here would MISS the important direction:
     // an element that just stopped being interactive no longer matches.
     return record.target instanceof Element;
+  }
+  if (record.type === "characterData") {
+    // C10-C7: in-place `textNode.data = "..."` edits inside a button, link,
+    // label, or registered interactive element rename what the user approved.
+    return insideInteractiveOrLabel(record.target, registered);
+  }
+  // C10-C7: `button.textContent = "..."` or swapping a `<span>` child inside
+  // an interactive element or `<label>` delivers childList mutations whose
+  // added/removed nodes are Text or non-interactive elements; check the
+  // mutation target and its ancestors so renames always bump `page_version`.
+  if (insideInteractiveOrLabel(record.target, registered)) {
+    return true;
   }
   for (const list of [record.addedNodes, record.removedNodes]) {
     for (let i = 0; i < list.length; i++) {
@@ -410,6 +704,10 @@ export function touchesInteractive(record: MutationRecord): boolean {
         continue;
       }
       if (isInteractive(node) || node.querySelector(INTERACTIVE_SELECTOR) !== null) {
+        return true;
+      }
+      const sr = (node as Element & { shadowRoot?: ShadowRoot | null }).shadowRoot ?? null;
+      if (sr && sr.querySelector(INTERACTIVE_SELECTOR) !== null) {
         return true;
       }
     }

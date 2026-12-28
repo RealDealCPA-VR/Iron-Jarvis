@@ -159,7 +159,14 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/triggers/calendar'): 'secrets',
     ('DELETE', '/triggers/calendar/url'): 'secrets',
     # terminals
+    ('POST', '/build/app/sessions/{sid}/open-terminal'): 'terminals',
     ('POST', '/build/app/terminals/{tid}/adopt'): 'terminals',
+    ('POST', '/code-artifacts'): 'terminals',
+    ('DELETE', '/code-artifacts/{artifact_id}'): 'terminals',
+    ('POST', '/code-artifacts/{artifact_id}/run'): 'terminals',
+    ('POST', '/creative/studio/start'): 'terminals',
+    ('POST', '/creative/studio/{terminal_id}/say'): 'terminals',
+    ('GET', '/creative/studio/{terminal_id}/tail'): 'terminals',
     ('GET', '/terminals'): 'terminals',
     ('POST', '/terminals'): 'terminals',
     ('GET', '/terminals/activity'): 'terminals',
@@ -236,6 +243,9 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('GET', '/plugins/{kit_id}/screen'): 'apps',
     ('POST', '/plugins/{kit_id}/screen-ask'): 'apps',
     ('POST', '/plugins/{kit_id}/update'): 'apps',
+    ('POST', '/tools/custom'): 'apps',
+    ('POST', '/tools/custom/generate'): 'apps',
+    ('DELETE', '/tools/custom/{name}'): 'apps',
     # model_servers
     ('POST', '/connections/local-servers/{key}/connect'): 'model_servers',
     ('POST', '/fleet/nodes'): 'model_servers',
@@ -321,6 +331,10 @@ PC_ONLY_ROUTES: dict[tuple[str, str], str] = {
     ('POST', '/desktop/never'): 'programs',
     ('PATCH', '/desktop/programs'): 'programs',
     ('POST', '/desktop/precheck'): 'programs',  # 35-c: a saved task's pre-check reads a window on the PC
+    ('GET', '/documents/file'): 'programs',
+    ('POST', '/documents/open'): 'programs',
+    ('GET', '/documents/read'): 'programs',
+    ('POST', '/editor/open'): 'programs',
     # phones
     ('GET', '/phone'): 'phones',
     ('POST', '/phone/code'): 'phones',

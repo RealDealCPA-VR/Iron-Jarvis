@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -100,8 +101,13 @@ CLOSE_ON_STOP_S = 10.0
 ARRIVE_TRIES = 6
 ARRIVE_PAUSE_S = 0.5
 
-#: Words in an address that mark a sign-in page.
+#: Words in an address that mark a sign-in page, matched on token/segment
+#: boundaries so ordinary words like ``lesson``, ``author``, ``authority``,
+#: ``assorted``, ``blossom``, or ``crossorigin`` never false-positive (C10-C12).
 _SIGN_IN_WORDS: tuple[str, ...] = ("login", "log-in", "signin", "sign-in", "sign_in", "logon", "auth", "sso")
+_SIGN_IN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(login|log[-_]?in|signin|sign[-_]?in|logon|oauth2?|sso|auth|authenticate|authorize)(?:$|[^a-z0-9])"
+)
 
 NEVER_YOURS = (
     "A recorded task runs only in the Jarvis browser, never in Your browser. Nothing was done."
@@ -278,9 +284,11 @@ def sign_in_page(url: str, elements: Iterable[Mapping[str, Any]] = ()) -> bool:
 
         parts = urlsplit(low)
         where = f"{parts.hostname or ''}{parts.path or ''}"
+        if parts.query:
+            where = f"{where}?{parts.query}"
     except ValueError:
         where = low
-    if any(word in where for word in _SIGN_IN_WORDS):
+    if _SIGN_IN_RE.search(where):
         return True
     for el in elements or ():
         if not isinstance(el, Mapping):
@@ -746,12 +754,14 @@ def consent_state(platform: Any, schedule: str) -> dict[str, Any]:
     name (allowed or not) and whether its standing OK for THIS recording is
     live. BLOCKING."""
     from ..core.grants import args_hash
+    from .jarvis_sites import clean_host
     from .recording import load_recording
 
     _task, payload = _schedule_skill(platform, schedule)
     rec = load_recording(platform, str(payload.get("replay")))
     sites = platform.jarvis_browser.sites
-    rows = [{"host": h, "allowed": bool(sites.unattended_ok(h))} for h in rec.hosts]
+    norm_hosts = list(dict.fromkeys(clean_host(h) or h for h in rec.hosts if clean_host(h) or h))
+    rows = [{"host": h, "allowed": bool(sites.unattended_ok(h))} for h in norm_hosts]
     store = getattr(platform, "grants", None)
     live = False
     if store is not None:
@@ -782,7 +792,7 @@ def allow_schedule(platform: Any, schedule: str, sites: Iterable[str]) -> dict[s
         rec = load_recording(platform, str(payload.get("replay")))
         if rec.values:
             raise ReplayRefused(VALUES_REFUSAL.format(name=rec.name))
-        wanted = sorted(set(rec.hosts))
+        wanted = sorted({clean_host(h) for h in rec.hosts if clean_host(h)})
         if named != wanted:
             raise ReplayRefused(
                 "The sites named are not the ones this task uses ("

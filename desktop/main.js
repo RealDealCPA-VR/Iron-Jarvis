@@ -1771,14 +1771,15 @@ function openCustomToolsFolder() {
   );
 }
 
-const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups"];
+const PROTECTED_STATE_DIRS = ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"];
 
-// Shared protected-state guard (C9-C8): mirrors platform.py protected roots
-// and key/token/database filenames so neither `shell:openFolder` nor Quick Ask
-// file attachments can open or read secret, browser-profile, undo, backup,
-// token, or database files.
+// Shared protected-state guard (C9-C8, C10-C14): mirrors platform.py protected
+// roots and key/token/database filenames so neither `shell:openFolder` nor
+// Quick Ask file attachments can open or read secret, browser-profile, undo,
+// backup, terminals-mcp, Iron-Proxy credential, token, or database files.
 function isProtectedStatePath(realPath, stateHome) {
   if (typeof realPath !== "string" || !realPath) return true;
+  const osMod = typeof os !== "undefined" ? os : require("os");
   const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
   const realNative = (v) => {
     try {
@@ -1790,6 +1791,15 @@ function isProtectedStatePath(realPath, stateHome) {
     }
   };
   const targets = new Set([cmp(path.resolve(realPath)), cmp(realNative(realPath))]);
+  const matchesRoot = (dirPath) => {
+    const cmpDir = cmp(dirPath);
+    for (const normTarget of targets) {
+      if (normTarget === cmpDir || normTarget.startsWith(cmpDir + path.sep)) {
+        return true;
+      }
+    }
+    return false;
+  };
   const base = path.basename(realPath).toLowerCase();
   if (
     base === "token.txt" ||
@@ -1800,6 +1810,41 @@ function isProtectedStatePath(realPath, stateHome) {
   ) {
     return true;
   }
+  // C10-C14: block any path inside an `.iron-proxy` directory segment or
+  // the active Iron-Proxy data directory (`IRON_PROXY_DATA_DIR` / `~/.iron-proxy`).
+  for (const normTarget of targets) {
+    const segs = normTarget.split(/[\\/]+/).filter(Boolean);
+    if (segs.includes(".iron-proxy")) {
+      return true;
+    }
+  }
+  const proxyBases = [];
+  try {
+    const userHome = osMod.homedir();
+    if (userHome) {
+      proxyBases.push(path.join(userHome, ".iron-proxy"));
+      proxyBases.push(path.join(realNative(userHome), ".iron-proxy"));
+    }
+  } catch {
+    /* ignore */
+  }
+  const envProxy = (process.env.IRON_PROXY_DATA_DIR || "").trim();
+  if (envProxy) {
+    let expanded = envProxy;
+    if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+      try {
+        expanded = path.join(osMod.homedir(), expanded.slice(1));
+      } catch {
+        /* keep raw */
+      }
+    }
+    proxyBases.push(expanded);
+  }
+  for (const pBase of proxyBases) {
+    for (const candidate of new Set([path.resolve(pBase), realNative(pBase)])) {
+      if (matchesRoot(candidate)) return true;
+    }
+  }
   if (stateHome) {
     const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
     for (const dirName of PROTECTED_STATE_DIRS) {
@@ -1808,12 +1853,22 @@ function isProtectedStatePath(realPath, stateHome) {
         dirs.add(path.join(h, dirName));
       }
       for (const dirPath of dirs) {
-        const cmpDir = cmp(dirPath);
-        for (const normTarget of targets) {
-          if (normTarget === cmpDir || normTarget.startsWith(cmpDir + path.sep)) {
-            return true;
-          }
+        if (matchesRoot(dirPath)) return true;
+      }
+    }
+    for (const h of homes) {
+      for (const logName of ["iron-proxy.log", "iron-proxy.log.1"]) {
+        const logCandidates = new Set([
+          path.join(h, "logs", logName),
+          realNative(path.join(h, "logs", logName)),
+        ]);
+        for (const lp of logCandidates) {
+          if (targets.has(cmp(lp))) return true;
         }
+      }
+      const siblingProxy = path.join(path.dirname(h), ".iron-proxy");
+      for (const sp of new Set([path.resolve(siblingProxy), realNative(siblingProxy)])) {
+        if (matchesRoot(sp)) return true;
       }
     }
   }
@@ -1879,7 +1934,7 @@ function validateOpenFolderPath(rawPath, stateHome) {
       const homes = new Set([path.resolve(stateHome), realNative(stateHome)]);
       const cmp = (v) => (process.platform === "win32" ? v.toLowerCase() : v);
       const cmpA = cmp(real);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"]) {
         const dirs = new Set([realNative(path.join(stateHome, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const protectedDir of dirs) {
@@ -7995,7 +8050,7 @@ async function quickReadFile(p, stateHomeOverride) {
       };
       const targets = new Set([cmp(path.resolve(real)), cmp(realNative(real))]);
       const homes = new Set([path.resolve(home), realNative(home)]);
-      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups"]) {
+      for (const dirName of ["secrets", "browser", "jarvis-browser", "undo", "backups", "terminals-mcp"]) {
         const dirs = new Set([realNative(path.join(home, dirName))]);
         for (const h of homes) dirs.add(path.join(h, dirName));
         for (const dirPath of dirs) {

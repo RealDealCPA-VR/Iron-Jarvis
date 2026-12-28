@@ -202,9 +202,16 @@ _COMMENT_PREV = frozenset(" \t;&|()<>")
 
 
 def _has_unsafe_heredoc_tail(text: str) -> bool:
-    """True when *text* (after a heredoc marker on the same line) contains an
-    unquoted ``|`` pipe, ``>(`` output process substitution, or trailing ``\\``
-    line continuation before any unquoted ``#`` comment."""
+    """True when *text* (after a heredoc marker on the same line) could
+    execute commands, chain another command/heredoc, or leave a quote or
+    compound construct unclosed across subsequent lines (C10-C2).
+
+    Only simple same-command redirections/file arguments (such as ``> out``,
+    ``2>/dev/null``, ``2>&1``, or a trailing ``# comment``) are safe to keep
+    in a data-sink heredoc header. Rejects unclosed quotes, ``|``, ``;``,
+    ``&`` / ``&&`` / ``||`` (except fd duplication ``>&``), subshells/groups
+    ``(`` / ``)`` / ``{`` / ``}``, command substitutions ``$(`` / backticks,
+    a second ``<<`` heredoc operator, and trailing ``\\`` continuations."""
     state = "normal"
     pos = 0
     n = len(text)
@@ -225,14 +232,9 @@ def _has_unsafe_heredoc_tail(text: str) -> bool:
             if ch == "\\" and pos + 1 < n:
                 pos += 2
                 continue
+            if (ch == "$" and pos + 1 < n and text[pos + 1] == "(") or ch == "`":
+                return True
             if ch == '"':
-                state = "normal"
-            pos += 1
-        elif state == "backtick":
-            if ch == "\\" and pos + 1 < n:
-                pos += 2
-                continue
-            if ch == "`":
                 state = "normal"
             pos += 1
         else:
@@ -251,16 +253,23 @@ def _has_unsafe_heredoc_tail(text: str) -> bool:
             elif ch == '"':
                 state = "double"
                 pos += 1
-            elif ch == "`":
-                state = "backtick"
-                pos += 1
             elif ch == "#" and (pos == 0 or text[pos - 1] in _COMMENT_PREV):
                 return False
-            elif ch == "|" or (ch == ">" and pos + 1 < n and text[pos + 1] == "("):
+            elif ch in "|;(){}`":
                 return True
+            elif ch == "&":
+                # Allow only simple fd duplication like `2>&1` (not `&&` or background `&`).
+                prev_ok = pos > 0 and text[pos - 1] == ">"
+                next_is_amp = pos + 1 < n and text[pos + 1] == "&"
+                if prev_ok and not next_is_amp:
+                    pos += 1
+                    continue
+                return True
+            elif ch == "<" and pos + 1 < n and text[pos + 1] == "<":
+                return True  # a second heredoc (or here-string) on the same line
             else:
                 pos += 1
-    return False
+    return state != "normal"
 
 
 def _find_data_sink_heredoc(line: str) -> str | None:

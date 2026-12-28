@@ -28,6 +28,7 @@ read by ``harness/finish``).
 
 from __future__ import annotations
 
+import os
 import secrets
 import time
 from pathlib import Path
@@ -66,6 +67,34 @@ def _cpus(policy: SandboxPolicy) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".") or "0.01"
 
 
+def _is_git_link_or_outside(folder: Path, git: Path) -> bool:
+    """True when ``<folder>/.git`` is a symlink, Windows NTFS junction/mount
+    point, or resolves outside ``folder`` (C10-C4). Fails closed on OSError."""
+    try:
+        if git.is_symlink():
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if callable(isjunction) and isjunction(git):
+            return True
+        if os.name == "nt":
+            st = os.lstat(git)
+            reparse_tag = getattr(st, "st_reparse_tag", 0)
+            # IO_REPARSE_TAG_MOUNT_POINT (0xA0000003) / IO_REPARSE_TAG_SYMLINK (0xA000000C)
+            if reparse_tag in (0xA0000003, 0xA000000C):
+                return True
+        folder_real = folder.resolve()
+        git_real = git.resolve()
+        try:
+            git_real.relative_to(folder_real)
+        except ValueError:
+            return True
+        if git_real == folder_real:
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def sandbox_argv(
     engine_cmd: Any, *, name: str, image: str, folder: str, policy: SandboxPolicy, command: str,
     token: str, user: str = "",
@@ -90,8 +119,14 @@ def sandbox_argv(
         "--user", user or R._host_user(), "-w", R.WORKSPACE, "-e", f"HOME={R.ROOM_HOME}",
         "--mount", f"type=bind,src={R._mount_src(folder)},dst={R.WORKSPACE}",
     ]
-    git = Path(folder) / ".git"
-    if git.exists():
+    folder_path = Path(folder)
+    git = folder_path / ".git"
+    if os.path.lexists(git):
+        if _is_git_link_or_outside(folder_path, git):
+            raise R.RoomRefused(
+                "the workspace's .git entry is a link or points outside the workspace, "
+                "so Iron Jarvis will not mount it into the sandbox"
+            )
         argv += ["--mount", f"type=bind,src={R._mount_src(str(git))},dst={R.WORKSPACE}/.git,readonly"]
     argv += [
         "--tmpfs", "/tmp:rw,exec,size=1024m,mode=1777",
