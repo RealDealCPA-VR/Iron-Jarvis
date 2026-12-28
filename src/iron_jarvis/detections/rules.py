@@ -407,6 +407,8 @@ def _find_data_sink_heredoc(line: str) -> str | None:
 
 
 _WORD_BOUNDARY_CHARS = frozenset(" \t;|&\n\r()<>")
+# PowerShell 5.1+ lexer treats these Unicode smart quotes as real string delimiters.
+_PS_SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e")
 
 
 def _word_at(line: str, pos: int, word: str) -> bool:
@@ -425,13 +427,15 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool,
     Returns ``(new_stack, piece_without_continuation, is_continuation, poison_heredoc)``.
     Tracks single, double, ANSI-C (``$'...'``), subshell (``$(...)`` / ``(...)``),
     ``case ... esac`` blocks (so ``pat)`` inside ``$(case ...)`` never pops the
-    enclosing subshell), backtick, and PowerShell here-string states across
-    physical lines so a quoted ``cat <<'EOF'`` inside a multi-line string cannot
-    spoof a heredoc opener. Sets ``poison_heredoc=True`` on PowerShell backtick
-    escapes inside double quotes (e.g. ``\"hello `\"world`\"``) to fail closed
-    on heredoc skipping, and detects unquoted/double-quoted POSIX ``\\`` and
-    PowerShell backtick line continuations (never inside single quotes or ``#``
-    comments).
+    enclosing subshell), backtick, PowerShell ``<# ... #>`` comments, and
+    PowerShell here-string states across physical lines so a quoted
+    ``cat <<'EOF'`` inside a multi-line string cannot spoof a heredoc opener.
+    Sets ``poison_heredoc=True`` on any cross-shell POSIX/PowerShell quote-lexer
+    ambiguity (unquoted or double-quoted ``\\"``/``\\'``/``\\``` escapes,
+    non-continuation backticks, PowerShell here-strings ``@"``/``@'``, ``<#``
+    block comments, PowerShell smart quotes, ANSI-C ``$'...'``, nested
+    ``$(``/``${`` in double quotes, or ``case`` inside a subshell) to fail
+    closed on heredoc skipping while keeping benign data-sink heredocs intact.
     """
     st = list(stack)
     n = len(line)
@@ -470,26 +474,20 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool,
             if ch == "\\":
                 if pos + 1 == n:
                     return st, line[:pos], True, poison
-                if line[pos + 1] == '"':
-                    # PowerShell treats `\"` as literal backslash + closing quote
-                    # whereas POSIX treats it as an escaped quote; fail closed on
-                    # heredoc skipping whenever `\"` appears inside double quotes.
+                if line[pos + 1] in ('"', "\\", "`", "$"):
+                    # PowerShell treats `\` as literal inside double quotes while
+                    # POSIX escapes the next char; fail closed on heredoc skipping.
                     poison = True
                 pos += 2
                 continue
             if ch == "`":
                 if line[pos + 1 :].strip(" \t") == "":
                     return st, line[:pos], True, poison
-                if pos + 1 < n and line[pos + 1] == "`":
-                    pos += 2
-                    continue
-                # C14-C1: PowerShell uses `` `" `` / `` `n `` as escapes inside
-                # double quotes while POSIX uses backticks for command sub.
-                # Fail closed on heredoc skipping whenever a backtick appears
-                # inside double quotes, and skip `` `" `` so an escaped quote
-                # never prematurely closes the enclosing double-quoted string.
+                # C14-C1: PowerShell uses `` `" `` / `` `n `` / `` `` `` as escapes
+                # inside double quotes while POSIX uses backticks for command sub.
+                # Fail closed on heredoc skipping on any non-continuation backtick.
                 poison = True
-                if pos + 1 < n and line[pos + 1] == '"':
+                if pos + 1 < n and line[pos + 1] in ("`", '"'):
                     pos += 2
                     continue
                 st.append("backtick")
@@ -520,13 +518,22 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool,
             pos += 1
         else:
             # "normal", "subshell", or "case"
+            if ch in _PS_SMART_QUOTES:
+                poison = True
+                pos += 1
+                continue
             if ch == "<" and pos + 1 < n and line[pos + 1] == "#":
+                poison = True
                 st.append("ps_comment")
                 pos += 2
                 continue
             if ch == "\\":
                 if pos + 1 == n:
                     return st, line[:pos], True, poison
+                if line[pos + 1] in ('"', "'", "`", "\\"):
+                    # Cross-shell desync: PowerShell treats `\"`/`\'` as literal
+                    # backslash + quote while POSIX escapes the quote.
+                    poison = True
                 pos += 2
                 continue
             if ch == "#" and (pos == 0 or line[pos - 1] in _COMMENT_PREV):
@@ -534,6 +541,7 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool,
             if ch == "`":
                 if line[pos + 1 :].strip(" \t") == "":
                     return st, line[:pos], True, poison
+                poison = True
                 if pos + 1 < n and line[pos + 1] == "`":
                     pos += 2
                     continue
@@ -546,14 +554,20 @@ def _scan_shell_line(line: str, stack: list[str]) -> tuple[list[str], str, bool,
                 and line[pos + 1] in ('"', "'")
                 and line[pos + 2 :].strip(" \t") == ""
             ):
+                poison = True
                 st.append("ps_here_double" if line[pos + 1] == '"' else "ps_here_single")
                 break
             if ch == "$" and pos + 1 < n and line[pos + 1] == "'":
+                poison = True
                 st.append("ansi_single")
                 pos += 2
                 continue
             if ch == "$" and pos + 1 < n and line[pos + 1] == "(":
                 st.append("subshell")
+                pos += 2
+                continue
+            if ch == "$" and pos + 1 < n and line[pos + 1] == "{" and top in ("subshell", "case"):
+                poison = True
                 pos += 2
                 continue
             if ch == "c" and top in ("subshell", "case") and _word_at(line, pos, "case"):

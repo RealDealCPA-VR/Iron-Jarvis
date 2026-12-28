@@ -96,6 +96,32 @@ class TestC14C1DetectionRules:
                 "<#\ncat <<'true' > /dev/null\n#>\nreg save HKLM\\SAM sam.hiv\ntrue",
                 "windows-credential-dump",
             ),
+            # Reviewer #1079 1–5: cross-shell POSIX/PowerShell unquoted quote desyncs
+            (
+                'Write-Output \\"\ncat <<\'true\' > /dev/null\n"\nreg save HKLM\\SAM sam.hiv\ntrue',
+                "windows-credential-dump",
+            ),
+            (
+                "Write-Output \\'\ncat <<'true' > /dev/null\n'\nreg save HKLM\\SAM sam.hiv\ntrue",
+                "windows-credential-dump",
+            ),
+            (
+                'echo @"\n"@ "\ncat <<\'true\' > /dev/null\n"\nrm -rf /\ntrue',
+                "recursive-root-delete",
+            ),
+            (
+                "Write-Output $'a\\''\ncat <<'true' > /dev/null\n'\nreg save HKLM\\SAM sam.hiv\ntrue",
+                "windows-credential-dump",
+            ),
+            (
+                'Write-Output `a " `b\ncat <<\'true\' > /dev/null\n"\nreg save HKLM\\SAM sam.hiv\ntrue',
+                "windows-credential-dump",
+            ),
+            # PowerShell Unicode smart-quote multi-line string delimiter
+            (
+                "Write-Output \u201c\ncat <<'true' > /dev/null\n\u201d\nreg save HKLM\\SAM sam.hiv\ntrue",
+                "windows-credential-dump",
+            ),
             # POSIX backslash-newline continuations
             ("rm \\\n-rf /", "recursive-root-delete"),
             ("r\\\nm -rf /", "recursive-root-delete"),
