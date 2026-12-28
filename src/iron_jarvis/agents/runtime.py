@@ -7661,8 +7661,10 @@ class AgentRuntime:
                     from ..tools.base import should_fence_tool_result as _should_fence_tool_result
 
                     _tainted_here = False
-                    if _should_fence_tool_result(tool, result) and not (
-                            is_own_source(result) and declares_own_source(tool)):
+                    if (
+                        getattr(tool, "returns_untrusted_content", False)
+                        or _should_fence_tool_result(tool, result)
+                    ) and not (is_own_source(result) and declares_own_source(tool)):
                         # H-31 (review 9): the ONE helper the chat lanes call
                         # too — only the words read from the file are scanned
                         # and fenced when the tool marked the rest as its own

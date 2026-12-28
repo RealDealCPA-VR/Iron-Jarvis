@@ -3562,8 +3562,10 @@ async def _fence_tool_output(
     from ..tools.base import declares_own_source, should_fence_tool_result
     from ..tools.builtins import is_own_source
 
-    if not should_fence_tool_result(tool, result) or (
-            is_own_source(result) and declares_own_source(tool)):
+    if not (
+        getattr(tool, "returns_untrusted_content", False)
+        or should_fence_tool_result(tool, result)
+    ) or (is_own_source(result) and declares_own_source(tool)):
         # C8-A8 (P1): Tools that run their own injection scan (web_fetch
         # `data["injection"]`, web_search `data["withheld"]`) still taint the
         # turn when an injection was detected or results were withheld.
